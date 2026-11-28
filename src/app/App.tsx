@@ -2048,6 +2048,16 @@ export default function App() {
               const record = incomingHandoffsRef.current.get(handoffId);
               incomingHandoffsRef.current.delete(handoffId);
               if (!record) return;
+              // This window took the space as its own when the move began.
+              // The source kept it, so give it back: otherwise this window
+              // keeps saving the space and overwrites the source's tabs.
+              useSpaces.setState((s) => ({
+                spaces: applyHostChanged(s.spaces, {
+                  spaceId: payload.spaceId,
+                  hostWindowLabel: payload.fromWindow,
+                  updatedAt: Date.now(),
+                }),
+              }));
               dropHandoffReplays(record.ptyIds);
               if (record.tabIds.length === 0) return;
               const ids = new Set(record.tabIds);
