@@ -710,9 +710,25 @@ export function planSpaceRemoval(
   return { tabs: next, disposeLeafIds, activeId };
 }
 
+/** The cold terminal every window starts with, until boot restores its tabs. */
+export const BOOT_PLACEHOLDER_TAB_ID = 1;
+
+/**
+ * A window that boots hosting no space shows nothing until a handoff brings
+ * one. The placeholder sits in the default space, so keeping it would add a
+ * fresh shell to that space when it arrives.
+ */
+export function withoutBootPlaceholder(tabs: Tab[]): Tab[] {
+  const next = tabs.filter(
+    (t) =>
+      !(t.id === BOOT_PLACEHOLDER_TAB_ID && t.kind === "terminal" && t.cold),
+  );
+  return next.length === tabs.length ? tabs : next;
+}
+
 export function useTabs(initial?: Partial<TerminalTab>) {
   const [tabs, renderTabs] = useState<Tab[]>(() => {
-    const tabId = 1;
+    const tabId = BOOT_PLACEHOLDER_TAB_ID;
     const leafId = 2;
     return [
       {
@@ -793,6 +809,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     },
     [setTabs, setActiveId],
   );
+
+  const dropBootPlaceholder = useCallback(() => {
+    const next = withoutBootPlaceholder(tabsRef.current);
+    if (next === tabsRef.current) return;
+    tabsRef.current = next;
+    setTabs(next);
+  }, [setTabs]);
 
   // Appends a cold terminal tab to a space without stealing focus, so the
   // overview can populate a space in place; it spawns when first opened.
@@ -1750,6 +1773,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     allocId,
     booted,
     replaceTabs,
+    dropBootPlaceholder,
     moveTabToSpace,
     reorderTab,
     reorderTabByGap,

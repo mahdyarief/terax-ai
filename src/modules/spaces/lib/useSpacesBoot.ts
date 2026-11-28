@@ -92,6 +92,8 @@ type Params = {
   windowLabel: string;
   allocId: () => number;
   replaceTabs: (tabs: Tab[], activeId: number) => void;
+  /** Drops the starting tab of a window that hosts no space yet. */
+  dropBootPlaceholder: () => void;
   markBooted: () => void;
   setActiveSpaceForNewTabs: (id: string) => void;
   adoptWorkspaceEnv: (env: WorkspaceEnv) => Promise<string | null>;
@@ -117,6 +119,7 @@ export function useSpacesBoot({
   windowLabel,
   allocId,
   replaceTabs,
+  dropBootPlaceholder,
   markBooted,
   setActiveSpaceForNewTabs,
   adoptWorkspaceEnv,
@@ -190,6 +193,7 @@ export function useSpacesBoot({
           // switcher, but render an empty tab list until a handoff arrives.
           useSpaces.getState().hydrate(registry, null, {});
           setActiveSpaceForNewTabs("");
+          dropBootPlaceholder();
           return;
         }
 
@@ -260,6 +264,7 @@ export function useSpacesBoot({
     windowLabel,
     allocId,
     replaceTabs,
+    dropBootPlaceholder,
     markBooted,
     setActiveSpaceForNewTabs,
     adoptWorkspaceEnv,

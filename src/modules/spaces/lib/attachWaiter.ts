@@ -18,9 +18,14 @@ export function createAttachWaiter({
 }: {
   listen: Listen;
   timeoutMs?: number;
-}): { waitForAttach: (handoffId: string) => Promise<TabsAttachedPayload> } {
+}): {
+  waitForAttach: (
+    handoffId: string,
+    onListening?: () => void,
+  ) => Promise<TabsAttachedPayload>;
+} {
   return {
-    async waitForAttach(handoffId) {
+    async waitForAttach(handoffId, onListening) {
       let settled = false;
       let unlisten: (() => void) | null = null;
       let resolveAck!: (payload: TabsAttachedPayload) => void;
@@ -55,6 +60,7 @@ export function createAttachWaiter({
       });
       // The timeout may have fired while `listen` was still registering.
       if (settled) stop();
+      else onListening?.();
 
       return ack;
     },

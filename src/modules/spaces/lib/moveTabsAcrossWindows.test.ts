@@ -36,7 +36,11 @@ describe("moveTabsAcrossWindows", () => {
       spaceId: "s",
       invoke,
       emitTo,
-      waitForAttach: vi.fn(async () => {
+      waitForAttach: vi.fn(async (_id: string, onListening?: () => void) => {
+        calls.push("listening");
+        onListening?.();
+        // The ACK can only come after the target heard about the move.
+        await vi.waitFor(() => expect(calls).toContain("emit"));
         calls.push("attached");
         return { handoffId: "h1", replays };
       }),
@@ -50,10 +54,45 @@ describe("moveTabsAcrossWindows", () => {
     expect(calls).toEqual([
       "pty_prepare_handoff",
       "pty_detach",
+      "listening",
       "emit",
       "attached",
       "pty_commit_handoff",
     ]);
+  });
+
+  it("listens for the ACK before telling the target, so a fast ACK is not lost", async () => {
+    const calls: string[] = [];
+    let listening!: () => void;
+    const result = moveTabsAcrossWindows({
+      handoffId: "h1",
+      tabs,
+      ptyIds: [1],
+      leafPtyIds: [1],
+      targetWindow: "main",
+      spaceId: "s",
+      invoke: vi.fn(async (cmd: string) =>
+        cmd === "pty_prepare_handoff" ? checkpoints : undefined,
+      ),
+      emitTo: vi.fn(async () => {
+        calls.push("emit");
+      }),
+      waitForAttach: vi.fn((_id: string, onListening?: () => void) => {
+        listening = () => {
+          calls.push("listening");
+          onListening?.();
+        };
+        return new Promise<{ handoffId: string; replays: typeof replays }>((resolve) =>
+          setTimeout(() => resolve({ handoffId: "h1", replays }), 20),
+        );
+      }),
+    });
+    // Registration is slow (a round trip in the browser): nothing is sent yet.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(calls).toEqual([]);
+    listening();
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(calls).toEqual(["listening", "emit"]);
   });
 
   it("rolls back and does not emit when detach fails", async () => {
