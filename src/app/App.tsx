@@ -159,6 +159,7 @@ import {
   useRemoteTabActions,
   useRemotePublishingStatus,
 } from "@/modules/web-remote/publishTabs";
+import { setLeaveToMonitorHandler } from "@/modules/web-remote/leaveToMonitor";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import {
   clearFocusedTerminal,
@@ -343,6 +344,15 @@ export default function App() {
   // Mirror `tabs` into a ref so callbacks scheduled with `setTimeout`
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
   const tabsRef = useRef(tabs);
+  /** Set once the spaces sync is listening: hands a space to another window. */
+  const handOffSpaceRef = useRef<
+    | ((
+        spaceId: string,
+        toWindow: string,
+        handoffId: string,
+      ) => Promise<"moved" | "blocked">)
+    | null
+  >(null);
   const activeIdRef = useRef(activeId);
 
   const activeTerminalTab = useMemo(() => {
@@ -1813,6 +1823,79 @@ export default function App() {
       }
     };
 
+    /**
+     * Moves one space this window hosts to another window, with its live
+     * terminals. "blocked" when tabs that cannot move would be lost; throws
+     * when the move fails (the tabs are back here then).
+     */
+    const handOffSpace = async (
+      spaceId: string,
+      toWindow: string,
+      handoffId: string,
+    ): Promise<"moved" | "blocked"> => {
+      await flushNow();
+      const fallbackSpaceId = pickHandoffFallback(
+        useSpaces.getState().spaces,
+        spaceId,
+        windowLabel,
+      );
+      const unmovable = tabsRef.current.filter(
+        (t) => t.spaceId === spaceId && !isHandoffMovable(t),
+      );
+      if (unmovable.length > 0 && fallbackSpaceId === null) {
+        // This window closes after a reclaim, so leftovers would be
+        // lost. Keep everything here and ask the user instead.
+        toast(`Save or close ${unmovable.length} tab(s) first`, {
+          description:
+            "Private terminals, AI diffs and unsaved editors cannot move back to the main window.",
+        });
+        await getCurrentWindow().setFocus();
+        return "blocked";
+      }
+      const { ptyIds, leafPtyIds, detached } = detachTabsForHandoff(
+        spaceId,
+        { isMovable: isHandoffMovable, fallbackSpaceId },
+      );
+      const snapshot = detached;
+      let rollbackReplays: PtyReplayPayload[] = [];
+      let rollbackCheckpoints: PtyHandoffCheckpoint[] = [];
+      const result = await moveTabsAcrossWindows({
+        handoffId,
+        tabs: serializeTabsForHandoff(detached),
+        ptyIds,
+        leafPtyIds,
+        targetWindow: toWindow,
+        spaceId,
+        fromWindow: windowLabel,
+        invoke,
+        emitTo,
+        waitForAttach: createAttachWaiter({
+          listen: tauriAttachListen,
+        }).waitForAttach,
+        onRollback: (replays, checkpoints) => {
+          rollbackReplays = replays;
+          rollbackCheckpoints = checkpoints;
+        },
+      });
+      if (!result.ok) {
+        const restored = restoreHandoffSource(
+          snapshot,
+          spaceId,
+          rollbackReplays,
+          rollbackCheckpoints,
+          leafPtyIds,
+          allocId,
+        );
+        attachTabsForSpace(spaceId, restored);
+        throw new Error(result.error);
+      }
+      await useSpaces
+        .getState()
+        .assignSpaceToWindow(spaceId, toWindow);
+      return "moved";
+    };
+    handOffSpaceRef.current = handOffSpace;
+
     void (async () => {
       const {
         HOST_CHANGED_REASONS,
@@ -1909,74 +1992,28 @@ export default function App() {
             const { spaceId, toWindow, handoffId } = event.payload ?? {};
             if (!spaceId || !toWindow || windowLabel === toWindow) return;
             // Only the current host answers; other windows ignore the request.
+            const host = useSpaces
+              .getState()
+              .spaces.find((s) => s.id === spaceId)?.hostWindowLabel;
             if (
               windowLabel !== spaceWindowLabel(spaceId) &&
-              windowLabel !== "main"
+              windowLabel !== "main" &&
+              host !== windowLabel
             ) {
               return;
             }
             void (async () => {
               try {
-                await flushNow();
-                const fallbackSpaceId = pickHandoffFallback(
-                  useSpaces.getState().spaces,
+                const outcome = await handOffSpace(
                   spaceId,
-                  windowLabel,
+                  toWindow,
+                  handoffId ?? nextHandoffId(),
                 );
-                const unmovable = tabsRef.current.filter(
-                  (t) => t.spaceId === spaceId && !isHandoffMovable(t),
-                );
-                if (unmovable.length > 0 && fallbackSpaceId === null) {
-                  // This window closes after a reclaim, so leftovers would be
-                  // lost. Keep everything here and ask the user instead.
-                  toast(`Save or close ${unmovable.length} tab(s) first`, {
-                    description:
-                      "Private terminals, AI diffs and unsaved editors cannot move back to the main window.",
-                  });
-                  await getCurrentWindow().setFocus();
-                  return;
+                // A space window has nothing left to show; main and a
+                // browser session stay open.
+                if (outcome === "moved" && isSpaceWindow(windowLabel)) {
+                  await getCurrentWindow().destroy();
                 }
-                const { ptyIds, leafPtyIds, detached } = detachTabsForHandoff(
-                  spaceId,
-                  { isMovable: isHandoffMovable, fallbackSpaceId },
-                );
-                const snapshot = detached;
-                let rollbackReplays: PtyReplayPayload[] = [];
-                let rollbackCheckpoints: PtyHandoffCheckpoint[] = [];
-                const result = await moveTabsAcrossWindows({
-                  handoffId: handoffId ?? nextHandoffId(),
-                  tabs: serializeTabsForHandoff(detached),
-                  ptyIds,
-                  leafPtyIds,
-                  targetWindow: toWindow,
-                  spaceId,
-                  fromWindow: windowLabel,
-                  invoke,
-                  emitTo,
-                  waitForAttach: createAttachWaiter({
-                    listen: tauriAttachListen,
-                  }).waitForAttach,
-                  onRollback: (replays, checkpoints) => {
-                    rollbackReplays = replays;
-                    rollbackCheckpoints = checkpoints;
-                  },
-                });
-                if (!result.ok) {
-                  const restored = restoreHandoffSource(
-                    snapshot,
-                    spaceId,
-                    rollbackReplays,
-                    rollbackCheckpoints,
-                    leafPtyIds,
-                    allocId,
-                  );
-                  attachTabsForSpace(spaceId, restored);
-                  throw new Error(result.error);
-                }
-                await useSpaces
-                  .getState()
-                  .assignSpaceToWindow(spaceId, toWindow);
-                if (windowLabel !== "main") await getCurrentWindow().destroy();
               } catch (e) {
                 console.error("[terax] reclaim handoff failed:", e);
                 void refreshRegistry();
@@ -2328,6 +2365,50 @@ export default function App() {
     },
     [windowLabel],
   );
+
+  // The Monitor switcher: this page's spaces go to the host's main window
+  // first, so their terminals keep running and the monitor lists them.
+  // "Open full app" takes them back (planRemoteSpaces).
+  useEffect(() => {
+    if (!isRemoteRuntime()) return;
+    return setLeaveToMonitorHandler(async () => {
+      const hosted = useSpaces
+        .getState()
+        .spaces.filter((s) => (s.hostWindowLabel ?? "main") === windowLabel);
+      const hostedIds = new Set(hosted.map((s) => s.id));
+      const unmovable = tabsRef.current.filter(
+        (t) => hostedIds.has(t.spaceId) && !isHandoffMovable(t),
+      );
+      if (unmovable.length > 0) {
+        toast(`Save or close ${unmovable.length} tab(s) first`, {
+          description:
+            "Private terminals, AI diffs and unsaved editors cannot move to the monitor.",
+        });
+        return false;
+      }
+      const handOff = handOffSpaceRef.current;
+      if (!handOff) return false;
+      const toastId = "leave-to-monitor";
+      toast.loading("Moving your tabs to the monitor…", { id: toastId });
+      try {
+        for (const space of hosted) {
+          const outcome = await handOff(space.id, "main", nextHandoffId());
+          if (outcome !== "moved") {
+            toast.dismiss(toastId);
+            return false;
+          }
+        }
+      } catch (e) {
+        console.error("[terax] handing spaces to main failed:", e);
+        toast.error("Could not move your tabs", {
+          id: toastId,
+          description: "They are still here. Try again in a moment.",
+        });
+        return false;
+      }
+      return true;
+    });
+  }, [windowLabel]);
 
   // A browser session that hosts no space would put every new tab in a space
   // nothing shows. Take the hidden main window's spaces on a headless host,

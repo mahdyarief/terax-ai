@@ -35,6 +35,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // asked for it, 2026-11-28). The new device starts with no grant and
         // a browser cannot grant one, so this adds watch-only devices.
         "remote_pairing_start" => Some(CommandClass::Control),
+        // A browser session's own tabs, so the monitor lists them. The
+        // registry keys them by the caller's window label.
+        "remote_publish_tabs" => Some(CommandClass::Control),
         // Desktop only. Managing remote access from a browser would let a
         // paired device widen its own grants or move the listener; reporting
         // ports would let it aim /proxy/ at any local service.
@@ -43,7 +46,6 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "remote_device_update"
         | "remote_device_revoke"
         | "remote_report_ports"
-        | "remote_publish_tabs"
         | "remote_relay_push" => Some(CommandClass::Native),
 
         // PTY
@@ -430,5 +432,12 @@ mod tests {
             assert!(allowed("remote_pairing_start", true, transport), "{transport:?}");
             assert!(!allowed("remote_pairing_start", false, transport), "{transport:?}");
         }
+    }
+
+    #[test]
+    fn a_browser_with_app_access_publishes_its_own_tabs_for_the_monitor() {
+        assert_eq!(class("remote_publish_tabs"), Some(CommandClass::Control));
+        assert!(allowed("remote_publish_tabs", true, Transport::PlainRemote));
+        assert!(!allowed("remote_publish_tabs", false, Transport::PlainRemote));
     }
 }

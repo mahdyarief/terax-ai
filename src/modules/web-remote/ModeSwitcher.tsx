@@ -1,11 +1,13 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { leaveToMonitor, MONITOR_URL } from "./leaveToMonitor";
 
-/** The monitor: the light, phone-friendly view of the host's terminals. */
-export const MONITOR_URL = "/monitor";
+export { MONITOR_URL };
 
 /**
  * In the browser, the full app and the monitor are two views of the same
- * host. This switches to the monitor; the monitor links back to `/app/`.
+ * host. This switches to the monitor after handing this page's spaces to the
+ * host's main window; the monitor links back to `/app/`, which takes them
+ * back.
  */
 export function ModeSwitcher() {
   return (
@@ -18,6 +20,12 @@ export function ModeSwitcher() {
         <TooltipTrigger asChild>
           <a
             href={MONITOR_URL}
+            onClick={(event) => {
+              // A new tab or window leaves this page, and its tabs, alone.
+              if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+              event.preventDefault();
+              void leaveToMonitor();
+            }}
             className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
           >
             Monitor
