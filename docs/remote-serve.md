@@ -2,7 +2,9 @@
 
 `--remote-serve` starts Terax with remote access already on and the main
 window hidden, so a machine nobody sits at still serves its terminals to a
-browser. Pair a device from that browser: open `http://<host>:<port>/web-index.html`
+browser. It serves two pages: `/monitor`, a light view of the open terminals
+for phones, and `/app/`, the whole app (needs the `app` grant); `/` opens the
+monitor. Pair a device from that browser: open `http://<host>:<port>/monitor`
 with a pairing code. On start, `--remote-serve` prints one pairing URL to
 stderr (`journalctl --user -u terax-remote` under systemd). Each code works
 once and expires after 10 minutes. For another code, without a restart, send

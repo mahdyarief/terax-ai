@@ -15,7 +15,9 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, SET_COOKIE};
+use hyper::header::{
+    HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION, SET_COOKIE,
+};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
@@ -233,7 +235,20 @@ pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response
             request.method() == Method::HEAD,
         );
     }
+    if path == "/" {
+        // Two pages: the monitor and the full app. The bare host opens the
+        // monitor, which every paired device may use.
+        return secure(redirect(http_rules::MONITOR_PATH));
+    }
     serve_static(deps, &path, request.method() == Method::HEAD)
+}
+
+fn redirect(location: &'static str) -> Response<Body> {
+    let mut response = text(StatusCode::FOUND, "See the monitor.");
+    response
+        .headers_mut()
+        .insert(LOCATION, HeaderValue::from_static(location));
+    response
 }
 
 /// The whole registry, on connect and on every change. A heartbeat keeps the
@@ -724,15 +739,15 @@ pub(crate) async fn bind(
     let scheme = if https { "https" } else { "http" };
     let mut urls = match bind {
         RemoteBind::Loopback | RemoteBind::All => {
-            vec![format!("{scheme}://localhost:{port}/web-index.html")]
+            vec![format!("{scheme}://localhost:{port}/monitor")]
         }
         RemoteBind::Tailscale => {
-            vec![format!("{scheme}://{address}:{port}/web-index.html")]
+            vec![format!("{scheme}://{address}:{port}/monitor")]
         }
     };
     if bind == RemoteBind::All {
         if let Some(ip) = lan_ipv4() {
-            urls.push(format!("http://{ip}:{port}/web-index.html"));
+            urls.push(format!("http://{ip}:{port}/monitor"));
         }
     }
     let hosts = HostPolicy {
@@ -973,7 +988,7 @@ mod tests {
     #[test]
     fn the_server_serves_the_page_and_assets_to_its_own_host_only() {
         let (port, stop, _deps) = serve_for_test();
-        let page = raw_get(port, &format!("localhost:{port}"), "/web-index.html");
+        let page = raw_get(port, &format!("localhost:{port}"), "/monitor");
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         let lower = page.to_ascii_lowercase();
         assert!(lower.contains("cache-control: no-store"));
@@ -993,9 +1008,14 @@ mod tests {
         assert!(logo.starts_with("HTTP/1.1 200"), "{logo}");
         assert!(logo.to_ascii_lowercase().contains("content-type: image/png"), "{logo}");
 
-        let rebound = raw_get(port, &format!("evil.example:{port}"), "/web-index.html");
+        let root = raw_get(port, &format!("localhost:{port}"), "/");
+        assert!(root.starts_with("HTTP/1.1 302"), "{root}");
+        assert!(root.to_ascii_lowercase().contains("location: /monitor"), "{root}");
+
+        let rebound = raw_get(port, &format!("evil.example:{port}"), "/monitor");
         assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
         for missing in [
+            "/web-index.html",
             "/settings.html",
             "/assets/../web-index.html",
             "/assets/nope.js",

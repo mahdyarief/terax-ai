@@ -207,7 +207,7 @@ pub async fn start_listener(
     if https {
         let dns = https::magic_dns().await?;
         https::claim(&format!("http://127.0.0.1:{port}")).await?;
-        public_urls = Some(vec![format!("https://{dns}/web-index.html")]);
+        public_urls = Some(vec![format!("https://{dns}/monitor")]);
         extra_names.push(dns);
     }
     // Restarting: every existing stream ends with the old listener.

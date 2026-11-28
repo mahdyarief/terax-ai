@@ -182,7 +182,7 @@ function PanePicker({
  * The paired view: every window's tabs, grouped by workspace, and the selected
  * terminal. On a phone the list is a drawer.
  */
-/** The mirror is the light view; a device with full app access can switch. */
+/** The monitor is the light view; a device with full app access can switch. */
 export function FullAppLink({ grant }: { grant: Grant }) {
   if (!grant.app) return null;
   return (

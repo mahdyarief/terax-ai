@@ -6,9 +6,10 @@ use std::net::IpAddr;
 
 use hyper::header::{HeaderMap, ORIGIN};
 
-/// Where the web client lives in the bundle, and the only page served.
+/// The monitor (the light view of the desktop's terminals): its file in the
+/// bundle, and the one URL it is served at. The full app is at `/app/`.
 pub const WEB_INDEX: &str = "web-index.html";
-pub const WEB_INDEX_PATH: &str = "/web-index.html";
+pub const MONITOR_PATH: &str = "/monitor";
 /// Hashed build output; everything else is not served.
 pub const ASSETS_PREFIX: &str = "/assets/";
 /// Files from Vite's `public/` that the app loads by an absolute path (the
@@ -157,7 +158,7 @@ pub fn remote_header_present(headers: &HeaderMap) -> bool {
 /// client. The result is an `asset_resolver` key, never a disk path, and it
 /// can only be the page or a file under `assets/`.
 pub fn asset_key(path: &str) -> Option<String> {
-    if path == "/" || path == WEB_INDEX_PATH {
+    if path == MONITOR_PATH || path == "/monitor/" {
         return Some(WEB_INDEX.to_string());
     }
     if let Some(name) = path.strip_prefix('/').filter(|name| PUBLIC_FILES.contains(name)) {
@@ -298,8 +299,11 @@ mod tests {
 
     #[test]
     fn only_the_page_and_hashed_assets_map_to_files() {
-        assert_eq!(asset_key("/"), Some("web-index.html".into()));
-        assert_eq!(asset_key("/web-index.html"), Some("web-index.html".into()));
+        assert_eq!(asset_key("/monitor"), Some("web-index.html".into()));
+        assert_eq!(asset_key("/monitor/"), Some("web-index.html".into()));
+        // The page has one address; the bundle's file name is not one.
+        assert_eq!(asset_key("/web-index.html"), None);
+        assert_eq!(asset_key("/"), None);
         assert_eq!(
             asset_key("/assets/index-a1b2.js"),
             Some("assets/index-a1b2.js".into())
@@ -356,7 +360,7 @@ mod tests {
 
     #[test]
     fn html_is_never_cached_and_assets_are_immutable() {
-        assert!(!is_immutable("/web-index.html"));
+        assert!(!is_immutable("/monitor"));
         assert!(is_immutable("/assets/x.js"));
         assert_eq!(
             content_type("assets/x.js"),

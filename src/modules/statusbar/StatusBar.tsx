@@ -13,6 +13,7 @@ import {
 import { LspStatusPill } from "@/modules/lsp";
 import type { SourceControlSummary } from "@/modules/source-control/useSourceControl";
 import { RemoteStatusItems } from "@/modules/remote";
+import { ModeSwitcher } from "@/modules/web-remote/ModeSwitcher";
 import { RemoteAccessPill } from "@/modules/web-remote/RemoteAccessPill";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { IncognitoIcon } from "@hugeicons/core-free-icons";
@@ -99,7 +100,7 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        {isRemoteRuntime() ? null : <RemoteAccessPill />}
+        {isRemoteRuntime() ? <ModeSwitcher /> : <RemoteAccessPill />}
         <AgentStatusPill onClick={onOpenMini} />
         {panelOpen && hasComposer ? (
           <AiStatusBarControls />
