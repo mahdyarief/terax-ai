@@ -155,6 +155,7 @@ import {
   SPLIT_DEFAULT,
 } from "@/modules/tabs/lib/splitView";
 import {
+  publishTabsNow,
   usePublishTabs,
   useRemoteTabActions,
   useRemotePublishingStatus,
@@ -2410,6 +2411,10 @@ export default function App() {
             return false;
           }
         }
+        // The monitor would list this page's old tabs next to main's.
+        await publishTabsNow(
+          tabsRef.current.filter((t) => !hostedIds.has(t.spaceId)),
+        );
       } catch (e) {
         console.error("[terax] handing spaces to main failed:", e);
         toast.error("Could not move your tabs", {

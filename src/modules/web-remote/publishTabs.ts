@@ -51,6 +51,19 @@ function schedulePublish(): void {
   }, PUBLISH_INTERVAL_MS);
 }
 
+/**
+ * Publishes `tabs` at once, without the usual delay: a page about to leave
+ * must not leave its old list behind for the monitor.
+ */
+export async function publishTabsNow(tabs: readonly Tab[]): Promise<void> {
+  latest = { tabs };
+  if (scheduled !== null) {
+    clearTimeout(scheduled);
+    scheduled = null;
+  }
+  await publishNow();
+}
+
 async function publishNow(): Promise<void> {
   if (!enabled || !latest) return;
   const activity = useAgentActivityStore.getState();

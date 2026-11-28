@@ -4,7 +4,6 @@ import {
   type RemoteSessionState,
 } from "./internals";
 
-const SESSION_STORAGE_KEY = "terax:remote-session";
 const BANNER_ID = "terax-remote-reconnect-banner";
 const SUPERSEDED_ID = "terax-remote-superseded";
 
@@ -99,21 +98,25 @@ function showSupersededNotice(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  const savedId = sessionStorage.getItem(SESSION_STORAGE_KEY) ?? undefined;
+  // Every page load opens a new session, never the previous page's. Its
+  // relay still holds that page's event listeners, and callback ids restart
+  // at 1 here, so they would land on this page's handlers: every event ran
+  // once per earlier page (tabs doubled on each trip to the monitor and
+  // back). The new session replaces the old relay, which closes with them.
+  // Reconnects within this page keep the session (EventSource retries).
   const res = await fetch("/api/app/session", {
     method: "POST",
     headers: {
       "X-Terax-Remote": "1",
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(savedId ? { session: savedId } : {}),
+    body: JSON.stringify({}),
   });
   if (!res.ok) {
     throw new Error(`Failed to open remote session: ${res.status}`);
   }
   const session = (await res.json()) as RemoteSessionState;
   currentSession = session;
-  sessionStorage.setItem(SESSION_STORAGE_KEY, session.id);
   tauriInternals.metadata.currentWindow.label = session.label;
   tauriInternals.metadata.currentWebview.label = session.label;
   (globalThis as { __TERAX_REMOTE_SESSION__?: RemoteSessionState })
@@ -148,9 +151,8 @@ async function bootstrap(): Promise<void> {
     });
     source.addEventListener("superseded", () => {
       // Stop here: reconnecting would open a session and take it back.
-      // "Use it here" reloads without the old id, which takes over again.
+      // "Use it here" reloads, which opens a new session and takes over.
       source.close();
-      sessionStorage.removeItem(SESSION_STORAGE_KEY);
       showSupersededNotice();
       if (!opened) {
         opened = true;
