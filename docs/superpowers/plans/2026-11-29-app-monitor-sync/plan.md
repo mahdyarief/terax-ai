@@ -1,6 +1,19 @@
 # /app and /monitor stay in sync, and /app loses nothing
 
-**Status (2026-11-29):** Phase 1 in progress. Phase 2 planned.
+**Status (2026-11-29):** Phase 1 done and checked on aspirexc: three trips
+from /app to /monitor and back kept the same shell PIDs, with no duplicate
+tabs and no rollbacks. The live checks turned up four bugs on the way, all
+fixed:
+
+- The handoff source listened for the ACK only after it told the target, so
+  the first Monitor click always timed out.
+- A window that boots with no space kept its starting tab.
+- A rolled-back target kept the space as its own.
+- A reloaded page reused its old session, whose relay still had the old
+  page's listeners, so events ran twice and then three times.
+
+One shell was closed in the second trip by an ordinary `pty_close`, from an
+unknown source; it did not happen again in the third. Phase 2 is planned.
 
 ## Problem
 
