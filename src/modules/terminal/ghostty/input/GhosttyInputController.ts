@@ -47,6 +47,12 @@ export type GhosttyInputControllerOptions = {
   readonly smartCopyPaste?: () => boolean;
   readonly onPaste?: (text: string) => boolean;
   /**
+   * Paste keys are left to the browser, which then fires a `paste` event
+   * carrying the clipboard. A page cannot read the clipboard itself without
+   * a permission prompt, or at all over plain HTTP (`/app` on a LAN).
+   */
+  readonly nativePaste?: () => boolean;
+  /**
    * The clipboard holds no text: saves its image where the terminal's
    * programs can read it and resolves with the text to paste (the quoted
    * path), or null when there is no image.
@@ -252,6 +258,9 @@ export class GhosttyInputController {
 
     let route = routeKeyDown(event, this.keyContext);
     if (route.kind === "paste") {
+      // Not consumed: the browser pastes into the input, and `handlePaste`
+      // sends the text on, with no prompt.
+      if (this.options.nativePaste?.()) return;
       consume(event);
       this.pasteFromClipboard(event, route);
       return;

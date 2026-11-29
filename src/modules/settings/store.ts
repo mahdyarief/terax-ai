@@ -170,6 +170,8 @@ export type Preferences = {
   statusBarGitBranch: boolean;
   /** The status bar shows the host's CPU and memory. */
   statusBarResourceUsage: boolean;
+  /** In a browser on /app, paste keys use the browser's own paste, with no prompt. */
+  terminalPasteWithoutPrompt: boolean;
   terminalRenderer: TerminalRendererSetting;
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
@@ -271,6 +273,7 @@ const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_STATUS_BAR_GIT_BRANCH = "statusBarGitBranch";
 const KEY_STATUS_BAR_RESOURCE_USAGE = "statusBarResourceUsage";
+const KEY_TERMINAL_PASTE_WITHOUT_PROMPT = "terminalPasteWithoutPrompt";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
@@ -372,6 +375,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   explorerGitDecorations: true,
   statusBarGitBranch: true,
   statusBarResourceUsage: true,
+  terminalPasteWithoutPrompt: true,
   terminalRenderer: "auto",
   terminalScreenReader: false,
   terminalCursorBlink: false,
@@ -549,6 +553,9 @@ export async function loadPreferences(): Promise<Preferences> {
     statusBarResourceUsage:
       get<boolean>(KEY_STATUS_BAR_RESOURCE_USAGE) ??
       DEFAULT_PREFERENCES.statusBarResourceUsage,
+    terminalPasteWithoutPrompt:
+      get<boolean>(KEY_TERMINAL_PASTE_WITHOUT_PROMPT) ??
+      DEFAULT_PREFERENCES.terminalPasteWithoutPrompt,
     terminalRenderer: coerceTerminalRenderer(get<string>(KEY_TERMINAL_RENDERER)),
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
@@ -857,6 +864,12 @@ export async function setStatusBarResourceUsage(value: boolean): Promise<void> {
   await writePref(KEY_STATUS_BAR_RESOURCE_USAGE, value);
 }
 
+export async function setTerminalPasteWithoutPrompt(
+  value: boolean,
+): Promise<void> {
+  await writePref(KEY_TERMINAL_PASTE_WITHOUT_PROMPT, value);
+}
+
 export async function setTerminalRenderer(
   value: TerminalRendererSetting,
 ): Promise<void> {
@@ -1070,6 +1083,7 @@ export async function onPreferencesChange(
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_STATUS_BAR_GIT_BRANCH]: "statusBarGitBranch",
     [KEY_STATUS_BAR_RESOURCE_USAGE]: "statusBarResourceUsage",
+    [KEY_TERMINAL_PASTE_WITHOUT_PROMPT]: "terminalPasteWithoutPrompt",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",

@@ -20,7 +20,7 @@ const RELEASE = "\x1b[118;5:3u";
 
 type Extra = Pick<
   ConstructorParameters<typeof GhosttyInputController>[0],
-  "onPasteImage" | "agentActive"
+  "onPasteImage" | "agentActive" | "nativePaste"
 >;
 
 function harness(flags: number, extra: Extra = {}) {
@@ -301,5 +301,31 @@ describe("an image on the clipboard", () => {
     expect(onPasteImage).not.toHaveBeenCalled();
     expect(sent()).toEqual(["echo hi"]);
     controller.dispose();
+  });
+});
+
+describe("a browser on /app pastes with the browser's own paste", () => {
+  it("leaves Ctrl+V to the browser and sends the pasted text, with no clipboard read", async () => {
+    const read = vi.fn();
+    clipboard.resolve = read;
+    const { controller, input, key, sent } = harness(0, {
+      nativePaste: () => true,
+    });
+    try {
+      expect(key("keydown")).toBe(true);
+      expect(clipboard.resolve).toBe(read);
+      input.dispatchEvent(
+        Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+          clipboardData: {
+            getData: (type: string) => (type === "text/plain" ? "ls -la" : ""),
+            items: [],
+          },
+        }),
+      );
+      await settle();
+      expect(sent()).toEqual(["ls -la"]);
+    } finally {
+      controller.dispose();
+    }
   });
 });

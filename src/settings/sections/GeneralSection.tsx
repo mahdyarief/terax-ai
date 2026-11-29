@@ -29,6 +29,7 @@ import {
   setRestoreWindowState,
   setShowHidden,
   setTerminalCursorBlink,
+  setTerminalPasteWithoutPrompt,
   setTerminalCursorStyle,
   setTerminalFontFamily,
   setTerminalFontSize,
@@ -119,6 +120,9 @@ export function GeneralSection() {
     (s) => s.terminalScreenReader,
   );
   const terminalCursorBlink = usePreferencesStore((s) => s.terminalCursorBlink);
+  const terminalPasteWithoutPrompt = usePreferencesStore(
+    (s) => s.terminalPasteWithoutPrompt,
+  );
   const terminalCursorStyle = usePreferencesStore((s) => s.terminalCursorStyle);
   const terminalFontFamily = usePreferencesStore((s) => s.terminalFontFamily);
   const terminalFontWeight = usePreferencesStore((s) => s.terminalFontWeight);
@@ -314,6 +318,15 @@ export function GeneralSection() {
           <Switch
             checked={terminalScreenReader}
             onCheckedChange={(value) => void setTerminalScreenReader(value)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Paste into the terminal without a prompt"
+          description="In a browser on /app, Ctrl+V and Cmd+V use the browser's own paste, so the text lands in the terminal at once. Off, Terax reads the clipboard itself, which asks for permission, or over plain HTTP opens a box to paste into."
+        >
+          <Switch
+            checked={terminalPasteWithoutPrompt}
+            onCheckedChange={(v) => void setTerminalPasteWithoutPrompt(v)}
           />
         </SettingRow>
         <SettingRow

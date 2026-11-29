@@ -19,6 +19,7 @@ import {
   symbolFontEpoch,
 } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import type { TerminalBackendKind } from "@/modules/terminal/backend/contracts";
 import { setLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
 import { PtyResizeDelivery } from "@/modules/terminal/lib/ptyResizeDelivery";
@@ -1052,6 +1053,9 @@ function createGhosttyInput(
     },
     onText: insertPromptText,
     onPaste: insertPromptText,
+    nativePaste: () =>
+      isRemoteRuntime() &&
+      usePreferencesStore.getState().terminalPasteWithoutPrompt,
     agentActive: () => !!session.pty && isAgentActivePty(session.pty.id),
     onPasteImage: () =>
       pasteClipboardImage(session.workspace ?? currentWorkspaceEnv(), () =>

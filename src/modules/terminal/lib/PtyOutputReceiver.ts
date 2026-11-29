@@ -95,6 +95,11 @@ export class PtyOutputReceiver {
     this.queue.length = 0;
     this.setStatus("failed");
     console.error("[terax] PTY output delivery paused:", error);
+    // The console is gone once the window reloads; Terax.log keeps the cause.
+    const reason = error instanceof Error ? error.message : String(error);
+    void import("@tauri-apps/plugin-log")
+      .then(({ warn }) => warn(`pty output failed: ${reason}`))
+      .catch(() => {});
   }
 
   diagnostics() {
