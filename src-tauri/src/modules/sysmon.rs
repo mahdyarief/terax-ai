@@ -1,13 +1,15 @@
 //! Host resource usage for the status bar: CPU, memory, Terax's own memory
-//! (the app and every process it started, such as shells and their jobs) and
-//! the load average. A browser on `/app` reads it through the relay, so it
+//! (the app and every process it started, such as shells and their jobs),
+//! the load average, the disks, and on request the size of one folder. A browser on `/app` reads it through the relay, so it
 //! shows the host machine, not the browser's.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{DiskRefreshKind, Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// Keeps one `System` between calls: CPU usage is the change since the
 /// previous refresh, so a fresh one would always read 0 %.
@@ -44,6 +46,77 @@ pub struct ResourceUsage {
     pub cpu_count: usize,
     /// The machine's name, so a browser on /app sees which host it reads.
     pub host_name: Option<String>,
+    /// Every real disk, largest mount first; empty where none can be read.
+    pub disks: Vec<DiskInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskInfo {
+    /// Where it is mounted: `/`, `/home`, `C:\`.
+    pub mount_point: String,
+    /// The device or volume label: `/dev/sda2`, `Local Disk`.
+    pub name: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+    pub removable: bool,
+}
+
+/// One row per disk worth showing, from (name, mount, file system, total,
+/// available, removable). Pseudo and image file systems (snap's squashfs,
+/// overlays, RAM disks) and empty ones are dropped; a device mounted twice
+/// (bind mounts) keeps its shortest mount point.
+pub(crate) fn real_disks(
+    raw: impl IntoIterator<Item = (String, String, String, u64, u64, bool)>,
+) -> Vec<DiskInfo> {
+    const PSEUDO: [&str; 8] = [
+        "squashfs", "overlay", "tmpfs", "devtmpfs", "ramfs", "efivarfs", "proc", "sysfs",
+    ];
+    let mut by_device: HashMap<String, DiskInfo> = HashMap::new();
+    for (name, mount_point, fs, total, available, removable) in raw {
+        if total == 0 || PSEUDO.contains(&fs.as_str()) || name.starts_with("/dev/loop") {
+            continue;
+        }
+        let disk = DiskInfo {
+            used_bytes: total.saturating_sub(available),
+            total_bytes: total,
+            removable,
+            // Unnamed volumes (common on Windows) are told apart by mount.
+            name: if name.is_empty() { mount_point.clone() } else { name },
+            mount_point,
+        };
+        match by_device.get(&disk.name) {
+            Some(kept) if kept.mount_point.len() <= disk.mount_point.len() => {}
+            _ => {
+                by_device.insert(disk.name.clone(), disk);
+            }
+        }
+    }
+    let mut disks: Vec<DiskInfo> = by_device.into_values().collect();
+    disks.sort_by(|a, b| {
+        b.total_bytes
+            .cmp(&a.total_bytes)
+            .then_with(|| a.mount_point.cmp(&b.mount_point))
+    });
+    disks
+}
+
+fn read_disks() -> Vec<DiskInfo> {
+    let Ok(disks) = Disks::new_with_refreshed_list_specifics(
+        DiskRefreshKind::nothing().with_storage(),
+    ) else {
+        return Vec::new();
+    };
+    real_disks(disks.iter().map(|disk| {
+        (
+            disk.name().to_string_lossy().into_owned(),
+            disk.mount_point().to_string_lossy().into_owned(),
+            disk.file_system().to_string_lossy().into_owned(),
+            disk.total_space(),
+            disk.available_space(),
+            disk.is_removable(),
+        )
+    }))
 }
 
 /// Resident memory of `root` and all its descendants. `processes` maps each
@@ -111,7 +184,82 @@ fn sample(system: &mut System) -> ResourceUsage {
         load1,
         cpu_count: system.cpus().len(),
         host_name: System::host_name().ok(),
+        disks: read_disks(),
     }
+}
+
+/// How long a folder may be walked before the answer is "at least this".
+const FOLDER_WALK_LIMIT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSize {
+    /// The files' sizes added up (their length, not blocks on disk).
+    pub bytes: u64,
+    pub files: u64,
+    pub folders: u64,
+    /// False when the walk ran out of time: the figures are a lower bound.
+    pub complete: bool,
+    /// Entries that could not be read (permissions); they count as nothing.
+    pub unreadable: u64,
+}
+
+/// Adds up everything below `root` without following symbolic links, so a
+/// link to `/` or a loop can't run away. Stops at `deadline`.
+pub(crate) fn folder_size(root: &Path, deadline: Instant) -> Result<FolderSize, String> {
+    let meta = std::fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("not a folder".to_string());
+    }
+    let mut size = FolderSize {
+        bytes: 0,
+        files: 0,
+        folders: 0,
+        complete: true,
+        unreadable: 0,
+    };
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if Instant::now() >= deadline {
+            size.complete = false;
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            size.unreadable += 1;
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                size.unreadable += 1;
+                continue;
+            };
+            // DirEntry::metadata does not follow links on any platform.
+            let Ok(meta) = entry.metadata() else {
+                size.unreadable += 1;
+                continue;
+            };
+            if meta.is_dir() {
+                size.folders += 1;
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                size.files += 1;
+                size.bytes += meta.len();
+            }
+        }
+    }
+    Ok(size)
+}
+
+/// The size of one folder on the host, for the status bar card. It walks the
+/// whole tree, so it runs on a blocking worker and gives up after
+/// `FOLDER_WALK_LIMIT` with what it has.
+#[tauri::command]
+pub async fn sys_folder_size(path: String) -> Result<FolderSize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        folder_size(Path::new(&path), Instant::now() + FOLDER_WALK_LIMIT)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// One reading of the host's resources. It walks every process, so it runs
@@ -168,6 +316,79 @@ mod tests {
         assert_eq!(tree_bytes(&table(&[(1, None, 9)]), 42), 0);
     }
 
+    fn raw(
+        name: &str,
+        mount: &str,
+        fs: &str,
+        total: u64,
+        available: u64,
+    ) -> (String, String, String, u64, u64, bool) {
+        (name.into(), mount.into(), fs.into(), total, available, false)
+    }
+
+    #[test]
+    fn lists_real_disks_largest_first_without_pseudo_ones() {
+        let disks = real_disks([
+            raw("/dev/mapper/root", "/", "ext4", 100, 40),
+            raw("/dev/mapper/home", "/home", "ext4", 800, 700),
+            raw("/dev/loop3", "/snap/core/1", "squashfs", 60, 0),
+            raw("tmpfs", "/run", "tmpfs", 8, 8),
+            raw("/dev/mapper/home", "/home/dy/bind", "ext4", 800, 700),
+            raw("", "D:\\", "NTFS", 50, 25),
+            raw("/dev/sdz", "/empty", "ext4", 0, 0),
+        ]);
+        let shown: Vec<(&str, u64, u64)> = disks
+            .iter()
+            .map(|d| (d.mount_point.as_str(), d.used_bytes, d.total_bytes))
+            .collect();
+        assert_eq!(
+            shown,
+            [("/home", 100, 800), ("/", 60, 100), ("D:\\", 25, 50)]
+        );
+        assert_eq!(disks[2].name, "D:\\", "an unnamed volume is named by its mount");
+    }
+
+    #[test]
+    fn a_folder_adds_up_its_files_at_every_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"12345").unwrap();
+        std::fs::create_dir_all(dir.path().join("sub/deeper")).unwrap();
+        std::fs::write(dir.path().join("sub/b.bin"), vec![0u8; 100]).unwrap();
+        std::fs::write(dir.path().join("sub/deeper/c"), b"xy").unwrap();
+        let size = folder_size(dir.path(), Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            size,
+            FolderSize { bytes: 107, files: 3, folders: 2, complete: true, unreadable: 0 }
+        );
+    }
+
+    #[test]
+    fn a_walk_out_of_time_says_its_figures_are_a_lower_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), b"1").unwrap();
+        let size = folder_size(dir.path(), Instant::now()).unwrap();
+        assert!(!size.complete);
+    }
+
+    #[test]
+    fn a_file_is_not_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"1").unwrap();
+        assert!(folder_size(&file, Instant::now() + Duration::from_secs(1)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), b"123").unwrap();
+        std::os::unix::fs::symlink("/", dir.path().join("root")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
+        let size = folder_size(dir.path(), Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!((size.bytes, size.files, size.folders), (3, 1, 0));
+    }
+
     #[test]
     fn a_reading_covers_this_process_and_the_host() {
         let state = SysMonState::default();
@@ -184,5 +405,7 @@ mod tests {
         if cfg!(windows) {
             assert!(usage.load1.is_none());
         }
+        assert!(!usage.disks.is_empty(), "the disk this test runs from");
+        assert!(usage.disks.iter().all(|d| d.used_bytes <= d.total_bytes));
     }
 }

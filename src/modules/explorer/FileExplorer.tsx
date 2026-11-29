@@ -62,6 +62,7 @@ import {
   downloadMenuItem,
   showsUploadItems,
 } from "./lib/transferMenu";
+import { focusedFolder, useExplorerFolder } from "./lib/explorerFolder";
 import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
 import { collectDropEntries } from "@/modules/web-remote/transfers/dropEntries";
@@ -319,6 +320,18 @@ export const FileExplorer = memo(
       tree.pendingCreate,
       lookupGitStatus,
     ]);
+
+    // The status bar's storage figures follow the folder the explorer is on.
+    const setExplorerFolder = useExplorerFolder((s) => s.setFolder);
+    useEffect(() => {
+      setExplorerFolder(
+        focusedFolder(rootPath, selectedPaths, (path) => {
+          const index = entryIndexByPath.get(path);
+          const row = index === undefined ? undefined : rows[index];
+          return row?.kind === "entry" && row.isDir;
+        }),
+      );
+    }, [rootPath, selectedPaths, rows, entryIndexByPath, setExplorerFolder]);
 
     const rowActions = useMemo<RowActions>(
       () => ({

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  diskFor,
+  type DiskInfo,
   formatBytes,
+  formatDisk,
+  formatFolderSize,
   formatResourceUsage,
   formatSize,
   type ResourceUsage,
@@ -17,7 +21,16 @@ const usage = (over: Partial<ResourceUsage> = {}): ResourceUsage => ({
   load1: 0.823,
   cpuCount: 8,
   hostName: "aspirexc",
+  disks: [],
   ...over,
+});
+
+const disk = (mountPoint: string, used: number, total: number): DiskInfo => ({
+  mountPoint,
+  name: mountPoint,
+  usedBytes: used,
+  totalBytes: total,
+  removable: false,
 });
 
 describe("formatBytes", () => {
@@ -31,6 +44,75 @@ describe("formatBytes", () => {
   it("spells the unit out for the card", () => {
     expect(formatSize(340 * MIB)).toBe("340 MB");
     expect(formatSize(5.25 * GIB)).toBe("5.3 GB");
+  });
+
+  it("switches to T for disks of a terabyte and more", () => {
+    expect(formatBytes(1000 * GIB)).toBe("1.0T");
+    expect(formatBytes(1.86 * 1024 * GIB)).toBe("1.9T");
+    expect(formatBytes(12 * 1024 * GIB)).toBe("12T");
+    expect(formatSize(2 * 1024 * GIB)).toBe("2.0 TB");
+  });
+});
+
+describe("diskFor", () => {
+  const disks = [disk("/", 1, 2), disk("/home", 1, 2), disk("/home/dy/data", 1, 2)];
+
+  it("picks the disk with the longest mount point holding the path", () => {
+    expect(diskFor("/home/dy/code", disks)?.mountPoint).toBe("/home");
+    expect(diskFor("/home/dy/data/x", disks)?.mountPoint).toBe("/home/dy/data");
+    expect(diskFor("/home/dy/data", disks)?.mountPoint).toBe("/home/dy/data");
+    expect(diskFor("/etc", disks)?.mountPoint).toBe("/");
+  });
+
+  it("matches whole folder names, not prefixes", () => {
+    expect(diskFor("/homework", disks)?.mountPoint).toBe("/");
+  });
+
+  it("reads Windows drives without regard to case or slash direction", () => {
+    const win = [disk("C:\\", 1, 2), disk("D:\\", 1, 2)];
+    expect(diskFor("d:/Projects/x", win)?.mountPoint).toBe("D:\\");
+    expect(diskFor("C:\\Users\\me", win)?.mountPoint).toBe("C:\\");
+    expect(diskFor("E:\\x", win)).toBeNull();
+  });
+
+  it("has nothing for no path", () => {
+    expect(diskFor(null, disks)).toBeNull();
+  });
+});
+
+describe("formatDisk", () => {
+  it("labels used of total and grades how full it is", () => {
+    const shown = formatDisk(disk("/home", 120 * GIB, 800 * GIB));
+    expect(shown).toMatchObject({
+      label: "Disk 120/800G",
+      percent: 15,
+      level: "calm",
+      used: "120 GB",
+      total: "800 GB",
+    });
+    expect(formatDisk(disk("/", 75 * GIB, 100 * GIB)).level).toBe("warm");
+    expect(formatDisk(disk("/", 95 * GIB, 100 * GIB)).level).toBe("busy");
+    expect(formatDisk(disk("/", 0, 0)).percent).toBe(0);
+  });
+
+  it("keeps each figure's own unit when they differ", () => {
+    expect(formatDisk(disk("/", 500 * MIB, 1.8 * 1024 * GIB)).label).toBe(
+      "Disk 500M/1.8T",
+    );
+  });
+});
+
+describe("formatFolderSize", () => {
+  it("says how big a folder is and how much is in it", () => {
+    expect(
+      formatFolderSize({ bytes: 5.25 * GIB, files: 1200, folders: 30, complete: true, unreadable: 0 }),
+    ).toEqual({ size: "5.3 GB", detail: "1,200 files in 30 folders" });
+  });
+
+  it("marks a lower bound and what it could not read", () => {
+    expect(
+      formatFolderSize({ bytes: 340 * MIB, files: 1, folders: 1, complete: false, unreadable: 2 }),
+    ).toEqual({ size: "≥ 340 MB", detail: "1 file in 1 folder, still counting when it stopped, 2 unreadable" });
   });
 });
 

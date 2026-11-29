@@ -493,6 +493,7 @@ pub fn run() {
             pty::pty_list_shells,
             pty::pty_instance_id,
             modules::sysmon::sys_resource_usage,
+            modules::sysmon::sys_folder_size,
             fs::tree::list_subdirs,
             fs::tree::fs_read_dir,
             fs::file::fs_read_file,

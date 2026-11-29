@@ -59,7 +59,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "pty_instance_id" => Some(CommandClass::Read),
 
         // Host resource usage for the status bar.
-        "sys_resource_usage" => Some(CommandClass::Read),
+        "sys_resource_usage" | "sys_folder_size" => Some(CommandClass::Read),
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
             Some(CommandClass::Write)
         }
@@ -466,6 +466,7 @@ mod tests {
     #[test]
     fn a_browser_on_app_reads_the_hosts_resource_usage() {
         assert_eq!(class("sys_resource_usage"), Some(CommandClass::Read));
+        assert_eq!(class("sys_folder_size"), Some(CommandClass::Read));
         assert!(allowed("sys_resource_usage", true, Transport::PlainRemote));
     }
 }
