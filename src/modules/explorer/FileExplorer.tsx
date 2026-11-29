@@ -32,6 +32,7 @@ import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { downloadPaths } from "@/modules/web-remote/transfers/download";
+import { toast } from "sonner";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import {
   EntryRow,
@@ -1123,6 +1124,10 @@ export const FileExplorer = memo(
                         void downloadPaths(
                           [...selectedPathsRef.current],
                           currentWorkspaceEnv(),
+                        ).catch((error) =>
+                          toast.error("Couldn't start the download", {
+                            description: String(error),
+                          }),
                         )
                       }
                     >
@@ -1237,6 +1242,10 @@ export const FileExplorer = memo(
                         void downloadPaths(
                           [menuTarget.path],
                           currentWorkspaceEnv(),
+                        ).catch((error) =>
+                          toast.error("Couldn't start the download", {
+                            description: String(error),
+                          }),
                         )
                       }
                     >
