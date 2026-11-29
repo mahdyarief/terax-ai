@@ -39,22 +39,9 @@
         #boot-loading, #boot-loading .spinner { animation: none; }
       }
     </style>
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem("terax-ui-theme-shadow");
-          var resolved =
-            t === "light" || t === "dark"
-              ? t
-              : window.matchMedia("(prefers-color-scheme: dark)").matches
-                ? "dark"
-                : "light";
-          document.documentElement.classList.add(resolved);
-          document.documentElement.style.backgroundColor =
-            resolved === "dark" ? "#141414" : "#ffffff";
-        } catch (e) {}
-      })();
-    </script>
+    <!-- External, not inline: the /app CSP refuses inline scripts, and an
+         inline one there left the boot screen on the system colours. -->
+    <script src="/theme-boot.js"></script>
   </head>
 
   <body>

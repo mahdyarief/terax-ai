@@ -13,9 +13,10 @@ pub const MONITOR_PATH: &str = "/monitor";
 /// Hashed build output; everything else is not served.
 pub const ASSETS_PREFIX: &str = "/assets/";
 /// Files from Vite's `public/` that the app loads by an absolute path (the
-/// block watermark's logo, the notification sound). Listed one by one so the
+/// block watermark's logo, the notification sound, the boot screen's theme
+/// pick, which can't be inline under the CSP). Listed one by one so the
 /// relay page, the settings page and the desktop index stay unreachable.
-const PUBLIC_FILES: [&str; 2] = ["logo.png", "notification.mp3"];
+const PUBLIC_FILES: [&str; 3] = ["logo.png", "notification.mp3", "theme-boot.js"];
 /// Third-party notices, also from `public/`: one level, plain names only.
 const LICENSES_PREFIX: &str = "/licenses/";
 
@@ -272,6 +273,7 @@ mod tests {
     fn the_listed_public_files_are_served_and_nothing_else_at_the_root() {
         assert_eq!(asset_key("/logo.png"), Some("logo.png".into()));
         assert_eq!(asset_key("/notification.mp3"), Some("notification.mp3".into()));
+        assert_eq!(asset_key("/theme-boot.js"), Some("theme-boot.js".into()));
         assert_eq!(
             asset_key("/licenses/terminal-symbols.txt"),
             Some("licenses/terminal-symbols.txt".into())
