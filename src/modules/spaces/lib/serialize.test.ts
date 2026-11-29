@@ -394,4 +394,40 @@ describe("persisted leaf PTY ids", () => {
     expect(saved.tree.children[0]).toMatchObject({ ptyId: 41, ptyInstance: "inst-a" });
     expect(saved.tree.children[1]).toMatchObject({ ptyId: 42, ptyInstance: "inst-a" });
   });
+
+  it("records a handed-over shell whose terminal has not started yet", () => {
+    // A tab adopted in a handoff owns its PTY before its terminal mounts and
+    // starts a session, so the session knows no PTY yet. Without the id a
+    // rescue cannot match the leaf and spawns a duplicate shell.
+    const tab = term({
+      paneTree: {
+        kind: "leaf",
+        id: 2,
+        cwd: "/a",
+        ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
+      },
+    });
+    const [saved] = serializeTabs([tab], {
+      ptyIdForLeaf: () => null,
+      ptyInstance: "inst-a",
+    }) as Extract<SerializedTab, { kind: "terminal" }>[];
+    expect(saved.tree).toMatchObject({ ptyId: 41, ptyInstance: "inst-a" });
+    expect(JSON.stringify(saved)).not.toContain("ptyAttachment");
+  });
+
+  it("prefers the running session's shell over the handoff's", () => {
+    const tab = term({
+      paneTree: {
+        kind: "leaf",
+        id: 2,
+        cwd: "/a",
+        ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
+      },
+    });
+    const [saved] = serializeTabs([tab], {
+      ptyIdForLeaf: () => 57,
+      ptyInstance: "inst-a",
+    }) as Extract<SerializedTab, { kind: "terminal" }>[];
+    expect(saved.tree).toMatchObject({ ptyId: 57 });
+  });
 });

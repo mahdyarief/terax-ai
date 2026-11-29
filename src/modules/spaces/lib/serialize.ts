@@ -105,7 +105,13 @@ function serializeNode(
     // a PTY it no longer owns. `stampHandoffAttachments` sets it fresh. The
     // persisted `ptyId` is different: it says which shell to *rescue* when the
     // page that owned it goes away, and the restore still spawns a fresh one.
-    const ptyId = pty ? pty.ptyIdForLeaf(node.id) : null;
+    // A leaf adopted in a handoff owns its PTY before its terminal mounts, so
+    // until the session starts only the attachment names the shell. Ids are
+    // never reused within a process, and a rescue only claims frozen ids, so
+    // an attachment whose shell has since exited claims nothing.
+    const ptyId = pty
+      ? (pty.ptyIdForLeaf(node.id) ?? node.ptyAttachment?.ptyId ?? null)
+      : null;
     return {
       kind: "leaf",
       ...(node.cwd !== undefined && { cwd: node.cwd }),
