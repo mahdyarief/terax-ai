@@ -4,6 +4,7 @@ import {
   fetchRetryingRateLimit,
   type RemoteSessionState,
 } from "./internals";
+import { createSessionRecovery } from "./sessionRecovery";
 
 const BANNER_ID = "terax-remote-reconnect-banner";
 const SUPERSEDED_ID = "terax-remote-superseded";
@@ -14,9 +15,18 @@ const sessionPromise = new Promise<RemoteSessionState>((resolve) => {
   resolveSession = resolve;
 });
 
+// The session is gone (a restart of terax-remote, or it expired while the
+// laptop slept): wait for the server, then reload into a new one.
+const recovery = createSessionRecovery({});
+function recoverSession(): void {
+  setReconnectBanner(true);
+  void recovery.recover();
+}
+
 const { tauriInternals, eventPluginInternals } = createTauriInternals({
   getSession: () => currentSession,
   waitForSession: () => sessionPromise,
+  onSessionLost: recoverSession,
 });
 
 (globalThis as { __TERAX_REMOTE__?: boolean }).__TERAX_REMOTE__ = true;
@@ -42,7 +52,24 @@ function setReconnectBanner(visible: boolean): void {
   if (existing || !document.body) return;
   const banner = document.createElement("div");
   banner.id = BANNER_ID;
-  banner.textContent = "Reconnecting to Terax...";
+  const label = document.createElement("span");
+  label.textContent = "Reconnecting to Terax...";
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.textContent = "Reload now";
+  Object.assign(reload.style, {
+    marginLeft: "10px",
+    padding: "2px 8px",
+    borderRadius: "4px",
+    border: "0",
+    background: "#fff",
+    color: "#111",
+    fontSize: "11px",
+    fontWeight: "600",
+    cursor: "pointer",
+  });
+  reload.addEventListener("click", () => window.location.reload());
+  banner.append(label, reload);
   Object.assign(banner.style, {
     position: "fixed",
     top: "8px",
@@ -161,6 +188,7 @@ async function bootstrap(): Promise<void> {
       // Stop here: reconnecting would open a session and take it back.
       // "Use it here" reloads, which opens a new session and takes over.
       source.close();
+      recovery.stop();
       showSupersededNotice();
       if (!opened) {
         opened = true;
@@ -168,7 +196,16 @@ async function bootstrap(): Promise<void> {
       }
     });
     source.onerror = () => {
-      if (opened) {
+      // CONNECTING: the browser retries by itself (the server is unreachable).
+      // CLOSED: the server refused the stream, which for a page that was
+      // connected means its session is gone. The browser never retries that.
+      if (source.readyState === EventSource.CLOSED) {
+        if (!opened) {
+          opened = true;
+          resolve();
+        }
+        recoverSession();
+      } else if (opened) {
         setReconnectBanner(true);
       } else {
         opened = true;

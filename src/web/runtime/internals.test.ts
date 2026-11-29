@@ -114,6 +114,27 @@ describe("createTauriInternals", () => {
     expect(waited).toBeLessThan(15_000);
   });
 
+  it("reports a command refused for a lost session, and nothing else", async () => {
+    const answers = [
+      new Response("Session not found.", { status: 404 }),
+      new Response("No such file.", { status: 404 }),
+    ];
+    const fetchFn = vi.fn(async () => answers.shift() as Response);
+    const onSessionLost = vi.fn();
+    const { tauriInternals } = createTauriInternals({
+      getSession: () => ({ id: "sess-1", label: "remote-0" }),
+      waitForSession: async () => ({ id: "sess-1", label: "remote-0" }),
+      fetchFn: fetchFn as unknown as typeof fetch,
+      onSessionLost,
+    });
+    await expect(tauriInternals.invoke("pty_list_shells", {})).rejects.toThrow(
+      "Session not found.",
+    );
+    expect(onSessionLost).toHaveBeenCalledTimes(1);
+    await expect(tauriInternals.invoke("fs_read_file", {})).rejects.toThrow();
+    expect(onSessionLost).toHaveBeenCalledTimes(1);
+  });
+
   it("lets the session bootstrap retry the rate limit too", async () => {
     // A reload right after a burst (boot, then a new tab) had its new session
     // refused, and the page waited on a session that never came.

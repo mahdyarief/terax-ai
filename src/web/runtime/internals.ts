@@ -1,3 +1,4 @@
+import { isSessionLost } from "./sessionRecovery";
 export interface RemoteSessionState {
   id: string;
   label: string;
@@ -113,6 +114,8 @@ export function createTauriInternals(options: {
   fetchFn?: typeof fetch;
   /** Waits between rate-limit retries; injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** A command was refused because this page's session no longer exists. */
+  onSessionLost?: () => void;
 }): {
   tauriInternals: TauriInternalsLike;
   eventPluginInternals: TauriEventPluginInternalsLike;
@@ -266,7 +269,9 @@ export function createTauriInternals(options: {
       if (contentType.includes("application/json")) {
         throw await response.json();
       }
-      throw new Error(await response.text());
+      const text = await response.text();
+      if (isSessionLost(response.status, text)) options.onSessionLost?.();
+      throw new Error(text);
     }
     if (contentType.includes("application/octet-stream")) {
       return response.arrayBuffer();
