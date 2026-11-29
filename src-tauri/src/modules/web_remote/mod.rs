@@ -252,7 +252,6 @@ pub async fn start_listener(
     }
     app::transfers::spawn_sweeper(
         transfers.clone(),
-        relay.clone(),
         state.devices(),
         stopped.clone(),
     );

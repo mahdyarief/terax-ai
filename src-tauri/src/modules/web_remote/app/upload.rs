@@ -129,7 +129,6 @@ struct Staged {
 
 struct Upload {
     device: String,
-    session: String,
     dest_dir: String,
     workspace: WorkspaceEnv,
     conflict: Conflict,
@@ -269,7 +268,6 @@ impl UploadState {
             upload_id.clone(),
             Upload {
                 device: owner.device,
-                session: owner.session,
                 dest_dir,
                 workspace: request.workspace,
                 conflict: request.conflict,
@@ -461,14 +459,17 @@ impl UploadState {
     }
 
     /// Drops uploads idle past the timeout (and any session `keep` refuses).
-    pub fn sweep(&self, now: Instant, keep_session: &(dyn Fn(&str) -> bool + Sync)) {
+    /// Drops uploads idle for `UPLOAD_IDLE_TIMEOUT`. An upload belongs to its
+    /// device, not to the page that began it: a second /app tab replaces the
+    /// device's page session, and that must not cancel a running upload.
+    /// A device losing its `app` grant is handled by the caller.
+    pub fn sweep(&self, now: Instant) {
         let removed: Vec<Upload> = {
             let mut guard = self.uploads.lock().unwrap();
             let ids: Vec<String> = guard
                 .iter()
                 .filter(|(_, upload)| {
                     now.saturating_duration_since(upload.last_seen) >= UPLOAD_IDLE_TIMEOUT
-                        || !keep_session(&upload.session)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -1612,13 +1613,13 @@ mod tests {
                 now,
             )
             .unwrap();
-        fixture.state.sweep(now + UPLOAD_IDLE_TIMEOUT, &|_| true);
+        fixture.state.sweep(now + UPLOAD_IDLE_TIMEOUT);
         assert!(!stored_path_exists(&fixture, &second.upload_id));
         assert_eq!(fixture.state.len(), 0);
     }
 
     #[test]
-    fn sweeping_drops_uploads_whose_session_ended() {
+    fn an_upload_outlives_its_page_session() {
         let fixture = fixture();
         let now = Instant::now();
         let begun = fixture
@@ -1629,9 +1630,15 @@ mod tests {
                 now,
             )
             .unwrap();
-        fixture.state.sweep(now, &|session| session != "sess-1");
-        assert_eq!(fixture.state.len(), 0);
-        assert!(!stored_path_exists(&fixture, &begun.upload_id));
+        // The page that began it is gone (another tab replaced its session);
+        // only idleness ends an upload.
+        fixture.state.sweep(now + Duration::from_secs(60));
+        assert_eq!(fixture.state.len(), 1);
+        fixture
+            .state
+            .write_chunk(&begun.upload_id, "dev-1", 0, 0, b"x", now)
+            .unwrap();
+        fixture.state.finish(&begun.upload_id, "dev-1").unwrap();
     }
 
     #[test]

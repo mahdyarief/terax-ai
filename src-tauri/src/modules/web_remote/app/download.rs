@@ -635,15 +635,9 @@ pub(crate) async fn handle_get(deps: &Deps, request: Request<Incoming>) -> Respo
     else {
         return secure(text(StatusCode::NOT_FOUND, "Download not found."));
     };
-    let Some(relay) = &deps.relay else {
-        return secure(text(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Relay sessions are unavailable.",
-        ));
-    };
-    if relay.lookup(&grant.session, &caller.id).is_none() {
-        return secure(text(StatusCode::NOT_FOUND, "Download not found."));
-    }
+    // The token is bound to its device, and the device's `app` grant was
+    // checked above. Not to the page session: the browser's download outlives
+    // the page, and a second /app tab replaces the session of the first.
     match grant.kind {
         DownloadKind::File => file_response(&grant, request.headers().get(RANGE), head),
         DownloadKind::Zip => zip_response(grant, head),
@@ -862,6 +856,7 @@ mod http_tests {
         _staging: tempfile::TempDir,
         downloads: Arc<DownloadGrants>,
         devices: Arc<DeviceStore>,
+        relay: Arc<SessionManager>,
     }
 
     async fn harness() -> Harness {
@@ -900,7 +895,7 @@ mod http_tests {
             limits: Arc::new(StreamLimits::default()),
             events: Arc::new(NoEvents),
             https: false,
-            relay: Some(relay),
+            relay: Some(relay.clone()),
             schemes: None,
             ports: None,
             audit: None,
@@ -921,6 +916,7 @@ mod http_tests {
             _staging: staging,
             downloads,
             devices,
+            relay,
         }
     }
 
@@ -1067,6 +1063,24 @@ mod http_tests {
             .header("content-disposition")
             .unwrap_or_default()
             .contains("filename=\"answer.ts\""));
+    }
+
+    #[tokio::test]
+    async fn a_download_survives_a_second_tab_replacing_the_page_session() {
+        let h = harness().await;
+        let (_dir, path) = temp_file("big.bin", b"0123456789");
+        let info = h.grant(&[path]);
+        // A second /app tab on the same device replaces the first's session.
+        let second = h.relay.create_or_reuse(&h.device, None).await.unwrap();
+        assert_ne!(second.id, h.session);
+        assert!(h.relay.lookup(&h.session, &h.device).is_none());
+
+        let url = format!("/api/app/download/{}/big.bin", info.token);
+        let reply = h.get(&url, &h.token, &[("Range", "bytes=0-4")]).await;
+        assert_eq!(reply.status, 206, "{}", reply.headers);
+        let resumed = h.get(&url, &h.token, &[("Range", "bytes=5-9")]).await;
+        assert_eq!(resumed.status, 206);
+        assert_eq!(resumed.body, b"56789");
     }
 
     #[tokio::test]

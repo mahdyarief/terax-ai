@@ -12,7 +12,6 @@ use tokio::sync::watch;
 
 use super::audit::RateLimiter;
 use super::download::DownloadGrants;
-use super::sessions::SessionManager;
 use super::upload::UploadState;
 use crate::modules::web_remote::devices::DeviceStore;
 
@@ -43,12 +42,12 @@ impl Transfers {
     }
 }
 
-/// Every minute: drop uploads idle past the timeout or whose session ended,
-/// and abort the uploads of a device that lost its `app` grant. The listener
+/// Every minute: drop uploads idle past the timeout, and abort the uploads of
+/// a device that lost its `app` grant. A page session ending does not end an
+/// upload: a second /app tab replaces the first one's session. The listener
 /// stop clears every staging folder.
 pub fn spawn_sweeper(
     transfers: Arc<Transfers>,
-    sessions: Arc<SessionManager>,
     devices: Arc<DeviceStore>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -58,9 +57,7 @@ pub fn spawn_sweeper(
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    transfers
-                        .uploads
-                        .sweep(Instant::now(), &|session| sessions.has_session(session));
+                    transfers.uploads.sweep(Instant::now());
                     for device in transfers.uploads.devices() {
                         if !devices.has_app(&device) {
                             transfers.uploads.abort_device(&device);
