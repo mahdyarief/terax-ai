@@ -1,6 +1,6 @@
 # Web-app file transfers: upload files and folders, download files and folders (zip)
 
-**Status (2026-11-29):** Phase 1 and 2 implemented (bf1faba…cbce084), reviewed (fixes 7e8aad3, c094be5, 10bf3a9, cd72a2d) and stage E run on aspirexc: 8 of 8 scenarios pass (results under Stage E). Follow-up on the user's word: a started single-file download can resume for 1 hour (D3 amended).
+**Status (2026-11-29):** Phase 1 and 2 implemented (bf1faba…cbce084), reviewed (fixes 7e8aad3, c094be5, 10bf3a9, cd72a2d) and stage E run on aspirexc: 8 of 8 scenarios pass (results under Stage E). Follow-ups on the user's word, deployed in c851567: a started single-file download can resume for 1 hour (D3 amended, b31bd07), and transfers belong to the device, not the page session, so a second /app tab no longer cancels them (c851567, checked live).
 
 ## Goal
 
