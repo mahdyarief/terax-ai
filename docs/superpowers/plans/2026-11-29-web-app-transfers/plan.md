@@ -1,6 +1,6 @@
 # Web-app file transfers: upload files and folders, download files and folders (zip)
 
-**Status (2026-11-29):** Plan approved, decisions D1–D4 settled (the user took every recommendation). Nothing implemented yet. Executor prompt: `agent-prompt.md`.
+**Status (2026-11-29):** Plan approved, decisions D1–D4 settled (the user took every recommendation). Nothing implemented yet. One executor agent implements Phase 1 (upload) then Phase 2 (download), unit- and integration-tested only (`agent-prompt.md`). The reviewer then reviews and runs stage E (end-to-end) once.
 
 ## Goal
 
@@ -240,148 +240,309 @@ rate-limited per command.
 
 ## Tasks
 
-Each task: tests first (red), implement (green), `trail check`, commit and
-push on `dydev`. Rust tests run with `cargo test --lib -q -- <filter>`; never
-`cargo fmt`. TS tests run with `pnpm exec vitest run <path>`. Never
-`biome format --write` existing files; keep CRLF.
+The work is split into two phases. **The executor agent implements both,
+in order, and does no live testing**: no deploy, no service restarts, no
+browser. It proves each task with unit and integration tests on this
+machine (and on aspirexc for unix-only Rust tests). After Phase 2 the
+reviewer reviews every commit, deploys once, and runs the end-to-end
+checks (stage E below).
 
-### Task 1: Rust: safe relative upload paths
+Rules for every task:
+- Tests first (RED), then the code (GREEN).
+- Then `trail check`, then commit and push on `dydev`.
+- Update the **Status** line at the top of this plan in the same commit.
+- Rust tests: `cargo test --lib -q -- <filter>`. Never `cargo fmt`.
+- TS tests: `pnpm exec vitest run <path>`. Never `biome format --write`
+  existing files. Keep CRLF.
 
-- `src-tauri/src/modules/fs/upload_path.rs` (new):
+---
+
+## Phase 1: upload files and folders
+
+At the end of Phase 1, a browser on `/app`:
+- drops files or folders onto any explorer folder, or uses
+  "Upload files…" / "Upload folder…";
+- sees progress and can cancel;
+- the tree lands atomically on the host, any size, never overwriting.
+
+### Task 1.1: Rust: safe relative upload paths
+
+- `src-tauri/src/modules/fs/upload_path.rs` (new), registered in
+  `fs/mod.rs`:
   - `pub fn checked_relative(path: &str, windows_rules: bool) -> Result<Vec<String>, String>`;
   - `pub fn staging_join(root: &Path, segments: &[String]) -> PathBuf`.
 - Tests:
   - `a/b/c.txt` passes;
-  - `../x`, `/etc/passwd`, `a//b`, `a/./b`, `C:\x`, `a\0b`, a 256-byte
-    segment, `CON.txt` and `name.` (Windows rules) all fail;
+  - these fail: `""`, `../x`, `/etc/passwd`, `a//b`, `a/./b`, `C:\x`,
+    `a\0b`, a 256-byte segment;
+  - with Windows rules, `CON.txt`, `com1`, `name.` and `name ` also fail;
   - a valid path joined under a temp root stays under it.
-- `validate_upload_name` becomes a call to it with one segment, so existing
-  tests keep passing.
+- `validate_upload_name` calls `checked_relative` with one segment.
+  Existing `upload_file` tests keep passing.
 
-### Task 2: Rust: upload sessions (staging, chunks, finish, abort, sweep)
+### Task 1.2: Rust: upload sessions (staging, chunks, finish, abort, sweep)
 
-- `src-tauri/src/modules/web_remote/app/upload.rs` (new): `UploadState`, a
-  map of id → `Upload { device, session, dest_dir, workspace, conflict,
-  files: Vec<Staged { rel, size, received, file: File }>, dirs, last_seen }`.
-- Pure core functions with unit tests and no HTTP:
-  - `begin`: limits, path checks, free-space check;
-  - `write_chunk`: offset rules, 409 handling, size overflow;
-  - `finish`: incomplete files are refused; on success, import with
-    rename/fail;
-  - `abort`; `sweep(now)`.
-- Tests:
-  - two files and an empty dir upload, then import into a temp workspace;
-    a clash gives "name copy";
-  - a chunk at a wrong offset gets 409 with the right `received`;
+- `src-tauri/src/modules/web_remote/app/upload.rs` (new): `UploadState`,
+  a `Mutex` map of id → `Upload { device, session, dest_dir, workspace,
+  conflict, files: Vec<Staged { segments, size, received }>, dirs,
+  staging_root, last_seen }`.
+- Staging root: `<app cache dir>/web-uploads/<uploadId>/`.
+  Ids: 128-bit random hex.
+- The constants from D3 live here: `MAX_UPLOAD_TOTAL_BYTES`,
+  `MAX_UPLOAD_FILES`, `UPLOAD_CHUNK_BYTES`, `UPLOAD_IDLE_TIMEOUT`.
+- Pure core, no HTTP, each unit-tested:
+  - **`begin(req, owner, now)`:** checks every path (1.1), the limits, and
+    `resolve_authorized_root(dest_dir)`. It checks free space on the
+    staging disk is at least the total plus 64 MiB, then creates the
+    staging dirs and empty files.
+  - **`write_chunk(id, owner, file_index, offset, bytes, now)`:**
+    - the offset must equal `received`; otherwise `Conflict { received }`;
+    - `offset + len` must not exceed `size`.
+    - It appends, then fsyncs on the last chunk of a file.
+  - **`finish(id, owner)`:**
+    - every file must be complete, and `dest_dir` is re-authorized;
+    - then `Workspace::import(staging/<top>, dest_dir, conflict == Rename)`
+      for each top-level entry, and `note_changed_in`;
+    - it returns the final names, then removes the staging folder.
+  - **`abort(id, owner)`:** removes the staging folder.
+  - **`sweep(now)`:** removes uploads idle past the timeout.
+  - **`clear_all()`:** used at service start and listener stop. It also
+    deletes any leftover `web-uploads/*` from a previous run.
+- Tests, each on a temp workspace:
+  - two files and an empty dir upload, then import;
+  - a clash gives "name copy" and the original is unchanged;
+  - a wrong offset gets `Conflict` with the right `received`;
   - an over-size chunk is refused;
   - an incomplete `finish` is refused;
-  - `abort` and `sweep` remove the staging folder;
-  - another device's id is refused.
+  - `abort` and `sweep` remove staging;
+  - another device's or session's id is refused;
+  - more than `MAX_UPLOAD_FILES` files, or more than the total, is refused
+    at `begin`;
+  - `clear_all` removes a leftover folder.
 
-### Task 3: Rust: upload routes behind the `/api/app` gate
+### Task 1.3: Rust: upload routes behind the `/api/app` gate
 
-- `server.rs`: route `/api/app/upload` and `/api/app/upload/*` to `upload.rs`
-  handlers. Reuse the session, device and grant checks of `handle_invoke`,
-  extracted into a shared `authorize_app_request(deps, &request, class)`.
-- The chunk body is read with `Limited::new(body, chunk_size)`.
-- Transfers use their own limiter (for example 64 chunk requests per 10 s per
-  device), not the command limiter.
-- Policy: add a `Transfer` entry to the policy tests, or document that the
-  upload routes check `CommandClass::Write`. Add a policy test that a
-  device without the `app` grant cannot begin an upload.
-- Live-style test in `live_tests.rs`: begin → two chunks → finish over real
-  HTTP on a loopback port, then check the file.
-
-### Task 4: Rust: download grant and streamed responses
-
-- `fs_download_grant` command (class `Read`, registered in `lib.rs`,
-  classified in `policy.rs`). Paths are confined with the same checks as
-  `asset_grant`.
-- `GET /api/app/download/<token>/<name>`:
-  - **file:** stream with `Workspace::read` in 256 KiB slices over a bounded
-    channel; Range → 206; HEAD.
-  - **zip:** a blocking walker plus `ZipWriter::new_stream` writing into the
-    channel-backed `Write`; Zip64; store or deflate by extension;
-    `_errors.txt` for skipped files; symlinks skipped.
-- `content_disposition(name)` with an ASCII fallback plus `filename*`.
-  Replaces `attachment_filename` for the new route.
+- Extract the session, device, grant and policy-class checks of
+  `handle_invoke` into `authorize_app_request(deps, &request, class) ->
+  Result<Caller, Response>`. `handle_invoke` uses it; its tests stay green.
+- Routes in `server.rs`, all checked as `CommandClass::Write`:
+  - `POST /api/app/upload`;
+  - `PUT /api/app/upload/<id>?file=<i>&offset=<n>` (body read with
+    `Limited::new(body, UPLOAD_CHUNK_BYTES)`);
+  - `POST /api/app/upload/<id>/finish`;
+  - `DELETE /api/app/upload/<id>`.
+- **Transfer limiter** separate from the command limiter: 64 chunk requests
+  per 10 s per device. Add a test that chunk requests never touch the
+  command limiter's count.
+- The sweeper runs on the existing server tick, or a 60 s interval.
+  `clear_all` runs on listener start and stop, and session end aborts that
+  session's uploads.
 - Tests:
-  - the zip of a temp tree (nested dir, empty dir, a symlink pointing
-    outside the tree, an unreadable file) unzips to exactly the expected
-    entries plus `_errors.txt`;
-  - a 5 GiB sparse file gets a Zip64 entry (test marked `#[ignore]` if it
-    is slow);
-  - a Range on a file returns 206 with the right bytes;
-  - a token from another device is refused;
-  - the token expires.
+  - an integration test in `live_tests.rs` (loopback port, real HTTP):
+    begin → two chunks → finish, then the file is on disk with the right
+    bytes;
+  - a device without the `app` grant gets 403 on all four routes;
+  - a missing `X-Terax-Remote` or a wrong Origin gets 403;
+  - a chunk for another device's upload gets 404.
 
-### Task 5: TS: transfer client
+### Task 1.4: TS: upload client and dropped-folder reader
 
-- `src/modules/web-remote/transfers/upload.ts`:
-  - `planUpload(input)` turns `File[]` (picker) or entries (drop) into
-    `{ files: [{ path, size, blob }], dirs }`;
-  - `runUpload(plan, destDir, { onProgress, signal, fetch })` runs the
-    protocol: chunking, 2 chunks in flight, retry with backoff on network
-    errors and 429/503, resume from `received` on 409, `DELETE` on abort.
+- `src/modules/web-remote/transfers/uploadPlan.ts`:
+  - `planFromFiles(files: File[])` (picker; keeps `webkitRelativePath`);
+  - `planFromEntries(entries)` (drop).
+
+  Both return `{ files: [{ path, size, blob }], dirs: string[] }`.
 - `src/modules/web-remote/transfers/dropEntries.ts`:
-  `collectDropEntries(dataTransfer)` takes the entries synchronously, then
-  walks them with the `readEntries` loop.
-- `src/modules/web-remote/transfers/download.ts`: `downloadPaths(paths)`
-  calls `fs_download_grant`, then follows a hidden `<a download>`.
-- Tests (vitest, fake `fetch` and fake entries):
-  - a 20 MiB blob goes out in 3 chunks at the right offsets;
-  - a failed chunk is retried once;
-  - on a 409 the upload resumes at `received`;
-  - an abort sends `DELETE` and stops;
-  - a 250-entry folder read in 100-entry batches yields all 250;
-  - empty folders from a drop land in `dirs`;
-  - `webkitRelativePath` files keep their tree.
+  `collectDropEntries(dataTransfer)`.
+  - It calls `webkitGetAsEntry()` for every item **synchronously**, then
+    walks the entries.
+  - It loops `readEntries()` until an empty batch.
+- `src/modules/web-remote/transfers/upload.ts`:
+  `runUpload(plan, destDir, { workspace, onProgress, signal, fetch?, sleep? })`.
+  It runs the protocol:
+  - slices by `chunkSize` from `begin`, with 2 chunks in flight (files in
+    order);
+  - retries a network error, 429 or 503 with backoff (250 ms … 3 s,
+    6 tries);
+  - on 409, resumes at `received`;
+  - on abort, sends `DELETE` and rejects with `AbortError`;
+  - resolves with `finish`'s entries.
+- Tests (fake `fetch`, fake entries):
+  - a 20 MiB blob goes out in 3 chunks at offsets 0, 8, 16 MiB;
+  - a failed chunk is retried;
+  - after a 409 the upload resumes;
+  - an abort sends `DELETE`;
+  - 250 entries read in batches of 100 all arrive;
+  - empty dropped folders land in `dirs`;
+  - picker files keep their tree;
+  - progress is monotonic and ends at the total.
 
-### Task 6: TS: explorer UI and the transfers toast
+### Task 1.5: TS: explorer upload UI and the transfers toast
 
+- `src/modules/web-remote/transfers/TransferToast.tsx` plus a pure
+  `formatTransfer({ done, total, startedAt, now })`, which gives
+  `12.4 / 80 MB · 3.1 MB/s · 20 s left`.
+  - It shows a bar and **Cancel**.
+  - After `finish` it says where the entries landed.
+  - For an SSH workspace it says "Copying to <host>…" between the last
+    chunk and `finish`.
 - `FileExplorer.tsx`:
-  - replace the root-only drop with a drop on the folder under the pointer;
-  - add the context menu items (upload files, upload folder, download /
-    download as zip);
-  - add hidden `<input type="file" multiple>` and
-    `<input type="file" webkitdirectory>`.
-- `src/modules/web-remote/transfers/TransferToast.tsx`: progress, speed,
-  time left, cancel, and the clash choice when `conflict: "fail"`.
+  - The browser drop targets the folder under the pointer, with the
+    `dirAt` / `externalTargetDir` highlight, and uses `collectDropEntries`.
+  - Context menu items on a folder and on the empty area: **Upload files…**
+    and **Upload folder…** (shown only when `isRemoteRuntime()`). They use
+    hidden `<input type="file" multiple>` and
+    `<input type="file" webkitdirectory>`. The folder item's tooltip says
+    empty folders come only by drag and drop.
+  - After `finish`, it calls `tree.refresh(destDir)`.
 - A `beforeunload` guard while an upload runs.
-- Remove `fs_upload_file`'s browser use. Keep the command for a release,
-  then remove it in a follow-up.
-- Tests: the menu shows upload items only in the remote runtime; the toast
-  formats progress (`formatTransfer`, a pure function).
+- The browser no longer calls `fs_upload_file`. The command stays for now;
+  add a `// Deprecated: the browser uses /api/app/upload` comment.
+- Tests:
+  - `formatTransfer` covers progress, speed, ETA and zero cases;
+  - the upload menu items render only in the remote runtime;
+  - a drop on a subfolder row targets that folder.
 
-### Task 7: docs, learning, plan status
+### Task 1.6: Phase 1 wrap-up
 
-- Update this plan's status and save a learning on the staging-plus-import
-  design and the `readEntries` batch trap.
-- Note the `asset_type` media-only finding in that learning as the reason
-  downloads moved off the asset scheme.
+- Save the learning on the staging-then-`import` design: atomic folders,
+  "name copy", SSH for free, and why chunk requests have their own limiter.
+- Run every Rust test with a `web_remote`, `fs` or `upload` filter, and
+  every vitest under `src/modules/web-remote` and `src/modules/explorer`.
+- Status line: "Phase 1 done (commits …), Phase 2 next."
 
-### Task 8: live checks on aspirexc (fastmcp-browser in Brave, or Playwright)
+---
 
-Tell the user before restarting `terax-remote`; it closes its shells.
+## Phase 2: download files and folders (zip)
+
+At the end of Phase 2, any file downloads streamed, whatever its type. A
+folder or a multi-selection downloads as one streamed zip.
+
+### Task 2.1: Rust: download grant and streamed single-file download
+
+- Add the zip crate now (D1), from `src-tauri/`:
+
+      cargo add -p terax zip --no-default-features --features deflate-flate2
+
+  Read its `write.rs` before coding: the API changes between majors.
+- `src-tauri/src/modules/web_remote/app/download.rs` (new):
+  - `DownloadGrants`: token → `{ device, session, workspace, kind: File |
+    Zip, paths, name, expires }`;
+  - `DOWNLOAD_TOKEN_TTL = 60 s`.
+- Command `fs_download_grant { paths, workspace } -> { token, name, kind }`:
+  - class `Read`, registered in `lib.rs`, classified in `policy.rs`, with a
+    policy test;
+  - paths confined with the same checks as `asset_grant` (`readable_in`,
+    authorized roots, secret-path policy);
+  - one regular file → `File`; a folder or several paths → `Zip`.
+- `GET /api/app/download/<token>/<name>` (gate class `Read`):
+  - **File:** streamed in 256 KiB slices through a bounded channel into
+    the response `Body`. It sends `Content-Length`,
+    `Accept-Ranges: bytes`, answers Range with 206, and supports HEAD.
+  - The token is reusable until it expires, so the browser can resume;
+    `Zip` tokens are single-use.
+- `content_disposition(name)`: `attachment; filename="<ascii fallback>";
+  filename*=UTF-8''<pct-encoded>`.
+- Tests:
+  - the grant refuses a path outside the authorized roots and a
+    secret path;
+  - another device's token gets 404;
+  - an expired token gets 404;
+  - a `.ts` file (refused by today's `asset_type`) downloads;
+  - Range `bytes=5-9` gives 206 with those bytes;
+  - `content_disposition("Laporan Q3 — final.pdf")` has both forms.
+
+### Task 2.2: Rust: streamed folder zip
+
+- In `download.rs`, a blocking walker with `ZipWriter::new_stream` writing
+  into a channel-backed `Write` (8 slots of 256 KiB, so a slow browser
+  slows the walk).
+  - Entry names are relative, with `/` separators. Multi-select zips
+    prefix each top-level entry with its own name.
+  - Store for `zip gz tgz bz2 xz 7z rar png jpg jpeg gif webp mp4 mov webm
+    mp3 m4a pdf docx xlsx`; deflate for everything else.
+  - Zip64 when needed.
+  - Symlinks are skipped, never followed (D4).
+  - Unreadable files and files that change size mid-read go to a final
+    `_errors.txt`.
+  - It stops at `MAX_ZIP_ENTRIES` and notes it in `_errors.txt`.
+  - It stops promptly when the client disconnects (the channel send
+    fails).
+- Zip name:
+  - one folder `src` → `src.zip`;
+  - several items → `<common parent>.zip`, else `terax-download.zip`.
+- Tests:
+  - a temp tree with a nested dir, an empty dir, a symlink pointing out of
+    the tree and an unreadable file (unix: `chmod 000`, run on aspirexc)
+    unzips (read back with the same crate) to exactly the expected entries
+    plus `_errors.txt`;
+  - a deflated text file and a stored `.png` round-trip byte-exact;
+  - a multi-select zip has both prefixes;
+  - dropping the receiver mid-stream ends the walker;
+  - a sparse 5 GiB file gets a Zip64 entry (`#[ignore]` if slow, run once
+    on aspirexc).
+
+### Task 2.3: TS: download client and menu
+
+- `src/modules/web-remote/transfers/download.ts`: `downloadPaths(paths,
+  workspace)` calls `fs_download_grant`, then follows a hidden
+  `<a download href="/api/app/download/<token>/<encoded name>">`.
+- Explorer context menu:
+  - **Download** for one file;
+  - **Download as zip** for a folder or a multi-selection;
+  - browser runtime only.
+- `downloadRemoteFile` in `contextActions.ts` is replaced at its call
+  sites. Keep `asset_grant` and the `download` scheme for previews.
+- Tests:
+  - the href is built and URL-encoded;
+  - the menu shows "Download as zip" for a folder or a multi-selection;
+  - nothing renders on desktop.
+
+### Task 2.4: Phase 2 wrap-up
+
+- Save the learning on the `readEntries` 100-per-batch trap, and on why
+  downloads left the asset scheme (`asset_type` is media-only, and
+  `respond` buffers whole files).
+- Run the **full** Rust suite once, then the full vitest suite (not at the
+  same time).
+  - `pnpm exec tsc --noEmit -p .` is clean.
+  - Lint shows no new findings against HEAD.
+  - Unix-only tests are green on aspirexc.
+- Status line: "Phase 1 and 2 implemented (commits …). Waiting for review
+  and stage E."
+- Report to the user in Indonesian, then stop. Do not deploy.
+
+---
+
+## Stage E: review and end-to-end checks (the reviewer, not the executor)
+
+The reviewer:
+- reads every commit of Phases 1 and 2 and fixes or sends back findings;
+- builds on aspirexc and deploys once (after telling the user: a restart
+  closes `terax-remote`'s shells);
+- then runs the scenarios below with fastmcp-browser (Brave) or
+  Playwright, and records the results here.
 
 1. Upload 3 files (one 200 MB) by drop onto a subfolder: all three land
-   there, the progress toast moves, and the host's RSS stays flat (no
-   200 MB jump).
-2. Upload a folder with nested and empty dirs via "Upload folder…" and by
-   drag: the same tree on the host (`find` diff). The empty dirs from the
-   drag are present.
-3. Upload over an existing name: the result is "name copy" and the original
-   is unchanged (checksum).
-4. Cancel a 1 GB upload halfway: nothing in the destination, and the staging
-   folder is gone within seconds.
-5. Download a `.ts` file (fails today), a 1 GB file (RSS flat, the browser
-   shows progress), a folder (unzips to an identical tree), and a 3-item
-   selection (one zip).
-6. A file with a non-ASCII name downloads with its real name.
-7. A second paired device without the `app` grant gets 403 on every upload
-   and download route.
-8. While a 1 GB upload runs, the terminal stays responsive, and no 429 shows
-   in the app's own commands.
+   there, the toast shows progress, and the host's RSS stays flat.
+2. Upload a folder with nested and empty dirs, via "Upload folder…" and by
+   drag:
+   - the same tree on the host (`find` diff);
+   - the empty dirs are present from the drag.
+3. Upload over an existing name: the result is "name copy", and the
+   original's checksum is unchanged.
+4. Cancel a 1 GB upload halfway: nothing in the destination, and staging is
+   gone within seconds.
+5. Download:
+   - a `.ts` file (fails today);
+   - a 1 GB file (RSS flat, the browser shows progress);
+   - a folder (unzips to an identical tree);
+   - a 3-item selection (one zip with three prefixes).
+6. A non-ASCII file name downloads with its real name.
+7. The Playwright device with the `app` grant revoked gets 403 on every
+   upload and download route; the grant is restored afterwards.
+8. During a 1 GB upload the terminal stays responsive, and the app's own
+   commands get no 429.
 
 ## Risks and watch-outs
 

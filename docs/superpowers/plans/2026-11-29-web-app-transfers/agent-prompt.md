@@ -1,4 +1,4 @@
-# Task: web-app file and folder transfers (upload files and folders, download files and folders as zip)
+# Task: implement web-app transfers, Phase 1 (upload) then Phase 2 (download)
 
 You are working in the Terax repo: Tauri 2, with Rust in `src-tauri/` and
 React/TS in `src/`.
@@ -13,7 +13,10 @@ React/TS in `src/`.
    - the goal table and what the code has today, with file:line;
    - the best practices, the protocol design and the UI;
    - the **settled decisions D1–D4** (do not ask the user again);
-   - Tasks 1–8 and the risks.
+   - **Phase 1** (Tasks 1.1–1.6, upload) and **Phase 2** (Tasks 2.1–2.4,
+     download);
+   - **stage E**, which is the reviewer's job, not yours;
+   - the risks.
 2. The learnings in `.trail/learnings/`, especially:
    - `a-booting-app-page-nearly-uses` (the rate limit; why transfers need
      their own budget);
@@ -25,7 +28,7 @@ React/TS in `src/`.
    Use `trail ask` or `graft ask` before grepping; `trail skeleton <file>`
    for a file's API.
 
-Code to know before Task 2:
+Code to know before Task 1.2:
 - `src-tauri/src/modules/web_remote/server.rs`: the route table (around
   line 200 for `/scheme/`, line 396 for `/api/app/*`); `Body` type at
   line 152.
@@ -53,14 +56,15 @@ Code to know before Task 2:
 
 ## Order
 
-Do **Task 1 → 8** in order.
+Do **Phase 1 (1.1 → 1.6), then Phase 2 (2.1 → 2.4)**, without stopping
+between them.
 - Each task is test first: RED, then GREEN.
 - After each finished task, run `trail check`, then **commit and push to
   `dydev` without asking**.
 - Update the plan's **Status** line in the same commit, naming the tasks
   done.
 
-Before Task 4, add the `zip` crate exactly as D1 says:
+At the start of Task 2.1, add the `zip` crate exactly as D1 says:
 
     cargo add -p terax zip --no-default-features --features deflate-flate2
 
@@ -72,7 +76,7 @@ between majors. `sysinfo` 0.40 surprised the last session the same way.
 
 - Rust: `cd src-tauri && cargo test --lib -q -- <filter>`.
   - Clippy: `cargo clippy --lib -q`, with no new warnings in your files.
-  - The full suite once at the end of Task 4.
+  - The full suite once, in Task 2.4.
 - TS: `pnpm exec vitest run <path>`.
   - Typecheck: `pnpm exec tsc --noEmit -p .`.
   - Lint: `pnpm exec biome lint <files>`. Compare with HEAD
@@ -85,40 +89,29 @@ between majors. `sysinfo` 0.40 surprised the last session the same way.
   - `cargo test --lib -q -- <filter>`;
   - remove the worktree afterwards.
 
-## Live checks (Task 8)
+## No live testing
 
-Deploy on aspirexc:
+You prove every task with unit and integration tests only: Rust tests, the
+loopback-HTTP tests in `live_tests.rs`, and vitest.
 
-    cd ~/terax-ai && git pull -q --ff-only
-    bash /tmp/terax-build.sh > ~/tmp/terax-build.log 2>&1
-    systemctl --user stop terax-remote
-    install -m755 ~/terax-ai/src-tauri/target/release/terax ~/.local/bin/terax
-    systemctl --user start terax-remote
+**Do not:**
+- deploy to aspirexc;
+- install a binary;
+- restart or stop `terax-remote`;
+- open `/app` in a browser.
 
-Then poll `http://100.84.56.62:7681/logo.png` until it returns 200. Don't
-use `set -e` with curl; add `|| true`.
+The reviewer runs stage E (end-to-end) once, after reviewing your commits.
+The only use of aspirexc is running unix-only Rust tests in your own
+worktree (see "How to test").
 
-- **Restarting `terax-remote` closes every shell it hosts. Tell the user and
-  get a yes before each restart.**
-- **Browser:** use fastmcp-browser (Brave instance, device "Lenovo laptop").
-  Its limits:
-  - it cannot type into terminals;
-  - Radix menus are unreliable;
-  - `browser_evaluate` is blocked by the page's CSP;
-  - a tab opened in the background has `visibilityState` hidden: focus it
-    with `browser_focus`.
-- **Playwright:** the pairing cookie is in `.tmp-pair-state.json` (device
-  "Playwright check"). curl calls need `Origin: http://100.84.56.62:7681`
-  and `X-Terax-Remote: 1`.
-- Run every scenario in the plan's Task 8, and record what you saw in the
-  plan.
+When Task 2.4 is done, report and stop.
 
 ## Hard rules
 
 - **Never stop, kill or restart any `terax.exe` on this Windows machine.**
   Never touch `D:\Terax\terax.exe`.
 - **Never run `pnpm dev:app` or any dev build here without asking.**
-- **SSH:** use `ssh -o BatchMode=yes`. Never try failed logins against
+- **SSH:** use `ssh -o BatchMode=yes`, and only for tests in your worktree. Never try failed logins against
   dypod (fail2ban). Don't touch Orca on aspirexc (port 6768), and never set
   `TERAX_REMOTE_SPIKE`.
 - Package manager: pnpm only.
@@ -159,8 +152,8 @@ use `set -e` with curl; add `|| true`.
 
 ## Report
 
-When done, or if blocked, report in Indonesian:
-- the commits, one line each;
-- the test counts;
-- the live check results per scenario;
-- anything you could not do, and why.
+When Phase 2 is done, or if blocked, report in Indonesian:
+- the commits, one line each, grouped by phase;
+- the test counts (Rust, vitest, unix-only on aspirexc);
+- anything you could not do, any deviation from the plan and why;
+- what the reviewer should look at first in stage E.
