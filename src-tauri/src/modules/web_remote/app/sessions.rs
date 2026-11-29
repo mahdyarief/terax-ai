@@ -191,6 +191,11 @@ impl RelayHost for AppRelayHost {
             };
             if let Some(error) = failure {
                 fail_rescue(&self.0, label, handoff, &frozen, &error);
+            } else {
+                log::info!(
+                    "rescue done label={label} handoff={handoff} pty_ids={:?}",
+                    frozen.iter().map(|checkpoint| checkpoint.pty_id).collect::<Vec<_>>()
+                );
             }
         })
     }

@@ -760,6 +760,12 @@ pub(crate) fn rescue_prepare(
         }
         frozen.append(&mut checkpoints);
     }
+    // A failed detach above rolled its one PTY back, and a rollback forgets
+    // the whole handoff: remember it again for the PTYs that did freeze, or
+    // they would die with the relay.
+    if !frozen.is_empty() {
+        state.rescues.lock().unwrap().insert(handoff);
+    }
     frozen
 }
 
