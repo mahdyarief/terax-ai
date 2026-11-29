@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { dropTargetDir } from "./dropTarget";
-import { showsUploadItems, uploadTargetDir } from "./transferMenu";
+import {
+  downloadMenuItem,
+  showsUploadItems,
+  uploadTargetDir,
+} from "./transferMenu";
 
 function element(options: {
   rowPath?: string;
@@ -79,6 +83,21 @@ describe("transfer menu", () => {
     expect(showsUploadItems(true, { path: "/r/a.ts", isDir: false })).toBe(false);
     expect(showsUploadItems(false, null)).toBe(false);
     expect(showsUploadItems(false, { path: "/r/dir", isDir: true })).toBe(false);
+  });
+
+  it("offers Download as zip for a folder or a selection, and nothing on the desktop", () => {
+    expect(downloadMenuItem(true, { path: "/r/a.ts", isDir: false }, false)).toBe(
+      "file",
+    );
+    expect(downloadMenuItem(true, { path: "/r/dir", isDir: true }, false)).toBe(
+      "zip",
+    );
+    expect(downloadMenuItem(true, { path: "/r/a.ts", isDir: false }, true)).toBe(
+      "zip",
+    );
+    expect(downloadMenuItem(true, null, false)).toBeNull();
+    expect(downloadMenuItem(false, { path: "/r/a.ts", isDir: false }, false)).toBeNull();
+    expect(downloadMenuItem(false, { path: "/r/dir", isDir: true }, false)).toBeNull();
   });
 
   it("uploads into the folder, the file's parent, or the root", () => {

@@ -17,6 +17,17 @@ export function uploadTargetDir(
   return target.isDir ? target.path : parent(target.path, rootPath);
 }
 
+/** What the Download item offers: one file as itself, a folder or a
+ * multi-selection as one zip. Nothing on the desktop. */
+export function downloadMenuItem(
+  remote: boolean,
+  target: TransferTarget,
+  batch: boolean,
+): "file" | "zip" | null {
+  if (!remote || !target) return null;
+  return batch || target.isDir ? "zip" : "file";
+}
+
 /** Upload items are only offered on a folder or the empty area, and only in
  * the browser runtime. */
 export function showsUploadItems(

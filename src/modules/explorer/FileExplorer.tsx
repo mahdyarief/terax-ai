@@ -31,6 +31,7 @@ import { IS_MAC } from "@/lib/platform";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
+import { downloadPaths } from "@/modules/web-remote/transfers/download";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import {
   EntryRow,
@@ -42,7 +43,6 @@ import {
 import { InlineInput } from "./InlineInput";
 import {
   copyToClipboard,
-  downloadRemoteFile,
   relativePath,
   revealInFinder,
 } from "./lib/contextActions";
@@ -57,7 +57,10 @@ import { useWorkspaceEnvStore } from "@/modules/workspace";
 import { isLiveServerPage } from "@/modules/live-server/liveServer";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
 import { dropTargetDir as folderUnderPointer } from "./lib/dropTarget";
-import { showsUploadItems } from "./lib/transferMenu";
+import {
+  downloadMenuItem,
+  showsUploadItems,
+} from "./lib/transferMenu";
 import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
 import { collectDropEntries } from "@/modules/web-remote/transfers/dropEntries";
@@ -1112,24 +1115,39 @@ export const FileExplorer = memo(
               }}
             >
               {menuTarget && menuIsBatch ? (
-                <ContextMenuItem
-                  className={COMPACT_ITEM}
-                  variant="destructive"
-                  onSelect={(e) => {
-                    if (deleteConfirm) {
-                      void tree.deletePaths([...selectedPathsRef.current]);
-                    } else {
-                      // Keep the menu open on the first click so the user
-                      // can confirm; let it close normally on the second.
-                      e.preventDefault();
-                      setDeleteConfirm(true);
-                    }
-                  }}
-                >
-                  {deleteConfirm
-                    ? "Click again to confirm"
-                    : `Delete ${selectedPaths.size} items`}
-                </ContextMenuItem>
+                <>
+                  {downloadMenuItem(isRemoteRuntime(), menuTarget, true) ? (
+                    <ContextMenuItem
+                      className={COMPACT_ITEM}
+                      onSelect={() =>
+                        void downloadPaths(
+                          [...selectedPathsRef.current],
+                          currentWorkspaceEnv(),
+                        )
+                      }
+                    >
+                      Download as zip
+                    </ContextMenuItem>
+                  ) : null}
+                  <ContextMenuItem
+                    className={COMPACT_ITEM}
+                    variant="destructive"
+                    onSelect={(e) => {
+                      if (deleteConfirm) {
+                        void tree.deletePaths([...selectedPathsRef.current]);
+                      } else {
+                        // Keep the menu open on the first click so the user
+                        // can confirm; let it close normally on the second.
+                        e.preventDefault();
+                        setDeleteConfirm(true);
+                      }
+                    }}
+                  >
+                    {deleteConfirm
+                      ? "Click again to confirm"
+                      : `Delete ${selectedPaths.size} items`}
+                  </ContextMenuItem>
+                </>
               ) : menuTarget ? (
                 <>
                   {!menuTarget.isDir && (
@@ -1212,17 +1230,17 @@ export const FileExplorer = memo(
                       </ContextMenuItem>
                     </>
                   ) : null}
-                  {isRemoteRuntime() && !menuTarget.isDir ? (
+                  {downloadMenuItem(isRemoteRuntime(), menuTarget, false) ? (
                     <ContextMenuItem
                       className={COMPACT_ITEM}
                       onSelect={() =>
-                        void downloadRemoteFile(
-                          menuTarget.path,
+                        void downloadPaths(
+                          [menuTarget.path],
                           currentWorkspaceEnv(),
                         )
                       }
                     >
-                      Download
+                      {menuTarget.isDir ? "Download as zip" : "Download"}
                     </ContextMenuItem>
                   ) : null}
                   {!isRemoteRuntime() ? (
