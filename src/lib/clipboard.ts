@@ -30,20 +30,52 @@ export async function writeClipboardText(text: string): Promise<void> {
     }
     return;
   }
-  if (navigator.clipboard) {
-    await navigator.clipboard.writeText(text);
-    return;
+  // The Clipboard API exists only in a secure context: not on /app served
+  // over plain HTTP, and it refuses while the document isn't focused.
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to the copy command.
+    }
   }
-  if (typeof document !== "undefined") {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(area);
-    if (ok) return;
-  }
+  if (typeof document !== "undefined" && copyWithCommand(text)) return;
   throw new Error("Clipboard is unavailable");
+}
+
+/**
+ * The copy command, fed by a copy event rather than a selected textarea: it
+ * needs neither focus nor a selection, so it also works from inside a context
+ * menu that keeps focus to itself. Needs the click's user activation, so it
+ * must run before the first await.
+ */
+function copyWithCommand(text: string): boolean {
+  let fed = false;
+  const onCopy = (event: ClipboardEvent) => {
+    event.clipboardData?.setData("text/plain", text);
+    event.preventDefault();
+    fed = true;
+  };
+  document.addEventListener("copy", onCopy, true);
+  try {
+    if (document.execCommand("copy") && fed) return true;
+  } catch {
+    // Unsupported: try the textarea below.
+  } finally {
+    document.removeEventListener("copy", onCopy, true);
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(area);
+  }
 }

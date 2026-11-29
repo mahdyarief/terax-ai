@@ -1,5 +1,6 @@
 "use client";
 
+import { writeClipboardText } from "@/lib/clipboard";
 import {
   InputGroup,
   InputGroupAddon,
@@ -109,7 +110,7 @@ export const SnippetCopyButton = ({
 
     try {
       if (!isCopied) {
-        await navigator.clipboard.writeText(code);
+        await writeClipboardText(code);
         setIsCopied(true);
         onCopy?.();
         timeoutRef.current = window.setTimeout(
