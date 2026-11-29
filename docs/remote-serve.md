@@ -46,6 +46,22 @@ Flags:
 Settings → Remote shows the address, the paired devices and their grants. The
 same listener, started from Settings without the flag, behaves identically.
 
+## Using the browser views
+
+After pairing, two pages share the host:
+
+- `/monitor` is the light, phone-first view of the open terminals. It can type
+  and open or close tabs only for a device whose grants allow it.
+- `/app/` is the whole workspace in the browser: spaces, terminals, the file
+  explorer, the editor, source control and AI. It needs the `app` grant, which
+  lets the device run anything the signed-in user can.
+
+Settings -> Remote shows each paired device with a **Type**, **Tabs** and
+**App** switch and a **Revoke** button; a revoke ends that device's browser
+sessions. The **Monitor** link in `/app` hands this page's spaces to the host's
+main window before switching, and **Open full app** on the monitor takes them
+back.
+
 ## What happens to /app's terminals when the page goes away
 
 `/app/` hosts its spaces in a hidden relay window (`remote-<device>`). When the
