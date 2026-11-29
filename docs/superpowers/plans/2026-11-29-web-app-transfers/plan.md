@@ -1,6 +1,6 @@
 # Web-app file transfers: upload files and folders, download files and folders (zip)
 
-**Status (2026-11-29):** Plan approved, decisions D1–D4 settled (the user took every recommendation). Phase 1 and 2 implemented (commits bf1faba…cbce084). Waiting for review and stage E. One executor agent implements Phase 1 (upload) then Phase 2 (download), unit- and integration-tested only (`agent-prompt.md`). The reviewer then reviews and runs stage E (end-to-end) once.
+**Status (2026-11-29):** Phase 1 and 2 implemented (bf1faba…cbce084), reviewed (fixes 7e8aad3, c094be5, 10bf3a9, cd72a2d) and stage E run on aspirexc: 8 of 8 scenarios pass (results under Stage E). One open item: a file download's token expires 60 s after the grant, so a browser resume (Range) after that gets 404; waiting for the user's call. 10bf3a9 and cd72a2d are not deployed yet.
 
 ## Goal
 
@@ -514,7 +514,7 @@ folder or a multi-selection downloads as one streamed zip.
 
 ---
 
-## Stage E: review and end-to-end checks (the reviewer, not the executor) — ⬜ not started
+## Stage E: review and end-to-end checks (the reviewer, not the executor) — ✅ done (2026-11-29, build c094be5)
 
 Runnable form: `stage-e-checklist.md`, with `stage-e/up.sh` and
 `stage-e/down.sh`. It restarts `terax-remote` twice, and each restart closes
@@ -547,6 +547,38 @@ The reviewer:
    upload and download route; the grant is restored afterwards.
 8. During a 1 GB upload the terminal stays responsive, and the app's own
    commands get no 429.
+
+### Results (2026-11-29, build `c094be5` on aspirexc)
+
+Run by the reviewer: protocol checks over real HTTP from Windows (Node,
+the "Playwright check" device), UI checks in headless Chromium on `/app`.
+The Linux-only unit tests ran first in a throwaway worktree: 235 passed, 0
+failed, 3 ignored.
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | 3 files (one 200 MB) into a subfolder | ✅ sha256 match, 19.3 s (10.4 MB/s over Tailscale); host RSS +38 MB peak |
+| 1 | Drop onto a subfolder row (UI) | ✅ lands in that subfolder |
+| 2 | Folder with nested and empty dirs (API, and "Upload folder…" in the UI) | ✅ identical tree, empty dirs kept |
+| 3 | Upload over an existing name | ✅ "a copy.txt", original unchanged |
+| 4 | Cancel a 1 GB upload at 512 MB | ✅ DELETE 204, nothing in the destination, staging removed |
+| 5 | `.ts` file | ✅ 200, exact bytes |
+| 5 | 1 GB file | ✅ byte-exact, Content-Length set; host RSS +5 MB peak |
+| 5 | Range | ✅ 206 `bytes 5-9/…`; bad range 416; other device 401. ⚠ after the 60 s token TTL a resume gets 404 (open item) |
+| 5 | Folder → zip | ✅ `tree.zip`, symlink skipped, empty dirs kept; UI "Download as zip" gives `e2e-ui.zip` |
+| 5 | 3-item selection | ✅ one zip with `a.txt`, `util.ts`, `tree/…`; the zip token works once (second GET 404) |
+| 6 | Non-ASCII name | ✅ `filename*=UTF-8''Laporan%20Q3%20%E2%80%94%20final%2Etxt` with an ASCII fallback |
+| 7 | Device without the `app` grant | ✅ 403 on session, begin, chunk, finish, abort, `fs_download_grant` and the download GET |
+| 8 | Commands during a 1 GB upload | ✅ 303 × 200, no 429; p50 16 → 90 ms, max 461 ms, from the shared uplink, not a server stall |
+
+Review fixes: upload work moved to a blocking worker and chunk writes moved
+outside the shared lock (7e8aad3); a refused download shows a toast
+(c094be5); `workspace` is optional in begin (10bf3a9); found on the way,
+`crypto.randomUUID` threw on every plain-HTTP `/app` load (cd72a2d).
+
+Left behind: a paired device `stage-e-nogrant` with no grants and no
+cookie (deleted). It can be removed from `remote-devices.json` at the next
+restart.
 
 ## Risks and watch-outs
 
