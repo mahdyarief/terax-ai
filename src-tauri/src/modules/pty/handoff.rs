@@ -151,7 +151,10 @@ pub(super) fn handoff_commit(
 ) -> Result<(), String> {
     let ids = leases.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
     let targets = session_targets(state, &ids)?;
-    commit(&targets, handoff, leases)
+    let result = commit(&targets, handoff, leases);
+    // The rescue is over either way: a destroyed window must not spare these.
+    state.rescues.lock().unwrap().remove(&handoff);
+    result
 }
 
 pub(super) fn handoff_rollback(
@@ -165,7 +168,10 @@ pub(super) fn handoff_rollback(
             .next_token
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     };
-    rollback(&targets, handoff, ids, &mut mint)
+    let result = rollback(&targets, handoff, ids, &mut mint);
+    // Rolled back: the next close of either window is an ordinary one.
+    state.rescues.lock().unwrap().remove(&handoff);
+    result
 }
 
 /// Freezes each terminal's output boundary and marks it as moving away from

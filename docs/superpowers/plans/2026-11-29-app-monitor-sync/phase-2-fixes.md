@@ -150,9 +150,9 @@ Decision (settled):
 
 Tasks:
 
-- [ ] Implement the above. A process-wide set is fine, since ids are unique
+- [x] Implement the above. A process-wide set is fine, since ids are unique
   per process.
-- [ ] Tests (unix, in the `mod.rs` test module; run them on aspirexc as
+- [x] Tests (unix, in the `mod.rs` test module; run them on aspirexc as
   described above):
   - `a_window_closed_mid_handoff_still_kills_its_detached_terminals`: a
     plain `handoff_prepare` + `handoff_detach` from `space-a` to `main`,
@@ -163,11 +163,11 @@ Tasks:
     passes.
   - `a_committed_rescue_is_forgotten`: after attach + commit, the id is no
     longer in `rescues`.
-- [ ] Run all of `pty::` on aspirexc, plus `cargo test --lib -- pty` on
+- [x] Run all of `pty::` on aspirexc, plus `cargo test --lib -- pty` on
   Windows.
-- [ ] Commit: `fix(pty): only a rescue keeps detached terminals alive when
+- [x] Commit: `fix(pty): only a rescue keeps detached terminals alive when
   their window closes`.
-- [ ] Learning, via `trail note`: why `Detached` is spared only for rescues.
+- [x] Learning, via `trail note`: why `Detached` is spared only for rescues.
 
 ## Fix C: the replay wake-up test fails on Linux
 

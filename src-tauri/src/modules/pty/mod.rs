@@ -20,9 +20,9 @@ mod unix_reader;
 mod wake;
 mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use base64::Engine;
 use serde::Serialize;
@@ -155,6 +155,10 @@ pub struct PtyState {
     /// Unique per process: PTY ids restart at 1 on every launch, so a saved
     /// layout may only reclaim a shell when its recorded instance matches.
     instance_id: u64,
+    /// Handoff ids this process minted for a rescue. A destroyed window spares
+    /// terminals detached for one of these; an ordinary handoff whose target
+    /// vanished must still reap its shells.
+    rescues: Mutex<HashSet<u64>>,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
@@ -167,6 +171,7 @@ impl Default for PtyState {
             next_id: AtomicU32::new(1),
             next_token: AtomicU64::new(1),
             instance_id: random_instance_id(),
+            rescues: Mutex::new(HashSet::new()),
             hub: Hub::new(),
             origins: OnceLock::new(),
         }
@@ -267,7 +272,7 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
             .filter(|(_, session)| {
                 &*session.host() == label
                     && !(reason == CleanupReason::WindowDestroyed
-                        && spares_destroyed_window(session, label))
+                        && spares_destroyed_window(state, session, label))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -283,14 +288,23 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
 }
 
 /// A destroyed window must not kill terminals a handoff already took out of
-/// it. `Preparing` is frozen for a target that is about to attach; `Detached`
-/// is frozen for a *different* window (a relay's rescue to `main`).
-fn spares_destroyed_window(session: &Session, label: &str) -> bool {
-    let attachment = session.attachment.read().unwrap();
-    match attachment.phase() {
+/// it. `Preparing` is frozen for a target that is about to attach. `Detached`
+/// is spared only for a rescue (a handoff id this process minted for one):
+/// an ordinary handoff whose target crashed or never answered has nobody left
+/// to attach it, so its shells must die with the source window as they did
+/// before rescues existed.
+fn spares_destroyed_window(state: &PtyState, session: &Session, label: &str) -> bool {
+    // Drop the attachment guard before taking `rescues`: rescue_prepare takes
+    // them in the other order.
+    let (phase, handoff, to) = {
+        let attachment = session.attachment.read().unwrap();
+        (attachment.phase(), attachment.handoff_id(), attachment.handoff_to())
+    };
+    match phase {
         attachment::AttachmentPhase::Preparing => true,
         attachment::AttachmentPhase::Detached => {
-            attachment.handoff_to().as_deref() != Some(label)
+            handoff.is_some_and(|id| state.rescues.lock().unwrap().contains(&id))
+                && to.as_deref() != Some(label)
         }
         _ => false,
     }
@@ -734,6 +748,9 @@ pub(crate) fn rescue_prepare(
             log::warn!("rescue prepare skipped id={id} from={from} to={to}");
             continue;
         };
+        // Remember before the detach that can race a window destroy: a shell
+        // this rescue froze must survive the relay closing.
+        state.rescues.lock().unwrap().insert(handoff);
         if let Err(error) = handoff::handoff_detach(state, handoff, &[id], from) {
             log::warn!("rescue detach failed id={id} from={from} to={to}: {error}");
             if let Err(rollback) = handoff::handoff_rollback(state, handoff, &[id]) {
@@ -750,6 +767,7 @@ pub(crate) fn rescue_prepare(
 /// needed: the relay is about to close, so only the process must survive.
 pub(crate) fn rescue_rollback(state: &PtyState, handoff: u64, ids: &[u32]) {
     if ids.is_empty() {
+        state.rescues.lock().unwrap().remove(&handoff);
         return;
     }
     if let Err(error) = handoff::handoff_rollback(state, handoff, ids) {
@@ -1290,5 +1308,51 @@ mod tests {
             super::attachment::AttachmentPhase::Attached
         );
         assert_eq!(&*one.host(), "remote-x");
+        assert!(!state.rescues.lock().unwrap().contains(&9));
+    }
+
+    #[test]
+    fn a_window_closed_mid_handoff_still_kills_its_detached_terminals() {
+        let state = Arc::new(PtyState::default());
+        let moving = open(&state, 1, "space-a");
+        let pid = moving.shell_pid as i32;
+        drop(moving);
+        handoff::handoff_prepare(&state, 7, &[1], "space-a", "main").expect("prepare");
+        handoff::handoff_detach(&state, 7, &[1], "space-a").expect("detach");
+        assert_eq!(
+            state.sessions.read().unwrap().get(&1).unwrap().attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        assert_eq!(
+            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
+            1
+        );
+        assert!(state.sessions.read().unwrap().get(&1).is_none());
+        wait_for("the shell to be killed", || unsafe {
+            let mut status = 0;
+            libc::waitpid(pid, &mut status, libc::WNOHANG) == pid
+                || libc::kill(pid, 0) != 0
+        });
+    }
+
+    #[test]
+    fn a_committed_rescue_is_forgotten() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(rescue_prepare(&state, "remote-x", "main", 9).len(), 1);
+        handoff::handoff_attach(&state, 9, &[1], "main").expect("attach");
+        let (token, epoch) = {
+            let attachment = one.attachment.read().unwrap();
+            (attachment.token(), attachment.epoch())
+        };
+        handoff::handoff_commit(&state, 9, &[(1, token, epoch)]).expect("commit");
+        assert!(!state.rescues.lock().unwrap().contains(&9));
+
+        // The relay is history: closing it now would be a plain cleanup.
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
     }
 }
