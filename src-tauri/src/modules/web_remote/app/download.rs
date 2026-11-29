@@ -1389,6 +1389,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dropping_the_receiver_stops_the_walker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("many");
+        std::fs::create_dir(&root).unwrap();
+        for index in 0..64 {
+            std::fs::write(root.join(format!("f{index}.txt")), b"some bytes").unwrap();
+        }
+        let sources = zip_sources(&[(&root, "", true)]);
+        let (tx, rx) = mpsc::channel::<Bytes>(STREAM_SLOTS);
+        drop(rx);
+
+        let error = write_zip(&*local(), &sources, ChannelWriter { tx }).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// 5 GiB of zeros: the entry and the archive need Zip64, and the walker
+    /// must never hold the file in memory. Run once on aspirexc (`--ignored`).
+    #[ignore]
+    #[test]
+    fn a_five_gibibyte_file_gets_a_zip64_entry() {
+        const SIZE: u64 = 5 * 1024 * 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("big");
+        std::fs::create_dir(&root).unwrap();
+        let file = std::fs::File::create(root.join("big.bin")).unwrap();
+        file.set_len(SIZE).unwrap();
+
+        let zip_path = dir.path().join("big.zip");
+        let out = std::fs::File::create(&zip_path).unwrap();
+        let sources = zip_sources(&[(&root, "", true)]);
+        write_zip(&*local(), &sources, out).unwrap();
+
+        let mut archive = ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let entry = archive.by_name("big.bin").unwrap();
+        assert_eq!(entry.size(), SIZE);
+        assert!(entry.size() > u32::MAX as u64);
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_unreadable_file_is_skipped_and_listed() {
