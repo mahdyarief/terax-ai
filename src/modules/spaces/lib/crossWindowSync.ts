@@ -123,11 +123,14 @@ export function applyHostChanged(
       return s;
     }
     changed = true;
-    return {
+    const moved: SpaceMeta = {
       ...s,
       hostWindowLabel: payload.hostWindowLabel,
       updatedAt,
     };
+    // Back where it should return: every copy of the registry forgets it.
+    if (moved.returnTo === payload.hostWindowLabel) delete moved.returnTo;
+    return moved;
   });
   return changed ? next : spaces;
 }

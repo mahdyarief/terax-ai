@@ -31,6 +31,24 @@ function spaces(): SpaceMeta[] {
 }
 
 describe("applyHostChanged", () => {
+  it("forgets returnTo when the space arrives where it should return", () => {
+    const input = spaces().map((s) =>
+      s.id === "a" ? { ...s, returnTo: "remote-dev" } : s,
+    );
+    const back = applyHostChanged(input, {
+      spaceId: "a",
+      hostWindowLabel: "remote-dev",
+      updatedAt: 42,
+    });
+    expect(back[0].returnTo).toBeUndefined();
+    const elsewhere = applyHostChanged(input, {
+      spaceId: "a",
+      hostWindowLabel: "main",
+      updatedAt: 42,
+    });
+    expect(elsewhere[0].returnTo).toBe("remote-dev");
+  });
+
   it("assigns the new host without mutating the input", () => {
     const input = spaces();
     const payload: HostChangedPayload = {

@@ -201,11 +201,14 @@ export const useSpaces = create<State>((set, get) => ({
   ) => {
     const updatedAt = Date.now();
     const hostWindowLabelResolved = hostWindowLabel || "main";
-    const spaces = get().spaces.map((s) =>
-      s.id === id
-        ? { ...s, hostWindowLabel: hostWindowLabelResolved, updatedAt }
-        : s,
-    );
+    const spaces = get().spaces.map((s) => {
+      if (s.id !== id) return s;
+      const moved = { ...s, hostWindowLabel: hostWindowLabelResolved, updatedAt };
+      // Back where it should return: forget it, in every writer's copy, or a
+      // later full-registry write would bring the stale returnTo back.
+      if (moved.returnTo === hostWindowLabelResolved) delete moved.returnTo;
+      return moved;
+    });
     set({ spaces });
     await persistSpaces(spaces);
     await emitHostChanged({
