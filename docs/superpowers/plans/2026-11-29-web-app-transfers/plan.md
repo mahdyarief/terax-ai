@@ -265,7 +265,7 @@ At the end of Phase 1, a browser on `/app`:
 - sees progress and can cancel;
 - the tree lands atomically on the host, any size, never overwriting.
 
-### Task 1.1: Rust: safe relative upload paths
+### Task 1.1: Rust: safe relative upload paths — ✅ done (`bf1faba`)
 
 - `src-tauri/src/modules/fs/upload_path.rs` (new), registered in
   `fs/mod.rs`:
@@ -280,7 +280,7 @@ At the end of Phase 1, a browser on `/app`:
 - `validate_upload_name` calls `checked_relative` with one segment.
   Existing `upload_file` tests keep passing.
 
-### Task 1.2: Rust: upload sessions (staging, chunks, finish, abort, sweep)
+### Task 1.2: Rust: upload sessions (staging, chunks, finish, abort, sweep) — ✅ done (`f28d886`)
 
 - `src-tauri/src/modules/web_remote/app/upload.rs` (new): `UploadState`,
   a `Mutex` map of id → `Upload { device, session, dest_dir, workspace,
@@ -320,7 +320,7 @@ At the end of Phase 1, a browser on `/app`:
     at `begin`;
   - `clear_all` removes a leftover folder.
 
-### Task 1.3: Rust: upload routes behind the `/api/app` gate
+### Task 1.3: Rust: upload routes behind the `/api/app` gate — ✅ done (`2fbdbc5`)
 
 - Extract the session, device, grant and policy-class checks of
   `handle_invoke` into `authorize_app_request(deps, &request, class) ->
@@ -345,7 +345,7 @@ At the end of Phase 1, a browser on `/app`:
   - a missing `X-Terax-Remote` or a wrong Origin gets 403;
   - a chunk for another device's upload gets 404.
 
-### Task 1.4: TS: upload client and dropped-folder reader
+### Task 1.4: TS: upload client and dropped-folder reader — ✅ done (`46b1354`)
 
 - `src/modules/web-remote/transfers/uploadPlan.ts`:
   - `planFromFiles(files: File[])` (picker; keeps `webkitRelativePath`);
@@ -377,7 +377,7 @@ At the end of Phase 1, a browser on `/app`:
   - picker files keep their tree;
   - progress is monotonic and ends at the total.
 
-### Task 1.5: TS: explorer upload UI and the transfers toast
+### Task 1.5: TS: explorer upload UI and the transfers toast — ✅ done (`d3eca11`)
 
 - `src/modules/web-remote/transfers/TransferToast.tsx` plus a pure
   `formatTransfer({ done, total, startedAt, now })`, which gives
@@ -403,7 +403,7 @@ At the end of Phase 1, a browser on `/app`:
   - the upload menu items render only in the remote runtime;
   - a drop on a subfolder row targets that folder.
 
-### Task 1.6: Phase 1 wrap-up
+### Task 1.6: Phase 1 wrap-up — ✅ done (`e62acd6`)
 
 - Save the learning on the staging-then-`import` design: atomic folders,
   "name copy", SSH for free, and why chunk requests have their own limiter.
@@ -418,7 +418,7 @@ At the end of Phase 1, a browser on `/app`:
 At the end of Phase 2, any file downloads streamed, whatever its type. A
 folder or a multi-selection downloads as one streamed zip.
 
-### Task 2.1: Rust: download grant and streamed single-file download
+### Task 2.1: Rust: download grant and streamed single-file download — ✅ done (`f9b5e39`)
 
 - Add the zip crate now (D1), from `src-tauri/`:
 
@@ -452,7 +452,7 @@ folder or a multi-selection downloads as one streamed zip.
   - Range `bytes=5-9` gives 206 with those bytes;
   - `content_disposition("Laporan Q3 — final.pdf")` has both forms.
 
-### Task 2.2: Rust: streamed folder zip
+### Task 2.2: Rust: streamed folder zip — ✅ done (`f9b5e39`; disconnect and Zip64 tests in `d6b32bc`)
 
 - In `download.rs`, a blocking walker with `ZipWriter::new_stream` writing
   into a channel-backed `Write` (8 slots of 256 KiB, so a slow browser
@@ -482,7 +482,7 @@ folder or a multi-selection downloads as one streamed zip.
   - a sparse 5 GiB file gets a Zip64 entry (`#[ignore]` if slow, run once
     on aspirexc).
 
-### Task 2.3: TS: download client and menu
+### Task 2.3: TS: download client and menu — ✅ done (`50a7b63`)
 
 - `src/modules/web-remote/transfers/download.ts`: `downloadPaths(paths,
   workspace)` calls `fs_download_grant`, then follows a hidden
@@ -498,7 +498,7 @@ folder or a multi-selection downloads as one streamed zip.
   - the menu shows "Download as zip" for a folder or a multi-selection;
   - nothing renders on desktop.
 
-### Task 2.4: Phase 2 wrap-up
+### Task 2.4: Phase 2 wrap-up — ✅ done (`cbce084`)
 
 - Save the learning on the `readEntries` 100-per-batch trap, and on why
   downloads left the asset scheme (`asset_type` is media-only, and
@@ -514,7 +514,7 @@ folder or a multi-selection downloads as one streamed zip.
 
 ---
 
-## Stage E: review and end-to-end checks (the reviewer, not the executor)
+## Stage E: review and end-to-end checks (the reviewer, not the executor) — ⬜ not started
 
 The reviewer:
 - reads every commit of Phases 1 and 2 and fixes or sends back findings;
