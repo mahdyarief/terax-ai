@@ -516,6 +516,10 @@ folder or a multi-selection downloads as one streamed zip.
 
 ## Stage E: review and end-to-end checks (the reviewer, not the executor) — ⬜ not started
 
+Runnable form: `stage-e-checklist.md`, with `stage-e/up.sh` and
+`stage-e/down.sh`. It restarts `terax-remote` twice, and each restart closes
+the browser's shells.
+
 The reviewer:
 - reads every commit of Phases 1 and 2 and fixes or sends back findings;
 - builds on aspirexc and deploys once (after telling the user: a restart
