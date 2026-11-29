@@ -1,8 +1,13 @@
 # Phase 2 fixes, then the live checks
 
-**Status (2026-11-29):** planned. Phase 2 Tasks 1–6 are on `dydev` up to
-`8e39ca3`, and aspirexc runs `6ba5edd`. Phase 2 Task 7 (live checks) has not
-started.
+**Status (2026-11-29):** done. A, B and C landed (`3624950`, `4d42221`,
+`c51769c`). Step D found six more bugs, each fixed with a test: saved leaves
+lacked PTY ids for unstarted terminals (`8bd1b10`), a failure after commit
+dropped live shells (`65ac2f6`), a failed detach forgot the rescue
+(`813fb5c`), a stale registry doubled tabs on rescue (`06a7bfd`), returnTo
+came back after arrival (`6dfec27`), and the rate limit dropped the leave's
+writes and a reload's session (`eca4d6e`, `6894012`, `abfde63`). Live checks
+passed on `6894012`; aspirexc runs it.
 
 This plan fixes what review of Phase 2 found, then runs the live checks.
 **One agent** does all four steps in order: **A → B → C → D**. Each fix is
@@ -210,6 +215,6 @@ Tasks:
 After A, B and C are pushed. Phase 2 Task 7 in `phase-2.md` lists the
 scenarios. The deploy steps are in `agent-prompt-fixes.md`.
 
-- [ ] Deploy `dydev` HEAD to aspirexc. Tell the user first.
-- [ ] Run every Task 7 scenario and tick them in `phase-2.md`.
-- [ ] Update the Status lines in `phase-2.md`, `plan.md` and this file.
+- [x] Deploy `dydev` HEAD to aspirexc. Tell the user first.
+- [x] Run every Task 7 scenario and tick them in `phase-2.md`.
+- [x] Update the Status lines in `phase-2.md`, `plan.md` and this file.

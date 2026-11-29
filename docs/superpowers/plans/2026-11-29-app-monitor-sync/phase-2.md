@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** Tasks 1-6 implemented and unit-tested (1146 Rust, 5130 vitest); the Task 7 live checks are pending. Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Tasks 1-7 done. The live checks on aspirexc (Playwright, device "Playwright check") passed on `6894012`, after the fixes in `phase-2-fixes.md`; `abfde63` (session bootstrap retry) is built but not yet checked live. Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -301,19 +301,26 @@ For each scenario:
 - After: compare them, count the `/app` tabs, count the `/monitor` tabs, and
   check `Terax.log` for `rescue`, `rollback` and `pty closed`.
 
-- [ ] **Reload.** F5 on `/app`: same PIDs, same tab count, scrollback
-  replayed.
-- [ ] **Closed tab.** Close the `/app` tab, wait 75 s (grace plus reaper
+- [x] **Reload.** F5 on `/app`: same PIDs, same tab count, scrollback
+  replayed. *Observed: 3 then 4 tabs, same PIDs, `rescue adopted matched=N
+  orphans=0` every time.*
+- [x] **Closed tab.** Close the `/app` tab, wait 75 s (grace plus reaper
   tick). `/monitor` lists the tabs and the PIDs are alive. Open `/app`: same
-  PIDs and tabs.
-- [ ] **Second tab.** Open `/app` in a second tab. The first shows "opened
-  in another tab", the second has the same PIDs.
-- [ ] **New shell just before leaving.** Open a new terminal tab, reload
+  PIDs and tabs. *Observed on `eca4d6e`: the reaper rescued 64 s after the
+  close, the monitor listed 3, the reopened /app had the same 3 PIDs.*
+- [x] **Second tab.** Open `/app` in a second tab. The first shows "opened
+  in another tab", the second has the same PIDs. *Observed: notice shown,
+  same PIDs.*
+- [x] **New shell just before leaving.** Open a new terminal tab, reload
   within 1 s. That shell either sits in its tab or shows up as "Recovered
-  terminal"; it is never killed.
-- [ ] **Monitor round trip** (regression of Phase 1): three trips, same
-  PIDs, no duplicates.
-- [ ] **Timeout path.** This is covered by the Rust tests only. Do not break
+  terminal"; it is never killed. *Observed: the new shell (PTY 4) stayed in
+  its tab with its PID. The reload itself hung once on a rate-limited session
+  bootstrap, fixed in `abfde63`.*
+- [x] **Monitor round trip** (regression of Phase 1): three trips, same
+  PIDs, no duplicates. *Observed on `6894012`: only main publishes 3 tabs
+  after each trip (before the rate-limit fix the departed page's 3 stayed
+  listed for a minute).*
+- [x] **Timeout path.** This is covered by the Rust tests only. Do not break
   `main` on the live host to force it.
 - Do **not** test revoke on the real devices. The Rust test covers it.
 

@@ -14,9 +14,9 @@ fixed:
 
 One shell was closed in the second trip by an ordinary `pty_close`, from an
 unknown source; it did not happen again in the third. Phase 2 Tasks 1-6 are
-implemented and unit-tested (see `phase-2.md`, handoff prompt
-`agent-prompt.md`); its design replaces the sketch below. The Task 7 live
-checks on aspirexc are pending.
+and its live checks are done (see `phase-2.md` and `phase-2-fixes.md`); its
+design replaces the sketch below. A reload, a closed tab, a second tab and
+the Monitor switcher all keep the same shells.
 
 ## Problem
 
