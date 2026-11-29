@@ -233,7 +233,11 @@ rate-limited per command.
   - `MAX_ZIP_ENTRIES = 200_000`;
   - `UPLOAD_CHUNK_BYTES = 8 MiB` (returned by `begin` as `chunkSize`);
   - `UPLOAD_IDLE_TIMEOUT = 30 min`;
-  - `DOWNLOAD_TOKEN_TTL = 60 s`.
+  - `DOWNLOAD_TOKEN_TTL = 60 s`;
+  - `DOWNLOAD_RESUME_WINDOW = 1 h` (amended after stage E, on the user's
+    word): once a single-file token's first GET starts the download, it
+    stays good for an hour from then, so the browser's resume works. Same
+    device and page session only; zip tokens stay single-use.
 - **D4 · Folder zip: everything except symlinks.** Nothing is filtered by
   `.gitignore` or by name. Symlinks are skipped (not followed), and
   unreadable files are listed in `_errors.txt`.
