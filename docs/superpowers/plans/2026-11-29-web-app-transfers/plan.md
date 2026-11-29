@@ -1,6 +1,6 @@
 # Web-app file transfers: upload files and folders, download files and folders (zip)
 
-**Status (2026-11-29):** Plan only. Nothing implemented. Decisions D1–D4 below need the user's answer before Task 2 starts.
+**Status (2026-11-29):** Plan approved, decisions D1–D4 settled (the user took every recommendation). Nothing implemented yet. Executor prompt: `agent-prompt.md`.
 
 ## Goal
 
@@ -214,30 +214,29 @@ rate-limited per command.
 - The page warns on `beforeunload` while an upload is running. A reload
   aborts it, and the sweeper cleans the host.
 
-## Decisions for the user (needed before Task 2)
+## Decisions (settled 2026-11-29; do not re-ask)
 
-- **D1 · New Rust dependency for zip.** Recommended: the `zip` crate, using
-  `ZipWriter::new_stream` on a non-seekable writer, with only the
-  `deflate-flate2` feature. flate2 1.1 is already in `Cargo.lock`, but only
-  as a build-time dependency through `tauri-codegen`; the zip crate makes
-  it a runtime one. Alternatives:
-  - `async_zip`: async, but a second runtime style next to the blocking
-    `Workspace` trait;
-  - hand-writing stored-only zip entries: no compression, and we would
-    maintain the format ourselves.
-- **D2 · Default on a name clash:** **Keep both** (`name copy`), which is
-  safe and never overwrites. Alternatives: ask every time; or overwrite,
-  which is today's silent behaviour and not recommended.
-- **D3 · Limits.** Proposed defaults:
-  - upload: 10 GiB total, 50,000 files;
-  - zip: no size cap, but 200,000 entries;
-  - chunk size: 8 MiB.
-
-  Should these be Settings, or constants for now?
-- **D4 · What goes into a folder zip.** Proposed: everything under the folder
-  except symlinks. Alternative: honour `.gitignore` and skip `node_modules`,
-  `.git`, `target` by default, with a "Download everything" choice. Smaller
-  and faster, but surprising when a user wants the whole folder.
+- **D1 · Zip crate: approved.** Add the `zip` crate to `src-tauri/Cargo.toml`
+  (package `terax`) with `default-features = false` and only the
+  `deflate-flate2` feature. Write archives with `ZipWriter::new_stream` on
+  a non-seekable writer, using data descriptors and Zip64 where needed.
+  flate2 1.1 is already in `Cargo.lock` as a build-time dependency through
+  `tauri-codegen`; this makes it a runtime one. No other new dependency is
+  approved: anything else needs the user's OK.
+- **D2 · Name clash: Keep both.** `conflict` defaults to `"rename"`, and
+  `Workspace::import` gives "name copy", "name copy 2". An upload never
+  overwrites. The protocol keeps `"fail"` for the clash prompt, but the UI
+  sends `"rename"` by default.
+- **D3 · Limits are constants in v1, not Settings.**
+  - `MAX_UPLOAD_TOTAL_BYTES = 10 GiB`;
+  - `MAX_UPLOAD_FILES = 50_000`;
+  - `MAX_ZIP_ENTRIES = 200_000`;
+  - `UPLOAD_CHUNK_BYTES = 8 MiB` (returned by `begin` as `chunkSize`);
+  - `UPLOAD_IDLE_TIMEOUT = 30 min`;
+  - `DOWNLOAD_TOKEN_TTL = 60 s`.
+- **D4 · Folder zip: everything except symlinks.** Nothing is filtered by
+  `.gitignore` or by name. Symlinks are skipped (not followed), and
+  unreadable files are listed in `_errors.txt`.
 
 ## Tasks
 
