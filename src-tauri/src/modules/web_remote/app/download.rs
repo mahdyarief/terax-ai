@@ -38,6 +38,10 @@ use terax_workspace_core::confined::{Confine, ConfinedRead};
 use terax_workspace_core::workspace::{EntryKind, Workspace};
 
 pub const DOWNLOAD_TOKEN_TTL: Duration = Duration::from_secs(60);
+/// How long a started single-file download can resume (the browser sends a
+/// Range request to the same URL). Counted once, from the first GET; the
+/// device and page session are still checked on every request.
+pub const DOWNLOAD_RESUME_WINDOW: Duration = Duration::from_secs(60 * 60);
 pub const MAX_ZIP_ENTRIES: usize = 200_000;
 /// One slice of a streamed body; 8 slots of backpressure per response.
 pub const STREAM_CHUNK_BYTES: usize = 256 * 1024;
@@ -87,6 +91,7 @@ pub struct DownloadGrant {
     pub sources: Vec<ZipSource>,
     expires: Instant,
     consumed: bool,
+    started: bool,
 }
 
 #[derive(Default)]
@@ -160,6 +165,7 @@ impl DownloadGrants {
             sources,
             expires: now + DOWNLOAD_TOKEN_TTL,
             consumed: false,
+            started: false,
         };
         let mut guard = self.grants.lock().unwrap();
         guard.retain(|_, grant| grant.expires > now && !grant.consumed);
@@ -168,8 +174,9 @@ impl DownloadGrants {
     }
 
     /// The grant for `token`, only for the device it was made for. A zip token
-    /// is used once; a file token stays usable until it expires, so a Range
-    /// retry (or a browser's own resume) can ask again.
+    /// is used once. A file token is good for 60 s until its first GET, then
+    /// for `DOWNLOAD_RESUME_WINDOW` from it, so a Range retry or the
+    /// browser's own resume can ask again.
     pub fn claim(
         &self,
         token: &str,
@@ -185,8 +192,17 @@ impl DownloadGrants {
         if grant.consumed {
             return None;
         }
-        if consume && grant.kind == DownloadKind::Zip {
-            grant.consumed = true;
+        if consume {
+            match grant.kind {
+                DownloadKind::Zip => grant.consumed = true,
+                // Started: a resume after the 60 s still finds it. Only the
+                // first GET extends it, so the window never slides.
+                DownloadKind::File if !grant.started => {
+                    grant.started = true;
+                    grant.expires = now + DOWNLOAD_RESUME_WINDOW;
+                }
+                DownloadKind::File => {}
+            }
         }
         Some(grant.clone())
     }
@@ -1252,6 +1268,46 @@ mod tests {
         // A file token stays usable until it expires.
         assert!(grants.claim(&info.token, "dev-a", now, true).is_some());
         assert!(grants.claim(&info.token, "dev-a", now, true).is_some());
+    }
+
+    #[test]
+    fn a_started_file_download_can_resume_for_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big.bin");
+        std::fs::write(&file, b"0123456789").unwrap();
+        let grants = DownloadGrants::default();
+        let now = Instant::now();
+        let info = grants
+            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", "sess", now)
+            .unwrap();
+        // A HEAD probe does not start the download.
+        assert!(grants.claim(&info.token, "dev-a", now, false).is_some());
+        let started = now + Duration::from_secs(5);
+        assert!(grants.claim(&info.token, "dev-a", started, true).is_some());
+        // A resume after the grant's 60 s still works, for its device only.
+        let later = started + Duration::from_secs(30 * 60);
+        assert!(grants.claim(&info.token, "dev-a", later, true).is_some());
+        assert!(grants.claim(&info.token, "dev-b", later, true).is_none());
+        // The hour counts from the first use and does not slide.
+        assert!(grants
+            .claim(&info.token, "dev-a", started + DOWNLOAD_RESUME_WINDOW, true)
+            .is_none());
+    }
+
+    #[test]
+    fn an_unused_file_token_still_expires_after_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.ts");
+        std::fs::write(&file, b"x").unwrap();
+        let grants = DownloadGrants::default();
+        let now = Instant::now();
+        let info = grants
+            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", "sess", now)
+            .unwrap();
+        assert!(grants.claim(&info.token, "dev-a", now, false).is_some());
+        assert!(grants
+            .claim(&info.token, "dev-a", now + DOWNLOAD_TOKEN_TTL, true)
+            .is_none());
     }
 
     #[test]

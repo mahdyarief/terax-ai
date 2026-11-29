@@ -1,6 +1,6 @@
 # Web-app file transfers: upload files and folders, download files and folders (zip)
 
-**Status (2026-11-29):** Phase 1 and 2 implemented (bf1faba…cbce084), reviewed (fixes 7e8aad3, c094be5, 10bf3a9, cd72a2d) and stage E run on aspirexc: 8 of 8 scenarios pass (results under Stage E). One open item: a file download's token expires 60 s after the grant, so a browser resume (Range) after that gets 404; waiting for the user's call. 10bf3a9 and cd72a2d are not deployed yet.
+**Status (2026-11-29):** Phase 1 and 2 implemented (bf1faba…cbce084), reviewed (fixes 7e8aad3, c094be5, 10bf3a9, cd72a2d) and stage E run on aspirexc: 8 of 8 scenarios pass (results under Stage E). Follow-up on the user's word: a started single-file download can resume for 1 hour (D3 amended).
 
 ## Goal
 
@@ -564,7 +564,7 @@ failed, 3 ignored.
 | 4 | Cancel a 1 GB upload at 512 MB | ✅ DELETE 204, nothing in the destination, staging removed |
 | 5 | `.ts` file | ✅ 200, exact bytes |
 | 5 | 1 GB file | ✅ byte-exact, Content-Length set; host RSS +5 MB peak |
-| 5 | Range | ✅ 206 `bytes 5-9/…`; bad range 416; other device 401. ⚠ after the 60 s token TTL a resume gets 404 (open item) |
+| 5 | Range | ✅ 206 `bytes 5-9/…`; bad range 416; other device 401. After the 60 s TTL a resume got 404: fixed afterwards, a started file download now resumes for 1 hour |
 | 5 | Folder → zip | ✅ `tree.zip`, symlink skipped, empty dirs kept; UI "Download as zip" gives `e2e-ui.zip` |
 | 5 | 3-item selection | ✅ one zip with `a.txt`, `util.ts`, `tree/…`; the zip token works once (second GET 404) |
 | 6 | Non-ASCII name | ✅ `filename*=UTF-8''Laporan%20Q3%20%E2%80%94%20final%2Etxt` with an ASCII fallback |
