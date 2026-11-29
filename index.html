@@ -23,6 +23,10 @@
         color: #a1a1aa;
         animation: boot-in 0.2s ease-out 0.15s both;
       }
+      html.light #boot-loading { color: #52525b; }
+      @media (prefers-color-scheme: light) {
+        html:not(.dark) #boot-loading { color: #52525b; }
+      }
       #boot-loading img { width: 40px; height: 40px; opacity: 0.9; }
       #boot-loading .spinner {
         width: 18px; height: 18px; border-radius: 50%;
