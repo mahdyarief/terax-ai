@@ -192,17 +192,17 @@ right after taking `checkpoint`.
 
 Tasks:
 
-- [ ] Reproduce on aspirexc in `~/wt-fix` with its own target dir, as
+- [x] Reproduce on aspirexc in `~/wt-fix` with its own target dir, as
   described above.
-- [ ] Find the real cause. Read the test and `Session`'s replay notification
+- [x] Find the real cause. Read the test and `Session`'s replay notification
   code. If the cause is in production code (a change that is not
   published), fix it there instead and say so in the commit. Do not
   weaken the assertion.
-- [ ] Run the test 20 times in a loop: all must pass. Then run all of
+- [x] Run the test 20 times in a loop: all must pass. Then run all of
   `pty::` on aspirexc.
-- [ ] Commit: `test(pty): ...` or `fix(pty): ...`, depending on where the
+- [x] Commit: `test(pty): ...` or `fix(pty): ...`, depending on where the
   cause was.
-- [ ] Learning, via `trail note`: unix-only PTY tests must be run on Linux
+- [x] Learning, via `trail note`: unix-only PTY tests must be run on Linux
   (aspirexc) because Windows CI and local runs skip them.
 
 ## D: Phase 2 live checks

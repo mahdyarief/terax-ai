@@ -1129,6 +1129,10 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         let checkpoint = session.replay_sequence();
+        // "one" may have been written after `notices` was created but before
+        // the checkpoint: that change is already in the receiver as unseen, so
+        // `changed()` would return at once with the checkpoint's own value.
+        notices.borrow_and_update();
         assert!(session.replay_after(checkpoint).unwrap().is_empty());
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
