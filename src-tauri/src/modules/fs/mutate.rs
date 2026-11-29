@@ -188,6 +188,8 @@ pub(crate) fn upload_file(
     Ok(target)
 }
 
+// Deprecated: the browser uses /api/app/upload (staged, chunked, never
+// overwriting). Kept for the desktop until nothing calls it.
 #[tauri::command]
 pub async fn fs_upload_file(
     app: AppHandle,

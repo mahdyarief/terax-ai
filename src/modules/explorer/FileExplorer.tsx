@@ -31,7 +31,6 @@ import { IS_MAC } from "@/lib/platform";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
-import { invoke } from "@tauri-apps/api/core";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import {
   EntryRow,
@@ -57,8 +56,21 @@ import {
 import { useWorkspaceEnvStore } from "@/modules/workspace";
 import { isLiveServerPage } from "@/modules/live-server/liveServer";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
+import { dropTargetDir as folderUnderPointer } from "./lib/dropTarget";
+import { showsUploadItems } from "./lib/transferMenu";
 import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
+import { collectDropEntries } from "@/modules/web-remote/transfers/dropEntries";
+import {
+  planFromEntries,
+  planFromFiles,
+  type UploadPlan,
+} from "@/modules/web-remote/transfers/uploadPlan";
+import { runUpload } from "@/modules/web-remote/transfers/upload";
+import {
+  TransferToast,
+  type TransferStatus,
+} from "@/modules/web-remote/transfers/TransferToast";
 import { useFileTree } from "./lib/useFileTree";
 import { useGitStatus } from "./lib/useGitStatus";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
@@ -328,6 +340,46 @@ export const FileExplorer = memo(
     // change alone, only on scroll/resize).
     const [menuNonce, setMenuNonce] = useState(0);
 
+    // One browser transfer at a time: its bytes, where it is, and how to stop
+    // it. The host deletes the staging data on the abort request.
+    const [transfer, setTransfer] = useState<{
+      name: string;
+      done: number;
+      total: number;
+      startedAt: number;
+      status: TransferStatus;
+      message?: string;
+    } | null>(null);
+    const [transferNow, setTransferNow] = useState(() => Date.now());
+    const transferAbortRef = useRef<AbortController | null>(null);
+    const filesInputRef = useRef<HTMLInputElement>(null);
+    const folderInputRef = useRef<HTMLInputElement>(null);
+    const pickDestRef = useRef<string | null>(null);
+    const [webDropTarget, setWebDropTarget] = useState<string | null>(null);
+    const transferRunning =
+      transfer?.status === "uploading" || transfer?.status === "copying";
+    useEffect(() => {
+      if (!transferRunning) return;
+      const id = window.setInterval(() => setTransferNow(Date.now()), 500);
+      return () => window.clearInterval(id);
+    }, [transferRunning]);
+    // A reload would abandon an upload; the host's sweeper cleans it up, but
+    // the page should say so first.
+    useEffect(() => {
+      if (!transferRunning) return;
+      const guard = (event: BeforeUnloadEvent) => {
+        event.preventDefault();
+        event.returnValue = "";
+      };
+      window.addEventListener("beforeunload", guard);
+      return () => window.removeEventListener("beforeunload", guard);
+    }, [transferRunning]);
+    // React has no `webkitdirectory` prop; the folder picker needs the
+    // attribute itself.
+    useEffect(() => {
+      folderInputRef.current?.setAttribute("webkitdirectory", "");
+    }, []);
+
     const entryPaths = useMemo<string[]>(() => {
       const out: string[] = [];
       for (const row of rows) if (row.kind === "entry") out.push(row.path);
@@ -403,7 +455,84 @@ export const FileExplorer = memo(
       onCopied: tree.refresh,
     });
 
-    const dropTargetDir = dnd.dropTargetDir ?? fileDrop.externalTargetDir;
+    const startUpload = useCallback(
+      async (plan: UploadPlan, destDir: string) => {
+        if (transferAbortRef.current) return;
+        const controller = new AbortController();
+        transferAbortRef.current = controller;
+        const firstName = plan.files[0]?.path.split("/").pop();
+        const name =
+          plan.files.length === 1
+            ? firstName || plan.files[0].path
+            : plan.files.length > 1
+              ? `${plan.files.length} files`
+              : plan.dirs[0]?.split("/").pop() || "folder";
+        const total = plan.files.reduce((sum, file) => sum + file.size, 0);
+        const startedAt = Date.now();
+        setTransferNow(startedAt);
+        setTransfer({ name, done: 0, total, startedAt, status: "uploading" });
+        try {
+          await runUpload(plan, destDir, {
+            workspace,
+            signal: controller.signal,
+            onProgress: ({ done, total }) =>
+              setTransfer((current) =>
+                current ? { ...current, done, total } : current,
+              ),
+          });
+          setTransfer((current) =>
+            current
+              ? {
+                  ...current,
+                  done: total,
+                  status: "done",
+                  message: `In ${destDir}`,
+                }
+              : current,
+          );
+          tree.refresh(destDir);
+        } catch (error) {
+          const aborted = (error as { name?: string }).name === "AbortError";
+          setTransfer((current) =>
+            current
+              ? {
+                  ...current,
+                  status: aborted ? "cancelled" : "error",
+                  message: aborted
+                    ? "Nothing was written to the folder."
+                    : String((error as Error)?.message ?? error),
+                }
+              : current,
+          );
+        } finally {
+          transferAbortRef.current = null;
+        }
+      },
+      [tree.refresh, workspace],
+    );
+
+    const pickUpload = useCallback(
+      (destDir: string, kind: "files" | "folder") => {
+        pickDestRef.current = destDir;
+        (kind === "folder" ? folderInputRef.current : filesInputRef.current)?.click();
+      },
+      [],
+    );
+
+    const onPicked = useCallback(
+      (input: HTMLInputElement | null) => {
+        const destDir = pickDestRef.current;
+        pickDestRef.current = null;
+        const files = input ? Array.from(input.files ?? []) : [];
+        if (input) input.value = "";
+        if (!destDir || files.length === 0) return;
+        void startUpload(planFromFiles(files), destDir);
+      },
+      [startUpload],
+    );
+
+    const dropTargetDir =
+      dnd.dropTargetDir ?? fileDrop.externalTargetDir ?? webDropTarget;
     const rootIsDropTarget =
       dropTargetDir != null && dropTargetDir === rootPath;
     useEffect(() => {
@@ -831,28 +960,34 @@ export const FileExplorer = memo(
                 onPointerDown={dnd.onPointerDown}
                 onClickCapture={dnd.onClickCapture}
                 onDragOver={(e) => {
-                  if (isRemoteRuntime() && rootPath && e.dataTransfer.types.includes("Files")) {
-                    e.preventDefault();
-                  }
-                }}
-                onDrop={(e) => {
-                  if (!isRemoteRuntime() || !rootPath || !e.dataTransfer.files.length) {
+                  if (
+                    !isRemoteRuntime() ||
+                    !rootPath ||
+                    !e.dataTransfer.types.includes("Files")
+                  ) {
                     return;
                   }
                   e.preventDefault();
-                  const files = Array.from(e.dataTransfer.files);
-                  const workspace = currentWorkspaceEnv();
+                  e.dataTransfer.dropEffect = "copy";
+                  setWebDropTarget(
+                    folderUnderPointer(e.clientX, e.clientY, rootPath, isDirAt),
+                  );
+                }}
+                onDragLeave={() => setWebDropTarget(null)}
+                onDrop={(e) => {
+                  if (!isRemoteRuntime() || !rootPath) return;
+                  const target =
+                    webDropTarget ??
+                    folderUnderPointer(e.clientX, e.clientY, rootPath, isDirAt) ??
+                    rootPath;
+                  setWebDropTarget(null);
+                  if (!e.dataTransfer.types.includes("Files")) return;
+                  e.preventDefault();
                   void (async () => {
-                    for (const file of files) {
-                      const buf = await file.arrayBuffer();
-                      await invoke("fs_upload_file", {
-                        dir: rootPath,
-                        name: file.name,
-                        data: Array.from(new Uint8Array(buf)),
-                        workspace,
-                      });
-                    }
-                    await tree.refresh(rootPath);
+                    const entries = await collectDropEntries(e.dataTransfer);
+                    const plan = planFromEntries(entries);
+                    if (plan.files.length === 0 && plan.dirs.length === 0) return;
+                    await startUpload(plan, target);
                   })();
                 }}
                 onContextMenuCapture={(e) => {
@@ -1046,6 +1181,37 @@ export const FileExplorer = memo(
                         Serve with Live Server
                       </ContextMenuItem>
                     )}
+                  {isRemoteRuntime() && showsUploadItems(true, menuTarget) ? (
+                    <>
+                      <ContextMenuItem
+                        className={COMPACT_ITEM}
+                        onSelect={() =>
+                          pickUpload(
+                            menuTarget.isDir
+                              ? menuTarget.path
+                              : parentOf(menuTarget.path, rootPath),
+                            "files",
+                          )
+                        }
+                      >
+                        Upload files…
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        className={COMPACT_ITEM}
+                        title="Empty folders only arrive by drag and drop."
+                        onSelect={() =>
+                          pickUpload(
+                            menuTarget.isDir
+                              ? menuTarget.path
+                              : parentOf(menuTarget.path, rootPath),
+                            "folder",
+                          )
+                        }
+                      >
+                        Upload folder…
+                      </ContextMenuItem>
+                    </>
+                  ) : null}
                   {isRemoteRuntime() && !menuTarget.isDir ? (
                     <ContextMenuItem
                       className={COMPACT_ITEM}
@@ -1199,6 +1365,23 @@ export const FileExplorer = memo(
                       Serve with Live Server
                     </ContextMenuItem>
                   )}
+                  {rootPath && showsUploadItems(isRemoteRuntime(), null) && (
+                    <>
+                      <ContextMenuItem
+                        className={COMPACT_ITEM}
+                        onSelect={() => pickUpload(rootPath, "files")}
+                      >
+                        Upload files…
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        className={COMPACT_ITEM}
+                        title="Empty folders only arrive by drag and drop."
+                        onSelect={() => pickUpload(rootPath, "folder")}
+                      >
+                        Upload folder…
+                      </ContextMenuItem>
+                    </>
+                  )}
                   {rootPath && !isRemoteRuntime() && (
                     <ContextMenuItem
                       className={COMPACT_ITEM}
@@ -1248,6 +1431,33 @@ export const FileExplorer = memo(
               )}
             </ContextMenuContent>
           </ContextMenu>
+        ) : null}
+
+        <input
+          ref={filesInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={() => onPicked(filesInputRef.current)}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          hidden
+          onChange={() => onPicked(folderInputRef.current)}
+        />
+        {transfer ? (
+          <TransferToast
+            name={transfer.name}
+            done={transfer.done}
+            total={transfer.total}
+            startedAt={transfer.startedAt}
+            now={transferNow}
+            status={transfer.status}
+            message={transfer.message}
+            onCancel={() => transferAbortRef.current?.abort()}
+            onDismiss={() => setTransfer(null)}
+          />
         ) : null}
 
         {dnd.dragLabel ? (
