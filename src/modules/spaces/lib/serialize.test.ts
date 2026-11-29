@@ -340,3 +340,58 @@ describe("hydrateTabs", () => {
     ]);
   });
 });
+
+describe("persisted leaf PTY ids", () => {
+  const opts = { ptyIdForLeaf: () => 41, ptyInstance: "inst-a" };
+
+  it("writes the leaf's shell for persistence only when asked", () => {
+    const [plain] = serializeTabs([term({})]);
+    expect(JSON.stringify(plain)).not.toContain("ptyId");
+
+    const [saved] = serializeTabs([term({})], opts) as Extract<
+      SerializedTab,
+      { kind: "terminal" }
+    >[];
+    expect(saved.tree).toMatchObject({
+      kind: "leaf",
+      ptyId: 41,
+      ptyInstance: "inst-a",
+    });
+  });
+
+  it("never writes them for a handoff", () => {
+    const [moved] = serializeTabsForHandoff([term({})]);
+    expect(JSON.stringify(moved)).not.toContain("ptyId");
+    expect(JSON.stringify(moved)).not.toContain("ptyInstance");
+  });
+
+  it("ignores them when hydrating, so a restore still spawns a shell", () => {
+    const saved = serializeTabs([term({})], opts);
+    const [hydrated] = hydrateTabs(saved, "s1", counter());
+    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
+    expect((leaf as { ptyId?: unknown }).ptyId).toBeUndefined();
+    expect((leaf as { ptyAttachment?: unknown }).ptyAttachment).toBeUndefined();
+    expect(hydrated.kind === "terminal" && hydrated.cold).toBe(true);
+  });
+
+  it("keeps one id per leaf of a split tab", () => {
+    const tree: PaneNode = {
+      kind: "split",
+      id: 10,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a" },
+        { kind: "leaf", id: 12, cwd: "/b" },
+      ],
+    };
+    const ids: Record<number, number> = { 11: 41, 12: 42 };
+    const [saved] = serializeTabs([term({ paneTree: tree, activeLeafId: 11 })], {
+      ptyIdForLeaf: (leafId) => ids[leafId] ?? null,
+      ptyInstance: "inst-a",
+    }) as Extract<SerializedTab, { kind: "terminal" }>[];
+    expect(saved.tree.kind).toBe("split");
+    if (saved.tree.kind !== "split") return;
+    expect(saved.tree.children[0]).toMatchObject({ ptyId: 41, ptyInstance: "inst-a" });
+    expect(saved.tree.children[1]).toMatchObject({ ptyId: 42, ptyInstance: "inst-a" });
+  });
+});

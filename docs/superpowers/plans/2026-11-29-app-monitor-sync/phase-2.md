@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** Tasks 1-2 done (Rust freezes a relay's PTYs and the server rescues before closing). Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Tasks 1-3 done (saved layouts record each leaf's PTY id). Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -178,26 +178,26 @@ Files: `src/modules/spaces/lib/serialize.ts`,
 `src/modules/terminal/lib/terminalSessionApi.ts` (for `ptyIdForLeaf`, already
 exported), and a new `src/modules/terminal/lib/ptyInstance.ts`.
 
-- [ ] Add `ptyInstance.ts` with `getPtyInstanceId(): Promise<string>`. It
+- [x] Add `ptyInstance.ts` with `getPtyInstanceId(): Promise<string>`. It
   calls `pty_instance_id` once and caches the result.
-- [ ] Extend `SerializedNode` leaves with optional `ptyId?: number` and
+- [x] Extend `SerializedNode` leaves with optional `ptyId?: number` and
   `ptyInstance?: string`.
-- [ ] Change `serializeTabs(tabs, opts?: { ptyIdForLeaf?, ptyInstance? })`.
+- [x] Change `serializeTabs(tabs, opts?: { ptyIdForLeaf?, ptyInstance? })`.
   It writes both fields only when both options are given and the leaf has a
   PTY.
   - `serializeTabsForHandoff` must **not** write them. Handoffs carry
     `leafPtyIds` separately, and a stale id there would break
     `stampHandoffAttachments`.
-- [ ] Make sure `hydrateNode` **ignores** `ptyId` and `ptyInstance`, so a
+- [x] Make sure `hydrateNode` **ignores** `ptyId` and `ptyInstance`, so a
   normal restore still spawns fresh shells.
-- [ ] `useSpacePersistence`:
+- [x] `useSpacePersistence`:
   - passes `ptyIdForLeaf` and the cached instance id;
   - also schedules a flush on `subscribePtyChanges`, since a PTY opening
     does not change `tabs`;
   - in the remote runtime only (`isRemoteRuntime()`), flushes on `pagehide`
     and on `visibilitychange` to `hidden` (best effort, no await), and uses
     a 1 s debounce instead of 3 s.
-- [ ] Tests in `serialize.test.ts`:
+- [x] Tests in `serialize.test.ts`:
   - the leaf ids are written for persistence only when asked;
   - they are never written for handoff;
   - hydrate ignores them;
