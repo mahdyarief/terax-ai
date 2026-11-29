@@ -398,6 +398,22 @@ describe("PTY bridge over the multiplexed stream", () => {
     });
   });
 
+  it("asks native to resync with its own lease, keeping the PTY", async () => {
+    const { openPty } = await load();
+    nativeInvoke();
+    const session = await openPty(80, 24, { onData: vi.fn() });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValueOnce({ ptyId: 41, streamOffset: 9, events: [] });
+    const replay = await session.resync();
+    expect(replay).toMatchObject({ ptyId: 41, streamOffset: 9 });
+    expect(mocks.invoke).toHaveBeenCalledWith("pty_resync", {
+      id: 41,
+      token: 7,
+      epoch: 0,
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("pty_close", expect.anything());
+  });
+
   it("attaches an existing PTY with its replay and lease", async () => {
     const { openPty } = await load();
     mocks.invoke.mockImplementation((command: string) => {

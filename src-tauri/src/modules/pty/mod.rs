@@ -806,6 +806,60 @@ pub async fn pty_detach(
     result
 }
 
+/// Rebuilds a terminal whose output delivery failed (bytes lost in transit,
+/// a refused acknowledgement) without restarting its shell: returns the
+/// retained history and rebases the output stream right after it, the same
+/// snapshot a window move uses. Only the window the PTY is attached to, with
+/// its current lease, may ask.
+#[tauri::command]
+pub async fn pty_resync(
+    state: tauri::State<'_, PtyState>,
+    webview: tauri::Webview,
+    id: u32,
+    token: u64,
+    epoch: u64,
+) -> Result<PtyReplayPayload, String> {
+    let session = state
+        .sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "no session".to_string())?;
+    if !session.authorizes(webview.label(), token, epoch) {
+        log::warn!("pty_resync: unauthorized id={id} by={}", webview.label());
+        return Err("pty_resync: not the active attachment".to_string());
+    }
+    // Hold delivery first, then rebase: a byte past the rebase must never
+    // reach the receiver being replaced.
+    let (reply, held) = tokio::sync::oneshot::channel();
+    state.hub.submit(Command::ResyncEntry {
+        id,
+        label: Arc::from(webview.label()),
+        reply: Box::new(move |ok| {
+            let _ = reply.send(ok);
+        }),
+    });
+    if !held.await.unwrap_or(false) {
+        return Err("pty_resync: this terminal's stream is not served here".to_string());
+    }
+    let (events, stream_offset) = session.snapshot_for_handoff().map_err(|error| {
+        log::warn!("pty_resync id={id} failed: {error:?}");
+        "terminal history is unavailable; reopen this terminal".to_string()
+    })?;
+    let (cols, rows) = session.size();
+    log::info!("pty_resync id={id} offset={stream_offset}");
+    Ok(to_replay_payload(handoff::Replay {
+        pty_id: id,
+        cols,
+        rows,
+        token,
+        epoch,
+        stream_offset,
+        events,
+    }))
+}
+
 #[tauri::command]
 pub async fn pty_attach(
     state: tauri::State<'_, PtyState>,

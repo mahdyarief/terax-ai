@@ -128,6 +128,10 @@ type GhosttySession = {
   font: TerminalFontSpec;
   /** Set only while adopting a PTY handed over from another window. */
   replay: PtyReplayPayload | null;
+  /** A failed output stream is being rebuilt from a fresh replay. */
+  resyncing: boolean;
+  /** When the last automatic resyncs ran; caps them so a broken PTY can't loop. */
+  resyncTimes: number[];
 };
 
 type GhosttyStartupTimings = {
@@ -605,6 +609,66 @@ async function respawnGhosttySession(
   return true;
 }
 
+/** At most this many automatic resyncs per terminal in `RESYNC_WINDOW_MS`. */
+const MAX_RESYNCS = 3;
+const RESYNC_WINDOW_MS = 60_000;
+
+/**
+ * Rebuilds a terminal whose output delivery failed, keeping its shell: native
+ * holds the stream, hands back the retained history and rebases after it,
+ * and the view starts again from that replay, the way a window move adopts a
+ * terminal. If it can't (history gone, the PTY moved away, too many tries),
+ * the "could not process output" notice stays and Reopen remains the way out.
+ */
+export async function resyncGhosttySession(leafId: number): Promise<boolean> {
+  const session = sessions.get(leafId);
+  const pty = session?.pty;
+  if (!session || !pty || session.disposed || session.resyncing) return false;
+  const now = Date.now();
+  session.resyncTimes = session.resyncTimes.filter(
+    (at) => now - at < RESYNC_WINDOW_MS,
+  );
+  if (session.resyncTimes.length >= MAX_RESYNCS) {
+    console.warn("[terax] PTY output resync gave up: too many in a minute");
+    return false;
+  }
+  session.resyncTimes.push(now);
+  session.resyncing = true;
+  try {
+    let replay: PtyReplayPayload;
+    try {
+      replay = await pty.resync();
+    } catch (error) {
+      console.warn("[terax] PTY output resync refused:", toError(error).message);
+      return false;
+    }
+    if (session.disposed || session.pty !== pty) return false;
+    session.generation += 1;
+    session.cancelFocusRetry?.();
+    session.input?.dispose();
+    session.input = null;
+    session.surface?.dispose();
+    session.surface = null;
+    session.surfaceOptions = null;
+    ghosttyBlocks(leafId)?.detach();
+    session.model?.dispose();
+    session.model = null;
+    session.callbacks.onModel?.(null);
+    session.ptyResize.reset();
+    session.writer.detach();
+    // The native PTY stays; only this view's stream registration goes.
+    pty.releaseView();
+    session.pty = null;
+    session.replay = replay;
+    session.initializing = null;
+    await initializeSession(session);
+    console.info("[terax] PTY output resynced from offset", replay.streamOffset);
+    return true;
+  } finally {
+    session.resyncing = false;
+  }
+}
+
 /** Live sessions, for the lazily loaded diagnostics (`sessionDiagnostics.ts`). */
 export function ghosttySessionsForDiagnostics() {
   return sessions.values();
@@ -663,6 +727,8 @@ function ensureSession(
     disposed: false,
     generation: 0,
     initializing: null,
+    resyncing: false,
+    resyncTimes: [],
     startup: createStartupTimings(),
     replay: null,
     font:
@@ -968,6 +1034,17 @@ async function initializeSessionGeneration(
           )
             useDevServerStore.getState().add(session.leafId, found, server);
         }
+      },
+      onOutputStatus: (status) => {
+        // Delivery broke (bytes lost while the window was in the background, a
+        // refused acknowledgement): rebuild the view from native's replay
+        // instead of leaving a dead terminal. The shell keeps running.
+        if (
+          status === "failed" &&
+          !session.disposed &&
+          generation === session.generation
+        )
+          void resyncGhosttySession(session.leafId);
       },
       onExit: (code) => {
         if (session.disposed || generation !== session.generation) return;

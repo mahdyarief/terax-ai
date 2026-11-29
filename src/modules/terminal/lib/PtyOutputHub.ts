@@ -99,6 +99,8 @@ export class PtyOutputHub {
     keepalives: 0,
     frames: 0,
     dataBytes: 0,
+    /** Bytes dropped because the receiver already had them. */
+    staleBytes: 0,
     failures: 0,
     attachOnlyRequests: 0,
   };
@@ -410,8 +412,8 @@ export class PtyOutputHub {
       const entry = this.entries.get(frame.id);
       if (!entry || entry.dead) continue;
       switch (frame.kind) {
-        case "data":
-          if (frame.offset !== entry.received) {
+        case "data": {
+          if (frame.offset > entry.received) {
             this.failEntry(
               entry,
               new Error(
@@ -420,10 +422,20 @@ export class PtyOutputHub {
             );
             break;
           }
-          entry.received += frame.bytes.length;
-          this.stats.dataBytes += frame.bytes.length;
-          entry.receiver.receive(frame.bytes, parseDeadline);
+          // Behind: bytes this receiver already has. A frame served before a
+          // resync rebased the stream lands here; only a new tail is parsed.
+          const skip = entry.received - frame.offset;
+          if (skip >= frame.bytes.length) {
+            this.stats.staleBytes += frame.bytes.length;
+            break;
+          }
+          const fresh = skip > 0 ? frame.bytes.subarray(skip) : frame.bytes;
+          this.stats.staleBytes += skip;
+          entry.received += fresh.length;
+          this.stats.dataBytes += fresh.length;
+          entry.receiver.receive(fresh, parseDeadline);
           break;
+        }
         case "exit":
           entry.dead = true;
           try {

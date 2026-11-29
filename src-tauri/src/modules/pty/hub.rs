@@ -101,6 +101,17 @@ pub(super) enum Command {
         label: Arc<str>,
         hidden: bool,
     },
+    /// The same window rebuilds a PTY's view after its output delivery failed
+    /// (bytes lost in transit, a refused acknowledgement). The failure is
+    /// cleared and output is held until the rebuilt receiver announces
+    /// itself. Replies once applied: the caller rebases the output stream only
+    /// after that, so no byte past the rebase can reach the old receiver.
+    /// Replies false for an unknown id or one served to another window.
+    ResyncEntry {
+        id: u32,
+        label: Arc<str>,
+        reply: Box<dyn FnOnce(bool) + Send>,
+    },
     Request {
         label: Arc<str>,
         endpoint: Endpoint,
@@ -307,6 +318,17 @@ impl HubCore {
                         }
                     }
                 }
+            }
+            Command::ResyncEntry { id, label, reply } => {
+                let Some(entry) = self.entries.get_mut(&id).filter(|e| e.label == label) else {
+                    reply(false);
+                    return;
+                };
+                entry.failure = None;
+                entry.failed = false;
+                entry.attached = false;
+                entry.nudged = None;
+                reply(true);
             }
             Command::WindowHidden { label, hidden } => {
                 self.streams.entry(label).or_default().window_hidden = hidden;
@@ -847,6 +869,19 @@ mod tests {
         fn attach(&mut self, token: u64, ids: &[u32]) {
             let acks: Vec<Ack> = ids.iter().map(|&id| Ack { id, bytes: 0 }).collect();
             self.poll(token, &acks);
+        }
+
+        fn resync(&mut self, id: u32, label: &str) -> bool {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.core.apply(
+                Command::ResyncEntry {
+                    id,
+                    label: Arc::from(label),
+                    reply: Box::new(move |ok| tx.send(ok).unwrap()),
+                },
+                self.now,
+            );
+            rx.recv().unwrap()
         }
 
         fn rebind(&mut self, id: u32, label: &str) {
@@ -1469,6 +1504,43 @@ mod tests {
             "the failure is reported exactly once"
         );
         assert_eq!(other.summary().acknowledged, 0);
+    }
+
+    #[test]
+    fn a_failed_pty_resyncs_and_delivers_again_from_the_rebased_offset() {
+        let mut h = Harness::new();
+        let token = h.open(100, 0);
+        let label = h.label();
+        let queue = h.register(1, PresentationClass::Focused);
+        h.attach(token, &[1]);
+        h.push(&queue, b"abc");
+        h.advance(ms(4));
+        h.responses();
+        // A forged boundary fails it.
+        h.poll(token, &[ack(1, 99)]);
+        assert_eq!(
+            h.frames(),
+            [(1, "failed invalid output acknowledgement boundary".to_string())]
+        );
+        // Resync: cleared and held until the rebuilt receiver announces itself.
+        assert!(h.resync(1, &label));
+        queue.rebase(3);
+        h.push(&queue, b"de");
+        h.poll(token, &[]);
+        h.advance(ms(100));
+        assert!(h.frames().is_empty(), "held until the receiver attaches");
+        h.attach(token, &[1]);
+        h.advance(ms(4));
+        assert_eq!(h.frames(), [(1, "data@3+2".to_string())]);
+    }
+
+    #[test]
+    fn a_resync_for_another_windows_pty_is_refused() {
+        let mut h = Harness::new();
+        let _token = h.open(100, 0);
+        h.register(1, PresentationClass::Focused);
+        assert!(!h.resync(1, "someone-else"));
+        assert!(!h.resync(42, &h.label()));
     }
 
     #[test]

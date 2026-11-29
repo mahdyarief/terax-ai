@@ -278,6 +278,38 @@ describe("PtyOutputHub", () => {
     expect(moved.receiver.hasFailed).toBe(false);
   });
 
+  it("skips bytes it already has, so a stale frame after a resync is harmless", async () => {
+    await hub.ensureStream();
+    // Rebuilt from a resync replay that ended at offset 100.
+    const term = open(hub, 1, () => {}, { token: "5", epoch: "1" }, 100);
+    await flush();
+    transport.held.respond([
+      // Delivered before the rebase: entirely behind, dropped.
+      { kind: "data", id: 1, offset: 90, bytes: Uint8Array.of(1, 2, 3) },
+      // Straddles the offset: only the new tail is parsed.
+      { kind: "data", id: 1, offset: 98, bytes: Uint8Array.of(4, 5, 6, 7) },
+      { kind: "data", id: 1, offset: 102, bytes: Uint8Array.of(8) },
+    ]);
+    await flush();
+    expect(term.parse.mock.calls.map(([chunk]) => [...chunk])).toEqual([
+      [6, 7],
+      [8],
+    ]);
+    expect(term.receiver.hasFailed).toBe(false);
+  });
+
+  it("fails a terminal whose stream skipped ahead", async () => {
+    await hub.ensureStream();
+    const term = open(hub, 1);
+    await flush();
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 5, bytes: Uint8Array.of(1) },
+    ]);
+    await flush();
+    expect(term.parse).not.toHaveBeenCalled();
+    expect(term.receiver.hasFailed).toBe(true);
+  });
+
   it("issues the next poll before parsing the response", async () => {
     await hub.ensureStream();
     const seen: number[] = [];

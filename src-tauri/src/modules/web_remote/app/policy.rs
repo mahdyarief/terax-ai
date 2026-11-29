@@ -68,6 +68,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "pty_prepare_handoff"
         | "pty_detach"
         | "pty_attach"
+        | "pty_resync"
         | "pty_commit_handoff"
         | "pty_rollback_handoff"
         | "pty_resize"

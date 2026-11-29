@@ -139,6 +139,12 @@ export type PtySession = {
    */
   releaseView: () => void;
   identity: () => { id: number; token: string; epoch: string };
+  /**
+   * After output delivery failed: native holds this terminal's output, returns
+   * its retained history and rebases the stream after it, so the view can be
+   * rebuilt without restarting the shell (`pty_resync`).
+   */
+  resync: () => Promise<PtyReplayPayload>;
 };
 
 export type PtyAttachOptions = {
@@ -334,5 +340,11 @@ export async function openPty(
     },
     releaseView,
     identity: () => identity,
+    resync: () =>
+      invoke<PtyReplayPayload>("pty_resync", {
+        id: sessionId,
+        token: Number(attachToken ?? "0"),
+        epoch: Number(attachEpoch),
+      }),
   };
 }
