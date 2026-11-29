@@ -46,7 +46,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "remote_device_update"
         | "remote_device_revoke"
         | "remote_report_ports"
-        | "remote_relay_push" => Some(CommandClass::Native),
+        | "remote_relay_push"
+        | "remote_rescue_done" => Some(CommandClass::Native),
 
         // PTY
         "pty_diagnostics"
@@ -424,6 +425,12 @@ mod tests {
         // Reading the status and the device list stays possible.
         assert!(allowed("remote_access_status", true, Transport::PlainRemote));
         assert!(allowed("remote_devices_list", true, Transport::PlainRemote));
+
+        // Only main may finish a rescue; a browser must never fake one.
+        assert_eq!(class("remote_rescue_done"), Some(CommandClass::Native));
+        for transport in [Transport::Loopback, Transport::Https, Transport::PlainRemote] {
+            assert!(!allowed("remote_rescue_done", true, transport), "{transport:?}");
+        }
     }
 
     #[test]

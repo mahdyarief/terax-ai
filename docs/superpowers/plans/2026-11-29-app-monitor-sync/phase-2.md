@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** Task 1 done (Rust freezes a relay's PTYs for `main`). Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Tasks 1-2 done (Rust freezes a relay's PTYs and the server rescues before closing). Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -126,12 +126,12 @@ Files: `src-tauri/src/modules/web_remote/app/sessions.rs`,
 `src-tauri/src/modules/web_remote/mod.rs` (state), `src-tauri/src/lib.rs`
 (command registration), `src-tauri/src/modules/web_remote/app/policy.rs`.
 
-- [ ] Add to the `RelayHost` trait:
+- [x] Add to the `RelayHost` trait:
   `fn rescue_relay<'a>(&'a self, label: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>`.
   - Fake hosts in tests record the call and return at once. There are fake
     hosts in `sessions.rs`, `callbacks.rs`, `invoke.rs` and `schemes.rs`
     (grep `fn close_relay(&self, _label`).
-- [ ] Implement it for `AppRelayHost`:
+- [x] Implement it for `AppRelayHost`:
   - If there is no `main` window (`get_webview_window("main")`), return.
   - Mint a handoff id (`now_ms * 1000 + seq`, the same shape as the
     frontend's `nextHandoffId`) and call `pty::rescue_prepare(label, "main")`.
@@ -144,11 +144,11 @@ Files: `src-tauri/src/modules/web_remote/app/sessions.rs`,
   - Await the waiter with `RESCUE_TIMEOUT` = 15 s. On timeout or `Err`,
     call `rescue_rollback` with the frozen ids and log a `warn` with the
     label and ids. Always remove the waiter.
-- [ ] Add command `remote_rescue_done(state, handoff_id: String, error: Option<String>)`.
+- [x] Add command `remote_rescue_done(state, handoff_id: String, error: Option<String>)`.
   It completes the waiter, and an unknown id is ignored. In `policy.rs` make
   it `Native`, and add it to the test that lists commands a browser can
   never call.
-- [ ] Call the rescue before every close in `SessionManager`. Never hold a
+- [x] Call the rescue before every close in `SessionManager`. Never hold a
   lock across an `.await`.
   - `create_or_reuse` (supersede): `self.host.rescue_relay(&label).await`
     before `self.host.close_relay(&label)`. The new page's
@@ -161,7 +161,7 @@ Files: `src-tauri/src/modules/web_remote/app/sessions.rs`,
   - `close_for_device` and `close_all`: same split. They are called from
     sync code (`mod.rs:337`, `mod.rs:353`, listener stop), so spawn
     `retire` on `tauri::async_runtime`.
-- [ ] Tests, with the fake host recording `rescue:<label>` and
+- [x] Tests, with the fake host recording `rescue:<label>` and
   `close:<label>`:
   - `a_superseded_session_is_rescued_before_its_relay_closes`: the order is
     rescue, then close, then open.

@@ -692,12 +692,12 @@ pub async fn pty_prepare_handoff(
         checkpoints.len()
     );
     Ok(checkpoints
-        .into_iter()
+        .iter()
         .map(to_checkpoint_payload)
         .collect())
 }
 
-pub(crate) fn to_checkpoint_payload(frozen: Frozen) -> PtyHandoffCheckpoint {
+pub(crate) fn to_checkpoint_payload(frozen: &Frozen) -> PtyHandoffCheckpoint {
     PtyHandoffCheckpoint {
         pty_id: frozen.pty_id,
         checkpoint: frozen.checkpoint.to_string(),

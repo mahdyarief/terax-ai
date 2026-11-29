@@ -12,14 +12,16 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse};
 use tauri::webview::InvokeRequest;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+use crate::modules::pty;
 use tokio::sync::{broadcast, oneshot, watch};
 
 use super::super::devices::DeviceStore;
@@ -27,6 +29,9 @@ use super::super::devices::DeviceStore;
 pub const MAX_RELAY_SESSIONS: usize = 3;
 pub const DISCONNECT_GRACE: Duration = Duration::from_secs(60);
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
+/// How long the server waits for `main` to adopt a relay's terminals before it
+/// rolls them back and closes the relay exactly as before.
+pub const RESCUE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const REPLAY_MAX_EVENTS: usize = 1_000;
 pub const REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
 const BROADCAST_CAP: usize = 256;
@@ -65,6 +70,14 @@ pub trait RelayHost: Send + Sync {
         &'a self,
         label: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+    /// Freezes the label's live terminals and asks `main` to adopt them,
+    /// waiting at most [`RESCUE_TIMEOUT`]. Rolls back on any failure, so a
+    /// timeout behaves exactly like the old close.
+    fn rescue_relay<'a>(
+        &'a self,
+        label: &'a str,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
     fn close_relay(&self, label: &str);
 
@@ -128,6 +141,57 @@ impl RelayHost for AppRelayHost {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
             Ok(())
+        })
+    }
+
+    fn rescue_relay<'a>(
+        &'a self,
+        label: &'a str,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            // Nobody can adopt the terminals without a main window.
+            if self.0.get_webview_window("main").is_none() {
+                return;
+            }
+            let handoff = next_rescue_handoff();
+            let frozen = {
+                let state = self.0.state::<pty::PtyState>();
+                pty::rescue_prepare(&state, label, "main", handoff)
+            };
+            let checkpoints: Vec<serde_json::Value> = frozen
+                .iter()
+                .map(pty::to_checkpoint_payload)
+                .map(|checkpoint| serde_json::to_value(checkpoint).unwrap_or_default())
+                .collect();
+            let waiters = self.0.state::<RescueWaiters>();
+            // Register before emitting: main answers as soon as it has adopted
+            // the tabs, and an answer for an unknown id would be dropped.
+            let rx = waiters.register(handoff);
+            let payload = serde_json::json!({
+                "fromWindow": label,
+                "handoffId": handoff.to_string(),
+                "checkpoints": checkpoints,
+            });
+            if let Err(error) = self.0.emit_to("main", "spaces:rescue", payload) {
+                let reason = error.to_string();
+                log::warn!("rescue emit failed label={label}: {reason}");
+                fail_rescue(&self.0, label, handoff, &frozen, &reason);
+                return;
+            }
+            let outcome = tokio::time::timeout(RESCUE_TIMEOUT, rx).await;
+            waiters.remove(handoff);
+            let failure = match outcome {
+                Ok(Ok(Ok(()))) => None,
+                Ok(Ok(Err(error))) => Some(error),
+                Ok(Err(_)) => Some("rescue channel closed without an answer".to_string()),
+                Err(_) => Some(format!(
+                    "no answer within {}s",
+                    RESCUE_TIMEOUT.as_secs()
+                )),
+            };
+            if let Some(error) = failure {
+                fail_rescue(&self.0, label, handoff, &frozen, &error);
+            }
         })
     }
 
@@ -197,6 +261,59 @@ impl RelayHost for AppRelayHost {
                 .map_err(|_| format!("timeout waiting for {cmd}"))?
                 .map_err(|_| format!("responder dropped for {cmd}"))
         })
+    }
+}
+
+/// A handoff id for a server-minted rescue: `now_ms * 1000 + seq`, the same
+/// shape as the frontend's `nextHandoffId`, kept inside `u64`.
+fn next_rescue_handoff() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    millis * 1000 + SEQ.fetch_add(1, Ordering::Relaxed) % 1000
+}
+
+fn fail_rescue(
+    app: &tauri::AppHandle,
+    label: &str,
+    handoff: u64,
+    frozen: &[pty::Frozen],
+    reason: &str,
+) {
+    let ids: Vec<u32> = frozen.iter().map(|checkpoint| checkpoint.pty_id).collect();
+    log::warn!("rescue failed label={label} handoff={handoff} pty_ids={ids:?}: {reason}");
+    let state = app.state::<pty::PtyState>();
+    pty::rescue_rollback(&state, handoff, &ids);
+}
+
+/// Rescues in flight: a waiter per handoff id, completed by `main` through
+/// `remote_rescue_done`.
+#[derive(Default)]
+pub struct RescueWaiters {
+    waiters: Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>,
+}
+
+impl RescueWaiters {
+    pub fn register(&self, handoff: u64) -> oneshot::Receiver<Result<(), String>> {
+        let (sender, receiver) = oneshot::channel();
+        self.waiters.lock().unwrap().insert(handoff, sender);
+        receiver
+    }
+
+    /// Completes a waiter. Unknown ids (an early answer, or one after the
+    /// timeout) are ignored.
+    pub fn complete(&self, handoff: u64, result: Result<(), String>) -> bool {
+        let sender = self.waiters.lock().unwrap().remove(&handoff);
+        match sender {
+            Some(sender) => sender.send(result).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn remove(&self, handoff: u64) {
+        self.waiters.lock().unwrap().remove(&handoff);
     }
 }
 
@@ -307,7 +424,8 @@ impl SessionManager {
         if let Some(entry) = replaced {
             self.mark_superseded(&entry.id);
             drop(entry);
-            self.host.close_relay(&label);
+            // The new page boots with the old one's spaces already in main.
+            self.retire(&label).await;
         }
 
         self.host
@@ -470,26 +588,55 @@ impl SessionManager {
             .map_err(SessionError::HostFailed)
     }
 
-    pub fn close_for_device(&self, device_id: &str) {
-        let labels: Vec<String> = {
-            let mut guard = self.sessions.lock().unwrap();
-            let mut label_map = self.label_to_id.lock().unwrap();
-            let ids: Vec<String> = guard
-                .iter()
-                .filter(|(_, e)| e.device_id == device_id)
-                .map(|(id, _)| id.clone())
-                .collect();
-            let mut labels = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(entry) = guard.remove(&id) {
-                    label_map.remove(&entry.label);
-                    labels.push(entry.label);
-                }
+    /// Rescues a relay's terminals into `main`, then closes it. Never called
+    /// with a `sessions` guard held: it awaits.
+    pub async fn retire(&self, label: &str) {
+        self.host.rescue_relay(label).await;
+        self.host.close_relay(label);
+    }
+
+    /// Rescues and closes on the async runtime, for sync callers (a revoke
+    /// command, listener stop).
+    fn retire_on_runtime(&self, labels: Vec<String>) {
+        if labels.is_empty() {
+            return;
+        }
+        let host = self.host.clone();
+        tauri::async_runtime::spawn(async move {
+            for label in labels {
+                host.rescue_relay(&label).await;
+                host.close_relay(&label);
             }
-            labels
-        };
-        for label in labels {
-            self.host.close_relay(&label);
+        });
+    }
+
+    fn take_device_labels(&self, device_id: &str) -> Vec<String> {
+        let mut guard = self.sessions.lock().unwrap();
+        let mut label_map = self.label_to_id.lock().unwrap();
+        let ids: Vec<String> = guard
+            .iter()
+            .filter(|(_, e)| e.device_id == device_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut labels = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = guard.remove(&id) {
+                label_map.remove(&entry.label);
+                labels.push(entry.label);
+            }
+        }
+        labels
+    }
+
+    pub fn close_for_device(&self, device_id: &str) {
+        self.retire_on_runtime(self.take_device_labels(device_id));
+    }
+
+    /// The awaited form of [`Self::close_for_device`], for the reaper and
+    /// tests: the relays are rescued and closed before it returns.
+    pub(crate) async fn retire_device(&self, device_id: &str) {
+        for label in self.take_device_labels(device_id) {
+            self.retire(&label).await;
         }
     }
 
@@ -500,12 +647,12 @@ impl SessionManager {
             label_map.clear();
             guard.drain().map(|(_, e)| e.label).collect()
         };
-        for label in labels {
-            self.host.close_relay(&label);
-        }
+        self.retire_on_runtime(labels);
     }
 
-    pub fn sweep_expired(&self, now: Instant) {
+    /// Removes and returns the expired sessions' labels; the caller rescues
+    /// and closes them, because a sweep must not await.
+    pub fn sweep_expired(&self, now: Instant) -> Vec<String> {
         let labels: Vec<String> = {
             let mut guard = self.sessions.lock().unwrap();
             let mut label_map = self.label_to_id.lock().unwrap();
@@ -531,9 +678,7 @@ impl SessionManager {
             }
             labels
         };
-        for label in labels {
-            self.host.close_relay(&label);
-        }
+        labels
     }
 
     pub fn len(&self) -> usize {
@@ -559,7 +704,9 @@ pub fn spawn_reaper(
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    sessions.sweep_expired(Instant::now());
+                    for label in sessions.sweep_expired(Instant::now()) {
+                        sessions.retire(&label).await;
+                    }
                 }
                 changed = dev_rx.changed() => {
                     if changed.is_err() {
@@ -571,7 +718,7 @@ pub fn spawn_reaper(
                     };
                     for dev_id in device_ids {
                         if !devices.has_app(&dev_id) {
-                            sessions.close_for_device(&dev_id);
+                            sessions.retire_device(&dev_id).await;
                         }
                     }
                 }
@@ -592,6 +739,25 @@ fn random_hex(bytes: usize) -> String {
         return format!("{:016x}", Instant::now().elapsed().as_nanos());
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `main` finished adopting a rescued relay, or failed and wants the server
+/// to roll the terminals back. Native: a browser must never fake a rescue.
+#[tauri::command]
+pub fn remote_rescue_done(
+    state: tauri::State<'_, RescueWaiters>,
+    handoff_id: String,
+    error: Option<String>,
+) -> Result<(), String> {
+    let handoff: u64 = handoff_id
+        .parse()
+        .map_err(|_| format!("invalid handoff id: {handoff_id}"))?;
+    let result = match error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    };
+    state.complete(handoff, result);
+    Ok(())
 }
 
 /// Forwards every callback (event or channel) received inside a `remote-*`
@@ -620,6 +786,14 @@ mod tests {
     struct FakeHost {
         opened: Mutex<Vec<String>>,
         closed: Mutex<Vec<String>>,
+        rescued: Mutex<Vec<String>>,
+        events: Mutex<Vec<String>>,
+    }
+
+    impl FakeHost {
+        fn note(&self, event: String) {
+            self.events.lock().unwrap().push(event);
+        }
     }
 
     impl RelayHost for FakeHost {
@@ -629,12 +803,24 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
             Box::pin(async move {
                 self.opened.lock().unwrap().push(label.to_string());
+                self.note(format!("open:{label}"));
                 Ok(())
+            })
+        }
+
+        fn rescue_relay<'a>(
+            &'a self,
+            label: &'a str,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                self.rescued.lock().unwrap().push(label.to_string());
+                self.note(format!("rescue:{label}"));
             })
         }
 
         fn close_relay(&self, label: &str) {
             self.closed.lock().unwrap().push(label.to_string());
+            self.note(format!("close:{label}"));
         }
 
         fn invoke<'a>(
@@ -741,6 +927,83 @@ mod tests {
         }
     }
 
+    async fn sweep_and_retire(mgr: &SessionManager, now: Instant) {
+        for label in mgr.sweep_expired(now) {
+            mgr.retire(&label).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_superseded_session_is_rescued_before_its_relay_closes() {
+        let host = Arc::new(FakeHost::default());
+        let mgr = SessionManager::new(host.clone());
+        mgr.create_or_reuse("dev-a", None).await.unwrap();
+        mgr.create_or_reuse("dev-a", None).await.unwrap();
+
+        assert_eq!(
+            host.events.lock().unwrap().as_slice(),
+            &[
+                "open:remote-dev-a",
+                "rescue:remote-dev-a",
+                "close:remote-dev-a",
+                "open:remote-dev-a",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_is_rescued_before_its_relay_closes() {
+        let host = Arc::new(FakeHost::default());
+        let mgr = SessionManager::new(host.clone());
+        let s = mgr.create_or_reuse("dev-a", None).await.unwrap();
+
+        let expired =
+            mgr.sweep_expired(Instant::now() + DISCONNECT_GRACE + Duration::from_secs(1));
+        assert_eq!(expired, vec![s.label.clone()]);
+        for label in expired {
+            mgr.retire(&label).await;
+        }
+
+        assert_eq!(
+            host.events.lock().unwrap().as_slice(),
+            &[
+                "open:remote-dev-a",
+                "rescue:remote-dev-a",
+                "close:remote-dev-a",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_is_rescued_before_its_relay_closes() {
+        let host = Arc::new(FakeHost::default());
+        let mgr = SessionManager::new(host.clone());
+        mgr.create_or_reuse("dev-a", None).await.unwrap();
+
+        mgr.retire_device("dev-a").await;
+
+        assert_eq!(
+            host.events.lock().unwrap().as_slice(),
+            &[
+                "open:remote-dev-a",
+                "rescue:remote-dev-a",
+                "close:remote-dev-a",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn rescue_done_completes_the_waiter_and_unknown_ids_are_ignored() {
+        let waiters = RescueWaiters::default();
+        let receiver = waiters.register(7);
+        assert!(waiters.complete(7, Ok(())));
+        assert!(receiver.await.unwrap().is_ok());
+
+        // An early or late answer for an id nobody waits on is a no-op.
+        assert!(!waiters.complete(7, Ok(())));
+        assert!(!waiters.complete(99, Err("nope".into())));
+    }
+
     #[tokio::test]
     async fn closes_after_grace_and_on_device_revoke_or_close_all() {
         let host = Arc::new(FakeHost::default());
@@ -751,28 +1014,34 @@ mod tests {
         // Active subscriber prevents expiry.
         let _sub = mgr.subscribe(&s0.id, "dev-a", None).unwrap();
         let future = Instant::now() + DISCONNECT_GRACE + Duration::from_secs(1);
-        mgr.sweep_expired(future);
+        sweep_and_retire(&mgr, future).await;
         assert!(mgr.lookup(&s0.id, "dev-a").is_some());
         assert!(mgr.lookup(&s1.id, "dev-b").is_none());
+        assert_eq!(host.rescued.lock().unwrap().as_slice(), &["remote-dev-b"]);
 
         // Disconnecting and sweeping after 60s closes s0.
         mgr.unsubscribe(&s0.id);
         let future2 = Instant::now() + DISCONNECT_GRACE + Duration::from_secs(1);
-        mgr.sweep_expired(future2);
+        sweep_and_retire(&mgr, future2).await;
         assert!(mgr.is_empty());
 
         let s2 = mgr.create_or_reuse("dev-c", None).await.unwrap();
         let _sub2 = mgr.subscribe(&s2.id, "dev-c", None).unwrap();
         // Idle timeout (12h) closes even with an active subscriber.
-        mgr.sweep_expired(Instant::now() + SESSION_IDLE_TIMEOUT + Duration::from_secs(1));
+        sweep_and_retire(
+            &mgr,
+            Instant::now() + SESSION_IDLE_TIMEOUT + Duration::from_secs(1),
+        )
+        .await;
         assert!(mgr.lookup(&s2.id, "dev-c").is_none());
 
         let s3 = mgr.create_or_reuse("dev-d", None).await.unwrap();
-        mgr.close_for_device("dev-d");
+        mgr.retire_device("dev-d").await;
         assert!(mgr.lookup(&s3.id, "dev-d").is_none());
         assert_eq!(
             host.closed.lock().unwrap().as_slice(),
             &["remote-dev-b", "remote-dev-a", "remote-dev-c", "remote-dev-d"]
         );
+        assert_eq!(host.rescued.lock().unwrap().as_slice(), host.closed.lock().unwrap().as_slice());
     }
 }

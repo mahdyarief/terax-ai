@@ -441,6 +441,7 @@ pub fn run() {
         .manage(fs::preview::HtmlPreviews::default())
         .manage(modules::live_server::LiveServers::default())
         .manage(modules::web_remote::WebRemoteState::default())
+        .manage(modules::web_remote::app::sessions::RescueWaiters::default())
         .manage(git::watch::GitWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -466,6 +467,7 @@ pub fn run() {
             modules::web_remote::remote_device_update,
             modules::web_remote::remote_device_revoke,
             modules::web_remote::app::sessions::remote_relay_push,
+            modules::web_remote::app::sessions::remote_rescue_done,
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
             pty::pty_open,
