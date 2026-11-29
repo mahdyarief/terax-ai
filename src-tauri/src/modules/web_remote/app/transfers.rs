@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::audit::RateLimiter;
+use super::download::DownloadGrants;
 use super::sessions::SessionManager;
 use super::upload::UploadState;
 use crate::modules::web_remote::devices::DeviceStore;
@@ -21,14 +22,17 @@ pub const TRANSFER_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct Transfers {
     pub uploads: Arc<UploadState>,
-    /// Chunk requests have their own budget, separate from the command one.
+    pub downloads: Arc<DownloadGrants>,
+    /// Chunk and download requests have their own budget, separate from the
+    /// command one.
     pub rate: RateLimiter,
 }
 
 impl Transfers {
-    pub fn new(uploads: Arc<UploadState>) -> Self {
+    pub fn new(uploads: Arc<UploadState>, downloads: Arc<DownloadGrants>) -> Self {
         Self {
             uploads,
+            downloads,
             rate: RateLimiter::with_limit(TRANSFER_RATE_MAX_CALLS),
         }
     }

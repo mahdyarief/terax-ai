@@ -495,6 +495,15 @@ impl SessionManager {
         self.sessions.lock().unwrap().contains_key(session_id)
     }
 
+    /// The session a relay window hosts, and the device it belongs to. A
+    /// download grant made from that page is bound to both.
+    pub fn session_for_label(&self, label: &str) -> Option<(String, String)> {
+        let session_id = self.label_to_id.lock().unwrap().get(label)?.clone();
+        let sessions = self.sessions.lock().unwrap();
+        let entry = sessions.get(&session_id)?;
+        Some((session_id, entry.device_id.clone()))
+    }
+
     pub fn push_callback(&self, label: &str, id: u32, payload: serde_json::Value) -> bool {
         let session_id = {
             let map = self.label_to_id.lock().unwrap();

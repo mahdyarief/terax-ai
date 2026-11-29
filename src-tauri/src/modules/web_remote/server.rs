@@ -209,6 +209,9 @@ pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response
     if path == "/api/app/upload" || path.starts_with("/api/app/upload/") {
         return super::app::upload::handle(deps, request).await;
     }
+    if path.starts_with("/api/app/download/") {
+        return super::app::download::handle_get(deps, request).await;
+    }
     if request.method() == Method::POST {
         return post(deps, request, &path).await;
     }

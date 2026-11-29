@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod callbacks;
+pub mod download;
 pub mod invoke;
 #[cfg(test)]
 mod live_tests;

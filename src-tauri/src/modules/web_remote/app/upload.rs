@@ -907,7 +907,10 @@ mod http_tests {
             ports: None,
             audit: None,
             rate_limit: Some(rate_limit.clone()),
-            transfers: Some(Arc::new(Transfers::new(uploads.clone()))),
+            transfers: Some(Arc::new(Transfers::new(
+                uploads.clone(),
+                Arc::new(super::super::download::DownloadGrants::default()),
+            ))),
         };
         let (stop, stopped) = watch::channel(false);
         tokio::spawn(accept_loop(listener, deps, stopped));

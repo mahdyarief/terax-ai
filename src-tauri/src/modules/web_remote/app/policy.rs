@@ -97,6 +97,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "fs_glob" => Some(CommandClass::Read),
         "asset_grant" | "asset_revoke" | "fs_publish_html" | "fs_drop_html" | "fs_watch_add"
         | "fs_watch_remove" => Some(CommandClass::Write),
+        // A download grant only allows paths the read policy already allows,
+        // and the bytes come from the streamed route, never a preview.
+        "fs_download_grant" => Some(CommandClass::Read),
         "fs_write_file"
         | "fs_create_file"
         | "fs_create_dir"
@@ -443,6 +446,13 @@ mod tests {
             assert!(allowed("remote_pairing_start", true, transport), "{transport:?}");
             assert!(!allowed("remote_pairing_start", false, transport), "{transport:?}");
         }
+    }
+
+    #[test]
+    fn a_browser_on_app_may_ask_for_a_download_grant() {
+        assert_eq!(class("fs_download_grant"), Some(CommandClass::Read));
+        assert!(allowed("fs_download_grant", true, Transport::PlainRemote));
+        assert!(!allowed("fs_download_grant", false, Transport::PlainRemote));
     }
 
     #[test]

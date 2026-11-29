@@ -238,12 +238,13 @@ pub async fn start_listener(
         .app_cache_dir()
         .map(|dir| dir.join("web-uploads"))
         .unwrap_or_else(|_| std::env::temp_dir().join("terax-web-uploads"));
-    let transfers = Arc::new(app::transfers::Transfers::new(Arc::new(
-        app::upload::UploadState::new(
+    let transfers = Arc::new(app::transfers::Transfers::new(
+        Arc::new(app::upload::UploadState::new(
             staging_base,
             Arc::new(app::upload::AppTransferHost(app.clone())),
-        ),
-    )));
+        )),
+        Arc::new(app::download::DownloadGrants::default()),
+    ));
     // A previous run may have left staging folders behind.
     transfers.uploads.clear_all();
     if let Some(old) = state.transfers.lock().unwrap().replace(transfers.clone()) {
