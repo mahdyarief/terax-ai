@@ -7,7 +7,7 @@
 //! workspace works unchanged (the copy is the backend's own, over SSH).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -120,6 +120,9 @@ struct Staged {
     segments: Vec<String>,
     size: u64,
     received: u64,
+    /// A chunk is being written outside the lock; another one for this file
+    /// waits its turn (it gets a conflict and resumes).
+    writing: bool,
 }
 
 struct Upload {
@@ -181,6 +184,7 @@ impl UploadState {
                 segments,
                 size: file.size,
                 received: 0,
+                writing: false,
             });
         }
         if files.len() > MAX_UPLOAD_FILES {
@@ -291,44 +295,61 @@ impl UploadState {
         bytes: &[u8],
         now: Instant,
     ) -> Result<u64, UploadError> {
-        let mut guard = self.uploads.lock().unwrap();
-        let upload = guard
-            .get_mut(upload_id)
-            .filter(|upload| upload.device == device)
-            .ok_or(UploadError::NotFound)?;
-        let file = upload
-            .files
-            .get_mut(file_index)
-            .ok_or_else(|| UploadError::BadRequest("no such file in this upload".into()))?;
-        if offset != file.received {
-            return Err(UploadError::Conflict {
-                received: file.received,
-            });
-        }
-        let end = offset
-            .checked_add(bytes.len() as u64)
-            .ok_or_else(|| UploadError::TooLarge("chunk is too large".into()))?;
-        if end > file.size {
-            return Err(UploadError::TooLarge(
-                "chunk runs past the declared file size".into(),
-            ));
-        }
-        let path = staging_join(&upload.staging_root, &file.segments);
+        // Check and claim the file under the lock, write outside it: an 8 MiB
+        // write and fsync must not hold up every other upload.
+        let (path, end, size_reached) = {
+            let mut guard = self.uploads.lock().unwrap();
+            let upload = guard
+                .get_mut(upload_id)
+                .filter(|upload| upload.device == device)
+                .ok_or(UploadError::NotFound)?;
+            let staging_root = upload.staging_root.clone();
+            upload.last_seen = now;
+            let file = upload
+                .files
+                .get_mut(file_index)
+                .ok_or_else(|| UploadError::BadRequest("no such file in this upload".into()))?;
+            if file.writing || offset != file.received {
+                return Err(UploadError::Conflict {
+                    received: file.received,
+                });
+            }
+            let end = offset
+                .checked_add(bytes.len() as u64)
+                .ok_or_else(|| UploadError::TooLarge("chunk is too large".into()))?;
+            if end > file.size {
+                return Err(UploadError::TooLarge(
+                    "chunk runs past the declared file size".into(),
+                ));
+            }
+            file.writing = true;
+            (staging_join(&staging_root, &file.segments), end, end == file.size)
+        };
+        // Positioned, not appended: bytes a failed write left past `offset`
+        // are cut off first, so a retry can never corrupt the file.
         let write = std::fs::OpenOptions::new()
-            .append(true)
+            .write(true)
             .open(&path)
             .and_then(|mut target| {
+                target.set_len(offset)?;
+                target.seek(std::io::SeekFrom::Start(offset))?;
                 target.write_all(bytes)?;
-                if end == file.size {
+                if size_reached {
                     target.sync_all()?;
                 }
                 Ok(())
             });
+        let mut guard = self.uploads.lock().unwrap();
+        // An abort or sweep while writing removed the upload: nothing to keep.
+        let file = guard
+            .get_mut(upload_id)
+            .and_then(|upload| upload.files.get_mut(file_index))
+            .ok_or(UploadError::NotFound)?;
+        file.writing = false;
         if let Err(error) = write {
             return Err(UploadError::Internal(error.to_string()));
         }
         file.received = end;
-        upload.last_seen = now;
         Ok(end)
     }
 
@@ -555,31 +576,31 @@ pub(crate) async fn handle(deps: &Deps, request: Request<Incoming>) -> Response<
         Route::Begin => begin(deps, transfers, request, &caller.id).await,
         Route::Chunk(id) => chunk(transfers, request, &caller.id, &id).await,
         Route::Finish(id) => {
-            let Some(relay) = &deps.relay else {
-                return secure(text(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Relay sessions are unavailable.",
-                ));
-            };
-            match transfers.uploads.finish(&id, &caller.id) {
+            // The import copies the whole tree (over SSH for a server
+            // workspace): never on the server's async threads.
+            let uploads = Arc::clone(&transfers.uploads);
+            let device = caller.id.clone();
+            match on_worker(move || uploads.finish(&id, &device)).await {
                 Ok(entries) => {
-                    // The session that began it is what the browser still
-                    // holds; the entries are already imported either way.
-                    let _ = relay;
                     secure(json(StatusCode::OK, &serde_json::json!({ "entries": entries })))
                 }
                 Err(error) => refuse(error),
             }
         }
-        Route::Abort(id) => match transfers.uploads.abort(&id, &caller.id) {
-            Ok(()) => secure(
-                Response::builder()
-                    .status(StatusCode::NO_CONTENT)
-                    .body(full(Vec::new()))
-                    .unwrap(),
-            ),
-            Err(error) => refuse(error),
-        },
+        Route::Abort(id) => {
+            let uploads = Arc::clone(&transfers.uploads);
+            let device = caller.id.clone();
+            let aborted = on_worker(move || uploads.abort(&id, &device)).await;
+            match aborted {
+                Ok(()) => secure(
+                    Response::builder()
+                        .status(StatusCode::NO_CONTENT)
+                        .body(full(Vec::new()))
+                        .unwrap(),
+                ),
+                Err(error) => refuse(error),
+            }
+        }
     }
 }
 
@@ -626,7 +647,8 @@ async fn begin(
         device: device.to_string(),
         session: request.session.clone(),
     };
-    match transfers.uploads.begin(request, owner, Instant::now()) {
+    let uploads = Arc::clone(&transfers.uploads);
+    match on_worker(move || uploads.begin(request, owner, Instant::now())).await {
         Ok(begun) => secure(json(StatusCode::OK, &begun)),
         Err(error) => refuse(error),
     }
@@ -649,9 +671,12 @@ async fn chunk(
         Ok(bytes) => bytes,
         Err(response) => return *response,
     };
-    match transfers
-            .uploads
-            .write_chunk(upload_id, device, file_index, offset, &bytes, Instant::now())
+    let uploads = Arc::clone(&transfers.uploads);
+    let (upload_id, device) = (upload_id.to_string(), device.to_string());
+    match on_worker(move || {
+        uploads.write_chunk(&upload_id, &device, file_index, offset, &bytes, Instant::now())
+    })
+    .await
     {
         Ok(received) => secure(json(
             StatusCode::OK,
@@ -659,6 +684,19 @@ async fn chunk(
         )),
         Err(error) => refuse(error),
     }
+}
+
+/// Runs upload work (file writes, fsync, the import) on a blocking worker:
+/// on the server's async threads it would stall every other request,
+/// terminal output included.
+async fn on_worker<T, F>(work: F) -> Result<T, UploadError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, UploadError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(UploadError::Internal(error.to_string())))
 }
 
 fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
@@ -1369,6 +1407,37 @@ mod tests {
         assert_eq!(fixture.state.len(), 0);
         assert!(!stored_path_exists(&fixture, id));
         assert_eq!(fixture.host.notes().len(), 3);
+    }
+
+    #[test]
+    fn bytes_a_failed_write_left_behind_never_reach_the_file() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(fixture.dest.path(), &[("a.txt", 6)], &[]),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        fixture.state.write_chunk(id, "dev-1", 0, 0, b"abc", now).unwrap();
+        // A write that failed halfway left junk past the acknowledged size.
+        let staged = fixture._staging.path().join("web-uploads").join(id).join("a.txt");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&staged)
+            .unwrap()
+            .write_all(b"JUNK")
+            .unwrap();
+        // The retry at the acknowledged offset cuts it off.
+        fixture.state.write_chunk(id, "dev-1", 0, 3, b"def", now).unwrap();
+        fixture.state.finish(id, "dev-1").unwrap();
+        assert_eq!(
+            std::fs::read(fixture.dest.path().join("a.txt")).unwrap(),
+            b"abcdef"
+        );
     }
 
     fn stored_path_exists(fixture: &Fixture, id: &str) -> bool {
