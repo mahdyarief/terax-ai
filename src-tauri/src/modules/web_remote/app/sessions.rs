@@ -489,6 +489,12 @@ impl SessionManager {
             .map(|e| e.label.clone())
     }
 
+    /// Whether the session is still live, whichever device owns it. Upload
+    /// staging is dropped once its session is gone.
+    pub fn has_session(&self, session_id: &str) -> bool {
+        self.sessions.lock().unwrap().contains_key(session_id)
+    }
+
     pub fn push_callback(&self, label: &str, id: u32, payload: serde_json::Value) -> bool {
         let session_id = {
             let map = self.label_to_id.lock().unwrap();

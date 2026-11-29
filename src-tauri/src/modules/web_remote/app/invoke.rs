@@ -9,6 +9,7 @@ use serde::Deserialize;
 use super::policy::{self, CommandClass, Transport};
 use super::sessions::{InvokeRequestBody, InvokeResult, SessionError};
 use super::super::server::{caller, json, secure, text, Body, Deps, PeerAddr};
+use crate::modules::web_remote::devices::Caller;
 
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
@@ -34,6 +35,54 @@ pub(crate) fn transport_from(https: bool, peer: Option<std::net::IpAddr>) -> Tra
         Some(ip) if ip.to_canonical().is_loopback() => Transport::Loopback,
         _ => Transport::PlainRemote,
     }
+}
+
+/// The part of the `/api/app` gate every route shares: a paired device, its
+/// `app` grant, and a running relay. The caller's device is returned so the
+/// route can bind its session or transfer id to it.
+pub(crate) fn app_caller(
+    deps: &Deps,
+    headers: &hyper::header::HeaderMap,
+) -> Result<Caller, Box<Response<Body>>> {
+    let Some(caller) = caller(deps, headers) else {
+        return Err(Box::new(secure(text(
+            StatusCode::UNAUTHORIZED,
+            "Pair this device first.",
+        ))));
+    };
+    if !caller.grant.app {
+        return Err(Box::new(secure(text(
+            StatusCode::FORBIDDEN,
+            "This device may not use the app.",
+        ))));
+    }
+    if deps.relay.is_none() {
+        return Err(Box::new(secure(text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Relay sessions are unavailable.",
+        ))));
+    }
+    Ok(caller)
+}
+
+/// The whole gate a full-app route must pass, exactly as `/api/app/invoke`
+/// does: paired device, `app` grant, relay, Host/Origin (checked earlier), and
+/// the command class for the transport. Upload routes ask for `Write`,
+/// download routes for `Read`.
+pub(crate) fn authorize_app_request(
+    deps: &Deps,
+    request: &Request<Incoming>,
+    class: CommandClass,
+) -> Result<Caller, Box<Response<Body>>> {
+    let caller = app_caller(deps, request.headers())?;
+    let transport = transport_for(deps, request);
+    if !policy::allowed_class(class, "", caller.grant.app, transport) {
+        return Err(Box::new(secure(text(
+            StatusCode::FORBIDDEN,
+            "This command is not allowed here.",
+        ))));
+    }
+    Ok(caller)
 }
 
 fn max_body_for(class: CommandClass) -> usize {
@@ -124,15 +173,10 @@ fn default_args() -> serde_json::Value {
 use hyper::body::Incoming;
 
 pub(crate) async fn handle_invoke(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
-    let Some(caller) = caller(deps, request.headers()) else {
-        return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
+    let caller = match app_caller(deps, request.headers()) {
+        Ok(caller) => caller,
+        Err(response) => return *response,
     };
-    if !caller.grant.app {
-        return secure(text(
-            StatusCode::FORBIDDEN,
-            "This device may not invoke app commands.",
-        ));
-    }
     let Some(relay) = &deps.relay else {
         return secure(text(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -415,6 +459,7 @@ mod tests {
             ports: None,
             audit: None,
             rate_limit: None,
+            transfers: None,
         };
         tokio::spawn(accept_loop(listener, deps, stop_rx));
 

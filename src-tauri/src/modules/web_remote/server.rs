@@ -147,6 +147,9 @@ pub(crate) struct Deps {
     pub ports: Option<Arc<dyn super::app::proxy::PortAllowlist>>,
     pub audit: Option<Arc<super::app::audit::AuditLog>>,
     pub rate_limit: Option<Arc<super::app::audit::RateLimiter>>,
+    /// File uploads (and, later, downloads) for the full app. A plain handle:
+    /// the tests build `Deps` without a Tauri app.
+    pub transfers: Option<Arc<super::app::transfers::Transfers>>,
 }
 
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
@@ -202,6 +205,9 @@ pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response
     }
     if path == "/proxy" || path.starts_with("/proxy/") {
         return super::app::proxy::handle_proxy(deps, request).await;
+    }
+    if path == "/api/app/upload" || path.starts_with("/api/app/upload/") {
+        return super::app::upload::handle(deps, request).await;
     }
     if request.method() == Method::POST {
         return post(deps, request, &path).await;
@@ -372,23 +378,36 @@ fn pty_stream(deps: &Deps, headers: &hyper::header::HeaderMap, id: u32) -> Respo
     secure(sse::response(rx))
 }
 
+/// Every state-changing request is same-origin, marked by the web client, and
+/// not cross-site. Pairing is not exempt: the page that pairs was served from
+/// here. Shared by POST and by the upload routes (PUT/DELETE).
+pub(crate) fn same_client(headers: &hyper::header::HeaderMap) -> Option<Response<Body>> {
+    if is_cross_site(headers) {
+        return Some(secure(text(
+            StatusCode::FORBIDDEN,
+            "Cross-site requests are refused.",
+        )));
+    }
+    if !same_origin(headers) {
+        return Some(secure(text(
+            StatusCode::FORBIDDEN,
+            "This origin is not allowed.",
+        )));
+    }
+    if !remote_header_present(headers) {
+        return Some(secure(text(
+            StatusCode::FORBIDDEN,
+            "Missing the web client's request header.",
+        )));
+    }
+    None
+}
+
 /// Every POST is same-origin, marked by the web client, and not cross-site.
 /// Pairing is not exempt: the page that pairs was served from here.
 async fn post(deps: &Deps, request: Request<Incoming>, path: &str) -> Response<Body> {
-    if is_cross_site(request.headers()) {
-        return secure(text(
-            StatusCode::FORBIDDEN,
-            "Cross-site requests are refused.",
-        ));
-    }
-    if !same_origin(request.headers()) {
-        return secure(text(StatusCode::FORBIDDEN, "This origin is not allowed."));
-    }
-    if !remote_header_present(request.headers()) {
-        return secure(text(
-            StatusCode::FORBIDDEN,
-            "Missing the web client's request header.",
-        ));
+    if let Some(refusal) = same_client(request.headers()) {
+        return refusal;
     }
     match path {
         "/api/pair" => pair(deps, request).await,
@@ -806,6 +825,7 @@ mod tests {
             ports: None,
             audit: None,
             rate_limit: None,
+            transfers: None,
         }
     }
 

@@ -40,6 +40,8 @@ pub struct WebRemoteState {
     pub(crate) reported_ports: app::proxy::ReportedPorts,
     pub(crate) audit: Arc<app::audit::AuditLog>,
     pub(crate) rate_limit: Arc<app::audit::RateLimiter>,
+    /// Built with the listener: uploads, downloads and their own limiter.
+    transfers: Mutex<Option<Arc<app::transfers::Transfers>>>,
 }
 
 impl Default for WebRemoteState {
@@ -53,6 +55,7 @@ impl Default for WebRemoteState {
             reported_ports: app::proxy::ReportedPorts::default(),
             audit: Arc::new(app::audit::AuditLog::default()),
             rate_limit: Arc::new(app::audit::RateLimiter::default()),
+            transfers: Mutex::new(None),
         }
     }
 }
@@ -73,6 +76,11 @@ impl WebRemoteState {
 
     pub fn relay_sessions(&self) -> Option<Arc<app::sessions::SessionManager>> {
         self.relay_sessions.lock().unwrap().clone()
+    }
+
+    #[allow(dead_code)] // Used by `fs_download_grant` (Phase 2).
+    pub(crate) fn transfers(&self) -> Option<Arc<app::transfers::Transfers>> {
+        self.transfers.lock().unwrap().clone()
     }
 
     /// Loads the paired devices from app data. Called once at setup, before
@@ -225,6 +233,28 @@ pub async fn start_listener(
         old_relay.close_all();
     }
     app::sessions::spawn_reaper(relay.clone(), state.devices(), stopped.clone());
+    let staging_base = app
+        .path()
+        .app_cache_dir()
+        .map(|dir| dir.join("web-uploads"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("terax-web-uploads"));
+    let transfers = Arc::new(app::transfers::Transfers::new(Arc::new(
+        app::upload::UploadState::new(
+            staging_base,
+            Arc::new(app::upload::AppTransferHost(app.clone())),
+        ),
+    )));
+    // A previous run may have left staging folders behind.
+    transfers.uploads.clear_all();
+    if let Some(old) = state.transfers.lock().unwrap().replace(transfers.clone()) {
+        old.uploads.clear_all();
+    }
+    app::transfers::spawn_sweeper(
+        transfers.clone(),
+        relay.clone(),
+        state.devices(),
+        stopped.clone(),
+    );
     let deps = Deps {
         assets: Arc::new(server::BundledAssets(app.clone())),
         tabs: state.tabs.clone(),
@@ -241,6 +271,7 @@ pub async fn start_listener(
         ports: Some(Arc::new(app::proxy::AppPortAllowlist(app.clone()))),
         audit: Some(state.audit.clone()),
         rate_limit: Some(state.rate_limit.clone()),
+        transfers: Some(transfers),
     };
     let running = Running {
         bind,
@@ -264,6 +295,9 @@ pub async fn start_listener(
 pub fn remote_access_stop(app: tauri::AppHandle, state: tauri::State<'_, WebRemoteState>) {
     if let Some(relay) = state.relay_sessions.lock().unwrap().take() {
         relay.close_all();
+    }
+    if let Some(transfers) = state.transfers.lock().unwrap().take() {
+        transfers.uploads.clear_all();
     }
     if let Some(running) = state.running.lock().unwrap().take() {
         let _ = running.stop.send(true);

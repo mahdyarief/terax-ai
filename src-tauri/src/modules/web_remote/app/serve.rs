@@ -181,6 +181,7 @@ mod tests {
             ports: None,
             audit: None,
             rate_limit: None,
+            transfers: None,
         };
         tokio::spawn(accept_loop(listener, deps, stop_rx));
 

@@ -365,6 +365,7 @@ mod tests {
             ports: Some(Arc::new(StaticPorts(vec![upstream_port]))),
             audit: None,
             rate_limit: None,
+            transfers: None,
         };
         tokio::spawn(accept_loop(listener, deps, stop_rx));
 

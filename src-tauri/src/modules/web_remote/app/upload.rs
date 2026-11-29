@@ -475,9 +475,236 @@ impl UploadState {
         }
     }
 
+    /// The devices with an upload in flight, for the app-grant sweep.
+    pub fn devices(&self) -> Vec<String> {
+        let guard = self.uploads.lock().unwrap();
+        let mut devices: Vec<String> = guard
+            .values()
+            .map(|upload| upload.device.clone())
+            .collect();
+        devices.sort();
+        devices.dedup();
+        devices
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.uploads.lock().unwrap().len()
+    }
+}
+
+// ── HTTP ───────────────────────────────────────────────────────────────
+
+use http_body_util::{BodyExt, Limited};
+use hyper::body::Incoming;
+use hyper::{Method, Request, Response, StatusCode};
+
+use super::invoke::authorize_app_request;
+use super::policy::CommandClass;
+use crate::modules::web_remote::server::{full, json, same_client, secure, text, Body, Deps};
+
+const MAX_BEGIN_BYTES: usize = 1024 * 1024;
+
+/// `POST /api/app/upload`, `PUT /api/app/upload/<id>?file=&offset=`,
+/// `POST /api/app/upload/<id>/finish`, `DELETE /api/app/upload/<id>`.
+pub(crate) async fn handle(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+    if let Some(refusal) = same_client(request.headers()) {
+        return refusal;
+    }
+    let Some(transfers) = &deps.transfers else {
+        return secure(text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Transfers are unavailable.",
+        ));
+    };
+    let caller = match authorize_app_request(deps, &request, CommandClass::Write) {
+        Ok(caller) => caller,
+        Err(response) => return *response,
+    };
+    if !transfers.allow_request(&caller.id) {
+        return secure(text(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many transfer requests; slow down.",
+        ));
+    }
+    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+    let route = match (method.clone(), path.as_str()) {
+        (Method::POST, "/api/app/upload") => Route::Begin,
+        (Method::PUT, _) => match upload_id_from(&path) {
+            Some(id) => Route::Chunk(id.to_string()),
+            None => return secure(text(StatusCode::NOT_FOUND, "Not found.")),
+        },
+        (Method::POST, _) => match upload_id_from(&path) {
+            Some(id) if path.ends_with("/finish") => Route::Finish(id.to_string()),
+            _ => return secure(text(StatusCode::NOT_FOUND, "Not found.")),
+        },
+        (Method::DELETE, _) => match upload_id_from(&path) {
+            Some(id) => Route::Abort(id.to_string()),
+            None => return secure(text(StatusCode::NOT_FOUND, "Not found.")),
+        },
+        _ => {
+            return secure(text(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Unsupported transfer request.",
+            ))
+        }
+    };
+
+    match route {
+        Route::Begin => begin(deps, transfers, request, &caller.id).await,
+        Route::Chunk(id) => chunk(transfers, request, &caller.id, &id).await,
+        Route::Finish(id) => {
+            let Some(relay) = &deps.relay else {
+                return secure(text(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Relay sessions are unavailable.",
+                ));
+            };
+            match transfers.uploads.finish(&id, &caller.id) {
+                Ok(entries) => {
+                    // The session that began it is what the browser still
+                    // holds; the entries are already imported either way.
+                    let _ = relay;
+                    secure(json(StatusCode::OK, &serde_json::json!({ "entries": entries })))
+                }
+                Err(error) => refuse(error),
+            }
+        }
+        Route::Abort(id) => match transfers.uploads.abort(&id, &caller.id) {
+            Ok(()) => secure(
+                Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .body(full(Vec::new()))
+                    .unwrap(),
+            ),
+            Err(error) => refuse(error),
+        },
+    }
+}
+
+enum Route {
+    Begin,
+    Chunk(String),
+    Finish(String),
+    Abort(String),
+}
+
+/// `/api/app/upload/<id>` and `/api/app/upload/<id>/finish` both name an id.
+fn upload_id_from(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/app/upload/")?;
+    let id = rest.split('/').next()?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(id)
+}
+
+async fn begin(
+    deps: &Deps,
+    transfers: &Arc<super::transfers::Transfers>,
+    request: Request<Incoming>,
+    device: &str,
+) -> Response<Body> {
+    let Some(relay) = &deps.relay else {
+        return secure(text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Relay sessions are unavailable.",
+        ));
+    };
+    let bytes = match read_limited(request.into_body(), MAX_BEGIN_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(response) => return *response,
+    };
+    let Ok(request) = serde_json::from_slice::<BeginRequest>(&bytes) else {
+        return secure(text(StatusCode::BAD_REQUEST, "Invalid upload request."));
+    };
+    if relay.lookup(&request.session, device).is_none() {
+        return secure(text(StatusCode::NOT_FOUND, "Session not found."));
+    }
+    let owner = Owner {
+        device: device.to_string(),
+        session: request.session.clone(),
+    };
+    match transfers.uploads.begin(request, owner, Instant::now()) {
+        Ok(begun) => secure(json(StatusCode::OK, &begun)),
+        Err(error) => refuse(error),
+    }
+}
+
+async fn chunk(
+    transfers: &super::transfers::Transfers,
+    request: Request<Incoming>,
+    device: &str,
+    upload_id: &str,
+) -> Response<Body> {
+    let query = request.uri().query().unwrap_or_default();
+    let Some(file_index) = query_param(query, "file").and_then(|v| v.parse::<usize>().ok()) else {
+        return secure(text(StatusCode::BAD_REQUEST, "Missing chunk file index."));
+    };
+    let Some(offset) = query_param(query, "offset").and_then(|v| v.parse::<u64>().ok()) else {
+        return secure(text(StatusCode::BAD_REQUEST, "Missing chunk offset."));
+    };
+    let bytes = match read_limited(request.into_body(), UPLOAD_CHUNK_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(response) => return *response,
+    };
+    match transfers
+            .uploads
+            .write_chunk(upload_id, device, file_index, offset, &bytes, Instant::now())
+    {
+        Ok(received) => secure(json(
+            StatusCode::OK,
+            &serde_json::json!({ "received": received }),
+        )),
+        Err(error) => refuse(error),
+    }
+}
+
+fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key == name {
+            Some(value)
+        } else {
+            None
+        }
+    })
+}
+
+async fn read_limited(
+    body: Incoming,
+    limit: usize,
+) -> Result<Vec<u8>, Box<Response<Body>>> {
+    match Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes().to_vec()),
+        Err(_) => Err(Box::new(secure(text(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "That request body is too large.",
+        )))),
+    }
+}
+
+fn refuse(error: UploadError) -> Response<Body> {
+    match error {
+        UploadError::BadRequest(message) => secure(text(StatusCode::BAD_REQUEST, &message)),
+        UploadError::Forbidden(message) => secure(text(StatusCode::FORBIDDEN, &message)),
+        UploadError::NotFound => secure(text(StatusCode::NOT_FOUND, "Upload not found.")),
+        UploadError::Conflict { received } => secure(json(
+            StatusCode::CONFLICT,
+            &serde_json::json!({ "received": received }),
+        )),
+        UploadError::TooLarge(message) => {
+            secure(text(StatusCode::PAYLOAD_TOO_LARGE, &message))
+        }
+        UploadError::NoSpace => secure(text(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Not enough free space for this upload.",
+        )),
+        UploadError::Internal(message) => {
+            log::warn!("web upload failed: {message}");
+            secure(text(StatusCode::INTERNAL_SERVER_ERROR, "The upload failed."))
+        }
     }
 }
 
@@ -531,6 +758,482 @@ fn free_space(path: &Path) -> std::io::Result<u64> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(free)
+}
+
+#[cfg(test)]
+mod http_tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    use tokio::sync::watch;
+
+    use super::super::audit::RateLimiter;
+    use super::super::transfers::Transfers;
+    use super::*;
+    use crate::modules::web_remote::app::sessions::{
+        InvokeRequestBody, InvokeResult, RelayHost, SessionManager,
+    };
+    use crate::modules::web_remote::devices::{DeviceStore, Grant, Pairing};
+    use crate::modules::web_remote::http_rules::HostPolicy;
+    use crate::modules::web_remote::server::{accept_loop, Assets, Deps, TabEvents};
+    use crate::modules::web_remote::stream::{PtySessions, StreamLimits};
+    use crate::modules::web_remote::tabs::TabRegistry;
+
+    struct NoAssets;
+    impl Assets for NoAssets {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    struct NoPtys;
+    impl PtySessions for NoPtys {
+        fn terminal(
+            &self,
+            _: u32,
+        ) -> Option<Arc<dyn crate::modules::web_remote::stream::Terminal>> {
+            None
+        }
+    }
+
+    struct NoEvents;
+    impl TabEvents for NoEvents {
+        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+    }
+
+    struct FakeRelay;
+    impl RelayHost for FakeRelay {
+        fn open_relay<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn close_relay(&self, _: &str) {}
+
+        fn rescue_relay<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            Box::pin(async {})
+        }
+
+        fn invoke<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: InvokeRequestBody,
+            _: Vec<(String, String)>,
+            _: u32,
+            _: u32,
+        ) -> Pin<Box<dyn Future<Output = Result<InvokeResult, String>> + Send + 'a>> {
+            Box::pin(async { Err("not used".into()) })
+        }
+    }
+
+    struct TestHost {
+        registry: WorkspaceRegistry,
+        notes: Mutex<Vec<String>>,
+    }
+
+    impl TransferHost for TestHost {
+        fn resolve_root(&self, workspace: &WorkspaceEnv, dest_dir: &str) -> Result<String, String> {
+            let ws = backend_for(workspace);
+            resolve_authorized_root(&*ws, dest_dir, &self.registry)
+        }
+
+        fn note_changed(&self, _: &WorkspaceEnv, path: &str) {
+            self.notes.lock().unwrap().push(path.to_string());
+        }
+    }
+
+    struct Harness {
+        port: u16,
+        token: String,
+        session: String,
+        _stop: watch::Sender<bool>,
+        dest: tempfile::TempDir,
+        staging: tempfile::TempDir,
+        state: Arc<UploadState>,
+        devices: Arc<DeviceStore>,
+        rate_limit: Arc<RateLimiter>,
+        _host: Arc<TestHost>,
+    }
+
+    async fn harness() -> Harness {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let (info, token) = devices.add("browser");
+        assert!(devices.update(
+            &info.id,
+            Grant {
+                input: false,
+                tabs: false,
+                app: true,
+            }
+        ));
+        let relay = Arc::new(SessionManager::new(Arc::new(FakeRelay)));
+        let session = relay
+            .create_or_reuse(&info.id, None)
+            .await
+            .unwrap()
+            .id;
+        let dest = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let host = Arc::new(TestHost {
+            registry: WorkspaceRegistry::default(),
+            notes: Mutex::new(Vec::new()),
+        });
+        host.registry.authorize(dest.path()).unwrap();
+        let uploads = Arc::new(UploadState::new(
+            staging.path().join("web-uploads"),
+            host.clone(),
+        ));
+        let rate_limit = Arc::new(RateLimiter::default());
+        let deps = Deps {
+            assets: Arc::new(NoAssets),
+            tabs: Arc::new(TabRegistry::new()),
+            hosts: HostPolicy::loopback(port),
+            viewers: Arc::new(AtomicUsize::new(0)),
+            devices: devices.clone(),
+            pairing: Arc::new(Pairing::default()),
+            sessions: Arc::new(NoPtys),
+            limits: Arc::new(StreamLimits::default()),
+            events: Arc::new(NoEvents),
+            https: false,
+            relay: Some(relay),
+            schemes: None,
+            ports: None,
+            audit: None,
+            rate_limit: Some(rate_limit.clone()),
+            transfers: Some(Arc::new(Transfers::new(uploads.clone()))),
+        };
+        let (stop, stopped) = watch::channel(false);
+        tokio::spawn(accept_loop(listener, deps, stopped));
+        Harness {
+            port,
+            token,
+            session,
+            _stop: stop,
+            dest,
+            staging,
+            state: uploads,
+            devices,
+            rate_limit,
+            _host: host,
+        }
+    }
+
+    impl Harness {
+        async fn call(
+            &self,
+            method: &str,
+            path: &str,
+            extra: &[(&str, &str)],
+            body: &[u8],
+        ) -> (u16, Vec<u8>) {
+            self.call_with(method, path, &self.token, extra, body).await
+        }
+
+        async fn call_with(
+            &self,
+            method: &str,
+            path: &str,
+            token: &str,
+            extra: &[(&str, &str)],
+            body: &[u8],
+        ) -> (u16, Vec<u8>) {
+            let port = self.port;
+            let mut headers: Vec<(String, String)> = vec![
+                ("Host".into(), format!("localhost:{port}")),
+                ("Origin".into(), format!("http://localhost:{port}")),
+                ("X-Terax-Remote".into(), "1".into()),
+                ("Cookie".into(), format!("terax_remote={token}")),
+                ("Content-Length".into(), body.len().to_string()),
+                ("Connection".into(), "close".into()),
+            ];
+            for (name, value) in extra {
+                headers.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+                if !value.is_empty() {
+                    headers.push((name.to_string(), value.to_string()));
+                }
+            }
+            let head: String = headers
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}\r\n"))
+                .collect();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            stream
+                .write_all(format!("{method} {path} HTTP/1.1\r\n{head}\r\n").as_bytes())
+                .await
+                .unwrap();
+            stream.write_all(body).await.unwrap();
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.unwrap();
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let status: u16 = String::from_utf8_lossy(&raw[..split])
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            (status, raw[split + 4..].to_vec())
+        }
+
+        async fn begin(&self, files: &[(&str, u64)], dirs: &[&str]) -> (u16, serde_json::Value) {
+            let body = serde_json::json!({
+                "session": self.session,
+                "destDir": self.dest.path().to_string_lossy(),
+                "workspace": { "kind": "local" },
+                "conflict": "rename",
+                "files": files.iter().map(|(path, size)| serde_json::json!({
+                    "path": path, "size": size
+                })).collect::<Vec<_>>(),
+                "dirs": dirs,
+            });
+            let (status, bytes) = self
+                .call(
+                    "POST",
+                    "/api/app/upload",
+                    &[],
+                    serde_json::to_vec(&body).unwrap().as_slice(),
+                )
+                .await;
+            let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            (status, value)
+        }
+    }
+
+    #[tokio::test]
+    async fn begin_two_chunks_and_finish_puts_the_bytes_on_disk() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("hello.txt", 10), ("sub/inner.txt", 3)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        assert_eq!(begun["chunkSize"], serde_json::json!(UPLOAD_CHUNK_BYTES));
+
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &[],
+            b"hello",
+        ).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["received"],
+            serde_json::json!(5)
+        );
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=5"),
+            &[],
+            b"world",
+        ).await;
+        assert_eq!(status, 200);
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=1&offset=0"),
+            &[],
+            b"end",
+        ).await;
+        assert_eq!(status, 200);
+
+        let (status, body) = h.call("POST", &format!("/api/app/upload/{id}/finish"), &[], b"").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let finished: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(finished["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            std::fs::read(h.dest.path().join("hello.txt")).unwrap(),
+            b"helloworld"
+        );
+        assert_eq!(
+            std::fs::read(h.dest.path().join("sub/inner.txt")).unwrap(),
+            b"end"
+        );
+        assert_eq!(h.state.len(), 0);
+        assert_eq!(
+            std::fs::read_dir(h.staging.path().join("web-uploads"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_offset_answers_409_with_the_acknowledged_size() {
+        let h = harness().await;
+        let (_, begun) = h.begin(&[("a.txt", 4)], &[]).await;
+        let id = begun["uploadId"].as_str().unwrap();
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &[],
+            b"ab",
+        ).await;
+        assert_eq!(status, 200);
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &[],
+            b"ab",
+        ).await;
+        assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["received"],
+            serde_json::json!(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn every_upload_route_refuses_a_device_without_the_app_grant() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 1)], &[]).await;
+        assert_eq!(status, 200);
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+
+        let device = h.devices.list().into_iter().next().unwrap();
+        assert!(h.devices.update(
+            &device.id,
+            Grant {
+                input: false,
+                tabs: false,
+                app: false,
+            }
+        ));
+
+        for (method, path, body) in [
+            ("POST", "/api/app/upload".to_string(), b"{}".to_vec()),
+            (
+                "PUT",
+                format!("/api/app/upload/{id}?file=0&offset=0"),
+                b"x".to_vec(),
+            ),
+            (
+                "POST",
+                format!("/api/app/upload/{id}/finish"),
+                Vec::new(),
+            ),
+            ("DELETE", format!("/api/app/upload/{id}"), Vec::new()),
+        ] {
+            let (status, _) = h.call(method, &path, &[], &body).await;
+            assert_eq!(status, 403, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_client_header_or_a_foreign_origin_is_refused() {
+        let h = harness().await;
+        let (_, begun) = h.begin(&[("a.txt", 1)], &[]).await;
+        let id = begun["uploadId"].as_str().unwrap();
+        for extra in [
+            vec![("X-Terax-Remote", "")],
+            vec![("Origin", "http://evil.example")],
+        ] {
+            let (status, _) = h.call(
+                "PUT",
+                &format!("/api/app/upload/{id}?file=0&offset=0"),
+                &extra,
+                b"x",
+            ).await;
+            assert_eq!(status, 403, "{extra:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn another_devices_upload_is_not_found() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 1)], &[]).await;
+        assert_eq!(status, 200);
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+
+        let (other, other_token) = h.devices.add("other");
+        assert!(h.devices.update(
+            &other.id,
+            Grant {
+                input: false,
+                tabs: false,
+                app: true,
+            }
+        ));
+
+        let (status, _) = h.call_with(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &other_token,
+            &[],
+            b"x",
+        ).await;
+        assert_eq!(status, 404);
+        let (status, _) = h.call_with(
+            "DELETE",
+            &format!("/api/app/upload/{id}"),
+            &other_token,
+            &[],
+            b"",
+        ).await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
+    async fn chunk_requests_never_touch_the_command_limiter() {
+        let h = harness().await;
+        // A booting page already used up this device's command budget.
+        for _ in 0..super::super::audit::RATE_MAX_CALLS {
+            assert!(h.rate_limit.check("dev-unused"));
+        }
+        // Fill the device's own command bucket.
+        let device = h.devices.list().into_iter().next().unwrap();
+        for _ in 0..super::super::audit::RATE_MAX_CALLS {
+            assert!(h.rate_limit.check(&device.id));
+        }
+        // Uploads still work: they have their own budget.
+        let (status, begun) = h.begin(&[("a.txt", 2)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap();
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &[],
+            b"ab",
+        ).await;
+        assert_eq!(status, 200);
+
+        // ...and the command limiter is still exactly as full as before.
+        let invoke = serde_json::json!({ "session": h.session, "cmd": "pty_list_shells", "args": {} });
+        let (status, _) = h.call(
+            "POST",
+            "/api/app/invoke",
+            &[],
+            serde_json::to_vec(&invoke).unwrap().as_slice(),
+        ).await;
+        assert_eq!(status, 429);
+    }
+
+    #[tokio::test]
+    async fn a_missing_session_is_refused_at_begin() {
+        let h = harness().await;
+        let body = serde_json::json!({
+            "session": "not-a-session",
+            "destDir": h.dest.path().to_string_lossy(),
+            "workspace": { "kind": "local" },
+            "files": [{ "path": "a.txt", "size": 1 }],
+            "dirs": [],
+        });
+        let (status, _) = h.call(
+            "POST",
+            "/api/app/upload",
+            &[],
+            serde_json::to_vec(&body).unwrap().as_slice(),
+        ).await;
+        assert_eq!(status, 404);
+    }
 }
 
 #[cfg(test)]

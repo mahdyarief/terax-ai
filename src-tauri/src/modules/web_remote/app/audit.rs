@@ -15,12 +15,27 @@ pub const RATE_WINDOW: Duration = Duration::from_secs(10);
 pub const RATE_MAX_CALLS: usize = 120;
 pub const MAX_AUDIT_ENTRIES: usize = 500;
 
-#[derive(Default)]
 pub struct RateLimiter {
+    max: usize,
     buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
+impl Default for RateLimiter {
+    fn default() -> Self {
+        Self::with_limit(RATE_MAX_CALLS)
+    }
+}
+
 impl RateLimiter {
+    /// A limiter with its own budget, for requests that must not count
+    /// against the command limit (upload chunks, downloads).
+    pub fn with_limit(max: usize) -> Self {
+        Self {
+            max,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
     pub fn check(&self, device_id: &str) -> bool {
         self.check_at(device_id, Instant::now())
     }
@@ -35,7 +50,7 @@ impl RateLimiter {
                 break;
             }
         }
-        if queue.len() >= RATE_MAX_CALLS {
+        if queue.len() >= self.max {
             return false;
         }
         queue.push_back(now);
