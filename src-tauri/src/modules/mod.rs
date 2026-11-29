@@ -22,6 +22,7 @@ pub mod remote_agent;
 pub mod runtime;
 pub mod secrets;
 pub mod shell;
+pub mod sysmon;
 pub mod vibrancy;
 pub mod web_remote;
 pub mod window_presentation;

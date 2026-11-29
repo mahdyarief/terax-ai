@@ -428,6 +428,7 @@ pub fn run() {
             Ok(())
         })
         .manage(pty::PtyState::default())
+        .manage(modules::sysmon::SysMonState::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
@@ -490,6 +491,7 @@ pub fn run() {
             pty::pty_session_shell,
             pty::pty_list_shells,
             pty::pty_instance_id,
+            modules::sysmon::sys_resource_usage,
             fs::tree::list_subdirs,
             fs::tree::fs_read_dir,
             fs::file::fs_read_file,

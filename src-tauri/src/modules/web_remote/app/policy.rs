@@ -57,6 +57,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "pty_session_shell"
         | "pty_list_shells"
         | "pty_instance_id" => Some(CommandClass::Read),
+
+        // Host resource usage for the status bar.
+        "sys_resource_usage" => Some(CommandClass::Read),
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
             Some(CommandClass::Write)
         }
@@ -447,5 +450,11 @@ mod tests {
         assert_eq!(class("remote_publish_tabs"), Some(CommandClass::Control));
         assert!(allowed("remote_publish_tabs", true, Transport::PlainRemote));
         assert!(!allowed("remote_publish_tabs", false, Transport::PlainRemote));
+    }
+
+    #[test]
+    fn a_browser_on_app_reads_the_hosts_resource_usage() {
+        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Read));
+        assert!(allowed("sys_resource_usage", true, Transport::PlainRemote));
     }
 }

@@ -168,6 +168,8 @@ export type Preferences = {
   explorerGitDecorations: boolean;
   /** The status bar shows the repository's branch, sync counts and changes. */
   statusBarGitBranch: boolean;
+  /** The status bar shows the host's CPU and memory. */
+  statusBarResourceUsage: boolean;
   terminalRenderer: TerminalRendererSetting;
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
@@ -268,6 +270,7 @@ const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_STATUS_BAR_GIT_BRANCH = "statusBarGitBranch";
+const KEY_STATUS_BAR_RESOURCE_USAGE = "statusBarResourceUsage";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
@@ -368,6 +371,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   showHidden: false,
   explorerGitDecorations: true,
   statusBarGitBranch: true,
+  statusBarResourceUsage: true,
   terminalRenderer: "auto",
   terminalScreenReader: false,
   terminalCursorBlink: false,
@@ -542,6 +546,9 @@ export async function loadPreferences(): Promise<Preferences> {
     statusBarGitBranch:
       get<boolean>(KEY_STATUS_BAR_GIT_BRANCH) ??
       DEFAULT_PREFERENCES.statusBarGitBranch,
+    statusBarResourceUsage:
+      get<boolean>(KEY_STATUS_BAR_RESOURCE_USAGE) ??
+      DEFAULT_PREFERENCES.statusBarResourceUsage,
     terminalRenderer: coerceTerminalRenderer(get<string>(KEY_TERMINAL_RENDERER)),
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
@@ -846,6 +853,10 @@ export async function setStatusBarGitBranch(value: boolean): Promise<void> {
   await writePref(KEY_STATUS_BAR_GIT_BRANCH, value);
 }
 
+export async function setStatusBarResourceUsage(value: boolean): Promise<void> {
+  await writePref(KEY_STATUS_BAR_RESOURCE_USAGE, value);
+}
+
 export async function setTerminalRenderer(
   value: TerminalRendererSetting,
 ): Promise<void> {
@@ -1058,6 +1069,7 @@ export async function onPreferencesChange(
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_STATUS_BAR_GIT_BRANCH]: "statusBarGitBranch",
+    [KEY_STATUS_BAR_RESOURCE_USAGE]: "statusBarResourceUsage",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",

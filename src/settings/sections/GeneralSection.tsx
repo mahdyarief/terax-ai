@@ -25,6 +25,7 @@ import {
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
   setStatusBarGitBranch,
+  setStatusBarResourceUsage,
   setRestoreWindowState,
   setShowHidden,
   setTerminalCursorBlink,
@@ -110,6 +111,9 @@ export function GeneralSection() {
     (s) => s.explorerGitDecorations,
   );
   const statusBarGitBranch = usePreferencesStore((s) => s.statusBarGitBranch);
+  const statusBarResourceUsage = usePreferencesStore(
+    (s) => s.statusBarResourceUsage,
+  );
   const terminalRenderer = usePreferencesStore((s) => s.terminalRenderer);
   const terminalScreenReader = usePreferencesStore(
     (s) => s.terminalScreenReader,
@@ -268,6 +272,15 @@ export function GeneralSection() {
           <Switch
             checked={statusBarGitBranch}
             onCheckedChange={(v) => void setStatusBarGitBranch(v)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Resource usage in the status bar"
+          description="Show CPU and memory of the machine Terax runs on. Hover it for Terax's own memory and the load average. In a browser on /app it shows the host, not the browser's machine."
+        >
+          <Switch
+            checked={statusBarResourceUsage}
+            onCheckedChange={(v) => void setStatusBarResourceUsage(v)}
           />
         </SettingRow>
       </div>

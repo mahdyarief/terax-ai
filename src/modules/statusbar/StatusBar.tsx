@@ -13,6 +13,7 @@ import {
 import { LspStatusPill } from "@/modules/lsp";
 import type { SourceControlSummary } from "@/modules/source-control/useSourceControl";
 import { RemoteStatusItems } from "@/modules/remote";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { ModeSwitcher } from "@/modules/web-remote/ModeSwitcher";
 import { RemoteAccessPill } from "@/modules/web-remote/RemoteAccessPill";
 import type { WorkspaceEnv } from "@/modules/workspace";
@@ -21,6 +22,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DevServersPill } from "./DevServersPill";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
+import { ResourceUsagePill } from "./ResourceUsagePill";
 import { GitBranchPill } from "./GitBranchPill";
 import { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";
 
@@ -62,6 +64,7 @@ export function StatusBar({
   onOpenPreview,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
+  const showResources = usePreferencesStore((s) => s.statusBarResourceUsage);
 
   return (
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
@@ -100,6 +103,7 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
+        {showResources ? <ResourceUsagePill /> : null}
         {isRemoteRuntime() ? <ModeSwitcher /> : <RemoteAccessPill />}
         <AgentStatusPill onClick={onOpenMini} />
         {panelOpen && hasComposer ? (
