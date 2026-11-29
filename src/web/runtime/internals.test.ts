@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTauriInternals, decodeRelayPayload } from "./internals";
+import {
+  createTauriInternals,
+  decodeRelayPayload,
+  fetchRetryingRateLimit,
+} from "./internals";
 
 describe("createTauriInternals", () => {
   it("dispatches JSON and raw invokes to /api/app/invoke", async () => {
@@ -108,6 +112,26 @@ describe("createTauriInternals", () => {
     const waited = sleeps.reduce((a, b) => a + b, 0);
     expect(waited).toBeGreaterThanOrEqual(10_000);
     expect(waited).toBeLessThan(15_000);
+  });
+
+  it("lets the session bootstrap retry the rate limit too", async () => {
+    // A reload right after a burst (boot, then a new tab) had its new session
+    // refused, and the page waited on a session that never came.
+    let refusals = 1;
+    const fetchFn = vi.fn(async () => {
+      if (refusals-- > 0) {
+        return new Response("Too many commands; slow down.", { status: 429 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    const res = await fetchRetryingRateLimit(
+      fetchFn as unknown as typeof fetch,
+      "/api/app/session",
+      { method: "POST" },
+      async () => {},
+    );
+    expect(res.status).toBe(200);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it("handles callbacks, convertFileSrc, window stubs and unlisten", async () => {

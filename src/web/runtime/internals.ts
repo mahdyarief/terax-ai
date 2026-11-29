@@ -84,6 +84,29 @@ const RATE_LIMITED_TEXT = "Too many commands";
 /** About 11 s in all: just over the server's 10 s rate window. */
 const RATE_LIMIT_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 3000];
 
+/**
+ * Fetches, retrying while the server's per-device rate limit refuses the
+ * call. The session bootstrap uses it too: a reload right after a burst would
+ * otherwise never get its session.
+ */
+export async function fetchRetryingRateLimit(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms)),
+): Promise<Response> {
+  let response = await fetchFn(url, init);
+  for (const delay of RATE_LIMIT_RETRY_DELAYS_MS) {
+    if (response.status !== 429) return response;
+    const text = await response.clone().text();
+    if (!text.startsWith(RATE_LIMITED_TEXT)) return response;
+    await sleep(delay);
+    response = await fetchFn(url, init);
+  }
+  return response;
+}
+
 export function createTauriInternals(options: {
   getSession: () => RemoteSessionState;
   waitForSession: () => Promise<RemoteSessionState>;
@@ -107,19 +130,8 @@ export function createTauriInternals(options: {
    * limit is retried (not "too many sessions"), and for a little over one
    * window.
    */
-  async function fetchImpl(
-    url: string,
-    init: RequestInit,
-  ): Promise<Response> {
-    let response = await rawFetch(url, init);
-    for (const delay of RATE_LIMIT_RETRY_DELAYS_MS) {
-      if (response.status !== 429) return response;
-      const text = await response.clone().text();
-      if (!text.startsWith(RATE_LIMITED_TEXT)) return response;
-      await sleep(delay);
-      response = await rawFetch(url, init);
-    }
-    return response;
+  function fetchImpl(url: string, init: RequestInit): Promise<Response> {
+    return fetchRetryingRateLimit(rawFetch, url, init, sleep);
   }
   const callbacks = new Map<number, (data: unknown) => void>();
   let nextCallbackId = 1;

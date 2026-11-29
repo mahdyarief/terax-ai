@@ -1,6 +1,7 @@
 import {
   createTauriInternals,
   decodeRelayPayload,
+  fetchRetryingRateLimit,
   type RemoteSessionState,
 } from "./internals";
 
@@ -104,14 +105,18 @@ async function bootstrap(): Promise<void> {
   // once per earlier page (tabs doubled on each trip to the monitor and
   // back). The new session replaces the old relay, which closes with them.
   // Reconnects within this page keep the session (EventSource retries).
-  const res = await fetch("/api/app/session", {
-    method: "POST",
-    headers: {
-      "X-Terax-Remote": "1",
-      "Content-Type": "application/json",
+  const res = await fetchRetryingRateLimit(
+    globalThis.fetch.bind(globalThis),
+    "/api/app/session",
+    {
+      method: "POST",
+      headers: {
+        "X-Terax-Remote": "1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
     },
-    body: JSON.stringify({}),
-  });
+  );
   if (!res.ok) {
     throw new Error(`Failed to open remote session: ${res.status}`);
   }
