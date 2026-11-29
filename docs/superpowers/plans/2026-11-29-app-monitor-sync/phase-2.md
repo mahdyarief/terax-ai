@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** Tasks 1-5 done (spaces return to the device they came from). Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Tasks 1-6 implemented and unit-tested (1146 Rust, 5130 vitest); the Task 7 live checks are pending. Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -283,11 +283,11 @@ and plan effect).
 
 ### Task 6: docs and plan
 
-- [ ] `docs/remote-serve.md`: what happens to `/app` terminals when the page
+- [x] `docs/remote-serve.md`: what happens to `/app` terminals when the page
   goes away (they move to the host's main window; the monitor lists them;
   `/app` takes them back).
-- [ ] Tick the tasks here, update the Status lines here and in `plan.md`.
-- [ ] Learning, via `trail note`. Write one at least for the
+- [x] Tick the tasks here, update the Status lines here and in `plan.md`.
+- [x] Learning, via `trail note`. Write one at least for the
   `cleanup_webview` / `Detached` change (Task 1) and for "the server
   rescues, `main` commits".
 

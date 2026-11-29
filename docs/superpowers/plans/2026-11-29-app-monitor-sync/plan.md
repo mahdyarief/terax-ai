@@ -13,9 +13,10 @@ fixed:
   page's listeners, so events ran twice and then three times.
 
 One shell was closed in the second trip by an ordinary `pty_close`, from an
-unknown source; it did not happen again in the third. Phase 2 is planned in
-detail in `phase-2.md` (handoff prompt: `agent-prompt.md`); its design
-replaces the sketch below.
+unknown source; it did not happen again in the third. Phase 2 Tasks 1-6 are
+implemented and unit-tested (see `phase-2.md`, handoff prompt
+`agent-prompt.md`); its design replaces the sketch below. The Task 7 live
+checks on aspirexc are pending.
 
 ## Problem
 

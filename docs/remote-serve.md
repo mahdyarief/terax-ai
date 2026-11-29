@@ -46,6 +46,27 @@ Flags:
 Settings → Remote shows the address, the paired devices and their grants. The
 same listener, started from Settings without the flag, behaves identically.
 
+## What happens to /app's terminals when the page goes away
+
+`/app/` hosts its spaces in a hidden relay window (`remote-<device>`). When the
+page goes away without the Monitor switcher, the server does not kill its
+shells:
+
+- a reload, a closed tab, a sleeping laptop (after the 60 s grace) and a
+  revoked `app` grant all end the session; before the relay closes, the server
+  freezes its live terminals and asks the host's main window to adopt them;
+- main attaches them with their scrollback and records the spaces as hosted
+  there, so the monitor lists them and they keep running;
+- the next `/app/` on that device reclaims the spaces it left (the relay label
+  is stable per device), so the terminals come back as they were;
+- a shell opened too recently to be in the saved layout comes back as a
+  "Recovered terminal" tab instead of being killed.
+
+If main does not answer within 15 seconds, the server rolls the terminals back
+to the relay and closes it as before, so a stalled host is never worse than a
+plain close. On a desktop with a person at it, the rescued spaces appear there
+until the device comes back.
+
 ## Linux without a display
 
 The webview needs an X server even though nothing is shown. `xvfb-run` gives it
