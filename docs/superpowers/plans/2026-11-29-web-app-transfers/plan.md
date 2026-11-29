@@ -1,6 +1,6 @@
 # Web-app file transfers: upload files and folders, download files and folders (zip)
 
-**Status (2026-11-29):** Plan approved, decisions D1–D4 settled (the user took every recommendation). Phase 1 in progress: Task 1.1 done (safe relative upload paths). One executor agent implements Phase 1 (upload) then Phase 2 (download), unit- and integration-tested only (`agent-prompt.md`). The reviewer then reviews and runs stage E (end-to-end) once.
+**Status (2026-11-29):** Plan approved, decisions D1–D4 settled (the user took every recommendation). Phase 1 in progress: Tasks 1.1 (safe relative upload paths) and 1.2 (upload sessions: staging, chunks, finish, abort, sweep) done. One executor agent implements Phase 1 (upload) then Phase 2 (download), unit- and integration-tested only (`agent-prompt.md`). The reviewer then reviews and runs stage E (end-to-end) once.
 
 ## Goal
 

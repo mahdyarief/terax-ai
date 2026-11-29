@@ -82,7 +82,7 @@ fn is_conflict(error: &io::Error) -> bool {
 }
 
 /// The root's canonical workspace path, when the registry covers it.
-fn resolve_authorized_root(
+pub(crate) fn resolve_authorized_root(
     ws: &dyn Workspace,
     root: &str,
     registry: &WorkspaceRegistry,

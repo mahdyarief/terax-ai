@@ -10,3 +10,4 @@ pub mod proxy;
 pub mod schemes;
 pub mod serve;
 pub mod sessions;
+pub mod upload;
