@@ -4,7 +4,7 @@ import {
   fetchRetryingRateLimit,
   type RemoteSessionState,
 } from "./internals";
-import { createSessionRecovery } from "./sessionRecovery";
+import { createSessionRecovery, watchSchemeFetch } from "./sessionRecovery";
 
 const BANNER_ID = "terax-remote-reconnect-banner";
 const SUPERSEDED_ID = "terax-remote-superseded";
@@ -22,6 +22,11 @@ function recoverSession(): void {
   setReconnectBanner(true);
   void recovery.recover();
 }
+// The terminal's output poll and other scheme requests use fetch directly.
+globalThis.fetch = watchSchemeFetch(
+  globalThis.fetch.bind(globalThis),
+  recoverSession,
+);
 
 const { tauriInternals, eventPluginInternals } = createTauriInternals({
   getSession: () => currentSession,

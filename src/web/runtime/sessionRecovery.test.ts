@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSessionRecovery, isSessionLost } from "./sessionRecovery";
+import {
+  createSessionRecovery,
+  isSessionLost,
+  watchSchemeFetch,
+} from "./sessionRecovery";
 
 function deps(responses: Array<"down" | number>) {
   const calls: string[] = [];
@@ -61,5 +65,28 @@ describe("isSessionLost", () => {
     expect(isSessionLost(404, "Session not found.")).toBe(true);
     expect(isSessionLost(404, "Download not found.")).toBe(false);
     expect(isSessionLost(500, "Session not found.")).toBe(false);
+  });
+});
+
+describe("watchSchemeFetch", () => {
+  const answer = (status: number, body: string) =>
+    vi.fn(async () => new Response(body, { status }));
+
+  it("reports a scheme request refused for a lost session", async () => {
+    const onLost = vi.fn();
+    const fetchFn = watchSchemeFetch(answer(404, "Session not found."), onLost);
+    const response = await fetchFn("/scheme/terax-pty/abc/poll", { method: "POST" });
+    // The caller still reads the body it was given.
+    expect(await response.text()).toBe("Session not found.");
+    await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1));
+  });
+
+  it("ignores other 404s and other paths", async () => {
+    const onLost = vi.fn();
+    await watchSchemeFetch(answer(404, "Not found."), onLost)("/scheme/x/y");
+    await watchSchemeFetch(answer(404, "Session not found."), onLost)("/api/me");
+    await watchSchemeFetch(answer(200, "ok"), onLost)("/scheme/x/y");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onLost).not.toHaveBeenCalled();
   });
 });

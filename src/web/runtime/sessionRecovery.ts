@@ -20,6 +20,45 @@ export function isSessionLost(status: number, body: string): boolean {
   return status === 404 && /session not found/i.test(body);
 }
 
+function requestPath(input: RequestInfo | URL): string {
+  const raw =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+  try {
+    return new URL(raw, "http://local").pathname;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Wraps `fetch` so a custom-scheme request (`/scheme/...`: the terminal's
+ * output poll and acks, previews, assets) refused for a lost session reports
+ * it. Those requests don't go through invoke, so without this a terminal
+ * would show "Terminal output paused" with a Retry that can never work.
+ */
+export function watchSchemeFetch(
+  fetchFn: typeof fetch,
+  onSessionLost: () => void,
+): typeof fetch {
+  return async (input, init) => {
+    const response = await fetchFn(input, init);
+    if (response.status === 404 && requestPath(input).startsWith("/scheme/")) {
+      void response
+        .clone()
+        .text()
+        .then((body) => {
+          if (isSessionLost(response.status, body)) onSessionLost();
+        })
+        .catch(() => {});
+    }
+    return response;
+  };
+}
+
 export function createSessionRecovery(deps: {
   fetchFn?: (url: string, init?: RequestInit) => Promise<Response>;
   reload?: () => void;
