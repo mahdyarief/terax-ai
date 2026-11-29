@@ -83,6 +83,49 @@ describe("mergeMissingSpaces", () => {
   });
 });
 
+describe("planRescue and spaces this window already shows", () => {
+  it("does not load a space's saved tabs again when they are live here", () => {
+    // The registry on disk can still name a dead relay as host after a
+    // handoff to it rolled back: main kept the live tabs, and loading the
+    // saved layout again would double them.
+    const result = planRescue({
+      spaces: [space("s1"), space("s2")],
+      states: statesFor({
+        s1: [terminal([{ ptyId: 4, ptyInstance: INSTANCE }])],
+        s2: [terminal([{ ptyId: 5, ptyInstance: INSTANCE }])],
+      }),
+      fromWindow: FROM,
+      checkpoints: [checkpoint(5)],
+      ptyInstance: INSTANCE,
+      liveSpaceIds: new Set(["s1"]),
+    });
+    expect(result.perSpace).toEqual([
+      { spaceId: "s1", tabs: [], leafPtyIds: [] },
+      {
+        spaceId: "s2",
+        tabs: [terminal([{ ptyId: 5, ptyInstance: INSTANCE }])],
+        leafPtyIds: [5],
+      },
+    ]);
+    expect(result.orphanPtyIds).toEqual([]);
+  });
+
+  it("still keeps a frozen shell of a live space, as an orphan", () => {
+    const result = planRescue({
+      spaces: [space("s1")],
+      states: statesFor({
+        s1: [terminal([{ ptyId: 4, ptyInstance: INSTANCE }])],
+      }),
+      fromWindow: FROM,
+      checkpoints: [checkpoint(4)],
+      ptyInstance: INSTANCE,
+      liveSpaceIds: new Set(["s1"]),
+    });
+    expect(result.perSpace).toEqual([{ spaceId: "s1", tabs: [], leafPtyIds: [] }]);
+    expect(result.orphanPtyIds).toEqual([4]);
+  });
+});
+
 describe("abandonRescue", () => {
   it("drops replays, removes the tabs, gives the spaces back and reports", async () => {
     const calls: string[] = [];

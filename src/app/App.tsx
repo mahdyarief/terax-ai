@@ -1903,6 +1903,13 @@ export default function App() {
           allocId,
         );
         attachTabsForSpace(spaceId, restored);
+        // The target may have saved itself as host before it went away (a
+        // page closed mid-handoff). The tabs are back here, so say so, or a
+        // later rescue of that page's relay would load them a second time.
+        await useSpaces
+          .getState()
+          .assignSpaceToWindow(spaceId, windowLabel)
+          .catch(() => undefined);
         throw new Error(result.error);
       }
       await useSpaces
@@ -2307,6 +2314,9 @@ export default function App() {
                 fromWindow,
                 checkpoints,
                 ptyInstance,
+                liveSpaceIds: new Set(
+                  tabsRef.current.map((tab) => tab.spaceId),
+                ),
               });
               const matched = plan.perSpace.flatMap((space) =>
                 space.leafPtyIds.filter((id): id is number => id !== null),

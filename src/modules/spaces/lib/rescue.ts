@@ -109,6 +109,11 @@ function leafNodes(
  * minted it: ids restart at 1 in every process, so a stale id must never claim
  * somebody else's shell. Each PTY belongs to at most one leaf, and the first
  * leaf in tab order wins; the rest stay orphans.
+ *
+ * A space whose tabs this window already shows (`liveSpaceIds`) is taken over
+ * without its saved tabs: the registry can still name a dead relay as host
+ * after a handoff to it rolled back, and loading the layout again would
+ * double the tabs. Its frozen shells, if any, come back as orphans.
  */
 export function planRescue(input: {
   spaces: SpaceMeta[];
@@ -116,6 +121,7 @@ export function planRescue(input: {
   fromWindow: string;
   checkpoints: PtyHandoffCheckpoint[];
   ptyInstance: string;
+  liveSpaceIds?: ReadonlySet<string>;
 }): RescuePlan {
   const { spaces, states, fromWindow, checkpoints, ptyInstance } = input;
   const checkpointIds = new Set(checkpoints.map((checkpoint) => checkpoint.ptyId));
@@ -124,6 +130,10 @@ export function planRescue(input: {
 
   for (const space of spaces) {
     if ((space.hostWindowLabel ?? "main") !== fromWindow) continue;
+    if (input.liveSpaceIds?.has(space.id)) {
+      perSpace.push({ spaceId: space.id, tabs: [], leafPtyIds: [] });
+      continue;
+    }
     const tabs = states.get(space.id)?.tabs ?? [];
     const leafPtyIds: Array<number | null> = [];
     for (const tab of tabs) {
