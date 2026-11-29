@@ -345,19 +345,27 @@ pub(crate) async fn handle_scheme(deps: &Deps, request: Request<hyper::body::Inc
     if builder.headers_ref().and_then(|h| h.get(CONTENT_TYPE)).is_none() {
         builder = builder.header(CONTENT_TYPE, "application/octet-stream");
     }
-    let mut resp = builder.body(Full::new(Bytes::from(res.body)).boxed()).unwrap();
-    if scheme == "terax-doc" {
-        let h = resp.headers_mut();
-        h.insert("X-Frame-Options", HeaderValue::from_static("SAMEORIGIN"));
-        h.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));
-        h.insert(
-            "Cross-Origin-Resource-Policy",
-            HeaderValue::from_static("same-origin"),
-        );
-        resp
-    } else {
-        secure(resp)
+    let resp = builder.body(Full::new(Bytes::from(res.body)).boxed()).unwrap();
+    rendered_file_headers(scheme, resp)
+}
+
+/// Previews (`terax-doc`) and opened files (`asset`: a PDF, an image, a
+/// video) are shown inside the app page, often in an iframe. They carry no
+/// CSP, so the browser renders them as it would any file (the PDF viewer
+/// included), and the app may frame them; other sites still may not. Every
+/// other scheme response gets the full policy.
+fn rendered_file_headers(scheme: &str, mut resp: Response<Body>) -> Response<Body> {
+    if !matches!(scheme, "terax-doc" | "asset") {
+        return secure(resp);
     }
+    let h = resp.headers_mut();
+    h.insert("X-Frame-Options", HeaderValue::from_static("SAMEORIGIN"));
+    h.insert("Referrer-Policy", HeaderValue::from_static("no-referrer"));
+    h.insert(
+        "Cross-Origin-Resource-Policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    resp
 }
 
 #[cfg(test)]
@@ -521,6 +529,32 @@ mod tests {
                 "/foo.png?token=abc".to_string()
             )]
         );
+    }
+
+    fn reply(scheme: &str, content_type: &str) -> Response<Body> {
+        let resp = Response::builder()
+            .header(CONTENT_TYPE, content_type)
+            .body(Full::new(Bytes::new()).boxed())
+            .unwrap();
+        rendered_file_headers(scheme, resp)
+    }
+
+    #[test]
+    fn an_opened_file_renders_unrestricted_and_the_app_may_frame_it() {
+        for (scheme, ty) in [("asset", "application/pdf"), ("asset", "image/svg+xml"), ("terax-doc", "text/html")] {
+            let resp = reply(scheme, ty);
+            let h = resp.headers();
+            assert!(h.get("content-security-policy").is_none(), "{scheme} {ty}");
+            assert_eq!(h["x-frame-options"], "SAMEORIGIN", "{scheme} {ty}");
+        }
+        // The terminal stream and downloads keep the full policy.
+        for scheme in ["terax-pty", "download"] {
+            let resp = reply(scheme, "application/octet-stream");
+            let h = resp.headers();
+            assert_eq!(h["x-frame-options"], "DENY", "{scheme}");
+            let csp = h["content-security-policy"].to_str().unwrap();
+            assert!(csp.contains("frame-ancestors 'none'"), "{scheme}");
+        }
     }
 
     #[test]
