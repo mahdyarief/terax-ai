@@ -64,7 +64,21 @@ export async function publishTabsNow(tabs: readonly Tab[]): Promise<void> {
   await publishNow();
 }
 
-async function publishNow(): Promise<void> {
+/**
+ * One send at a time. Invokes from a browser page travel through its relay as
+ * separate requests and can land out of order, so a list sent earlier could
+ * replace a newer one (a page leaving for the monitor publishes an empty list
+ * last). Each send reads `latest` when it starts, so a queued send always
+ * carries the newest list.
+ */
+let sending: Promise<void> = Promise.resolve();
+
+function publishNow(): Promise<void> {
+  sending = sending.then(sendLatest, sendLatest);
+  return sending;
+}
+
+async function sendLatest(): Promise<void> {
   if (!enabled || !latest) return;
   const activity = useAgentActivityStore.getState();
   const tabs = buildRemoteTabs({
