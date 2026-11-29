@@ -15,6 +15,68 @@ export type RescuePlan = {
   orphanPtyIds: number[];
 };
 
+/**
+ * Adds the spaces only the on-disk registry knows about (a browser can create
+ * one after this window booted) so `assignSpaceToWindow` and `setReturnTo`
+ * find them instead of mapping over a list that lacks them. Returns the same
+ * array when nothing is missing.
+ */
+export function mergeMissingSpaces(
+  current: SpaceMeta[],
+  fromDisk: SpaceMeta[],
+): SpaceMeta[] {
+  const known = new Set(current.map((space) => space.id));
+  const missing = fromDisk.filter((space) => !known.has(space.id));
+  if (missing.length === 0) return current;
+  return [...current, ...missing];
+}
+
+/**
+ * A rescue that fails after `pty_attach` leaves nothing in `main`. The server
+ * rolls the frozen PTYs back to the relay and closes it, so tabs still holding
+ * those attachments would show dead shells, queued replays would be applied to
+ * them, and a space still hosted here would keep saving over the relay.
+ *
+ * Cleanup is best effort: one failing hook must not skip the rest or the
+ * report, because the server waits for that report before it rolls back.
+ */
+export async function abandonRescue(input: {
+  handoffId: string;
+  error: unknown;
+  ptyIds: number[];
+  /** Tabs this rescue created, per space. */
+  created: Array<{ spaceId: string; tabIds: number[] }>;
+  /** Spaces this rescue took from the relay. */
+  takenSpaceIds: string[];
+  dropReplays: (ptyIds: number[]) => void;
+  detachTabs: (spaceId: string, tabIds: number[]) => void;
+  giveBackSpace: (spaceId: string) => void;
+  report: (handoffId: string, error: string) => Promise<unknown> | unknown;
+}): Promise<void> {
+  const reason =
+    input.error instanceof Error ? input.error.message : String(input.error);
+  const attempt = (run: () => void) => {
+    try {
+      run();
+    } catch {
+      // Best effort: the report below is what the server needs.
+    }
+  };
+  attempt(() => input.dropReplays(input.ptyIds));
+  for (const space of input.created) {
+    if (space.tabIds.length === 0) continue;
+    attempt(() => input.detachTabs(space.spaceId, space.tabIds));
+  }
+  for (const spaceId of input.takenSpaceIds) {
+    attempt(() => input.giveBackSpace(spaceId));
+  }
+  try {
+    await input.report(input.handoffId, reason);
+  } catch {
+    // An unanswered rescue times out and closes the relay, as before.
+  }
+}
+
 function leafNodes(
   node: SerializedNode,
 ): Array<Extract<SerializedNode, { kind: "leaf" }>> {

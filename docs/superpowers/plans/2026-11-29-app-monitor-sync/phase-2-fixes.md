@@ -71,7 +71,7 @@ Problems:
 
 Tasks:
 
-- [ ] **Extract a shared helper**, `adoptIncomingTabs`, inside the same
+- [x] **Extract a shared helper**, `adoptIncomingTabs`, inside the same
   effect (it needs the effect's closures). It runs these steps, in order:
   1. Take the space locally: `useSpaces.setState(applyHostChanged(..., windowLabel))`.
   2. Resolve `meta` (in memory, else `loadAll()`), then
@@ -86,7 +86,7 @@ Tasks:
     `incomingHandoffsRef` and `releaseHandoff` paths stay as they are.
     Re-run `src/app` and `src/modules/spaces` tests; they must stay green.
   - The rescue listener uses it for each space.
-- [ ] **Make the rescue all-or-nothing on the frontend.** Track every tab id
+- [x] **Make the rescue all-or-nothing on the frontend.** Track every tab id
   the rescue created (spaces and "Recovered terminal" tabs) and every PTY id
   it queued. On any error after `pty_attach`:
   - `dropHandoffReplays(ptyIds)`;
@@ -96,12 +96,12 @@ Tasks:
   - give each space back locally (`applyHostChanged` → `fromWindow`);
   - then send `remote_rescue_done` with the error.
   Extract this into a small function that can be unit-tested with fakes.
-- [ ] **Merge disk spaces into memory before assigning.** Add any space from
+- [x] **Merge disk spaces into memory before assigning.** Add any space from
   `loadAll().spaces` missing in `useSpaces` with
   `useSpaces.setState(s => ({ spaces: [...s.spaces, ...missing] }))`. Then
   `assignSpaceToWindow` and `setReturnTo` find it. Do this before step 1 of
   the helper.
-- [ ] **Check the server's rollback after `main`'s attach.** `main`'s
+- [x] **Check the server's rollback after `main`'s attach.** `main`'s
   `pty_attach` moves the PTYs to `Attaching`/`Attached` on host `main`, so
   the server's `rescue_rollback` must still return them to the relay. Read
   `handoff.rs` (`rollback`) and `attachment.rs` (`rollback` from
@@ -110,12 +110,12 @@ Tasks:
     message.
   - If it does not, fix it in Rust as part of step B, with a unix test
     `a_rescue_rolled_back_after_main_attached_returns_to_the_relay`.
-- [ ] Tests (vitest):
+- [x] Tests (vitest):
   - the cleanup function (tabs removed, replays dropped, hosts given back,
     error reported);
   - merging missing spaces;
   - existing handoff tests still pass.
-- [ ] Commit: `fix(spaces): a failed rescue leaves nothing behind in main, and
+- [x] Commit: `fix(spaces): a failed rescue leaves nothing behind in main, and
   uses the handoff's attach path`.
 
 ## Fix B: a stuck desktop handoff no longer leaks its shells

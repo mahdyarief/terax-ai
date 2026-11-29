@@ -115,7 +115,11 @@ import {
   type TabsMovedPayload,
   type WindowReadyPayload,
 } from "@/modules/spaces/lib/crossWindowSync";
-import { planRescue } from "@/modules/spaces/lib/rescue";
+import {
+  abandonRescue,
+  mergeMissingSpaces,
+  planRescue,
+} from "@/modules/spaces/lib/rescue";
 import { createAttachWaiter } from "@/modules/spaces/lib/attachWaiter";
 import {
   isSpaceWindow,
@@ -1908,20 +1912,19 @@ export default function App() {
     handOffSpaceRef.current = handOffSpace;
 
     /**
-     * The attach half of a handoff: adopt the space, attach its frozen PTYs and
-     * hydrate its tabs. The live path acknowledges separately; a rescue has no
-     * source left to answer.
+     * The shared attach path: adopt the space, switch to its workspace, then
+     * stamp its tabs with the frozen attachments and show them. The caller
+     * performs the PTY attach itself (once per handoff) through `attach`, so a
+     * rescue with several spaces still attaches each PTY exactly once.
      */
-    const adoptTabs = async (input: {
+    const adoptIncomingTabs = async (input: {
       spaceId: string;
-      handoffId: string;
       tabs: SerializedTab[];
       leafPtyIds: Array<number | null>;
       checkpoints: PtyHandoffCheckpoint[];
-      isAbandoned?: () => boolean;
-      onHydrated?: (tabs: Tab[]) => void;
-    }): Promise<PtyReplayPayload[]> => {
-      const { spaceId, handoffId, tabs, leafPtyIds, checkpoints } = input;
+      attach?: () => Promise<boolean>;
+    }): Promise<Tab[]> => {
+      const { spaceId, tabs, leafPtyIds, checkpoints } = input;
       // Adopt the space locally before any debounced persistence runs: the
       // boot path saw this space as hosted elsewhere, so without this the next
       // flush skips its tabs and clears its saved state.
@@ -1933,9 +1936,9 @@ export default function App() {
         }),
       }));
 
-      // This window booted with no hosted space, so the boot path returned
-      // before adopting its env. Attaching PTYs and spawning tabs must see the
-      // space's workspace, not the default one.
+      // This window may have booted with no hosted space, so the boot path
+      // returned before adopting its env. Attaching PTYs and spawning tabs must
+      // see the space's workspace, not the default one.
       let meta = useSpaces.getState().spaces.find((s) => s.id === spaceId);
       if (!meta) {
         // A space created in another window after this one booted may not be
@@ -1953,27 +1956,9 @@ export default function App() {
         );
       }
       if (meta) await adoptWorkspaceEnv(meta.env);
-
-      let replays: PtyReplayPayload[] = [];
-      if (ptyIds.length > 0) {
-        replays =
-          (await invoke<PtyReplayPayload[]>(
-            "pty_attach",
-            buildAttachHandoff(handoffId, ptyIds),
-          )) ?? [];
-        // A leaf whose replay is missing would spawn a fresh shell and strand
-        // its real PTY here. Fail the move so the source rolls back and keeps
-        // the session.
-        const got = new Set(replays.map((r) => r.ptyId));
-        const missing = ptyIds.filter((id) => !got.has(id));
-        if (missing.length > 0) {
-          throw new Error(
-            `terminal(s) ${missing.join(", ")} returned no replay`,
-          );
-        }
-        for (const replay of replays) queueHandoffReplay(replay);
-      }
-      if (input.isAbandoned?.()) return replays;
+      // A caller that already attached its PTYs (a rescue, once for every
+      // space) passes no `attach`; false means the handoff was abandoned.
+      if (input.attach && !(await input.attach())) return [];
 
       const stamped = stampHandoffAttachments(tabs, checkpoints, leafPtyIds);
       const hydrated = hydrateTabs(stamped, spaceId, allocId, {
@@ -1987,7 +1972,57 @@ export default function App() {
         throw new Error("no tabs could be restored from the handoff");
       }
       attachTabsForSpace(spaceId, hydrated);
-      input.onHydrated?.(hydrated);
+      return hydrated;
+    };
+
+    /**
+     * The attach half of a live handoff: adoptIncomingTabs with this handler's
+     * `pty_attach` in the middle, and an abandon check before the tabs appear.
+     * The rescue path attaches once for all spaces and calls the helper
+     * directly.
+     */
+    const adoptTabs = async (input: {
+      spaceId: string;
+      handoffId: string;
+      tabs: SerializedTab[];
+      leafPtyIds: Array<number | null>;
+      checkpoints: PtyHandoffCheckpoint[];
+      isAbandoned?: () => boolean;
+      onHydrated?: (tabs: Tab[]) => void;
+    }): Promise<PtyReplayPayload[]> => {
+      const { spaceId, handoffId, tabs, leafPtyIds, checkpoints } = input;
+      let replays: PtyReplayPayload[] = [];
+      let attached = true;
+      const hydrated = await adoptIncomingTabs({
+        spaceId,
+        tabs,
+        leafPtyIds,
+        checkpoints,
+        attach: async () => {
+          const ptyIds = checkpoints.map((c) => c.ptyId);
+          if (ptyIds.length > 0) {
+            replays =
+              (await invoke<PtyReplayPayload[]>(
+                "pty_attach",
+                buildAttachHandoff(handoffId, ptyIds),
+              )) ?? [];
+            // A leaf whose replay is missing would spawn a fresh shell and
+            // strand its real PTY here. Fail the move so the source rolls back
+            // and keeps the session.
+            const got = new Set(replays.map((r) => r.ptyId));
+            const missing = ptyIds.filter((id) => !got.has(id));
+            if (missing.length > 0) {
+              throw new Error(
+                `terminal(s) ${missing.join(", ")} returned no replay`,
+              );
+            }
+            for (const replay of replays) queueHandoffReplay(replay);
+          }
+          attached = !input.isAbandoned?.();
+          return attached;
+        },
+      });
+      if (attached && hydrated.length > 0) input.onHydrated?.(hydrated);
       return replays;
     };
 
@@ -2246,15 +2281,28 @@ export default function App() {
           const payload = event.payload;
           if (!payload?.fromWindow || !payload.handoffId) return;
           void (async () => {
+            const { handoffId, fromWindow } = payload;
+            const checkpoints = payload.checkpoints ?? [];
+            // Everything this rescue created, so a failure can undo it: the
+            // server rolls the PTYs back to a relay that is about to close.
+            const created: Array<{ spaceId: string; tabIds: number[] }> = [];
+            const takenSpaceIds: string[] = [];
+            const attachedPtyIds: number[] = [];
             try {
               const { loadAll } = await import("@/modules/spaces/lib/store");
-              const { spaces, states } = await loadAll();
+              const { spaces: diskSpaces, states } = await loadAll();
+              // A space the browser created after this window booted is only
+              // on disk; without it assignSpaceToWindow and setReturnTo would
+              // silently do nothing and the space would stay on the dead relay.
+              useSpaces.setState((s) => {
+                const spaces = mergeMissingSpaces(s.spaces, diskSpaces);
+                return spaces === s.spaces ? s : { ...s, spaces };
+              });
               const ptyInstance = await getPtyInstanceId();
-              const checkpoints = payload.checkpoints ?? [];
               const plan = planRescue({
-                spaces,
+                spaces: diskSpaces,
                 states,
-                fromWindow: payload.fromWindow,
+                fromWindow,
                 checkpoints,
                 ptyInstance,
               });
@@ -2267,10 +2315,11 @@ export default function App() {
               // twice, so the replays are split by space below.
               let replays: PtyReplayPayload[] = [];
               if (ids.length > 0) {
+                attachedPtyIds.push(...ids);
                 replays =
                   (await invoke<PtyReplayPayload[]>(
                     "pty_attach",
-                    buildAttachHandoff(payload.handoffId, ids),
+                    buildAttachHandoff(handoffId, ids),
                   )) ?? [];
                 const got = new Set(replays.map((r) => r.ptyId));
                 const missing = ids.filter((id) => !got.has(id));
@@ -2284,23 +2333,22 @@ export default function App() {
 
               for (const space of plan.perSpace) {
                 if (space.tabs.length === 0) continue;
+                const entry = {
+                  spaceId: space.spaceId,
+                  tabIds: [] as number[],
+                };
+                takenSpaceIds.push(space.spaceId);
+                created.push(entry);
                 const spaceCheckpoints = checkpoints.filter((checkpoint) =>
                   space.leafPtyIds.includes(checkpoint.ptyId),
                 );
-                const stamped = stampHandoffAttachments(
-                  space.tabs,
-                  spaceCheckpoints,
-                  space.leafPtyIds,
-                );
-                const hydrated = hydrateTabs(
-                  stamped,
-                  space.spaceId,
-                  allocId,
-                  { keepPty: true },
-                );
-                if (hydrated.length > 0) {
-                  attachTabsForSpace(space.spaceId, hydrated);
-                }
+                const hydrated = await adoptIncomingTabs({
+                  spaceId: space.spaceId,
+                  tabs: space.tabs,
+                  leafPtyIds: space.leafPtyIds,
+                  checkpoints: spaceCheckpoints,
+                });
+                entry.tabIds = hydrated.map((tab) => tab.id);
               }
 
               // A shell that was never saved (opened just before the page
@@ -2331,6 +2379,12 @@ export default function App() {
                   };
                 }
                 attachTabsForSpace(targetSpaceId, [tab]);
+                let entry = created.find((c) => c.spaceId === targetSpaceId);
+                if (!entry) {
+                  entry = { spaceId: targetSpaceId, tabIds: [] };
+                  created.push(entry);
+                }
+                entry.tabIds.push(tab.id);
               }
 
               // Main commits: the source page is gone.
@@ -2338,7 +2392,7 @@ export default function App() {
                 await invoke(
                   "pty_commit_handoff",
                   buildCommitHandoff(
-                    payload.handoffId,
+                    handoffId,
                     replays.map((replay) => ({
                       ptyId: replay.ptyId,
                       attachToken: replay.attachToken,
@@ -2356,19 +2410,42 @@ export default function App() {
                   "main",
                   HOST_CHANGED_REASONS.rescue,
                 );
-                store.setReturnTo(space.spaceId, payload.fromWindow);
+                store.setReturnTo(space.spaceId, fromWindow);
               }
-              await invoke("remote_rescue_done", {
-                handoffId: payload.handoffId,
-              });
+              await invoke("remote_rescue_done", { handoffId });
             } catch (e) {
               console.error("[terax] rescue adopt failed:", e);
-              const reason = e instanceof Error ? e.message : String(e);
-              // The server rolls the frozen terminals back to the relay.
-              await invoke("remote_rescue_done", {
-                handoffId: payload.handoffId,
-                error: reason,
-              }).catch(() => undefined);
+              // The server rolls the frozen terminals back to the relay and
+              // closes it, so nothing this attempt created may stay in main.
+              await abandonRescue({
+                handoffId,
+                error: e,
+                ptyIds: attachedPtyIds,
+                created,
+                takenSpaceIds,
+                dropReplays: dropHandoffReplays,
+                detachTabs: (spaceId, tabIds) => {
+                  const ids = new Set(tabIds);
+                  detachTabsForHandoff(spaceId, {
+                    isMovable: (tab) => ids.has(tab.id),
+                    fallbackSpaceId: null,
+                    tabIds,
+                  });
+                },
+                giveBackSpace: (spaceId) => {
+                  useSpaces.setState((s) => ({
+                    spaces: applyHostChanged(s.spaces, {
+                      spaceId,
+                      hostWindowLabel: fromWindow,
+                      updatedAt: Date.now(),
+                    }),
+                  }));
+                },
+                report: (id, error) =>
+                  invoke("remote_rescue_done", { handoffId: id, error }).catch(
+                    () => undefined,
+                  ),
+              });
             }
           })();
         }),

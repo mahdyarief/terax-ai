@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PtyHandoffCheckpoint } from "@/modules/terminal/lib/ptyHandoff";
-import { planRescue } from "./rescue";
+import { abandonRescue, mergeMissingSpaces, planRescue } from "./rescue";
 import type { SerializedNode, SerializedTab } from "./serialize";
 import type { SpaceMeta, SpaceState } from "./store";
 
@@ -65,6 +65,73 @@ function plan(
     ptyInstance: INSTANCE,
   });
 }
+
+describe("mergeMissingSpaces", () => {
+  it("keeps the local list when disk knows nothing new", () => {
+    const local = [space("s1")];
+    expect(mergeMissingSpaces(local, [space("s1", "remote-x")])).toBe(local);
+  });
+
+  it("appends spaces only the disk knows about", () => {
+    const result = mergeMissingSpaces(
+      [space("s1")],
+      [space("s1", "remote-x"), space("s2", "remote-x")],
+    );
+    expect(result.map((s) => s.id)).toEqual(["s1", "s2"]);
+    // The local copy wins: its host is what this window last saw.
+    expect(result[0].hostWindowLabel).toBe(FROM);
+  });
+});
+
+describe("abandonRescue", () => {
+  it("drops replays, removes the tabs, gives the spaces back and reports", async () => {
+    const calls: string[] = [];
+    const reported: Array<[string, string]> = [];
+    await abandonRescue({
+      handoffId: "h1",
+      error: new Error("pty_attach failed"),
+      ptyIds: [4, 5],
+      created: [
+        { spaceId: "s1", tabIds: [10, 11] },
+        { spaceId: "main-space", tabIds: [] },
+      ],
+      takenSpaceIds: ["s1"],
+      dropReplays: (ids) => calls.push(`drop:${ids.join(",")}`),
+      detachTabs: (spaceId, tabIds) =>
+        calls.push(`detach:${spaceId}:${tabIds.join(",")}`),
+      giveBackSpace: (spaceId) => calls.push(`back:${spaceId}`),
+      report: (handoffId, error) => {
+        reported.push([handoffId, error]);
+      },
+    });
+    expect(calls).toEqual(["drop:4,5", "detach:s1:10,11", "back:s1"]);
+    expect(reported).toEqual([["h1", "pty_attach failed"]]);
+  });
+
+  it("still reports when a cleanup step throws", async () => {
+    const reported: string[] = [];
+    await abandonRescue({
+      handoffId: "h1",
+      error: "boom",
+      ptyIds: [1],
+      created: [{ spaceId: "s1", tabIds: [7] }],
+      takenSpaceIds: ["s1"],
+      dropReplays: () => {
+        throw new Error("replays already gone");
+      },
+      detachTabs: () => {
+        throw new Error("tabs already gone");
+      },
+      giveBackSpace: () => {
+        throw new Error("space already gone");
+      },
+      report: (_handoffId, error) => {
+        reported.push(error);
+      },
+    });
+    expect(reported).toEqual(["boom"]);
+  });
+});
 
 describe("planRescue", () => {
   it("matches every saved leaf to its frozen PTY", () => {
