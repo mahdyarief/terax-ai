@@ -37,6 +37,7 @@ use attachment::{AttachToken, LeaseEpoch};
 use hub::{Command, Hub};
 pub use presentation::PresentationClass;
 pub use protocol::stream_protocol;
+pub(crate) use handoff::Frozen;
 pub(crate) use replay::{ReplayError, ReplayEvent};
 pub(crate) use session::{ReplaySnapshot, Session};
 pub(crate) use terminal_colors::TerminalColors;
@@ -151,6 +152,9 @@ pub struct PtyState {
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
     next_token: AtomicU64,
+    /// Unique per process: PTY ids restart at 1 on every launch, so a saved
+    /// layout may only reclaim a shell when its recorded instance matches.
+    instance_id: u64,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
@@ -162,10 +166,22 @@ impl Default for PtyState {
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU32::new(1),
             next_token: AtomicU64::new(1),
+            instance_id: random_instance_id(),
             hub: Hub::new(),
             origins: OnceLock::new(),
         }
     }
+}
+
+/// A process-unique id, from the OS CSPRNG when one is available.
+fn random_instance_id() -> u64 {
+    hub::os_token().unwrap_or_else(|_| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(1)
+            ^ u64::from(std::process::id())
+    })
 }
 
 impl PtyState {
@@ -251,7 +267,7 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
             .filter(|(_, session)| {
                 &*session.host() == label
                     && !(reason == CleanupReason::WindowDestroyed
-                        && session.attachment_phase() == attachment::AttachmentPhase::Preparing)
+                        && spares_destroyed_window(session, label))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -264,6 +280,20 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
         reap(id, session, "webview cleanup");
     }
     count
+}
+
+/// A destroyed window must not kill terminals a handoff already took out of
+/// it. `Preparing` is frozen for a target that is about to attach; `Detached`
+/// is frozen for a *different* window (a relay's rescue to `main`).
+fn spares_destroyed_window(session: &Session, label: &str) -> bool {
+    let attachment = session.attachment.read().unwrap();
+    match attachment.phase() {
+        attachment::AttachmentPhase::Preparing => true,
+        attachment::AttachmentPhase::Detached => {
+            attachment.handoff_to().as_deref() != Some(label)
+        }
+        _ => false,
+    }
 }
 
 fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
@@ -663,14 +693,68 @@ pub async fn pty_prepare_handoff(
     );
     Ok(checkpoints
         .into_iter()
-        .map(|checkpoint| PtyHandoffCheckpoint {
-            pty_id: checkpoint.pty_id,
-            checkpoint: checkpoint.checkpoint.to_string(),
-            cols: checkpoint.cols,
-            rows: checkpoint.rows,
-            attach_token: checkpoint.token.to_string(),
-        })
+        .map(to_checkpoint_payload)
         .collect())
+}
+
+pub(crate) fn to_checkpoint_payload(frozen: Frozen) -> PtyHandoffCheckpoint {
+    PtyHandoffCheckpoint {
+        pty_id: frozen.pty_id,
+        checkpoint: frozen.checkpoint.to_string(),
+        cols: frozen.cols,
+        rows: frozen.rows,
+        attach_token: frozen.token.to_string(),
+    }
+}
+
+/// Freezes every live terminal a relay window hosts, one by one, for `to` to
+/// adopt. A terminal that cannot be frozen is left attached where it was, so
+/// one bad PTY never strands the rest.
+pub(crate) fn rescue_prepare(
+    state: &PtyState,
+    from: &str,
+    to: &str,
+    handoff: u64,
+) -> Vec<Frozen> {
+    let ids: Vec<u32> = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, session)| {
+            &*session.host() == from
+                && session.attachment_phase() == attachment::AttachmentPhase::Attached
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut frozen = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Ok(mut checkpoints) = handoff::handoff_prepare(state, handoff, &[id], from, to)
+        else {
+            log::warn!("rescue prepare skipped id={id} from={from} to={to}");
+            continue;
+        };
+        if let Err(error) = handoff::handoff_detach(state, handoff, &[id], from) {
+            log::warn!("rescue detach failed id={id} from={from} to={to}: {error}");
+            if let Err(rollback) = handoff::handoff_rollback(state, handoff, &[id]) {
+                log::warn!("rescue rollback failed id={id}: {rollback}");
+            }
+            continue;
+        }
+        frozen.append(&mut checkpoints);
+    }
+    frozen
+}
+
+/// Returns a rescue's frozen terminals to their relay. The replays are not
+/// needed: the relay is about to close, so only the process must survive.
+pub(crate) fn rescue_rollback(state: &PtyState, handoff: u64, ids: &[u32]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Err(error) = handoff::handoff_rollback(state, handoff, ids) {
+        log::warn!("rescue rollback failed id={handoff} pty_ids={ids:?}: {error}");
+    }
 }
 
 #[tauri::command]
@@ -943,6 +1027,13 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
     shell_init::list_shells()
 }
 
+/// Identifies this process's PTY id space, so a saved layout never claims a
+/// shell whose id was reused by a later launch.
+#[tauri::command]
+pub fn pty_instance_id(state: tauri::State<PtyState>) -> String {
+    state.instance_id.to_string()
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::session::{spawn_with, Host};
@@ -1127,5 +1218,77 @@ mod tests {
         if let Some(session) = state.take(2) {
             reap(2, session, "test cleanup");
         }
+    }
+
+    #[test]
+    fn rescue_freezes_only_the_relays_live_terminals() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let two = open(&state, 2, "remote-x");
+        let other = open(&state, 3, "main");
+        let mut frozen = rescue_prepare(&state, "remote-x", "main", 9);
+        frozen.sort_by_key(|checkpoint| checkpoint.pty_id);
+        assert_eq!(
+            frozen
+                .iter()
+                .map(|checkpoint| checkpoint.pty_id)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+        assert_eq!(
+            two.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+        assert_eq!(
+            other.attachment_phase(),
+            super::attachment::AttachmentPhase::Attached
+        );
+        assert_eq!(&*other.host(), "main");
+    }
+
+    #[test]
+    fn a_rescued_terminal_survives_its_relay_closing() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let two = open(&state, 2, "remote-x");
+        let frozen = rescue_prepare(&state, "remote-x", "main", 9);
+        assert_eq!(frozen.len(), 2);
+
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(state.sessions.read().unwrap().contains_key(&2));
+        assert!(!one.queue_closed());
+        assert!(!two.queue_closed());
+
+        let replays = handoff::handoff_attach(&state, 9, &[1, 2], "main").expect("attach");
+        assert_eq!(replays.len(), 2);
+        assert_eq!(&*one.host(), "main");
+        assert_eq!(&*two.host(), "main");
+    }
+
+    #[test]
+    fn a_rolled_back_rescue_returns_the_terminals_to_the_relay() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let frozen = rescue_prepare(&state, "remote-x", "main", 9);
+        assert_eq!(frozen.len(), 1);
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        rescue_rollback(&state, 9, &[1]);
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Attached
+        );
+        assert_eq!(&*one.host(), "remote-x");
     }
 }

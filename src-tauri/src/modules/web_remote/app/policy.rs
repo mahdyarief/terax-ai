@@ -54,7 +54,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "pty_has_foreground_job"
         | "pty_shell_name"
         | "pty_session_shell"
-        | "pty_list_shells" => Some(CommandClass::Read),
+        | "pty_list_shells"
+        | "pty_instance_id" => Some(CommandClass::Read),
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
             Some(CommandClass::Write)
         }

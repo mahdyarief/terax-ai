@@ -29,12 +29,12 @@ pub(super) trait Target {
     fn size(&self) -> (u16, u16);
 }
 
-pub(super) struct Frozen {
-    pub pty_id: u32,
-    pub checkpoint: u64,
-    pub cols: u16,
-    pub rows: u16,
-    pub token: u64,
+pub(crate) struct Frozen {
+    pub(crate) pty_id: u32,
+    pub(crate) checkpoint: u64,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) token: u64,
 }
 
 pub(super) struct Replay {

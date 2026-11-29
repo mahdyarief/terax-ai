@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** planned, not started. Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Task 1 done (Rust freezes a relay's PTYs for `main`). Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -87,13 +87,13 @@ first. Deploy after Task 5 and after Task 7.
 
 Files: `src-tauri/src/modules/pty/handoff.rs`, `src-tauri/src/modules/pty/mod.rs`.
 
-- [ ] Give `PtyState` a process-unique `instance_id: u64`. Make it random at
+- [x] Give `PtyState` a process-unique `instance_id: u64`. Make it random at
   construction: use `hub::os_token()` or `rand`, whichever is already a
   dependency. **No new crates.**
-- [ ] Add command `pty_instance_id(state) -> String` (decimal). Register it in
+- [x] Add command `pty_instance_id(state) -> String` (decimal). Register it in
   `lib.rs`. In `policy.rs` give it class `Read`, since the browser's
   persistence needs it too.
-- [ ] Add `pub(crate) fn rescue_prepare(state: &PtyState, from: &str, to: &str,
+- [x] Add `pub(crate) fn rescue_prepare(state: &PtyState, from: &str, to: &str,
   handoff: HandoffId) -> Vec<Frozen>`:
   - picks every session whose `attachment().host() == from` and whose
     phase is `Attached`;
@@ -101,13 +101,13 @@ Files: `src-tauri/src/modules/pty/handoff.rs`, `src-tauri/src/modules/pty/mod.rs
   - calls `prepare` then `detach` per id (per id, so one bad PTY cannot
     strand the rest);
   - returns what was frozen.
-- [ ] Add `pub(crate) fn rescue_rollback(state, handoff, ids)`. It wraps
+- [x] Add `pub(crate) fn rescue_rollback(state, handoff, ids)`. It wraps
   `handoff_rollback` and ignores the replays.
-- [ ] Make the `Frozen` fields `pty_id`, `checkpoint`, `cols`, `rows` and
+- [x] Make the `Frozen` fields `pty_id`, `checkpoint`, `cols`, `rows` and
   `token` reachable as `pub(crate)`. Also add a `PtyHandoffCheckpoint`
   conversion helper. One already exists inline in `pty_prepare_handoff`, so
   extract it to `fn to_checkpoint_payload`.
-- [ ] Tests, in the existing `mod.rs` test module. It already has an
+- [x] Tests, in the existing `mod.rs` test module. It already has an
   `open(&state, id, label)` helper.
   - `rescue_freezes_only_the_relays_live_terminals`: label `remote-x` has
     PTYs 1 and 2, `main` has PTY 3. Rescue from `remote-x` to `main`
