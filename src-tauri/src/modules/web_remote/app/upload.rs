@@ -83,6 +83,8 @@ pub struct BeginFile {
 pub struct BeginRequest {
     pub session: String,
     pub dest_dir: String,
+    /// Local when left out, as for every other command.
+    #[serde(default)]
     pub workspace: WorkspaceEnv,
     #[serde(default = "default_conflict")]
     pub conflict: Conflict,
@@ -1438,6 +1440,16 @@ mod tests {
             std::fs::read(fixture.dest.path().join("a.txt")).unwrap(),
             b"abcdef"
         );
+    }
+
+    #[test]
+    fn a_begin_without_a_workspace_means_the_local_one() {
+        let request: BeginRequest = serde_json::from_str(
+            r#"{"session":"s","destDir":"/tmp","files":[{"path":"a.txt","size":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!(request.workspace, WorkspaceEnv::default());
+        assert_eq!(request.conflict, Conflict::Rename);
     }
 
     fn stored_path_exists(fixture: &Fixture, id: &str) -> bool {
