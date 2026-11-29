@@ -221,6 +221,7 @@ import {
   workspaceScopeKey,
 } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
+import { info as logInfo, warn as logWarn } from "@tauri-apps/plugin-log";
 import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -2288,6 +2289,7 @@ export default function App() {
             const created: Array<{ spaceId: string; tabIds: number[] }> = [];
             const takenSpaceIds: string[] = [];
             const attachedPtyIds: number[] = [];
+            let committed = false;
             try {
               const { loadAll } = await import("@/modules/spaces/lib/store");
               const { spaces: diskSpaces, states } = await loadAll();
@@ -2401,6 +2403,10 @@ export default function App() {
                   ),
                 );
               }
+              committed = true;
+              void logInfo(
+                `rescue adopted from=${fromWindow} handoff=${handoffId} spaces=${plan.perSpace.length} matched=${matched.length} orphans=${plan.orphanPtyIds.length}`,
+              ).catch(() => undefined);
               for (const space of plan.perSpace) {
                 // Do not focus or activate anything: main may be hidden. The
                 // space remembers this device, so its next /app takes it back.
@@ -2415,11 +2421,15 @@ export default function App() {
               await invoke("remote_rescue_done", { handoffId });
             } catch (e) {
               console.error("[terax] rescue adopt failed:", e);
+              void logWarn(
+                `rescue adopt failed from=${fromWindow} handoff=${handoffId} committed=${committed}: ${e instanceof Error ? e.message : String(e)}`,
+              ).catch(() => undefined);
               // The server rolls the frozen terminals back to the relay and
               // closes it, so nothing this attempt created may stay in main.
               await abandonRescue({
                 handoffId,
                 error: e,
+                committed,
                 ptyIds: attachedPtyIds,
                 created,
                 takenSpaceIds,
@@ -2442,9 +2452,10 @@ export default function App() {
                   }));
                 },
                 report: (id, error) =>
-                  invoke("remote_rescue_done", { handoffId: id, error }).catch(
-                    () => undefined,
-                  ),
+                  invoke("remote_rescue_done", {
+                    handoffId: id,
+                    error: error ?? undefined,
+                  }).catch(() => undefined),
               });
             }
           })();

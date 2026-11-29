@@ -86,7 +86,7 @@ describe("mergeMissingSpaces", () => {
 describe("abandonRescue", () => {
   it("drops replays, removes the tabs, gives the spaces back and reports", async () => {
     const calls: string[] = [];
-    const reported: Array<[string, string]> = [];
+    const reported: Array<[string, string | null]> = [];
     await abandonRescue({
       handoffId: "h1",
       error: new Error("pty_attach failed"),
@@ -109,7 +109,7 @@ describe("abandonRescue", () => {
   });
 
   it("still reports when a cleanup step throws", async () => {
-    const reported: string[] = [];
+    const reported: Array<string | null> = [];
     await abandonRescue({
       handoffId: "h1",
       error: "boom",
@@ -130,6 +130,29 @@ describe("abandonRescue", () => {
       },
     });
     expect(reported).toEqual(["boom"]);
+  });
+
+  it("keeps everything and reports success once main has committed", async () => {
+    // After the commit the shells belong to main and the server can no longer
+    // roll them back: removing the tabs would leave live shells nobody shows.
+    const calls: string[] = [];
+    const reported: Array<[string, string | null]> = [];
+    await abandonRescue({
+      handoffId: "h1",
+      error: new Error("assign failed"),
+      committed: true,
+      ptyIds: [4],
+      created: [{ spaceId: "s1", tabIds: [10] }],
+      takenSpaceIds: ["s1"],
+      dropReplays: (ids) => calls.push(`drop:${ids.join(",")}`),
+      detachTabs: (spaceId) => calls.push(`detach:${spaceId}`),
+      giveBackSpace: (spaceId) => calls.push(`back:${spaceId}`),
+      report: (handoffId, error) => {
+        reported.push([handoffId, error]);
+      },
+    });
+    expect(calls).toEqual([]);
+    expect(reported).toEqual([["h1", null]]);
   });
 });
 

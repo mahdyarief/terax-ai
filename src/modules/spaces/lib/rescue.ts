@@ -39,10 +39,16 @@ export function mergeMissingSpaces(
  *
  * Cleanup is best effort: one failing hook must not skip the rest or the
  * report, because the server waits for that report before it rolls back.
+ *
+ * Once main has committed, the shells are main's and the server can no longer
+ * roll them back, so nothing is undone and the rescue is reported as done:
+ * removing the tabs then would leave live shells that no tab shows.
  */
 export async function abandonRescue(input: {
   handoffId: string;
   error: unknown;
+  /** True once `pty_commit_handoff` succeeded for this rescue. */
+  committed?: boolean;
   ptyIds: number[];
   /** Tabs this rescue created, per space. */
   created: Array<{ spaceId: string; tabIds: number[] }>;
@@ -51,8 +57,20 @@ export async function abandonRescue(input: {
   dropReplays: (ptyIds: number[]) => void;
   detachTabs: (spaceId: string, tabIds: number[]) => void;
   giveBackSpace: (spaceId: string) => void;
-  report: (handoffId: string, error: string) => Promise<unknown> | unknown;
+  /** `error` is null when the rescue still counts as done. */
+  report: (
+    handoffId: string,
+    error: string | null,
+  ) => Promise<unknown> | unknown;
 }): Promise<void> {
+  if (input.committed) {
+    try {
+      await input.report(input.handoffId, null);
+    } catch {
+      // The shells are safe in main either way.
+    }
+    return;
+  }
   const reason =
     input.error instanceof Error ? input.error.message : String(input.error);
   const attempt = (run: () => void) => {
