@@ -14,6 +14,7 @@ mod read_policy;
 pub mod search;
 pub mod supersede;
 pub mod tree;
+pub mod upload_path;
 pub mod watch;
 
 /// Runs blocking filesystem work off the async workers and the main thread.

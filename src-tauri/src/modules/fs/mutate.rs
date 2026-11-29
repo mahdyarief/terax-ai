@@ -159,13 +159,9 @@ pub(crate) fn create_file(ws: &dyn Workspace, path: &str) -> Result<(), String> 
 }
 
 fn validate_upload_name(name: &str) -> Result<&str, String> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-    {
+    let segments = super::upload_path::checked_relative(name, cfg!(windows))
+        .map_err(|_| "invalid upload file name".to_string())?;
+    if segments.len() != 1 {
         return Err("invalid upload file name".into());
     }
     Ok(name)
