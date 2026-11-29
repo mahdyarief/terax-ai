@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatBytes,
   formatResourceUsage,
+  formatSize,
   type ResourceUsage,
 } from "./resourceUsage";
 
@@ -14,6 +15,8 @@ const usage = (over: Partial<ResourceUsage> = {}): ResourceUsage => ({
   memTotalBytes: 16 * GIB,
   teraxBytes: 340 * MIB,
   load1: 0.823,
+  cpuCount: 8,
+  hostName: "aspirexc",
   ...over,
 });
 
@@ -24,38 +27,54 @@ describe("formatBytes", () => {
     expect(formatBytes(15.6 * GIB)).toBe("16G");
     expect(formatBytes(0)).toBe("0M");
   });
+
+  it("spells the unit out for the card", () => {
+    expect(formatSize(340 * MIB)).toBe("340 MB");
+    expect(formatSize(5.25 * GIB)).toBe("5.3 GB");
+  });
 });
 
 describe("formatResourceUsage", () => {
-  it("gives a short label and the details for each figure", () => {
+  it("gives the status bar labels and the card's figures", () => {
     const shown = formatResourceUsage(usage());
-    expect(shown.cpu).toEqual({ label: "CPU 12%", busy: false });
+    expect(shown.host).toBe("aspirexc");
+    expect(shown.cpu).toEqual({
+      label: "CPU 12%",
+      percent: 12,
+      level: "calm",
+      cores: "8 cores",
+    });
     expect(shown.memory).toEqual({
       label: "RAM 5.2/16G",
-      detail: "33% of 16G in use",
-      busy: false,
+      percent: 33,
+      level: "calm",
+      used: "5.2 GB",
+      total: "16 GB",
     });
-    expect(shown.terax).toBe("Terax 340M");
-    expect(shown.load).toBe("Load 0.82");
+    expect(shown.terax).toBe("340 MB");
+    expect(shown.load).toBe("0.82");
   });
 
-  it("flags a busy CPU and nearly full memory", () => {
-    const shown = formatResourceUsage(
-      usage({ cpuPercent: 91, memUsedBytes: 15 * GIB }),
+  it("grades load as calm, warm and busy", () => {
+    expect(formatResourceUsage(usage({ cpuPercent: 72 })).cpu.level).toBe("warm");
+    expect(formatResourceUsage(usage({ cpuPercent: 91 })).cpu.level).toBe("busy");
+    expect(
+      formatResourceUsage(usage({ memUsedBytes: 15 * GIB })).memory.level,
+    ).toBe("busy");
+  });
+
+  it("leaves out the load average and host name where the host has none", () => {
+    const shown = formatResourceUsage(usage({ load1: null, hostName: " " }));
+    expect(shown.load).toBeNull();
+    expect(shown.host).toBeNull();
+  });
+
+  it("never divides by zero or overflows a bar", () => {
+    const empty = formatResourceUsage(
+      usage({ memUsedBytes: 0, memTotalBytes: 0, cpuPercent: 100.4 }),
     );
-    expect(shown.cpu.busy).toBe(true);
-    expect(shown.memory.busy).toBe(true);
-  });
-
-  it("leaves out the load average where the host has none", () => {
-    expect(formatResourceUsage(usage({ load1: null })).load).toBeNull();
-  });
-
-  it("never divides by zero on a host that reports no memory", () => {
-    const shown = formatResourceUsage(
-      usage({ memUsedBytes: 0, memTotalBytes: 0 }),
-    );
-    expect(shown.memory.detail).toBe("0% of 0M in use");
-    expect(shown.memory.busy).toBe(false);
+    expect(empty.memory.percent).toBe(0);
+    expect(empty.memory.level).toBe("calm");
+    expect(empty.cpu.percent).toBe(100);
   });
 });

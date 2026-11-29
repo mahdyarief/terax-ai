@@ -40,6 +40,10 @@ pub struct ResourceUsage {
     pub terax_bytes: u64,
     /// The one-minute load average; none where the OS has none (Windows).
     pub load1: Option<f64>,
+    /// Logical CPUs, so the card can say what 100 % means.
+    pub cpu_count: usize,
+    /// The machine's name, so a browser on /app sees which host it reads.
+    pub host_name: Option<String>,
 }
 
 /// Resident memory of `root` and all its descendants. `processes` maps each
@@ -77,11 +81,15 @@ fn sample(system: &mut System) -> ResourceUsage {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_memory(),
+        // Without `without_tasks`, Linux lists every thread as a process
+        // sharing its parent's memory, and the tree sum counted it once per
+        // thread (49 GB for a 1 GB Terax).
+        ProcessRefreshKind::nothing().with_memory().without_tasks(),
     );
     let processes: HashMap<u32, (Option<u32>, u64)> = system
         .processes()
         .iter()
+        .filter(|(_, process)| process.thread_kind().is_none())
         .map(|(pid, process)| {
             (
                 pid.as_u32(),
@@ -101,6 +109,8 @@ fn sample(system: &mut System) -> ResourceUsage {
         mem_total_bytes: system.total_memory(),
         terax_bytes: tree_bytes(&processes, std::process::id()),
         load1,
+        cpu_count: system.cpus().len(),
+        host_name: System::host_name().ok(),
     }
 }
 
@@ -166,7 +176,11 @@ mod tests {
         assert!(usage.mem_total_bytes > 0);
         assert!(usage.mem_used_bytes <= usage.mem_total_bytes);
         assert!(usage.terax_bytes > 0, "the test process itself has memory");
+        // Threads share their process's memory; counted once each, the sum
+        // ran past the machine's total.
+        assert!(usage.terax_bytes <= usage.mem_total_bytes);
         assert!((0.0..=100.0).contains(&usage.cpu_percent));
+        assert!(usage.cpu_count > 0);
         if cfg!(windows) {
             assert!(usage.load1.is_none());
         }

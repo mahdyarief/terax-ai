@@ -22,6 +22,8 @@ describe("ResourceUsageView", () => {
             memTotalBytes: 16 * GIB,
             teraxBytes: 300 * 1024 ** 2,
             load1: 1.5,
+            cpuCount: 8,
+            hostName: "aspirexc",
           },
         }),
       ),

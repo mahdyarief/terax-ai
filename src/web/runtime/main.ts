@@ -20,6 +20,9 @@ const { tauriInternals, eventPluginInternals } = createTauriInternals({
 });
 
 (globalThis as { __TERAX_REMOTE__?: boolean }).__TERAX_REMOTE__ = true;
+// The page reads as the web app from its first paint, before the app
+// boots and keeps it via useWindowTitle.
+if (typeof document !== "undefined") document.title = "Terax Web-App";
 (
   globalThis as { __TAURI_INTERNALS__?: typeof tauriInternals }
 ).__TAURI_INTERNALS__ = tauriInternals;
