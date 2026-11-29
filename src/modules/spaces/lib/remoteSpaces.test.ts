@@ -58,6 +58,43 @@ describe("planRemoteSpaces", () => {
     ).toEqual({ kind: "create", name: "Laptop" });
   });
 
+  it("reclaims a space that returned to this device, and only that one", () => {
+    const returning = { ...space("mine", "main"), returnTo: label };
+    const elsewhere = { ...space("theirs", "remote-ffff"), returnTo: "remote-ffff" };
+    expect(
+      planRemoteSpaces({
+        spaces: [space("default", "main"), returning, elsewhere],
+        windowLabel: label,
+        headless: false,
+        deviceName: "Laptop",
+      }),
+    ).toEqual({ kind: "reclaim", spaceIds: ["mine"] });
+  });
+
+  it("leaves a space returning to another device alone", () => {
+    const theirs = { ...space("theirs", "main"), returnTo: "remote-ffff" };
+    expect(
+      planRemoteSpaces({
+        spaces: [space("default", "main"), theirs],
+        windowLabel: label,
+        headless: false,
+        deviceName: "Laptop",
+      }),
+    ).toEqual({ kind: "create", name: "Laptop" });
+  });
+
+  it("adds a headless host's returning and main spaces without duplicates", () => {
+    const returning = { ...space("mine", "main"), returnTo: label };
+    expect(
+      planRemoteSpaces({
+        spaces: [space("default", "main"), returning, space("win", "space-win")],
+        windowLabel: label,
+        headless: true,
+        deviceName: "Laptop",
+      }),
+    ).toEqual({ kind: "reclaim", spaceIds: ["mine", "default"] });
+  });
+
   it("makes its own space when a headless main holds none", () => {
     expect(
       planRemoteSpaces({

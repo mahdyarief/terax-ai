@@ -90,6 +90,8 @@ type State = {
     hostWindowLabel: string | null,
     reason?: HostChangedReason,
   ) => Promise<void>;
+  /** Remember (or clear) the browser this space should go back to. */
+  setReturnTo: (id: string, returnTo: string | null) => void;
 };
 
 export const useSpaces = create<State>((set, get) => ({
@@ -212,5 +214,15 @@ export const useSpaces = create<State>((set, get) => ({
       updatedAt,
       reason,
     });
+  },
+
+  setReturnTo: (id, returnTo) => {
+    const spaces = get().spaces.map((s) =>
+      s.id === id
+        ? { ...s, returnTo: returnTo ?? undefined, updatedAt: Date.now() }
+        : s,
+    );
+    set({ spaces });
+    persistSpaces(spaces);
   },
 }));

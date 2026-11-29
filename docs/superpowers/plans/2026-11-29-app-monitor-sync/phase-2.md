@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** Tasks 1-4 done (main adopts a rescued relay). Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Tasks 1-5 done (spaces return to the device they came from). Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -263,18 +263,18 @@ Files: `src/modules/spaces/lib/useSpaces.ts` (SpaceMeta),
 `src/modules/spaces/lib/remoteSpaces.ts`, `src/app/App.tsx` (leave handler
 and plan effect).
 
-- [ ] Add optional `returnTo?: string` to `SpaceMeta`. Old registries keep
+- [x] Add optional `returnTo?: string` to `SpaceMeta`. Old registries keep
   loading.
-- [ ] The Monitor leave handler (Phase 1) and the rescue (Task 4) set
+- [x] The Monitor leave handler (Phase 1) and the rescue (Task 4) set
   `returnTo` to the browser's label when they give a space to `main`.
-- [ ] `planRemoteSpaces`:
+- [x] `planRemoteSpaces`:
   - reclaims every space with `returnTo === windowLabel` first, whatever
     `headless` is;
   - on a headless host, also reclaims `main`'s other spaces, as today;
   - when nothing is reclaimed, creates a space, as today.
-- [ ] Clear `returnTo` when the space arrives in the browser, in the
+- [x] Clear `returnTo` when the space arrives in the browser, in the
   `SPACE_TABS_MOVED_EVENT` handler, when this window is the target.
-- [ ] Tests in `remoteSpaces.test.ts`:
+- [x] Tests in `remoteSpaces.test.ts`:
   - on a desktop host, a space returning to this device is reclaimed, and
     other `main` spaces are not;
   - a space returning to another device is left alone;

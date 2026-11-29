@@ -23,6 +23,21 @@ export function planRemoteSpaces(input: {
   deviceName: string | null;
 }): RemoteSpacePlan {
   const { spaces, windowLabel, headless, deviceName } = input;
+
+  // A space that left this device (a rescue or the Monitor switcher) comes
+  // back first, wherever it is now. A headless host also takes main's other
+  // spaces, as before, without duplicating a returning one.
+  const returning = spaces.filter((s) => s.returnTo === windowLabel);
+  if (returning.length > 0) {
+    const ids = new Set(returning.map((s) => s.id));
+    if (headless) {
+      for (const s of spaces) {
+        if ((s.hostWindowLabel ?? "main") === "main") ids.add(s.id);
+      }
+    }
+    return { kind: "reclaim", spaceIds: [...ids] };
+  }
+
   if (selectHostedSpaces(spaces, windowLabel).length > 0) return { kind: "none" };
   if (headless) {
     const fromMain = spaces

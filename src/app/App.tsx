@@ -2220,6 +2220,8 @@ export default function App() {
                 releaseHandoff();
                 return;
               }
+              // The space is home: a later /app boot must not reclaim it again.
+              useSpaces.getState().setReturnTo(payload.spaceId, null);
               await ack(replays);
               settleReturn();
               // The source may still fail its commit and send a correction, so
@@ -2346,14 +2348,15 @@ export default function App() {
                 );
               }
               for (const space of plan.perSpace) {
-                // Do not focus or activate anything: main may be hidden.
-                await useSpaces
-                  .getState()
-                  .assignSpaceToWindow(
-                    space.spaceId,
-                    "main",
-                    HOST_CHANGED_REASONS.rescue,
-                  );
+                // Do not focus or activate anything: main may be hidden. The
+                // space remembers this device, so its next /app takes it back.
+                const store = useSpaces.getState();
+                await store.assignSpaceToWindow(
+                  space.spaceId,
+                  "main",
+                  HOST_CHANGED_REASONS.rescue,
+                );
+                store.setReturnTo(space.spaceId, payload.fromWindow);
               }
               await invoke("remote_rescue_done", {
                 handoffId: payload.handoffId,
@@ -2574,6 +2577,8 @@ export default function App() {
             toast.dismiss(toastId);
             return false;
           }
+          // Opening /app again takes them straight back from main.
+          useSpaces.getState().setReturnTo(space.id, windowLabel);
         }
         // The monitor would list this page's old tabs next to main's.
         await publishTabsNow(
