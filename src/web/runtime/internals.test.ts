@@ -47,6 +47,69 @@ describe("createTauriInternals", () => {
     expect(Array.from(new Uint8Array(raw as ArrayBuffer))).toEqual([9, 8]);
   });
 
+  it("retries a command the rate limit refused, and gives up on other 429s", async () => {
+    // A page booting sends ~110 invokes in its first seconds, so a handoff
+    // right after (the Monitor switcher) crossed the per-device limit and its
+    // registry write, emit and tab publish were silently dropped. A refused
+    // call does not count against the limit, so it gets through once the
+    // window moves on.
+    let refusals = 2;
+    const fetchFn = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const cmd = JSON.parse(String(init?.body)).cmd;
+      if (cmd === "too_many_sessions") {
+        return new Response("Too many active remote app sessions.", { status: 429 });
+      }
+      if (refusals > 0) {
+        refusals -= 1;
+        return new Response("Too many commands; slow down.", { status: 429 });
+      }
+      return new Response(JSON.stringify("ok"), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const sleeps: number[] = [];
+    const { tauriInternals } = createTauriInternals({
+      getSession: () => ({ id: "sess-1", label: "remote-0" }),
+      waitForSession: async () => ({ id: "sess-1", label: "remote-0" }),
+      fetchFn: fetchFn as unknown as typeof fetch,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await expect(tauriInternals.invoke("remote_publish_tabs", { tabs: [] })).resolves.toBe("ok");
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleeps).toHaveLength(2);
+
+    await expect(tauriInternals.invoke("too_many_sessions", {})).rejects.toThrow(
+      "Too many active remote app sessions.",
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops retrying once the rate limit has had a full window", async () => {
+    const fetchFn = vi.fn(
+      async () => new Response("Too many commands; slow down.", { status: 429 }),
+    );
+    const sleeps: number[] = [];
+    const { tauriInternals } = createTauriInternals({
+      getSession: () => ({ id: "sess-1", label: "remote-0" }),
+      waitForSession: async () => ({ id: "sess-1", label: "remote-0" }),
+      fetchFn: fetchFn as unknown as typeof fetch,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    await expect(tauriInternals.invoke("plugin:store|set", {})).rejects.toThrow(
+      "Too many commands",
+    );
+    // Long enough to cover the server's 10 s window, and no longer.
+    const waited = sleeps.reduce((a, b) => a + b, 0);
+    expect(waited).toBeGreaterThanOrEqual(10_000);
+    expect(waited).toBeLessThan(15_000);
+  });
+
   it("handles callbacks, convertFileSrc, window stubs and unlisten", async () => {
     const fetchFn = vi.fn(
       async () =>

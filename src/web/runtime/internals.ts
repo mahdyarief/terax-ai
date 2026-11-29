@@ -79,15 +79,48 @@ export function decodeRelayPayload(payload: unknown): unknown {
   return payload;
 }
 
+/** The body of the server's per-device rate-limit refusal. */
+const RATE_LIMITED_TEXT = "Too many commands";
+/** About 11 s in all: just over the server's 10 s rate window. */
+const RATE_LIMIT_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 3000];
+
 export function createTauriInternals(options: {
   getSession: () => RemoteSessionState;
   waitForSession: () => Promise<RemoteSessionState>;
   fetchFn?: typeof fetch;
+  /** Waits between rate-limit retries; injectable for tests. */
+  sleep?: (ms: number) => Promise<void>;
 }): {
   tauriInternals: TauriInternalsLike;
   eventPluginInternals: TauriEventPluginInternalsLike;
 } {
-  const fetchImpl = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+  const rawFetch = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+  const sleep =
+    options.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /**
+   * The server allows each device RATE_MAX_CALLS invokes per 10 s window, and
+   * a booting page already sends ~110. A command it refuses does not count
+   * against the window, so retrying lets it through once older calls age out
+   * instead of silently dropping a registry write or an event. Only the rate
+   * limit is retried (not "too many sessions"), and for a little over one
+   * window.
+   */
+  async function fetchImpl(
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    let response = await rawFetch(url, init);
+    for (const delay of RATE_LIMIT_RETRY_DELAYS_MS) {
+      if (response.status !== 429) return response;
+      const text = await response.clone().text();
+      if (!text.startsWith(RATE_LIMITED_TEXT)) return response;
+      await sleep(delay);
+      response = await rawFetch(url, init);
+    }
+    return response;
+  }
   const callbacks = new Map<number, (data: unknown) => void>();
   let nextCallbackId = 1;
 
