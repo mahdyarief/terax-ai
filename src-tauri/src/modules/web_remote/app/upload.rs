@@ -515,6 +515,11 @@ impl UploadState {
     pub fn len(&self) -> usize {
         self.uploads.lock().unwrap().len()
     }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 // ── HTTP ───────────────────────────────────────────────────────────────

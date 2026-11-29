@@ -211,6 +211,11 @@ impl DownloadGrants {
     pub fn len(&self) -> usize {
         self.grants.lock().unwrap().len()
     }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 fn base_name(path: &str) -> &str {
@@ -1007,10 +1012,7 @@ mod http_tests {
     /// sees the framing, not the zip.
     fn dechunk(mut raw: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        loop {
-            let Some(at) = raw.windows(2).position(|window| window == b"\r\n") else {
-                break;
-            };
+        while let Some(at) = raw.windows(2).position(|window| window == b"\r\n") {
             let size = usize::from_str_radix(
                 String::from_utf8_lossy(&raw[..at]).trim(),
                 16,
