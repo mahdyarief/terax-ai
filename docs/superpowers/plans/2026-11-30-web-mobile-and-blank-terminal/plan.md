@@ -18,6 +18,35 @@ Status when this plan was written:
 - dydev HEAD is 9ade27f, pushed.
 - These are built on aspirexc but NOT yet installed (the restart is pending the user's yes): PDF/CSP (9ade27f), Copy Path (83a4089), storage in the status bar (dcb0327), boot theme (59cda3e), PTY resync (d3a2fac, which is deployed).
 
+## Time budget: one hour per phase
+The whole plan comes to about 90 minutes, so it runs in two one-hour phases. Phase A goes first and ends with a deploy the user can test. Phase B is the next hour.
+
+**Phase A (60 min):**
+
+| Step | What | Minutes |
+|---|---|---|
+| A1 | Section 0: reproduce the blank terminal, fix the cause, pane overlay, tests | 25 |
+| A2 | Section 1: delete another device (endpoint, UI, tests, learning) | 12 |
+| A3 | Section 2: Monitor on mobile (header, switcher, safe areas, touch targets, drawer width) | 10 |
+| A4 | Section 3, first part: `viewport-fit`, `h-dvh`, status bar (switcher first, icon-only when narrow), `overscroll-behavior` | 8 |
+| A5 | Build on aspirexc, ask for the restart, deploy, quick check in Brave | 5 |
+
+**Phase B (60 min):**
+
+| Step | What | Minutes |
+|---|---|---|
+| B1 | Section 3, the rest: `useNarrowViewport`, sidebar as an overlay drawer when narrow | 20 |
+| B2 | Section 3, the rest: touch scrolling and long-press selection in the /app terminal | 15 |
+| B3 | Section 3, the rest: the resource card and switcher hint open on tap | 8 |
+| B4 | Section 4: full responsive review at 390×844, checklist report | 10 |
+| B5 | Build, ask for the restart, deploy, verify | 7 |
+
+**Rules for the budget:**
+- Keep each step time-boxed.
+- If a step runs over by more than 10 minutes, commit what works, write the rest down as a follow-up, and move on.
+- A1 has priority: if it needs more time, take it from A3/A4 and push those to Phase B.
+- Never skip the restart question to save time.
+
 ## 0. Blank terminal on /app (do first)
 
 **Evidence**
@@ -147,7 +176,7 @@ Status when this plan was written:
 - Report a checklist (fixed / follow-up) in Indonesian.
 
 ## Order and commits
-Do the parts in this order, one commit each, pushed to dydev, with `trail check` before every commit: 0, then 1, 2, 3, 4.
+Follow the time budget: Phase A (A1 to A5), then Phase B (B1 to B5). Each step is one commit, pushed to dydev, with `trail check` before every commit. Each phase ends with its own build, its own restart question and its own deploy.
 
 Then:
 1. Pull and build on aspirexc: `cd ~/code/terax-ai && git pull --ff-only && ~/code/terax-build.sh > ~/code/terax-build.log 2>&1`.
@@ -178,7 +207,7 @@ Paste this to the agent that carries the plan out.
 You are continuing work on the Terax fork at D:\Github\agent-workspace\terax-ai, branch dydev (Tauri 2; Rust in src-tauri/, React/TS in src/). Report to the user in Indonesian.
 
 Read the full plan first: docs/superpowers/plans/2026-11-30-web-mobile-and-blank-terminal/plan.md.
-Execute its sections 0 → 1 → 2 → 3 → 4, one commit per section, pushed to dydev.
+Follow its "Time budget" section. This session is Phase A (60 minutes): A1 blank terminal → A2 delete device → A3 Monitor mobile → A4 /app height and status bar → A5 build and deploy (ask for the restart first). Each step is one commit, pushed to dydev. Keep the steps time-boxed. If a step runs more than 10 minutes over, commit what works, note the rest as a follow-up and move on. A1 has priority. Phase B (B1 to B5: sidebar drawer, touch scrolling, tap cards, full review) is the next hour; start it only when the user asks.
 
 ## Where things stand
 - dydev HEAD 9ade27f, pushed. Already built on aspirexc but NOT installed yet (the restart waits for the user's yes):
