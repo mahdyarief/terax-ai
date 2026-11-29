@@ -53,6 +53,11 @@ const COMMANDS: &[(&str, &str, Ssh)] = &[
         Works("an_image_and_a_pdf_on_the_server_are_served_to_their_view"),
     ),
     (
+        "web_remote/app/download.rs",
+        "fs_download_grant",
+        Works("a_typescript_file_and_a_folder_download_from_the_server"),
+    ),
+    (
         "live_server/mod.rs",
         "live_server_start",
         Works("a_folder_on_the_server_is_served_from_this_machine"),
