@@ -1,3 +1,4 @@
+import { randomId } from "@/lib/randomId";
 const DB_NAME = "terax-bg-images";
 const STORE = "images";
 const VERSION = 1;
@@ -104,7 +105,7 @@ export async function importBgImageFromFile(file: File): Promise<{ id: string; b
   if (!file.type.startsWith("image/")) {
     throw new Error("This file isn't an image.");
   }
-  const id = crypto.randomUUID();
+  const id = randomId();
   const animated = await isAnimated(file);
   const limit = animated ? MAX_ANIMATED_BYTES : MAX_STATIC_BYTES;
   if (file.size > limit) {

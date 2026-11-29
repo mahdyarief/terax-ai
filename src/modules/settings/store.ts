@@ -31,6 +31,7 @@ import {
 } from "@/modules/terminal/ghostty/input/terminalWheel";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LazyStore } from "@tauri-apps/plugin-store";
+import { randomId } from "@/lib/randomId";
 
 export type ThemePref = "system" | "light" | "dark";
 
@@ -514,7 +515,7 @@ export async function loadPreferences(): Promise<Preferences> {
         get<string>(KEY_OPENAI_COMPAT_BASE_URL) ?? "",
         get<string>(KEY_OPENAI_COMPAT_MODEL_ID) ?? "",
         get<number>(KEY_OPENAI_COMPAT_CONTEXT_LIMIT) ?? 128_000,
-        crypto.randomUUID().slice(0, 8),
+        randomId().slice(0, 8),
       );
     })(),
     openrouterModelId:
