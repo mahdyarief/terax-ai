@@ -1,6 +1,6 @@
 # Phase 2: a reload, a closed tab or a lost connection loses nothing in /app
 
-**Status (2026-11-29):** Tasks 1-3 done (saved layouts record each leaf's PTY id). Phase 1 is done (see `plan.md`).
+**Status (2026-11-29):** Tasks 1-4 done (main adopts a rescued relay). Phase 1 is done (see `plan.md`).
 
 ## Goal
 
@@ -208,9 +208,9 @@ exported), and a new `src/modules/terminal/lib/ptyInstance.ts`.
 Files: `src/modules/spaces/lib/rescue.ts` (new, pure), `src/app/App.tsx`,
 `src/modules/spaces/lib/crossWindowSync.ts` (event name constant).
 
-- [ ] Add `SPACE_RESCUE_EVENT = "spaces:rescue"` and its payload type
+- [x] Add `SPACE_RESCUE_EVENT = "spaces:rescue"` and its payload type
   `{ fromWindow: string; handoffId: string; checkpoints: PtyHandoffCheckpoint[] }`.
-- [ ] Add a pure function `planRescue({ spaces, states, fromWindow, checkpoints, ptyInstance })`.
+- [x] Add a pure function `planRescue({ spaces, states, fromWindow, checkpoints, ptyInstance })`.
   - Returns:
     `{ perSpace: Array<{ spaceId; tabs: SerializedTab[]; leafPtyIds: Array<number|null> }>; orphanPtyIds: number[] }`.
   - Spaces are those whose `hostWindowLabel === fromWindow`.
@@ -225,7 +225,7 @@ Files: `src/modules/spaces/lib/rescue.ts` (new, pure), `src/app/App.tsx`,
     - orphans;
     - a relay with spaces but no PTYs;
     - PTYs but no spaces (all orphans).
-- [ ] Refactor the attach half of the `SPACE_TABS_MOVED_EVENT` handler in
+- [x] Refactor the attach half of the `SPACE_TABS_MOVED_EVENT` handler in
   `App.tsx` into
   `adoptTabs({ spaceId, handoffId, tabs, leafPtyIds, checkpoints }) -> Promise<PtyReplayPayload[]>`.
   - This half is: `applyHostChanged` locally, `adoptWorkspaceEnv`,
@@ -235,7 +235,7 @@ Files: `src/modules/spaces/lib/rescue.ts` (new, pure), `src/app/App.tsx`,
     behaviour unchanged.
   - Call `pty_attach` once per rescue with all matched PTY ids, then split
     the replays by space. One handoff id must not be attached twice.
-- [ ] Add a listener for `SPACE_RESCUE_EVENT`, only in `main`
+- [x] Add a listener for `SPACE_RESCUE_EVENT`, only in `main`
   (`windowLabel === "main"`):
   1. Load the registry and states from disk with `loadAll()`, then run
      `planRescue`.
@@ -254,7 +254,7 @@ Files: `src/modules/spaces/lib/rescue.ts` (new, pure), `src/app/App.tsx`,
      `invoke("remote_rescue_done", { handoffId, error })` and do not commit.
      The server rolls back.
   - Do not focus or activate anything: `main` may be hidden or headless.
-- [ ] A test on whatever can be made pure. The listener itself is checked
+- [x] A test on whatever can be made pure. The listener itself is checked
   live in Task 7.
 
 ### Task 5: TS — spaces go back to the device they came from

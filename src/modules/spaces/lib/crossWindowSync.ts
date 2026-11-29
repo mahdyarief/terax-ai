@@ -15,6 +15,11 @@ export const SPACE_RECLAIM_REQUEST_EVENT = "spaces:reclaim-request";
 /** Serialized tabs are handed from one window to another. */
 export const SPACE_TABS_MOVED_EVENT = "spaces:tabs-moved";
 export const SPACE_TABS_ATTACHED_EVENT = "spaces:tabs-attached";
+/**
+ * The server asks `main` to adopt a relay's spaces before it closes the relay
+ * (a reload, a closed tab, a lost connection or a revoked device).
+ */
+export const SPACE_RESCUE_EVENT = "spaces:rescue";
 /** A space window announces that its cross-window listeners are mounted. */
 export const SPACE_WINDOW_READY_EVENT = "spaces:window-ready";
 
@@ -46,6 +51,8 @@ export type TabsAttachedPayload = {
 export const HOST_CHANGED_REASONS = {
   windowClosed: "window-closed",
   handoff: "handoff",
+  /** A relay's spaces moved to main before the relay closed. */
+  rescue: "rescue",
 } as const;
 
 export type HostChangedReason =
@@ -76,6 +83,14 @@ export type TabsMovedPayload = {
   /** PTY id per serialized leaf, in serialization order; null for cold leaves. */
   leafPtyIds: Array<number | null>;
   /** Live-PTY checkpoints; empty for a rollback/correction. */
+  checkpoints: PtyHandoffCheckpoint[];
+};
+
+export type SpaceRescuePayload = {
+  /** The relay's label (`remote-<device id>`). */
+  fromWindow: string;
+  handoffId: string;
+  /** Frozen terminals; empty when nothing was live. Spaces still move. */
   checkpoints: PtyHandoffCheckpoint[];
 };
 

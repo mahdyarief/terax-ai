@@ -19,7 +19,7 @@ import type {
   TerminalTab,
 } from "@/modules/tabs/lib/useTabs";
 
-type SerializedNode =
+export type SerializedNode =
   | {
       kind: "leaf";
       cwd?: string;
