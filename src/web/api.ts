@@ -81,7 +81,8 @@ export async function sendInput(
 
 export type TabAction =
   | { action: "new"; spaceId: string; mode: "terminal" | "blocks" }
-  | { action: "close"; tabId: number };
+  /** `window` is required: tab ids are per window. */
+  | { action: "close"; window: string; tabId: number };
 
 export async function requestTabAction(action: TabAction): Promise<void> {
   await post("/api/tabs", JSON.stringify(action));

@@ -342,7 +342,9 @@ export default function RemoteApp({ device }: { device: Device }) {
       currentKey={key}
       onSelect={select}
       onClose={
-        manageTabs ? (tab) => act({ action: "close", tabId: tab.id }) : null
+        manageTabs
+          ? (tab) => act({ action: "close", window: tab.window, tabId: tab.id })
+          : null
       }
       onNew={
         manageTabs
