@@ -649,30 +649,23 @@ impl SessionManager {
     /// owned them; on a desktop they are rescued into `main` as before. Never
     /// called with a `sessions` guard held: it awaits.
     pub async fn retire(&self, label: &str) {
-        if self.host.parks_on_close() {
-            self.host.park_relay(label);
-        } else {
-            self.host.rescue_relay(label).await;
-        }
-        self.host.close_relay(label);
+        retire_label(self.host.clone(), label).await;
     }
 
     pub fn parks_on_close(&self) -> bool {
         self.host.parks_on_close()
     }
 
-    /// Rescues and closes on the async runtime, for sync callers (a revoke
-    /// command, listener stop).
-    fn retire_on_runtime(&self, labels: Vec<String>) {
-        if labels.is_empty() {
-            return;
-        }
+    /// The sync form of [`Self::retire_device`], for the revoke commands and
+    /// the listener stop: the same disposition runs on the async runtime, so
+    /// a headless revoke parks and then closes rather than rescuing to a
+    /// `main` window nobody can see.
+    pub fn close_for_device(&self, device_id: &str) {
+        let labels = self.take_device_labels(device_id);
+        let discard = self.discard_label(device_id);
         let host = self.host.clone();
         tauri::async_runtime::spawn(async move {
-            for label in labels {
-                host.rescue_relay(&label).await;
-                host.close_relay(&label);
-            }
+            retire_labels(host, labels, discard).await;
         });
     }
 
@@ -694,20 +687,20 @@ impl SessionManager {
         labels
     }
 
-    pub fn close_for_device(&self, device_id: &str) {
-        self.retire_on_runtime(self.take_device_labels(device_id));
-    }
-
     /// The awaited form of [`Self::close_for_device`], for the reaper and
     /// tests: the relays are disposed of and closed before it returns.
     pub(crate) async fn retire_device(&self, device_id: &str) {
-        for label in self.take_device_labels(device_id) {
-            self.retire(&label).await;
-        }
-        if self.host.parks_on_close() {
-            // Revoked, not merely away: the shells are closed, not kept.
-            self.host.discard_parked(&relay_label(device_id));
-        }
+        let discard = self.discard_label(device_id);
+        let labels = self.take_device_labels(device_id);
+        retire_labels(self.host.clone(), labels, discard).await;
+    }
+
+    /// A revoked device's parked set is closed, not kept: only a headless
+    /// host parks at all, so only there is there anything to discard.
+    fn discard_label(&self, device_id: &str) -> Option<String> {
+        self.host
+            .parks_on_close()
+            .then(|| relay_label(device_id))
     }
 
     pub fn close_all(&self) {
@@ -717,7 +710,10 @@ impl SessionManager {
             label_map.clear();
             guard.drain().map(|(_, e)| e.label).collect()
         };
-        self.retire_on_runtime(labels);
+        let host = self.host.clone();
+        tauri::async_runtime::spawn(async move {
+            retire_labels(host, labels, None).await;
+        });
     }
 
     /// Removes and returns the expired sessions' labels; the caller rescues
@@ -757,6 +753,29 @@ impl SessionManager {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// Disposes of one relay label's terminals, then closes its relay: parked
+/// under its own label on a headless host, rescued into `main` on a desktop.
+async fn retire_label(host: Arc<dyn RelayHost>, label: &str) {
+    if host.parks_on_close() {
+        host.park_relay(label);
+    } else {
+        host.rescue_relay(label).await;
+    }
+    host.close_relay(label);
+}
+
+/// Retires every label, then closes the parked set `discard` names (a revoked
+/// device's). The discard runs even with no live session, because the device
+/// may have left its shells parked by an earlier disconnect.
+async fn retire_labels(host: Arc<dyn RelayHost>, labels: Vec<String>, discard: Option<String>) {
+    for label in labels {
+        retire_label(host.clone(), &label).await;
+    }
+    if let Some(label) = discard {
+        host.discard_parked(&label);
     }
 }
 
@@ -1170,6 +1189,54 @@ mod tests {
             ]
         );
         assert!(host.rescued.lock().unwrap().is_empty());
+    }
+
+    async fn wait_for_events(host: &FakeHost, count: usize) {
+        for _ in 0..300 {
+            if host.events.lock().unwrap().len() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "timed out waiting for {count} events, saw {:?}",
+            host.events.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_headless_revoke_on_the_command_path_parks_and_discards_instead_of_rescuing() {
+        let host = Arc::new(FakeHost {
+            headless: true,
+            ..Default::default()
+        });
+        let mgr = SessionManager::new(host.clone());
+        mgr.create_or_reuse("dev-a", None).await.unwrap();
+
+        // remote_device_revoke, remote_device_update (app off) and
+        // devices_forget all take this sync path.
+        mgr.close_for_device("dev-a");
+        wait_for_events(&host, 4).await;
+
+        assert_eq!(
+            host.events.lock().unwrap().as_slice(),
+            &[
+                "open:remote-dev-a",
+                "park:remote-dev-a",
+                "close:remote-dev-a",
+                "discard:remote-dev-a",
+            ]
+        );
+        assert!(host.rescued.lock().unwrap().is_empty());
+
+        // With no live session left, a later revoke still closes the set an
+        // earlier disconnect parked.
+        mgr.close_for_device("dev-a");
+        wait_for_events(&host, 5).await;
+        assert_eq!(
+            host.discarded.lock().unwrap().as_slice(),
+            &["remote-dev-a", "remote-dev-a"]
+        );
     }
 
     #[tokio::test]

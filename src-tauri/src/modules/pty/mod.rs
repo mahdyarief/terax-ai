@@ -830,19 +830,17 @@ pub(crate) fn rescue_prepare(
 /// the relay window is destroyed and rebuilt as before.
 pub(crate) fn park_prepare(state: &PtyState, label: &str, handoff: u64) -> Vec<Frozen> {
     // A set still waiting here belongs to a page that was replaced again
-    // before it could take it. Return those to the label so this park owns
+    // before it could commit it: it may have been taken, and even attached,
+    // but no commit cleared it. Return those to the label so this park owns
     // every terminal under one handoff id, the only id the page can attach.
-    if let Some(old) = state.parked.lock().unwrap().remove(label) {
-        for entry in &old.frozen {
-            if let Err(error) = handoff::handoff_rollback(state, old.handoff, &[entry.pty_id]) {
-                log::warn!(
-                    "park rollback failed label={label} handoff={} id={}: {error}",
-                    old.handoff,
-                    entry.pty_id
-                );
-            }
-        }
+    let stale = state.parked.lock().unwrap().remove(label);
+    if let Some(old) = stale {
+        roll_back_uncommitted_park(state, label, &old);
     }
+    // A handoff whose target is its own host is a park, so an `Attaching` one
+    // is a page that attached the set and never committed. Finalize it to the
+    // label, or this park would skip it and the destroy would reap it.
+    reclaim_attaching_parks(state, label);
     let ids: Vec<u32> = state
         .sessions
         .read()
@@ -904,14 +902,130 @@ pub(crate) fn park_prepare(state: &PtyState, label: &str, handoff: u64) -> Vec<F
     kept
 }
 
-/// Removes and returns a label's parked set, so a set can be taken once only.
+/// A label's parked set for its page to take. The set stays recorded until
+/// its handoff commits: a reload (or a boot that fails) between taking and
+/// committing must still find it, or the rebuilt relay's destroy would reap
+/// shells nobody has adopted yet.
 pub(crate) fn take_parked(state: &PtyState, label: &str) -> Option<(u64, Vec<Frozen>)> {
     state
         .parked
         .lock()
         .unwrap()
-        .remove(label)
-        .map(|parked| (parked.handoff, parked.frozen))
+        .get(label)
+        .map(|parked| (parked.handoff, parked.frozen.clone()))
+}
+
+/// Drops a park's record once its handoff finished: committed, the label owns
+/// the terminals normally again; rolled back, they are back on the label and
+/// not parked. A later close of the label must behave as it did before the
+/// park, so the record must not linger.
+pub(crate) fn release_parked(state: &PtyState, handoff: u64) {
+    let mut parked = state.parked.lock().unwrap();
+    let label = parked
+        .iter()
+        .find(|(_, set)| set.handoff == handoff)
+        .map(|(label, _)| label.clone());
+    if let Some(label) = label {
+        parked.remove(&label);
+    }
+}
+
+/// Returns the terminals of a parked set that never committed back to its
+/// label. One the page attached is in service again, so only the phases a
+/// commit still owns are rolled back; anything already attached or gone is
+/// left alone.
+fn roll_back_uncommitted_park(state: &PtyState, label: &str, parked: &Parked) {
+    for entry in &parked.frozen {
+        // Clone the attachment before taking any handoff lock: rollback and
+        // commit take the session map themselves.
+        let attachment = {
+            let sessions = state.sessions.read().unwrap();
+            sessions
+                .get(&entry.pty_id)
+                .map(|session| session.attachment.read().unwrap().clone())
+        };
+        let Some(attachment) = attachment else {
+            continue;
+        };
+        if attachment.handoff_id() != Some(parked.handoff) {
+            continue;
+        }
+        match attachment.phase() {
+            // The page attached the set but never committed it. Finalize the
+            // attach to the label so the next park can freeze it again; a
+            // rollback would see the attach as the retried rollback of a park
+            // (its target is its own host) and change nothing.
+            attachment::AttachmentPhase::Attaching => {
+                if let Err(error) = handoff::handoff_commit(
+                    state,
+                    parked.handoff,
+                    &[(entry.pty_id, attachment.token(), attachment.epoch())],
+                ) {
+                    log::warn!(
+                        "park reclaim failed label={label} handoff={} id={}: {error}",
+                        parked.handoff,
+                        entry.pty_id
+                    );
+                }
+            }
+            attachment::AttachmentPhase::Preparing | attachment::AttachmentPhase::Detached => {
+                if let Err(error) =
+                    handoff::handoff_rollback(state, parked.handoff, &[entry.pty_id])
+                {
+                    log::warn!(
+                        "park rollback failed label={label} handoff={} id={}: {error}",
+                        parked.handoff,
+                        entry.pty_id
+                    );
+                }
+            }
+            // Already committed (a stale record) or gone: leave it alone.
+            _ => {}
+        }
+    }
+}
+
+/// Commits every self-targeted handoff still `Attaching` under `label`, so a
+/// page that attached a parked set and never committed leaves the terminals
+/// attachable instead of `Attaching`, where a park and a destroy both skip
+/// them. Lock-free between reading the sessions and each commit: a commit
+/// takes the session map itself.
+fn reclaim_attaching_parks(state: &PtyState, label: &str) {
+    let attaching: Vec<(u32, u64, u64, u64)> = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter_map(|(id, session)| {
+            let attachment = session.attachment.read().unwrap();
+            if attachment.phase() != attachment::AttachmentPhase::Attaching
+                || attachment.host().as_ref() != label
+                || attachment.handoff_to().as_deref() != Some(label)
+            {
+                return None;
+            }
+            let handoff = attachment.handoff_id()?;
+            Some((*id, handoff, attachment.token(), attachment.epoch()))
+        })
+        .collect();
+    for (id, handoff, token, epoch) in attaching {
+        if let Err(error) = handoff::handoff_commit(state, handoff, &[(id, token, epoch)]) {
+            log::warn!("park reclaim failed label={label} handoff={handoff} id={id}: {error}");
+        }
+    }
+}
+
+/// True while a terminal is attached under a parked handoff: the page took the
+/// set and is using it, with only the commit outstanding.
+fn attached_to(state: &PtyState, handoff: u64) -> bool {
+    state.sessions.read().unwrap().values().any(|session| {
+        let attachment = session.attachment.read().unwrap();
+        attachment.handoff_id() == Some(handoff)
+            && matches!(
+                attachment.phase(),
+                attachment::AttachmentPhase::Attaching | attachment::AttachmentPhase::Attached
+            )
+    })
 }
 
 /// Returns a set nobody took to its label `grace` after it was parked, so the
@@ -932,14 +1046,7 @@ pub(crate) fn expire_parked(state: &PtyState, label: &str, grace: Duration) -> b
         stale.handoff,
         stale.frozen.len()
     );
-    for entry in &stale.frozen {
-        if let Err(error) = handoff::handoff_rollback(state, stale.handoff, &[entry.pty_id]) {
-            log::warn!(
-                "parked rollback failed label={label} id={}: {error}",
-                entry.pty_id
-            );
-        }
-    }
+    roll_back_uncommitted_park(state, label, &stale);
     true
 }
 
@@ -974,13 +1081,21 @@ pub(crate) fn close_parked(state: &PtyState, label: &str) -> usize {
 /// headless host nobody else will ever claim the shells, so they must end
 /// here instead of waiting for the process to exit.
 pub(crate) fn expire_parked_after(state: &PtyState, ttl: Duration) -> Vec<String> {
-    let stale: Vec<String> = state
+    let candidates: Vec<(String, u64)> = state
         .parked
         .lock()
         .unwrap()
         .iter()
         .filter(|(_, set)| set.at.elapsed() >= ttl)
-        .map(|(label, _)| label.clone())
+        .map(|(label, set)| (label.clone(), set.handoff))
+        .collect();
+    // A set the page took and attached is in service again, waiting only for
+    // the commit that clears it: closing it would kill live shells. If the
+    // page never commits, the session idle timeout parks it afresh.
+    let stale: Vec<String> = candidates
+        .into_iter()
+        .filter(|(_, handoff)| !attached_to(state, *handoff))
+        .map(|(label, _)| label)
         .collect();
     for label in &stale {
         close_parked(state, label);
@@ -1672,8 +1787,11 @@ mod tests {
             taken.iter().map(|entry| entry.pty_id).collect::<Vec<_>>(),
             vec![1]
         );
-        // Taken once only.
-        assert!(take_parked(&state, "remote-x").is_none());
+        // Still recorded until the page commits it: a reload in between
+        // takes the same set again instead of losing it.
+        let (again, again_taken) = take_parked(&state, "remote-x").expect("still parked");
+        assert_eq!(again, 9);
+        assert_eq!(again_taken.len(), 1);
 
         // The new page attaches it to the label it already owned.
         let replays = handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
@@ -1723,6 +1841,128 @@ mod tests {
         assert!(one.queue_closed());
         assert!(take_parked(&state, "remote-x").is_none());
         assert!(parked_labels(&state).is_empty());
+    }
+
+    #[test]
+    fn a_taken_park_survives_a_reload_before_it_attaches() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+
+        // The new page takes the set, then reloads again before attaching.
+        assert!(take_parked(&state, "remote-x").is_some());
+        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(!one.queue_closed());
+
+        let (handoff, taken) = take_parked(&state, "remote-x").expect("re-parked set");
+        assert_eq!(handoff, 10);
+        assert_eq!(taken.len(), 1);
+        let replays = handoff::handoff_attach(&state, 10, &[1], "remote-x").expect("attach");
+        assert_eq!(replays.len(), 1);
+    }
+
+    #[test]
+    fn a_taken_park_that_attached_survives_a_reload_before_the_commit() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+
+        // The page took the set and attached it, but has not committed yet.
+        assert!(take_parked(&state, "remote-x").is_some());
+        handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Attaching
+        );
+
+        // A reload now must take the attached set back and re-park it, not
+        // leave the rebuilt relay to reap it.
+        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(!one.queue_closed());
+
+        let (handoff, _) = take_parked(&state, "remote-x").expect("re-parked set");
+        assert_eq!(handoff, 10);
+        handoff::handoff_attach(&state, 10, &[1], "remote-x").expect("attach again");
+    }
+
+    #[test]
+    fn finishing_a_park_releases_it_so_later_closes_are_ordinary() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(take_parked(&state, "remote-x").is_some());
+        handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
+        let (token, epoch) = {
+            let attachment = one.attachment.read().unwrap();
+            (attachment.token(), attachment.epoch())
+        };
+        handoff::handoff_commit(&state, 9, &[(1, token, epoch)]).expect("commit");
+
+        assert!(
+            take_parked(&state, "remote-x").is_none(),
+            "a committed set is no longer parked"
+        );
+        // The relay closing now is the ordinary close it was before the park.
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            1
+        );
+        assert!(state.sessions.read().unwrap().get(&1).is_none());
+    }
+
+    #[test]
+    fn a_rolled_back_park_stays_on_the_label_and_is_no_longer_parked() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(take_parked(&state, "remote-x").is_some());
+        handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
+        // A park's target is its own host, so a rollback of the attached set
+        // is the retried-rollback branch: the terminal keeps its lease on the
+        // label and only the parked record goes away.
+        handoff::handoff_rollback(&state, 9, &[1]).expect("rollback");
+
+        assert!(take_parked(&state, "remote-x").is_none());
+        assert_eq!(&*one.host(), "remote-x");
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Attaching
+        );
+
+        // A reload now still finds the terminal: the park reclaims the
+        // attached handoff instead of leaving it for the destroy to reap.
+        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
     }
 
     #[test]
