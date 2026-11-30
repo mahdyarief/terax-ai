@@ -71,8 +71,12 @@ export function StatusBar({
 
   return (
     <footer
-      className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]"
-      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      className="flex shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]"
+      // The bar stays 2rem tall above the home indicator, not squeezed into it.
+      style={{
+        height: "calc(2rem + env(safe-area-inset-bottom))",
+        paddingBottom: "env(safe-area-inset-bottom)",
+      }}
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />

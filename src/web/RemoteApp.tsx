@@ -303,7 +303,7 @@ export default function RemoteApp({ device }: { device: Device }) {
   return (
     <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header
-        className="flex min-w-0 items-center gap-2 overflow-hidden border-b border-border px-3 py-2"
+        className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2"
         style={{
           paddingTop: "max(0.5rem, env(safe-area-inset-top))",
           paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
