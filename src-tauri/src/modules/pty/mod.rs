@@ -163,9 +163,37 @@ pub struct PtyState {
     /// Terminals frozen for a label by its own reload, waiting for the new
     /// page under the same label to take them. Keyed by that label.
     parked: Mutex<HashMap<String, Parked>>,
+    /// Steps of live handoffs in flight, so the commit can log where the
+    /// milliseconds went. Removed at commit and rollback.
+    handoffs: Mutex<HashMap<u64, HandoffTiming>>,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
+}
+
+/// One live handoff's wall-clock steps. `attached_at` is when the target's
+/// `pty_attach` started, so the gap after `detached_at` is the move itself.
+#[derive(Default)]
+struct HandoffTiming {
+    prepare: Option<Duration>,
+    detach: Option<Duration>,
+    attach: Option<Duration>,
+    detached_at: Option<Instant>,
+    attached_at: Option<Instant>,
+    attached_ended_at: Option<Instant>,
+}
+
+const HANDOFF_TIMING_CAP: usize = 64;
+
+fn with_timing(state: &PtyState, handoff: u64, update: impl FnOnce(&mut HandoffTiming)) {
+    let mut map = state.handoffs.lock().unwrap();
+    if map.len() >= HANDOFF_TIMING_CAP && !map.contains_key(&handoff) {
+        // A page that died mid-move never commits; keep the map bounded.
+        if let Some(oldest) = map.keys().next().copied() {
+            map.remove(&oldest);
+        }
+    }
+    update(map.entry(handoff).or_default());
 }
 
 /// A label's shells, frozen for the page that takes the label back. `at` is
@@ -185,6 +213,7 @@ impl Default for PtyState {
             instance_id: random_instance_id(),
             rescues: Mutex::new(HashSet::new()),
             parked: Mutex::new(HashMap::new()),
+            handoffs: Mutex::new(HashMap::new()),
             hub: Hub::new(),
             origins: OnceLock::new(),
         }
@@ -713,6 +742,7 @@ pub async fn pty_prepare_handoff(
     to: String,
 ) -> Result<Vec<PtyHandoffCheckpoint>, String> {
     let handoff_id = parse_handoff(&handoff_id)?;
+    let started = Instant::now();
     let checkpoints = handoff::handoff_prepare(&state, handoff_id, &ids, webview.label(), &to)
         .inspect_err(|e| {
             log::warn!(
@@ -720,6 +750,9 @@ pub async fn pty_prepare_handoff(
                 webview.label()
             )
         })?;
+    with_timing(&state, handoff_id, |timing| {
+        timing.prepare = Some(started.elapsed());
+    });
     log::debug!(
         "handoff prepare id={} from={} to={} pty_ids={:?} checkpoints={}",
         handoff_id,
@@ -930,7 +963,15 @@ pub async fn pty_detach(
     ids: Vec<u32>,
 ) -> Result<(), String> {
     let handoff_id = parse_handoff(&handoff_id)?;
+    let started = Instant::now();
     let result = handoff::handoff_detach(&state, handoff_id, &ids, webview.label());
+    if result.is_ok() {
+        let elapsed = started.elapsed();
+        with_timing(&state, handoff_id, |timing| {
+            timing.detach = Some(elapsed);
+            timing.detached_at = Some(Instant::now());
+        });
+    }
     if let Err(e) = &result {
         log::warn!(
             "handoff detach failed id={handoff_id} from={} pty_ids={ids:?}: {e}",
@@ -1009,6 +1050,10 @@ pub async fn pty_attach(
     ids: Vec<u32>,
 ) -> Result<Vec<PtyReplayPayload>, String> {
     let handoff_id = parse_handoff(&handoff_id)?;
+    let started = Instant::now();
+    with_timing(&state, handoff_id, |timing| {
+        timing.attached_at = Some(started);
+    });
     let replays =
         handoff::handoff_attach(&state, handoff_id, &ids, webview.label()).inspect_err(|e| {
             log::warn!(
@@ -1016,6 +1061,11 @@ pub async fn pty_attach(
                 webview.label()
             )
         })?;
+    let elapsed = started.elapsed();
+    with_timing(&state, handoff_id, |timing| {
+        timing.attach = Some(elapsed);
+        timing.attached_ended_at = Some(Instant::now());
+    });
     log::debug!(
         "handoff attach id={} to={} pty_ids={:?} replays={}",
         handoff_id,
@@ -1072,8 +1122,43 @@ pub async fn pty_commit_handoff(
         webview.label(),
         leases.iter().map(|(id, _, _)| *id).collect::<Vec<_>>()
     );
-    handoff::handoff_commit(&state, handoff_id, &leases)
-        .inspect_err(|e| log::warn!("handoff commit failed id={handoff_id}: {e}"))
+    let started = Instant::now();
+    let result = handoff::handoff_commit(&state, handoff_id, &leases)
+        .inspect_err(|e| log::warn!("handoff commit failed id={handoff_id}: {e}"));
+    if result.is_ok() {
+        log_handoff_timing(&state, handoff_id, started);
+    }
+    result
+}
+
+/// One line per live handoff, written by the commit: where a person waits is
+/// the move between detach and attach, which no single call can see.
+fn log_handoff_timing(state: &PtyState, handoff: u64, commit_started: Instant) {
+    let Some(timing) = state.handoffs.lock().unwrap().remove(&handoff) else {
+        return;
+    };
+    // Only a source-driven move has a prepare step; a rescue attach is timed
+    // by its step lines instead.
+    let Some(prepare) = timing.prepare else {
+        return;
+    };
+    let ms = |value: Option<Duration>| value.map(|value| value.as_millis()).unwrap_or(0);
+    let moved = timing
+        .detached_at
+        .zip(timing.attached_at)
+        .map(|(detached, attached)| attached.saturating_duration_since(detached));
+    let ack = timing
+        .attached_ended_at
+        .map(|ended| commit_started.saturating_duration_since(ended));
+    log::info!(
+        "handoff timing id={handoff} prepare={}ms detach={}ms moved={}ms attach={}ms ack={}ms commit={}ms",
+        ms(Some(prepare)),
+        ms(timing.detach),
+        ms(moved),
+        ms(timing.attach),
+        ms(ack),
+        ms(Some(commit_started.elapsed())),
+    );
 }
 
 #[tauri::command]
@@ -1112,6 +1197,7 @@ pub async fn pty_rollback_handoff(
     let replays = handoff::handoff_rollback(&state, handoff_id, &ids).inspect_err(|e| {
         log::warn!("handoff rollback failed id={handoff_id} pty_ids={ids:?}: {e}")
     })?;
+    state.handoffs.lock().unwrap().remove(&handoff_id);
     for id in &ids {
         let host = state
             .sessions

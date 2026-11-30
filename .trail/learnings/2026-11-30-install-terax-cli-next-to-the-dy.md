@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 61, tokens: 357679 }
+cost: { minutes: 101, tokens: 654001 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -16,6 +16,9 @@ touches:
   - src-tauri/src/modules/pty/attachment.rs
   - src-tauri/src/modules/web_remote/app/sessions.rs
   - src/modules/spaces/lib/useSpacesBoot.ts
+  - src-tauri/src/lib.rs
+  - src-tauri/src/modules/web_remote/app/audit.rs
+  - src/app/App.tsx
 ---
 
 ## Decided
@@ -23,6 +26,9 @@ touches:
 - The "terax-cli not found" warning on aspirexc came from the install step, not the build: tauri-build already puts terax-cli beside terax in target/release, but deploys copied only the app binary. Fix is to install both together.
 - User approved: kill the orphan Xvfb displays, install the CLI, restart terax-remote.
 A reload of `/app` parks the relay's PTYs for its own label instead of rescuing them to `main`. `create_or_reuse` calls `RelayHost::park_relay`, which freezes each live terminal with `prepare_park` (a handoff whose `to` is its own host), records the set in `PtyState.parked`, then rebuilds the relay window as before. The new page asks `remote_take_parked` at boot, attaches them in one `pty_attach`, stamps the saved leaves and commits. A set nobody takes goes back to the label after DISCONNECT_GRACE and is retired exactly as before.
+Under `--remote-serve` the host's main window is shown natively in setup instead of hidden. `xwininfo` on aspirexc showed production's main window `IsUnMapped` while Terax Dev's was `IsViewable`; WebKit suspends a hidden webview's process, so every `emit_to("main", ...)` (rescue, `SPACE_TABS_MOVED_EVENT`) sat unanswered and App -> Monitor rolled back after its ack timeout.
+
+`show()` in setup also removes the race with `main.tsx`'s own `show()` 50 ms after render: whichever runs second used to win, and setup always ran later on a fast release load, leaving main hidden for the life of the process.
 
 ## Tried and ruled out
 - "Needs cargo-zigbuild/zig/musl to get the CLI": wrong, that is terax-agent (SSH remote agent), unrelated.
@@ -45,6 +51,10 @@ In the code:
 - Verify in a Terax shell: `type terax` shows a function; shell integration defines terax() -> $TERAX_CLI
 - CLI reports 0.9.3 because [workspace.package] version in src-tauri/Cargo.toml isn't bumped by release; compatibility is PROTOCOL_VERSION, so cosmetic.
 `Attachment::prepare` refuses `to == host`, so parking has its own `park`/`prepare_or_park`. Keep the pre-detach insert into `parked`: the relay window is destroyed right after, and without it the destroy reaps the set. Only one handoff id may own a parked set, because the page attaches them all at once; a second park rolls the previous set back to the label first.
+Do not hide main under `--remote-serve`, and do not move it off-screen either: `tauri-plugin-window-state` saves its position, and a later desktop launch would restore the window out of sight. Showing it at its normal position is enough on an Xvfb host.
+
+Proved on Terax Dev with the HTTP API: a probe device emitted `spaces:rescue` to main and got `rescue received` + `rescue adopted` in 3 ms, and a live PTY in the relay was rescued in 7 ms attach / 56 ms commit. `handoff timing` now logs prepare/detach/moved/attach/ack/commit per live move, and handoff commands are exempt from the per-device invoke budget (a boot uses about 110 of 120).
 
 ## Why
 The relay label is stable per device, so the reloaded page is the same owner. Rescue made the hidden main window's JavaScript the single point of failure for a reload, and on a headless host it never answered: 15 s timeout, then `pty session dropped`, then fresh shells.
+The rescue handoff and App -> Monitor both depend on main's JavaScript. A hidden window is not merely invisible; WebKit stops delivering to it.

@@ -183,15 +183,6 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<Incoming>) -> Re
             "Relay sessions are unavailable.",
         ));
     };
-    if let Some(limiter) = &deps.rate_limit {
-        if !limiter.check(&caller.id) {
-            return secure(text(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many commands; slow down.",
-            ));
-        }
-    }
-
     let transport = transport_for(deps, &request);
     let invoke_headers: Vec<(String, String)> = request
         .headers()
@@ -256,6 +247,14 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<Incoming>) -> Re
             InvokeRequestBody::Json(payload.args),
         )
     };
+
+    // Handoff commands bypass the per-device budget; see `handoff_exempt`.
+    if !super::audit::admits(deps.rate_limit.as_deref(), &caller.id, &cmd) {
+        return secure(text(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many commands; slow down.",
+        ));
+    }
 
     if let Some(audit) = &deps.audit {
         audit.record(&caller.id, &caller.name, &cmd, class);

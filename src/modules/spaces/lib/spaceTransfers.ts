@@ -30,13 +30,10 @@ export const useSpaceTransfers = create<SpaceTransfersState>((set) => ({
     if (previous) clearTimeout(previous);
     timers.set(
       spaceId,
-      setTimeout(
-        () => {
-          useSpaceTransfers.getState().end(spaceId);
-          onTimeout?.();
-        },
-        SPACE_TRANSFER_TIMEOUT_MS,
-      ),
+      setTimeout(() => {
+        useSpaceTransfers.getState().end(spaceId);
+        onTimeout?.();
+      }, SPACE_TRANSFER_TIMEOUT_MS),
     );
     set((s) => ({ pending: { ...s.pending, [spaceId]: kind } }));
   },
@@ -55,4 +52,33 @@ export const useSpaceTransfers = create<SpaceTransfersState>((set) => ({
 /** Toast id shared by a transfer's loading, success and failure toasts. */
 export function spaceTransferToastId(spaceId: string): string {
   return `space-transfer-${spaceId}`;
+}
+
+export type BringBackFailure = "did-not-answer" | "rolled-back" | "refused";
+
+/**
+ * The toast a failed bring-back shows: why it stopped and a Retry that asks
+ * again. A reclaim makes exactly one automatic attempt, so the retry is the
+ * only way a second one happens.
+ */
+export function bringBackFailureToast(
+  spaceName: string,
+  failure: BringBackFailure,
+  retry: () => void,
+): {
+  title: string;
+  description: string;
+  action: { label: "Retry"; onClick: () => void };
+} {
+  const reason: Record<BringBackFailure, string> = {
+    "did-not-answer": "Its host window did not answer.",
+    "rolled-back": "The move was rolled back.",
+    refused:
+      "Its host window refused the move, maybe to save or close tabs first.",
+  };
+  return {
+    title: `Could not bring ${spaceName} back`,
+    description: reason[failure],
+    action: { label: "Retry", onClick: retry },
+  };
 }

@@ -93,7 +93,9 @@ a person at it, the rescued spaces appear there until the device comes back.
 ## Linux without a display
 
 The webview needs an X server even though nothing is shown. `xvfb-run` gives it
-one:
+one. The host's main window stays mapped on that virtual display (nobody sees
+it): WebKit suspends a hidden webview, and a suspended main window never answers
+a rescue or an App to Monitor move, so the moving page rolls back.
 
 ```sh
 xvfb-run -a terax --remote-serve --bind tailscale --port 7681
