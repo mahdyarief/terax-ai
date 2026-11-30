@@ -3,7 +3,7 @@ You are continuing work on Terax (`/home/dy/code/terax-ai`, branch `dydev`) on t
 `docs/superpowers/plans/2026-11-30-web-app-reload-keeps-terminals/plan.md`
 
 ## The problem
-When `/app/` (the full app in a browser, served by `terax --remote-serve` as the systemd user unit `terax-remote`) is reloaded, every terminal dies and the page opens new shells after about 20 s. The user wants a reload to keep the terminals running and show them again. "Bring back to this window" also does not feel smooth.
+When `/app/` (the full app in a browser, served by `terax --remote-serve` as the systemd user unit `terax-remote`) is reloaded, every terminal dies and the page opens new shells after about 20 s. The user wants a reload to keep the terminals running and show them again. "Bring back to this window" also does not feel smooth. And in `/app`, text selected in a terminal and copied pastes as just "P" (Phase P).
 
 ## What is already established (do not re-derive)
 - Every rescue on aspirexc fails with `rescue failed label=remote-… : no answer within 15s` in `~/.local/share/app.crynta.terax/logs/Terax.log`, followed by `pty session id=N dropped`. The hidden main window never answers `spaces:rescue`.
@@ -14,9 +14,9 @@ When `/app/` (the full app in a browser, served by `terax --remote-serve` as the
 - **Chosen design (see Decision in the plan):** on a same-device session replacement, park the relay's PTYs natively for its own label (`rescue_prepare` with `to = label`, tracked in a new `parked` set that `spares_destroyed_window` honours). Destroy and recreate the relay as today. The new page takes the parked set through a new relay-only command `remote_take_parked` and adopts it at boot with the existing pure helpers (`planRescue`, `buildAttachHandoff` + `pty_attach`, `stampHandoffAttachments`, `pty_commit_handoff`). Main's rescue listener is unified with it later, in C3.
 
 ## Your task
-Do the whole plan in `plan.md`, in order: Phase A, then B, then C, then step D (the single deploy). Read "How this is tested" in the plan first.
+Do the whole plan in `plan.md`, in order: Phase A, then B, then C, then P, then step D (the single deploy). Read "How this is tested" in the plan first.
 - After each phase, report to the user: what landed, the test results, the Terax Dev live-check result (or that it is pending), and anything that changes the next phase. Then continue unless the user says otherwise.
-- The estimates (A about 1 h, B about 1.5 h, C about 1 h) are guides, not limits; finish each step properly.
+- The estimates (A about 1 h, B about 1.5 h, C about 1 h, P about 45 min) are guides, not limits; finish each step properly.
 
 ## Rules
 - **You run inside a terminal of `terax-remote`. Never restart, stop, reload or signal it while working**: that kills your own process and every terminal on the host. Never `pkill`/`killall terax`.
@@ -50,4 +50,5 @@ After the final restart (checked by the user or a new session; during the work, 
   - `Terax.log` has `parked taken`, with no `dropped` or `rescue failed` lines.
 - **Closed tab:** a tab closed for more than 60 s and reopened gets its shells back. On the headless host, this works after 2 minutes too.
 - **Bring back:** "Bring back" and the Monitor ↔ App round trip each finish in under 2 s, with no rollback lines.
+- **Copy/paste:** text selected in an `/app` terminal and copied the user's way pastes back exactly; a failed copy says so.
 - **Checks:** all checks pass, and `docs/remote-serve.md` matches the new behaviour.

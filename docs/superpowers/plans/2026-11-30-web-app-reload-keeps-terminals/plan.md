@@ -1,7 +1,13 @@
-# Terax web: a reload keeps its terminals, and "Bring back" becomes smooth
+# Terax web: a reload keeps its terminals, "Bring back" becomes smooth, and copy/paste works
 
 ## Context
-Reloading `/app/` kills every terminal; the page opens new shells about 20 s later. The user wants a reload to keep the terminals running and show them again. "Bring back to this window" also does not feel smooth. Both are in this plan, in three phases: A (reload keeps shells, about 1 h), B (why main never answers, and "Bring back", about 1.5 h), C (long absence and cleanup, about 1 h).
+Reloading `/app/` kills every terminal; the page opens new shells about 20 s later. The user wants a reload to keep the terminals running and show them again. "Bring back to this window" also does not feel smooth. A third report: in `/app`, text selected in the terminal and copied pastes as just "P". Everything is in this plan, in four phases:
+- A: a reload keeps its shells (about 1 h);
+- B: why main never answers, and "Bring back" (about 1.5 h);
+- C: long absence and cleanup (about 1 h);
+- P: copy and paste (about 45 min).
+
+Then one deploy at the end (step D).
 
 ## Evidence (aspirexc, 2026-11-30)
 - `~/.local/share/app.crynta.terax/logs/Terax.log` has 4 rescues today, and all 4 failed the same way: `rescue failed label=remote-… : no answer within 15s`. Each is followed by `pty session id=N dropped`, then about 7 s later by `pty opened` for the new page's fresh shells.
@@ -182,6 +188,40 @@ Check whether hub flow control blocks a PTY reader while no stream is attached. 
 - Update `docs/remote-serve.md`: on a headless host, a closed tab's shells wait for the device for up to 12 h.
 - On Terax Dev (headless under Xvfb): close the tab, wait 2 minutes, and reopen. The same shells come back.
 
+## Phase P: copied terminal text pastes as "P" (about 45 min)
+The user selects text in an `/app` terminal, copies it, and the paste gives only `P`. It is not known yet how they copy and paste, or on which device; the cause depends on that.
+
+### What is already known (do not re-derive)
+- `/app` is plain HTTP, not a secure context, so `navigator.clipboard` is undefined there.
+- **Paste** uses the browser's native `paste` event (`nativePaste`, `.trail/learnings/2026-11-29-a-browser-on-app-pastes-with-mahdy.md`). It sends `clipboardData` on as it is, so whatever is on the *browser's* clipboard is pasted.
+- **Copy by key** (Ctrl+C with a selection, or Ctrl+Shift+C) goes through `GhosttyInputController` route `copy` → `onCopy` (`useGhosttyTerminalSession.ts`) → `writeTerminalClipboard` → `writeClipboardText` (`src/lib/clipboard.ts`).
+  - In the browser, `isTauri()` is false: the runtime sets `__TAURI_INTERNALS__` but not `globalThis.isTauri`. So the copy uses `copyWithCommand`, a document capture `copy` listener plus `execCommand("copy")`.
+  - **Failures are swallowed** (`.catch(() => {})`). A failed copy leaves the old clipboard, and the user sees no error.
+- **Copy from the browser's menu** (right-click → Copy, or a phone's long-press → Copy) goes through `TerminalNativeSelection`. It exposes the canvas selection in the hidden input (`proxy.expose`) and answers the input's `copy` event with `getSelection()`. The input's placeholder is a single space (`TERMINAL_INPUT_PLACEHOLDER`), not `P`.
+- The touch key bar has its own copy (`TerminalKeyBar.tsx`, `writeTerminalClipboard`).
+
+### Steps
+| # | Step | Min |
+|---|---|---|
+| P1 | Ask the user: device and browser; how they select (mouse drag, long-press); how they copy (Ctrl+C / Ctrl+Shift+C / right-click Copy / long-press Copy / key bar); where they paste (the same terminal, another app) | 5 |
+| P2 | Reproduce on Terax Dev with that exact path; log what each copy path writes and what the `paste` event receives | 15 |
+| P3 | Fix the cause in the shared code path; never swallow a failed copy | 15 |
+| P4 | Tests, checks, commit | 10 |
+
+### Suspects, in order
+1. **The copy fails silently**, and `P` is whatever the browser's clipboard already held.
+   - `execCommand("copy")` needs the gesture's user activation. Check that nothing awaits before it on the key and key-bar paths.
+   - `onCopy` returns true and consumes the key even when the write failed.
+   - Fix: show a toast "Copy failed" on failure, and keep Ctrl+C's SIGINT behaviour when there is no selection.
+2. **The browser's menu copies the wrong DOM text.** On a long-press or right-click, the selection may not be exposed in the input when the menu's Copy runs. Then the native copy takes another DOM node's selected text (a pane label, a key bar button). Check `prepare()` on touch: it runs on `contextmenu` and on right-button `pointerdown` only.
+3. **The wrong source is read at copy time.** For example, the block overlay's text instead of the grid selection (`BlockOverlay.tsx`).
+4. **The `paste` event delivers more than one flavour, and the wrong one is used** (`handlePaste` reads `text/plain`). Check what `clipboardData.types` holds on the failing browser.
+
+### Done
+- With the user's exact path on Terax Dev, the copied text pastes back exactly: one line, several lines, and Unicode.
+- A failed copy says so.
+- A test locks the fixed path. For example, a failed `writeClipboardText` reaches a visible error, or `TerminalNativeSelection` answers a touch menu copy with the grid selection.
+
 ## Step D: the single deploy, at the end (15 min)
 1. Stop Terax Dev by its recorded PID.
 2. Make sure everything is committed and `trail check` is clean.
@@ -205,6 +245,7 @@ Check whether hub flow control blocks a PTY reader while no stream is attached. 
 - **Closed tab:** close the tab for more than 2 minutes, reopen, and the shells are back.
 - **Bring back:** "Bring back" and the Monitor ↔ App round trip each finish in under 2 s.
 - **Main:** the A3 lines show main answering a rescue (`rescue received` … `rescue adopted`).
+- **Copy/paste:** text selected in an `/app` terminal and copied (the user's own way) pastes back exactly.
 
 ## Risks
 - Two tabs of the same device: the second takes the parked set and the first was superseded. This matches today's "one session per device" rule.
