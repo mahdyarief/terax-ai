@@ -50,8 +50,14 @@ same listener, started from Settings without the flag, behaves identically.
 
 After pairing, two pages share the host:
 
-- `/monitor` is the light, phone-first view of the open terminals. It can type
-  and open or close tabs only for a device whose grants allow it.
+- `/monitor` is the light, phone-first view of the open terminals, grouped by
+  space. It can type and open or close tabs only for a device whose grants
+  allow it, and it asks before closing a tab whose agent is running or waiting.
+  A space with a waiting agent shows an amber dot and sorts first; the header
+  pill and the browser tab title count the waiting agents. Over HTTPS
+  (Settings → Remote, `tailscale serve`) the drawer can also notify the
+  browser; over plain HTTP the Notification API is unavailable and the drawer
+  says so instead.
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.
