@@ -227,7 +227,36 @@ export class TerminalSelectionController {
     this.pointerId = null;
     this.mousePress = null;
     this.stopAutoScroll();
+    // A program that reads the mouse (a TUI's OK button, a menu) gets the tap
+    // as a click: the canceled pointerdown suppressed the emulated one.
+    if (
+      !touch.moved &&
+      !selected &&
+      this.options.model.modes().mouseTracking
+    ) {
+      this.sendTouchClick(event.clientX, event.clientY);
+    }
   };
+
+  private sendTouchClick(clientX: number, clientY: number): void {
+    if (typeof MouseEvent !== "function") return;
+    for (const [type, buttons] of [
+      ["mousedown", 1],
+      ["mouseup", 0],
+    ] as const) {
+      this.options.target.dispatchEvent(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons,
+          clientX,
+          clientY,
+          detail: 1,
+        }),
+      );
+    }
+  }
 
   private startTouchSelection(point: TerminalBufferPoint): void {
     this.mode = "word";

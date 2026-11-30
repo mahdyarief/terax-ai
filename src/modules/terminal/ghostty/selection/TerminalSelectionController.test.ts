@@ -86,6 +86,37 @@ describe("terminal touch input", () => {
     fixture.controller.dispose();
   });
 
+  it("a tap clicks a program that reads the mouse, and only then", () => {
+    vi.stubGlobal(
+      "MouseEvent",
+      class extends Event {
+        readonly clientX: number;
+        readonly clientY: number;
+        constructor(type: string, init: MouseEventInit = {}) {
+          super(type, init);
+          this.clientX = init.clientX ?? 0;
+          this.clientY = init.clientY ?? 0;
+        }
+      },
+    );
+    const fixture = dragFixture();
+    const clicks: string[] = [];
+    for (const type of ["mousedown", "mouseup"])
+      fixture.target.addEventListener(type, (event) => {
+        const { clientX, clientY } = event as MouseEvent;
+        clicks.push(`${type}@${clientX},${clientY}`);
+      });
+    fixture.touch("pointerdown", 40, 30);
+    fixture.touch("pointerup", 40, 30);
+    expect(clicks).toEqual([]);
+    fixture.setMouseTracking(true);
+    fixture.touch("pointerdown", 40, 30);
+    fixture.touch("pointerup", 41, 31);
+    expect(clicks).toEqual(["mousedown@41,31", "mouseup@41,31"]);
+    expect(fixture.onTap).toHaveBeenCalledTimes(2);
+    fixture.controller.dispose();
+  });
+
   it("a still tap focuses the input so the soft keyboard opens", () => {
     const fixture = dragFixture();
     fixture.touch("pointerdown", 100, 100);
@@ -509,6 +540,7 @@ function dragFixture(
   gridShiftY?: () => number,
 ) {
   let tracked: TerminalBufferSelection | null = null;
+  let mouseTracking = false;
   let capture: number | null = null;
   let bottom = 480;
   const target = Object.assign(new EventTarget(), {
@@ -526,7 +558,7 @@ function dragFixture(
     ({
       cols: 80,
       rows: 24,
-      modes: () => ({ mouseTracking: false }),
+      modes: () => ({ mouseTracking }),
       trackedSelection: () => tracked,
       setSelection: (value: TerminalBufferSelection | null) => {
         tracked = value;
@@ -557,6 +589,10 @@ function dragFixture(
     model,
     onChange,
     onTap,
+    target,
+    setMouseTracking: (value: boolean) => {
+      mouseTracking = value;
+    },
     tracked: () => tracked,
     setBottom: (value: number) => {
       bottom = value;
