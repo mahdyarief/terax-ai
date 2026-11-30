@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use base64::Engine;
 use serde::Serialize;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use portable_pty::PtySize;
 use tauri::Manager;
@@ -159,9 +160,20 @@ pub struct PtyState {
     /// terminals detached for one of these; an ordinary handoff whose target
     /// vanished must still reap its shells.
     rescues: Mutex<HashSet<u64>>,
+    /// Terminals frozen for a label by its own reload, waiting for the new
+    /// page under the same label to take them. Keyed by that label.
+    parked: Mutex<HashMap<String, Parked>>,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
+}
+
+/// A label's shells, frozen for the page that takes the label back. `at` is
+/// when they were parked, so a set nobody claims can expire.
+pub(crate) struct Parked {
+    handoff: u64,
+    frozen: Vec<Frozen>,
+    at: Instant,
 }
 
 impl Default for PtyState {
@@ -172,6 +184,7 @@ impl Default for PtyState {
             next_token: AtomicU64::new(1),
             instance_id: random_instance_id(),
             rescues: Mutex::new(HashSet::new()),
+            parked: Mutex::new(HashMap::new()),
             hub: Hub::new(),
             origins: OnceLock::new(),
         }
@@ -303,8 +316,18 @@ fn spares_destroyed_window(state: &PtyState, session: &Session, label: &str) -> 
     match phase {
         attachment::AttachmentPhase::Preparing => true,
         attachment::AttachmentPhase::Detached => {
-            handoff.is_some_and(|id| state.rescues.lock().unwrap().contains(&id))
-                && to.as_deref() != Some(label)
+            let parked_here = to.as_deref() == Some(label)
+                && handoff.is_some_and(|id| {
+                    state
+                        .parked
+                        .lock()
+                        .unwrap()
+                        .get(label)
+                        .is_some_and(|parked| parked.handoff == id)
+                });
+            parked_here
+                || (handoff.is_some_and(|id| state.rescues.lock().unwrap().contains(&id))
+                    && to.as_deref() != Some(label))
         }
         _ => false,
     }
@@ -767,6 +790,124 @@ pub(crate) fn rescue_prepare(
         state.rescues.lock().unwrap().insert(handoff);
     }
     frozen
+}
+
+/// Freezes a relay's live terminals for the same label to take back after its
+/// page reloads. Nothing is emitted: the page asks for the set at boot, and
+/// the relay window is destroyed and rebuilt as before.
+pub(crate) fn park_prepare(state: &PtyState, label: &str, handoff: u64) -> Vec<Frozen> {
+    // A set still waiting here belongs to a page that was replaced again
+    // before it could take it. Return those to the label so this park owns
+    // every terminal under one handoff id, the only id the page can attach.
+    if let Some(old) = state.parked.lock().unwrap().remove(label) {
+        for entry in &old.frozen {
+            if let Err(error) = handoff::handoff_rollback(state, old.handoff, &[entry.pty_id]) {
+                log::warn!(
+                    "park rollback failed label={label} handoff={} id={}: {error}",
+                    old.handoff,
+                    entry.pty_id
+                );
+            }
+        }
+    }
+    let ids: Vec<u32> = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, session)| {
+            &*session.host() == label
+                && session.attachment_phase() == attachment::AttachmentPhase::Attached
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut frozen = Vec::with_capacity(ids.len());
+    for id in ids {
+        match handoff::prepare_park(state, handoff, &[id], label) {
+            Ok(mut checkpoints) => frozen.append(&mut checkpoints),
+            Err(error) => log::warn!("park prepare skipped id={id} label={label}: {error}"),
+        }
+    }
+    if frozen.is_empty() {
+        return frozen;
+    }
+    // Remember before detaching: the relay's destroy must spare a terminal
+    // that is already Detached for this parked handoff.
+    state.parked.lock().unwrap().insert(
+        label.to_string(),
+        Parked {
+            handoff,
+            frozen: frozen.clone(),
+            at: Instant::now(),
+        },
+    );
+    let mut kept = Vec::with_capacity(frozen.len());
+    for entry in frozen {
+        if let Err(error) = handoff::handoff_detach(state, handoff, &[entry.pty_id], label) {
+            log::warn!(
+                "park detach failed id={} label={label}: {error}",
+                entry.pty_id
+            );
+            if let Err(rollback) = handoff::handoff_rollback(state, handoff, &[entry.pty_id]) {
+                log::warn!("park rollback failed id={}: {rollback}", entry.pty_id);
+            }
+            continue;
+        }
+        kept.push(entry);
+    }
+    let mut parked = state.parked.lock().unwrap();
+    if kept.is_empty() {
+        parked.remove(label);
+    } else {
+        parked.insert(
+            label.to_string(),
+            Parked {
+                handoff,
+                frozen: kept.clone(),
+                at: Instant::now(),
+            },
+        );
+    }
+    kept
+}
+
+/// Removes and returns a label's parked set, so a set can be taken once only.
+pub(crate) fn take_parked(state: &PtyState, label: &str) -> Option<(u64, Vec<Frozen>)> {
+    state
+        .parked
+        .lock()
+        .unwrap()
+        .remove(label)
+        .map(|parked| (parked.handoff, parked.frozen))
+}
+
+/// Returns a set nobody took to its label `grace` after it was parked, so the
+/// ordinary retire path can rescue or close it exactly as before.
+pub(crate) fn expire_parked(state: &PtyState, label: &str, grace: Duration) -> bool {
+    let stale = {
+        let mut parked = state.parked.lock().unwrap();
+        match parked.get(label) {
+            Some(set) if set.at.elapsed() >= grace => parked.remove(label),
+            _ => None,
+        }
+    };
+    let Some(stale) = stale else {
+        return false;
+    };
+    log::warn!(
+        "parked expired label={label} handoff={} n={}",
+        stale.handoff,
+        stale.frozen.len()
+    );
+    for entry in &stale.frozen {
+        if let Err(error) = handoff::handoff_rollback(state, stale.handoff, &[entry.pty_id]) {
+            log::warn!(
+                "parked rollback failed label={label} id={}: {error}",
+                entry.pty_id
+            );
+        }
+    }
+    true
 }
 
 /// Returns a rescue's frozen terminals to their relay. The replays are not
@@ -1369,6 +1510,86 @@ mod tests {
         );
         assert_eq!(&*one.host(), "remote-x");
         assert!(!state.rescues.lock().unwrap().contains(&9));
+    }
+
+    #[test]
+    fn parked_terminals_survive_the_relay_destroy_and_only_their_label_takes_them() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let other = open(&state, 2, "main");
+        let frozen = park_prepare(&state, "remote-x", 9);
+        assert_eq!(frozen.len(), 1);
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        // The relay window is destroyed and rebuilt for the reload.
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(!one.queue_closed());
+        assert!(!other.queue_closed());
+
+        // Another label can never take them.
+        assert!(take_parked(&state, "remote-y").is_none());
+        let (handoff, taken) = take_parked(&state, "remote-x").expect("parked set");
+        assert_eq!(handoff, 9);
+        assert_eq!(
+            taken.iter().map(|entry| entry.pty_id).collect::<Vec<_>>(),
+            vec![1]
+        );
+        // Taken once only.
+        assert!(take_parked(&state, "remote-x").is_none());
+
+        // The new page attaches it to the label it already owned.
+        let replays = handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
+        assert_eq!(replays.len(), 1);
+        assert_eq!(&*one.host(), "remote-x");
+    }
+
+    #[test]
+    fn a_park_nobody_takes_rolls_back_before_the_ordinary_retire() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+
+        // Still inside the grace: the set stays parked.
+        assert!(!expire_parked(&state, "remote-x", Duration::from_secs(60)));
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        // Grace passed: back to the label, then the existing rescue path.
+        assert!(expire_parked(&state, "remote-x", Duration::ZERO));
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Attached
+        );
+        assert_eq!(&*one.host(), "remote-x");
+        assert!(take_parked(&state, "remote-x").is_none());
+        assert_eq!(rescue_prepare(&state, "remote-x", "main", 11).len(), 1);
+    }
+
+    #[test]
+    fn parking_again_returns_the_previous_set_to_the_label_first() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+
+        // A second reload beats the page to its set: the old park comes back
+        // and everything is frozen under the new handoff id.
+        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
+        let (handoff, taken) = take_parked(&state, "remote-x").expect("parked set");
+        assert_eq!(handoff, 10);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
     }
 
     #[test]

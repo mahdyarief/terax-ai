@@ -1,12 +1,19 @@
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { native } from "@/modules/ai/lib/native";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
+import { getPtyInstanceId } from "@/modules/terminal/lib/ptyInstance";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
 import { spaceIdFromWindowLabel } from "./handoff";
+import {
+  adoptParkedTerminals,
+  type ParkedTake,
+  takeParkedTerminals,
+} from "./parked";
 import { freshTerminalTab, hydrateTabs } from "./serialize";
 import { loadAll, type SpaceMeta, saveActiveId, saveSpacesList } from "./store";
 import { selectHostedSpaces, useSpaces } from "./useSpaces";
@@ -197,12 +204,51 @@ export function useSpacesBoot({
           return;
         }
 
+        // A reloaded page's relay parks its shells instead of rescuing them
+        // to main nobody may see. Take them before any restored tab could
+        // spawn a fresh shell in their place.
+        let parkedTake: ParkedTake | null = null;
+        let ptyInstance: string | null = null;
+        if (isRemoteRuntime() && !awaitingHandoff) {
+          try {
+            parkedTake = await takeParkedTerminals();
+            if (parkedTake && parkedTake.checkpoints.length > 0) {
+              ptyInstance = await getPtyInstanceId();
+            }
+          } catch (error) {
+            console.error("[terax] parked take failed:", error);
+            parkedTake = null;
+          }
+        }
+
         const restored: Tab[] = [];
         if (!awaitingHandoff) {
-          for (const space of hosted) {
-            const st = states.get(space.id);
-            if (!st) continue;
-            restored.push(...hydrateTabs(st.tabs, space.id, allocId));
+          let adopted: Tab[] | null = null;
+          if (parkedTake && ptyInstance) {
+            try {
+              adopted = await adoptParkedTerminals({
+                take: parkedTake,
+                spaces: registry,
+                states,
+                fromWindow: windowLabel,
+                ptyInstance,
+                orphanSpaceId: hosted[0].id,
+                allocId,
+              });
+            } catch (error) {
+              // The PTYs were rolled back to this relay; the normal boot runs
+              // as before, so the outcome is no worse than a rescue timeout.
+              console.error("[terax] parked adopt failed:", error);
+            }
+          }
+          if (adopted && adopted.length > 0) {
+            restored.push(...adopted);
+          } else {
+            for (const space of hosted) {
+              const st = states.get(space.id);
+              if (!st) continue;
+              restored.push(...hydrateTabs(st.tabs, space.id, allocId));
+            }
           }
         }
 

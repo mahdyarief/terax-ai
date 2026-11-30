@@ -88,6 +88,47 @@ impl Attachment {
         })
     }
 
+    /// `prepare` for a move between windows, `park` for a handoff whose target
+    /// is the host itself.
+    pub(super) fn prepare_or_park(
+        &self,
+        handoff: Handoff,
+        self_target: bool,
+    ) -> Result<Attachment, TransitionError> {
+        if self_target {
+            self.park(handoff)
+        } else {
+            self.prepare(handoff)
+        }
+    }
+
+    /// Freezes the output boundary for a park: the same label takes the
+    /// terminal back once its relay window has been rebuilt, so `to` equals
+    /// the host here.
+    pub(super) fn park(&self, handoff: Handoff) -> Result<Attachment, TransitionError> {
+        if self.phase != AttachmentPhase::Attached {
+            return Err(TransitionError::WrongPhase);
+        }
+        if handoff.from != self.host || handoff.to != self.host {
+            return Err(TransitionError::WrongWindow);
+        }
+        if self
+            .handoff
+            .as_ref()
+            .is_some_and(|active| active.id == handoff.id)
+        {
+            return Err(TransitionError::DuplicateHandoff);
+        }
+        Ok(Attachment {
+            host: self.host.clone(),
+            token: self.token,
+            epoch: self.epoch,
+            phase: AttachmentPhase::Preparing,
+            checkpoint: handoff.checkpoint,
+            handoff: Some(Box::new(handoff)),
+        })
+    }
+
     /// Revokes the source view's authorization; the PTY itself keeps running.
     pub(super) fn detach(
         &self,

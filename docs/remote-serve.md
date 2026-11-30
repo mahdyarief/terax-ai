@@ -68,9 +68,15 @@ back.
 page goes away without the Monitor switcher, the server does not kill its
 shells:
 
-- a reload, a closed tab, a sleeping laptop (after the 60 s grace) and a
-  revoked `app` grant all end the session; before the relay closes, the server
-  freezes its live terminals and asks the host's main window to adopt them;
+- a reload replaces the device's session in place. The server freezes the
+  relay's live terminals for that same relay label, destroys and rebuilds the
+  relay window with fresh listeners, and the new page takes the set back at
+  boot, before any restored tab could spawn a fresh shell. Scrollback comes
+  back with the shells, and nothing waits on another window, so the terminals
+  return in about a second;
+- a closed tab, a sleeping laptop (after the 60 s grace) and a revoked `app`
+  grant all end the session; before the relay closes, the server freezes its
+  live terminals and asks the host's main window to adopt them;
 - main attaches them with their scrollback and records the spaces as hosted
   there, so the monitor lists them and they keep running;
 - the next `/app/` on that device reclaims the spaces it left (the relay label
@@ -78,10 +84,11 @@ shells:
 - a shell opened too recently to be in the saved layout comes back as a
   "Recovered terminal" tab instead of being killed.
 
-If main does not answer within 15 seconds, the server rolls the terminals back
-to the relay and closes it as before, so a stalled host is never worse than a
-plain close. On a desktop with a person at it, the rescued spaces appear there
-until the device comes back.
+A parked set nobody takes (the page never returns) goes back to the relay after
+the 60 s grace and is retired as above. If main does not answer within 15
+seconds, the server rolls the terminals back to the relay and closes it as
+before, so a stalled host is never worse than a plain close. On a desktop with
+a person at it, the rescued spaces appear there until the device comes back.
 
 ## Linux without a display
 

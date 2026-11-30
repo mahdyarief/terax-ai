@@ -2360,6 +2360,10 @@ export default function App() {
           if (!payload?.fromWindow || !payload.handoffId) return;
           void (async () => {
             const { handoffId, fromWindow } = payload;
+            const startedAt = performance.now();
+            void logInfo(
+              `rescue received from=${fromWindow} handoff=${handoffId} checkpoints=${(payload.checkpoints ?? []).length}`,
+            ).catch(() => undefined);
             const checkpoints = payload.checkpoints ?? [];
             // Everything this rescue created, so a failure can undo it: the
             // server rolls the PTYs back to a relay that is about to close.
@@ -2412,6 +2416,9 @@ export default function App() {
                 }
                 for (const replay of replays) queueHandoffReplay(replay);
               }
+              void logInfo(
+                `rescue step attach handoff=${handoffId} n=${ids.length} at=${Math.round(performance.now() - startedAt)}ms`,
+              ).catch(() => undefined);
 
               for (const space of plan.perSpace) {
                 if (space.tabs.length === 0) continue;
@@ -2431,6 +2438,9 @@ export default function App() {
                   checkpoints: spaceCheckpoints,
                 });
                 entry.tabIds = hydrated.map((tab) => tab.id);
+                void logInfo(
+                  `rescue step adopt space=${space.spaceId} tabs=${hydrated.length} at=${Math.round(performance.now() - startedAt)}ms`,
+                ).catch(() => undefined);
               }
 
               // A shell that was never saved (opened just before the page
@@ -2484,6 +2494,9 @@ export default function App() {
                 );
               }
               committed = true;
+              void logInfo(
+                `rescue step commit handoff=${handoffId} at=${Math.round(performance.now() - startedAt)}ms`,
+              ).catch(() => undefined);
               void logInfo(
                 `rescue adopted from=${fromWindow} handoff=${handoffId} spaces=${plan.perSpace.length} matched=${matched.length} orphans=${plan.orphanPtyIds.length}`,
               ).catch(() => undefined);

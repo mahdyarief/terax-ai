@@ -63,7 +63,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
             Some(CommandClass::Write)
         }
-        "pty_open"
+        "remote_take_parked"
+        | "pty_open"
         | "pty_write"
         | "pty_prepare_handoff"
         | "pty_detach"

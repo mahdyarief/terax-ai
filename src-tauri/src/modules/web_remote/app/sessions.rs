@@ -79,6 +79,11 @@ pub trait RelayHost: Send + Sync {
         label: &'a str,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
+    /// Freezes the label's live terminals for the same label to take back,
+    /// without waiting for anyone to answer. A host without native PTY state
+    /// parks nothing, and the ordinary destroy then reaps the terminals.
+    fn park_relay(&self, _label: &str) {}
+
     fn close_relay(&self, label: &str);
 
     fn invoke<'a>(
@@ -198,6 +203,16 @@ impl RelayHost for AppRelayHost {
                 );
             }
         })
+    }
+
+    fn park_relay(&self, label: &str) {
+        let handoff = next_rescue_handoff();
+        let state = self.0.state::<pty::PtyState>();
+        let frozen = pty::park_prepare(&state, label, handoff);
+        log::info!(
+            "parked label={label} handoff={handoff} n={}",
+            frozen.len()
+        );
     }
 
     fn close_relay(&self, label: &str) {
@@ -429,8 +444,10 @@ impl SessionManager {
         if let Some(entry) = replaced {
             self.mark_superseded(&entry.id);
             drop(entry);
-            // The new page boots with the old one's spaces already in main.
-            self.retire(&label).await;
+            // The same device that just left is the one coming back, so its
+            // shells wait for it (parked) instead of going to a main window
+            // nobody may see. The new page takes them at boot.
+            self.host.park_relay(&label);
         }
 
         self.host
@@ -714,6 +731,7 @@ impl SessionManager {
 /// closes sessions for devices whose `app` grant was removed or revoked, and
 /// closes all sessions when the listener stops.
 pub fn spawn_reaper(
+    app: tauri::AppHandle,
     sessions: Arc<SessionManager>,
     devices: Arc<DeviceStore>,
     mut stop: watch::Receiver<bool>,
@@ -725,6 +743,9 @@ pub fn spawn_reaper(
             tokio::select! {
                 _ = tick.tick() => {
                     for label in sessions.sweep_expired(Instant::now()) {
+                        // A park nobody took returns to the label first, so
+                        // retiring it behaves exactly as before.
+                        pty::expire_parked(&app.state::<pty::PtyState>(), &label, DISCONNECT_GRACE);
                         sessions.retire(&label).await;
                     }
                 }
@@ -778,6 +799,36 @@ pub fn remote_rescue_done(
     };
     state.complete(handoff, result);
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParkedTake {
+    pub handoff_id: String,
+    pub checkpoints: Vec<pty::PtyHandoffCheckpoint>,
+}
+
+/// A reloaded `/app` page takes the terminals its relay parked for it. Relay
+/// windows only: the label is the caller's own, and `main` or a desktop window
+/// never parked shells under its label this way.
+#[tauri::command]
+pub fn remote_take_parked(
+    state: tauri::State<'_, pty::PtyState>,
+    webview: tauri::Webview,
+) -> Option<ParkedTake> {
+    let label = webview.label();
+    if !label.starts_with("remote-") {
+        return None;
+    }
+    let (handoff, frozen) = pty::take_parked(&state, label)?;
+    log::info!(
+        "parked taken label={label} handoff={handoff} n={}",
+        frozen.len()
+    );
+    Some(ParkedTake {
+        handoff_id: handoff.to_string(),
+        checkpoints: frozen.iter().map(pty::to_checkpoint_payload).collect(),
+    })
 }
 
 /// Forwards every callback (event or channel) received inside a `remote-*`
@@ -836,6 +887,10 @@ mod tests {
                 self.rescued.lock().unwrap().push(label.to_string());
                 self.note(format!("rescue:{label}"));
             })
+        }
+
+        fn park_relay(&self, label: &str) {
+            self.note(format!("park:{label}"));
         }
 
         fn close_relay(&self, label: &str) {
@@ -897,7 +952,15 @@ mod tests {
         assert!(mgr.lookup(&second.id, "dev-a").is_some());
         assert!(mgr.was_superseded(&first.id));
         assert!(!mgr.was_superseded(&second.id));
-        assert_eq!(host.closed.lock().unwrap().as_slice(), &["remote-dev-a"]);
+        assert_eq!(
+            host.events.lock().unwrap().as_slice(),
+            &[
+                "open:remote-dev-a",
+                "open:remote-dev-b",
+                "park:remote-dev-a",
+                "open:remote-dev-a",
+            ]
+        );
 
         // Callbacks for the label reach the new session only.
         assert!(mgr.push_callback(&second.label, 7, serde_json::json!(1)));
@@ -954,18 +1017,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_superseded_session_is_rescued_before_its_relay_closes() {
+    async fn a_superseded_session_parks_its_terminals_for_the_same_device() {
         let host = Arc::new(FakeHost::default());
         let mgr = SessionManager::new(host.clone());
         mgr.create_or_reuse("dev-a", None).await.unwrap();
         mgr.create_or_reuse("dev-a", None).await.unwrap();
 
+        // The old relay hands its shells to the label itself before the new
+        // page is allowed to boot.
         assert_eq!(
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "rescue:remote-dev-a",
-                "close:remote-dev-a",
+                "park:remote-dev-a",
                 "open:remote-dev-a",
             ]
         );

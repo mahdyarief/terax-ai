@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 6, tokens: 61357 }
+cost: { minutes: 61, tokens: 357679 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -11,18 +11,27 @@ src: agent
 touches:
   - src-tauri/src/modules/control.rs
   - src-tauri/Cargo.toml
+  - src-tauri/src/modules/pty/mod.rs
+  - src-tauri/src/modules/pty/handoff.rs
+  - src-tauri/src/modules/pty/attachment.rs
+  - src-tauri/src/modules/web_remote/app/sessions.rs
+  - src/modules/spaces/lib/useSpacesBoot.ts
 ---
 
 ## Decided
 - terax-cli stays a separate sidecar binary (Tauri externalBin), not merged into the app. Agent hooks, SSH askpass and the in-terminal `terax` command start it often and need ~1 ms startup without loading GTK/WebKit; on Windows the app is a GUI-subsystem binary with no console.
 - The "terax-cli not found" warning on aspirexc came from the install step, not the build: tauri-build already puts terax-cli beside terax in target/release, but deploys copied only the app binary. Fix is to install both together.
 - User approved: kill the orphan Xvfb displays, install the CLI, restart terax-remote.
+A reload of `/app` parks the relay's PTYs for its own label instead of rescuing them to `main`. `create_or_reuse` calls `RelayHost::park_relay`, which freezes each live terminal with `prepare_park` (a handoff whose `to` is its own host), records the set in `PtyState.parked`, then rebuilds the relay window as before. The new page asks `remote_take_parked` at boot, attaches them in one `pty_attach`, stamps the saved leaves and commits. A set nobody takes goes back to the label after DISCONNECT_GRACE and is retired exactly as before.
 
 ## Tried and ruled out
 - "Needs cargo-zigbuild/zig/musl to get the CLI": wrong, that is terax-agent (SSH remote agent), unrelated.
 - MemoryHigh=1500M / MemoryMax on terax-remote.service: ruled out. The unit's cgroup holds every process started in Terax terminals (Claude, openclaude, MCP servers). Terax+WebKit is ~190 MB of ~1.6 GB; a cap would throttle or kill the user's agents.
 - Lowering the "unauthorized resize" log to debug: hides a likely frontend bug (a view that lost its attachment keeps resizing). Token rounding via Number() was ruled out: attach tokens are counters from 1.
 - `loginctl terminate-session` on closing SSH sessions had no effect; SIGTERM to the Xvfb PIDs worked.
+Keeping the relay window alive across a reload: Tauri 2.12 removes a webview's JS listeners only on destroy, and the relay forwards unknown callback ids to the page, so every event duplicates. See 2026-11-28-a-browser-page-must-never-reuse.
+
+Spare every `Detached` session on destroy: an ordinary handoff whose target vanished would leak a shell. `spares_destroyed_window` spares a self-targeted `Detached` only when its handoff id is the one in `parked` for that label.
 
 ## Watch out
 - On aspirexc, Xvfb :99 belongs to orca.service and the terax-remote one is whichever xvfb-run -a picked. Never kill Xvfb by display range.
@@ -35,3 +44,7 @@ In the code:
 - Lookup is only beside current_exe: src-tauri/src/modules/control.rs find_bundled_cli
 - Verify in a Terax shell: `type terax` shows a function; shell integration defines terax() -> $TERAX_CLI
 - CLI reports 0.9.3 because [workspace.package] version in src-tauri/Cargo.toml isn't bumped by release; compatibility is PROTOCOL_VERSION, so cosmetic.
+`Attachment::prepare` refuses `to == host`, so parking has its own `park`/`prepare_or_park`. Keep the pre-detach insert into `parked`: the relay window is destroyed right after, and without it the destroy reaps the set. Only one handoff id may own a parked set, because the page attaches them all at once; a second park rolls the previous set back to the label first.
+
+## Why
+The relay label is stable per device, so the reloaded page is the same owner. Rescue made the hidden main window's JavaScript the single point of failure for a reload, and on a headless host it never answered: 15 s timeout, then `pty session dropped`, then fresh shells.
