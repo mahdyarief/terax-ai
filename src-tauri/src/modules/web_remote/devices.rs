@@ -14,13 +14,23 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-/// A paired device can always watch. These three are opt-in.
+/// A paired device can always watch. These three are off for a stored device
+/// that lacks them; a browser that pairs gets all three (`Grant::ALL`, the
+/// user's choice), and the desktop can take them away.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Grant {
     pub input: bool,
     pub tabs: bool,
     #[serde(default)]
     pub app: bool,
+}
+
+impl Grant {
+    pub const ALL: Grant = Grant {
+        input: true,
+        tabs: true,
+        app: true,
+    };
 }
 
 #[derive(Clone, Debug, Serialize)]

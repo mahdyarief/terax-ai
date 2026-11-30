@@ -24,11 +24,11 @@ Up to 8 codes can be open at once, so several devices can pair; a new code
 does not end the earlier ones. Five wrong codes in a row end every open code.
 Desktops with a window can also create codes from Settings → Remote.
 
-A new device may only watch. Without a window there is no Settings page to
-grant typing or opening tabs, so edit the device store while the service is
-stopped: in `~/.local/share/app.crynta.terax/remote-devices.json`, set the
-device's `"grant": {"input": true, "tabs": true, "app": true}`, then start it
-again. `app` lets the device open the full app at `/app/`.
+A device that pairs gets full access at once: typing, opening tabs, and the
+full app at `/app/` (`"grant": {"input": true, "tabs": true, "app": true}`).
+Devices paired before that keep what they had. To narrow or widen one without
+a window, edit `~/.local/share/app.crynta.terax/remote-devices.json` while the
+service is stopped, then start it again.
 
 ```sh
 terax --remote-serve --bind tailscale --port 7681

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use super::app::policy::CommandClass;
-use super::devices::{Caller, DeviceStore, Pairing};
+use super::devices::{Caller, DeviceStore, Grant, Pairing};
 use super::http_rules::{
     self, cookie, is_cross_site, remote_header_present, same_origin, HostPolicy, DEVICE_COOKIE,
 };
@@ -597,7 +597,10 @@ async fn pair(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
     if let Err(error) = deps.pairing.consume(&pairing.code) {
         return secure(text(StatusCode::FORBIDDEN, error.message()));
     }
-    let (info, token) = deps.devices.add(name);
+    let (mut info, token) = deps.devices.add(name);
+    // The user chose full access for every new pairing; the desktop can narrow it.
+    info.grant = Grant::ALL;
+    deps.devices.update(&info.id, info.grant);
     let mut response = secure(json(StatusCode::OK, &info));
     let cookie = cookie_header(&token, deps.https);
     if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -1121,6 +1124,11 @@ mod tests {
         );
         assert!(me.starts_with("HTTP/1.1 200"), "{me}");
         assert!(me.contains("\"phone\""));
+        // A new pairing gets full access at once (the user's choice).
+        assert!(
+            me.contains("\"grant\":{\"app\":true,\"input\":true,\"tabs\":true}"),
+            "{me}"
+        );
 
         // The same code cannot pair twice.
         let again = post(port, &host, "/api/pair", &[], &cookie);
