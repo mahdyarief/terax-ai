@@ -2,8 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  attentionCount,
   groupBySpace,
   needsCloseConfirm,
+  newlyWaiting,
   pickCurrent,
   shortCwd,
   TabRow,
@@ -111,5 +113,38 @@ describe("tabKey and pickCurrent", () => {
     expect(pickCurrent([first, second], "sp:5")).toBe(first);
     expect(pickCurrent([], "sp:5")).toBeNull();
     expect(pickCurrent([first], null)).toBe(first);
+  });
+});
+
+describe("attention", () => {
+  it("counts waiting agents and puts their group first", () => {
+    const groups = groupBySpace([
+      tab({ id: 1, spaceId: "a", spaceName: "web" }),
+      tab({
+        id: 2,
+        spaceId: "b",
+        spaceName: "api",
+        agent: { kind: "claude", state: "attention" },
+      }),
+    ]);
+    expect(groups.map((group) => group.label)).toEqual(["api", "web"]);
+    expect(attentionCount(groups[0]?.tabs ?? [])).toBe(1);
+    expect(attentionCount(groups[1]?.tabs ?? [])).toBe(0);
+  });
+
+  it("notifies once per transition, not per snapshot", () => {
+    const working = tab({
+      id: 1,
+      spaceId: "a",
+      agent: { kind: "claude", state: "working" },
+    });
+    const waiting = tab({
+      id: 1,
+      spaceId: "a",
+      agent: { kind: "claude", state: "attention" },
+    });
+    expect(newlyWaiting([], [waiting])).toHaveLength(1);
+    expect(newlyWaiting([working], [waiting])).toHaveLength(1);
+    expect(newlyWaiting([waiting], [waiting])).toHaveLength(0);
   });
 });

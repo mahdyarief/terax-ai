@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { requestTabAction, type Device, type Grant } from "./api";
 import {
   activePane,
@@ -35,7 +35,41 @@ export type Group = {
   tabs: RemoteTab[];
 };
 
-/** Tabs of every window, grouped by space, in name order. */
+/** The tabs whose agent is waiting on a person. */
+export function waitingTabs(tabs: readonly RemoteTab[]): RemoteTab[] {
+  return tabs.filter((tab) => tab.agent?.state === "attention");
+}
+
+export function attentionCount(tabs: readonly RemoteTab[]): number {
+  return waitingTabs(tabs).length;
+}
+
+/** Tabs that started waiting between two snapshots, so one is not notified twice. */
+export function newlyWaiting(
+  previous: readonly RemoteTab[],
+  next: readonly RemoteTab[],
+): RemoteTab[] {
+  const before = new Map(previous.map((tab) => [tabKey(tab), tab.agent?.state]));
+  return next.filter(
+    (tab) =>
+      tab.agent?.state === "attention" &&
+      before.get(tabKey(tab)) !== "attention",
+  );
+}
+
+/**
+ * The notification API needs a secure context: over plain HTTP on a Tailscale
+ * address it does not exist, so the toggle is hidden there.
+ */
+export function notificationsSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.isSecureContext &&
+    "Notification" in window
+  );
+}
+
+/** Tabs of every window, grouped by space; groups with a waiting agent first. */
 export function groupBySpace(tabs: readonly RemoteTab[]): Group[] {
   const groups = new Map<string, Group>();
   for (const tab of tabs) {
@@ -52,8 +86,12 @@ export function groupBySpace(tabs: readonly RemoteTab[]): Group[] {
     group.tabs.push(tab);
     groups.set(key, group);
   }
-  return [...groups.values()].sort((left, right) =>
-    left.label.localeCompare(right.label),
+  const waitingFirst = (group: Group) =>
+    group.tabs.some((tab) => tab.agent?.state === "attention") ? 0 : 1;
+  return [...groups.values()].sort(
+    (left, right) =>
+      waitingFirst(left) - waitingFirst(right) ||
+      left.label.localeCompare(right.label),
   );
 }
 
@@ -281,7 +319,15 @@ function TabList({
         <section key={group.key}>
           <div className="flex items-start gap-1 px-2 pb-1">
             <div className="min-w-0 flex-1">
-              <h2 className="truncate text-xs font-semibold">{group.label}</h2>
+              <h2 className="flex items-center gap-1 text-xs font-semibold">
+                {attentionCount(group.tabs) > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className="terax-attention-pulse size-1.5 shrink-0 rounded-full bg-amber-500"
+                  />
+                ) : null}
+                <span className="truncate">{group.label}</span>
+              </h2>
               <p className="truncate text-[10px] text-muted-foreground">
                 {[
                   group.label === group.workspace ? null : group.workspace,
@@ -411,6 +457,9 @@ export default function RemoteApp({ device }: { device: Device }) {
   const [drawer, setDrawer] = useState(false);
   const [typing, setTyping] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notifyOn, setNotifyOn] = useState(false);
+  const [notifyBlocked, setNotifyBlocked] = useState(false);
+  const previousTabs = useRef<readonly RemoteTab[]>([]);
   const manageTabs = device.grant.tabs;
 
   const act = (action: Parameters<typeof requestTabAction>[0]) => {
@@ -442,12 +491,57 @@ export default function RemoteApp({ device }: { device: Device }) {
       )) ||
     (current ? activePane(current) : null);
   const ptyId = pane?.ptyId ?? null;
+  const waiting = waitingTabs(terminals);
+  const waitingElsewhere = waiting.some((tab) => tabKey(tab) !== key);
 
   const select = (tab: RemoteTab) => {
     const next = tabKey(tab);
     setSelectedKey(next);
     saveSelection(next);
     setDrawer(false);
+  };
+
+  // A background browser tab shows how many agents are waiting.
+  useEffect(() => {
+    document.title = waiting.length > 0 ? `(${waiting.length}) Terax` : "Terax";
+  }, [waiting.length]);
+
+  // One notification per agent that starts waiting, never per snapshot.
+  useEffect(() => {
+    const next = snapshot?.tabs ?? [];
+    const fresh = newlyWaiting(previousTabs.current, next);
+    previousTabs.current = next;
+    if (
+      !notifyOn ||
+      !notificationsSupported() ||
+      document.visibilityState !== "hidden"
+    ) {
+      return;
+    }
+    for (const tab of fresh) {
+      try {
+        new Notification(tab.title, {
+          body: `${tab.spaceName ?? "A space"} needs you`,
+          tag: tabKey(tab),
+        });
+      } catch {
+        // Refused: the in-page pill and the title still say it is waiting.
+      }
+    }
+  }, [snapshot, notifyOn]);
+
+  const toggleNotifications = async () => {
+    if (notifyOn) {
+      setNotifyOn(false);
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === "granted") setNotifyOn(true);
+      else setNotifyBlocked(true);
+    } catch {
+      setNotifyBlocked(true);
+    }
   };
 
   const list = (
@@ -498,6 +592,18 @@ export default function RemoteApp({ device }: { device: Device }) {
           ) : null}
           {current?.title ?? "Terax Remote"}
         </h1>
+        {waitingElsewhere ? (
+          <button
+            type="button"
+            onClick={() => {
+              const first = waiting.find((tab) => tabKey(tab) !== key);
+              if (first) select(first);
+            }}
+            className="terax-attention-pulse shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700"
+          >
+            {waiting.length} waiting
+          </button>
+        ) : null}
         <MonitorAppSwitch grant={device.grant} />
         {device.grant.input ? (
           <button
@@ -549,6 +655,25 @@ export default function RemoteApp({ device }: { device: Device }) {
               <p className="truncate border-b border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
                 {device.name}
               </p>
+              {notificationsSupported() ? (
+                <button
+                  type="button"
+                  onClick={toggleNotifications}
+                  aria-pressed={notifyOn}
+                  className="w-full border-b border-border/60 px-3 py-2 text-left text-[11px] text-muted-foreground hover:bg-accent"
+                >
+                  Notify me when an agent waits: {notifyOn ? "On" : "Off"}
+                </button>
+              ) : (
+                <p className="border-b border-border/60 px-3 py-2 text-[10px] text-muted-foreground">
+                  Turn on HTTPS in Settings → Remote for notifications.
+                </p>
+              )}
+              {notifyBlocked ? (
+                <p role="status" className="px-3 py-1 text-[10px] text-amber-600">
+                  The browser blocked notifications.
+                </p>
+              ) : null}
               {groups.length === 0 ? (
                 <p className="p-3 text-xs text-muted-foreground">
                   No terminal tabs yet.
