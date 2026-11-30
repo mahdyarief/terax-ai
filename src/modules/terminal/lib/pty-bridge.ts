@@ -46,6 +46,12 @@ export function ptyFetchCredentials(remote: boolean): RequestCredentials {
   return remote ? "same-origin" : "omit";
 }
 
+/** Native's answers for a lease that moved on or a terminal that is gone (`pty/mod.rs`). */
+function isLeaseRefusal(error: unknown): boolean {
+  const message = String(error);
+  return message.includes("not the active attachment") || message === "no session";
+}
+
 function tauriTransport(): PtyStreamTransport {
   const request = (
     path: string,
@@ -300,6 +306,10 @@ export async function openPty(
   receiver.start();
 
   let closed = false;
+  // A token and epoch never regain a lease (re-attach and rollback mint new
+  // ones and a new bridge), so once native refuses them every later resize
+  // would be refused too: a view left behind by a handoff stops asking.
+  let leaseGone = false;
   const headers = {
     "x-pty-id": String(sessionId),
     "x-pty-token": attachToken ?? "0",
@@ -320,14 +330,19 @@ export async function openPty(
         typeof data === "string" ? textEncoder.encode(data) : data,
         { headers },
       ),
-    resize: (c, r) =>
-      invoke("pty_resize", {
+    resize: (c, r) => {
+      if (leaseGone) return Promise.resolve();
+      return invoke<void>("pty_resize", {
         id: sessionId,
         cols: c,
         rows: r,
         token: Number(attachToken ?? "0"),
         epoch: Number(attachEpoch),
-      }),
+      }).catch((error: unknown) => {
+        if (!isLeaseRefusal(error)) throw error;
+        leaseGone = true;
+      });
+    },
     setColors: (next) =>
       closed
         ? Promise.resolve()

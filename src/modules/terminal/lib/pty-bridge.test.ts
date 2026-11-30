@@ -398,6 +398,21 @@ describe("PTY bridge over the multiplexed stream", () => {
     });
   });
 
+  it("stops resizing once native refuses its lease, and still reports other failures", async () => {
+    const { openPty } = await load();
+    nativeInvoke();
+    const session = await openPty(80, 24, { onData: vi.fn() });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockRejectedValueOnce("disk on fire");
+    await expect(session.resize(90, 30)).rejects.toBe("disk on fire");
+    mocks.invoke.mockRejectedValueOnce("pty_resize: not the active attachment");
+    await expect(session.resize(91, 30)).resolves.toBeUndefined();
+    await session.resize(92, 30);
+    await session.resize(93, 30);
+    const resizes = mocks.invoke.mock.calls.filter(([c]) => c === "pty_resize");
+    expect(resizes).toHaveLength(2);
+  });
+
   it("asks native to resync with its own lease, keeping the PTY", async () => {
     const { openPty } = await load();
     nativeInvoke();
