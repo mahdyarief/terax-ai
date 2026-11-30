@@ -1,5 +1,12 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { groupBySpace, shortCwd } from "./RemoteApp";
+import {
+  groupBySpace,
+  needsCloseConfirm,
+  shortCwd,
+  TabRow,
+} from "./RemoteApp";
 import type { RemoteTab } from "./tabs";
 
 const tab = (over: Partial<RemoteTab>): RemoteTab => ({
@@ -32,5 +39,46 @@ describe("shortCwd", () => {
     expect(shortCwd("/home/dy/code/terax-ai")).toBe("…/code/terax-ai");
     expect(shortCwd("/home")).toBe("/home");
     expect(shortCwd(undefined)).toBeNull();
+  });
+});
+
+describe("needsCloseConfirm", () => {
+  it("asks only when an agent is working or waiting", () => {
+    expect(needsCloseConfirm(tab({ agent: { kind: "claude", state: "working" } }))).toBe(true);
+    expect(needsCloseConfirm(tab({ agent: { kind: "claude", state: "attention" } }))).toBe(true);
+    expect(needsCloseConfirm(tab({ agent: { kind: "claude", state: "idle" } }))).toBe(false);
+    expect(needsCloseConfirm(tab({ agent: { kind: "claude", state: "finished" } }))).toBe(false);
+    expect(needsCloseConfirm(tab({ agent: null }))).toBe(false);
+  });
+});
+
+describe("TabRow", () => {
+  const row = (over: Partial<RemoteTab>, confirming: boolean) =>
+    renderToStaticMarkup(
+      createElement(TabRow, {
+        tab: tab(over),
+        active: false,
+        confirming,
+        onSelect: () => {},
+        onAskClose: () => {},
+        onClose: () => {},
+        onCancel: () => {},
+      }),
+    );
+
+  it("shows both answers while a busy row is confirming", () => {
+    const markup = row(
+      { agent: { kind: "claude", state: "working" } },
+      true,
+    );
+    expect(markup).toContain("Close?");
+    expect(markup).toContain(">Close<");
+    expect(markup).toContain(">Cancel<");
+  });
+
+  it("keeps the plain × until asked", () => {
+    const markup = row({}, false);
+    expect(markup).not.toContain("Close?");
+    expect(markup).toContain("×");
   });
 });

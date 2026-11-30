@@ -65,6 +65,11 @@ export function shortCwd(cwd: string | undefined): string | null {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
+/** A tab whose agent is working or waiting on a person: closing it loses work. */
+export function needsCloseConfirm(tab: RemoteTab): boolean {
+  return tab.agent?.state === "working" || tab.agent?.state === "attention";
+}
+
 function AgentChip({ tab }: { tab: RemoteTab }) {
   if (!tab.agent?.state) return null;
   return (
@@ -104,20 +109,29 @@ function TabDetails({ tab }: { tab: RemoteTab }) {
   );
 }
 
-function TabButton({
+/** One row of the list. Pure: whether it asks first is the wrapper's state. */
+export function TabRow({
   tab,
   active,
+  confirming,
   onSelect,
+  onAskClose,
   onClose,
+  onCancel,
 }: {
   tab: RemoteTab;
   active: boolean;
+  confirming: boolean;
   onSelect: () => void;
+  /** The ×: asks, or closes at once for an idle tab. */
+  onAskClose: (() => void) | null;
+  /** The confirmed Close. */
   onClose: (() => void) | null;
+  onCancel: () => void;
 }) {
   return (
     <div
-      className={`flex w-full items-center gap-2 rounded pr-1 text-xs ${
+      className={`flex w-full items-stretch gap-2 rounded pr-1 text-xs ${
         active ? "bg-accent text-accent-foreground" : "hover:bg-accent/50"
       }`}
     >
@@ -132,18 +146,77 @@ function TabButton({
         </span>
         <AgentChip tab={tab} />
       </button>
-      {onClose ? (
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={`Close ${tab.title}`}
-          data-remote-touch-target=""
-          className="rounded px-1.5 py-1 text-muted-foreground hover:bg-background hover:text-foreground"
-        >
-          ×
-        </button>
+      {onAskClose ? (
+        confirming ? (
+          <span className="flex shrink-0 items-center gap-0.5 text-[10px]">
+            <span className="pr-0.5 text-muted-foreground">Close?</span>
+            <button
+              type="button"
+              onClick={onClose ?? onCancel}
+              aria-label={`Close ${tab.title}`}
+              data-remote-touch-target=""
+              className="rounded px-1.5 font-medium text-destructive hover:bg-background"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              data-remote-touch-target=""
+              className="rounded px-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
+            >
+              Cancel
+            </button>
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={onAskClose}
+            aria-label={`Close ${tab.title}`}
+            data-remote-touch-target=""
+            className="rounded px-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
+          >
+            ×
+          </button>
+        )
       ) : null}
     </div>
+  );
+}
+
+/** The row with its own confirm step: the list stays as it was. */
+function TabButton({
+  tab,
+  active,
+  onSelect,
+  onClose,
+}: {
+  tab: RemoteTab;
+  active: boolean;
+  onSelect: () => void;
+  onClose: (() => void) | null;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <TabRow
+      tab={tab}
+      active={active}
+      confirming={confirming}
+      onSelect={() => {
+        setConfirming(false);
+        onSelect();
+      }}
+      onAskClose={
+        onClose
+          ? () => {
+              if (needsCloseConfirm(tab)) setConfirming(true);
+              else onClose();
+            }
+          : null
+      }
+      onClose={onClose}
+      onCancel={() => setConfirming(false)}
+    />
   );
 }
 
