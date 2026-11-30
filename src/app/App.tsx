@@ -98,7 +98,10 @@ import {
   useSpaces,
   useSpacesBoot,
 } from "@/modules/spaces";
-import { setBringSpaceToWindowHandler } from "@/modules/spaces/lib/bringBack";
+import {
+  bringSpaceToWindow,
+  setBringSpaceToWindowHandler,
+} from "@/modules/spaces/lib/bringBack";
 import { createRemoteSpacesPlanner } from "@/modules/spaces/lib/remoteSpaces";
 import { selectHostedSpaces } from "@/modules/spaces/lib/useSpaces";
 import {
@@ -126,6 +129,7 @@ import {
 } from "@/modules/spaces/lib/rescue";
 import { createAttachWaiter } from "@/modules/spaces/lib/attachWaiter";
 import {
+  isRemoteWindowLabel,
   isSpaceWindow,
   pickHandoffFallback,
   planSpaceHandoff,
@@ -2192,6 +2196,27 @@ export default function App() {
                 // browser session stay open.
                 if (outcome === "moved" && isSpaceWindow(windowLabel)) {
                   await getCurrentWindow().destroy();
+                }
+                // Another browser took the space: this one pauses it rather
+                // than taking it straight back, which would fight that device.
+                if (
+                  outcome === "moved" &&
+                  isRemoteWindowLabel(windowLabel) &&
+                  isRemoteWindowLabel(toWindow)
+                ) {
+                  const name =
+                    useSpaces.getState().spaces.find((s) => s.id === spaceId)
+                      ?.name ?? "This space";
+                  toast(`${name} is open on another device`, {
+                    id: `space-elsewhere-${spaceId}`,
+                    duration: Number.POSITIVE_INFINITY,
+                    description:
+                      "Paused here so the two don't clash. Its terminals keep running there.",
+                    action: {
+                      label: "Open here",
+                      onClick: () => bringSpaceToWindow(spaceId),
+                    },
+                  });
                 }
               } catch (e) {
                 console.error("[terax] reclaim handoff failed:", e);

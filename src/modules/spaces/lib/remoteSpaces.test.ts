@@ -96,6 +96,27 @@ describe("planRemoteSpaces", () => {
     ).toEqual({ kind: "reclaim", spaceIds: ["mine", "default"] });
   });
 
+  it("never takes a space parked in main for another device", () => {
+    const parked = { ...space("theirs", "main"), returnTo: "remote-ffff" };
+    const returning = { ...space("mine", "main"), returnTo: label };
+    expect(
+      planRemoteSpaces({
+        spaces: [space("default", "main"), parked, returning],
+        windowLabel: label,
+        headless: true,
+        deviceName: "Laptop",
+      }),
+    ).toEqual({ kind: "reclaim", spaceIds: ["mine", "default"] });
+    expect(
+      planRemoteSpaces({
+        spaces: [parked],
+        windowLabel: label,
+        headless: true,
+        deviceName: "Laptop",
+      }),
+    ).toEqual({ kind: "create", name: "Laptop" });
+  });
+
   it("makes its own space when a headless main holds none", () => {
     expect(
       planRemoteSpaces({
@@ -150,6 +171,25 @@ describe("createRemoteSpacesPlanner", () => {
     expect(plan.plan([again])).toEqual({
       kind: "reclaim",
       spaceIds: ["mine"],
+    });
+  });
+
+  it("does not ask again after a move from a headless main rolled back", () => {
+    // The loop seen live: each rollback rewrote the registry, and a main space
+    // (no returnTo) was asked for again on every write, dozens a second.
+    const plan = createRemoteSpacesPlanner({
+      windowLabel: label,
+      headless: true,
+      deviceName: "Phone",
+    });
+    expect(plan.plan([space("default", "main")])).toEqual({
+      kind: "reclaim",
+      spaceIds: ["default"],
+    });
+    const rolledBack = { ...space("default", "main"), updatedAt: 1 };
+    expect(plan.plan([rolledBack])).toEqual({ kind: "none" });
+    expect(plan.plan([{ ...rolledBack, updatedAt: 2 }])).toEqual({
+      kind: "none",
     });
   });
 

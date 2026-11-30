@@ -26,6 +26,12 @@ export function planRemoteSpaces(
   input: RemoteSpacesInput & { spaces: SpaceMeta[] },
 ): RemoteSpacePlan {
   const { spaces, windowLabel, headless, deviceName } = input;
+  // Main's spaces a headless host hands out, except one parked there for
+  // another device (it left that device for the Monitor or a rescue, and goes
+  // back to it): two pages taking it would fight and roll the move back.
+  const freeInMain = (s: SpaceMeta) =>
+    (s.hostWindowLabel ?? "main") === "main" &&
+    (!s.returnTo || s.returnTo === windowLabel);
 
   // A space that left this device (a rescue or the Monitor switcher) comes
   // back first, wherever it is now. A headless host also takes main's other
@@ -35,7 +41,7 @@ export function planRemoteSpaces(
     const ids = new Set(returning.map((s) => s.id));
     if (headless) {
       for (const s of spaces) {
-        if ((s.hostWindowLabel ?? "main") === "main") ids.add(s.id);
+        if (freeInMain(s)) ids.add(s.id);
       }
     }
     return { kind: "reclaim", spaceIds: [...ids] };
@@ -43,9 +49,7 @@ export function planRemoteSpaces(
 
   if (selectHostedSpaces(spaces, windowLabel).length > 0) return { kind: "none" };
   if (headless) {
-    const fromMain = spaces
-      .filter((s) => (s.hostWindowLabel ?? "main") === "main")
-      .map((s) => s.id);
+    const fromMain = spaces.filter(freeInMain).map((s) => s.id);
     if (fromMain.length > 0) return { kind: "reclaim", spaceIds: fromMain };
   }
   return { kind: "create", name: deviceName ?? "Browser" };
@@ -58,9 +62,12 @@ export function planRemoteSpaces(
  * names this device), and a page that planned once would keep showing tabs
  * whose terminals now live elsewhere.
  *
- * Each space is asked for once: a reclaim that is still in flight is not
- * repeated, and a space is asked for again only after it left this device (or
- * stopped returning here). A page creates its own space only once.
+ * Each space is asked for once, until it arrives here: a reclaim in flight is
+ * not repeated, and one that failed (rolled back, or another device took the
+ * space) is not retried by itself, since every rollback changes the registry
+ * and would ask again in a loop. "Bring back" asks by hand. A space is asked
+ * for again only after it arrived and later left. A page creates its own
+ * space only once.
  */
 export function createRemoteSpacesPlanner(input: RemoteSpacesInput): {
   plan: (spaces: SpaceMeta[]) => RemoteSpacePlan;
@@ -73,7 +80,7 @@ export function createRemoteSpacesPlanner(input: RemoteSpacesInput): {
         const space = spaces.find((candidate) => candidate.id === id);
         const hostedHere =
           (space?.hostWindowLabel ?? "main") === input.windowLabel;
-        if (!space || hostedHere || space.returnTo !== input.windowLabel) {
+        if (!space || hostedHere) {
           requested.delete(id);
         }
       }
