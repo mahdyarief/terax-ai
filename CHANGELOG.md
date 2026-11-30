@@ -8,6 +8,19 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
+## 0.9.9-dy — 2026-11-30
+
+### Fixes
+
+- A PDF opens from a phone's browser: where the browser has no inline PDF
+  viewer, the editor shows the file with an Open PDF action instead of the
+  browser's blocked-content page.
+- Copy works on a phone: the copy command runs inside the tap that asked for
+  it, before the Clipboard API can spend the gesture, and a failed copy says
+  so instead of doing nothing.
+- A tap on a URL in a phone's terminal opens it, unless the program is reading
+  the mouse; the key row gained a Copy button for the selected text.
+
 ## 0.9.8-dy — 2026-11-30
 
 ### Terax in the browser
