@@ -12,7 +12,12 @@ use serde::Serialize;
 use super::policy::CommandClass;
 
 pub const RATE_WINDOW: Duration = Duration::from_secs(10);
-pub const RATE_MAX_CALLS: usize = 120;
+/// A runaway-loop guard, not an access control: the device already holds the
+/// app grant. It must sit well above normal use, because a refused call is
+/// retried for about 11 s while a handoff's ack is awaited for only 10 s. A
+/// booting page sends about 110 invokes, several spaces can move at once, and
+/// every keystroke is one invoke (a held key repeats about 30 times a second).
+pub const RATE_MAX_CALLS: usize = 600;
 
 /// Commands that finish a terminal handoff never wait behind the per-device
 /// budget. A booting `/app` sends about 110 invokes, so a reclaim right after

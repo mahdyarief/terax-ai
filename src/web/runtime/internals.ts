@@ -126,8 +126,8 @@ export function createTauriInternals(options: {
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   /**
-   * The server allows each device RATE_MAX_CALLS invokes per 10 s window, and
-   * a booting page already sends ~110. A command it refuses does not count
+   * The server allows each device RATE_MAX_CALLS invokes per 10 s window
+   * (600, far above a booting page's ~110). A command it refuses does not count
    * against the window, so retrying lets it through once older calls age out
    * instead of silently dropping a registry write or an event. Only the rate
    * limit is retried (not "too many sessions"), and for a little over one
