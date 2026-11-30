@@ -89,6 +89,7 @@ function TabButton({
           type="button"
           onClick={onClose}
           aria-label={`Close ${tab.title}`}
+          data-remote-touch-target=""
           className="rounded px-1.5 py-1 text-muted-foreground hover:bg-background hover:text-foreground"
         >
           ×
@@ -182,13 +183,52 @@ function PanePicker({
  * The paired view: every window's tabs, grouped by workspace, and the selected
  * terminal. On a phone the list is a drawer.
  */
-/** The monitor is the light view; a device with full app access can switch. */
-export function FullAppLink({ grant }: { grant: Grant }) {
-  if (!grant.app) return null;
+/**
+ * The monitor is the light view; a device with full app access can switch.
+ * The pill matches the app's own ModeSwitcher, so the same control sits in
+ * the same corner on both pages.
+ */
+export function MonitorAppSwitch({ grant }: { grant: Grant }) {
+  const [hint, setHint] = useState(false);
   return (
-    <a href="/app/" className="shrink-0 rounded px-2 py-1 text-xs hover:bg-accent">
-      Open full app
-    </a>
+    <nav
+      aria-label="View"
+      className="relative flex shrink-0 items-center rounded-full bg-muted/60 p-0.5 text-[11px]"
+    >
+      <span
+        aria-current="page"
+        className="rounded-full bg-background px-2 py-0.5 font-medium text-foreground shadow-xs"
+      >
+        Monitor
+      </span>
+      {grant.app ? (
+        <a
+          href="/app/"
+          className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+        >
+          App
+        </a>
+      ) : (
+        <button
+          type="button"
+          aria-disabled="true"
+          aria-expanded={hint}
+          title="Allow App for this device on the desktop"
+          onClick={() => setHint((open) => !open)}
+          className="rounded-full px-2 py-0.5 text-muted-foreground/60"
+        >
+          App
+        </button>
+      )}
+      {hint ? (
+        <span
+          role="status"
+          className="absolute top-full right-0 z-20 mt-1 max-w-56 rounded-md border bg-card px-2 py-1 text-[10px] whitespace-normal text-muted-foreground shadow-sm"
+        >
+          Allow App for this device on the desktop.
+        </span>
+      ) : null}
+    </nav>
   );
 }
 
@@ -261,8 +301,15 @@ export default function RemoteApp({ device }: { device: Device }) {
   );
 
   return (
-    <main className="flex h-dvh flex-col bg-background text-foreground">
-      <header className="flex items-center gap-2 border-b border-border px-3 py-2">
+    <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      <header
+        className="flex min-w-0 items-center gap-2 overflow-hidden border-b border-border px-3 py-2"
+        style={{
+          paddingTop: "max(0.5rem, env(safe-area-inset-top))",
+          paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
+          paddingRight: "max(0.75rem, env(safe-area-inset-right))",
+        }}
+      >
         <button
           type="button"
           onClick={() => setDrawer((open) => !open)}
@@ -274,6 +321,7 @@ export default function RemoteApp({ device }: { device: Device }) {
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">
           {current?.title ?? "Terax Remote"}
         </h1>
+        <MonitorAppSwitch grant={device.grant} />
         {device.grant.input ? (
           <button
             type="button"
@@ -286,8 +334,7 @@ export default function RemoteApp({ device }: { device: Device }) {
             {typing ? "Typing" : "Type"}
           </button>
         ) : null}
-        <FullAppLink grant={device.grant} />
-        <span className="shrink-0 text-xs text-muted-foreground">
+        <span className="hidden max-w-40 shrink-0 truncate text-xs text-muted-foreground sm:inline">
           {device.name}
         </span>
       </header>
@@ -316,7 +363,15 @@ export default function RemoteApp({ device }: { device: Device }) {
 
         {drawer ? (
           <div className="absolute inset-0 z-20 flex md:hidden">
-            <div className="w-72 overflow-y-auto border-r border-border bg-card">
+            <div
+              className="w-[85vw] max-w-72 overflow-y-auto border-r border-border bg-card"
+              style={{
+                paddingLeft: "env(safe-area-inset-left)",
+              }}
+            >
+              <p className="truncate border-b border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
+                {device.name}
+              </p>
               {groups.length === 0 ? (
                 <p className="p-3 text-xs text-muted-foreground">
                   No terminal tabs yet.

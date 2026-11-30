@@ -50,7 +50,10 @@ export function TypingBar({
   };
 
   return (
-    <div className="border-t border-border bg-card">
+    <div
+      className="border-t border-border bg-card"
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+    >
       <div className="flex flex-wrap items-center gap-1 p-1">
         {ROW.map(({ key, label }) => (
           <button

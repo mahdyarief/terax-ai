@@ -305,12 +305,16 @@ export function RemoteTerminal({
         />
       ) : null}
 
-      <div className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs">
+      <div
+        className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
+        style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
+      >
         <button
           type="button"
           onClick={() => setZoom((value) => Math.max(0.25, value - 0.1))}
           className="rounded px-2 py-1 hover:bg-accent"
           aria-label="Zoom out"
+          data-remote-touch-target=""
         >
           −
         </button>
@@ -318,6 +322,7 @@ export function RemoteTerminal({
           type="button"
           onClick={() => setZoom(1)}
           className="rounded px-2 py-1 tabular-nums hover:bg-accent"
+          data-remote-touch-target=""
         >
           {Math.round(zoom * 100)}%
         </button>
@@ -326,6 +331,7 @@ export function RemoteTerminal({
           onClick={() => setZoom((value) => Math.min(4, value + 0.1))}
           className="rounded px-2 py-1 hover:bg-accent"
           aria-label="Zoom in"
+          data-remote-touch-target=""
         >
           +
         </button>

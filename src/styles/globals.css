@@ -165,6 +165,14 @@
     }
 }
 
+/* The remote monitor's small controls need a thumb-sized hit area. */
+@media (pointer: coarse) {
+  [data-remote-touch-target] {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
+
 :root {
   --terminal-background: var(--background);
   --terminal-foreground: var(--foreground);
