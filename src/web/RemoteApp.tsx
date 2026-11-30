@@ -544,6 +544,13 @@ export default function RemoteApp({ device }: { device: Device }) {
     }
   };
 
+  // An error is a transient banner, not a state a later action must clear.
+  useEffect(() => {
+    if (!actionError) return;
+    const timer = setTimeout(() => setActionError(null), 6_000);
+    return () => clearTimeout(timer);
+  }, [actionError]);
+
   const list = (
     <TabList
       groups={groups}
@@ -584,6 +591,16 @@ export default function RemoteApp({ device }: { device: Device }) {
         >
           Tabs
         </button>
+        <span
+          role="status"
+          aria-label={`Connection: ${status}`}
+          title={`Connection: ${status}`}
+          className={`size-1.5 shrink-0 rounded-full ${
+            status === "live"
+              ? "bg-emerald-500"
+              : "animate-pulse bg-amber-500"
+          }`}
+        />
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">
           {current?.spaceName ? (
             <span className="font-normal text-muted-foreground">
@@ -609,10 +626,11 @@ export default function RemoteApp({ device }: { device: Device }) {
           <button
             type="button"
             onClick={() => setTyping((on) => !on)}
+            disabled={status !== "live"}
             aria-pressed={typing}
             className={`shrink-0 rounded px-2 py-1 text-xs ${
               typing ? "bg-primary text-primary-foreground" : "hover:bg-accent"
-            }`}
+            } disabled:opacity-50`}
           >
             {typing ? "Typing" : "Type"}
           </button>
@@ -625,9 +643,17 @@ export default function RemoteApp({ device }: { device: Device }) {
       {actionError ? (
         <p
           role="alert"
-          className="bg-destructive/10 px-3 py-1 text-xs text-destructive"
+          className="flex items-center gap-2 bg-destructive/10 px-3 py-1 text-xs text-destructive"
         >
-          {actionError}
+          <span className="min-w-0 flex-1">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="Dismiss error"
+            className="shrink-0 px-1"
+          >
+            ×
+          </button>
         </p>
       ) : null}
 
