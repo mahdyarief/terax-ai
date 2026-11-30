@@ -100,7 +100,7 @@ fn a_typescript_file_and_a_folder_download_from_the_server() {
     assert_eq!(read.bytes, b"export {};\n");
 
     let folder = r.at("src");
-    let info = grant(&r, &[folder.clone()]).unwrap();
+    let info = grant(&r, std::slice::from_ref(&folder)).unwrap();
     assert_eq!(info.kind, DownloadKind::Zip);
     assert_eq!(info.name, "src.zip");
 
