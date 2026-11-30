@@ -4,6 +4,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
+import { useNarrowViewport } from "@/lib/useNarrowViewport";
 import { useChatStore } from "@/modules/ai";
 import { AgentStatusPill } from "@/modules/ai/components/AgentStatusPill";
 import {
@@ -65,10 +66,15 @@ export function StatusBar({
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const showResources = usePreferencesStore((s) => s.statusBarResourceUsage);
+  // On a phone the right group keeps its controls but drops their words.
+  const narrow = useNarrowViewport();
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+    <footer
+      className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]"
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <RemoteStatusItems />
         <CwdBreadcrumb cwd={cwd} filePath={filePath} home={home} onCd={onCd} />
@@ -103,13 +109,14 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        {showResources ? <ResourceUsagePill /> : null}
+        {/* The switcher goes first and never yields space to the others. */}
         {isRemoteRuntime() ? <ModeSwitcher /> : <RemoteAccessPill />}
-        <AgentStatusPill onClick={onOpenMini} />
+        {showResources ? <ResourceUsagePill compact={narrow} /> : null}
+        <AgentStatusPill onClick={onOpenMini} compact={narrow} />
         {panelOpen && hasComposer ? (
           <AiStatusBarControls />
         ) : (
-          <AiOpenButton onOpen={onOpenAi} />
+          <AiOpenButton onOpen={onOpenAi} compact={narrow} />
         )}
       </div>
     </footer>

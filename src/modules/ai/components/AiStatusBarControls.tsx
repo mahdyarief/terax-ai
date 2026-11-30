@@ -78,7 +78,14 @@ const PROVIDER_ICON = {
   ollama: ServerStack01Icon,
 } as const satisfies Record<ProviderId, typeof ChatGptIcon>;
 
-export function AiOpenButton({ onOpen }: { onOpen: () => void }) {
+export function AiOpenButton({
+  onOpen,
+  compact = false,
+}: {
+  onOpen: () => void;
+  /** A phone: the icon only, without the shortcut hint. */
+  compact?: boolean;
+}) {
   const hint = useShortcutHint("ai.toggle");
   return (
     <button
@@ -90,9 +97,16 @@ export function AiOpenButton({ onOpen }: { onOpen: () => void }) {
         "animate-in slide-in-from-top-2 duration-200 ease-out",
       )}
       title="Open AI agent"
+      aria-label={compact ? "Open AI agent" : undefined}
     >
-      <span>Open AI agent</span>
-      <Kbd className="h-4 min-w-4 px-1">{hint}</Kbd>
+      {compact ? (
+        <HugeiconsIcon icon={BrainIcon} size={13} strokeWidth={1.8} />
+      ) : (
+        <>
+          <span>Open AI agent</span>
+          <Kbd className="h-4 min-w-4 px-1">{hint}</Kbd>
+        </>
+      )}
     </button>
   );
 }

@@ -3067,7 +3067,7 @@ export default function App() {
             />
           </Suspense>
         )}
-        <div className="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
+        <div className="app-shell-height relative flex flex-col overflow-hidden bg-frame text-foreground">
           {!zenMode && (
             <Header
               tabs={spaceTabs}

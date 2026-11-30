@@ -205,6 +205,7 @@ export function ResourceUsageView({
   folder = null,
   folderSize = null,
   folderNote = null,
+  compact = false,
   open,
   onOpenChange,
 }: {
@@ -214,6 +215,8 @@ export function ResourceUsageView({
   folderSize?: FolderSizeState | null;
   /** Why the folder's storage isn't shown (an SSH workspace). */
   folderNote?: string | null;
+  /** A phone: the icon only, the figures stay in the card. */
+  compact?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -231,17 +234,21 @@ export function ResourceUsageView({
           className="flex shrink-0 cursor-default items-center gap-2 tabular-nums text-muted-foreground"
         >
           <HugeiconsIcon icon={DashboardSpeed01Icon} size={12} strokeWidth={2} />
-          <span className={cn(shown.cpu.level === "busy" && BUSY_TEXT)}>
-            {shown.cpu.label}
-          </span>
-          <span className={cn(shown.memory.level === "busy" && BUSY_TEXT)}>
-            {shown.memory.label}
-          </span>
-          {barShown ? (
-            <span className={cn(barShown.level === "busy" && BUSY_TEXT)}>
-              {barShown.label}
-            </span>
-          ) : null}
+          {compact ? null : (
+            <>
+              <span className={cn(shown.cpu.level === "busy" && BUSY_TEXT)}>
+                {shown.cpu.label}
+              </span>
+              <span className={cn(shown.memory.level === "busy" && BUSY_TEXT)}>
+                {shown.memory.label}
+              </span>
+              {barShown ? (
+                <span className={cn(barShown.level === "busy" && BUSY_TEXT)}>
+                  {barShown.label}
+                </span>
+              ) : null}
+            </>
+          )}
         </span>
       </TooltipTrigger>
       <TooltipContent
@@ -307,7 +314,7 @@ export function ResourceUsageView({
  * the relay, so it is the host's, not the browser's. It polls only while the
  * window is visible, and hides itself when the host cannot report.
  */
-export function ResourceUsagePill() {
+export function ResourceUsagePill({ compact = false }: { compact?: boolean }) {
   const [usage, setUsage] = useState<ResourceUsage | null>(null);
   const [open, setOpen] = useState(false);
   const explorerFolder = useExplorerFolder((s) => s.folder);
@@ -374,6 +381,7 @@ export function ResourceUsagePill() {
       folder={folder}
       folderSize={folderSize}
       folderNote={folderNote}
+      compact={compact}
       open={open}
       onOpenChange={setOpen}
     />

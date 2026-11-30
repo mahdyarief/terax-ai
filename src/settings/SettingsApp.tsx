@@ -149,7 +149,7 @@ export function SettingsApp({
   }, []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
+    <div className="app-shell-height flex flex-col overflow-hidden bg-background text-foreground select-none">
       <header
         data-tauri-drag-region
         className={`flex h-11 shrink-0 items-center border-b border-border/60 bg-card/60 ${

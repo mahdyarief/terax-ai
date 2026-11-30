@@ -156,6 +156,8 @@
     @apply bg-background text-foreground;
     margin: 0;
     overflow: hidden;
+    /* A phone must not rubber-band the whole app under a swipe. */
+    overscroll-behavior: none;
     }
   html, body, #root {
     height: 100%;
@@ -163,6 +165,13 @@
   html {
     @apply font-sans;
     }
+}
+
+/* Phone browsers: 100vh hides under the URL bar, 100dvh does not. The vh line
+   stays first as the fallback for browsers that do not know dvh. */
+.app-shell-height {
+  height: 100vh;
+  height: 100dvh;
 }
 
 /* The remote monitor's small controls need a thumb-sized hit area. */
