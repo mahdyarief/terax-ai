@@ -110,6 +110,7 @@ import {
 } from "@/modules/spaces/lib/spaceTransfers";
 import {
   applyHostChanged,
+  answersReclaim,
   reclaimHost,
   shouldAnswerWindowReady,
   SPACE_RECLAIM_REQUEST_EVENT,
@@ -2179,9 +2180,12 @@ export default function App() {
               .getState()
               .spaces.find((s) => s.id === spaceId)?.hostWindowLabel;
             if (
-              windowLabel !== spaceWindowLabel(spaceId) &&
-              windowLabel !== "main" &&
-              host !== windowLabel
+              !answersReclaim({
+                windowLabel,
+                spaceWindow: spaceWindowLabel(spaceId),
+                host,
+                hasTabs: tabsRef.current.some((t) => t.spaceId === spaceId),
+              })
             ) {
               return;
             }
@@ -2692,8 +2696,20 @@ export default function App() {
       });
       void (async () => {
         try {
-          await waitForWindowReady(host);
-          await emitTo(host, SPACE_RECLAIM_REQUEST_EVENT, {
+          // This window's registry can be stale (another device took the
+          // space since); a source persists the new host before it
+          // broadcasts, so ask the host on disk, not a window that no longer
+          // has the tabs and could only roll the move back.
+          const { loadAll } = await import("@/modules/spaces/lib/store");
+          const onDisk = (await loadAll()).spaces.find((s) => s.id === spaceId);
+          const target = onDisk ? reclaimHost(onDisk, windowLabel) : host;
+          if (target === null) {
+            useSpaceTransfers.getState().end(spaceId);
+            toast.dismiss(toastId);
+            return;
+          }
+          await waitForWindowReady(target);
+          await emitTo(target, SPACE_RECLAIM_REQUEST_EVENT, {
             spaceId,
             toWindow: windowLabel,
             handoffId: nextHandoffId(),

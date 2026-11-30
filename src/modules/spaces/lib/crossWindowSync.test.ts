@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  answersReclaim,
   applyHostChanged,
   type HostChangedPayload,
   reclaimHost,
@@ -119,5 +120,27 @@ describe("reclaimHost", () => {
 
   it("returns null for an unknown space", () => {
     expect(reclaimHost(undefined, "main")).toBeNull();
+  });
+});
+
+describe("answersReclaim", () => {
+  const base = { spaceWindow: "space-s1", hasTabs: false };
+
+  it("main answers for its own or legacy spaces, and while it holds the tabs", () => {
+    expect(answersReclaim({ ...base, windowLabel: "main", host: "main" })).toBe(true);
+    expect(answersReclaim({ ...base, windowLabel: "main", host: undefined })).toBe(true);
+    expect(
+      answersReclaim({ ...base, windowLabel: "main", host: "remote-b", hasTabs: true }),
+    ).toBe(true);
+  });
+
+  it("main stays out of a space another device took", () => {
+    expect(answersReclaim({ ...base, windowLabel: "main", host: "remote-b" })).toBe(false);
+  });
+
+  it("the host and the space's own window answer; other browsers do not", () => {
+    expect(answersReclaim({ ...base, windowLabel: "remote-b", host: "remote-b" })).toBe(true);
+    expect(answersReclaim({ ...base, windowLabel: "space-s1", host: "main" })).toBe(true);
+    expect(answersReclaim({ ...base, windowLabel: "remote-c", host: "remote-b" })).toBe(false);
   });
 });

@@ -108,6 +108,23 @@ export function reclaimHost(
   return host === windowLabel ? null : host;
 }
 
+/**
+ * Whether this window should hand a space over on a reclaim request. Main
+ * answers only for a space it holds (its host, or it still has its tabs):
+ * answering for one another device took hands over no tabs and rolls the
+ * move back.
+ */
+export function answersReclaim(input: {
+  windowLabel: string;
+  spaceWindow: string;
+  host: string | null | undefined;
+  hasTabs: boolean;
+}): boolean {
+  const { windowLabel, spaceWindow, host, hasTabs } = input;
+  if (windowLabel === spaceWindow || host === windowLabel) return true;
+  return windowLabel === "main" && ((host ?? "main") === "main" || hasTabs);
+}
+
 export function applyHostChanged(
   spaces: SpaceMeta[],
   payload: HostChangedPayload,
