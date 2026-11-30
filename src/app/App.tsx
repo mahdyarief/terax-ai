@@ -10,6 +10,7 @@ import { consumeLaunchFiles, getLaunchDir } from "@/lib/launchDir";
 import { IS_MAC } from "@/lib/platform";
 import { isRemoteRuntime, remoteSessionInfo } from "@/lib/remoteRuntime";
 import { quoteShellArg } from "@/lib/shellQuote";
+import { useNarrowViewport } from "@/lib/useNarrowViewport";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -82,6 +83,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SidebarRail,
+  type SidebarViewId,
   useSidebarPanel,
 } from "@/modules/sidebar";
 import {
@@ -536,6 +538,8 @@ export default function App() {
   ]);
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const narrowViewport = useNarrowViewport();
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
 
   const spaceTabs = useMemo(
     () => tabs.filter((t) => t.spaceId === (activeSpaceId ?? DEFAULT_SPACE_ID)),
@@ -976,6 +980,28 @@ export default function App() {
     },
     [openFileTab, newMarkdownTab],
   );
+  const handleOpenFileFromSidebar = useCallback(
+    (path: string, pin?: boolean, fragment?: string) => {
+      handleOpenFile(path, pin, fragment);
+      if (narrowViewport) setSidebarDrawerOpen(false);
+    },
+    [handleOpenFile, narrowViewport],
+  );
+  const toggleSidebarForViewport = useCallback(() => {
+    if (narrowViewport) setSidebarDrawerOpen((open) => !open);
+    else toggleSidebar();
+  }, [narrowViewport, toggleSidebar]);
+  const openSidebarViewForViewport = useCallback(
+    (view: SidebarViewId) => {
+      if (narrowViewport) {
+        persistSidebarView(view);
+        setSidebarDrawerOpen(true);
+        return;
+      }
+      openSidebarView(view);
+    },
+    [narrowViewport, openSidebarView, persistSidebarView],
+  );
   const consumePendingMarkdownFragment = useCallback(
     (path: string, fragment: string) => {
       setPendingMarkdownFragment((pending) =>
@@ -1082,12 +1108,12 @@ export default function App() {
     [],
   );
   const openSourceControl = useCallback(() => {
-    openSidebarView("source-control");
-  }, [openSidebarView]);
+    openSidebarViewForViewport("source-control");
+  }, [openSidebarViewForViewport]);
   const toggleHiddenFiles = useCallback(() => {
-    openSidebarView("explorer");
+    openSidebarViewForViewport("explorer");
     void setShowHidden(!usePreferencesStore.getState().showHidden);
-  }, [openSidebarView]);
+  }, [openSidebarViewForViewport]);
   const {
     repositoryTarget: sourceControlRepositoryTarget,
     openInSourceControl: handleOpenRepositoryInSourceControl,
@@ -1272,7 +1298,7 @@ export default function App() {
         if (t) activateAgentTarget(t.tabId, t.leafId);
       },
       "settings.open": () => void openSettingsWindow(),
-      "sidebar.toggle": toggleSidebar,
+      "sidebar.toggle": toggleSidebarForViewport,
       "explorer.focus": toggleExplorerFocus,
       "explorer.toggleHidden": toggleHiddenFiles,
       "view.zoomIn": zoomIn,
@@ -1309,7 +1335,7 @@ export default function App() {
       togglePanelAndFocus,
       toggleMini,
       onAskFromSelection,
-      toggleSidebar,
+      toggleSidebarForViewport,
       toggleExplorerFocus,
       toggleHiddenFiles,
       zoomIn,
@@ -2851,7 +2877,7 @@ export default function App() {
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
-            toggleSidebar,
+            toggleSidebar: toggleSidebarForViewport,
             toggleHiddenFiles,
             toggleAi: togglePanelAndFocus,
             askAiSelection: askFromSelection,
@@ -2882,7 +2908,7 @@ export default function App() {
       toggleSourceControl,
       handleCloseTabOrPane,
       splitActivePaneInActiveTab,
-      toggleSidebar,
+      toggleSidebarForViewport,
       toggleHiddenFiles,
       togglePanelAndFocus,
       askFromSelection,
@@ -3046,6 +3072,80 @@ export default function App() {
     terminalRefs,
   });
 
+  const sidebarBody = (
+      <div className="terax-pane flex h-full min-h-0 flex-col">
+        <div
+          key={sidebarView}
+          className="min-h-0 flex-1 terax-panel-in"
+        >
+          {sidebarView === "explorer" ? (
+            <RemoteGate env={workspaceEnv} root={explorerRoot}>
+            <FileExplorer
+              ref={explorerRef}
+              rootPath={explorerViewRoot}
+              onOpenFolder={() => void handleOpenFolder()}
+              gitStatus={
+                explorerGitDecorations ? sourceControl.status : null
+              }
+              activeFilePath={explorerActiveFilePath}
+              onOpenFile={handleOpenFileFromSidebar}
+              onOpenFileToSide={openFileToSide}
+              onPathRenamed={handleExplorerPathRenamed}
+              onPathsDeleted={handlePathsDeleted}
+              canReplacePath={canReplaceExplorerPath}
+              onRevealInTerminal={cdInNewTab}
+              onOpenInSourceControl={
+                handleOpenRepositoryInSourceControl
+              }
+              onOpenGitHistory={handleOpenGitHistoryForPath}
+              onServeLive={serveWithLiveServer}
+              onAttachToAgent={handleAttachFileToAgent}
+              pathDropTarget={terminalPathDropTarget}
+              visible={narrowViewport || !sidebarCollapsed}
+            />
+            </RemoteGate>
+          ) : sidebarView === "source-control" ? (
+            <SourceControlPanel
+              open
+              sourceControl={sourceControl}
+              onOpenDiff={openGitDiffTab}
+              onOpenGitGraph={openGitGraphFromContext}
+              onOpenFile={handleOpenFileFromSidebar}
+              onNavigateToPath={cdInNewTab}
+              repositoryTarget={sourceControlRepositoryTarget}
+              onFollowRepositoryContext={
+                handleFollowRepositoryContext
+              }
+            />
+          ) : sidebarView === "desktop" ? (
+            <DesktopTabsPanel
+              activeSpaceId={activeSpaceId ?? "default"}
+              localTerminalTabs={tabs
+                .filter((t) => t.kind === "terminal")
+                .map((t) => ({ id: t.id, title: t.title }))}
+              onSendBack={(tabId) => {
+                const target = tabs.find((t) => t.id === tabId);
+                if (!target) return;
+                void emitTo("main", "remote:take-over-tab", {
+                  tabId: target.id,
+                  targetWindow: "main",
+                  spaceId: target.spaceId ?? activeSpaceId,
+                  fromWindow: getCurrentWindow().label,
+                });
+              }}
+            />
+          ) : (
+            <ProblemsPanel onOpenAt={openContentHit} />
+          )}
+        </div>
+        <SidebarRail
+          activeView={sidebarView}
+          onSelectView={persistSidebarView}
+          changedCount={sourceControl.changedCount}
+        />
+      </div>
+  );
+
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
@@ -3090,7 +3190,7 @@ export default function App() {
               onPin={pinTab}
               onRename={handleRenameTab}
               onReorder={reorderTabByGap}
-              onToggleSidebar={toggleSidebar}
+              onToggleSidebar={toggleSidebarForViewport}
               onOpenCommandPalette={() => openCommandPalette("commands")}
               onActivateAgent={onActivateAgent}
               onActivateLocalAgent={onActivateLocalAgent}
@@ -3102,7 +3202,7 @@ export default function App() {
             />
           )}
 
-          <main className="zoom-content flex min-h-0 flex-1 flex-col">
+          <main className="zoom-content relative flex min-h-0 flex-1 flex-col">
             <ResizablePanelGroup
               orientation="horizontal"
               className="min-h-0 flex-1"
@@ -3111,97 +3211,31 @@ export default function App() {
                 persistSidebarWidth(width, isUserInteraction);
               }}
             >
-              <ResizablePanel
-                id="sidebar"
-                panelRef={sidebarRef}
-                defaultSize={
-                  initialSidebarCollapsed
-                    ? "0px"
-                    : `${sidebarWidthRef.current}px`
-                }
-                minSize={`${SIDEBAR_MIN_WIDTH}px`}
-                maxSize={`${SIDEBAR_MAX_WIDTH}px`}
-                collapsible
-                collapsedSize={0}
-                onResize={(size) => {
-                  persistSidebarCollapsed(size.inPixels <= 0);
-                }}
-              >
-                <div className="h-full min-h-0 pl-2 pr-0.5">
-                  <div className="terax-pane flex h-full min-h-0 flex-col">
-                    <div
-                      key={sidebarView}
-                      className="min-h-0 flex-1 terax-panel-in"
-                    >
-                      {sidebarView === "explorer" ? (
-                        <RemoteGate env={workspaceEnv} root={explorerRoot}>
-                        <FileExplorer
-                          ref={explorerRef}
-                          rootPath={explorerViewRoot}
-                          onOpenFolder={() => void handleOpenFolder()}
-                          gitStatus={
-                            explorerGitDecorations ? sourceControl.status : null
-                          }
-                          activeFilePath={explorerActiveFilePath}
-                          onOpenFile={handleOpenFile}
-                          onOpenFileToSide={openFileToSide}
-                          onPathRenamed={handleExplorerPathRenamed}
-                          onPathsDeleted={handlePathsDeleted}
-                          canReplacePath={canReplaceExplorerPath}
-                          onRevealInTerminal={cdInNewTab}
-                          onOpenInSourceControl={
-                            handleOpenRepositoryInSourceControl
-                          }
-                          onOpenGitHistory={handleOpenGitHistoryForPath}
-                          onServeLive={serveWithLiveServer}
-                          onAttachToAgent={handleAttachFileToAgent}
-                          pathDropTarget={terminalPathDropTarget}
-                          visible={!sidebarCollapsed}
-                        />
-                        </RemoteGate>
-                      ) : sidebarView === "source-control" ? (
-                        <SourceControlPanel
-                          open
-                          sourceControl={sourceControl}
-                          onOpenDiff={openGitDiffTab}
-                          onOpenGitGraph={openGitGraphFromContext}
-                          onOpenFile={handleOpenFile}
-                          onNavigateToPath={cdInNewTab}
-                          repositoryTarget={sourceControlRepositoryTarget}
-                          onFollowRepositoryContext={
-                            handleFollowRepositoryContext
-                          }
-                        />
-                      ) : sidebarView === "desktop" ? (
-                        <DesktopTabsPanel
-                          activeSpaceId={activeSpaceId ?? "default"}
-                          localTerminalTabs={tabs
-                            .filter((t) => t.kind === "terminal")
-                            .map((t) => ({ id: t.id, title: t.title }))}
-                          onSendBack={(tabId) => {
-                            const target = tabs.find((t) => t.id === tabId);
-                            if (!target) return;
-                            void emitTo("main", "remote:take-over-tab", {
-                              tabId: target.id,
-                              targetWindow: "main",
-                              spaceId: target.spaceId ?? activeSpaceId,
-                              fromWindow: getCurrentWindow().label,
-                            });
-                          }}
-                        />
-                      ) : (
-                        <ProblemsPanel onOpenAt={openContentHit} />
-                      )}
+              {!narrowViewport && (
+                <>
+                  <ResizablePanel
+                    id="sidebar"
+                    panelRef={sidebarRef}
+                    defaultSize={
+                      initialSidebarCollapsed
+                        ? "0px"
+                        : `${sidebarWidthRef.current}px`
+                    }
+                    minSize={`${SIDEBAR_MIN_WIDTH}px`}
+                    maxSize={`${SIDEBAR_MAX_WIDTH}px`}
+                    collapsible
+                    collapsedSize={0}
+                    onResize={(size) => {
+                      persistSidebarCollapsed(size.inPixels <= 0);
+                    }}
+                  >
+                    <div className="h-full min-h-0 pl-2 pr-0.5">
+                      {sidebarBody}
                     </div>
-                    <SidebarRail
-                      activeView={sidebarView}
-                      onSelectView={persistSidebarView}
-                      changedCount={sourceControl.changedCount}
-                    />
-                  </div>
-                </div>
-              </ResizablePanel>
-              <ResizableHandle className="w-1 rounded-full bg-transparent transition-colors duration-[var(--dur-fast)] after:w-4 hover:bg-border" />
+                  </ResizablePanel>
+                  <ResizableHandle className="w-1 rounded-full bg-transparent transition-colors duration-[var(--dur-fast)] after:w-4 hover:bg-border" />
+                </>
+              )}
               <ResizablePanel id="workspace" defaultSize="78%" minSize="30%">
                 <div className="h-full min-h-0 pl-0.5 pr-2">
                   <div className="terax-pane flex h-full min-h-0 flex-col">
@@ -3254,6 +3288,24 @@ export default function App() {
                 </div>
               </ResizablePanel>
             </ResizablePanelGroup>
+
+            {narrowViewport && sidebarDrawerOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Close sidebar"
+                  className="absolute inset-0 z-20 bg-black/40"
+                  onClick={() => setSidebarDrawerOpen(false)}
+                />
+                <aside
+                  aria-label="Sidebar"
+                  className="absolute inset-y-0 left-0 z-30 w-[85vw] max-w-80 border-r border-border bg-frame shadow-xl"
+                  style={{ paddingLeft: "env(safe-area-inset-left)" }}
+                >
+                  <div className="h-full min-h-0 pl-2 pr-0.5">{sidebarBody}</div>
+                </aside>
+              </>
+            )}
           </main>
 
           {!zenMode && (
@@ -3269,7 +3321,7 @@ export default function App() {
               privateActive={
                 activeTab?.kind === "terminal" && activeTab.private === true
               }
-              onOpenProblems={() => openSidebarView("problems")}
+              onOpenProblems={() => openSidebarViewForViewport("problems")}
               onOpenPreview={openPreviewTab}
               git={
                 statusBarGitBranch
