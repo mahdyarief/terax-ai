@@ -3,6 +3,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { isCoarsePointer } from "@/lib/coarsePointer";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { cn } from "@/lib/utils";
 import {
@@ -229,8 +230,14 @@ export function ResourceUsageView({
   return (
     <Tooltip open={open} onOpenChange={onOpenChange}>
       <TooltipTrigger asChild>
-        <span
+        <button
+          type="button"
           data-testid="resource-usage"
+          onClick={(event) => {
+            if (!onOpenChange || !isCoarsePointer()) return;
+            event.preventDefault();
+            onOpenChange(!open);
+          }}
           className="flex shrink-0 cursor-default items-center gap-2 tabular-nums text-muted-foreground"
         >
           <HugeiconsIcon icon={DashboardSpeed01Icon} size={12} strokeWidth={2} />
@@ -249,7 +256,7 @@ export function ResourceUsageView({
               ) : null}
             </>
           )}
-        </span>
+        </button>
       </TooltipTrigger>
       <TooltipContent
         side="top"

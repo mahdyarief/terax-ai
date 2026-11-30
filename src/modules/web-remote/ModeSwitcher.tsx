@@ -1,4 +1,6 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isCoarsePointer } from "@/lib/coarsePointer";
+import { useState } from "react";
 import { leaveToMonitor, MONITOR_URL } from "./leaveToMonitor";
 
 export { MONITOR_URL };
@@ -10,16 +12,21 @@ export { MONITOR_URL };
  * back.
  */
 export function ModeSwitcher() {
+  const [hint, setHint] = useState(false);
   return (
     <div
       role="group"
       aria-label="View"
       className="flex shrink-0 items-center rounded-full bg-muted/60 p-0.5 text-[11px]"
     >
-      <Tooltip>
+      <Tooltip open={hint} onOpenChange={setHint}>
         <TooltipTrigger asChild>
           <a
             href={MONITOR_URL}
+            onPointerDown={() => {
+              // A finger has no hover: a tap shows the hint before it leaves.
+              if (isCoarsePointer()) setHint(true);
+            }}
             onClick={(event) => {
               // A new tab or window leaves this page, and its tabs, alone.
               if (event.metaKey || event.ctrlKey || event.shiftKey) return;
