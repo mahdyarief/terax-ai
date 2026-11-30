@@ -234,6 +234,7 @@ export class WebGpuTerminalSurface
     this.contentRevision = options.model.revision();
     this.root.className = "absolute inset-0 overflow-hidden";
     this.root.style.userSelect = "none";
+    this.root.style.touchAction = "none";
     this.updateRootBackground();
     this.root.setAttribute("data-terax-ghostty-surface", "webgpu");
     this.root.setAttribute("data-terax-terminal-surface", "");

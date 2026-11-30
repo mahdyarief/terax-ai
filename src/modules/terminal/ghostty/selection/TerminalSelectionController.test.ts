@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { AdaptedGhosttyTerminalModel } from "@/modules/terminal/ghostty/AdaptedGhosttyTerminalModel";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   GhosttyTerminalModelApi,
   TerminalBufferSelection,
@@ -54,6 +54,69 @@ describe("selection across renderer replacement", () => {
     expect(replacement.value).toEqual(tracked);
     replacement.dispose();
     expect(model.setSelection).not.toHaveBeenCalled();
+  });
+});
+
+class RecordingWheelEvent extends Event {
+  readonly deltaY: number;
+  readonly deltaMode: number;
+
+  constructor(type: string, init: WheelEventInit = {}) {
+    super(type, init);
+    this.deltaY = init.deltaY ?? 0;
+    this.deltaMode = init.deltaMode ?? 0;
+  }
+}
+
+describe("terminal touch input", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("scrolls a vertical swipe through the wheel path and selects nothing", () => {
+    vi.stubGlobal("WheelEvent", RecordingWheelEvent);
+    const fixture = dragFixture();
+    expect(fixture.touch("pointerdown", 15, 100)).toBe(true);
+    fixture.touch("pointermove", 15, 80);
+    fixture.touch("pointermove", 15, 50);
+    expect(fixture.wheelDeltas()).toEqual([20, 30]);
+    expect(fixture.controller.value).toBeNull();
+    fixture.touch("pointerup", 15, 50);
+    expect(fixture.controller.value).toBeNull();
+    fixture.controller.dispose();
+  });
+
+  it("selects the word under a press that stays still for half a second", () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = dragFixture();
+      fixture.touch("pointerdown", 35, 10);
+      vi.advanceTimersByTime(499);
+      expect(fixture.controller.value).toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(fixture.controller.value).toEqual({
+        anchor: { line: 0, column: 2 },
+        focus: { line: 0, column: 6 },
+        rectangular: false,
+      });
+      fixture.touch("pointermove", 45, 45);
+      expect(fixture.controller.value?.focus.line).toBe(2);
+      fixture.touch("pointerup", 45, 45);
+      expect(fixture.controller.value).not.toBeNull();
+      fixture.controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a tap clears the selection left by a previous drag", () => {
+    const fixture = dragFixture();
+    fixture.pointer("pointerdown", 10, 10);
+    fixture.pointer("pointermove", 30, 40);
+    fixture.pointer("pointerup", 30, 40);
+    expect(fixture.controller.value).not.toBeNull();
+    fixture.touch("pointerdown", 100, 100);
+    fixture.touch("pointerup", 100, 100);
+    expect(fixture.controller.value).toBeNull();
+    fixture.controller.dispose();
   });
 });
 
@@ -463,6 +526,10 @@ function dragFixture(
       scrollBy: vi.fn(() => false),
     } as unknown as GhosttyTerminalModelApi);
   const onChange = vi.fn();
+  const wheels: number[] = [];
+  target.addEventListener("wheel", (event) => {
+    wheels.push((event as WheelEvent).deltaY);
+  });
   let buttons = 1;
   const controller = new TerminalSelectionController({
     model,
@@ -494,6 +561,21 @@ function dragFixture(
           clientY,
         }),
       ),
+    touch: (type: string, clientX: number, clientY: number) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type, { cancelable: true }), {
+          pointerId: 2,
+          button: 0,
+          buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1,
+          pointerType: "touch",
+          detail: 0,
+          shiftKey: false,
+          altKey: false,
+          clientX,
+          clientY,
+        }),
+      ),
+    wheelDeltas: () => wheels,
     mouseDown: (detail: number, clientX: number) =>
       target.dispatchEvent(
         Object.assign(new Event("mousedown", { cancelable: true }), {

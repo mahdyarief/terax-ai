@@ -6,6 +6,8 @@ import type {
 
 type SelectionMode = "character" | "word" | "line";
 const MOUSE_DRAG_THRESHOLD_PX = 3;
+const TOUCH_LONG_PRESS_MS = 500;
+const TOUCH_MOVE_THRESHOLD_PX = 8;
 
 export type TerminalSelectionBounds = {
   readonly startLine: number;
@@ -38,6 +40,16 @@ export class TerminalSelectionController {
   private pointerId: number | null = null;
   private mousePress: { x: number; y: number } | null = null;
   private meaningful = false;
+  private touch: {
+    readonly pointerId: number;
+    readonly point: TerminalBufferPoint;
+    readonly startX: number;
+    readonly startY: number;
+    lastY: number;
+    moved: boolean;
+    longPress: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+  private touchSelecting = false;
   private lastClientX = 0;
   private lastClientY = 0;
   private autoScrollFrame: number | null = null;
@@ -122,6 +134,7 @@ export class TerminalSelectionController {
   }
 
   suspend(): void {
+    this.clearTouch();
     this.stopAutoScroll();
     const { target } = this.options;
     const pointerId = this.pointerId;
@@ -133,11 +146,130 @@ export class TerminalSelectionController {
     }
   }
 
+  /**
+   * A finger never selects on contact and never has its default canceled: a
+   * swipe scrolls the scrollback through the wheel path instead, and a press
+   * that stays still for half a second selects the word under it.
+   */
+  private readonly handleTouchDown = (event: PointerEvent): void => {
+    if (this.touch) return;
+    if (this.options.shouldIgnoreTarget(event.target)) return;
+    const point = this.pointFromEvent(event);
+    if (!point) return;
+    this.stopAutoScroll();
+    this.pointerId = event.pointerId;
+    this.options.target.setPointerCapture(event.pointerId);
+    this.lastClientX = event.clientX;
+    this.lastClientY = event.clientY;
+    const touch = {
+      pointerId: event.pointerId,
+      point,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastY: event.clientY,
+      moved: false,
+      longPress: null as ReturnType<typeof setTimeout> | null,
+    };
+    this.touch = touch;
+    if (this.options.model.modes().mouseTracking) return;
+    touch.longPress = setTimeout(() => {
+      touch.longPress = null;
+      if (this.touch !== touch || touch.moved) return;
+      this.startTouchSelection(touch.point);
+    }, TOUCH_LONG_PRESS_MS);
+  };
+
+  private readonly handleTouchMove = (event: PointerEvent): void => {
+    const touch = this.touch;
+    if (!touch || event.pointerId !== touch.pointerId) return;
+    const dx = event.clientX - touch.startX;
+    const dy = event.clientY - touch.startY;
+    if (this.touchSelecting) {
+      this.lastClientX = event.clientX;
+      this.lastClientY = event.clientY;
+      this.updateFocus(event);
+      this.updateAutoScroll();
+      return;
+    }
+    if (
+      !touch.moved &&
+      Math.abs(dx) < TOUCH_MOVE_THRESHOLD_PX &&
+      Math.abs(dy) < TOUCH_MOVE_THRESHOLD_PX
+    ) {
+      return;
+    }
+    touch.moved = true;
+    this.cancelTouchLongPress(touch);
+    const deltaY = touch.lastY - event.clientY;
+    touch.lastY = event.clientY;
+    if (deltaY === 0 || Math.abs(dy) < Math.abs(dx)) return;
+    this.sendTouchWheel(deltaY);
+  };
+
+  private readonly handleTouchUp = (event: PointerEvent): void => {
+    const touch = this.touch;
+    if (!touch || event.pointerId !== touch.pointerId) return;
+    const selected = this.touchSelecting;
+    this.clearTouch();
+    if (!touch.moved && !selected) this.clear();
+    if (this.options.target.hasPointerCapture(event.pointerId)) {
+      this.options.target.releasePointerCapture(event.pointerId);
+    }
+    this.pointerId = null;
+    this.mousePress = null;
+    this.stopAutoScroll();
+  };
+
+  private startTouchSelection(point: TerminalBufferPoint): void {
+    this.mode = "word";
+    this.anchorRange = this.rangeForPoint(point, this.mode);
+    this.selection = selectionForRanges(
+      point,
+      point,
+      this.anchorRange,
+      this.rangeForPoint(point, this.mode),
+      false,
+    );
+    this.meaningful = true;
+    this.touchSelecting = true;
+    this.commitSelection();
+    this.options.onChange();
+  }
+
+  private sendTouchWheel(deltaY: number): void {
+    if (typeof WheelEvent !== "function") return;
+    this.options.target.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY,
+        deltaMode: 0,
+        cancelable: true,
+      }),
+    );
+  }
+
+  private cancelTouchLongPress(touch: {
+    longPress: ReturnType<typeof setTimeout> | null;
+  }): void {
+    if (!touch.longPress) return;
+    clearTimeout(touch.longPress);
+    touch.longPress = null;
+  }
+
+  private clearTouch(): void {
+    if (this.touch) this.cancelTouchLongPress(this.touch);
+    this.touch = null;
+    this.touchSelecting = false;
+  }
+
   private readonly handleLostCapture = (event: PointerEvent): void => {
     if (event.pointerId === this.pointerId) this.suspend();
   };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") {
+      this.handleTouchDown(event);
+      return;
+    }
     if (
       !shouldStartTerminalSelection(
         event,
@@ -205,6 +337,10 @@ export class TerminalSelectionController {
   };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") {
+      this.handleTouchMove(event);
+      return;
+    }
     if (event.pointerId !== this.pointerId || !this.selection) return;
     // With chorded buttons, releasing the primary button can be a move
     // rather than a pointerup. Also recover if the release was missed.
@@ -221,6 +357,10 @@ export class TerminalSelectionController {
   };
 
   private readonly handlePointerUp = (event: PointerEvent): void => {
+    if (event.pointerType === "touch") {
+      this.handleTouchUp(event);
+      return;
+    }
     if (event.pointerId !== this.pointerId) return;
     event.preventDefault();
     if (this.passedMouseDragThreshold(event)) this.updateFocus(event);
