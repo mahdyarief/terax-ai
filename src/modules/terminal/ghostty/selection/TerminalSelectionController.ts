@@ -30,6 +30,8 @@ export type TerminalSelectionControllerOptions = {
   readonly gridShiftY?: () => number;
   readonly shouldIgnoreTarget: (target: EventTarget | null) => boolean;
   readonly onChange: () => void;
+  /** A finger tapped without moving or selecting: focus the input (opens the soft keyboard). */
+  readonly onTap?: () => void;
 };
 
 export class TerminalSelectionController {
@@ -156,6 +158,9 @@ export class TerminalSelectionController {
     if (this.options.shouldIgnoreTarget(event.target)) return;
     const point = this.pointFromEvent(event);
     if (!point) return;
+    // Without this the emulated mousedown moves focus off the terminal input,
+    // and the soft keyboard closes as soon as it opened.
+    event.preventDefault();
     this.stopAutoScroll();
     this.pointerId = event.pointerId;
     this.options.target.setPointerCapture(event.pointerId);
@@ -211,7 +216,11 @@ export class TerminalSelectionController {
     if (!touch || event.pointerId !== touch.pointerId) return;
     const selected = this.touchSelecting;
     this.clearTouch();
-    if (!touch.moved && !selected) this.clear();
+    if (!touch.moved && !selected) {
+      this.clear();
+      // Still inside the user's gesture, so the phone opens its keyboard.
+      this.options.onTap?.();
+    }
     if (this.options.target.hasPointerCapture(event.pointerId)) {
       this.options.target.releasePointerCapture(event.pointerId);
     }

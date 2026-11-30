@@ -267,6 +267,7 @@ export class WebGpuTerminalSurface
         if (this.applyingFit) return;
         this.runtime.schedule(this);
       },
+      onTap: () => this.focus(),
     });
     this.root.style.cursor = "text";
     this.links = deferTerminalLinks({

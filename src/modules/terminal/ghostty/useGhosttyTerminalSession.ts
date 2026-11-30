@@ -57,6 +57,7 @@ import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import { GhosttyInputController } from "./input/GhosttyInputController";
 import { DevServerUrlScanner, useDevServerStore } from "../lib/devServers";
 import { notifyPtyChange, subscribePtyChanges } from "../lib/ptyChanges";
+import { applyStickyCtrl } from "../lib/stickyCtrl";
 import { useTerminalProgressStore } from "../lib/terminalProgress";
 import {
   encodeTerminalSubmission,
@@ -1125,7 +1126,8 @@ function createGhosttyInput(
     gridShiftY: () => surface.gridShiftY(),
     scrollSpeed: () => usePreferencesStore.getState().terminalScrollSpeed,
     macOptionAsAlt: () => usePreferencesStore.getState().terminalMacOptionAsAlt,
-    onData: (bytes) => {
+    onData: (typed) => {
+      const bytes = applyStickyCtrl(typed);
       if (
         ghosttyBlocks(session.leafId)?.getMode() === "prompt" &&
         !(bytes.length === 1 && bytes[0] === 3)

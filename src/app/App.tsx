@@ -11,6 +11,7 @@ import { IS_MAC } from "@/lib/platform";
 import { isRemoteRuntime, remoteSessionInfo } from "@/lib/remoteRuntime";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { useNarrowViewport } from "@/lib/useNarrowViewport";
+import { TerminalKeyBar } from "@/modules/terminal/TerminalKeyBar";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -3284,6 +3285,11 @@ export default function App() {
                       keysLoaded={keysLoaded}
                       onConnect={() => void openSettingsWindow("models")}
                     />
+                    {narrowViewport &&
+                    isTerminalTab &&
+                    activeLeafId !== null ? (
+                      <TerminalKeyBar leafId={activeLeafId} />
+                    ) : null}
                   </div>
                 </div>
               </ResizablePanel>

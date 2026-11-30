@@ -74,13 +74,24 @@ describe("terminal touch input", () => {
   it("scrolls a vertical swipe through the wheel path and selects nothing", () => {
     vi.stubGlobal("WheelEvent", RecordingWheelEvent);
     const fixture = dragFixture();
-    expect(fixture.touch("pointerdown", 15, 100)).toBe(true);
+    // Canceled, so the emulated mousedown cannot blur the terminal input.
+    expect(fixture.touch("pointerdown", 15, 100)).toBe(false);
     fixture.touch("pointermove", 15, 80);
     fixture.touch("pointermove", 15, 50);
     expect(fixture.wheelDeltas()).toEqual([20, 30]);
     expect(fixture.controller.value).toBeNull();
     fixture.touch("pointerup", 15, 50);
     expect(fixture.controller.value).toBeNull();
+    expect(fixture.onTap).not.toHaveBeenCalled();
+    fixture.controller.dispose();
+  });
+
+  it("a still tap focuses the input so the soft keyboard opens", () => {
+    const fixture = dragFixture();
+    fixture.touch("pointerdown", 100, 100);
+    expect(fixture.onTap).not.toHaveBeenCalled();
+    fixture.touch("pointerup", 102, 101);
+    expect(fixture.onTap).toHaveBeenCalledTimes(1);
     fixture.controller.dispose();
   });
 
@@ -526,6 +537,7 @@ function dragFixture(
       scrollBy: vi.fn(() => false),
     } as unknown as GhosttyTerminalModelApi);
   const onChange = vi.fn();
+  const onTap = vi.fn();
   const wheels: number[] = [];
   target.addEventListener("wheel", (event) => {
     wheels.push((event as WheelEvent).deltaY);
@@ -538,11 +550,13 @@ function dragFixture(
     gridShiftY,
     shouldIgnoreTarget: () => false,
     onChange,
+    onTap,
   });
   return {
     controller,
     model,
     onChange,
+    onTap,
     tracked: () => tracked,
     setBottom: (value: number) => {
       bottom = value;
