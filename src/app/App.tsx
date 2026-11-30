@@ -126,8 +126,9 @@ import {
 } from "@/modules/spaces/lib/crossWindowSync";
 import {
   abandonRescue,
+  adoptFrozenTerminals,
+  commitFrozenTerminals,
   mergeMissingSpaces,
-  planRescue,
 } from "@/modules/spaces/lib/rescue";
 import { createAttachWaiter } from "@/modules/spaces/lib/attachWaiter";
 import {
@@ -154,7 +155,6 @@ import {
 } from "@/modules/spaces/lib/windowReady";
 import {
   buildAttachHandoff,
-  buildCommitHandoff,
   nextHandoffId,
   type PtyHandoffCheckpoint,
   type PtyReplayPayload,
@@ -2402,7 +2402,10 @@ export default function App() {
                 return spaces === s.spaces ? s : { ...s, spaces };
               });
               const ptyInstance = await getPtyInstanceId();
-              const plan = planRescue({
+              // One attach per rescue: a handoff id must never be attached
+              // twice, so the replays are split by space below.
+              const adoption = await adoptFrozenTerminals({
+                handoffId,
                 spaces: diskSpaces,
                 states,
                 fromWindow,
@@ -2412,30 +2415,8 @@ export default function App() {
                   tabsRef.current.map((tab) => tab.spaceId),
                 ),
               });
-              const matched = plan.perSpace.flatMap((space) =>
-                space.leafPtyIds.filter((id): id is number => id !== null),
-              );
-              const ids = [...matched, ...plan.orphanPtyIds];
-
-              // One attach per rescue: a handoff id must never be attached
-              // twice, so the replays are split by space below.
-              let replays: PtyReplayPayload[] = [];
-              if (ids.length > 0) {
-                attachedPtyIds.push(...ids);
-                replays =
-                  (await invoke<PtyReplayPayload[]>(
-                    "pty_attach",
-                    buildAttachHandoff(handoffId, ids),
-                  )) ?? [];
-                const got = new Set(replays.map((r) => r.ptyId));
-                const missing = ids.filter((id) => !got.has(id));
-                if (missing.length > 0) {
-                  throw new Error(
-                    `terminal(s) ${missing.join(", ")} returned no replay`,
-                  );
-                }
-                for (const replay of replays) queueHandoffReplay(replay);
-              }
+              const { plan, matchedPtyIds: matched, ids, replays } = adoption;
+              if (ids.length > 0) attachedPtyIds.push(...ids);
               void logInfo(
                 `rescue step attach handoff=${handoffId} n=${ids.length} at=${Math.round(performance.now() - startedAt)}ms`,
               ).catch(() => undefined);
@@ -2500,19 +2481,7 @@ export default function App() {
               }
 
               // Main commits: the source page is gone.
-              if (replays.length > 0) {
-                await invoke(
-                  "pty_commit_handoff",
-                  buildCommitHandoff(
-                    handoffId,
-                    replays.map((replay) => ({
-                      ptyId: replay.ptyId,
-                      attachToken: replay.attachToken,
-                      leaseEpoch: replay.leaseEpoch,
-                    })),
-                  ),
-                );
-              }
+              await commitFrozenTerminals(handoffId, replays);
               committed = true;
               void logInfo(
                 `rescue step commit handoff=${handoffId} at=${Math.round(performance.now() - startedAt)}ms`,

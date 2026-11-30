@@ -75,8 +75,11 @@ shells:
   back with the shells, and nothing waits on another window, so the terminals
   return in about a second;
 - a closed tab, a sleeping laptop (after the 60 s grace) and a revoked `app`
-  grant all end the session; before the relay closes, the server freezes its
-  live terminals and asks the host's main window to adopt them;
+  grant all end the session. On a desktop the server freezes the relay's live
+  terminals and asks main to adopt them before the relay closes. On a headless
+  host nobody can see main, so the set stays parked under the device's relay
+  label until that device comes back (its next `/app` takes it at boot), is
+  revoked, or 12 h pass; then the shells are closed;
 - main attaches them with their scrollback and records the spaces as hosted
   there, so the monitor lists them and they keep running;
 - the next `/app/` on that device reclaims the spaces it left (the relay label
@@ -84,9 +87,10 @@ shells:
 - a shell opened too recently to be in the saved layout comes back as a
   "Recovered terminal" tab instead of being killed.
 
-A parked set nobody takes (the page never returns) goes back to the relay after
-the 60 s grace and is retired as above. If main does not answer within 15
-seconds, the server rolls the terminals back to the relay and closes it as
+A parked set nobody takes goes back to the relay after the 60 s grace and is
+retired as above, except on a headless host, where it waits for its device
+until the 12 h session idle timeout closes it. If main does not answer within
+15 seconds, the server rolls the terminals back to the relay and closes it as
 before, so a stalled host is never worse than a plain close. On a desktop with
 a person at it, the rescued spaces appear there until the device comes back.
 

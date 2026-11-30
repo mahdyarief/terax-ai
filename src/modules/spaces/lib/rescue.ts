@@ -1,4 +1,15 @@
-import type { PtyHandoffCheckpoint } from "@/modules/terminal/lib/ptyHandoff";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  dropHandoffReplays,
+  queueHandoffReplay,
+} from "@/modules/terminal/lib/handoffSession";
+import {
+  buildAttachHandoff,
+  buildCommitHandoff,
+  buildRollbackHandoff,
+  type PtyHandoffCheckpoint,
+  type PtyReplayPayload,
+} from "@/modules/terminal/lib/ptyHandoff";
 import type { SerializedNode, SerializedTab } from "./serialize";
 import type { SpaceMeta, SpaceState } from "./store";
 
@@ -100,6 +111,84 @@ function leafNodes(
 ): Array<Extract<SerializedNode, { kind: "leaf" }>> {
   if (node.kind === "leaf") return [node];
   return node.children.flatMap(leafNodes);
+}
+
+export type FrozenAdoption = {
+  plan: RescuePlan;
+  /** Every frozen PTY this adoption carries: matched leaves, then orphans. */
+  ids: number[];
+  matchedPtyIds: number[];
+  replays: PtyReplayPayload[];
+};
+
+/**
+ * Attaches a frozen terminal set: a relay's rescue into `main`, or a reloaded
+ * page's own parked set. The caller adopts the tabs from `plan` and then
+ * commits; a throw before the commit means it should roll the set back.
+ *
+ * A handoff id is attached at most once, so the caller takes the plan as a
+ * whole instead of attaching per space.
+ */
+export async function adoptFrozenTerminals(input: {
+  handoffId: string;
+  spaces: SpaceMeta[];
+  states: Map<string, SpaceState>;
+  fromWindow: string;
+  checkpoints: PtyHandoffCheckpoint[];
+  ptyInstance: string;
+  liveSpaceIds?: ReadonlySet<string>;
+}): Promise<FrozenAdoption> {
+  const plan = planRescue(input);
+  const matchedPtyIds = plan.perSpace.flatMap((space) =>
+    space.leafPtyIds.filter((id): id is number => id !== null),
+  );
+  const ids = [...matchedPtyIds, ...plan.orphanPtyIds];
+  let replays: PtyReplayPayload[] = [];
+  if (ids.length > 0) {
+    replays =
+      (await invoke<PtyReplayPayload[]>(
+        "pty_attach",
+        buildAttachHandoff(input.handoffId, ids),
+      )) ?? [];
+    const got = new Set(replays.map((replay) => replay.ptyId));
+    const missing = ids.filter((id) => !got.has(id));
+    if (missing.length > 0) {
+      throw new Error(`terminal(s) ${missing.join(", ")} returned no replay`);
+    }
+    for (const replay of replays) queueHandoffReplay(replay);
+  }
+  return { plan, ids, matchedPtyIds, replays };
+}
+
+/** The frozen shells now belong to this window. */
+export async function commitFrozenTerminals(
+  handoffId: string,
+  replays: PtyReplayPayload[],
+): Promise<void> {
+  if (replays.length === 0) return;
+  await invoke(
+    "pty_commit_handoff",
+    buildCommitHandoff(
+      handoffId,
+      replays.map((replay) => ({
+        ptyId: replay.ptyId,
+        attachToken: replay.attachToken,
+        leaseEpoch: replay.leaseEpoch,
+      })),
+    ),
+  );
+}
+
+/** The shells go back to where they were frozen, so the caller can carry on. */
+export async function rollbackFrozenTerminals(
+  handoffId: string,
+  ids: number[],
+): Promise<void> {
+  dropHandoffReplays(ids);
+  await invoke(
+    "pty_rollback_handoff",
+    buildRollbackHandoff(handoffId, ids),
+  ).catch(() => undefined);
 }
 
 /**

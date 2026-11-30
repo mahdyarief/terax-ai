@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 101, tokens: 654001 }
+cost: { minutes: 146, tokens: 1205338 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -29,6 +29,9 @@ A reload of `/app` parks the relay's PTYs for its own label instead of rescuing 
 Under `--remote-serve` the host's main window is shown natively in setup instead of hidden. `xwininfo` on aspirexc showed production's main window `IsUnMapped` while Terax Dev's was `IsViewable`; WebKit suspends a hidden webview's process, so every `emit_to("main", ...)` (rescue, `SPACE_TABS_MOVED_EVENT`) sat unanswered and App -> Monitor rolled back after its ack timeout.
 
 `show()` in setup also removes the race with `main.tsx`'s own `show()` 50 ms after render: whichever runs second used to win, and setup always ran later on a fast release load, leaving main hidden for the life of the process.
+A relay that goes away on a headless host parks its shells for the same device instead of rescuing them into a main window nobody can see. The set waits for the device's next `/app`, a revoke, or the 12 h session idle timeout; a revoke parks and then closes it, and the TTL closes it directly (`close_parked`). A desktop keeps the 60 s rescue to main.
+
+`retire` now chooses park or rescue from `RelayHost::parks_on_close()` (true under `--remote-serve`). The reaper also sweeps parks whose session is already gone: desktop rolls a stale set back and rescues it to main, headless leaves it for the TTL.
 
 ## Tried and ruled out
 - "Needs cargo-zigbuild/zig/musl to get the CLI": wrong, that is terax-agent (SSH remote agent), unrelated.
@@ -54,7 +57,14 @@ In the code:
 Do not hide main under `--remote-serve`, and do not move it off-screen either: `tauri-plugin-window-state` saves its position, and a later desktop launch would restore the window out of sight. Showing it at its normal position is enough on an Xvfb host.
 
 Proved on Terax Dev with the HTTP API: a probe device emitted `spaces:rescue` to main and got `rescue received` + `rescue adopted` in 3 ms, and a live PTY in the relay was rescued in 7 ms attach / 56 ms commit. `handoff timing` now logs prepare/detach/moved/attach/ack/commit per live move, and handoff commands are exempt from the per-device invoke budget (a boot uses about 110 of 120).
+The TTL uses `SESSION_IDLE_TIMEOUT` (12 h) from park time, not from the session's last activity: a park has no session to ask. `close_parked` kills the shells; rollback would return them to a relay window that no longer exists.
+
+Proved on Terax Dev through the HTTP API: a session with no subscriber parked after its 60 s grace (`parked ... n=1`, no rescue), and the next session took the same PTY with its scrollback and committed.
 
 ## Why
 The relay label is stable per device, so the reloaded page is the same owner. Rescue made the hidden main window's JavaScript the single point of failure for a reload, and on a headless host it never answered: 15 s timeout, then `pty session dropped`, then fresh shells.
 The rescue handoff and App -> Monitor both depend on main's JavaScript. A hidden window is not merely invisible; WebKit stops delivering to it.
+On a headless host main is mapped but invisible, so rescuing there keeps a shell alive for a window no one can reach. Parking is the only disposition the device can actually come back to.
+
+## Also
+`adoptFrozenTerminals` now carries the attach, replay queue, commit and rollback for both a rescue and a reloaded page's parked set, so the two paths cannot drift. C1: a flood with no page attached stays bounded by `MAX_BUFFERED_BYTES` and arrives complete (8 MiB test).

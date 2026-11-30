@@ -943,6 +943,51 @@ pub(crate) fn expire_parked(state: &PtyState, label: &str, grace: Duration) -> b
     true
 }
 
+/// The labels holding a parked set, for the reaper's sweep of parks whose
+/// session is gone because the device never came back.
+pub(crate) fn parked_labels(state: &PtyState) -> Vec<String> {
+    state.parked.lock().unwrap().keys().cloned().collect()
+}
+
+/// Closes a label's parked set for good: its shells are killed instead of
+/// waiting for a page that may never return.
+pub(crate) fn close_parked(state: &PtyState, label: &str) -> usize {
+    let Some(parked) = state.parked.lock().unwrap().remove(label) else {
+        return 0;
+    };
+    state.handoffs.lock().unwrap().remove(&parked.handoff);
+    let mut closed = 0;
+    for entry in &parked.frozen {
+        if let Some(session) = state.take(entry.pty_id) {
+            reap(entry.pty_id, session, "parked");
+            closed += 1;
+        }
+    }
+    log::info!(
+        "parked closed label={label} handoff={} n={closed}",
+        parked.handoff
+    );
+    closed
+}
+
+/// Closes every parked set older than `ttl` and returns their labels. On a
+/// headless host nobody else will ever claim the shells, so they must end
+/// here instead of waiting for the process to exit.
+pub(crate) fn expire_parked_after(state: &PtyState, ttl: Duration) -> Vec<String> {
+    let stale: Vec<String> = state
+        .parked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, set)| set.at.elapsed() >= ttl)
+        .map(|(label, _)| label.clone())
+        .collect();
+    for label in &stale {
+        close_parked(state, label);
+    }
+    stale
+}
+
 /// Returns a rescue's frozen terminals to their relay. The replays are not
 /// needed: the relay is about to close, so only the process must survive.
 pub(crate) fn rescue_rollback(state: &PtyState, handoff: u64, ids: &[u32]) {
@@ -1658,6 +1703,26 @@ mod tests {
         assert_eq!(&*one.host(), "remote-x");
         assert!(take_parked(&state, "remote-x").is_none());
         assert_eq!(rescue_prepare(&state, "remote-x", "main", 11).len(), 1);
+    }
+
+    #[test]
+    fn a_park_that_outlives_its_device_is_closed_and_its_shells_reaped() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
+
+        assert!(expire_parked_after(&state, Duration::from_secs(60)).is_empty(),
+            "inside the TTL the set waits for the device");
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        assert_eq!(expire_parked_after(&state, Duration::ZERO), vec!["remote-x"]);
+        assert!(state.sessions.read().unwrap().get(&1).is_none());
+        assert!(one.queue_closed());
+        assert!(take_parked(&state, "remote-x").is_none());
+        assert!(parked_labels(&state).is_empty());
     }
 
     #[test]

@@ -1,14 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Tab } from "@/modules/tabs";
-import { dropHandoffReplays, queueHandoffReplay } from "@/modules/terminal/lib/handoffSession";
+import type { PtyHandoffCheckpoint } from "@/modules/terminal/lib/ptyHandoff";
 import {
-  buildAttachHandoff,
-  buildCommitHandoff,
-  buildRollbackHandoff,
-  type PtyHandoffCheckpoint,
-  type PtyReplayPayload,
-} from "@/modules/terminal/lib/ptyHandoff";
-import { planRescue } from "./rescue";
+  adoptFrozenTerminals,
+  commitFrozenTerminals,
+  planRescue,
+  rollbackFrozenTerminals,
+} from "./rescue";
 import {
   freshTerminalTab,
   hydrateTabs,
@@ -97,19 +95,15 @@ export async function adoptParkedTerminals(input: {
   const ids = [...plan.matchedPtyIds, ...plan.orphanPtyIds];
   if (ids.length === 0) return [];
 
-  let replays: PtyReplayPayload[] = [];
   try {
-    replays =
-      (await invoke<PtyReplayPayload[]>(
-        "pty_attach",
-        buildAttachHandoff(take.handoffId, ids),
-      )) ?? [];
-    const got = new Set(replays.map((replay) => replay.ptyId));
-    const missing = ids.filter((id) => !got.has(id));
-    if (missing.length > 0) {
-      throw new Error(`terminal(s) ${missing.join(", ")} returned no replay`);
-    }
-    for (const replay of replays) queueHandoffReplay(replay);
+    const adoption = await adoptFrozenTerminals({
+      handoffId: take.handoffId,
+      spaces: input.spaces,
+      states: input.states,
+      fromWindow: input.fromWindow,
+      checkpoints: take.checkpoints,
+      ptyInstance: input.ptyInstance,
+    });
 
     const hydrated: Tab[] = [];
     for (const space of plan.perSpace) {
@@ -141,24 +135,10 @@ export async function adoptParkedTerminals(input: {
       hydrated.push(tab);
     }
 
-    await invoke(
-      "pty_commit_handoff",
-      buildCommitHandoff(
-        take.handoffId,
-        replays.map((replay) => ({
-          ptyId: replay.ptyId,
-          attachToken: replay.attachToken,
-          leaseEpoch: replay.leaseEpoch,
-        })),
-      ),
-    );
+    await commitFrozenTerminals(take.handoffId, adoption.replays);
     return hydrated;
   } catch (error) {
-    dropHandoffReplays(ids);
-    await invoke(
-      "pty_rollback_handoff",
-      buildRollbackHandoff(take.handoffId, ids),
-    ).catch(() => undefined);
+    await rollbackFrozenTerminals(take.handoffId, ids);
     throw error;
   }
 }

@@ -1001,6 +1001,28 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_with_no_page_attached_is_held_bounded_and_arrives_complete() {
+        // More than the 4 MiB the relay page replays: with no page attached,
+        // the queue holds the flood and backpressures the reader, so nothing
+        // is dropped while the shells are parked.
+        let (_hub, session, mut frontend, reaped) =
+            start("dd if=/dev/zero bs=65536 count=128 2>/dev/null");
+        thread::sleep(Duration::from_millis(300));
+        let diagnostics = session.output.diagnostics();
+        assert!(
+            diagnostics.pending_bytes + diagnostics.in_flight_bytes
+                <= super::super::output::MAX_BUFFERED_BYTES,
+            "held bytes stay bounded: {} + {}",
+            diagnostics.pending_bytes,
+            diagnostics.in_flight_bytes
+        );
+        frontend.run_until_exit(1, &session);
+        assert_eq!(frontend.received.len(), 8 * 1024 * 1024);
+        assert!(frontend.received.iter().all(|byte| *byte == 0));
+        reaped.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
     fn a_stalled_parser_cannot_pin_a_flood_forever_when_the_session_is_closed() {
         let (_hub, session, mut frontend, reaped) = start("yes");
         // Attach and read one response, then stop acknowledging entirely.
