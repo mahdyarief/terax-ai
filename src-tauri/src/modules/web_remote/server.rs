@@ -23,6 +23,7 @@ use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
+use super::app::policy::CommandClass;
 use super::devices::{Caller, DeviceStore, Pairing};
 use super::http_rules::{
     self, cookie, is_cross_site, remote_header_present, same_origin, HostPolicy, DEVICE_COOKIE,
@@ -415,6 +416,7 @@ async fn post(deps: &Deps, request: Request<Incoming>, path: &str) -> Response<B
     match path {
         "/api/pair" => pair(deps, request).await,
         "/api/tabs" => tabs_action(deps, request).await,
+        "/api/devices/forget" => devices_forget(deps, request).await,
         "/api/app/session" => super::app::invoke::handle_session(deps, request).await,
         "/api/app/invoke" => super::app::invoke::handle_invoke(deps, request).await,
         _ => match pty_route(path) {
@@ -488,6 +490,55 @@ async fn tabs_action(deps: &Deps, request: Request<Incoming>) -> Response<Body> 
         StatusCode::OK,
         &serde_json::json!({ "ok": true, "window": window }),
     ))
+}
+
+/**
+ * Deleting another paired device from a browser. The user decided a device
+ * with the app grant may do this; it may never delete itself, and grants and
+ * pairing stay desktop-only.
+ */
+#[derive(Deserialize)]
+struct ForgetDeviceRequest {
+    id: String,
+}
+
+async fn devices_forget(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+    let Some(caller) = caller(deps, request.headers()) else {
+        return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
+    };
+    if !caller.grant.app {
+        return secure(text(
+            StatusCode::FORBIDDEN,
+            "This device may not manage other devices.",
+        ));
+    }
+    let body = match read_body(request, 4096).await {
+        Ok(body) => body,
+        Err(response) => return *response,
+    };
+    let Ok(request) = serde_json::from_slice::<ForgetDeviceRequest>(&body) else {
+        return secure(text(StatusCode::BAD_REQUEST, "Unknown device."));
+    };
+    let id = request.id.trim();
+    if id.is_empty() {
+        return secure(text(StatusCode::BAD_REQUEST, "Unknown device."));
+    }
+    if id == caller.id {
+        return secure(text(
+            StatusCode::FORBIDDEN,
+            "This device can't remove itself.",
+        ));
+    }
+    if !deps.devices.revoke(id) {
+        return secure(text(StatusCode::NOT_FOUND, "No such device."));
+    }
+    if let Some(relay) = &deps.relay {
+        relay.close_for_device(id);
+    }
+    if let Some(audit) = &deps.audit {
+        audit.record(&caller.id, &caller.name, "remote_device_forget", CommandClass::Control);
+    }
+    secure(json(StatusCode::OK, &serde_json::json!({ "ok": true })))
 }
 
 /// Raw bytes typed at a browser, written through the session's ordered
@@ -1118,6 +1169,94 @@ mod tests {
             wrong_origin.starts_with("HTTP/1.1 403"),
             "origin: {wrong_origin}"
         );
+        let _ = stop.send(true);
+    }
+
+    fn me_request(port: u16, host: &str, token: &str) -> String {
+        raw_request(
+            port,
+            &format!(
+                "GET /api/me HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+    }
+
+    #[test]
+    fn a_browser_with_the_app_grant_forgets_another_device_but_never_itself() {
+        use crate::modules::web_remote::devices::Grant;
+        let (port, stop, deps) = serve_for_test();
+        let host = format!("localhost:{port}");
+        let (me, my_token) = deps.devices.add("phone");
+        let (other, other_token) = deps.devices.add("tablet");
+        deps.devices.update(
+            &me.id,
+            Grant {
+                input: true,
+                tabs: true,
+                app: true,
+            },
+        );
+        let my_cookie = format!("terax_remote={my_token}");
+        let other_id = serde_json::json!({ "id": other.id }).to_string();
+
+        // Without the web client's header nothing happens, even with the grant.
+        let no_header = post(
+            port,
+            &host,
+            "/api/devices/forget",
+            &[("x-terax-remote", ""), ("Cookie", &my_cookie)],
+            &other_id,
+        );
+        assert!(no_header.starts_with("HTTP/1.1 403"), "{no_header}");
+
+        // A device that may not use the full app may not manage devices.
+        let (watcher, watcher_token) = deps.devices.add("watch");
+        let weak = post(
+            port,
+            &host,
+            "/api/devices/forget",
+            &[("Cookie", &format!("terax_remote={watcher_token}"))],
+            &other_id,
+        );
+        assert!(weak.starts_with("HTTP/1.1 403"), "{weak}");
+
+        // A device can never delete itself.
+        let self_id = serde_json::json!({ "id": me.id }).to_string();
+        let itself = post(
+            port,
+            &host,
+            "/api/devices/forget",
+            &[("Cookie", &my_cookie)],
+            &self_id,
+        );
+        assert!(itself.starts_with("HTTP/1.1 403"), "{itself}");
+        assert!(itself.contains("can't remove itself"), "{itself}");
+
+        // An unknown id is a 404, not a silent success.
+        let unknown = post(
+            port,
+            &host,
+            "/api/devices/forget",
+            &[("Cookie", &my_cookie)],
+            "{\"id\":\"nope\"}",
+        );
+        assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+
+        // The other device goes, and its cookie stops working at once.
+        let removed = post(
+            port,
+            &host,
+            "/api/devices/forget",
+            &[("Cookie", &my_cookie)],
+            &other_id,
+        );
+        assert!(removed.starts_with("HTTP/1.1 200"), "{removed}");
+        assert!(!deps.devices.contains(&other.id));
+        let after = me_request(port, &host, &other_token);
+        assert!(after.starts_with("HTTP/1.1 401"), "{after}");
+        // The caller and its own cookie stay.
+        assert!(me_request(port, &host, &my_token).starts_with("HTTP/1.1 200"));
+        assert!(deps.devices.contains(&watcher.id));
         let _ = stop.send(true);
     }
 

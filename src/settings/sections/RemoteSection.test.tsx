@@ -5,7 +5,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 
-const { RemoteSection, grantSummary } = await import("./RemoteSection");
+const { RemoteSection, DeviceRowInBrowser, grantSummary } = await import(
+  "./RemoteSection"
+);
+
+const device = (id: string, name: string) => ({
+  id,
+  name,
+  grant: { input: false, tabs: false, app: false },
+  createdAt: 0,
+  lastSeen: 0,
+});
 
 const flag = globalThis as { __TERAX_REMOTE__?: boolean };
 
@@ -23,6 +33,29 @@ describe("RemoteSection", () => {
     expect(html).not.toContain("role=\"switch\"");
     expect(html).not.toContain("Revoke");
     expect(html).not.toContain("Turn on");
+  });
+
+  it("offers Delete for another device, never for this one", () => {
+    const other = renderToStaticMarkup(
+      createElement(DeviceRowInBrowser, {
+        device: device("b", "tablet"),
+        isThisDevice: false,
+        connected: false,
+        onDelete: () => {},
+      }),
+    );
+    expect(other).toContain(">Delete</button>");
+
+    const self = renderToStaticMarkup(
+      createElement(DeviceRowInBrowser, {
+        device: device("a", "phone"),
+        isThisDevice: true,
+        connected: true,
+        onDelete: () => {},
+      }),
+    );
+    expect(self).toContain("phone (this device)");
+    expect(self).not.toContain("Delete");
   });
 
   it("summarises a grant in words", () => {

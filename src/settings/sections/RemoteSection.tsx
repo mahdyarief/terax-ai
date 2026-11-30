@@ -1,3 +1,13 @@
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,10 +117,95 @@ export function grantSummary(grant: Grant): string {
  * device cannot widen its own access; a device paired from here starts
  * watch-only.
  */
+/**
+ * One device row in a browser. Another device can be deleted from here (a
+ * device with the app grant only); this device can never delete itself.
+ */
+export function DeviceRowInBrowser({
+  device,
+  isThisDevice,
+  connected,
+  onDelete,
+}: {
+  device: PairedDevice;
+  isThisDevice: boolean;
+  connected: boolean;
+  onDelete: (device: PairedDevice) => void;
+}) {
+  return (
+    <SettingRow
+      title={isThisDevice ? `${device.name} (this device)` : device.name}
+      description={`Paired ${whenSeconds(device.createdAt)} · last seen ${whenSeconds(device.lastSeen)}`}
+    >
+      <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+        <span>{grantSummary(device.grant)}</span>
+        <span
+          className={
+            connected
+              ? "rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-400"
+              : "rounded bg-muted px-1.5 py-0.5"
+          }
+        >
+          {connected ? "Connected" : "Offline"}
+        </span>
+        {isThisDevice ? null : (
+          <Button size="sm" variant="ghost" onClick={() => onDelete(device)}>
+            Delete
+          </Button>
+        )}
+      </div>
+    </SettingRow>
+  );
+}
+
+/** Names the device before ending its access; used by both sections. */
+function DeleteDeviceDialog({
+  device,
+  onCancel,
+  onConfirm,
+}: {
+  device: PairedDevice | null;
+  onCancel: () => void;
+  onConfirm: (device: PairedDevice) => void;
+}) {
+  return (
+    <AlertDialog
+      open={device !== null}
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            Delete {device?.name ?? "this device"}?
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            Its browser session ends at once and it must pair again to come
+            back. This cannot be undone.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            onClick={() => {
+              if (device) onConfirm(device);
+            }}
+          >
+            Delete
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 function RemoteSectionInBrowser() {
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [me, setMe] = useState<string | null>(null);
   const [pairing, setPairing] = useState<Pairing | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PairedDevice | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(() => {
@@ -141,12 +236,40 @@ function RemoteSectionInBrowser() {
     }
   };
 
+  const forget = async (device: PairedDevice) => {
+    setPendingDelete(null);
+    setBusy(true);
+    try {
+      const response = await fetch("/api/devices/forget", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "X-Terax-Remote": "1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id: device.id }),
+      });
+      if (!response.ok) {
+        const message = (await response.text()).trim();
+        throw new Error(message || `Request failed (${response.status})`);
+      }
+      toast.success(`Deleted ${device.name}`);
+      refresh();
+    } catch (e) {
+      toast.error("Could not delete the device", {
+        description: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const now = Date.now();
   return (
     <div className="flex flex-col gap-6">
       <SectionHeader
         title="Remote access"
-        description="Pair another device and see which devices are paired. Grants, revoking and the listener are managed in Terax on the machine itself."
+        description="Pair another device and see which devices are paired. A device with full app access can delete another one here; grants, pairing and the listener are managed in Terax on the machine itself."
       />
 
       <div className="flex flex-col gap-2">
@@ -187,31 +310,23 @@ function RemoteSectionInBrowser() {
             No device has paired yet.
           </p>
         ) : (
-          devices.map((device) => {
-            const connected = now - device.lastSeen * 1000 < CONNECTED_MS;
-            return (
-              <SettingRow
-                key={device.id}
-                title={device.id === me ? `${device.name} (this device)` : device.name}
-                description={`Paired ${whenSeconds(device.createdAt)} · last seen ${whenSeconds(device.lastSeen)}`}
-              >
-                <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-                  <span>{grantSummary(device.grant)}</span>
-                  <span
-                    className={
-                      connected
-                        ? "rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-400"
-                        : "rounded bg-muted px-1.5 py-0.5"
-                    }
-                  >
-                    {connected ? "Connected" : "Offline"}
-                  </span>
-                </div>
-              </SettingRow>
-            );
-          })
+          devices.map((device) => (
+            <DeviceRowInBrowser
+              key={device.id}
+              device={device}
+              isThisDevice={device.id === me}
+              connected={now - device.lastSeen * 1000 < CONNECTED_MS}
+              onDelete={setPendingDelete}
+            />
+          ))
         )}
       </div>
+
+      <DeleteDeviceDialog
+        device={pendingDelete}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={(device) => void forget(device)}
+      />
     </div>
   );
 }
@@ -227,6 +342,7 @@ function DesktopRemoteSection() {
   const [port, setPort] = useState(last.port);
   const [plainLan, setPlainLan] = useState(last.allowPlainLan);
   const [https, setHttps] = useState(last.https);
+  const [pendingDelete, setPendingDelete] = useState<PairedDevice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -304,10 +420,13 @@ function DesktopRemoteSection() {
       }),
     );
 
-  const revoke = (device: PairedDevice) => {
-    toast(`Revoked ${device.name}`);
-    return run(() => invoke("remote_device_revoke", { id: device.id }));
-  };
+  // The toast fires only once the command succeeded, not before it.
+  const forget = (device: PairedDevice) =>
+    run(async () => {
+      await invoke("remote_device_revoke", { id: device.id });
+      setPendingDelete(null);
+      toast.success(`Deleted ${device.name}`);
+    });
 
   const running = info?.running === true;
 
@@ -497,9 +616,9 @@ function DesktopRemoteSection() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => void revoke(device)}
+                  onClick={() => setPendingDelete(device)}
                 >
-                  Revoke
+                  Delete
                 </Button>
               </div>
             </SettingRow>
@@ -507,6 +626,12 @@ function DesktopRemoteSection() {
           </>
         )}
       </div>
+
+      <DeleteDeviceDialog
+        device={pendingDelete}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={(device) => void forget(device)}
+      />
 
       {audit.length > 0 ? (
         <div className="flex flex-col gap-2">
