@@ -13,6 +13,8 @@ export type RemoteTab = {
   kind: string;
   spaceId?: string;
   workspace?: { key: string; label: string };
+  spaceName?: string;
+  cwd?: string;
   mode?: "terminal" | "blocks";
   panes?: RemotePane[];
   agent?: { kind: string | null; state: string } | null;

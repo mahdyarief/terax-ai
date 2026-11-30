@@ -50,6 +50,12 @@ pub struct RemoteTab {
     pub space_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<RemoteWorkspace>,
+    /// The space's name, so the monitor can group tabs by space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_name: Option<String>,
+    /// The tab's working directory, as the window last saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// `terminal` or `blocks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -236,6 +242,8 @@ mod tests {
                 key: "local".into(),
                 label: "Local".into(),
             }),
+            space_name: None,
+            cwd: None,
             mode: Some("terminal".into()),
             panes: vec![RemotePane {
                 leaf_id: id * 10,

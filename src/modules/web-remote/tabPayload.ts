@@ -15,6 +15,8 @@ export type RemoteTabPayload = {
   kind: string;
   spaceId?: string;
   workspace?: { key: string; label: string };
+  spaceName?: string;
+  cwd?: string;
   mode?: "terminal" | "blocks";
   panes?: { leafId: number; ptyId: number | null; active: boolean }[];
   agent?: { kind: string | null; state: string } | null;
@@ -22,7 +24,7 @@ export type RemoteTabPayload = {
 
 export type RemoteTabSources = {
   tabs: readonly Tab[];
-  spaces: readonly { id: string; env: WorkspaceEnv }[];
+  spaces: readonly { id: string; name: string; env: WorkspaceEnv }[];
   ptyIdForLeaf: (leafId: number) => number | null;
   phases: Record<number, AgentPhase>;
   agents: Record<number, string>;
@@ -35,14 +37,15 @@ export type RemoteTabSources = {
  */
 export function buildRemoteTabs(sources: RemoteTabSources): RemoteTabPayload[] {
   const { tabs, spaces, ptyIdForLeaf, phases, agents } = sources;
-  const spaceEnv = new Map(spaces.map((space) => [space.id, space.env]));
+  const byId = new Map(spaces.map((space) => [space.id, space]));
   const payload: RemoteTabPayload[] = [];
   for (const tab of tabs) {
     if (tab.kind !== "terminal") {
       payload.push({ id: tab.id, title: tab.title, kind: tab.kind });
       continue;
     }
-    const env = spaceEnv.get(tab.spaceId);
+    const space = byId.get(tab.spaceId);
+    const env = space?.env;
     const leaves = leafIds(tab.paneTree);
     const panes = leaves.map((leafId) => ({
       leafId,
@@ -64,6 +67,8 @@ export function buildRemoteTabs(sources: RemoteTabSources): RemoteTabPayload[] {
             label: workspaceEnvLabel(env, "Local"),
           }
         : undefined,
+      spaceName: space?.name,
+      cwd: tab.cwd,
       mode: tab.blocks ? "blocks" : "terminal",
       panes,
       agent: status.state

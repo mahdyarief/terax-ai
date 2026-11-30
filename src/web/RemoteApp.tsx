@@ -23,21 +23,46 @@ const STATE_COLOR: Record<string, string> = {
   idle: "bg-muted-foreground",
 };
 
-type Group = { key: string; label: string; tabs: RemoteTab[] };
+export type Group = {
+  key: string;
+  /** The space's name, or its workspace for a window that sent none. */
+  label: string;
+  /** Where the space's terminals run (Local, an SSH host, WSL). */
+  workspace: string;
+  /** The window hosting the space: the desktop, or a browser's /app. */
+  host: "desktop" | "browser";
+  spaceId?: string;
+  tabs: RemoteTab[];
+};
 
-/** Tabs of every window, grouped by the workspace they run in. */
-function groupByWorkspace(tabs: readonly RemoteTab[]): Group[] {
+/** Tabs of every window, grouped by space, in name order. */
+export function groupBySpace(tabs: readonly RemoteTab[]): Group[] {
   const groups = new Map<string, Group>();
   for (const tab of tabs) {
-    const key = tab.workspace?.key ?? tab.spaceId ?? "local";
-    const label = tab.workspace?.label ?? "Local";
-    const group = groups.get(key) ?? { key, label, tabs: [] };
+    const workspace = tab.workspace?.label ?? "Local";
+    const key = tab.spaceId ?? `${tab.window}:${tab.workspace?.key ?? "local"}`;
+    const group = groups.get(key) ?? {
+      key,
+      label: tab.spaceName || workspace,
+      workspace,
+      host: tab.window.startsWith("remote-") ? "browser" : "desktop",
+      spaceId: tab.spaceId,
+      tabs: [],
+    };
     group.tabs.push(tab);
     groups.set(key, group);
   }
   return [...groups.values()].sort((left, right) =>
     left.label.localeCompare(right.label),
   );
+}
+
+/** The last two folders of `cwd`, enough to tell tabs apart in a narrow list. */
+export function shortCwd(cwd: string | undefined): string | null {
+  if (!cwd) return null;
+  const parts = cwd.split(/[\\/]/).filter(Boolean);
+  if (parts.length <= 2) return cwd;
+  return `…/${parts.slice(-2).join("/")}`;
 }
 
 function AgentChip({ tab }: { tab: RemoteTab }) {
@@ -55,6 +80,26 @@ function AgentChip({ tab }: { tab: RemoteTab }) {
         className={`size-1.5 rounded-full ${STATE_COLOR[tab.agent.state] ?? STATE_COLOR.idle}`}
       />
       {tab.agent.kind ?? "agent"} {STATE_LABEL[tab.agent.state] ?? ""}
+    </span>
+  );
+}
+
+/** The folder, panes and mode under a tab's title. */
+function TabDetails({ tab }: { tab: RemoteTab }) {
+  const cwd = shortCwd(tab.cwd);
+  const paneCount = panes(tab).length;
+  const parts = [
+    cwd,
+    paneCount > 1 ? `${paneCount} panes` : null,
+    tab.mode === "blocks" ? "blocks" : null,
+  ].filter(Boolean);
+  if (parts.length === 0) return null;
+  return (
+    <span
+      className="truncate text-[10px] text-muted-foreground"
+      title={tab.cwd}
+    >
+      {parts.join(" · ")}
     </span>
   );
 }
@@ -81,7 +126,10 @@ function TabButton({
         onClick={onSelect}
         className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
       >
-        <span className="min-w-0 flex-1 truncate">{tab.title}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">{tab.title}</span>
+          <TabDetails tab={tab} />
+        </span>
         <AgentChip tab={tab} />
       </button>
       {onClose ? (
@@ -116,10 +164,19 @@ function TabList({
     <div className="flex flex-col gap-3 p-2">
       {groups.map((group) => (
         <section key={group.key}>
-          <div className="flex items-center gap-1 px-2 pb-1">
-            <h2 className="min-w-0 flex-1 truncate text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
-              {group.label}
-            </h2>
+          <div className="flex items-start gap-1 px-2 pb-1">
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-xs font-semibold">{group.label}</h2>
+              <p className="truncate text-[10px] text-muted-foreground">
+                {[
+                  group.label === group.workspace ? null : group.workspace,
+                  group.host === "browser" ? "in a browser" : "on the desktop",
+                  `${group.tabs.length} ${group.tabs.length === 1 ? "tab" : "tabs"}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
             {onNew ? (
               <button
                 type="button"
@@ -180,7 +237,7 @@ function PanePicker({
 }
 
 /**
- * The paired view: every window's tabs, grouped by workspace, and the selected
+ * The paired view: every window's tabs, grouped by space, and the selected
  * terminal. On a phone the list is a drawer.
  */
 /**
@@ -250,7 +307,7 @@ export default function RemoteApp({ device }: { device: Device }) {
 
   const groups = useMemo(
     () =>
-      groupByWorkspace(
+      groupBySpace(
         (snapshot?.tabs ?? []).filter(
           (tab) => tab.kind === "terminal" && panes(tab).length > 0,
         ),
@@ -290,9 +347,8 @@ export default function RemoteApp({ device }: { device: Device }) {
       onNew={
         manageTabs
           ? (group) => {
-              const spaceId = group.tabs[0]?.spaceId;
-              if (spaceId) {
-                act({ action: "new", spaceId, mode: "terminal" });
+              if (group.spaceId) {
+                act({ action: "new", spaceId: group.spaceId, mode: "terminal" });
               }
             }
           : null
@@ -319,6 +375,11 @@ export default function RemoteApp({ device }: { device: Device }) {
           Tabs
         </button>
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">
+          {current?.spaceName ? (
+            <span className="font-normal text-muted-foreground">
+              {current.spaceName} /{" "}
+            </span>
+          ) : null}
           {current?.title ?? "Terax Remote"}
         </h1>
         <MonitorAppSwitch grant={device.grant} />
