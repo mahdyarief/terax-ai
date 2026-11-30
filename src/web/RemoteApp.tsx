@@ -70,6 +70,48 @@ export function needsCloseConfirm(tab: RemoteTab): boolean {
   return tab.agent?.state === "working" || tab.agent?.state === "attention";
 }
 
+/**
+ * Where selection is kept: a tab's space survives App -> Monitor, Bring back
+ * and a rescue, but its window and often its id do not.
+ */
+export function tabKey(tab: RemoteTab): string {
+  return tab.spaceId ? `${tab.spaceId}:${tab.id}` : `${tab.window}:${tab.id}`;
+}
+
+/** The selected tab, or its space's first tab when its id changed too. */
+export function pickCurrent(
+  tabs: readonly RemoteTab[],
+  selectedKey: string | null,
+): RemoteTab | null {
+  if (selectedKey) {
+    const exact = tabs.find((tab) => tabKey(tab) === selectedKey);
+    if (exact) return exact;
+    const separator = selectedKey.indexOf(":");
+    const space = separator === -1 ? "" : selectedKey.slice(0, separator);
+    const inSpace = tabs.find((tab) => tab.spaceId === space);
+    if (inSpace) return inSpace;
+  }
+  return tabs[0] ?? null;
+}
+
+const SELECTION_KEY = "terax.monitor.selection";
+
+function readSelection(): string | null {
+  try {
+    return localStorage.getItem(SELECTION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveSelection(key: string): void {
+  try {
+    localStorage.setItem(SELECTION_KEY, key);
+  } catch {
+    // A browser that refuses storage only loses the reload convenience.
+  }
+}
+
 function AgentChip({ tab }: { tab: RemoteTab }) {
   if (!tab.agent?.state) return null;
   return (
@@ -266,7 +308,7 @@ function TabList({
               <li key={`${tab.window}:${tab.id}`}>
                 <TabButton
                   tab={tab}
-                  active={`${tab.window}:${tab.id}` === currentKey}
+                  active={tabKey(tab) === currentKey}
                   onSelect={() => onSelect(tab)}
                   onClose={onClose ? () => onClose(tab) : null}
                 />
@@ -364,7 +406,7 @@ export function MonitorAppSwitch({ grant }: { grant: Grant }) {
 
 export default function RemoteApp({ device }: { device: Device }) {
   const { snapshot, status } = useTabsSnapshot();
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(readSelection);
   const [leafByTab, setLeafByTab] = useState<Record<string, number>>({});
   const [drawer, setDrawer] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -391,11 +433,8 @@ export default function RemoteApp({ device }: { device: Device }) {
     () => groups.flatMap((group) => group.tabs),
     [groups],
   );
-  const current: RemoteTab | null =
-    terminals.find((tab) => `${tab.window}:${tab.id}` === selectedKey) ??
-    terminals[0] ??
-    null;
-  const key = current ? `${current.window}:${current.id}` : null;
+  const current = pickCurrent(terminals, selectedKey);
+  const key = current ? tabKey(current) : null;
   const pane =
     (current &&
       panes(current).find(
@@ -405,7 +444,9 @@ export default function RemoteApp({ device }: { device: Device }) {
   const ptyId = pane?.ptyId ?? null;
 
   const select = (tab: RemoteTab) => {
-    setSelectedKey(`${tab.window}:${tab.id}`);
+    const next = tabKey(tab);
+    setSelectedKey(next);
+    saveSelection(next);
     setDrawer(false);
   };
 

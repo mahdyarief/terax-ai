@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import {
   groupBySpace,
   needsCloseConfirm,
+  pickCurrent,
   shortCwd,
   TabRow,
+  tabKey,
 } from "./RemoteApp";
 import type { RemoteTab } from "./tabs";
 
@@ -80,5 +82,34 @@ describe("TabRow", () => {
     const markup = row({}, false);
     expect(markup).not.toContain("Close?");
     expect(markup).toContain("×");
+  });
+});
+
+describe("tabKey and pickCurrent", () => {
+  const web = tab({ window: "main", id: 5, spaceId: "sp", spaceName: "web" });
+  const moved = tab({
+    window: "remote-x",
+    id: 5,
+    spaceId: "sp",
+    spaceName: "web",
+  });
+
+  it("keeps the selected tab when only its window changed", () => {
+    expect(tabKey(web)).toBe("sp:5");
+    expect(tabKey(tab({ window: "main", id: 5 }))).toBe("main:5");
+    expect(pickCurrent([moved], "sp:5")).toBe(moved);
+  });
+
+  it("falls back inside the same space when the id changed too", () => {
+    const renamed = tab({ window: "remote-x", id: 9, spaceId: "sp" });
+    expect(pickCurrent([renamed], "sp:5")).toBe(renamed);
+  });
+
+  it("falls back to the first tab, or null for none", () => {
+    const first = tab({ id: 1, spaceId: "a" });
+    const second = tab({ id: 2, spaceId: "b" });
+    expect(pickCurrent([first, second], "sp:5")).toBe(first);
+    expect(pickCurrent([], "sp:5")).toBeNull();
+    expect(pickCurrent([first], null)).toBe(first);
   });
 });
