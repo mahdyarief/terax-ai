@@ -222,6 +222,39 @@ describe("LazyTerminalLinks", () => {
     expect(createTerminalLinks).not.toHaveBeenCalled();
   });
 
+  it("loads on a short tap and hands it the press and the release", async () => {
+    const { target, tick, ingested } = setup();
+    const at = (type: string, x: number, y: number) =>
+      Object.assign(pointer(type, { touch: true }), { clientX: x, clientY: y });
+    target.dispatchEvent(at("pointerdown", 20, 20));
+    target.dispatchEvent(at("pointerup", 22, 21));
+    await tick();
+    expect(createTerminalLinks).toHaveBeenCalledOnce();
+    expect(ingested().map((event) => event.type)).toEqual([
+      "pointerdown",
+      "pointerup",
+    ]);
+  });
+
+  it("leaves a swipe and a long press to scrolling and selection", async () => {
+    const { target, tick } = setup();
+    const at = (type: string, x: number, y: number) =>
+      Object.assign(pointer(type, { touch: true }), { clientX: x, clientY: y });
+    target.dispatchEvent(at("pointerdown", 20, 20));
+    target.dispatchEvent(at("pointerup", 80, 20));
+    await tick();
+    expect(createTerminalLinks).not.toHaveBeenCalled();
+
+    const down = at("pointerdown", 20, 20);
+    Object.defineProperty(down, "timeStamp", { value: 0 });
+    const up = at("pointerup", 20, 20);
+    Object.defineProperty(up, "timeStamp", { value: 700 });
+    target.dispatchEvent(down);
+    target.dispatchEvent(up);
+    await tick();
+    expect(createTerminalLinks).not.toHaveBeenCalled();
+  });
+
   it("loads when the modifier is pressed over a resting pointer and replays that key", async () => {
     const { target, keys, tick, ingested } = setup();
     target.dispatchEvent(pointer("pointermove"));

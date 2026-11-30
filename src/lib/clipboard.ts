@@ -30,17 +30,19 @@ export async function writeClipboardText(text: string): Promise<void> {
     }
     return;
   }
-  // The Clipboard API exists only in a secure context: not on /app served
-  // over plain HTTP, and it refuses while the document isn't focused.
+  // The copy command first: it runs inside the gesture that asked for the
+  // copy, before an await can spend the user activation a phone browser needs
+  // (the Clipboard API consumes it even when it then refuses). The Clipboard
+  // API is the fallback for a page that has it.
+  if (typeof document !== "undefined" && copyWithCommand(text)) return;
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
       return;
     } catch {
-      // Fall through to the copy command.
+      // Fall through to the unavailable error below.
     }
   }
-  if (typeof document !== "undefined" && copyWithCommand(text)) return;
   throw new Error("Clipboard is unavailable");
 }
 

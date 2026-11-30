@@ -31,6 +31,10 @@ export interface ActiveTerminalLinks {
 }
 
 const MAX_QUEUED_EVENTS = 64;
+/** Matches the selection controller: how far a finger may drift and still tap. */
+const TOUCH_TAP_SLOP_PX = 8;
+/** Matches the selection controller: a longer press selects a word instead. */
+const TOUCH_LONG_PRESS_MS = 500;
 
 /**
  * Link hover and activation, loaded on demand. A terminal that never sees the
@@ -89,8 +93,41 @@ export class LazyTerminalLinks {
       }
     };
 
+    // A finger has no link modifier, so a short tap on a link is the intent
+    // (the runtime refuses it while the application reads the mouse). A swipe
+    // or a long press (which selects a word) is not a tap.
+    let touchDown: PointerEvent | null = null;
+    const clearTouchDown = (): void => {
+      if (!touchDown) return;
+      target.removeEventListener("pointerup", onTouchUp);
+      touchDown = null;
+    };
+    const onTouchUp = (event: PointerEvent): void => {
+      const down = touchDown;
+      clearTouchDown();
+      if (!down || queue || active) return;
+      if (
+        Math.abs(event.clientX - down.clientX) > TOUCH_TAP_SLOP_PX ||
+        Math.abs(event.clientY - down.clientY) > TOUCH_TAP_SLOP_PX ||
+        event.timeStamp - down.timeStamp >= TOUCH_LONG_PRESS_MS
+      )
+        return;
+      void load([down, event]);
+    };
+
     const onPointer = (event: PointerEvent): void => {
-      if (event.pointerType === "touch") return;
+      if (event.pointerType === "touch") {
+        if (queue) {
+          push(event);
+          return;
+        }
+        if (event.type === "pointerdown") {
+          clearTouchDown();
+          touchDown = event;
+          target.addEventListener("pointerup", onTouchUp);
+        }
+        return;
+      }
       if (event.type === "pointerdown" && event.button) return;
       last = event;
       // Whether a press is on a link is only known once the code loads, too
@@ -126,12 +163,14 @@ export class LazyTerminalLinks {
     // key press elsewhere must not load links for a pane it is not over.
     const onLeave = (): void => {
       last = null;
+      clearTouchDown();
       if (queue) queue.length = 0;
       clickStamp = null;
       bindKeys(false);
     };
 
     const detach = (): void => {
+      clearTouchDown();
       target.removeEventListener("pointermove", onPointer);
       target.removeEventListener("pointerdown", onPointer);
       target.removeEventListener("pointerleave", onLeave);

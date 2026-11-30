@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { writeToSession } from "./lib/terminalSessionApi";
+import { toast } from "sonner";
+import { leafGridSelection, writeToSession } from "./lib/terminalSessionApi";
+import { writeTerminalClipboard } from "./lib/terminalClipboard";
 import {
   isStickyCtrlArmed,
   setStickyCtrl,
@@ -57,6 +59,26 @@ export function TerminalKeyBar({ leafId }: { leafId: number }) {
           {label}
         </button>
       ))}
+      {/* A phone has no Ctrl+C, and a long press only selects a word. */}
+      <button
+        type="button"
+        title="Copy selection"
+        onPointerDown={(event) => event.preventDefault()}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          const text = leafGridSelection(leafId);
+          if (!text) {
+            toast.info("Select text in the terminal first");
+            return;
+          }
+          void writeTerminalClipboard(text)
+            .then(() => toast.success("Copied"))
+            .catch(() => toast.error("Could not copy to the clipboard"));
+        }}
+        className="h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs bg-background hover:bg-accent"
+      >
+        Copy
+      </button>
     </div>
   );
 }

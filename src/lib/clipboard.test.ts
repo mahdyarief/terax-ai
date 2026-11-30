@@ -29,15 +29,16 @@ function fakeDocument(fireCopy = true) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("writeClipboardText", () => {
-  it("uses the Clipboard API where the page has it", async () => {
+  it("copies through the copy command when the page allows it", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
-    fakeDocument();
+    const { copied } = fakeDocument();
     await writeClipboardText("/home/dy/a.txt");
-    expect(writeText).toHaveBeenCalledWith("/home/dy/a.txt");
+    expect(copied).toEqual(["/home/dy/a.txt"]);
+    expect(writeText).not.toHaveBeenCalled();
   });
 
-  it("copies through a copy event without it, leaving no listener behind", async () => {
+  it("copies through a copy event without the Clipboard API, leaving no listener behind", async () => {
     vi.stubGlobal("navigator", {});
     const { copied, listeners } = fakeDocument();
     await writeClipboardText("src/app/App.tsx");
@@ -45,13 +46,12 @@ describe("writeClipboardText", () => {
     expect(listeners.size).toBe(0);
   });
 
-  it("falls back to the copy command when the Clipboard API refuses", async () => {
-    vi.stubGlobal("navigator", {
-      clipboard: { writeText: vi.fn(async () => Promise.reject(new Error("Document is not focused"))) },
-    });
-    const { copied } = fakeDocument();
+  it("falls back to the Clipboard API when the copy command is refused", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    fakeDocument(false);
     await writeClipboardText("x");
-    expect(copied).toEqual(["x"]);
+    expect(writeText).toHaveBeenCalledWith("x");
   });
 
   it("says so when nothing could copy", async () => {
