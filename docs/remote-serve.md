@@ -99,6 +99,27 @@ not in a bare server image):
 sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
 ```
 
+## Installing the binaries
+
+The app ships as two executables: `terax` and the `terax-cli` sidecar. The
+sidecar is the `terax` command inside Terax terminals, the `terax hook` entry
+agent hooks call, and the SSH askpass helper. It is a separate binary on purpose: those callers start it often and need it to
+start in a millisecond without loading GTK and WebKit, and on Windows the app is
+a GUI-subsystem binary with no console. The app looks for `terax-cli` only in
+the directory of its own executable, which is where every bundle (`.deb`,
+`.rpm`, AppImage, `.app`, installer) puts it.
+
+Prefer installing a bundle. If you build from source with `tauri build
+--no-bundle`, `tauri-build` has already placed both files in
+`src-tauri/target/release/`; install them together:
+
+```sh
+install -m 755 src-tauri/target/release/terax src-tauri/target/release/terax-cli ~/.local/bin/
+```
+
+Copying `terax` alone leaves the log saying `terax-cli not found beside the
+app executable`, and the features above are switched off.
+
 ## systemd user unit
 
 `~/.config/systemd/user/terax-remote.service`:
@@ -111,8 +132,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-Environment=DISPLAY=:99
-ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1280x800x24" /usr/local/bin/terax --remote-serve --bind tailscale --port 7681
+# xvfb-run -a picks a free display and sets DISPLAY itself.
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1280x800x24" %h/.local/bin/terax --remote-serve --bind tailscale --port 7681
 # `systemctl --user reload` prints a new pairing code to the journal.
 ExecReload=/usr/bin/pkill -HUP -P $MAINPID -x terax
 Restart=on-failure

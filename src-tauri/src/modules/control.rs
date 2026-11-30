@@ -431,7 +431,15 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
     }
 
     if cli_path.is_none() {
-        log::warn!("bundled terax-cli executable not found; shell alias disabled");
+        // The bundles install the sidecar beside the app; a binary copied out
+        // of target/ on its own lands here, so name where it was looked for.
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        log::warn!(
+            "terax-cli not found beside the app executable ({}); the terax shell command, agent hooks and SSH askpass are disabled",
+            beside.as_deref().map_or_else(|| "unknown".into(), Path::to_string_lossy)
+        );
     }
 
     let listener_state = state.clone();
