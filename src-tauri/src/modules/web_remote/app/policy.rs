@@ -285,6 +285,9 @@ fn plugin_class(plugin_cmd: &str) -> Option<CommandClass> {
             | "set_dock_visibility" => Some(CommandClass::Native),
             _ => None,
         },
+        // A page's own error report: without it a browser's failures leave no
+        // trace on the host. One line, size-capped by the Read body limit.
+        "log" if action == "log" => Some(CommandClass::Read),
         "core"
         | "window"
         | "webview"
@@ -330,6 +333,18 @@ pub fn allowed_class(c: CommandClass, cmd: &str, app_grant: bool, transport: Tra
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_browser_page_may_write_a_log_line_and_nothing_else_of_the_log_plugin() {
+        assert_eq!(class("plugin:log|log"), Some(CommandClass::Read));
+        assert!(allowed_class(
+            CommandClass::Read,
+            "plugin:log|log",
+            true,
+            Transport::PlainRemote
+        ));
+        assert_eq!(class("plugin:log|other"), Some(CommandClass::Native));
+    }
 
     fn extract_generate_handler_commands(lib_rs: &str) -> Vec<String> {
         let marker = "tauri::generate_handler![";

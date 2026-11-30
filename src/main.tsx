@@ -4,11 +4,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { initLaunchDir } from "./lib/launchDir";
 import { isRemoteRuntime, waitForRemoteSession } from "./lib/remoteRuntime";
+import { installGlobalErrorLogging } from "./lib/reportError";
 import { ensureTauriBridge } from "./lib/tauriBridge";
 import { USE_CUSTOM_WINDOW_CONTROLS } from "./lib/platform";
 import { terminalDiagnosticsEnabled } from "@/modules/terminal/lib/terminalDiagnosticsEnabled";
+
+// First, so a failure anywhere in boot or render reaches Terax.log.
+installGlobalErrorLogging();
 
 if (USE_CUSTOM_WINDOW_CONTROLS) {
   document.documentElement.dataset.chrome = "borderless";
@@ -50,7 +55,9 @@ if (getCurrentWindow().label === "main") {
 await initLaunchDir();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <App />,
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>,
 );
 
 // Window starts hidden (per tauri.conf.json) so users never see a transparent
