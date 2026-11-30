@@ -54,6 +54,31 @@ describe("writeClipboardText", () => {
     expect(writeText).toHaveBeenCalledWith("x");
   });
 
+  it("does not treat a copy event without clipboardData as a successful copy", async () => {
+    vi.stubGlobal("navigator", {});
+    const listeners = new Set<Listener>();
+    let calls = 0;
+    const doc = {
+      addEventListener: (_: string, fn: Listener) => listeners.add(fn),
+      removeEventListener: (_: string, fn: Listener) => listeners.delete(fn),
+      execCommand: vi.fn(() => {
+        calls += 1;
+        if (calls > 1) return false;
+        for (const fn of listeners)
+          fn({ clipboardData: null as never, preventDefault: () => {} });
+        return true;
+      }),
+      createElement: () => ({ style: {}, select: () => {} }),
+      body: { appendChild: () => {}, removeChild: () => {} },
+    };
+    vi.stubGlobal("document", doc);
+
+    await expect(writeClipboardText("selection")).rejects.toThrow(
+      "Clipboard is unavailable",
+    );
+    expect(doc.execCommand).toHaveBeenCalledTimes(2);
+  });
+
   it("says so when nothing could copy", async () => {
     vi.stubGlobal("navigator", {});
     fakeDocument(false);

@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 146, tokens: 1205338 }
+cost: { minutes: 161, tokens: 1756675 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -20,6 +20,10 @@ touches:
   - src-tauri/src/modules/web_remote/app/audit.rs
   - src/app/App.tsx
 ---
+
+`copyWithCommand` counted a `copy` event as fed even when `event.clipboardData` was null, so `execCommand("copy")` returning true looked like success while nothing was written; the old clipboard stayed and the next paste showed it. Claim success only after `setData`, then try the textarea fallback. The key path also swallowed the rejection; it now toasts "Copy failed", so a copy that wrote nothing can never look like one.
+
+Unconfirmed on the device: Android Chrome + mouse drag + Ctrl+C. The unit test locks the silent case; the user's paste on production is the proof.
 
 ## Decided
 - terax-cli stays a separate sidecar binary (Tauri externalBin), not merged into the app. Agent hooks, SSH askpass and the in-terminal `terax` command start it often and need ~1 ms startup without loading GTK/WebKit; on Windows the app is a GUI-subsystem binary with no console.
