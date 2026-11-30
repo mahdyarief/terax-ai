@@ -9,7 +9,17 @@ The outcomes are:
 - **Not needed:** the problem does not exist in dy.
 - **Later:** useful, but not taken yet.
 
-Last reviewed: **2026-11-24**, against `dydev` at 0.9.5-dy, for **0.9.6-dy**. `upstream/main` was fully merged at that point.
+Last reviewed: **2026-11-30**, against `dydev` at 0.9.7-dy, for the next dy version. `upstream/main` reaches ddc8a5f (2026-11-29); the safe commits missing from dydev are taken here, and the rest wait under Later with their reasons.
+
+## Taken (next dy version)
+
+| PR | Author | Change |
+|---|---|---|
+| [#1523](https://github.com/crynta/terax-ai/pull/1523) | mydd7 | Terminal: releasing the primary button ends a selection and its autoscroll, even while another button is held. |
+| [#1525](https://github.com/crynta/terax-ai/pull/1525) | mydd7 | Terminal: a click that moves a few pixels no longer becomes a selection. |
+| [#1496](https://github.com/crynta/terax-ai/pull/1496) | mydd7 | Modal backdrops keep the window's rounded corners on Windows and Linux. |
+| [#1430](https://github.com/crynta/terax-ai/pull/1430) | mydd7 | Quick Open drops file results from a previous search scope as soon as the scope changes. |
+| [#1519](https://github.com/crynta/terax-ai/pull/1519) | SanthoshSachin | Test only: ble.sh keeps reporting the cwd after every prompt. Locks in the fix already in dy's `bashrc.bash`. |
 
 ## Taken (0.9.6-dy)
 
@@ -38,7 +48,6 @@ Last reviewed: **2026-11-24**, against `dydev` at 0.9.5-dy, for **0.9.6-dy**. `u
 | [#1271](https://github.com/crynta/terax-ai/pull/1271) | cmd.exe reports its folder (OSC 7) so the explorer follows `cd`. | `cmd_prompt` in `src-tauri/src/modules/pty/shell_init.rs` sets `PROMPT` to emit OSC 7. The PR adds a `profile.cmd` with OSC 133 A/B/D too; taking it would install a second prompt hook. Prompt markers for cmd could be added to `cmd_prompt` later if Blocks needs them. |
 | [#1413](https://github.com/crynta/terax-ai/pull/1413) | Bash `PROMPT_COMMAND` arrays without a duplicate hook. | `bashrc.bash` already checks every array entry, detects arrays with `${PROMPT_COMMAND@a}` and keeps `_terax_finish_prompt` last. The same script runs on SSH servers through the agent. |
 | [#1412](https://github.com/crynta/terax-ai/pull/1412) | Bash cwd reporting under ble.sh. | `blehook PRECMD` registration in `bashrc.bash` (upstream #1417). |
-| [#1519](https://github.com/crynta/terax-ai/pull/1519) | Test only: ble.sh keeps reporting the cwd. | The fix is in. The test could still be taken; it adds coverage only. |
 | [#1264](https://github.com/crynta/terax-ai/pull/1264) | Answer OSC 10/11 color queries so Claude Code and Codex match the theme. | The Ghostty engine answers them with the theme's colors (`AdaptedGhostty.test.ts`, "answers ... color queries"). The PR targets the xterm-era handlers. |
 | [#1306](https://github.com/crynta/terax-ai/pull/1306) | Don't type `cd` into a terminal running a program. | `sendCd` in `src/app/App.tsx` uses `writeAtPrompt`, and shows "Terminal is busy" otherwise. |
 | [#1250](https://github.com/crynta/terax-ai/pull/1250) | Explorer follows the active space, not another space's last terminal. | `useWorkspaceCwd`: the explorer view is always within the space root (`explorerViewRoot`). |
@@ -50,6 +59,12 @@ Last reviewed: **2026-11-24**, against `dydev` at 0.9.5-dy, for **0.9.6-dy**. `u
 
 | PR | Why not now |
 |---|---|
+| [#1420](https://github.com/crynta/terax-ai/pull/1420) | Closing the last Git graph in a space. Conflicts in `src/modules/tabs/TabBar.tsx` (dy changed the tab strip). Merge by hand later. |
+| [#1497](https://github.com/crynta/terax-ai/pull/1497) | Keyboard-accessible shortcut recording. Conflicts in `src/settings/sections/ShortcutsSection.tsx` (a 106+/125− rewrite). Merge by hand later. |
+| [#1522](https://github.com/crynta/terax-ai/pull/1522) | Link drags don't open URLs. Conflicts in `TerminalLinkInteraction.ts` and the selection test. Merge by hand after phase B, which touches the same input path. |
+| [#1526](https://github.com/crynta/terax-ai/pull/1526) | Dependabot: 6 crate updates. Dependency change: needs the user's approval first. |
+| [#1528](https://github.com/crynta/terax-ai/pull/1528) | Notification plugin npm and crate versions. Dependency change, and it conflicts in `package.json` and `pnpm-lock.yaml`. Needs approval. |
+| [#1529](https://github.com/crynta/terax-ai/pull/1529) | CI for upstream's migration branch. Not needed: dy doesn't use GitHub Actions. |
 | [#1320](https://github.com/crynta/terax-ai/pull/1320) | Move live terminals between tabs and splits. A good feature but large (19 files, +1316 lines), touching tabs, panes, agents and the palette. Merge it with care in its own release. |
 | [#1226](https://github.com/crynta/terax-ai/pull/1226) | Show the shell name when the OSC title is the user name. Draft upstream. |
 | [#1308](https://github.com/crynta/terax-ai/pull/1308) | Alpha channel in `terminal.background`. Draft upstream. |

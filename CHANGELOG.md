@@ -8,6 +8,20 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
+## Unreleased
+
+### From upstream pull requests
+
+- Terminal: releasing the mouse button ends a selection and its autoscroll
+  (#1523); a click that moves a few pixels no longer becomes a selection
+  (#1525).
+- Modal backdrops keep the window's rounded corners on Windows and Linux
+  (#1496).
+- Quick Open hides file results that belong to a previous search scope
+  (#1430).
+- Tests only: ble.sh keeps reporting the cwd after every prompt, so the fix
+  already in dy stays covered (#1519).
+
 ## 0.9.7-dy — 2026-11-26
 
 ### From issues
