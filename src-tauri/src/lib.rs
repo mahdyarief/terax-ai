@@ -86,7 +86,48 @@ const fn settings_always_on_top(is_macos: bool) -> bool {
     !is_macos
 }
 
+/// Headless serve has no window to show a pairing code, so it goes to stderr
+/// (the user's journal).
+fn print_pairing_url(state: &modules::web_remote::WebRemoteState) {
+    match state.start_pairing() {
+        Ok(pairing) => eprintln!(
+            "terax: pair a browser within {} minutes: {}",
+            pairing.expires_in_sec / 60,
+            pairing.url
+        ),
+        Err(error) => log::warn!("no pairing code: {error}"),
+    }
+}
+
+/// SIGHUP, not SIGUSR1: WebKitGTK's JavaScriptCore uses SIGUSR1 (SIGUSR2 in
+/// older releases) to suspend threads for garbage collection, and taking it
+/// over segfaults the process.
+#[cfg(unix)]
+fn reprint_pairing_on_sighup(handle: tauri::AppHandle) {
+    use tauri::Manager;
+    tauri::async_runtime::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut signals = match signal(SignalKind::hangup()) {
+            Ok(signals) => signals,
+            Err(error) => {
+                log::warn!("SIGHUP pairing unavailable: {error}");
+                return;
+            }
+        };
+        while signals.recv().await.is_some() {
+            print_pairing_url(&handle.state::<modules::web_remote::WebRemoteState>());
+        }
+    });
+}
+
 const SPACE_WINDOW_PREFIX: &str = "space-";
+#[cfg(test)]
+const REMOTE_WINDOW_PREFIX: &str = "remote-";
+
+#[cfg(test)]
+fn is_remote_relay_label(label: &str) -> bool {
+    label.starts_with(REMOTE_WINDOW_PREFIX)
+}
 
 fn space_window_label(space_id: &str) -> String {
     format!("{SPACE_WINDOW_PREFIX}{space_id}")
@@ -256,6 +297,7 @@ pub fn run() {
     modules::runtime::install();
 
     let launch = parse_launch_target();
+    let serve = modules::web_remote::parse_serve_args(std::env::args().skip(1));
     let cli_dir = launch.dir.clone();
     workspace::init_launch_cwd(cli_dir.as_deref());
     let control_state = control::ControlState::default();
@@ -316,6 +358,44 @@ pub fn run() {
             modules::bench::guard(_app.handle())?;
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            if let Some(remote) = _app.try_state::<modules::web_remote::WebRemoteState>() {
+                remote.attach_device_store(modules::web_remote::devices::store_path(
+                    _app.handle(),
+                ));
+            }
+            if serve.enabled {
+                modules::web_remote::set_headless(true);
+                // Nobody is at this machine: the browser is the only window.
+                if let Some(main) = _app.get_webview_window("main") {
+                    let _ = main.hide();
+                }
+                let handle = _app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<modules::web_remote::WebRemoteState>();
+                    match modules::web_remote::start_listener(
+                        &handle, &state, serve.bind, serve.port, false, false,
+                    )
+                    .await
+                    {
+                        Ok(info) => {
+                            log::info!(
+                                "remote serve listening on {} for {}",
+                                info.port.unwrap_or(0),
+                                info.urls.first().cloned().unwrap_or_default()
+                            );
+                            // No window can show a pairing code here, so the
+                            // first one goes to stderr (the user's journal).
+                            print_pairing_url(&state);
+                            // `kill -HUP` prints another code without a
+                            // restart. Only the process owner can send it; a
+                            // terminal's control token cannot.
+                            #[cfg(unix)]
+                            reprint_pairing_on_sighup(handle.clone());
+                        }
+                        Err(error) => log::error!("remote serve could not start: {error}"),
+                    }
+                });
+            }
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Terax control server: {error}");
             }
@@ -348,6 +428,7 @@ pub fn run() {
             Ok(())
         })
         .manage(pty::PtyState::default())
+        .manage(modules::sysmon::SysMonState::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
@@ -359,6 +440,9 @@ pub fn run() {
         .manage(modules::remote::git_watch::RemoteGitWatches::default())
         .manage(fs::assets::AssetGrants::default())
         .manage(fs::preview::HtmlPreviews::default())
+        .manage(modules::live_server::LiveServers::default())
+        .manage(modules::web_remote::WebRemoteState::default())
+        .manage(modules::web_remote::app::sessions::RescueWaiters::default())
         .manage(git::watch::GitWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -375,12 +459,25 @@ pub fn run() {
         .manage(LaunchDir(Mutex::new(cli_dir)))
         .manage(LaunchFiles(Mutex::new(launch.files)))
         .invoke_handler(tauri::generate_handler![
+            modules::web_remote::remote_publish_tabs,
+            modules::web_remote::remote_access_start,
+            modules::web_remote::remote_access_stop,
+            modules::web_remote::remote_access_status,
+            modules::web_remote::remote_pairing_start,
+            modules::web_remote::remote_devices_list,
+            modules::web_remote::remote_device_update,
+            modules::web_remote::remote_device_revoke,
+            modules::web_remote::app::sessions::remote_relay_push,
+            modules::web_remote::app::sessions::remote_rescue_done,
+            modules::web_remote::app::proxy::remote_report_ports,
+            modules::web_remote::app::audit::remote_audit_log,
             pty::pty_open,
             pty::pty_write,
             pty::pty_stream_open,
             pty::pty_prepare_handoff,
             pty::pty_detach,
             pty::pty_attach,
+            pty::pty_resync,
             pty::pty_commit_handoff,
             pty::pty_rollback_handoff,
             pty::pty_set_presentation,
@@ -394,6 +491,9 @@ pub fn run() {
             pty::pty_shell_name,
             pty::pty_session_shell,
             pty::pty_list_shells,
+            pty::pty_instance_id,
+            modules::sysmon::sys_resource_usage,
+            modules::sysmon::sys_folder_size,
             fs::tree::list_subdirs,
             fs::tree::fs_read_dir,
             fs::file::fs_read_file,
@@ -408,6 +508,9 @@ pub fn run() {
             fs::assets::asset_revoke,
             fs::preview::fs_publish_html,
             fs::preview::fs_drop_html,
+            modules::live_server::live_server_start,
+            modules::live_server::live_server_stop,
+            modules::live_server::live_server_list,
             fs::project_memory::fs_read_project_memory,
             fs::file::fs_write_file,
             fs::file::fs_stat,
@@ -418,6 +521,8 @@ pub fn run() {
             fs::mutate::fs_move,
             fs::mutate::fs_delete,
             fs::mutate::fs_delete_batch,
+            fs::mutate::fs_upload_file,
+            modules::web_remote::app::download::fs_download_grant,
             fs::copy::fs_copy,
             fs::clipboard::fs_clipboard_paths,
             pty::paste_image::pty_paste_image,
@@ -509,6 +614,7 @@ pub fn run() {
             open_space_window,
             focus_space_window,
             agent::agent_enable_hooks,
+            modules::agent_command::agent_command_available,
             agent::agent_disable_hooks,
             agent::agent_hooks_plan,
             agent::agent_hooks_apply,
@@ -517,6 +623,7 @@ pub fn run() {
             secrets::secrets_set,
             secrets::secrets_delete,
             secrets::secrets_get_all,
+            secrets::secrets_has,
             net::lm_ping,
             net::ai_http_stream,
             net::ai_http_cancel,
@@ -558,6 +665,9 @@ pub fn run() {
                         if let Some(state) = app.try_state::<pty::PtyState>() {
                             state.destroy_webview(&label);
                         }
+                        // A closed window's tabs leave the browser's list at once;
+                        // its PTYs may still be alive until the window's own cleanup.
+                        modules::web_remote::forget_window(app, &label);
                         if let Some(state) = app.try_state::<control::ControlState>() {
                             state.hooks().broker.set_window_ready(&label, false);
                             state.control_frontend_ready(&label, false);
@@ -685,7 +795,9 @@ mod launch_target_tests {
 
 #[cfg(test)]
 mod space_window_tests {
-    use super::{can_open_space_window, space_id_from_label, space_window_label};
+    use super::{
+        can_open_space_window, is_remote_relay_label, space_id_from_label, space_window_label,
+    };
 
     #[test]
     fn space_window_label_round_trips() {
@@ -705,5 +817,14 @@ mod space_window_tests {
         assert!(can_open_space_window("main"));
         assert!(!can_open_space_window("space-abc"));
         assert!(!can_open_space_window("settings"));
+        assert!(!can_open_space_window("remote-0"));
+    }
+
+    #[test]
+    fn remote_relay_labels_are_recognized_and_not_spaces() {
+        assert!(is_remote_relay_label("remote-0"));
+        assert!(!is_remote_relay_label("main"));
+        assert!(!is_remote_relay_label("space-abc"));
+        assert_eq!(space_id_from_label("remote-0"), None);
     }
 }

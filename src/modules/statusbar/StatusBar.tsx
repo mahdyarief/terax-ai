@@ -3,6 +3,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
+import { useNarrowViewport } from "@/lib/useNarrowViewport";
 import { useChatStore } from "@/modules/ai";
 import { AgentStatusPill } from "@/modules/ai/components/AgentStatusPill";
 import {
@@ -12,11 +14,16 @@ import {
 import { LspStatusPill } from "@/modules/lsp";
 import type { SourceControlSummary } from "@/modules/source-control/useSourceControl";
 import { RemoteStatusItems } from "@/modules/remote";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { ModeSwitcher } from "@/modules/web-remote/ModeSwitcher";
+import { RemoteAccessPill } from "@/modules/web-remote/RemoteAccessPill";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import { IncognitoIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
+import { DevServersPill } from "./DevServersPill";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
+import { ResourceUsagePill } from "./ResourceUsagePill";
 import { GitBranchPill } from "./GitBranchPill";
 import { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";
 
@@ -39,6 +46,8 @@ type Props = {
     summary: SourceControlSummary;
     onOpenSourceControl: () => void;
   };
+  /** Opens a dev server a terminal printed the address of in a preview tab. */
+  onOpenPreview: (url: string) => void;
 };
 
 export function StatusBar({
@@ -53,12 +62,23 @@ export function StatusBar({
   privateActive,
   onOpenProblems,
   git,
+  onOpenPreview,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
+  const showResources = usePreferencesStore((s) => s.statusBarResourceUsage);
+  // On a phone the right group keeps its controls but drops their words.
+  const narrow = useNarrowViewport();
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+    <footer
+      className="flex shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]"
+      // The bar stays 2rem tall above the home indicator, not squeezed into it.
+      style={{
+        height: "calc(2rem + env(safe-area-inset-bottom))",
+        paddingBottom: "env(safe-area-inset-bottom)",
+      }}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <RemoteStatusItems />
         <CwdBreadcrumb cwd={cwd} filePath={filePath} home={home} onCd={onCd} />
@@ -68,6 +88,7 @@ export function StatusBar({
             onOpenSourceControl={git.onOpenSourceControl}
           />
         ) : null}
+        <DevServersPill onOpenPreview={onOpenPreview} />
         <LspStatusPill filePath={filePath ?? null} />
         <DiagnosticsBadge
           filePath={filePath ?? null}
@@ -92,11 +113,14 @@ export function StatusBar({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <AgentStatusPill onClick={onOpenMini} />
+        {/* The switcher goes first and never yields space to the others. */}
+        {isRemoteRuntime() ? <ModeSwitcher /> : <RemoteAccessPill />}
+        {showResources ? <ResourceUsagePill compact={narrow} /> : null}
+        <AgentStatusPill onClick={onOpenMini} compact={narrow} />
         {panelOpen && hasComposer ? (
           <AiStatusBarControls />
         ) : (
-          <AiOpenButton onOpen={onOpenAi} />
+          <AiOpenButton onOpen={onOpenAi} compact={narrow} />
         )}
       </div>
     </footer>

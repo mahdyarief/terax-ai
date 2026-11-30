@@ -1,3 +1,4 @@
+import { writeClipboardText } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -59,9 +60,8 @@ export function UpdaterDialog() {
   const ready = status.kind === "ready";
 
   const copyCommand = async () => {
-    if (!navigator?.clipboard?.writeText) return;
     try {
-      await navigator.clipboard.writeText(activeCommand);
+      await writeClipboardText(activeCommand);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {

@@ -31,6 +31,16 @@ export function mediaPreviewKind(path: string): MediaPreviewKind | null {
   return null;
 }
 
+/**
+ * Whether the browser can show a PDF inline (in an iframe). Chrome on Android
+ * has no PDF viewer for embeds and paints "This content is blocked" instead.
+ */
+export function canRenderPdfInline(nav: {
+  pdfViewerEnabled?: boolean;
+}): boolean {
+  return nav.pdfViewerEnabled !== false;
+}
+
 export function isSvgPath(path: string): boolean {
   return path.toLowerCase().endsWith(".svg");
 }

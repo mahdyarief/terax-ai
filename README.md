@@ -104,6 +104,15 @@ Terax is a lightweight open-source terminal-first AI-native development environm
 - Auto-detects local dev servers and opens them in a preview tab
 - External URL preview via a native child webview
 
+### Remote access
+
+- Pair a phone, tablet or another computer from **Settings -> Remote**; a pairing link works once, for ten minutes
+- `/monitor` is a light, phone-first view of the open terminals; `/app/` serves the whole workspace in the browser (spaces, terminals, editor, source control, AI)
+- Per-device grants decide what a device may do: **Type** (send input), **Tabs** (open and close tabs) and **App** (the full workspace). Revoking a device ends its sessions
+- A browser page that goes away loses nothing: a reload, a closed tab or a lost connection hands its live shells to the host's main window, the monitor lists them, and `/app/` on that device takes them back with their scrollback
+- Switching to **Monitor** from the full app moves the browser's spaces to the host first, so no shell dies on the way
+- `terax --remote-serve` starts the same server on a machine with no desktop session; see [docs/remote-serve.md](docs/remote-serve.md)
+
 ### Themes and customization
 
 - Custom themes built in-app, switch between bundled presets and your own

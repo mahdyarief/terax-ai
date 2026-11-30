@@ -15,10 +15,10 @@ import {
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
 import {
-  type AgentLaunchCommands,
-  DEFAULT_AGENT_LAUNCH_COMMANDS,
-  normalizeAgentLaunchCommands,
-} from "@/modules/agents/lib/launcher";
+  type AgentSettings,
+  DEFAULT_AGENT_SETTINGS,
+  normalizeAgentSettings,
+} from "@/modules/agents/lib/profiles";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import {
   coerceMacOptionAsAlt,
@@ -31,6 +31,7 @@ import {
 } from "@/modules/terminal/ghostty/input/terminalWheel";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LazyStore } from "@tauri-apps/plugin-store";
+import { randomId } from "@/lib/randomId";
 
 export type ThemePref = "system" | "light" | "dark";
 
@@ -168,6 +169,10 @@ export type Preferences = {
   explorerGitDecorations: boolean;
   /** The status bar shows the repository's branch, sync counts and changes. */
   statusBarGitBranch: boolean;
+  /** The status bar shows the host's CPU and memory. */
+  statusBarResourceUsage: boolean;
+  /** In a browser on /app, paste keys use the browser's own paste, with no prompt. */
+  terminalPasteWithoutPrompt: boolean;
   terminalRenderer: TerminalRendererSetting;
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
@@ -185,7 +190,8 @@ export type Preferences = {
   zoomLevel: number;
   agentNotifications: boolean;
   agentNotificationSound: boolean;
-  agentLaunchCommands: AgentLaunchCommands;
+  /** CLI agents the launcher offers: built-in changes and custom agents. */
+  agents: AgentSettings;
   defaultWorkspaceEnv: string;
   shortcuts: Record<ShortcutId, KeyBinding[]>;
   editorAutoSave: boolean;
@@ -267,6 +273,8 @@ const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
 const KEY_STATUS_BAR_GIT_BRANCH = "statusBarGitBranch";
+const KEY_STATUS_BAR_RESOURCE_USAGE = "statusBarResourceUsage";
+const KEY_TERMINAL_PASTE_WITHOUT_PROMPT = "terminalPasteWithoutPrompt";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
@@ -284,7 +292,9 @@ const KEY_LAST_WSL_DISTRO = "lastWslDistro";
 const KEY_ZOOM_LEVEL = "zoomLevel";
 const KEY_AGENT_NOTIFICATIONS = "agentNotifications";
 const KEY_AGENT_NOTIFICATION_SOUND = "agentNotificationSound";
+/** Read once, to carry older per-agent commands into `agents`. */
 const KEY_AGENT_LAUNCH_COMMANDS = "agentLaunchCommands";
+const KEY_AGENTS = "agents";
 const KEY_DEFAULT_WORKSPACE_ENV = "defaultWorkspaceEnv";
 const KEY_SHORTCUTS = "shortcuts";
 const KEY_EDITOR_AUTO_SAVE = "editorAutoSave";
@@ -365,6 +375,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   showHidden: false,
   explorerGitDecorations: true,
   statusBarGitBranch: true,
+  statusBarResourceUsage: true,
+  terminalPasteWithoutPrompt: true,
   terminalRenderer: "auto",
   terminalScreenReader: false,
   terminalCursorBlink: false,
@@ -382,7 +394,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   zoomLevel: 1.0,
   agentNotifications: true,
   agentNotificationSound: true,
-  agentLaunchCommands: DEFAULT_AGENT_LAUNCH_COMMANDS,
+  agents: DEFAULT_AGENT_SETTINGS,
   defaultWorkspaceEnv: "local",
   shortcuts: {} as Record<ShortcutId, KeyBinding[]>,
   editorAutoSave: false,
@@ -503,7 +515,7 @@ export async function loadPreferences(): Promise<Preferences> {
         get<string>(KEY_OPENAI_COMPAT_BASE_URL) ?? "",
         get<string>(KEY_OPENAI_COMPAT_MODEL_ID) ?? "",
         get<number>(KEY_OPENAI_COMPAT_CONTEXT_LIMIT) ?? 128_000,
-        crypto.randomUUID().slice(0, 8),
+        randomId().slice(0, 8),
       );
     })(),
     openrouterModelId:
@@ -539,6 +551,12 @@ export async function loadPreferences(): Promise<Preferences> {
     statusBarGitBranch:
       get<boolean>(KEY_STATUS_BAR_GIT_BRANCH) ??
       DEFAULT_PREFERENCES.statusBarGitBranch,
+    statusBarResourceUsage:
+      get<boolean>(KEY_STATUS_BAR_RESOURCE_USAGE) ??
+      DEFAULT_PREFERENCES.statusBarResourceUsage,
+    terminalPasteWithoutPrompt:
+      get<boolean>(KEY_TERMINAL_PASTE_WITHOUT_PROMPT) ??
+      DEFAULT_PREFERENCES.terminalPasteWithoutPrompt,
     terminalRenderer: coerceTerminalRenderer(get<string>(KEY_TERMINAL_RENDERER)),
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
@@ -585,7 +603,8 @@ export async function loadPreferences(): Promise<Preferences> {
     agentNotificationSound:
       get<boolean>(KEY_AGENT_NOTIFICATION_SOUND) ??
       DEFAULT_PREFERENCES.agentNotificationSound,
-    agentLaunchCommands: normalizeAgentLaunchCommands(
+    agents: normalizeAgentSettings(
+      get<unknown>(KEY_AGENTS),
       get<unknown>(KEY_AGENT_LAUNCH_COMMANDS),
     ),
     defaultWorkspaceEnv:
@@ -842,6 +861,16 @@ export async function setStatusBarGitBranch(value: boolean): Promise<void> {
   await writePref(KEY_STATUS_BAR_GIT_BRANCH, value);
 }
 
+export async function setStatusBarResourceUsage(value: boolean): Promise<void> {
+  await writePref(KEY_STATUS_BAR_RESOURCE_USAGE, value);
+}
+
+export async function setTerminalPasteWithoutPrompt(
+  value: boolean,
+): Promise<void> {
+  await writePref(KEY_TERMINAL_PASTE_WITHOUT_PROMPT, value);
+}
+
 export async function setTerminalRenderer(
   value: TerminalRendererSetting,
 ): Promise<void> {
@@ -994,13 +1023,8 @@ export async function setAgentNotificationSound(value: boolean): Promise<void> {
   await writePref(KEY_AGENT_NOTIFICATION_SOUND, value);
 }
 
-export async function setAgentLaunchCommands(
-  value: AgentLaunchCommands,
-): Promise<void> {
-  await writePref(
-    KEY_AGENT_LAUNCH_COMMANDS,
-    normalizeAgentLaunchCommands(value),
-  );
+export async function setAgentSettings(value: AgentSettings): Promise<void> {
+  await writePref(KEY_AGENTS, normalizeAgentSettings(value));
 }
 
 export async function setDefaultWorkspaceEnv(value: string): Promise<void> {
@@ -1059,6 +1083,8 @@ export async function onPreferencesChange(
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_STATUS_BAR_GIT_BRANCH]: "statusBarGitBranch",
+    [KEY_STATUS_BAR_RESOURCE_USAGE]: "statusBarResourceUsage",
+    [KEY_TERMINAL_PASTE_WITHOUT_PROMPT]: "terminalPasteWithoutPrompt",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
@@ -1076,7 +1102,7 @@ export async function onPreferencesChange(
     [KEY_ZOOM_LEVEL]: "zoomLevel",
     [KEY_AGENT_NOTIFICATIONS]: "agentNotifications",
     [KEY_AGENT_NOTIFICATION_SOUND]: "agentNotificationSound",
-    [KEY_AGENT_LAUNCH_COMMANDS]: "agentLaunchCommands",
+    [KEY_AGENTS]: "agents",
     [KEY_DEFAULT_WORKSPACE_ENV]: "defaultWorkspaceEnv",
     [KEY_SHORTCUTS]: "shortcuts",
     [KEY_EDITOR_AUTO_SAVE]: "editorAutoSave",

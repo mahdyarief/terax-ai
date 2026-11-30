@@ -1,3 +1,4 @@
+import { randomId } from "@/lib/randomId";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -210,7 +211,7 @@ export function ModelsSection() {
 
   const addCustomEndpoint = async () => {
     const ep: CustomEndpoint = {
-      id: crypto.randomUUID().slice(0, 8),
+      id: randomId().slice(0, 8),
       name: "",
       baseURL: "",
       modelId: "",

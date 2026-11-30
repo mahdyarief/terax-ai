@@ -84,7 +84,7 @@ function fmtTime(ms: number): string {
 function copy(text: string, message: string) {
   void writeTerminalClipboard(text)
     .then(() => toast.success(message))
-    .catch(() => {});
+    .catch(() => toast.error("Could not copy to the clipboard"));
 }
 
 function sameBlock(

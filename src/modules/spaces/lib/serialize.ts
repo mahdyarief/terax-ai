@@ -19,12 +19,18 @@ import type {
   TerminalTab,
 } from "@/modules/tabs/lib/useTabs";
 
-type SerializedNode =
+export type SerializedNode =
   | {
       kind: "leaf";
       cwd?: string;
       active?: boolean;
       ptyAttachment?: PtyAttachmentRef;
+      /**
+       * The shell this leaf had when the layout was saved. Persistence only:
+       * a restore ignores both, and a handoff carries `leafPtyIds` instead.
+       */
+      ptyId?: number;
+      ptyInstance?: string;
     }
   | {
       kind: "split";
@@ -82,22 +88,41 @@ function titleFromUrl(url: string): string {
   }
 }
 
-function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
+type LeafPty = {
+  ptyIdForLeaf: (leafId: number) => number | null;
+  ptyInstance: string;
+};
+
+function serializeNode(
+  node: PaneNode,
+  activeLeafId: number,
+  pty?: LeafPty,
+): SerializedNode {
   if (isLeaf(node)) {
     // A live leaf's `ptyAttachment` is a leftover from the handoff that
     // created it. It is never written out: on disk it would point a restored
     // leaf at a dead PTY, and in a later handoff it would let a cold leaf claim
-    // a PTY it no longer owns. `stampHandoffAttachments` sets it fresh.
+    // a PTY it no longer owns. `stampHandoffAttachments` sets it fresh. The
+    // persisted `ptyId` is different: it says which shell to *rescue* when the
+    // page that owned it goes away, and the restore still spawns a fresh one.
+    // A leaf adopted in a handoff owns its PTY before its terminal mounts, so
+    // until the session starts only the attachment names the shell. Ids are
+    // never reused within a process, and a rescue only claims frozen ids, so
+    // an attachment whose shell has since exited claims nothing.
+    const ptyId = pty
+      ? (pty.ptyIdForLeaf(node.id) ?? node.ptyAttachment?.ptyId ?? null)
+      : null;
     return {
       kind: "leaf",
       ...(node.cwd !== undefined && { cwd: node.cwd }),
       ...(node.id === activeLeafId && { active: true }),
+      ...(pty && ptyId !== null && { ptyId, ptyInstance: pty.ptyInstance }),
     };
   }
   return {
     kind: "split",
     dir: node.dir,
-    children: node.children.map((c) => serializeNode(c, activeLeafId)),
+    children: node.children.map((c) => serializeNode(c, activeLeafId, pty)),
     ...(validSplitSizes(node.sizes, node.children.length) && {
       sizes: node.sizes,
     }),
@@ -165,7 +190,11 @@ function serializeGitTab(
   }
 }
 
-function serializeTab(tab: Tab, forHandoff: boolean): SerializedTab | null {
+function serializeTab(
+  tab: Tab,
+  forHandoff: boolean,
+  pty?: LeafPty,
+): SerializedTab | null {
   if (forHandoff) {
     if (!isHandoffMovable(tab)) return null;
     if (
@@ -182,7 +211,7 @@ function serializeTab(tab: Tab, forHandoff: boolean): SerializedTab | null {
     case "terminal":
       return {
         kind: "terminal",
-        tree: serializeNode(tab.paneTree, tab.activeLeafId),
+        tree: serializeNode(tab.paneTree, tab.activeLeafId, pty),
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
         ...(tab.shell && { shell: tab.shell }),
@@ -199,8 +228,18 @@ function serializeTab(tab: Tab, forHandoff: boolean): SerializedTab | null {
 }
 
 /** Tabs as persisted to disk. */
-export function serializeTabs(tabs: Tab[]): SerializedTab[] {
-  return serializeTabList(tabs, false);
+export function serializeTabs(
+  tabs: Tab[],
+  opts: {
+    ptyIdForLeaf?: (leafId: number) => number | null;
+    ptyInstance?: string;
+  } = {},
+): SerializedTab[] {
+  const pty =
+    opts.ptyIdForLeaf && opts.ptyInstance
+      ? { ptyIdForLeaf: opts.ptyIdForLeaf, ptyInstance: opts.ptyInstance }
+      : undefined;
+  return serializeTabList(tabs, false, pty);
 }
 
 /**
@@ -208,13 +247,20 @@ export function serializeTabs(tabs: Tab[]): SerializedTab[] {
  * tabs, in order, so leaf order matches `detachTabsForHandoff`.
  */
 export function serializeTabsForHandoff(tabs: Tab[]): SerializedTab[] {
+  // Never the persisted PTY ids: a handoff carries `leafPtyIds` separately,
+  // and a stale id here would make `stampHandoffAttachments` attach the wrong
+  // shell.
   return serializeTabList(tabs, true);
 }
 
-function serializeTabList(tabs: Tab[], forHandoff: boolean): SerializedTab[] {
+function serializeTabList(
+  tabs: Tab[],
+  forHandoff: boolean,
+  pty?: LeafPty,
+): SerializedTab[] {
   const out: SerializedTab[] = [];
   for (const tab of tabs) {
-    const s = serializeTab(tab, forHandoff);
+    const s = serializeTab(tab, forHandoff, pty);
     if (s) out.push(s);
   }
   return out;
@@ -234,6 +280,9 @@ function hydrateNode(
   keepPty: boolean,
 ): PaneNode {
   if (node.kind === "leaf") {
+    // `ptyId`/`ptyInstance` are rescue metadata, not an attachment: a normal
+    // restore must still spawn a fresh shell. Only `ptyAttachment` (stamped by
+    // a live handoff) is kept, and only with `keepPty`.
     const id = allocId();
     if (node.active && acc.activeLeafId === null) acc.activeLeafId = id;
     return {

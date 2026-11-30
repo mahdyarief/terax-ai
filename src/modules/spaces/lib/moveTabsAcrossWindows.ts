@@ -35,7 +35,11 @@ type Options = {
   fromWindow?: string;
   invoke: Invoke;
   emitTo: (window: string, event: string, payload: unknown) => Promise<void>;
-  waitForAttach: (handoffId: string) => Promise<TabsAttachedPayload>;
+  /** Calls `onListening` once an ACK can no longer be missed. */
+  waitForAttach: (
+    handoffId: string,
+    onListening?: () => void,
+  ) => Promise<TabsAttachedPayload>;
   onRollback?: (
     replays: PtyReplayPayload[],
     checkpoints: PtyHandoffCheckpoint[],
@@ -73,9 +77,18 @@ export async function moveTabsAcrossWindows({
       leafPtyIds,
       checkpoints,
     };
+    // Listen before telling the target: in a browser, registering takes a
+    // round trip, and an ACK sent before it is lost (the move then times out).
+    let listening!: () => void;
+    const isListening = new Promise<void>((resolve) => {
+      listening = resolve;
+    });
+    const ack = waitForAttach(handoffId, listening);
+    ack.catch(() => {});
+    await Promise.race([isListening, ack.then(() => {}, () => {})]);
     await emitTo(targetWindow, SPACE_TABS_MOVED_EVENT, payload);
     emitted = true;
-    const attached = await waitForAttach(handoffId);
+    const attached = await ack;
     if (attached.error) throw new Error(attached.error);
     await invoke(
       "pty_commit_handoff",

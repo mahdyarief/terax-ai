@@ -8,6 +8,90 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
+## 0.9.9-dy — 2026-11-30
+
+### Fixes
+
+- A PDF opens from a phone's browser: where the browser has no inline PDF
+  viewer, the editor shows the file with an Open PDF action instead of the
+  browser's blocked-content page.
+- Copy works on a phone: the copy command runs inside the tap that asked for
+  it, before the Clipboard API can spend the gesture, and a failed copy says
+  so instead of doing nothing.
+- A tap on a URL in a phone's terminal opens it, unless the program is reading
+  the mouse; the key row gained a Copy button for the selected text.
+
+## 0.9.8-dy — 2026-11-30
+
+### Terax in the browser
+
+- `terax --remote-serve` serves a headless machine to paired browsers.
+  `/monitor` lists every terminal tab by workspace and can type into one;
+  `/app/` is the full app, with the same tabs, spaces, editor, explorer and
+  agents. HTTPS is offered through `tailscale serve`.
+- Pairing uses one-time codes (several can be open at once). A browser that
+  pairs gets typing, tabs and the full app at once; the desktop can narrow a
+  device's access. A browser with the full app can delete another paired
+  device, never itself; grants and pairing stay on the desktop.
+- Every browser command goes through a deny-by-default policy, rate limits
+  and an audit log, and the listener is locked down (Host and Origin checks,
+  the `X-Terax-Remote` header, a strict CSP).
+- The explorer downloads any file, or a folder as a zip, and takes dropped
+  files and folders; downloads resume for an hour, uploads stage and then
+  import atomically. Opened PDFs and images render in `/app`.
+- `/proxy/<port>/` reaches a dev server on the host, WebSocket HMR included.
+- Monitor and App switch both ways from the same pill, on a phone too.
+
+### Phones
+
+- `/app` and `/monitor` fit a phone: the sidebar is a drawer, the status bar
+  compacts, nothing is cut at the edges, and safe areas are respected.
+- The keyboard opens on a tap and the page shrinks above it, so the agent's
+  prompt stays visible. A key row under the terminal adds Esc, Tab, a sticky
+  Ctrl and the arrows.
+- In a terminal a swipe scrolls, a long press selects a word, and a tap
+  clicks a program that reads the mouse.
+- Hover cards (the resource card, the Monitor hint) open on a tap.
+
+### Spaces across devices
+
+- A space belongs to one window at a time. Picking a space open on another
+  device or in a focus window says where it is open and moves it here only
+  on Yes; the window it leaves shows "Open here" instead of taking it back.
+- Two browsers no longer fight over a space ("The move was rolled back"),
+  and bringing a space back asks the window that really holds it.
+- When a browser page closes, its live terminals are rescued into the host's
+  main window and come back to that device when it returns. A terminal that
+  is still connecting shows so, and offers Bring terminals back or Retry.
+- A terminal whose output broke rebuilds itself and keeps its shell.
+
+### Status bar and tools
+
+- Host CPU, memory and storage (every disk, and the explorer folder's size)
+  in the footer, with a resource card; on `/app` too.
+- Dev servers the terminals print show in the status bar, with open and copy.
+- Live Server serves a folder at `http://localhost` with live reload.
+- CLI agents are managed in Settings, custom agents can be added, and agent
+  commands can be set per workspace.
+- The HTML preview can run a trusted folder's scripts and CDN libraries.
+
+### Fixes
+
+- Copy Path and Copy Relative Path copy again.
+- `/app` shows a loading screen in the app's theme instead of a white page.
+
+### From upstream pull requests
+
+- Terminal: releasing the mouse button ends a selection and its autoscroll
+  (#1523); a click that moves a few pixels no longer becomes a selection
+  (#1525).
+- Modal backdrops keep the window's rounded corners on Windows and Linux
+  (#1496).
+- Quick Open hides file results that belong to a previous search scope
+  (#1430).
+- Tests only: ble.sh keeps reporting the cwd after every prompt, so the fix
+  already in dy stays covered (#1519).
+
 ## 0.9.7-dy — 2026-11-26
 
 ### From issues

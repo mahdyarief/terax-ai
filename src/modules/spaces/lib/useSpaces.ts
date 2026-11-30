@@ -90,6 +90,8 @@ type State = {
     hostWindowLabel: string | null,
     reason?: HostChangedReason,
   ) => Promise<void>;
+  /** Remember (or clear) the browser this space should go back to. */
+  setReturnTo: (id: string, returnTo: string | null) => void;
 };
 
 export const useSpaces = create<State>((set, get) => ({
@@ -199,11 +201,14 @@ export const useSpaces = create<State>((set, get) => ({
   ) => {
     const updatedAt = Date.now();
     const hostWindowLabelResolved = hostWindowLabel || "main";
-    const spaces = get().spaces.map((s) =>
-      s.id === id
-        ? { ...s, hostWindowLabel: hostWindowLabelResolved, updatedAt }
-        : s,
-    );
+    const spaces = get().spaces.map((s) => {
+      if (s.id !== id) return s;
+      const moved = { ...s, hostWindowLabel: hostWindowLabelResolved, updatedAt };
+      // Back where it should return: forget it, in every writer's copy, or a
+      // later full-registry write would bring the stale returnTo back.
+      if (moved.returnTo === hostWindowLabelResolved) delete moved.returnTo;
+      return moved;
+    });
     set({ spaces });
     await persistSpaces(spaces);
     await emitHostChanged({
@@ -212,5 +217,15 @@ export const useSpaces = create<State>((set, get) => ({
       updatedAt,
       reason,
     });
+  },
+
+  setReturnTo: (id, returnTo) => {
+    const spaces = get().spaces.map((s) =>
+      s.id === id
+        ? { ...s, returnTo: returnTo ?? undefined, updatedAt: Date.now() }
+        : s,
+    );
+    set({ spaces });
+    persistSpaces(spaces);
   },
 }));

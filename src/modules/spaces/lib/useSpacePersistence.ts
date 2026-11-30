@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef } from "react";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import type { Tab } from "@/modules/tabs";
+import { ptyIdForLeaf } from "@/modules/terminal/lib/terminalSessionApi";
+import { subscribePtyChanges } from "@/modules/terminal/lib/ptyChanges";
+import { getPtyInstanceId } from "@/modules/terminal/lib/ptyInstance";
 import { isSerializableTab, serializeTabs } from "./serialize";
 import { saveState } from "./store";
 import { useSpaces } from "./useSpaces";
 
 const DEBOUNCE_MS = 3000;
+/// A browser page can go away without warning, so save it sooner.
+const REMOTE_DEBOUNCE_MS = 1000;
 
 type Snapshot = { tabs: Tab[]; activeId: number; activeSpaceId: string };
 
@@ -26,6 +32,8 @@ export function useSpacePersistence({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef<Snapshot>({ tabs, activeId, activeSpaceId });
   latest.current = { tabs, activeId, activeSpaceId };
+  const instanceId = useRef<string | null>(null);
+  const debounceMs = isRemoteRuntime() ? REMOTE_DEBOUNCE_MS : DEBOUNCE_MS;
 
   // Seed each space's last-known active index from disk so the first flush
   // preserves it for spaces the user never opens (empty json forces one write
@@ -54,9 +62,20 @@ export function useSpacePersistence({
       else groups.set(t.spaceId, [t]);
     }
 
+    // The instance id makes the saved PTY ids usable for a rescue: ids
+    // restart at 1 in every process, so an old layout's id must not claim a
+    // shell that now belongs to someone else.
+    const instance =
+      instanceId.current ??
+      (await getPtyInstanceId().catch(() => null));
+    if (instance) instanceId.current = instance;
+
     const writes: Promise<void>[] = [];
     for (const [spaceId, group] of groups) {
-      const serialized = serializeTabs(group);
+      const serialized = serializeTabs(
+        group,
+        instance ? { ptyIdForLeaf, ptyInstance: instance } : undefined,
+      );
       const prev = last.current.get(spaceId);
       let activeTabIndex = prev?.activeTabIndex ?? 0;
       if (spaceId === snap.activeSpaceId) {
@@ -87,18 +106,42 @@ export function useSpacePersistence({
     return flush(latest.current);
   }, [flush]);
 
+  const schedule = useCallback(
+    (snap: Snapshot) => {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        flush(snap);
+      }, debounceMs);
+    },
+    [flush, debounceMs],
+  );
+
   useEffect(() => {
     if (!enabled) return;
     const snap: Snapshot = { tabs, activeId, activeSpaceId };
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      flush(snap);
-    }, DEBOUNCE_MS);
+    schedule(snap);
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [tabs, activeId, activeSpaceId, enabled, flush]);
+  }, [tabs, activeId, activeSpaceId, enabled, schedule]);
+
+  // A terminal opening does not change `tabs`, so a flush scheduled only from
+  // that would never record the new PTY id before the page dies.
+  useEffect(() => {
+    if (!enabled) return;
+    return subscribePtyChanges(() => schedule(latest.current));
+  }, [enabled, schedule]);
+
+  // A browser page can be discarded while a debounce is still pending.
+  useEffect(() => {
+    if (!enabled || !isRemoteRuntime()) return;
+    const onPageHide = () => {
+      void flush(latest.current);
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [enabled, flush]);
 
   useEffect(() => {
     if (!enabled) return;

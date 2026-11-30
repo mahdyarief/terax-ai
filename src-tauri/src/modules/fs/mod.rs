@@ -14,6 +14,7 @@ mod read_policy;
 pub mod search;
 pub mod supersede;
 pub mod tree;
+pub mod upload_path;
 pub mod watch;
 
 /// Runs blocking filesystem work off the async workers and the main thread.
@@ -28,6 +29,15 @@ where
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The secret-path policy for a workspace path, for servers of files outside
+/// this module (the live server).
+pub(crate) fn readable_in_workspace(
+    path: &str,
+    workspace: &crate::modules::workspace::WorkspaceEnv,
+) -> Result<(), String> {
+    read_policy::readable_in(path, workspace)
 }
 
 pub(crate) use terax_workspace_core::paths::display_path;

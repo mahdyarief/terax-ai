@@ -80,6 +80,7 @@ import { fileNameOf, ImagePreview } from "./ImagePreview";
 import { CsvHeadPreview } from "./CsvHeadPreview";
 import { TextHeadPreview } from "./TextHeadPreview";
 import { MediaPreview } from "./MediaPreview";
+import { PdfPreview } from "./PdfPreview";
 import { delimitedTextKind, isDelimitedPath } from "./lib/csvPreview";
 import { CsvPreview } from "./CsvPreview";
 import { DocxPreview } from "./DocxPreview";
@@ -814,11 +815,7 @@ export const EditorPane = memo(
               <MediaPreview kind={kind} src={assetUrl} active={mediaActive} />
             )}
             {isPdf && (
-              <iframe
-                src={assetUrl}
-                className="w-full h-full border-none"
-                title={fileNameOf(path)}
-              />
+              <PdfPreview src={assetUrl} name={fileNameOf(path)} />
             )}
           </div>
         );

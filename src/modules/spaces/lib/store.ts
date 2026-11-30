@@ -11,6 +11,11 @@ export type SpaceMeta = {
   color?: number;
   /** Webview label hosting this space. undefined/null => "main" for compat. */
   hostWindowLabel?: string | null;
+  /**
+   * The browser relay this space left, if any: when that device opens /app
+   * again it reclaims the space wherever it is now. Absent on old registries.
+   */
+  returnTo?: string;
   createdAt: number;
   updatedAt: number;
 };

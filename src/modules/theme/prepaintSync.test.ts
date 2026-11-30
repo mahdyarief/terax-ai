@@ -15,12 +15,23 @@ function findIndexHtml(): string {
 }
 
 describe("pre-paint background colors", () => {
-  const html = readFileSync(findIndexHtml(), "utf8");
+  const indexHtml = findIndexHtml();
+  // The theme script lives in public/ (the /app CSP refuses inline scripts).
+  const bootScript = readFileSync(
+    join(dirname(indexHtml), "public", "theme-boot.js"),
+    "utf8",
+  );
+  const html = readFileSync(indexHtml, "utf8") + bootScript;
 
   it("paints exactly the colors the vibrancy bridge repaints with", () => {
-    const hexLiterals = [...html.matchAll(/#(?:[0-9a-fA-F]{6})\b/g)].map(
-      (m) => m[0].toLowerCase(),
-    );
+    // Background colors only; the boot screen's text colors are not repainted.
+    const backgrounds = [
+      ...html.split("\n").filter((line) => /background/i.test(line)),
+      bootScript,
+    ].join("\n");
+    const hexLiterals = [
+      ...backgrounds.matchAll(/#(?:[0-9a-fA-F]{6})\b/g),
+    ].map((m) => m[0].toLowerCase());
     expect(new Set(hexLiterals)).toEqual(
       new Set(Object.values(PREPAINT_BG)),
     );

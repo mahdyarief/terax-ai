@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { bindMediaPlayback, mediaPreviewKind } from "./mediaPreview";
+import {
+  bindMediaPlayback,
+  canRenderPdfInline,
+  mediaPreviewKind,
+} from "./mediaPreview";
 
 describe("mediaPreviewKind", () => {
   it("detects video types", () => {
@@ -27,6 +31,20 @@ describe("mediaPreviewKind", () => {
     expect(mediaPreviewKind("readme.md")).toBeNull();
     expect(mediaPreviewKind("script.ts")).toBeNull();
     expect(mediaPreviewKind("config.json")).toBeNull();
+  });
+});
+
+describe("canRenderPdfInline", () => {
+  it("frames a PDF when the browser has an inline viewer", () => {
+    expect(canRenderPdfInline({ pdfViewerEnabled: true })).toBe(true);
+  });
+
+  it("falls back to a link when the browser has none", () => {
+    expect(canRenderPdfInline({ pdfViewerEnabled: false })).toBe(false);
+  });
+
+  it("frames a PDF when the browser does not report support", () => {
+    expect(canRenderPdfInline({})).toBe(true);
   });
 });
 

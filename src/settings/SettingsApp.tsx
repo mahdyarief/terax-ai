@@ -7,11 +7,13 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { WindowActivityBridge } from "@/modules/theme";
 import {
   AiScanIcon,
+  ComputerTerminal02Icon,
   InformationCircleIcon,
   KeyboardIcon,
   PaintBoardIcon,
   Settings01Icon,
   SourceCodeIcon,
+  SmartPhone01Icon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -19,9 +21,11 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type JSX, useEffect, useState } from "react";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
+import { CliAgentsSection } from "./sections/CliAgentsSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { ModelsSection } from "./sections/ModelsSection";
+import { RemoteSection } from "./sections/RemoteSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { ThemesSection } from "./sections/ThemesSection";
 
@@ -63,6 +67,18 @@ const TABS: {
     component: AgentsSection,
   },
   {
+    id: "cli-agents",
+    label: "CLI Agents",
+    icon: ComputerTerminal02Icon,
+    component: CliAgentsSection,
+  },
+  {
+    id: "remote",
+    label: "Remote",
+    icon: SmartPhone01Icon,
+    component: RemoteSection,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -77,6 +93,8 @@ const VALID_TABS: SettingsTab[] = [
   "shortcuts",
   "models",
   "agents",
+  "cli-agents",
+  "remote",
   "about",
 ];
 
@@ -90,10 +108,22 @@ function readInitialTab(): SettingsTab {
   return "general";
 }
 
-export function SettingsApp() {
-  const [active, setActive] = useState<SettingsTab>(readInitialTab);
+export function SettingsApp({
+  initialTab,
+  onClose,
+}: {
+  initialTab?: SettingsTab;
+  onClose?: () => void;
+} = {}) {
+  const [active, setActive] = useState<SettingsTab>(
+    initialTab ?? readInitialTab,
+  );
   const init = usePreferencesStore((s) => s.init);
   const ActiveSection = TABS.find((t) => t.id === active)?.component;
+
+  useEffect(() => {
+    if (initialTab) setActive(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     void init();
@@ -119,7 +149,7 @@ export function SettingsApp() {
   }, []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
+    <div className="app-shell-height flex flex-col overflow-hidden bg-background text-foreground select-none">
       <header
         data-tauri-drag-region
         className={`flex h-11 shrink-0 items-center border-b border-border/60 bg-card/60 ${
@@ -146,7 +176,17 @@ export function SettingsApp() {
             ))}
           </TabsList>
         </Tabs>
-        {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
+        {onClose ? (
+          <button
+            type="button"
+            onClick={onClose}
+            className="mr-3 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            Close
+          </button>
+        ) : (
+          USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />
+        )}
       </header>
       <WindowActivityBridge />
       <Toaster position="bottom-right" />

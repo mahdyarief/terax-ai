@@ -10,6 +10,13 @@ describe("relativePath", () => {
     expect(relativePath("/a/b", "/a/b/c/d")).toBe("c/d");
   });
 
+  it("relativizes Windows paths and roots that end in a slash", () => {
+    expect(relativePath("D:\\work", "D:\\work\\src\\a.ts")).toBe("src\\a.ts");
+    expect(relativePath("C:\\", "C:\\Users\\me")).toBe("Users\\me");
+    expect(relativePath("/a/b/", "/a/b/c")).toBe("c");
+    expect(relativePath("D:\\work", "D:\\workshop\\x")).toBe("D:\\workshop\\x");
+  });
+
   it("does not relativize a sibling that only shares the root prefix", () => {
     expect(relativePath("/a/b", "/a/bc/d")).toBe("/a/bc/d");
   });

@@ -6,9 +6,11 @@ import { useChatStore, type AgentMeta } from "../store/chatStore";
 
 type Props = {
   onClick: () => void;
+  /** A phone: the icon carries the state, the label would crowd the bar. */
+  compact?: boolean;
 };
 
-export function AgentStatusPill({ onClick }: Props) {
+export function AgentStatusPill({ onClick, compact = false }: Props) {
   const meta = useChatStore((s) => s.agentMeta);
 
   // awaiting-approval is surfaced by the notification + auto-opened mini window.
@@ -30,7 +32,9 @@ export function AgentStatusPill({ onClick }: Props) {
       title="Open AI log"
     >
       {icon}
-      <span className="max-w-[180px] truncate">{label}</span>
+      {compact ? <span className="sr-only">{label}</span> : (
+        <span className="max-w-[180px] truncate">{label}</span>
+      )}
     </button>
   );
 }

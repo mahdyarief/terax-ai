@@ -31,6 +31,8 @@ type Props = {
   onFocusLeaf: (leafId: number) => void;
   /** The user resized a split (`undefined`: back to even sizes). */
   onSplitSizes: (splitId: number, sizes: readonly number[] | undefined) => void;
+  /** The tab's space moved to another window; ask it for the terminals. */
+  onBringBack?: () => void;
   getBundle: (leafId: number) => LeafBundle;
 };
 
@@ -39,8 +41,15 @@ type SplitNode = Extract<PaneNode, { kind: "split" }>;
 export function PaneTreeView(props: Props) {
   const { node } = props;
   if (node.kind === "leaf") {
-    const { tabVisible, activeLeafId, blocks, shell, onFocusLeaf, getBundle } =
-      props;
+    const {
+      tabVisible,
+      activeLeafId,
+      blocks,
+      shell,
+      onFocusLeaf,
+      onBringBack,
+      getBundle,
+    } = props;
     const focused = node.id === activeLeafId;
     const b = getBundle(node.id);
     return (
@@ -68,6 +77,7 @@ export function PaneTreeView(props: Props) {
           onSearchReady={b.onSearchReady}
           onCwd={b.onCwd}
           onExit={b.onExit}
+          onBringBack={onBringBack}
         />
         <DropOverlay leafId={node.id} />
       </div>

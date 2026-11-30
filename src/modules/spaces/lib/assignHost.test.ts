@@ -60,6 +60,24 @@ describe("assignSpaceToWindow", () => {
     );
   });
 
+  it("forgets where a space should return once it is back there", async () => {
+    // Main writes the whole registry from its own copy after a handoff. If it
+    // kept returnTo, it would overwrite the browser clearing it on arrival.
+    useSpaces.setState({
+      spaces: [{ ...space, returnTo: "remote-dev" }],
+    });
+    await useSpaces.getState().assignSpaceToWindow("a", "remote-dev");
+    expect(useSpaces.getState().spaces[0].returnTo).toBeUndefined();
+  });
+
+  it("keeps returnTo while the space goes somewhere else", async () => {
+    useSpaces.setState({
+      spaces: [{ ...space, returnTo: "remote-dev" }],
+    });
+    await useSpaces.getState().assignSpaceToWindow("a", "main");
+    expect(useSpaces.getState().spaces[0].returnTo).toBe("remote-dev");
+  });
+
   it("marks a live move as a handoff so receivers never restore from disk", async () => {
     await useSpaces.getState().assignSpaceToWindow("a", "space-a");
 

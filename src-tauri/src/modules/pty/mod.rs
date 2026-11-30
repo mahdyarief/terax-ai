@@ -4,11 +4,11 @@ mod da_filter;
 mod foreground;
 mod gate;
 mod handoff;
-mod hub;
+pub(crate) mod hub;
 mod output;
 pub mod paste_image;
 mod presentation;
-mod protocol;
+pub(crate) mod protocol;
 mod queue;
 pub(crate) mod remote;
 mod replay;
@@ -20,9 +20,9 @@ mod unix_reader;
 mod wake;
 mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use base64::Engine;
 use serde::Serialize;
@@ -37,8 +37,10 @@ use attachment::{AttachToken, LeaseEpoch};
 use hub::{Command, Hub};
 pub use presentation::PresentationClass;
 pub use protocol::stream_protocol;
-use session::Session;
-use terminal_colors::TerminalColors;
+pub(crate) use handoff::Frozen;
+pub(crate) use replay::{ReplayError, ReplayEvent};
+pub(crate) use session::{ReplaySnapshot, Session};
+pub(crate) use terminal_colors::TerminalColors;
 
 /// Largest `pty_set_presentation` batch accepted; a window never has more
 /// terminals than this, so anything larger is a malformed request.
@@ -150,6 +152,13 @@ pub struct PtyState {
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
     next_token: AtomicU64,
+    /// Unique per process: PTY ids restart at 1 on every launch, so a saved
+    /// layout may only reclaim a shell when its recorded instance matches.
+    instance_id: u64,
+    /// Handoff ids this process minted for a rescue. A destroyed window spares
+    /// terminals detached for one of these; an ordinary handoff whose target
+    /// vanished must still reap its shells.
+    rescues: Mutex<HashSet<u64>>,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
@@ -161,10 +170,23 @@ impl Default for PtyState {
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU32::new(1),
             next_token: AtomicU64::new(1),
+            instance_id: random_instance_id(),
+            rescues: Mutex::new(HashSet::new()),
             hub: Hub::new(),
             origins: OnceLock::new(),
         }
     }
+}
+
+/// A process-unique id, from the OS CSPRNG when one is available.
+fn random_instance_id() -> u64 {
+    hub::os_token().unwrap_or_else(|_| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(1)
+            ^ u64::from(std::process::id())
+    })
 }
 
 impl PtyState {
@@ -192,6 +214,11 @@ impl PtyState {
                 host: session.host(),
                 link: session.link.clone(),
             })
+    }
+
+    /// A live session by id, for the remote server's viewer streams.
+    pub(crate) fn session(&self, id: u32) -> Option<Arc<Session>> {
+        self.sessions.read().unwrap().get(&id).cloned()
     }
 
     /// The window's page navigated away (reload, HMR): its stream token dies
@@ -245,7 +272,7 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
             .filter(|(_, session)| {
                 &*session.host() == label
                     && !(reason == CleanupReason::WindowDestroyed
-                        && session.attachment_phase() == attachment::AttachmentPhase::Preparing)
+                        && spares_destroyed_window(state, session, label))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -258,6 +285,29 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
         reap(id, session, "webview cleanup");
     }
     count
+}
+
+/// A destroyed window must not kill terminals a handoff already took out of
+/// it. `Preparing` is frozen for a target that is about to attach. `Detached`
+/// is spared only for a rescue (a handoff id this process minted for one):
+/// an ordinary handoff whose target crashed or never answered has nobody left
+/// to attach it, so its shells must die with the source window as they did
+/// before rescues existed.
+fn spares_destroyed_window(state: &PtyState, session: &Session, label: &str) -> bool {
+    // Drop the attachment guard before taking `rescues`: rescue_prepare takes
+    // them in the other order.
+    let (phase, handoff, to) = {
+        let attachment = session.attachment.read().unwrap();
+        (attachment.phase(), attachment.handoff_id(), attachment.handoff_to())
+    };
+    match phase {
+        attachment::AttachmentPhase::Preparing => true,
+        attachment::AttachmentPhase::Detached => {
+            handoff.is_some_and(|id| state.rescues.lock().unwrap().contains(&id))
+                && to.as_deref() != Some(label)
+        }
+        _ => false,
+    }
 }
 
 fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
@@ -656,15 +706,79 @@ pub async fn pty_prepare_handoff(
         checkpoints.len()
     );
     Ok(checkpoints
-        .into_iter()
-        .map(|checkpoint| PtyHandoffCheckpoint {
-            pty_id: checkpoint.pty_id,
-            checkpoint: checkpoint.checkpoint.to_string(),
-            cols: checkpoint.cols,
-            rows: checkpoint.rows,
-            attach_token: checkpoint.token.to_string(),
-        })
+        .iter()
+        .map(to_checkpoint_payload)
         .collect())
+}
+
+pub(crate) fn to_checkpoint_payload(frozen: &Frozen) -> PtyHandoffCheckpoint {
+    PtyHandoffCheckpoint {
+        pty_id: frozen.pty_id,
+        checkpoint: frozen.checkpoint.to_string(),
+        cols: frozen.cols,
+        rows: frozen.rows,
+        attach_token: frozen.token.to_string(),
+    }
+}
+
+/// Freezes every live terminal a relay window hosts, one by one, for `to` to
+/// adopt. A terminal that cannot be frozen is left attached where it was, so
+/// one bad PTY never strands the rest.
+pub(crate) fn rescue_prepare(
+    state: &PtyState,
+    from: &str,
+    to: &str,
+    handoff: u64,
+) -> Vec<Frozen> {
+    let ids: Vec<u32> = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, session)| {
+            &*session.host() == from
+                && session.attachment_phase() == attachment::AttachmentPhase::Attached
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut frozen = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Ok(mut checkpoints) = handoff::handoff_prepare(state, handoff, &[id], from, to)
+        else {
+            log::warn!("rescue prepare skipped id={id} from={from} to={to}");
+            continue;
+        };
+        // Remember before the detach that can race a window destroy: a shell
+        // this rescue froze must survive the relay closing.
+        state.rescues.lock().unwrap().insert(handoff);
+        if let Err(error) = handoff::handoff_detach(state, handoff, &[id], from) {
+            log::warn!("rescue detach failed id={id} from={from} to={to}: {error}");
+            if let Err(rollback) = handoff::handoff_rollback(state, handoff, &[id]) {
+                log::warn!("rescue rollback failed id={id}: {rollback}");
+            }
+            continue;
+        }
+        frozen.append(&mut checkpoints);
+    }
+    // A failed detach above rolled its one PTY back, and a rollback forgets
+    // the whole handoff: remember it again for the PTYs that did freeze, or
+    // they would die with the relay.
+    if !frozen.is_empty() {
+        state.rescues.lock().unwrap().insert(handoff);
+    }
+    frozen
+}
+
+/// Returns a rescue's frozen terminals to their relay. The replays are not
+/// needed: the relay is about to close, so only the process must survive.
+pub(crate) fn rescue_rollback(state: &PtyState, handoff: u64, ids: &[u32]) {
+    if ids.is_empty() {
+        state.rescues.lock().unwrap().remove(&handoff);
+        return;
+    }
+    if let Err(error) = handoff::handoff_rollback(state, handoff, ids) {
+        log::warn!("rescue rollback failed id={handoff} pty_ids={ids:?}: {error}");
+    }
 }
 
 #[tauri::command]
@@ -690,6 +804,60 @@ pub async fn pty_detach(
         result.as_ref().map(|_| ()).map_err(|e| e.as_str())
     );
     result
+}
+
+/// Rebuilds a terminal whose output delivery failed (bytes lost in transit,
+/// a refused acknowledgement) without restarting its shell: returns the
+/// retained history and rebases the output stream right after it, the same
+/// snapshot a window move uses. Only the window the PTY is attached to, with
+/// its current lease, may ask.
+#[tauri::command]
+pub async fn pty_resync(
+    state: tauri::State<'_, PtyState>,
+    webview: tauri::Webview,
+    id: u32,
+    token: u64,
+    epoch: u64,
+) -> Result<PtyReplayPayload, String> {
+    let session = state
+        .sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "no session".to_string())?;
+    if !session.authorizes(webview.label(), token, epoch) {
+        log::warn!("pty_resync: unauthorized id={id} by={}", webview.label());
+        return Err("pty_resync: not the active attachment".to_string());
+    }
+    // Hold delivery first, then rebase: a byte past the rebase must never
+    // reach the receiver being replaced.
+    let (reply, held) = tokio::sync::oneshot::channel();
+    state.hub.submit(Command::ResyncEntry {
+        id,
+        label: Arc::from(webview.label()),
+        reply: Box::new(move |ok| {
+            let _ = reply.send(ok);
+        }),
+    });
+    if !held.await.unwrap_or(false) {
+        return Err("pty_resync: this terminal's stream is not served here".to_string());
+    }
+    let (events, stream_offset) = session.snapshot_for_handoff().map_err(|error| {
+        log::warn!("pty_resync id={id} failed: {error:?}");
+        "terminal history is unavailable; reopen this terminal".to_string()
+    })?;
+    let (cols, rows) = session.size();
+    log::info!("pty_resync id={id} offset={stream_offset}");
+    Ok(to_replay_payload(handoff::Replay {
+        pty_id: id,
+        cols,
+        rows,
+        token,
+        epoch,
+        stream_offset,
+        events,
+    }))
 }
 
 #[tauri::command]
@@ -937,6 +1105,13 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
     shell_init::list_shells()
 }
 
+/// Identifies this process's PTY id space, so a saved layout never claims a
+/// shell whose id was reused by a later launch.
+#[tauri::command]
+pub fn pty_instance_id(state: tauri::State<PtyState>) -> String {
+    state.instance_id.to_string()
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::session::{spawn_with, Host};
@@ -1121,5 +1296,123 @@ mod tests {
         if let Some(session) = state.take(2) {
             reap(2, session, "test cleanup");
         }
+    }
+
+    #[test]
+    fn rescue_freezes_only_the_relays_live_terminals() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let two = open(&state, 2, "remote-x");
+        let other = open(&state, 3, "main");
+        let mut frozen = rescue_prepare(&state, "remote-x", "main", 9);
+        frozen.sort_by_key(|checkpoint| checkpoint.pty_id);
+        assert_eq!(
+            frozen
+                .iter()
+                .map(|checkpoint| checkpoint.pty_id)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+        assert_eq!(
+            two.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+        assert_eq!(
+            other.attachment_phase(),
+            super::attachment::AttachmentPhase::Attached
+        );
+        assert_eq!(&*other.host(), "main");
+    }
+
+    #[test]
+    fn a_rescued_terminal_survives_its_relay_closing() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let two = open(&state, 2, "remote-x");
+        let frozen = rescue_prepare(&state, "remote-x", "main", 9);
+        assert_eq!(frozen.len(), 2);
+
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(state.sessions.read().unwrap().contains_key(&2));
+        assert!(!one.queue_closed());
+        assert!(!two.queue_closed());
+
+        let replays = handoff::handoff_attach(&state, 9, &[1, 2], "main").expect("attach");
+        assert_eq!(replays.len(), 2);
+        assert_eq!(&*one.host(), "main");
+        assert_eq!(&*two.host(), "main");
+    }
+
+    #[test]
+    fn a_rolled_back_rescue_returns_the_terminals_to_the_relay() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        let frozen = rescue_prepare(&state, "remote-x", "main", 9);
+        assert_eq!(frozen.len(), 1);
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        rescue_rollback(&state, 9, &[1]);
+        assert_eq!(
+            one.attachment_phase(),
+            super::attachment::AttachmentPhase::Attached
+        );
+        assert_eq!(&*one.host(), "remote-x");
+        assert!(!state.rescues.lock().unwrap().contains(&9));
+    }
+
+    #[test]
+    fn a_window_closed_mid_handoff_still_kills_its_detached_terminals() {
+        let state = Arc::new(PtyState::default());
+        let moving = open(&state, 1, "space-a");
+        let pid = moving.shell_pid as i32;
+        drop(moving);
+        handoff::handoff_prepare(&state, 7, &[1], "space-a", "main").expect("prepare");
+        handoff::handoff_detach(&state, 7, &[1], "space-a").expect("detach");
+        assert_eq!(
+            state.sessions.read().unwrap().get(&1).unwrap().attachment_phase(),
+            super::attachment::AttachmentPhase::Detached
+        );
+
+        assert_eq!(
+            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
+            1
+        );
+        assert!(state.sessions.read().unwrap().get(&1).is_none());
+        wait_for("the shell to be killed", || unsafe {
+            let mut status = 0;
+            libc::waitpid(pid, &mut status, libc::WNOHANG) == pid
+                || libc::kill(pid, 0) != 0
+        });
+    }
+
+    #[test]
+    fn a_committed_rescue_is_forgotten() {
+        let state = Arc::new(PtyState::default());
+        let one = open(&state, 1, "remote-x");
+        assert_eq!(rescue_prepare(&state, "remote-x", "main", 9).len(), 1);
+        handoff::handoff_attach(&state, 9, &[1], "main").expect("attach");
+        let (token, epoch) = {
+            let attachment = one.attachment.read().unwrap();
+            (attachment.token(), attachment.epoch())
+        };
+        handoff::handoff_commit(&state, 9, &[(1, token, epoch)]).expect("commit");
+        assert!(!state.rescues.lock().unwrap().contains(&9));
+
+        // The relay is history: closing it now would be a plain cleanup.
+        assert_eq!(
+            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
+            0
+        );
     }
 }

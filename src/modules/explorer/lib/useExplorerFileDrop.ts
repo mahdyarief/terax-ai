@@ -5,11 +5,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { currentWorkspaceEnv } from "@/modules/workspace";
-import {
-  parentDir,
-  reportCopyFailures,
-  type CopyResult,
-} from "@/modules/explorer/lib/clipboardPaste";
+import { reportCopyFailures, type CopyResult } from "@/modules/explorer/lib/clipboardPaste";
+import { dropTargetDir } from "@/modules/explorer/lib/dropTarget";
 
 type Options = {
   rootPath: string | null;
@@ -18,23 +15,6 @@ type Options = {
   isDir: (path: string) => boolean | undefined;
   onCopied: (destDir: string) => void;
 };
-
-function dirAt(
-  x: number,
-  y: number,
-  rootPath: string | null,
-  isDir: (p: string) => boolean | undefined,
-): string | null {
-  const el = document.elementFromPoint(x, y) as HTMLElement | null;
-  if (!el) return null;
-  const row = el.closest<HTMLElement>("[data-fs-path]");
-  if (row) {
-    const p = row.getAttribute("data-fs-path") as string;
-    return isDir(p) ? p : parentDir(p, rootPath ?? p);
-  }
-  if (el.closest("[data-explorer-drop]")) return rootPath;
-  return null;
-}
 
 // Accepts files dropped from the OS onto an explorer folder (copy, not move),
 // via Tauri's native drag-drop. One webview-level listener; ignores drops that
@@ -67,7 +47,7 @@ export function useExplorerFileDrop({
           IS_WINDOWS,
           window.devicePixelRatio,
         );
-        const dir = dirAt(x, y, rootPath, isDir);
+        const dir = dropTargetDir(x, y, rootPath, isDir);
         if (p.type === "enter" || p.type === "over") {
           setTargetDir(dir);
           return;

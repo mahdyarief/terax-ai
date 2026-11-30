@@ -9,6 +9,10 @@ If a guide conflicts with `TERAX.md`, `TERAX.md` wins.
 - [TERAX.md](../TERAX.md) - the architecture source of truth; read this first
 - [CONTRIBUTING.md](../CONTRIBUTING.md) - how to contribute, quality bar, project layout
 
+## Remote access
+
+- [Running Terax without a desktop session](remote-serve.md) - pairing, per-device grants, the monitor and the full app in a browser, what happens to `/app` terminals when the page goes away, and a systemd user unit on a headless Linux host.
+
 ## Architecture guides
 
 - [Two-process model and IPC command reference](architecture/two-process-model.md) - Rust owns all OS access; the webview talks through `invoke()`. Command catalog and how to add a new command.

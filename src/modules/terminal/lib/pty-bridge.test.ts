@@ -49,6 +49,7 @@ async function load() {
     afterPtyExit: bridge.afterPtyExit,
     PTY_EXIT_CONNECTION_ENDED: bridge.PTY_EXIT_CONNECTION_ENDED,
     openPty: bridge.openPty,
+    ptyFetchCredentials: bridge.ptyFetchCredentials,
     tabAgentStatus: activity.tabAgentStatus,
     useAgentActivityStore: activity.useAgentActivityStore,
     setLeafPresentation: presentation.setLeafPresentation,
@@ -168,6 +169,33 @@ describe("PTY bridge over the multiplexed stream", () => {
     await first.close();
     await flush();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("sends the device cookie with stream requests only in a browser session", async () => {
+    const native = globalThis.fetch as unknown as (
+      url: string,
+      init: RequestInit & { body: Uint8Array },
+    ) => Promise<Response>;
+    const credentials: (RequestCredentials | undefined)[] = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit & { body: Uint8Array }) => {
+      credentials.push(init.credentials);
+      return native(url, init);
+    });
+    const flag = globalThis as { __TERAX_REMOTE__?: boolean };
+    try {
+      flag.__TERAX_REMOTE__ = true;
+      nativeInvoke();
+      const { openPty } = await load();
+      const pty = await openPty(80, 24, { onData: vi.fn() });
+      await flush();
+      expect(credentials.length).toBeGreaterThan(0);
+      expect(new Set(credentials)).toEqual(new Set(["same-origin"]));
+      await pty.close();
+    } finally {
+      delete flag.__TERAX_REMOTE__;
+    }
+    const { ptyFetchCredentials } = await load();
+    expect(ptyFetchCredentials(false)).toBe("omit");
   });
 
   it("starts a server's terminal once its server is back", async () => {
@@ -368,6 +396,37 @@ describe("PTY bridge over the multiplexed stream", () => {
       token: "7",
       epoch: "0",
     });
+  });
+
+  it("stops resizing once native refuses its lease, and still reports other failures", async () => {
+    const { openPty } = await load();
+    nativeInvoke();
+    const session = await openPty(80, 24, { onData: vi.fn() });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockRejectedValueOnce("disk on fire");
+    await expect(session.resize(90, 30)).rejects.toBe("disk on fire");
+    mocks.invoke.mockRejectedValueOnce("pty_resize: not the active attachment");
+    await expect(session.resize(91, 30)).resolves.toBeUndefined();
+    await session.resize(92, 30);
+    await session.resize(93, 30);
+    const resizes = mocks.invoke.mock.calls.filter(([c]) => c === "pty_resize");
+    expect(resizes).toHaveLength(2);
+  });
+
+  it("asks native to resync with its own lease, keeping the PTY", async () => {
+    const { openPty } = await load();
+    nativeInvoke();
+    const session = await openPty(80, 24, { onData: vi.fn() });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValueOnce({ ptyId: 41, streamOffset: 9, events: [] });
+    const replay = await session.resync();
+    expect(replay).toMatchObject({ ptyId: 41, streamOffset: 9 });
+    expect(mocks.invoke).toHaveBeenCalledWith("pty_resync", {
+      id: 41,
+      token: 7,
+      epoch: 0,
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("pty_close", expect.anything());
   });
 
   it("attaches an existing PTY with its replay and lease", async () => {

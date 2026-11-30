@@ -25,9 +25,11 @@ import {
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
   setStatusBarGitBranch,
+  setStatusBarResourceUsage,
   setRestoreWindowState,
   setShowHidden,
   setTerminalCursorBlink,
+  setTerminalPasteWithoutPrompt,
   setTerminalCursorStyle,
   setTerminalFontFamily,
   setTerminalFontSize,
@@ -110,11 +112,17 @@ export function GeneralSection() {
     (s) => s.explorerGitDecorations,
   );
   const statusBarGitBranch = usePreferencesStore((s) => s.statusBarGitBranch);
+  const statusBarResourceUsage = usePreferencesStore(
+    (s) => s.statusBarResourceUsage,
+  );
   const terminalRenderer = usePreferencesStore((s) => s.terminalRenderer);
   const terminalScreenReader = usePreferencesStore(
     (s) => s.terminalScreenReader,
   );
   const terminalCursorBlink = usePreferencesStore((s) => s.terminalCursorBlink);
+  const terminalPasteWithoutPrompt = usePreferencesStore(
+    (s) => s.terminalPasteWithoutPrompt,
+  );
   const terminalCursorStyle = usePreferencesStore((s) => s.terminalCursorStyle);
   const terminalFontFamily = usePreferencesStore((s) => s.terminalFontFamily);
   const terminalFontWeight = usePreferencesStore((s) => s.terminalFontWeight);
@@ -270,6 +278,15 @@ export function GeneralSection() {
             onCheckedChange={(v) => void setStatusBarGitBranch(v)}
           />
         </SettingRow>
+        <SettingRow
+          title="Resource usage in the status bar"
+          description="Show CPU and memory of the machine Terax runs on. Hover it for Terax's own memory and the load average. In a browser on /app it shows the host, not the browser's machine."
+        >
+          <Switch
+            checked={statusBarResourceUsage}
+            onCheckedChange={(v) => void setStatusBarResourceUsage(v)}
+          />
+        </SettingRow>
       </div>
 
       <div className="flex flex-col gap-2">
@@ -301,6 +318,15 @@ export function GeneralSection() {
           <Switch
             checked={terminalScreenReader}
             onCheckedChange={(value) => void setTerminalScreenReader(value)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Paste into the terminal without a prompt"
+          description="In a browser on /app, Ctrl+V and Cmd+V use the browser's own paste, so the text lands in the terminal at once. Off, Terax reads the clipboard itself, which asks for permission, or over plain HTTP opens a box to paste into."
+        >
+          <Switch
+            checked={terminalPasteWithoutPrompt}
+            onCheckedChange={(v) => void setTerminalPasteWithoutPrompt(v)}
           />
         </SettingRow>
         <SettingRow

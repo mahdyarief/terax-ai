@@ -19,6 +19,7 @@ import {
   symbolFontEpoch,
 } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import type { TerminalBackendKind } from "@/modules/terminal/backend/contracts";
 import { setLeafPresentation } from "@/modules/terminal/lib/ptyPresentation";
 import { PtyResizeDelivery } from "@/modules/terminal/lib/ptyResizeDelivery";
@@ -54,6 +55,9 @@ import {
 import { getWebGpuTerminalRuntime } from "./gpu/WebGpuTerminalRuntime";
 import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import { GhosttyInputController } from "./input/GhosttyInputController";
+import { DevServerUrlScanner, useDevServerStore } from "../lib/devServers";
+import { notifyPtyChange, subscribePtyChanges } from "../lib/ptyChanges";
+import { applyStickyCtrl } from "../lib/stickyCtrl";
 import { useTerminalProgressStore } from "../lib/terminalProgress";
 import {
   encodeTerminalSubmission,
@@ -125,6 +129,10 @@ type GhosttySession = {
   font: TerminalFontSpec;
   /** Set only while adopting a PTY handed over from another window. */
   replay: PtyReplayPayload | null;
+  /** A failed output stream is being rebuilt from a fresh replay. */
+  resyncing: boolean;
+  /** When the last automatic resyncs ran; caps them so a broken PTY can't loop. */
+  resyncTimes: number[];
 };
 
 type GhosttyStartupTimings = {
@@ -183,6 +191,15 @@ export function useGhosttyTerminalSession({
   );
   const zoomLevel = usePreferencesStore((state) => state.zoomLevel);
   const symbols = useSyncExternalStore(subscribeSymbolFonts, symbolFontEpoch);
+  // True until this pane's own PTY is attached. While it is false because no
+  // PTY arrived yet, the pane shows the connecting overlay instead of a blank
+  // canvas that swallows typing.
+  const attachedPtyId = useSyncExternalStore(
+    subscribePtyChanges,
+    () => ghosttyPtyIdForLeaf(leafId),
+    () => null,
+  );
+  const connecting = attachedPtyId === null && !error;
   const font = useMemo<TerminalFontSpec>(
     () => ({
       family: resolveFontFamily(fontFamily),
@@ -333,6 +350,7 @@ export function useGhosttyTerminalSession({
   return useMemo(
     () => ({
       error,
+      connecting,
       model,
       retry,
       write,
@@ -350,6 +368,7 @@ export function useGhosttyTerminalSession({
       getSelection,
       applyTheme,
       error,
+      connecting,
       retry,
       model,
     ],
@@ -558,6 +577,7 @@ export function disposeGhosttySession(leafId: number): boolean {
   session.pty = null;
   sessions.delete(leafId);
   useTerminalProgressStore.getState().set(leafId, null);
+  useDevServerStore.getState().clear(leafId);
   return true;
 }
 
@@ -588,6 +608,7 @@ async function respawnGhosttySession(
   session.shellExited = false;
   session.promptIntegrated = false;
   session.commandRunning = false;
+  useDevServerStore.getState().clear(leafId);
   session.commandTracked = false;
   session.lastCwd = null;
   session.initialCwd = cwd ?? session.initialCwd;
@@ -598,6 +619,66 @@ async function respawnGhosttySession(
   session.initializing = null;
   await initializeSession(session);
   return true;
+}
+
+/** At most this many automatic resyncs per terminal in `RESYNC_WINDOW_MS`. */
+const MAX_RESYNCS = 3;
+const RESYNC_WINDOW_MS = 60_000;
+
+/**
+ * Rebuilds a terminal whose output delivery failed, keeping its shell: native
+ * holds the stream, hands back the retained history and rebases after it,
+ * and the view starts again from that replay, the way a window move adopts a
+ * terminal. If it can't (history gone, the PTY moved away, too many tries),
+ * the "could not process output" notice stays and Reopen remains the way out.
+ */
+export async function resyncGhosttySession(leafId: number): Promise<boolean> {
+  const session = sessions.get(leafId);
+  const pty = session?.pty;
+  if (!session || !pty || session.disposed || session.resyncing) return false;
+  const now = Date.now();
+  session.resyncTimes = session.resyncTimes.filter(
+    (at) => now - at < RESYNC_WINDOW_MS,
+  );
+  if (session.resyncTimes.length >= MAX_RESYNCS) {
+    console.warn("[terax] PTY output resync gave up: too many in a minute");
+    return false;
+  }
+  session.resyncTimes.push(now);
+  session.resyncing = true;
+  try {
+    let replay: PtyReplayPayload;
+    try {
+      replay = await pty.resync();
+    } catch (error) {
+      console.warn("[terax] PTY output resync refused:", toError(error).message);
+      return false;
+    }
+    if (session.disposed || session.pty !== pty) return false;
+    session.generation += 1;
+    session.cancelFocusRetry?.();
+    session.input?.dispose();
+    session.input = null;
+    session.surface?.dispose();
+    session.surface = null;
+    session.surfaceOptions = null;
+    ghosttyBlocks(leafId)?.detach();
+    session.model?.dispose();
+    session.model = null;
+    session.callbacks.onModel?.(null);
+    session.ptyResize.reset();
+    session.writer.detach();
+    // The native PTY stays; only this view's stream registration goes.
+    pty.releaseView();
+    session.pty = null;
+    session.replay = replay;
+    session.initializing = null;
+    await initializeSession(session);
+    console.info("[terax] PTY output resynced from offset", replay.streamOffset);
+    return true;
+  } finally {
+    session.resyncing = false;
+  }
 }
 
 /** Live sessions, for the lazily loaded diagnostics (`sessionDiagnostics.ts`). */
@@ -658,6 +739,8 @@ function ensureSession(
     disposed: false,
     generation: 0,
     initializing: null,
+    resyncing: false,
+    resyncTimes: [],
     startup: createStartupTimings(),
     replay: null,
     font:
@@ -767,6 +850,8 @@ async function initializeSessionGeneration(
         useTerminalProgressStore.getState().set(session.leafId, progress);
       },
       onCommandState: (running) => {
+        // A server's address belongs to the command that printed it.
+        useDevServerStore.getState().clear(session.leafId);
         session.promptIntegrated = true;
         session.commandRunning = running;
         session.commandTracked = false;
@@ -941,6 +1026,7 @@ async function initializeSessionGeneration(
   const opened = currentWorkspaceEnv();
   const server = opened.kind === "ssh" ? opened.host : null;
   session.workspace = opened;
+  const devServers = new DevServerUrlScanner();
   const pty = await openPty(
     startCols,
     startRows,
@@ -948,16 +1034,38 @@ async function initializeSessionGeneration(
       onData: (bytes) => {
         if (!session.disposed && generation === session.generation) {
           mark("firstOutputMs");
+          // Read before the model may take the buffer.
+          const found = devServers.push(bytes);
           model.write(bytes);
           ghosttyBlocks(session.leafId)?.changed();
+          // With shell integration, an address at the prompt is not a
+          // running server (it was typed, or printed by a finished command).
+          if (
+            found.length > 0 &&
+            (!session.promptIntegrated || session.commandRunning)
+          )
+            useDevServerStore.getState().add(session.leafId, found, server);
         }
+      },
+      onOutputStatus: (status) => {
+        // Delivery broke (bytes lost while the window was in the background, a
+        // refused acknowledgement): rebuild the view from native's replay
+        // instead of leaving a dead terminal. The shell keeps running.
+        if (
+          status === "failed" &&
+          !session.disposed &&
+          generation === session.generation
+        )
+          void resyncGhosttySession(session.leafId);
       },
       onExit: (code) => {
         if (session.disposed || generation !== session.generation) return;
         session.shellExited = true;
+        useDevServerStore.getState().clear(session.leafId);
         session.cancelFocusRetry?.();
         session.writer.detach();
         session.pty = null;
+        notifyPtyChange();
         if (afterPtyExit(code) === "offer-new-terminal") {
           session.disconnected = true;
           session.callbacks.onError?.(sessionFailure(session));
@@ -985,6 +1093,7 @@ async function initializeSessionGeneration(
   mark("ptyReadyMs");
   session.pty = pty;
   session.writer.attach(pty);
+  notifyPtyChange();
   if (model.cols !== startCols || model.rows !== startRows) {
     session.ptyResize.send(model.cols, model.rows);
   }
@@ -1017,12 +1126,16 @@ function createGhosttyInput(
     gridShiftY: () => surface.gridShiftY(),
     scrollSpeed: () => usePreferencesStore.getState().terminalScrollSpeed,
     macOptionAsAlt: () => usePreferencesStore.getState().terminalMacOptionAsAlt,
-    onData: (bytes) => {
+    onData: (typed) => {
+      const bytes = applyStickyCtrl(typed);
       if (
         ghosttyBlocks(session.leafId)?.getMode() === "prompt" &&
         !(bytes.length === 1 && bytes[0] === 3)
       )
         return;
+      // No PTY yet (starting, waiting for a handoff or a reclaim): the pane
+      // shows the connecting overlay, so keys must not queue up invisibly.
+      if (!session.pty) return;
       enqueueTerminalInput(session, bytes);
     },
     onKeyDown: (event) => {
@@ -1033,6 +1146,9 @@ function createGhosttyInput(
     },
     onText: insertPromptText,
     onPaste: insertPromptText,
+    nativePaste: () =>
+      isRemoteRuntime() &&
+      usePreferencesStore.getState().terminalPasteWithoutPrompt,
     agentActive: () => !!session.pty && isAgentActivePty(session.pty.id),
     onPasteImage: () =>
       pasteClipboardImage(session.workspace ?? currentWorkspaceEnv(), () =>

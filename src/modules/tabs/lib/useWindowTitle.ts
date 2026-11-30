@@ -1,9 +1,12 @@
 import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { findLeafCwd } from "@/modules/terminal/lib/panes";
 import type { Tab } from "./useTabs";
 
 const APP_NAME = "Terax";
+/** A browser tab on /app always reads as the app, not the folder. */
+export const WEB_APP_TITLE = "Terax Web-App";
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -38,13 +41,17 @@ export function useWindowTitle(
   const scope = spaceName?.trim() || project;
 
   useEffect(() => {
-    let title: string;
-    if (scope && label && label !== scope) title = `${scope} — ${label}`;
-    else title = scope || label || APP_NAME;
+    const title = windowTitle(scope, label, isRemoteRuntime());
 
     document.title = title;
     void getCurrentWindow()
       .setTitle(title)
       .catch(() => {});
   }, [scope, label]);
+}
+
+export function windowTitle(scope: string, label: string, remote: boolean): string {
+  if (remote) return WEB_APP_TITLE;
+  if (scope && label && label !== scope) return `${scope} — ${label}`;
+  return scope || label || APP_NAME;
 }

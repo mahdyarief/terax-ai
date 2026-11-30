@@ -1,6 +1,7 @@
 import type { PtyHandoffCheckpoint, PtyReplayPayload } from "@/modules/terminal/lib/ptyHandoff";
 import type { SerializedTab } from "./serialize";
 import type { SpaceMeta } from "./store";
+import { isHomeWindow } from "./handoff";
 import { loadAll } from "./store";
 import { mergeSpacesByUpdatedAt } from "./sync";
 
@@ -14,10 +15,32 @@ export const SPACE_RECLAIM_REQUEST_EVENT = "spaces:reclaim-request";
 /** Serialized tabs are handed from one window to another. */
 export const SPACE_TABS_MOVED_EVENT = "spaces:tabs-moved";
 export const SPACE_TABS_ATTACHED_EVENT = "spaces:tabs-attached";
+/**
+ * The server asks `main` to adopt a relay's spaces before it closes the relay
+ * (a reload, a closed tab, a lost connection or a revoked device).
+ */
+export const SPACE_RESCUE_EVENT = "spaces:rescue";
 /** A space window announces that its cross-window listeners are mounted. */
 export const SPACE_WINDOW_READY_EVENT = "spaces:window-ready";
 
-export type WindowReadyPayload = { window: string };
+export type WindowReadyPayload = {
+  window: string;
+  /** Set on the answer to another window's announcement, never answered. */
+  reply?: boolean;
+};
+
+/**
+ * A window announces readiness once, at boot, so a window that opens later
+ * (a browser session joining a running host) would never learn about the
+ * windows already there. Each of them answers a fresh announcement directly;
+ * answers are not answered, so it never loops.
+ */
+export function shouldAnswerWindowReady(
+  payload: WindowReadyPayload | undefined,
+  windowLabel: string,
+): boolean {
+  return Boolean(payload?.window) && payload?.window !== windowLabel && !payload?.reply;
+}
 
 export type TabsAttachedPayload = {
   handoffId: string;
@@ -28,6 +51,8 @@ export type TabsAttachedPayload = {
 export const HOST_CHANGED_REASONS = {
   windowClosed: "window-closed",
   handoff: "handoff",
+  /** A relay's spaces moved to main before the relay closed. */
+  rescue: "rescue",
 } as const;
 
 export type HostChangedReason =
@@ -61,6 +86,14 @@ export type TabsMovedPayload = {
   checkpoints: PtyHandoffCheckpoint[];
 };
 
+export type SpaceRescuePayload = {
+  /** The relay's label (`remote-<device id>`). */
+  fromWindow: string;
+  handoffId: string;
+  /** Frozen terminals; empty when nothing was live. Spaces still move. */
+  checkpoints: PtyHandoffCheckpoint[];
+};
+
 /**
  * "Bring back" is only valid from `main`: the backend's Destroyed handler
  * always reassigns a closed space window back to `main`, so reclaiming into a
@@ -70,9 +103,26 @@ export function reclaimHost(
   space: Pick<SpaceMeta, "hostWindowLabel"> | undefined,
   windowLabel: string,
 ): string | null {
-  if (windowLabel !== "main") return null;
+  if (!isHomeWindow(windowLabel)) return null;
   const host = space?.hostWindowLabel ?? "main";
   return host === windowLabel ? null : host;
+}
+
+/**
+ * Whether this window should hand a space over on a reclaim request. Main
+ * answers only for a space it holds (its host, or it still has its tabs):
+ * answering for one another device took hands over no tabs and rolls the
+ * move back.
+ */
+export function answersReclaim(input: {
+  windowLabel: string;
+  spaceWindow: string;
+  host: string | null | undefined;
+  hasTabs: boolean;
+}): boolean {
+  const { windowLabel, spaceWindow, host, hasTabs } = input;
+  if (windowLabel === spaceWindow || host === windowLabel) return true;
+  return windowLabel === "main" && ((host ?? "main") === "main" || hasTabs);
 }
 
 export function applyHostChanged(
@@ -90,11 +140,14 @@ export function applyHostChanged(
       return s;
     }
     changed = true;
-    return {
+    const moved: SpaceMeta = {
       ...s,
       hostWindowLabel: payload.hostWindowLabel,
       updatedAt,
     };
+    // Back where it should return: every copy of the registry forgets it.
+    if (moved.returnTo === payload.hostWindowLabel) delete moved.returnTo;
+    return moved;
   });
   return changed ? next : spaces;
 }

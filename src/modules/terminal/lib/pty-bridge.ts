@@ -27,6 +27,7 @@ import { currentWorkspaceEnv } from "@/modules/workspace";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { whenServerReady } from "@/modules/remote/connections";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 
 const textEncoder = new TextEncoder();
 const receivers = new Map<number, PtyOutputReceiver>();
@@ -36,6 +37,21 @@ const receivers = new Map<number, PtyOutputReceiver>();
  * a custom protocol (the same mechanism Tauri's own IPC uses), so no per-chunk
  * channel eval or per-acknowledgement invoke is needed.
  */
+/**
+ * The desktop's scheme needs no credentials. In a browser over the web remote
+ * the same request goes to `/scheme/terax-pty/…` on the listener, which knows
+ * the device only by its cookie, so the cookie must go with it.
+ */
+export function ptyFetchCredentials(remote: boolean): RequestCredentials {
+  return remote ? "same-origin" : "omit";
+}
+
+/** Native's answers for a lease that moved on or a terminal that is gone (`pty/mod.rs`). */
+function isLeaseRefusal(error: unknown): boolean {
+  const message = String(error);
+  return message.includes("not the active attachment") || message === "no session";
+}
+
 function tauriTransport(): PtyStreamTransport {
   const request = (
     path: string,
@@ -47,7 +63,7 @@ function tauriTransport(): PtyStreamTransport {
       body,
       signal,
       cache: "no-store",
-      credentials: "omit",
+      credentials: ptyFetchCredentials(isRemoteRuntime()),
       referrerPolicy: "no-referrer",
     });
   return {
@@ -129,6 +145,12 @@ export type PtySession = {
    */
   releaseView: () => void;
   identity: () => { id: number; token: string; epoch: string };
+  /**
+   * After output delivery failed: native holds this terminal's output, returns
+   * its retained history and rebases the stream after it, so the view can be
+   * rebuilt without restarting the shell (`pty_resync`).
+   */
+  resync: () => Promise<PtyReplayPayload>;
 };
 
 export type PtyAttachOptions = {
@@ -284,6 +306,10 @@ export async function openPty(
   receiver.start();
 
   let closed = false;
+  // A token and epoch never regain a lease (re-attach and rollback mint new
+  // ones and a new bridge), so once native refuses them every later resize
+  // would be refused too: a view left behind by a handoff stops asking.
+  let leaseGone = false;
   const headers = {
     "x-pty-id": String(sessionId),
     "x-pty-token": attachToken ?? "0",
@@ -304,14 +330,19 @@ export async function openPty(
         typeof data === "string" ? textEncoder.encode(data) : data,
         { headers },
       ),
-    resize: (c, r) =>
-      invoke("pty_resize", {
+    resize: (c, r) => {
+      if (leaseGone) return Promise.resolve();
+      return invoke<void>("pty_resize", {
         id: sessionId,
         cols: c,
         rows: r,
         token: Number(attachToken ?? "0"),
         epoch: Number(attachEpoch),
-      }),
+      }).catch((error: unknown) => {
+        if (!isLeaseRefusal(error)) throw error;
+        leaseGone = true;
+      });
+    },
     setColors: (next) =>
       closed
         ? Promise.resolve()
@@ -324,5 +355,11 @@ export async function openPty(
     },
     releaseView,
     identity: () => identity,
+    resync: () =>
+      invoke<PtyReplayPayload>("pty_resync", {
+        id: sessionId,
+        token: Number(attachToken ?? "0"),
+        epoch: Number(attachEpoch),
+      }),
   };
 }

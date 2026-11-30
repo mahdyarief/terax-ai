@@ -1,3 +1,4 @@
+import { writeClipboardText } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -498,7 +499,7 @@ export function GitHistoryPane({
 
   const copyToClipboard = useCallback(async (value: string) => {
     try {
-      await navigator.clipboard.writeText(value);
+      await writeClipboardText(value);
     } catch {
       /* noop */
     }

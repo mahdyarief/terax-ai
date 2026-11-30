@@ -82,7 +82,7 @@ fn is_conflict(error: &io::Error) -> bool {
 }
 
 /// The root's canonical workspace path, when the registry covers it.
-fn resolve_authorized_root(
+pub(crate) fn resolve_authorized_root(
     ws: &dyn Workspace,
     root: &str,
     registry: &WorkspaceRegistry,
@@ -156,6 +156,63 @@ pub(crate) fn create_file(ws: &dyn Workspace, path: &str) -> Result<(), String> 
         log::debug!("fs_create_file({path}) failed: {e}");
         e.to_string()
     })
+}
+
+fn validate_upload_name(name: &str) -> Result<&str, String> {
+    let segments = super::upload_path::checked_relative(name, cfg!(windows))
+        .map_err(|_| "invalid upload file name".to_string())?;
+    if segments.len() != 1 {
+        return Err("invalid upload file name".into());
+    }
+    Ok(name)
+}
+
+pub(crate) fn upload_file(
+    ws: &dyn Workspace,
+    registry: &WorkspaceRegistry,
+    dir: &str,
+    name: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    let name = validate_upload_name(name)?;
+    let canon_dir = resolve_authorized_root(ws, dir, registry)?;
+    let target = if canon_dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{name}", canon_dir.trim_end_matches('/'))
+    };
+    ws.write_atomic(&target, data).map_err(|e| {
+        log::debug!("fs_upload_file({target}) failed: {e}");
+        e.to_string()
+    })?;
+    Ok(target)
+}
+
+// Deprecated: the browser uses /api/app/upload (staged, chunked, never
+// overwriting). Kept for the desktop until nothing calls it.
+#[tauri::command]
+pub async fn fs_upload_file(
+    app: AppHandle,
+    index: State<'_, FileIndexState>,
+    dir: String,
+    name: String,
+    data: Vec<u8>,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<String, String> {
+    let index = index.inner().clone();
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let target = upload_file(
+            &*backend_for(&workspace),
+            &app.state::<WorkspaceRegistry>(),
+            &dir,
+            &name,
+            &data,
+        )?;
+        note_changed_in(&index, &workspace, &target);
+        Ok(target)
+    })
+    .await
 }
 
 /// Creates a new directory. Fails if the directory already exists.
@@ -629,5 +686,23 @@ mod tests {
         assert!(!link.exists(), "symlink itself should be gone");
         assert!(real.is_dir(), "target dir must survive");
         assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn upload_file_writes_authorized_and_rejects_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        let ws = local();
+        let dir_str = at(dir.path());
+        assert!(upload_file(&*ws, &registry, &dir_str, "a.txt", b"hello").is_err());
+
+        registry.authorize(&dir_str).unwrap();
+        let written = upload_file(&*ws, &registry, &dir_str, "a.txt", b"hello").unwrap();
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"hello");
+        assert!(written.ends_with("a.txt"));
+
+        assert!(upload_file(&*ws, &registry, &dir_str, "../escape.txt", b"x").is_err());
+        assert!(upload_file(&*ws, &registry, &dir_str, "sub/file.txt", b"x").is_err());
+        assert!(upload_file(&*ws, &registry, &dir_str, "", b"x").is_err());
     }
 }

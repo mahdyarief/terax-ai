@@ -1,3 +1,13 @@
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -24,11 +34,18 @@ import {
   ServerStack03Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InlineRename } from "./components/InlineRename";
-import { isSpaceWindow, visibleSpacesForWindow } from "./lib/handoff";
+import {
+  isHomeWindow,
+  isRemoteWindowLabel,
+  isSpaceWindow,
+  visibleSpacesForWindow,
+} from "./lib/handoff";
 import { accentFor } from "./lib/spaceColor";
+import { describeSpaceHost } from "./lib/spaceHost";
 import { useSpaceTransfers } from "./lib/spaceTransfers";
 import type { SpaceMeta } from "./lib/store";
 import { useSpaces } from "./lib/useSpaces";
@@ -117,6 +134,28 @@ export function SpaceSwitcher({
     [allSpaces, windowLabel],
   );
   const shortcut = useShortcutLabel("space.overview");
+  const [moveAsk, setMoveAsk] = useState<{
+    id: string;
+    name: string;
+    where: string;
+  } | null>(null);
+  const askToMove = (space: SpaceMeta, host: string) => {
+    setMoveAsk({
+      id: space.id,
+      name: space.name,
+      where: describeSpaceHost(host, []),
+    });
+    // The device's name, once known; the dialog shows a fallback meanwhile.
+    void invoke<{ id: string; name: string }[]>("remote_devices_list")
+      .then((devices) =>
+        setMoveAsk((ask) =>
+          ask?.id === space.id
+            ? { ...ask, where: describeSpaceHost(host, devices) }
+            : ask,
+        ),
+      )
+      .catch(() => undefined);
+  };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() =>
     activeId ? new Set([activeId]) : new Set(),
@@ -417,8 +456,15 @@ export function SpaceSwitcher({
                 onPointerUp={onPointerUp}
                 onToggle={() => toggleExpand(sp.id)}
                 onSwitch={() => {
-                  setActive(sp.id);
                   onOpenChange(false);
+                  const host = sp.hostWindowLabel ?? "main";
+                  // Its tabs live in that window: switching here would show an
+                  // empty space that only looks switched. Say where, and ask.
+                  if (host !== windowLabel) {
+                    askToMove(sp, host);
+                    return;
+                  }
+                  setActive(sp.id);
                 }}
                 onStartRename={() => setEditingId(sp.id)}
                 onCommitRename={(name) => {
@@ -484,6 +530,33 @@ export function SpaceSwitcher({
           </div>,
           document.body,
         )}
+      <AlertDialog
+        open={moveAsk !== null}
+        onOpenChange={(next) => {
+          if (!next) setMoveAsk(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {moveAsk?.name} is open {moveAsk?.where}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Want to move it here? It pauses there, and its terminals keep running.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>No</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (moveAsk) onBringSpaceToWindow(moveAsk.id);
+              }}
+            >
+              Yes, move here
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Popover>
   );
 }
@@ -663,7 +736,7 @@ function SpaceRow({
                   disabled={transfer !== undefined}
                 />
               )}
-              {!hostedHere && windowLabel === "main" && (
+              {!hostedHere && isHomeWindow(windowLabel) && (
                 <RowAction
                   icon={ArrowLeft02Icon}
                   label="Bring back to this window"
@@ -711,7 +784,9 @@ function SpaceRow({
                 : transfer === "returning"
                   ? "Bringing its tabs back…"
                   : !hostedHere
-                    ? "Opened in a focus window"
+                    ? isRemoteWindowLabel(host)
+                      ? "Open on another device"
+                      : "Opened in a focus window"
                     : draggingTabFromOther
                       ? "Drop to move here"
                       : "No tabs"}

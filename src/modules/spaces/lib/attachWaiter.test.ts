@@ -53,6 +53,16 @@ describe("createAttachWaiter", () => {
     expect(h.unlisten).toHaveBeenCalledTimes(1);
   });
 
+  it("says when it is listening", async () => {
+    const h = harness();
+    const waiter = createAttachWaiter({ listen: h.listen });
+    const onListening = vi.fn();
+    const pending = waiter.waitForAttach("h1", onListening);
+    await vi.waitFor(() => expect(onListening).toHaveBeenCalledTimes(1));
+    h.emit(ack("h1"));
+    await expect(pending).resolves.toMatchObject({ handoffId: "h1" });
+  });
+
   it("rejects on timeout and unlistens", async () => {
     const h = harness();
     const waiter = createAttachWaiter({ listen: h.listen, timeoutMs: 5 });

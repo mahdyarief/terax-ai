@@ -6,7 +6,12 @@ import {
 } from "./TerminalLinkInteraction";
 import type { TerminalLinkHit } from "./terminalLinks";
 
-type Flags = { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean };
+type Flags = {
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  pointerType?: string;
+};
 
 function pointerEvent(type: string, x: number, y: number, flags: Flags = {}) {
   const event = new Event(type, { cancelable: true });
@@ -71,6 +76,28 @@ function setup(options: { blocked?: boolean } = {}) {
 }
 
 describe("TerminalLinkInteraction", () => {
+  it("opens the link a finger taps, with no modifier to hold", () => {
+    const t = setup();
+    t.fire("pointerdown", 50, 15, { pointerType: "touch" });
+    t.fire("pointerup", 50, 15, { pointerType: "touch" });
+    expect(t.onActivate).toHaveBeenCalledWith(LINK);
+    expect(t.interaction.active).toBe(false);
+  });
+
+  it("leaves a tap that misses a link to the terminal", () => {
+    const t = setup();
+    t.fire("pointerdown", 5, 15, { pointerType: "touch" });
+    t.fire("pointerup", 5, 15, { pointerType: "touch" });
+    expect(t.onActivate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a tap from a link while the application reads the mouse", () => {
+    const t = setup({ blocked: true });
+    t.fire("pointerdown", 50, 15, { pointerType: "touch" });
+    t.fire("pointerup", 50, 15, { pointerType: "touch" });
+    expect(t.onActivate).not.toHaveBeenCalled();
+  });
+
   it("does no work and shows nothing without the modifier", () => {
     const t = setup();
     t.fire("pointermove", 50, 15);

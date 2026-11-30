@@ -125,7 +125,16 @@ export class TerminalLinkInteraction {
   };
 
   private readonly handleDown = (event: PointerEvent): void => {
-    if (event.button !== 0 || event.pointerType === "touch") return;
+    if (event.button !== 0) return;
+    if (event.pointerType === "touch") {
+      // A finger has no modifier: the tap itself is the activation, and
+      // blocked() still refuses it while an application reads the mouse.
+      this.observe(event, true);
+      this.down = null;
+      this.evaluate(true);
+      this.down = this.hit;
+      return;
+    }
     this.observe(event);
     this.bindKeys();
     this.down = null;
@@ -142,6 +151,16 @@ export class TerminalLinkInteraction {
     const down = this.down;
     this.down = null;
     if (!down) return;
+    if (event.pointerType === "touch") {
+      this.observe(event, true);
+      this.cellKey = -1;
+      this.evaluate(true);
+      const tap = this.hit;
+      this.pointer = null;
+      this.setHit(null);
+      if (tap && sameLink(tap, down)) this.options.onActivate(tap);
+      return;
+    }
     this.observe(event);
     if (!this.pointer?.modifier) return;
     this.cellKey = -1;
@@ -181,12 +200,12 @@ export class TerminalLinkInteraction {
     this.setHit(null);
   };
 
-  private observe(event: PointerEvent): void {
+  private observe(event: PointerEvent, tap = false): void {
     this.pointer = {
       x: event.clientX,
       y: event.clientY,
       shift: event.shiftKey,
-      modifier: this.options.isModifier(event),
+      modifier: tap || this.options.isModifier(event),
       target: event.target,
     };
   }

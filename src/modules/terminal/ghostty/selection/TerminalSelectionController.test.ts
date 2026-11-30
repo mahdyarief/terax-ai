@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { AdaptedGhosttyTerminalModel } from "@/modules/terminal/ghostty/AdaptedGhosttyTerminalModel";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   GhosttyTerminalModelApi,
   TerminalBufferSelection,
@@ -54,6 +54,111 @@ describe("selection across renderer replacement", () => {
     expect(replacement.value).toEqual(tracked);
     replacement.dispose();
     expect(model.setSelection).not.toHaveBeenCalled();
+  });
+});
+
+class RecordingWheelEvent extends Event {
+  readonly deltaY: number;
+  readonly deltaMode: number;
+
+  constructor(type: string, init: WheelEventInit = {}) {
+    super(type, init);
+    this.deltaY = init.deltaY ?? 0;
+    this.deltaMode = init.deltaMode ?? 0;
+  }
+}
+
+describe("terminal touch input", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("scrolls a vertical swipe through the wheel path and selects nothing", () => {
+    vi.stubGlobal("WheelEvent", RecordingWheelEvent);
+    const fixture = dragFixture();
+    // Canceled, so the emulated mousedown cannot blur the terminal input.
+    expect(fixture.touch("pointerdown", 15, 100)).toBe(false);
+    fixture.touch("pointermove", 15, 80);
+    fixture.touch("pointermove", 15, 50);
+    expect(fixture.wheelDeltas()).toEqual([20, 30]);
+    expect(fixture.controller.value).toBeNull();
+    fixture.touch("pointerup", 15, 50);
+    expect(fixture.controller.value).toBeNull();
+    expect(fixture.onTap).not.toHaveBeenCalled();
+    fixture.controller.dispose();
+  });
+
+  it("a tap clicks a program that reads the mouse, and only then", () => {
+    vi.stubGlobal(
+      "MouseEvent",
+      class extends Event {
+        readonly clientX: number;
+        readonly clientY: number;
+        constructor(type: string, init: MouseEventInit = {}) {
+          super(type, init);
+          this.clientX = init.clientX ?? 0;
+          this.clientY = init.clientY ?? 0;
+        }
+      },
+    );
+    const fixture = dragFixture();
+    const clicks: string[] = [];
+    for (const type of ["mousedown", "mouseup"])
+      fixture.target.addEventListener(type, (event) => {
+        const { clientX, clientY } = event as MouseEvent;
+        clicks.push(`${type}@${clientX},${clientY}`);
+      });
+    fixture.touch("pointerdown", 40, 30);
+    fixture.touch("pointerup", 40, 30);
+    expect(clicks).toEqual([]);
+    fixture.setMouseTracking(true);
+    fixture.touch("pointerdown", 40, 30);
+    fixture.touch("pointerup", 41, 31);
+    expect(clicks).toEqual(["mousedown@41,31", "mouseup@41,31"]);
+    expect(fixture.onTap).toHaveBeenCalledTimes(2);
+    fixture.controller.dispose();
+  });
+
+  it("a still tap focuses the input so the soft keyboard opens", () => {
+    const fixture = dragFixture();
+    fixture.touch("pointerdown", 100, 100);
+    expect(fixture.onTap).not.toHaveBeenCalled();
+    fixture.touch("pointerup", 102, 101);
+    expect(fixture.onTap).toHaveBeenCalledTimes(1);
+    fixture.controller.dispose();
+  });
+
+  it("selects the word under a press that stays still for half a second", () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = dragFixture();
+      fixture.touch("pointerdown", 35, 10);
+      vi.advanceTimersByTime(499);
+      expect(fixture.controller.value).toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(fixture.controller.value).toEqual({
+        anchor: { line: 0, column: 2 },
+        focus: { line: 0, column: 6 },
+        rectangular: false,
+      });
+      fixture.touch("pointermove", 45, 45);
+      expect(fixture.controller.value?.focus.line).toBe(2);
+      fixture.touch("pointerup", 45, 45);
+      expect(fixture.controller.value).not.toBeNull();
+      fixture.controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a tap clears the selection left by a previous drag", () => {
+    const fixture = dragFixture();
+    fixture.pointer("pointerdown", 10, 10);
+    fixture.pointer("pointermove", 30, 40);
+    fixture.pointer("pointerup", 30, 40);
+    expect(fixture.controller.value).not.toBeNull();
+    fixture.touch("pointerdown", 100, 100);
+    fixture.touch("pointerup", 100, 100);
+    expect(fixture.controller.value).toBeNull();
+    fixture.controller.dispose();
   });
 });
 
@@ -199,6 +304,37 @@ describe("terminal selection pointer ownership", () => {
     fixture.controller.dispose();
   });
 
+  it.each([false, true])(
+    "treats a one-pixel move across a cell edge as a click (pointermove: %s)",
+    (moved) => {
+      const fixture = dragFixture();
+      try {
+        fixture.pointer("pointerdown", 19);
+        if (moved) {
+          fixture.pointer("pointermove", 20);
+          expect(fixture.controller.value).toBeNull();
+        }
+        fixture.pointer("pointerup", 20);
+        expect(fixture.controller.value).toBeNull();
+        expect(fixture.tracked()).toBeNull();
+      } finally {
+        fixture.controller.dispose();
+      }
+    },
+  );
+
+  it("keeps an active drag precise when it returns near its starting point", () => {
+    const fixture = dragFixture();
+    try {
+      fixture.pointer("pointerdown", 19);
+      fixture.pointer("pointermove", 45);
+      fixture.pointer("pointerup", 20);
+      expect(fixture.controller.value?.focus.column).toBe(2);
+    } finally {
+      fixture.controller.dispose();
+    }
+  });
+
   it("selects words and lines using the native mouse click count", () => {
     const fixture = dragFixture();
     try {
@@ -217,6 +353,27 @@ describe("terminal selection pointer ownership", () => {
       fixture.controller.dispose();
     }
   });
+
+  it.each([0, 2])(
+    "stops extending a drag when the primary button is no longer down (buttons: %s)",
+    (buttons) => {
+      const fixture = dragFixture();
+      try {
+        fixture.pointer("pointerdown", 15);
+        fixture.pointer("pointermove", 45);
+        expect(fixture.controller.value?.focus.column).toBe(4);
+
+        fixture.setButtons(buttons);
+        expect(fixture.pointer("pointermove", 75)).toBe(true);
+        expect(fixture.hasCapture()).toBe(false);
+        fixture.setButtons(1);
+        fixture.pointer("pointermove", 85);
+        expect(fixture.controller.value?.focus.column).toBe(4);
+      } finally {
+        fixture.controller.dispose();
+      }
+    },
+  );
 
   it("keeps the pending anchor pinned across reflow and discards it on lost capture", () => {
     const fixture = dragFixture();
@@ -383,6 +540,7 @@ function dragFixture(
   gridShiftY?: () => number,
 ) {
   let tracked: TerminalBufferSelection | null = null;
+  let mouseTracking = false;
   let capture: number | null = null;
   let bottom = 480;
   const target = Object.assign(new EventTarget(), {
@@ -400,7 +558,7 @@ function dragFixture(
     ({
       cols: 80,
       rows: 24,
-      modes: () => ({ mouseTracking: false }),
+      modes: () => ({ mouseTracking }),
       trackedSelection: () => tracked,
       setSelection: (value: TerminalBufferSelection | null) => {
         tracked = value;
@@ -411,6 +569,12 @@ function dragFixture(
       scrollBy: vi.fn(() => false),
     } as unknown as GhosttyTerminalModelApi);
   const onChange = vi.fn();
+  const onTap = vi.fn();
+  const wheels: number[] = [];
+  target.addEventListener("wheel", (event) => {
+    wheels.push((event as WheelEvent).deltaY);
+  });
+  let buttons = 1;
   const controller = new TerminalSelectionController({
     model,
     target: target as unknown as HTMLElement,
@@ -418,11 +582,17 @@ function dragFixture(
     gridShiftY,
     shouldIgnoreTarget: () => false,
     onChange,
+    onTap,
   });
   return {
     controller,
     model,
     onChange,
+    onTap,
+    target,
+    setMouseTracking: (value: boolean) => {
+      mouseTracking = value;
+    },
     tracked: () => tracked,
     setBottom: (value: number) => {
       bottom = value;
@@ -432,6 +602,7 @@ function dragFixture(
         Object.assign(new Event(type, { cancelable: true }), {
           pointerId: 1,
           button: 0,
+          buttons: type === "pointerup" ? 0 : buttons,
           pointerType: "mouse",
           detail: 0,
           shiftKey: false,
@@ -440,6 +611,21 @@ function dragFixture(
           clientY,
         }),
       ),
+    touch: (type: string, clientX: number, clientY: number) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type, { cancelable: true }), {
+          pointerId: 2,
+          button: 0,
+          buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1,
+          pointerType: "touch",
+          detail: 0,
+          shiftKey: false,
+          altKey: false,
+          clientX,
+          clientY,
+        }),
+      ),
+    wheelDeltas: () => wheels,
     mouseDown: (detail: number, clientX: number) =>
       target.dispatchEvent(
         Object.assign(new Event("mousedown", { cancelable: true }), {
@@ -449,6 +635,10 @@ function dragFixture(
           clientY: 10,
         }),
       ),
+    hasCapture: () => capture !== null,
+    setButtons: (value: number) => {
+      buttons = value;
+    },
   };
 }
 
