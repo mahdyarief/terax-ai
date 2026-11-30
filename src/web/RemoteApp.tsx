@@ -69,6 +69,25 @@ export function notificationsSupported(): boolean {
   );
 }
 
+/** Groups whose tabs match a case-insensitive title, space or folder query. */
+export function filterGroups(
+  groups: readonly Group[],
+  query: string,
+): Group[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...groups];
+  return groups
+    .map((group) => ({
+      ...group,
+      tabs: group.tabs.filter((tab) =>
+        [tab.title, group.label, tab.cwd ?? ""].some((text) =>
+          text.toLowerCase().includes(needle),
+        ),
+      ),
+    }))
+    .filter((group) => group.tabs.length > 0);
+}
+
 /** Tabs of every window, grouped by space; groups with a waiting agent first. */
 export function groupBySpace(tabs: readonly RemoteTab[]): Group[] {
   const groups = new Map<string, Group>();
@@ -457,6 +476,7 @@ export default function RemoteApp({ device }: { device: Device }) {
   const [drawer, setDrawer] = useState(false);
   const [typing, setTyping] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const [notifyOn, setNotifyOn] = useState(false);
   const [notifyBlocked, setNotifyBlocked] = useState(false);
   const previousTabs = useRef<readonly RemoteTab[]>([]);
@@ -493,6 +513,7 @@ export default function RemoteApp({ device }: { device: Device }) {
   const ptyId = pane?.ptyId ?? null;
   const waiting = waitingTabs(terminals);
   const waitingElsewhere = waiting.some((tab) => tabKey(tab) !== key);
+  const filtered = useMemo(() => filterGroups(groups, query), [groups, query]);
 
   const select = (tab: RemoteTab) => {
     const next = tabKey(tab);
@@ -552,25 +573,48 @@ export default function RemoteApp({ device }: { device: Device }) {
   }, [actionError]);
 
   const list = (
-    <TabList
-      groups={groups}
-      currentKey={key}
-      onSelect={select}
-      onClose={
-        manageTabs
-          ? (tab) => act({ action: "close", window: tab.window, tabId: tab.id })
-          : null
-      }
-      onNew={
-        manageTabs
-          ? (group) => {
-              if (group.spaceId) {
-                act({ action: "new", spaceId: group.spaceId, mode: "terminal" });
-              }
-            }
-          : null
-      }
-    />
+    <>
+      {terminals.length > 8 ? (
+        <div className="p-2 pb-0">
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter tabs"
+            aria-label="Filter tabs"
+            className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+          />
+        </div>
+      ) : null}
+      {filtered.length === 0 ? (
+        <p className="p-3 text-xs text-muted-foreground">No match</p>
+      ) : (
+        <TabList
+          groups={filtered}
+          currentKey={key}
+          onSelect={select}
+          onClose={
+            manageTabs
+              ? (tab) =>
+                  act({ action: "close", window: tab.window, tabId: tab.id })
+              : null
+          }
+          onNew={
+            manageTabs
+              ? (group) => {
+                  if (group.spaceId) {
+                    act({
+                      action: "new",
+                      spaceId: group.spaceId,
+                      mode: "terminal",
+                    });
+                  }
+                }
+              : null
+          }
+        />
+      )}
+    </>
   );
 
   return (

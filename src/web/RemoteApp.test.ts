@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   attentionCount,
+  filterGroups,
   groupBySpace,
   needsCloseConfirm,
   newlyWaiting,
@@ -146,5 +147,22 @@ describe("attention", () => {
     expect(newlyWaiting([], [waiting])).toHaveLength(1);
     expect(newlyWaiting([working], [waiting])).toHaveLength(1);
     expect(newlyWaiting([waiting], [waiting])).toHaveLength(0);
+  });
+});
+
+describe("filterGroups", () => {
+  const groups = groupBySpace([
+    tab({ id: 1, spaceId: "a", spaceName: "web", title: "zsh", cwd: "/home/dy/api" }),
+    tab({ id: 2, spaceId: "b", spaceName: "api", title: "server" }),
+  ]);
+
+  it("matches title, space and folder, case-insensitively", () => {
+    expect(filterGroups(groups, "ZSH").map((group) => group.tabs.map((t) => t.id))).toEqual([[1]]);
+    expect(filterGroups(groups, "api").map((group) => group.label)).toEqual(["api", "web"]);
+  });
+
+  it("returns every group for an empty query and none for a miss", () => {
+    expect(filterGroups(groups, "  ")).toHaveLength(2);
+    expect(filterGroups(groups, "nothing here")).toEqual([]);
   });
 });
