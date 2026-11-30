@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createRemoteSpacesPlanner,
   isHomeWindow,
   isRemoteWindowLabel,
   planRemoteSpaces,
@@ -104,6 +105,64 @@ describe("planRemoteSpaces", () => {
         deviceName: null,
       }),
     ).toEqual({ kind: "create", name: "Browser" });
+  });
+});
+
+describe("createRemoteSpacesPlanner", () => {
+  const label = "remote-a1b2";
+  const planner = () =>
+    createRemoteSpacesPlanner({
+      windowLabel: label,
+      headless: false,
+      deviceName: "Phone",
+    });
+
+  it("reclaims a space that gains returnTo after boot, once", () => {
+    const plan = planner();
+    // Booted before the rescue landed: nothing returns here yet.
+    expect(plan.plan([space("default", "main")])).toEqual({
+      kind: "create",
+      name: "Phone",
+    });
+    // The rescue lands: main holds the space and remembers this device.
+    const rescued = { ...space("mine", "main"), returnTo: label };
+    expect(plan.plan([space("default", "main"), rescued])).toEqual({
+      kind: "reclaim",
+      spaceIds: ["mine"],
+    });
+    // The same registry again must not ask twice.
+    expect(plan.plan([space("default", "main"), rescued])).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("asks again once the space is back here and returns later", () => {
+    const plan = planner();
+    const returning = { ...space("mine", "main"), returnTo: label };
+    expect(plan.plan([returning])).toEqual({
+      kind: "reclaim",
+      spaceIds: ["mine"],
+    });
+    // Arrived: hosted here, returnTo forgotten on the way.
+    expect(plan.plan([space("mine", label)])).toEqual({ kind: "none" });
+    // It went to the monitor and is on its way back again.
+    const again = { ...space("mine", "main"), returnTo: label };
+    expect(plan.plan([again])).toEqual({
+      kind: "reclaim",
+      spaceIds: ["mine"],
+    });
+  });
+
+  it("creates its own space only once", () => {
+    const plan = planner();
+    expect(plan.plan([space("default", "main")])).toEqual({
+      kind: "create",
+      name: "Phone",
+    });
+    expect(plan.plan([space("default", "main"), space("mine", label)])).toEqual(
+      { kind: "none" },
+    );
+    expect(plan.plan([space("default", "main")])).toEqual({ kind: "none" });
   });
 });
 

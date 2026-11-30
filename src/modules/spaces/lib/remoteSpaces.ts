@@ -7,6 +7,12 @@ export type RemoteSpacePlan =
   | { kind: "reclaim"; spaceIds: string[] }
   | { kind: "create"; name: string };
 
+export type RemoteSpacesInput = {
+  windowLabel: string;
+  headless: boolean;
+  deviceName: string | null;
+};
+
 /**
  * What a browser session does when it hosts no space yet, so New Tab never
  * lands in a space nothing shows.
@@ -16,12 +22,9 @@ export type RemoteSpacePlan =
  * - A desktop with a person at it: the browser makes a space of its own and
  *   leaves the desktop's tabs alone; they can still be brought over by hand.
  */
-export function planRemoteSpaces(input: {
-  spaces: SpaceMeta[];
-  windowLabel: string;
-  headless: boolean;
-  deviceName: string | null;
-}): RemoteSpacePlan {
+export function planRemoteSpaces(
+  input: RemoteSpacesInput & { spaces: SpaceMeta[] },
+): RemoteSpacePlan {
   const { spaces, windowLabel, headless, deviceName } = input;
 
   // A space that left this device (a rescue or the Monitor switcher) comes
@@ -46,4 +49,47 @@ export function planRemoteSpaces(input: {
     if (fromMain.length > 0) return { kind: "reclaim", spaceIds: fromMain };
   }
   return { kind: "create", name: deviceName ?? "Browser" };
+}
+
+/**
+ * What a browser page should do now, asked again every time the spaces
+ * registry changes. A boot-time plan is not enough: a rescue lands after the
+ * page has booted (the relay's spaces move to `main` and their `returnTo`
+ * names this device), and a page that planned once would keep showing tabs
+ * whose terminals now live elsewhere.
+ *
+ * Each space is asked for once: a reclaim that is still in flight is not
+ * repeated, and a space is asked for again only after it left this device (or
+ * stopped returning here). A page creates its own space only once.
+ */
+export function createRemoteSpacesPlanner(input: RemoteSpacesInput): {
+  plan: (spaces: SpaceMeta[]) => RemoteSpacePlan;
+} {
+  const requested = new Set<string>();
+  let askedToCreate = false;
+  return {
+    plan(spaces) {
+      for (const id of requested) {
+        const space = spaces.find((candidate) => candidate.id === id);
+        const hostedHere =
+          (space?.hostWindowLabel ?? "main") === input.windowLabel;
+        if (!space || hostedHere || space.returnTo !== input.windowLabel) {
+          requested.delete(id);
+        }
+      }
+      const next = planRemoteSpaces({ ...input, spaces });
+      if (next.kind === "reclaim") {
+        const fresh = next.spaceIds.filter((id) => !requested.has(id));
+        if (fresh.length === 0) return { kind: "none" };
+        for (const id of fresh) requested.add(id);
+        return { kind: "reclaim", spaceIds: fresh };
+      }
+      if (next.kind === "create") {
+        if (askedToCreate) return { kind: "none" };
+        askedToCreate = true;
+        return next;
+      }
+      return next;
+    },
+  };
 }

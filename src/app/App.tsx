@@ -95,7 +95,8 @@ import {
   useSpaces,
   useSpacesBoot,
 } from "@/modules/spaces";
-import { planRemoteSpaces } from "@/modules/spaces/lib/remoteSpaces";
+import { setBringSpaceToWindowHandler } from "@/modules/spaces/lib/bringBack";
+import { createRemoteSpacesPlanner } from "@/modules/spaces/lib/remoteSpaces";
 import { selectHostedSpaces } from "@/modules/spaces/lib/useSpaces";
 import {
   spaceTransferToastId,
@@ -321,6 +322,7 @@ export default function App() {
     reorderTabByGap,
     newTabInSpace,
     removeTabsForSpace,
+    detachTabsForSpace,
     detachTabsForHandoff,
     attachTabsForSpace,
     markBooted,
@@ -2088,6 +2090,18 @@ export default function App() {
                   }));
                 }
 
+                // A rescue moved this space's PTYs to another window. Tabs
+                // still shown here would be dead terminals that swallow typing;
+                // drop them, and the planner reclaims the space (its
+                // `returnTo` names this device) when that lands.
+                if (
+                  payload.reason === HOST_CHANGED_REASONS.rescue &&
+                  (prev?.hostWindowLabel ?? "main") === windowLabel &&
+                  payload.hostWindowLabel !== windowLabel
+                ) {
+                  detachTabsForSpace(payload.spaceId);
+                }
+
                 const movedToThisWindow = payload.hostWindowLabel === windowLabel;
                 const cameFromElsewhere =
                   (prev?.hostWindowLabel ?? "main") !== windowLabel;
@@ -2517,6 +2531,7 @@ export default function App() {
     allocId,
     adoptWorkspaceEnv,
     attachTabsForSpace,
+    detachTabsForSpace,
     detachTabsForHandoff,
     flushNow,
     setActiveId,
@@ -2644,6 +2659,13 @@ export default function App() {
     [windowLabel],
   );
 
+  // Panes deep in the tree can ask a space back when its PTYs left this
+  // window; only the page knows how.
+  useEffect(
+    () => setBringSpaceToWindowHandler(handleBringSpaceToWindow),
+    [handleBringSpaceToWindow],
+  );
+
   // The Monitor switcher: this page's spaces go to the host's main window
   // first, so their terminals keep running and the monitor lists them.
   // "Open full app" takes them back (planRemoteSpaces).
@@ -2697,37 +2719,56 @@ export default function App() {
   // A browser session that hosts no space would put every new tab in a space
   // nothing shows. Take the hidden main window's spaces on a headless host,
   // otherwise make one for this browser.
-  const remoteSpacesPlannedRef = useRef(false);
+  //
+  // The plan is asked again whenever the registry changes, not once at boot: a
+  // rescue lands after the page booted (the relay's spaces move to `main` and
+  // their `returnTo` names this device), and a page that planned once kept
+  // showing tabs whose PTYs now live in `main` — blank and dead unless the
+  // browser was reloaded.
   useEffect(() => {
-    if (!spacesHydrated || remoteSpacesPlannedRef.current) return;
+    if (!spacesHydrated) return;
     const session = remoteSessionInfo();
     if (!session) return;
-    remoteSpacesPlannedRef.current = true;
-    const plan = planRemoteSpaces({
-      spaces: useSpaces.getState().spaces,
+    const planner = createRemoteSpacesPlanner({
       windowLabel,
       headless: session.headless,
       deviceName: session.deviceName,
     });
+    let createdSpace = false;
     const createOwnSpace = (name: string) => {
+      if (createdSpace) return;
+      createdSpace = true;
       const { create, setActive } = useSpaces.getState();
       const meta = create({ name, root: home ?? null, env: workspaceEnv });
       setActiveSpaceForNewTabs(meta.id);
       newTab(home ?? undefined);
       setActive(meta.id);
     };
-    if (plan.kind === "none") return;
-    if (plan.kind === "create") {
-      createOwnSpace(plan.name);
-      return;
-    }
-    for (const spaceId of plan.spaceIds) handleBringSpaceToWindow(spaceId);
+    const run = () => {
+      const plan = planner.plan(useSpaces.getState().spaces);
+      if (plan.kind === "none") return;
+      if (plan.kind === "create") {
+        createOwnSpace(plan.name);
+        return;
+      }
+      // `handleBringSpaceToWindow` is single-flight per space, so a repeated
+      // plan while the move is in flight costs nothing.
+      for (const spaceId of plan.spaceIds) handleBringSpaceToWindow(spaceId);
+    };
+    run();
+    const unsubscribe = useSpaces.subscribe((state, previous) => {
+      if (state.spaces !== previous.spaces) run();
+    });
     // Main may never answer (or may keep tabs that cannot move): the browser
     // still gets a space of its own instead of an empty window.
-    window.setTimeout(() => {
+    const fallback = window.setTimeout(() => {
       const hosted = selectHostedSpaces(useSpaces.getState().spaces, windowLabel);
       if (hosted.length === 0) createOwnSpace(session.deviceName ?? "Browser");
     }, 20_000);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(fallback);
+    };
   }, [
     spacesHydrated,
     windowLabel,

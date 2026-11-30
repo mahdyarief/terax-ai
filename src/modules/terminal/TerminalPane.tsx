@@ -16,6 +16,7 @@ import {
 } from "react";
 import type { TerminalBackendKind } from "./backend/contracts";
 import { terminalBackendFor } from "./backend/selection";
+import { TerminalConnectingOverlay } from "./TerminalConnectingOverlay";
 import { ghosttyBlocks } from "./ghostty/ghosttyBlockSessions";
 import {
   ghosttyBlockGeometry,
@@ -48,6 +49,8 @@ export type TerminalPaneProps = {
   onSearchReady?: (leafId: number, addon: TerminalSearchController) => void;
   onExit?: (leafId: number, code: number) => void;
   onCwd?: (leafId: number, cwd: string) => void;
+  /** The tab's space is hosted elsewhere; ask that window for its PTYs. */
+  onBringBack?: () => void;
 };
 
 const TerminalAccessibleOutput = lazy(
@@ -73,6 +76,7 @@ const GhosttyTerminalPane = memo(
       onSearchReady,
       onExit,
       onCwd,
+      onBringBack,
       backend,
     },
     ref,
@@ -98,6 +102,17 @@ const GhosttyTerminalPane = memo(
       onExit: (code) => onExit?.(leafId, code),
       onCwd: (cwd) => onCwd?.(leafId, cwd),
     });
+
+    // The overlay does not hang: after ten seconds it offers a way out.
+    const [waited, setWaited] = useState(false);
+    useEffect(() => {
+      if (!session.connecting) {
+        setWaited(false);
+        return;
+      }
+      const id = window.setTimeout(() => setWaited(true), 10_000);
+      return () => window.clearTimeout(id);
+    }, [session.connecting]);
 
     useEffect(() => {
       const model = session.model;
@@ -212,6 +227,13 @@ const GhosttyTerminalPane = memo(
           >
             <HugeiconsIcon icon={ArrowDown01Icon} size={16} strokeWidth={2} />
           </button>
+        )}
+        {visible && session.connecting && (
+          <TerminalConnectingOverlay
+            waited={waited}
+            onRetry={session.retry}
+            onBringBack={onBringBack}
+          />
         )}
         {session.error && (
           <div

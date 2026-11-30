@@ -56,7 +56,7 @@ import { getWebGpuTerminalRuntime } from "./gpu/WebGpuTerminalRuntime";
 import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import { GhosttyInputController } from "./input/GhosttyInputController";
 import { DevServerUrlScanner, useDevServerStore } from "../lib/devServers";
-import { notifyPtyChange } from "../lib/ptyChanges";
+import { notifyPtyChange, subscribePtyChanges } from "../lib/ptyChanges";
 import { useTerminalProgressStore } from "../lib/terminalProgress";
 import {
   encodeTerminalSubmission,
@@ -190,6 +190,15 @@ export function useGhosttyTerminalSession({
   );
   const zoomLevel = usePreferencesStore((state) => state.zoomLevel);
   const symbols = useSyncExternalStore(subscribeSymbolFonts, symbolFontEpoch);
+  // True until this pane's own PTY is attached. While it is false because no
+  // PTY arrived yet, the pane shows the connecting overlay instead of a blank
+  // canvas that swallows typing.
+  const attachedPtyId = useSyncExternalStore(
+    subscribePtyChanges,
+    () => ghosttyPtyIdForLeaf(leafId),
+    () => null,
+  );
+  const connecting = attachedPtyId === null && !error;
   const font = useMemo<TerminalFontSpec>(
     () => ({
       family: resolveFontFamily(fontFamily),
@@ -340,6 +349,7 @@ export function useGhosttyTerminalSession({
   return useMemo(
     () => ({
       error,
+      connecting,
       model,
       retry,
       write,
@@ -357,6 +367,7 @@ export function useGhosttyTerminalSession({
       getSelection,
       applyTheme,
       error,
+      connecting,
       retry,
       model,
     ],
@@ -1120,6 +1131,9 @@ function createGhosttyInput(
         !(bytes.length === 1 && bytes[0] === 3)
       )
         return;
+      // No PTY yet (starting, waiting for a handoff or a reclaim): the pane
+      // shows the connecting overlay, so keys must not queue up invisibly.
+      if (!session.pty) return;
       enqueueTerminalInput(session, bytes);
     },
     onKeyDown: (event) => {

@@ -1,3 +1,5 @@
+import { bringSpaceToWindow } from "@/modules/spaces/lib/bringBack";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import type { Tab } from "@/modules/tabs";
 import { slotOf, slotStyle } from "@/modules/tabs/lib/splitLayout";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
@@ -45,6 +47,13 @@ export function TerminalStack({
   onSplitSizes,
 }: Props) {
   const terminals = useMemo(() => selectLiveTerminals(tabs), [tabs]);
+  const windowLabel = useSpaces((state) => state.windowLabel);
+  const spaces = useSpaces((state) => state.spaces);
+  // A tab whose space moved to another window shows nothing useful here: its
+  // PTYs went with the space. Offer to ask that window to hand them back.
+  const hostedElsewhere = (spaceId: string) =>
+    (spaces.find((space) => space.id === spaceId)?.hostWindowLabel ?? "main") !==
+      windowLabel;
 
   const registerRef = useRef(registerHandle);
   const searchReadyRef = useRef(onSearchReady);
@@ -122,6 +131,11 @@ export function TerminalStack({
               onFocusLeaf={(leafId) => onFocusLeaf(t.id, leafId)}
               onSplitSizes={(splitId, sizes) =>
                 onSplitSizes(t.id, splitId, sizes)
+              }
+              onBringBack={
+                hostedElsewhere(t.spaceId)
+                  ? () => bringSpaceToWindow(t.spaceId)
+                  : undefined
               }
               getBundle={getBundle}
             />
