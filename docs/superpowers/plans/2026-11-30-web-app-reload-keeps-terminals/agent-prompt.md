@@ -6,7 +6,7 @@ You are continuing work on Terax (`/home/dy/code/terax-ai`, branch `dydev`) on t
 When `/app/` (the full app in a browser, served by `terax --remote-serve` as the systemd user unit `terax-remote`) is reloaded, every terminal dies and the page opens new shells after about 20 s. The user wants a reload to keep the terminals running and show them again. "Bring back to this window" also does not feel smooth. And in `/app`, text selected in a terminal and copied pastes as just "P" (Phase P).
 
 ## What is already established (do not re-derive)
-- Every rescue on aspirexc fails with `rescue failed label=remote-… : no answer within 15s` in `~/.local/share/app.crynta.terax/logs/Terax.log`, followed by `pty session id=N dropped`. The hidden main window never answers `spaces:rescue`.
+- Every rescue on aspirexc fails with `rescue failed label=remote-… : no answer within 15s` in `~/.local/share/app.crynta.terax/logs/Terax.log`, followed by `pty session id=N dropped`. The hidden main window never answers `spaces:rescue`. The App → Monitor switch fails the same way: at 13:54 three `handoff rollback … by=remote-e43a21f3952740c9` lines, because main never acknowledged the move. Phase B1 fixes both.
 - Main's rescue listener (`src/app/App.tsx`, `SPACE_RESCUE_EVENT`) logs on success and on failure through `@tauri-apps/plugin-log`. Neither line has ever appeared, and no frontend line from main ever has.
 - `create_or_reuse` (`src-tauri/src/modules/web_remote/app/sessions.rs`) awaits `retire(label)` (rescue to main, up to 15 s) before it opens the new relay.
 - The relay label is stable per device (`relay_label(device_id)`).
@@ -49,6 +49,6 @@ After the final restart (checked by the user or a new session; during the work, 
   - Scrollback is intact and no tabs are duplicated.
   - `Terax.log` has `parked taken`, with no `dropped` or `rescue failed` lines.
 - **Closed tab:** a tab closed for more than 60 s and reopened gets its shells back. On the headless host, this works after 2 minutes too.
-- **Bring back:** "Bring back" and the Monitor ↔ App round trip each finish in under 2 s, with no rollback lines.
+- **Moves:** App → Monitor, Monitor → App and "Bring back" each finish in under 2 s, with no `handoff rollback` lines.
 - **Copy/paste:** text selected in an `/app` terminal and copied the user's way pastes back exactly; a failed copy says so.
 - **Checks:** all checks pass, and `docs/remote-serve.md` matches the new behaviour.

@@ -12,6 +12,7 @@ Then one deploy at the end (step D).
 ## Evidence (aspirexc, 2026-11-30)
 - `~/.local/share/app.crynta.terax/logs/Terax.log` has 4 rescues today, and all 4 failed the same way: `rescue failed label=remote-… : no answer within 15s`. Each is followed by `pty session id=N dropped`, then about 7 s later by `pty opened` for the new page's fresh shells.
 - `create_or_reuse` (`src-tauri/src/modules/web_remote/app/sessions.rs`) awaits `retire(label)` (rescue to main, up to `RESCUE_TIMEOUT` = 15 s) before it opens the new relay. That is the delay.
+- **App → Monitor fails for the same reason.** At 13:54, three tries in a row each logged `handoff rollback id=… by=remote-e43a21f3952740c9 pty_ids=[14, 16, 17]`: the page handed its spaces to main, main never answered, and the page rolled back. The relay's rescue at 13:56 then failed too (`no answer within 15s`).
 - Main's rescue listener (`src/app/App.tsx`, `SPACE_RESCUE_EVENT`) logs on success and on failure via `@tauri-apps/plugin-log`. Neither line has ever appeared; no frontend line from main ever has. Why main never answers is unknown.
 
 ## Root cause
@@ -114,8 +115,8 @@ Phase A is the most valuable phase. Never leave A1 committed without A2: A1 alon
   - the dev log has `parked taken`, with no `rescue failed` and no `dropped`.
 - If the user is not available, report that the live check is pending and continue. The tests are the gate.
 
-## Phase B: main answers, and "Bring back" is smooth (about 1.5 h)
-The long-absence rescue, the Monitor switcher and "Bring back" still go through main, so it has to answer.
+## Phase B: main answers, so App → Monitor and "Bring back" are seamless (about 1.5 h)
+The long-absence rescue, the **App → Monitor switch** (`setLeaveToMonitorHandler` in `App.tsx`: the page hands its spaces to main) and "Bring back" all go through main, so main has to answer. B1 is the fix for App → Monitor; Phase A does not touch it.
 
 | # | Step | Min |
 |---|---|---|
@@ -127,6 +128,7 @@ The long-absence rescue, the Monitor switcher and "Bring back" still go through 
 
 ### B1. Why main never answers (30 min)
 What the A3 lines show decides the fix:
+- Also trigger an App → Monitor switch on Terax Dev and log main's side of a live handoff: the `SPACE_TABS_MOVED_EVENT` / incoming handoff listener entry, then attach and ack. Today the page rolls back after the ack timeout (13:54 lines).
 - **No `rescue received`:** the event never reaches main. Check `emit_to("main", "spaces:rescue")` against how main registered its listener, and whether main's page is loaded at all under `--remote-serve` (its WebKitWebProcess is only 58 MB).
 - **`received`, then a step that never finishes:** fix that step.
 - **Nothing from main at all:** add a 60 s heartbeat on a headless host, `logInfo` with `document.visibilityState`. If the hidden webview is suspended or throttled, fix how `--remote-serve` creates main (for example a mapped but off-screen window under Xvfb), not the rescue code.
@@ -153,7 +155,7 @@ A booting `/app` sends about 110 invokes, and the limit is 120 per 10 s (`.trail
 - `trail note` for the cause found in B1.
 - On Terax Dev:
   - close the tab for more than 60 s and reopen;
-  - Monitor → App round trip;
+  - **App → Monitor**: the monitor lists the same terminals still running, with no `handoff rollback` line. Then Monitor → App ("Open full app") brings them back;
   - "Bring back".
   - Each must finish in under 2 s, with no `rescue failed` or rollback lines.
 
@@ -243,7 +245,7 @@ The user selects text in an `/app` terminal, copies it, and the paste gives only
 **Post-restart checklist** (for the user, or a new agent session):
 - **Reload:** five `/app` reloads bring back the same shells. `Terax.log` has `parked taken`, with no `dropped` or `rescue failed`.
 - **Closed tab:** close the tab for more than 2 minutes, reopen, and the shells are back.
-- **Bring back:** "Bring back" and the Monitor ↔ App round trip each finish in under 2 s.
+- **Moves:** App → Monitor, Monitor → App and "Bring back" each finish in under 2 s, with no `handoff rollback` lines.
 - **Main:** the A3 lines show main answering a rescue (`rescue received` … `rescue adopted`).
 - **Copy/paste:** text selected in an `/app` terminal and copied (the user's own way) pastes back exactly.
 
