@@ -294,34 +294,47 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
             state.hub.submit(Command::ResetWebview {
                 label: Arc::from(label),
             });
+            // A terminal frozen for a handoff or parked for a reload still
+            // names this label as its host, and a relay window rebuilt under
+            // that label loads a page too. Closing its output here would end
+            // its reader for good: the page that takes it back would attach a
+            // shell that runs commands and never shows anything again.
             for session in state.sessions.read().unwrap().values() {
-                if &*session.host() == label {
+                if &*session.host() == label && !spares_destroyed_window(state, session, label) {
                     session.close_output();
                 }
             }
             return 0;
         }
-        CleanupReason::WindowDestroyed | CleanupReason::AppShutdown => {
-            state.hub.submit(Command::RemoveWebview {
-                label: Arc::from(label),
-            });
-        }
+        CleanupReason::WindowDestroyed | CleanupReason::AppShutdown => {}
     }
+    let mut spared: Vec<u32> = Vec::new();
     let owned: Vec<(u32, Arc<Session>)> = {
         let mut sessions = state.sessions.write().unwrap();
-        let ids: Vec<u32> = sessions
-            .iter()
-            .filter(|(_, session)| {
-                &*session.host() == label
-                    && !(reason == CleanupReason::WindowDestroyed
-                        && spares_destroyed_window(state, session, label))
-            })
-            .map(|(id, _)| *id)
-            .collect();
+        let mut ids: Vec<u32> = Vec::new();
+        for (id, session) in sessions.iter() {
+            if &*session.host() != label {
+                continue;
+            }
+            if reason == CleanupReason::WindowDestroyed
+                && spares_destroyed_window(state, session, label)
+            {
+                spared.push(*id);
+            } else {
+                ids.push(*id);
+            }
+        }
         ids.into_iter()
             .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
             .collect()
     };
+    // A spared terminal outlives the window, so the hub must keep serving it:
+    // its entry is only relabelled when the next window attaches it, and a
+    // forgotten entry leaves a shell that runs commands and shows nothing.
+    state.hub.submit(Command::RemoveWebview {
+        label: Arc::from(label),
+        keep: spared,
+    });
     let count = owned.len();
     for (id, session) in owned {
         reap(id, session, "webview cleanup");
@@ -1778,6 +1791,11 @@ mod tests {
         assert!(state.sessions.read().unwrap().contains_key(&1));
         assert!(!one.queue_closed());
         assert!(!other.queue_closed());
+
+        // The rebuilt relay loads its page under the same label. That must
+        // not end the parked terminal's reader, or it comes back mute.
+        cleanup_webview(&state, "remote-x", CleanupReason::Navigation);
+        assert!(!one.queue_closed());
 
         // Another label can never take them.
         assert!(take_parked(&state, "remote-y").is_none());
