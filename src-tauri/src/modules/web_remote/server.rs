@@ -661,11 +661,7 @@ fn serve_static(deps: &Deps, path: &str, head: bool) -> Response<Body> {
     secure(asset_response(
         StatusCode::OK,
         http_rules::content_type(&key),
-        if http_rules::is_immutable(path) {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-store"
-        },
+        http_rules::cache_control(path),
         bytes,
         head,
     ))

@@ -22,6 +22,7 @@ import {
   defaultSourceView,
   hasSourcePreview,
   isHtmlPath,
+  isMarkdownPath,
   isMermaidPath,
 } from "@/lib/utils";
 import { type MarkdownViewMode, MarkdownViewToggle } from "@/modules/markdown";
@@ -190,9 +191,16 @@ export const EditorPane = memo(
     const cmRef = useRef<ReactCodeMirrorRef>(null);
     const themeExt = useEditorThemeExt();
     const vimMode = usePreferencesStore((s) => s.vimMode);
+    // Prose reads best at the pane's full width, so markdown ignores the
+    // wrap column, which is meant for code.
     const wordWrapColumn = usePreferencesStore((s) =>
-      s.editorWordWrap ? s.editorWordWrapColumn : null,
+      !s.editorWordWrap
+        ? null
+        : isMarkdownPath(path)
+          ? Number.POSITIVE_INFINITY
+          : s.editorWordWrapColumn,
     );
+    const initialWrapColumnRef = useRef(wordWrapColumn);
     const languageRef = useRef<string | null>(null);
     const [langId, setLangId] = useState<string | null>(null);
     const [csvRawPath, setCsvRawPath] = useState<string | null>(null);
@@ -444,11 +452,7 @@ export const EditorPane = memo(
           usePreferencesStore.getState().vimMode ? Prec.highest(vim()) : [],
         ),
         wrapCompartment.of(
-          wordWrapExtension(
-            usePreferencesStore.getState().editorWordWrap
-              ? usePreferencesStore.getState().editorWordWrapColumn
-              : null,
-          ),
+          wordWrapExtension(initialWrapColumnRef.current),
         ),
         vimHandlersExtension(() => ({
           save: () => {
