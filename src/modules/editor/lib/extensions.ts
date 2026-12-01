@@ -35,8 +35,10 @@ const WORD_WRAP_COLUMN_THEME = EditorView.theme({
   },
 });
 
+/** `Infinity` wraps at the editor's own width instead of at a column. */
 export function wordWrapExtension(column: number | null): Extension {
   if (column === null) return [];
+  if (column === Number.POSITIVE_INFINITY) return EditorView.lineWrapping;
   return [
     EditorView.lineWrapping,
     WORD_WRAP_COLUMN_THEME,

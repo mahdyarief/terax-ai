@@ -205,6 +205,19 @@ pub fn is_immutable(path: &str) -> bool {
     path.starts_with(ASSETS_PREFIX)
 }
 
+/// The `Cache-Control` for a static file.
+pub fn cache_control(path: &str) -> &'static str {
+    if is_immutable(path) {
+        "public, max-age=31536000, immutable"
+    } else if path == "/logo.png" {
+        // The tab icon: a browser asks for it last, and with `no-store` it asks
+        // on every load, behind the page's own held connections.
+        "public, max-age=86400"
+    } else {
+        "no-store"
+    }
+}
+
 pub fn content_type(key: &str) -> &'static str {
     match key.rsplit('.').next().unwrap_or_default() {
         "html" => "text/html; charset=utf-8",
@@ -297,6 +310,9 @@ mod tests {
         assert_eq!(content_type("notification.mp3"), "audio/mpeg");
         assert_eq!(content_type("licenses/x.txt"), "text/plain; charset=utf-8");
         assert!(!is_immutable("/logo.png"));
+        assert_eq!(cache_control("/logo.png"), "public, max-age=86400");
+        assert_eq!(cache_control("/theme-boot.js"), "no-store");
+        assert_eq!(cache_control("/monitor"), "no-store");
     }
 
     #[test]
