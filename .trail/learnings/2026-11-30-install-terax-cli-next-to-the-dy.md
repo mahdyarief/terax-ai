@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 6, tokens: 61357 }
+cost: { minutes: 138, tokens: 742556 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -11,18 +11,31 @@ src: agent
 touches:
   - src-tauri/src/modules/control.rs
   - src-tauri/Cargo.toml
+  - src/modules/terminal/ghostty/BoundedPtyWriter.test.ts
+  - src/modules/terminal/ghostty/useGhosttyTerminalSession.ts
+  - src/web/terminal/RemoteTerminal.tsx
+  - src-tauri/src/lib.rs
+  - src-tauri/src/modules/pty/hub.rs
+  - src-tauri/src/modules/pty/mod.rs
+  - src/modules/settings/store.ts
+  - ".github/workflows/release-dy.yml"
 ---
 
 ## Decided
 - terax-cli stays a separate sidecar binary (Tauri externalBin), not merged into the app. Agent hooks, SSH askpass and the in-terminal `terax` command start it often and need ~1 ms startup without loading GTK/WebKit; on Windows the app is a GUI-subsystem binary with no console.
 - The "terax-cli not found" warning on aspirexc came from the install step, not the build: tauri-build already puts terax-cli beside terax in target/release, but deploys copied only the app binary. Fix is to install both together.
 - User approved: kill the orphan Xvfb displays, install the CLI, restart terax-remote.
+- `tauri.conf.json` sets `dangerousDisableAssetCspModification: ["style-src"]`, so the style policy the desktop app gets is the one written in `csp` (`'self' 'unsafe-inline'`).
+- Why: when `index.html` has an inline `<style>` (the boot screen, added 2026-11-30), Tauri adds a nonce and hashes to `style-src`. A browser ignores `'unsafe-inline'` once a nonce or hash is present, so every style injected at run time and every `style="…"` attribute in injected HTML is refused.
+- What the user saw on Windows (0.9.8-dy and 0.9.9-dy): in Raw and Split the editor text touched both edges and could not be scrolled, and Mermaid diagrams were very large with unclear arrows.
 
 ## Tried and ruled out
 - "Needs cargo-zigbuild/zig/musl to get the CLI": wrong, that is terax-agent (SSH remote agent), unrelated.
 - MemoryHigh=1500M / MemoryMax on terax-remote.service: ruled out. The unit's cgroup holds every process started in Terax terminals (Claude, openclaude, MCP servers). Terax+WebKit is ~190 MB of ~1.6 GB; a cap would throttle or kill the user's agents.
 - Lowering the "unauthorized resize" log to debug: hides a likely frontend bug (a view that lost its attachment keeps resizing). Token rounding via Number() was ruled out: attach tokens are counters from 1.
 - `loginctl terminate-session` on closing SSH sessions had no effect; SIGTERM to the Xvfb PIDs worked.
+- Looking for the cause in word wrap, the opaque gutter, touch handlers and flex heights. The web remote (`/app`) has its own policy and never showed the fault, so every probe in a browser passed.
+- Blaming the build move from the local machine to GitHub: both use the same config and lockfile.
 
 ## Watch out
 - On aspirexc, Xvfb :99 belongs to orca.service and the terax-remote one is whichever xvfb-run -a picked. Never kill Xvfb by display range.
@@ -35,3 +48,8 @@ In the code:
 - Lookup is only beside current_exe: src-tauri/src/modules/control.rs find_bundled_cli
 - Verify in a Terax shell: `type terax` shows a function; shell integration defines terax() -> $TERAX_CLI
 - CLI reports 0.9.3 because [workspace.package] version in src-tauri/Cargo.toml isn't bumped by release; compatibility is PROTOCOL_VERSION, so cosmetic.
+- A fault only in the desktop app, with CSS that "disappears", points at the Tauri policy first. `/app` on Terax Dev cannot reproduce it.
+- Moving the boot style to a file would also work, but any later inline `<style>` would bring the fault back; `src/app/tauriCsp.test.ts` fails if the two files disagree.
+- Not checked on a real Windows install when this was written.
+
+In the code: `src-tauri/tauri.conf.json` (`app.security`), `index.html` (boot `<style>`), `src/app/tauriCsp.test.ts`; Tauri's `replace_csp_nonce` in `tauri/src/manager/mod.rs`.
