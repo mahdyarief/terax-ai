@@ -72,6 +72,7 @@ export function RemoteTerminal({
     if (!host) return;
     let disposed = false;
     let source: EventSource | null = null;
+    let onVisibility: (() => void) | null = null;
     let renderer: WebGlCellRenderer | null = null;
     let model: AdaptedGhosttyTerminalModel | null = null;
     let metrics: TerminalFontMetrics | null = null;
@@ -141,57 +142,73 @@ export function RemoteTerminal({
 
         modelRef.current = model;
         const feed = new RemoteTerminalFeed(model);
-        const events = new EventSource(`/api/pty/${ptyId}/stream`);
-        source = events;
+        // A hidden browser tab gives its connection back: over plain HTTP a
+        // browser allows six to one address, shared by all its tabs, and a
+        // terminal starved of one stops taking input. A new stream starts
+        // with a snapshot, so the view is whole again when the tab returns.
+        let exited = false;
+        const connect = () => {
+          const events = new EventSource(`/api/pty/${ptyId}/stream`);
+          source = events;
 
-        const applyTheme = () => {
-          const next = feed.theme
-            ? gpuThemeFromRemote(feed.theme, theme)
-            : theme;
-          const changed =
-            next.background.join() !== theme.background.join() ||
-            next.foreground.join() !== theme.foreground.join() ||
-            next.cursor.join() !== theme.cursor.join();
-          theme = next;
-          const nextProfile = profile();
-          if (changed && nextProfile) {
-            renderer?.configure(nextProfile, schedule, failed);
+          const applyTheme = () => {
+            const next = feed.theme
+              ? gpuThemeFromRemote(feed.theme, theme)
+              : theme;
+            const changed =
+              next.background.join() !== theme.background.join() ||
+              next.foreground.join() !== theme.foreground.join() ||
+              next.cursor.join() !== theme.cursor.join();
+            theme = next;
+            const nextProfile = profile();
+            if (changed && nextProfile) {
+              renderer?.configure(nextProfile, schedule, failed);
+              schedule();
+            }
+          };
+
+          events.addEventListener("open", () => setStatus("live"));
+          events.addEventListener("meta", (event) => {
+            feed.meta(JSON.parse((event as MessageEvent<string>).data));
+            applyTheme();
+            setStatus("live");
             schedule();
-          }
+          });
+          events.addEventListener("snapshot", (event) => {
+            const message = event as MessageEvent<string>;
+            feed.snapshot(message.lastEventId, message.data);
+            schedule();
+          });
+          events.addEventListener("data", (event) => {
+            const message = event as MessageEvent<string>;
+            feed.data(message.lastEventId, message.data);
+            schedule();
+          });
+          events.addEventListener("resize", (event) => {
+            feed.resize(JSON.parse((event as MessageEvent<string>).data));
+            schedule();
+          });
+          events.addEventListener("exit", (event) => {
+            exited = true;
+            feed.exit(JSON.parse((event as MessageEvent<string>).data));
+            setStatus("closed");
+            events.close();
+            schedule();
+          });
+          events.addEventListener("error", () => {
+            setStatus((previous) =>
+              previous === "closed" ? previous : "reconnecting",
+            );
+          });
         };
-
-        events.addEventListener("open", () => setStatus("live"));
-        events.addEventListener("meta", (event) => {
-          feed.meta(JSON.parse((event as MessageEvent<string>).data));
-          applyTheme();
-          setStatus("live");
-          schedule();
-        });
-        events.addEventListener("snapshot", (event) => {
-          const message = event as MessageEvent<string>;
-          feed.snapshot(message.lastEventId, message.data);
-          schedule();
-        });
-        events.addEventListener("data", (event) => {
-          const message = event as MessageEvent<string>;
-          feed.data(message.lastEventId, message.data);
-          schedule();
-        });
-        events.addEventListener("resize", (event) => {
-          feed.resize(JSON.parse((event as MessageEvent<string>).data));
-          schedule();
-        });
-        events.addEventListener("exit", (event) => {
-          feed.exit(JSON.parse((event as MessageEvent<string>).data));
-          setStatus("closed");
-          events.close();
-          schedule();
-        });
-        events.addEventListener("error", () => {
-          setStatus((previous) =>
-            previous === "closed" ? previous : "reconnecting",
-          );
-        });
+        onVisibility = () => {
+          if (document.visibilityState === "hidden") {
+            source?.close();
+            source = null;
+          } else if (!source && !exited && !disposed) connect();
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        if (document.visibilityState !== "hidden") connect();
         return;
       } catch (error) {
         if (disposed) return;
@@ -204,6 +221,8 @@ export function RemoteTerminal({
       disposed = true;
       modelRef.current = null;
       source?.close();
+      if (onVisibility)
+        document.removeEventListener("visibilitychange", onVisibility);
       if (frame) cancelAnimationFrame(frame);
       model?.dispose();
       renderer?.dispose();

@@ -69,8 +69,12 @@ pub(super) enum Command {
     ResetWebview {
         label: Arc<str>,
     },
+    /// The window is gone. `keep` names its terminals that outlive it (parked
+    /// for a reload, or frozen for a handoff): they stay registered, detached,
+    /// until the window that takes them rebinds them.
     RemoveWebview {
         label: Arc<str>,
+        keep: Vec<u32>,
     },
     Register {
         id: u32,
@@ -250,10 +254,11 @@ impl HubCore {
                 reply(Ok(()));
             }
             Command::ResetWebview { label } => self.reset(&label),
-            Command::RemoveWebview { label } => {
+            Command::RemoveWebview { label, keep } => {
                 self.reset(&label);
                 self.streams.remove(&label);
-                self.entries.retain(|_, entry| entry.label != label);
+                self.entries
+                    .retain(|id, entry| entry.label != label || keep.contains(id));
             }
             Command::Register {
                 id,
@@ -1341,7 +1346,10 @@ mod tests {
         h.open(102, 3);
         assert!(h.tokens.authorizes(LABEL, 102, 3));
         h.core
-            .apply(Command::RemoveWebview { label: h.label() }, h.now);
+            .apply(Command::RemoveWebview {
+                    label: h.label(),
+                    keep: Vec::new(),
+                }, h.now);
         assert!(!h.tokens.authorizes(LABEL, 102, 3), "destruction revokes");
     }
 
@@ -1402,11 +1410,33 @@ mod tests {
         let queue = h.register(1, PresentationClass::Focused);
         h.attach(token, &[1]);
         h.core
-            .apply(Command::RemoveWebview { label: h.label() }, h.now);
+            .apply(Command::RemoveWebview {
+                    label: h.label(),
+                    keep: Vec::new(),
+                }, h.now);
         assert_eq!(h.responses()[0].0, STATUS_GONE);
         assert!(h.core.entries.is_empty() && h.core.streams.is_empty());
         h.push(&queue, b"x");
         assert!(h.step().is_none());
+    }
+
+    #[test]
+    fn removing_a_webview_keeps_the_terminals_that_outlive_it() {
+        let mut h = Harness::new();
+        let token = h.open(100, 0);
+        h.register(1, PresentationClass::Focused);
+        h.register(2, PresentationClass::Focused);
+        h.attach(token, &[1, 2]);
+        h.core.apply(
+            Command::RemoveWebview {
+                label: h.label(),
+                keep: vec![2],
+            },
+            h.now,
+        );
+        // Still registered, and detached until the next window attaches it.
+        assert_eq!(h.core.entries.keys().copied().collect::<Vec<_>>(), vec![2]);
+        assert!(!h.core.entries[&2].attached);
     }
 
     #[test]

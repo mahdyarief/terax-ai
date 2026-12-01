@@ -121,10 +121,8 @@ fn reprint_pairing_on_sighup(handle: tauri::AppHandle) {
 }
 
 const SPACE_WINDOW_PREFIX: &str = "space-";
-#[cfg(test)]
 const REMOTE_WINDOW_PREFIX: &str = "remote-";
 
-#[cfg(test)]
 fn is_remote_relay_label(label: &str) -> bool {
     label.starts_with(REMOTE_WINDOW_PREFIX)
 }
@@ -340,8 +338,15 @@ pub fn run() {
                 if let Some(state) = webview.try_state::<net::AiStreamState>() {
                     state.cancel_window(webview.window().label());
                 }
-                if let Some(state) = webview.try_state::<pty::PtyState>() {
-                    state.reset_webview(webview.label());
+                // A relay window's own page hosts no terminal view: the
+                // browser page does, and its reload is handled by parking.
+                // The relay is rebuilt on every browser reload and this event
+                // arrives after the new page took its terminals back, so a
+                // reset here would end their readers and leave them mute.
+                if !is_remote_relay_label(webview.label()) {
+                    if let Some(state) = webview.try_state::<pty::PtyState>() {
+                        state.reset_webview(webview.label());
+                    }
                 }
                 // The reloaded page has no decision UI until it announces one.
                 if let Some(state) = webview.try_state::<control::ControlState>() {

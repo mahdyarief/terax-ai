@@ -81,6 +81,25 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const MAX_PENDING_INPUT_BYTES = 256 * 1024;
 const MAX_WRITE_BATCH_BYTES = 64 * 1024;
+/** A write normally settles in milliseconds; past this the user is told. */
+export const INPUT_STALL_MS = 5000;
+const INPUT_STALL_TOAST_ID = "terax-input-stalled";
+
+// Writes go out one at a time, so one that never settles holds every later
+// keystroke. Seen in a browser over plain HTTP, where a few open Terax tabs
+// use up its six connections; without this nothing says so.
+function reportInputStall(stalled: boolean): void {
+  if (!stalled) {
+    toast.dismiss(INPUT_STALL_TOAST_ID);
+    return;
+  }
+  toast.error("Typing is not reaching the terminal", {
+    id: INPUT_STALL_TOAST_ID,
+    duration: Number.POSITIVE_INFINITY,
+    description:
+      "Terax has not accepted the last keystrokes. In a browser, several open Terax tabs can use up its connections: close the others, or turn on HTTPS in Settings → Remote.",
+  });
+}
 
 type Callbacks = {
   onModel?: (model: GhosttyTerminalModelApi | null) => void;
@@ -652,7 +671,10 @@ export async function resyncGhosttySession(leafId: number): Promise<boolean> {
     try {
       replay = await pty.resync();
     } catch (error) {
-      console.warn("[terax] PTY output resync refused:", toError(error).message);
+      console.warn(
+        "[terax] PTY output resync refused:",
+        toError(error).message,
+      );
       return false;
     }
     if (session.disposed || session.pty !== pty) return false;
@@ -675,7 +697,10 @@ export async function resyncGhosttySession(leafId: number): Promise<boolean> {
     session.replay = replay;
     session.initializing = null;
     await initializeSession(session);
-    console.info("[terax] PTY output resynced from offset", replay.streamOffset);
+    console.info(
+      "[terax] PTY output resynced from offset",
+      replay.streamOffset,
+    );
     return true;
   } finally {
     session.resyncing = false;
@@ -725,7 +750,7 @@ function ensureSession(
     ptyResize,
     writer: new BoundedPtyWriter((error) => {
       console.error("[terax] Ghostty PTY write failed:", error);
-    }),
+    }, reportInputStall),
     container: null,
     callbacks: {},
     visible: false,
@@ -1491,14 +1516,17 @@ async function updateSessionFont(
     session.surfaceOptions = { ...session.surfaceOptions, metrics };
 }
 
-class BoundedPtyWriter {
+export class BoundedPtyWriter {
   private readonly queue: Uint8Array[] = [];
   private pty: PtySession | null = null;
   private flushing = false;
   private disposed = false;
   pendingBytes = 0;
 
-  constructor(private readonly onError: (error: unknown) => void) {}
+  constructor(
+    private readonly onError: (error: unknown) => void,
+    private readonly onStall: (stalled: boolean) => void = () => {},
+  ) {}
 
   attach(pty: PtySession): void {
     if (this.disposed) return;
@@ -1543,11 +1571,19 @@ class BoundedPtyWriter {
       while (!this.disposed && this.pty && this.queue.length > 0) {
         const pty = this.pty;
         const batch = this.takeBatch();
+        let stalled = false;
+        const stallTimer = setTimeout(() => {
+          stalled = true;
+          this.onStall(true);
+        }, INPUT_STALL_MS);
         try {
           await pty.write(batch);
         } catch (error) {
           this.onError(error);
           return;
+        } finally {
+          clearTimeout(stallTimer);
+          if (stalled) this.onStall(false);
         }
       }
     } finally {
