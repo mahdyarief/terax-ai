@@ -40,6 +40,7 @@ import { dialectForLeaf } from "../lib/useTerminalFileDrop";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
 import { applyReplayEvents, type PtyReplayPayload } from "../lib/ptyHandoff";
 import { takeHandoffReplay } from "../lib/handoffSession";
+import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
@@ -1158,7 +1159,13 @@ function createGhosttyInput(
     onCopy: () => {
       const text = surface.getSelection();
       if (!text) return false;
-      void writeTerminalClipboard(text).catch(() => {});
+      // The key is consumed either way (Ctrl+C must not also signal the
+      // shell), but a copy that wrote nothing must not look like one.
+      void writeTerminalClipboard(text).catch(() => {
+        toast.error("Copy failed", {
+          description: "The clipboard did not take the terminal selection.",
+        });
+      });
       return true;
     },
   });

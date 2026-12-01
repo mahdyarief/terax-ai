@@ -29,6 +29,7 @@ pub(super) trait Target {
     fn size(&self) -> (u16, u16);
 }
 
+#[derive(Clone)]
 pub(crate) struct Frozen {
     pub(crate) pty_id: u32,
     pub(crate) checkpoint: u64,
@@ -119,6 +120,18 @@ pub(super) fn handoff_prepare(
     prepare(&targets, handoff, ids, from, to)
 }
 
+/// Freezes terminals so the same label can take them back once its relay
+/// window has been rebuilt: the handoff's target is its own host.
+pub(super) fn prepare_park(
+    state: &super::PtyState,
+    handoff: HandoffId,
+    ids: &[u32],
+    from: &str,
+) -> Result<Vec<Frozen>, String> {
+    let targets = session_targets(state, ids)?;
+    prepare_into(&targets, handoff, ids, from, from, true)
+}
+
 pub(super) fn handoff_detach(
     state: &super::PtyState,
     handoff: HandoffId,
@@ -154,6 +167,11 @@ pub(super) fn handoff_commit(
     let result = commit(&targets, handoff, leases);
     // The rescue is over either way: a destroyed window must not spare these.
     state.rescues.lock().unwrap().remove(&handoff);
+    if result.is_ok() {
+        // A parked set is committed too: the label owns its shells normally.
+        // A failed commit keeps the park, so the set can still be recovered.
+        super::release_parked(state, handoff);
+    }
     result
 }
 
@@ -171,6 +189,11 @@ pub(super) fn handoff_rollback(
     let result = rollback(&targets, handoff, ids, &mut mint);
     // Rolled back: the next close of either window is an ordinary one.
     state.rescues.lock().unwrap().remove(&handoff);
+    if result.is_ok() {
+        // The terminals are back on their label, not parked: a later close
+        // there must reap them as before the park.
+        super::release_parked(state, handoff);
+    }
     result
 }
 
@@ -186,6 +209,17 @@ pub(super) fn prepare(
     ids: &[u32],
     from: &str,
     to: &str,
+) -> Result<Vec<Frozen>, String> {
+    prepare_into(targets, handoff, ids, from, to, false)
+}
+
+fn prepare_into(
+    targets: &HashMap<u32, Arc<dyn Target>>,
+    handoff: HandoffId,
+    ids: &[u32],
+    from: &str,
+    to: &str,
+    self_target: bool,
 ) -> Result<Vec<Frozen>, String> {
     let mut frozen = Vec::with_capacity(ids.len());
     let mut staged: Vec<(&Arc<dyn Target>, Attachment)> = Vec::with_capacity(ids.len());
@@ -219,13 +253,16 @@ pub(super) fn prepare(
         let checkpoint = target.checkpoint().map_err(replay_error)?;
         let (cols, rows) = target.size();
         let next = attachment
-            .prepare(Handoff {
-                id: handoff,
-                from: Arc::from(from),
-                to: Arc::from(to),
-                checkpoint,
-                source: attachment.clone(),
-            })
+            .prepare_or_park(
+                Handoff {
+                    id: handoff,
+                    from: Arc::from(from),
+                    to: Arc::from(to),
+                    checkpoint,
+                    source: attachment.clone(),
+                },
+                self_target,
+            )
             .map_err(|error| format!("terminal {id}: {}", explain(error)))?;
         staged.push((target, next));
         frozen.push(Frozen {

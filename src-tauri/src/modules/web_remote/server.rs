@@ -323,6 +323,8 @@ pub enum TabAction {
     },
     #[serde(rename = "close")]
     Close {
+        /// The window that hosts the tab: ids are per window.
+        window: String,
         #[serde(rename = "tabId")]
         tab_id: u32,
     },
@@ -436,6 +438,8 @@ enum TabActionRequest {
         mode: String,
     },
     Close {
+        /// The window the browser saw the tab in.
+        window: String,
         #[serde(rename = "tabId")]
         tab_id: u32,
     },
@@ -478,11 +482,11 @@ async fn tabs_action(deps: &Deps, request: Request<Incoming>) -> Response<Body> 
                 },
             )
         }
-        TabActionRequest::Close { tab_id } => {
-            let Some((window, _tab)) = deps.tabs.tab(tab_id) else {
+        TabActionRequest::Close { window, tab_id } => {
+            if deps.tabs.tab_in(&window, tab_id).is_none() {
                 return secure(text(StatusCode::NOT_FOUND, "No such tab."));
-            };
-            (window, TabAction::Close { tab_id })
+            }
+            (window.clone(), TabAction::Close { window, tab_id })
         }
     };
     deps.events.emit(&window, &event);
@@ -1006,6 +1010,8 @@ mod tests {
                 kind: "terminal".into(),
                 space_id: Some("default".into()),
                 workspace: None,
+                space_name: None,
+                cwd: None,
                 mode: Some("terminal".into()),
                 panes: vec![crate::modules::web_remote::tabs::RemotePane {
                     leaf_id: 1,
@@ -1297,6 +1303,8 @@ mod tests {
                 kind: "terminal".into(),
                 space_id: Some("default".into()),
                 workspace: None,
+                space_name: None,
+                cwd: None,
                 mode: Some("terminal".into()),
                 panes: Vec::new(),
                 agent: None,
@@ -1407,6 +1415,8 @@ mod tests {
                 kind: "terminal".into(),
                 space_id: Some("space-b".into()),
                 workspace: None,
+                space_name: None,
+                cwd: None,
                 mode: Some("blocks".into()),
                 panes: Vec::new(),
                 agent: None,
@@ -1435,7 +1445,7 @@ mod tests {
             &host,
             "/api/tabs",
             &[("Cookie", &cookie)],
-            "{\"action\":\"close\",\"tabId\":1}",
+            "{\"action\":\"close\",\"window\":\"main\",\"tabId\":1}",
         );
         assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
 
@@ -1450,7 +1460,13 @@ mod tests {
             }
         );
         assert_eq!(sent[1].0, "main");
-        assert_eq!(sent[1].1, TabAction::Close { tab_id: 1 });
+        assert_eq!(
+            sent[1].1,
+            TabAction::Close {
+                window: "main".into(),
+                tab_id: 1
+            }
+        );
 
         let unknown = post(
             port,
@@ -1460,6 +1476,70 @@ mod tests {
             "{\"action\":\"new\",\"spaceId\":\"nope\"}",
         );
         assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn a_close_names_its_window_and_never_reaches_another() {
+        let events = Arc::new(RecordingEvents::default());
+        let (port, stop, deps) = serve_full(Arc::new(NoSessions), events.clone());
+        let host = format!("localhost:{port}");
+        publish_pty(&deps, 7);
+        // ids are per window: both windows host a tab with id 1.
+        deps.tabs.publish(
+            "space-b",
+            vec![crate::modules::web_remote::tabs::RemoteTab {
+                id: 1,
+                title: "other".into(),
+                kind: "terminal".into(),
+                space_id: Some("space-b".into()),
+                workspace: None,
+                space_name: None,
+                cwd: None,
+                mode: Some("terminal".into()),
+                panes: Vec::new(),
+                agent: None,
+            }],
+        );
+        let (info, token) = deps.devices.add("phone");
+        let cookie = format!("terax_remote={token}");
+        assert!(deps.devices.update(
+            &info.id,
+            crate::modules::web_remote::devices::Grant {
+                input: false,
+                tabs: true,
+                app: false,
+            }
+        ));
+
+        let closed = post(
+            port,
+            &host,
+            "/api/tabs",
+            &[("Cookie", &cookie)],
+            "{\"action\":\"close\",\"window\":\"space-b\",\"tabId\":1}",
+        );
+        assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
+        let sent = events.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "space-b");
+        assert_eq!(
+            sent[0].1,
+            TabAction::Close {
+                window: "space-b".into(),
+                tab_id: 1
+            }
+        );
+
+        // A window that hosts no such tab is refused, never guessed at.
+        for body in [
+            "{\"action\":\"close\",\"window\":\"main\",\"tabId\":2}",
+            "{\"action\":\"close\",\"window\":\"nope\",\"tabId\":1}",
+        ] {
+            let refused = post(port, &host, "/api/tabs", &[("Cookie", &cookie)], body);
+            assert!(refused.starts_with("HTTP/1.1 404"), "{refused}");
+        }
+        assert_eq!(events.sent.lock().unwrap().len(), 1);
         let _ = stop.send(true);
     }
 

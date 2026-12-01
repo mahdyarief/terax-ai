@@ -55,7 +55,12 @@ export async function writeClipboardText(text: string): Promise<void> {
 function copyWithCommand(text: string): boolean {
   let fed = false;
   const onCopy = (event: ClipboardEvent) => {
-    event.clipboardData?.setData("text/plain", text);
+    // A copy event without clipboardData could not carry the text. Claiming
+    // success here would leave the old clipboard in place and the user would
+    // paste that, so let the textarea fallback try instead.
+    const data = event.clipboardData;
+    if (!data) return;
+    data.setData("text/plain", text);
     event.preventDefault();
     fed = true;
   };

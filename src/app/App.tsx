@@ -105,6 +105,7 @@ import {
 import { createRemoteSpacesPlanner } from "@/modules/spaces/lib/remoteSpaces";
 import { selectHostedSpaces } from "@/modules/spaces/lib/useSpaces";
 import {
+  bringBackFailureToast,
   spaceTransferToastId,
   useSpaceTransfers,
 } from "@/modules/spaces/lib/spaceTransfers";
@@ -125,8 +126,9 @@ import {
 } from "@/modules/spaces/lib/crossWindowSync";
 import {
   abandonRescue,
+  adoptFrozenTerminals,
+  commitFrozenTerminals,
   mergeMissingSpaces,
-  planRescue,
 } from "@/modules/spaces/lib/rescue";
 import { createAttachWaiter } from "@/modules/spaces/lib/attachWaiter";
 import {
@@ -153,7 +155,6 @@ import {
 } from "@/modules/spaces/lib/windowReady";
 import {
   buildAttachHandoff,
-  buildCommitHandoff,
   nextHandoffId,
   type PtyHandoffCheckpoint,
   type PtyReplayPayload,
@@ -378,6 +379,9 @@ export default function App() {
       ) => Promise<"moved" | "blocked">)
     | null
   >(null);
+  /** The bring-back handler, for a Retry offered by a listener registered
+   * before it exists. */
+  const bringBackRef = useRef<(spaceId: string) => void>(() => {});
   const activeIdRef = useRef(activeId);
 
   const activeTerminalTab = useMemo(() => {
@@ -2234,6 +2238,10 @@ export default function App() {
           if (!payload || payload.toWindow !== windowLabel) return;
           const { handoffId } = payload;
           void (async () => {
+            const startedAt = performance.now();
+            void logInfo(
+              `handoff incoming id=${handoffId} from=${payload.fromWindow} space=${payload.spaceId} tabs=${payload.tabs.length} checkpoints=${payload.checkpoints.length}`,
+            ).catch(() => undefined);
             const ack = async (
               replays: TabsAttachedPayload["replays"],
               error?: string,
@@ -2285,9 +2293,15 @@ export default function App() {
                 "The space";
               const id = spaceTransferToastId(payload.spaceId);
               if (error) {
-                toast.error(`Could not bring ${name} back`, {
+                const failure = bringBackFailureToast(
+                  name,
+                  "rolled-back",
+                  () => bringBackRef.current(payload.spaceId),
+                );
+                toast.error(failure.title, {
                   id,
-                  description: error,
+                  description: failure.description,
+                  action: failure.action,
                 });
               } else {
                 toast.success(`${name} is back in this window`, {
@@ -2336,6 +2350,9 @@ export default function App() {
               // The space is home: a later /app boot must not reclaim it again.
               useSpaces.getState().setReturnTo(payload.spaceId, null);
               await ack(replays);
+              void logInfo(
+                `handoff attached id=${handoffId} replays=${replays.length} at=${Math.round(performance.now() - startedAt)}ms`,
+              ).catch(() => undefined);
               settleReturn();
               // The source may still fail its commit and send a correction, so
               // keep the record briefly instead of forgetting it at once.
@@ -2347,6 +2364,9 @@ export default function App() {
               console.error("[terax] cross-window tab attach failed:", e);
               releaseHandoff();
               const reason = e instanceof Error ? e.message : String(e);
+              void logWarn(
+                `handoff attach failed id=${handoffId} at=${Math.round(performance.now() - startedAt)}ms: ${reason}`,
+              ).catch(() => undefined);
               await ack([], reason);
               settleReturn(reason);
             }
@@ -2360,6 +2380,10 @@ export default function App() {
           if (!payload?.fromWindow || !payload.handoffId) return;
           void (async () => {
             const { handoffId, fromWindow } = payload;
+            const startedAt = performance.now();
+            void logInfo(
+              `rescue received from=${fromWindow} handoff=${handoffId} checkpoints=${(payload.checkpoints ?? []).length}`,
+            ).catch(() => undefined);
             const checkpoints = payload.checkpoints ?? [];
             // Everything this rescue created, so a failure can undo it: the
             // server rolls the PTYs back to a relay that is about to close.
@@ -2378,7 +2402,10 @@ export default function App() {
                 return spaces === s.spaces ? s : { ...s, spaces };
               });
               const ptyInstance = await getPtyInstanceId();
-              const plan = planRescue({
+              // One attach per rescue: a handoff id must never be attached
+              // twice, so the replays are split by space below.
+              const adoption = await adoptFrozenTerminals({
+                handoffId,
                 spaces: diskSpaces,
                 states,
                 fromWindow,
@@ -2388,30 +2415,11 @@ export default function App() {
                   tabsRef.current.map((tab) => tab.spaceId),
                 ),
               });
-              const matched = plan.perSpace.flatMap((space) =>
-                space.leafPtyIds.filter((id): id is number => id !== null),
-              );
-              const ids = [...matched, ...plan.orphanPtyIds];
-
-              // One attach per rescue: a handoff id must never be attached
-              // twice, so the replays are split by space below.
-              let replays: PtyReplayPayload[] = [];
-              if (ids.length > 0) {
-                attachedPtyIds.push(...ids);
-                replays =
-                  (await invoke<PtyReplayPayload[]>(
-                    "pty_attach",
-                    buildAttachHandoff(handoffId, ids),
-                  )) ?? [];
-                const got = new Set(replays.map((r) => r.ptyId));
-                const missing = ids.filter((id) => !got.has(id));
-                if (missing.length > 0) {
-                  throw new Error(
-                    `terminal(s) ${missing.join(", ")} returned no replay`,
-                  );
-                }
-                for (const replay of replays) queueHandoffReplay(replay);
-              }
+              const { plan, matchedPtyIds: matched, ids, replays } = adoption;
+              if (ids.length > 0) attachedPtyIds.push(...ids);
+              void logInfo(
+                `rescue step attach handoff=${handoffId} n=${ids.length} at=${Math.round(performance.now() - startedAt)}ms`,
+              ).catch(() => undefined);
 
               for (const space of plan.perSpace) {
                 if (space.tabs.length === 0) continue;
@@ -2431,6 +2439,9 @@ export default function App() {
                   checkpoints: spaceCheckpoints,
                 });
                 entry.tabIds = hydrated.map((tab) => tab.id);
+                void logInfo(
+                  `rescue step adopt space=${space.spaceId} tabs=${hydrated.length} at=${Math.round(performance.now() - startedAt)}ms`,
+                ).catch(() => undefined);
               }
 
               // A shell that was never saved (opened just before the page
@@ -2470,20 +2481,11 @@ export default function App() {
               }
 
               // Main commits: the source page is gone.
-              if (replays.length > 0) {
-                await invoke(
-                  "pty_commit_handoff",
-                  buildCommitHandoff(
-                    handoffId,
-                    replays.map((replay) => ({
-                      ptyId: replay.ptyId,
-                      attachToken: replay.attachToken,
-                      leaseEpoch: replay.leaseEpoch,
-                    })),
-                  ),
-                );
-              }
+              await commitFrozenTerminals(handoffId, replays);
               committed = true;
+              void logInfo(
+                `rescue step commit handoff=${handoffId} at=${Math.round(performance.now() - startedAt)}ms`,
+              ).catch(() => undefined);
               void logInfo(
                 `rescue adopted from=${fromWindow} handoff=${handoffId} spaces=${plan.perSpace.length} matched=${matched.length} orphans=${plan.orphanPtyIds.length}`,
               ).catch(() => undefined);
@@ -2684,10 +2686,15 @@ export default function App() {
       // The other window does the move; this one hears back when the tabs
       // arrive (SPACE_TABS_MOVED_EVENT), or gives up.
       transfers.begin(spaceId, "returning", () => {
-        toast.error(`${space.name} did not come back`, {
+        const failure = bringBackFailureToast(
+          space.name,
+          "did-not-answer",
+          () => bringBackRef.current(spaceId),
+        );
+        toast.error(failure.title, {
           id: toastId,
-          description:
-            "Its window did not answer. It may be asking you to save or close tabs first.",
+          description: failure.description,
+          action: failure.action,
         });
       });
       toast.loading(`Bringing ${space.name} back…`, {
@@ -2717,9 +2724,15 @@ export default function App() {
         } catch (e) {
           console.error("[terax] reclaim request failed:", e);
           useSpaceTransfers.getState().end(spaceId);
-          toast.error("Could not bring the space back", {
+          const failure = bringBackFailureToast(
+            space.name,
+            "refused",
+            () => bringBackRef.current(spaceId),
+          );
+          toast.error(failure.title, {
             id: toastId,
-            description: "Its window may have closed.",
+            description: failure.description,
+            action: failure.action,
           });
         }
       })();
@@ -2729,10 +2742,10 @@ export default function App() {
 
   // Panes deep in the tree can ask a space back when its PTYs left this
   // window; only the page knows how.
-  useEffect(
-    () => setBringSpaceToWindowHandler(handleBringSpaceToWindow),
-    [handleBringSpaceToWindow],
-  );
+  useEffect(() => {
+    bringBackRef.current = handleBringSpaceToWindow;
+    return setBringSpaceToWindowHandler(handleBringSpaceToWindow);
+  }, [handleBringSpaceToWindow]);
 
   // The Monitor switcher: this page's spaces go to the host's main window
   // first, so their terminals keep running and the monitor lists them.

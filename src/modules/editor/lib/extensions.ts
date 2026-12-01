@@ -73,7 +73,9 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
       backgroundColor: "transparent !important",
     },
     ".cm-gutters": {
-      backgroundColor: "transparent !important",
+      // Opaque: the gutter stays put while a long line scrolls sideways, and a
+      // see-through one lets that line's text show over the line numbers.
+      backgroundColor: "var(--background) !important",
       color: "var(--muted-foreground)",
     },
     ".cm-gutter-lint": {

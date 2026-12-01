@@ -12,7 +12,32 @@ use serde::Serialize;
 use super::policy::CommandClass;
 
 pub const RATE_WINDOW: Duration = Duration::from_secs(10);
-pub const RATE_MAX_CALLS: usize = 120;
+/// A runaway-loop guard, not an access control: the device already holds the
+/// app grant. It must sit well above normal use, because a refused call is
+/// retried for about 11 s while a handoff's ack is awaited for only 10 s. A
+/// booting page sends about 110 invokes, several spaces can move at once, and
+/// every keystroke is one invoke (a held key repeats about 30 times a second).
+pub const RATE_MAX_CALLS: usize = 600;
+
+/// Commands that finish a terminal handoff never wait behind the per-device
+/// budget. A booting `/app` sends about 110 invokes, so a reclaim right after
+/// boot would otherwise draw 429s and sit through seconds of backoff. Each is
+/// authorized per label or per handoff, and none can spawn work on its own.
+pub fn handoff_exempt(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "pty_attach" | "pty_commit_handoff" | "pty_rollback_handoff" | "remote_take_parked"
+    )
+}
+
+/// Whether a command may run now. Handoff commands never touch the budget, so
+/// a reclaim right after a boot cannot be starved by the boot's own invokes.
+pub fn admits(limiter: Option<&RateLimiter>, device_id: &str, cmd: &str) -> bool {
+    if handoff_exempt(cmd) {
+        return true;
+    }
+    limiter.is_none_or(|limiter| limiter.check(device_id))
+}
 pub const MAX_AUDIT_ENTRIES: usize = 500;
 
 pub struct RateLimiter {
@@ -114,6 +139,21 @@ pub fn remote_audit_log(state: tauri::State<'_, super::super::WebRemoteState>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_budget_never_refuses_a_handoff_command() {
+        let limiter = RateLimiter::default();
+        for _ in 0..RATE_MAX_CALLS {
+            assert!(limiter.check("dev-1"));
+        }
+        assert!(!admits(Some(&limiter), "dev-1", "pty_open"));
+        assert!(admits(Some(&limiter), "dev-1", "pty_attach"));
+        assert!(admits(Some(&limiter), "dev-1", "pty_commit_handoff"));
+        assert!(admits(Some(&limiter), "dev-1", "pty_rollback_handoff"));
+        assert!(admits(Some(&limiter), "dev-1", "remote_take_parked"));
+        // No limiter configured: everything is admitted.
+        assert!(admits(None, "dev-1", "pty_open"));
+    }
 
     #[test]
     fn rate_limiter_caps_within_window_and_recovers_after_window() {

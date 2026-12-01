@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  bringBackFailureToast,
   SPACE_TRANSFER_TIMEOUT_MS,
   useSpaceTransfers,
 } from "./spaceTransfers";
@@ -41,6 +42,22 @@ describe("useSpaceTransfers", () => {
     useSpaceTransfers.getState().end("b");
     vi.advanceTimersByTime(SPACE_TRANSFER_TIMEOUT_MS);
     expect(done).not.toHaveBeenCalled();
+  });
+
+  it("gives a failed bring-back a reason and a Retry that asks again", () => {
+    for (const failure of [
+      "did-not-answer",
+      "rolled-back",
+      "refused",
+    ] as const) {
+      const retry = vi.fn();
+      const toast = bringBackFailureToast("Work", failure, retry);
+      expect(toast.title).toBe("Could not bring Work back");
+      expect(toast.description.length).toBeGreaterThan(0);
+      expect(toast.action.label).toBe("Retry");
+      toast.action.onClick();
+      expect(retry).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("restarts the timeout when the same space begins again", () => {

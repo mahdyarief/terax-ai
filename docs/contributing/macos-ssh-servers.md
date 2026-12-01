@@ -34,7 +34,7 @@ macOS agents are different:
 
 - they need Apple's SDK, so build them on a macOS machine or runner;
 - binaries for Apple Silicon must be signed (an ad-hoc signature is enough; the linker adds one when building on macOS);
-- the Windows installer is built locally with `pnpm build:nosign` and cannot build them.
+- the Windows installer is built on a Windows runner (`release-dy.yml`), which cannot build them.
 
 Options:
 

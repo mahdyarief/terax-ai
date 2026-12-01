@@ -365,9 +365,14 @@ pub fn run() {
             }
             if serve.enabled {
                 modules::web_remote::set_headless(true);
-                // Nobody is at this machine: the browser is the only window.
+                // Nobody is at this machine, but main must stay mapped: WebKit
+                // suspends a hidden webview's process, and then main never
+                // answers a rescue or a handoff (App -> Monitor rolls back).
+                // Showing it natively also removes the race with the page's
+                // own show, which could otherwise run before this setup and be
+                // hidden again here.
                 if let Some(main) = _app.get_webview_window("main") {
-                    let _ = main.hide();
+                    let _ = main.show();
                 }
                 let handle = _app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -469,6 +474,7 @@ pub fn run() {
             modules::web_remote::remote_device_revoke,
             modules::web_remote::app::sessions::remote_relay_push,
             modules::web_remote::app::sessions::remote_rescue_done,
+            modules::web_remote::app::sessions::remote_take_parked,
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
             pty::pty_open,

@@ -50,8 +50,14 @@ same listener, started from Settings without the flag, behaves identically.
 
 After pairing, two pages share the host:
 
-- `/monitor` is the light, phone-first view of the open terminals. It can type
-  and open or close tabs only for a device whose grants allow it.
+- `/monitor` is the light, phone-first view of the open terminals, grouped by
+  space. It can type and open or close tabs only for a device whose grants
+  allow it, and it asks before closing a tab whose agent is running or waiting.
+  A space with a waiting agent shows an amber dot and sorts first; the header
+  pill and the browser tab title count the waiting agents. Over HTTPS
+  (Settings → Remote, `tailscale serve`) the drawer can also notify the
+  browser; over plain HTTP the Notification API is unavailable and the drawer
+  says so instead.
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.
@@ -68,9 +74,18 @@ back.
 page goes away without the Monitor switcher, the server does not kill its
 shells:
 
-- a reload, a closed tab, a sleeping laptop (after the 60 s grace) and a
-  revoked `app` grant all end the session; before the relay closes, the server
-  freezes its live terminals and asks the host's main window to adopt them;
+- a reload replaces the device's session in place. The server freezes the
+  relay's live terminals for that same relay label, destroys and rebuilds the
+  relay window with fresh listeners, and the new page takes the set back at
+  boot, before any restored tab could spawn a fresh shell. Scrollback comes
+  back with the shells, and nothing waits on another window, so the terminals
+  return in about a second;
+- a closed tab, a sleeping laptop (after the 60 s grace) and a revoked `app`
+  grant all end the session. On a desktop the server freezes the relay's live
+  terminals and asks main to adopt them before the relay closes. On a headless
+  host nobody can see main, so the set stays parked under the device's relay
+  label until that device comes back (its next `/app` takes it at boot), is
+  revoked, or 12 h pass; then the shells are closed;
 - main attaches them with their scrollback and records the spaces as hosted
   there, so the monitor lists them and they keep running;
 - the next `/app/` on that device reclaims the spaces it left (the relay label
@@ -78,15 +93,19 @@ shells:
 - a shell opened too recently to be in the saved layout comes back as a
   "Recovered terminal" tab instead of being killed.
 
-If main does not answer within 15 seconds, the server rolls the terminals back
-to the relay and closes it as before, so a stalled host is never worse than a
-plain close. On a desktop with a person at it, the rescued spaces appear there
-until the device comes back.
+A parked set nobody takes goes back to the relay after the 60 s grace and is
+retired as above, except on a headless host, where it waits for its device
+until the 12 h session idle timeout closes it. If main does not answer within
+15 seconds, the server rolls the terminals back to the relay and closes it as
+before, so a stalled host is never worse than a plain close. On a desktop with
+a person at it, the rescued spaces appear there until the device comes back.
 
 ## Linux without a display
 
 The webview needs an X server even though nothing is shown. `xvfb-run` gives it
-one:
+one. The host's main window stays mapped on that virtual display (nobody sees
+it): WebKit suspends a hidden webview, and a suspended main window never answers
+a rescue or an App to Monitor move, so the moving page rolls back.
 
 ```sh
 xvfb-run -a terax --remote-serve --bind tailscale --port 7681

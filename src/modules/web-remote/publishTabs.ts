@@ -123,7 +123,7 @@ export function usePublishTabs(tabs: readonly Tab[]): void {
 /** A tab action the browser asked this window to run. */
 export type RemoteTabAction =
   | { action: "new"; spaceId: string; mode: string }
-  | { action: "close"; tabId: number };
+  | { action: "close"; window: string; tabId: number };
 
 type TabActionHandlers = {
   openTab: (spaceId: string, mode: string) => void;

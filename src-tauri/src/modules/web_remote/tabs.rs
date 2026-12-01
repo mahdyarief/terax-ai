@@ -50,6 +50,12 @@ pub struct RemoteTab {
     pub space_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<RemoteWorkspace>,
+    /// The space's name, so the monitor can group tabs by space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_name: Option<String>,
+    /// The tab's working directory, as the window last saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// `terminal` or `blocks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -183,14 +189,16 @@ impl TabRegistry {
             .map(|(window, _)| window.clone())
     }
 
-    /// The window and tab for a close request.
-    pub fn tab(&self, tab_id: u32) -> Option<(String, RemoteTab)> {
+    /// The tab a close request names, looked up only in the window it named.
+    /// Tab ids are per window, so a bare id would close another window's tab.
+    pub fn tab_in(&self, window: &str, tab_id: u32) -> Option<RemoteTab> {
         let inner = self.inner.lock().unwrap();
-        inner.windows.iter().find_map(|(window, tabs)| {
-            tabs.iter()
-                .find(|tab| tab.id == tab_id)
-                .map(|tab| (window.clone(), tab.clone()))
-        })
+        inner
+            .windows
+            .get(window)?
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .cloned()
     }
 
     /// The pty was published or dropped with its tab.
@@ -236,6 +244,8 @@ mod tests {
                 key: "local".into(),
                 label: "Local".into(),
             }),
+            space_name: None,
+            cwd: None,
             mode: Some("terminal".into()),
             panes: vec![RemotePane {
                 leaf_id: id * 10,
@@ -263,10 +273,9 @@ mod tests {
         );
         assert_eq!(registry.pty_ids(), HashSet::from([11, 12]));
         assert_eq!(registry.window_for_space("b").as_deref(), Some("space-b"));
-        assert_eq!(
-            registry.tab(2).map(|(window, _)| window).as_deref(),
-            Some("space-b")
-        );
+        assert!(registry.tab_in("space-b", 2).is_some());
+        assert!(registry.tab_in("main", 2).is_none());
+        assert!(registry.tab_in("space-b", 1).is_none());
     }
 
     #[test]
