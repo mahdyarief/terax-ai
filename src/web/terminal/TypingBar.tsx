@@ -5,12 +5,17 @@ import { PHONE_KEYS, type PhoneKey } from "./input";
 const ROW: { key: PhoneKey | "ctrl"; label: string }[] = [
   { key: "escape", label: "Esc" },
   { key: "tab", label: "Tab" },
+  { key: "shiftTab", label: "⇧Tab" },
   { key: "ctrl", label: "Ctrl" },
+  { key: "interrupt", label: "^C" },
   { key: "left", label: "←" },
   { key: "up", label: "↑" },
   { key: "down", label: "↓" },
   { key: "right", label: "→" },
   { key: "enter", label: "Enter" },
+  { key: "space", label: "Space" },
+  { key: "backspace", label: "⌫" },
+  { key: "delete", label: "Del" },
 ];
 
 type Props = {
