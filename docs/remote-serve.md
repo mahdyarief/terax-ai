@@ -42,6 +42,7 @@ Flags:
 | `--bind tailscale` | This machine's `100.x` address, inside WireGuard. |
 | `--bind all` | Every interface; plain HTTP there needs the Settings opt-in. |
 | `--port N` | The listener's port (default 7681). |
+| `--public-host NAME` | A name a reverse proxy (a Cloudflare Tunnel) serves this at over HTTPS on 443, e.g. `terax.example.com`. Requests for it are accepted without a port. |
 
 Settings → Remote shows the address, the paired devices and their grants. The
 same listener, started from Settings without the flag, behaves identically.
@@ -100,6 +101,77 @@ until the 12 h session idle timeout closes it. If main does not answer within
 before, so a stalled host is never worse than a plain close. On a desktop with
 a person at it, the rescued spaces appear there until the device comes back.
 
+## Quick start on a fresh VPS
+
+From a bare Debian or Ubuntu server (x86_64) to a paired phone. Each step is
+explained in the sections below.
+
+1. Install the virtual display and Terax. The `.deb` installs `terax` and
+   `terax-cli` in `/usr/bin` and pulls in WebKitGTK. Replace the version with
+   the release you want.
+
+   ```sh
+   sudo apt update && sudo apt install -y xvfb curl
+   curl -fLO https://github.com/mahdyarief/terax-ai/releases/download/v0.9.9-dy/Terax_0.9.9-dy_amd64.deb
+   sudo apt install -y ./Terax_0.9.9-dy_amd64.deb
+   ```
+
+2. Choose how your devices reach it:
+
+   - **Tailscale (recommended).** Install it on the server and on each device,
+     signed in to the same tailnet. Use `--bind tailscale` below.
+
+     ```sh
+     curl -fsSL https://tailscale.com/install.sh | sh
+     sudo tailscale up
+     ```
+
+   - **Cloudflare Tunnel with Cloudflare Access.** Keep `--bind loopback`
+     and add `--public-host terax.example.com`. Terax then accepts requests
+     for that name with no port, as the tunnel sends them. In the Cloudflare
+     dashboard (Zero Trust → Networks → Tunnels), give a tunnel on this
+     server the public hostname `terax.example.com` with the service
+     `http://localhost:7681`. Then add a self-hosted Access application for the
+     same hostname, so only you get past Cloudflare's login. Terax's pairing
+     is still required after it. Browsers reach it at
+     `https://terax.example.com/monitor`.
+
+   - **SSH tunnel, no Tailscale.** Keep the default `--bind loopback`, so
+     nothing is exposed to the internet. From a laptop:
+     `ssh -N -L 7681:localhost:7681 user@vps`, then open
+     `http://localhost:7681/monitor`.
+
+   Do not use `--bind all` on a public server without HTTPS in front of it.
+
+3. Run it as a service. Save the
+   [systemd user unit](#systemd-user-unit) as
+   `~/.config/systemd/user/terax-remote.service`, with `%h/.local/bin/terax`
+   changed to `/usr/bin/terax`. With a Cloudflare or SSH tunnel, change
+   `--bind tailscale` to `--bind loopback` (plus `--public-host <name>` for
+   Cloudflare). Then:
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now terax-remote
+   loginctl enable-linger "$USER"   # keep running after you log out
+   ```
+
+4. Pair a device. Open the URL from the journal on the device; the code works
+   once, within 10 minutes. If it expired, `systemctl --user reload
+   terax-remote` prints a new one.
+
+   ```sh
+   journalctl --user -u terax-remote | grep "pair a browser" | tail -1
+   ```
+
+   Over the SSH tunnel, open the printed path on `http://localhost:7681`.
+
+5. Optional, with Tailscale: turn on [HTTPS](#https) so the phone gets a real
+   certificate (clipboard paste and other secure-context features need it).
+
+To update, download the new `.deb`, `sudo apt install -y ./Terax_<version>_amd64.deb`,
+then `systemctl --user restart terax-remote`.
+
 ## Linux without a display
 
 The webview needs an X server even though nothing is shown. `xvfb-run` gives it
@@ -115,7 +187,7 @@ Install the runtime dependencies first (the WebKitGTK the app links against is
 not in a bare server image):
 
 ```sh
-sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
+sudo apt install xvfb libwebkit2gtk-4.1-0 libgtk-3-0
 ```
 
 ## Installing the binaries

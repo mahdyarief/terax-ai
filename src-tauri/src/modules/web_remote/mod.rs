@@ -92,11 +92,14 @@ impl WebRemoteState {
 }
 
 /// What `--remote-serve` asked for. Unknown flags keep their defaults.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServeOptions {
     pub enabled: bool,
     pub bind: RemoteBind,
     pub port: u16,
+    /// The name a reverse proxy (a Cloudflare Tunnel) serves this at over
+    /// HTTPS, e.g. `terax.example.com`.
+    pub public_host: Option<String>,
 }
 
 impl Default for ServeOptions {
@@ -105,6 +108,7 @@ impl Default for ServeOptions {
             enabled: false,
             bind: RemoteBind::Loopback,
             port: DEFAULT_PORT,
+            public_host: None,
         }
     }
 }
@@ -118,8 +122,23 @@ fn bind_from(value: &str) -> Option<RemoteBind> {
     }
 }
 
-/// `--remote-serve [--bind loopback|tailscale|all] [--port N]`, also accepting
-/// the `--flag=value` spelling.
+/// A host name as a browser sends it: lowercase letters, digits, dots and
+/// hyphens, without a scheme, port or path.
+fn host_name_from(value: &str) -> Option<String> {
+    let name = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    let valid = !name.is_empty()
+        && name.len() <= 253
+        && name
+            .split('.')
+            .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    valid.then_some(name)
+}
+
+/// `--remote-serve [--bind loopback|tailscale|all] [--port N]
+/// [--public-host NAME]`, also accepting the `--flag=value` spelling.
 pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions {
     let mut options = ServeOptions::default();
     let mut args = args.into_iter();
@@ -143,6 +162,12 @@ pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions 
             .and_then(|value| value.parse().ok())
         {
             options.port = port;
+        } else if arg == "--public-host" {
+            if let Some(name) = args.next().as_deref().and_then(host_name_from) {
+                options.public_host = Some(name);
+            }
+        } else if let Some(name) = arg.strip_prefix("--public-host=").and_then(host_name_from) {
+            options.public_host = Some(name);
         }
     }
     options
@@ -185,6 +210,7 @@ pub async fn remote_access_start(
         port.unwrap_or(DEFAULT_PORT),
         allow_plain_lan.unwrap_or(false),
         https.unwrap_or(false),
+        None,
     )
     .await
 }
@@ -198,6 +224,7 @@ pub async fn start_listener(
     port: u16,
     allow_plain_lan: bool,
     https: bool,
+    public_host: Option<String>,
 ) -> Result<RemoteAccessInfo, String> {
     // `tailscale serve` terminates TLS on 443 and proxies to the loopback
     // listener, so HTTPS only makes sense where a tailnet address exists.
@@ -218,6 +245,11 @@ pub async fn start_listener(
         https::claim(&format!("http://127.0.0.1:{port}")).await?;
         public_urls = Some(vec![format!("https://{dns}/monitor")]);
         extra_names.push(dns);
+    }
+    // A reverse proxy in front (a Cloudflare Tunnel) asks for this name on 443.
+    if let Some(name) = public_host {
+        public_urls = Some(vec![format!("https://{name}/monitor")]);
+        extra_names.push(name);
     }
     // Restarting: every existing stream ends with the old listener.
     if let Some(old) = state.running.lock().unwrap().take() {
@@ -444,6 +476,18 @@ mod tests {
         let joined = parse_serve_args(args(&["--remote-serve", "--bind=all", "--port=9000"]));
         assert_eq!(joined.bind, RemoteBind::All);
         assert_eq!(joined.port, 9000);
+    }
+
+    #[test]
+    fn a_public_host_is_a_bare_host_name() {
+        let spaced = parse_serve_args(args(&["--public-host", "Terax.Example.com."]));
+        assert_eq!(spaced.public_host.as_deref(), Some("terax.example.com"));
+        let joined = parse_serve_args(args(&["--public-host=terax.nimb.us.ci"]));
+        assert_eq!(joined.public_host.as_deref(), Some("terax.nimb.us.ci"));
+        for bad in ["https://x.com", "x.com:443", "x.com/monitor", "-x.com", "a..b", ""] {
+            let options = parse_serve_args(args(&["--public-host", bad]));
+            assert_eq!(options.public_host, None, "{bad}");
+        }
     }
 
     #[test]

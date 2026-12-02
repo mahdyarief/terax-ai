@@ -380,10 +380,17 @@ pub fn run() {
                     let _ = main.show();
                 }
                 let handle = _app.handle().clone();
+                let serve = serve.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<modules::web_remote::WebRemoteState>();
                     match modules::web_remote::start_listener(
-                        &handle, &state, serve.bind, serve.port, false, false,
+                        &handle,
+                        &state,
+                        serve.bind,
+                        serve.port,
+                        false,
+                        false,
+                        serve.public_host,
                     )
                     .await
                     {

@@ -841,7 +841,8 @@ pub(crate) async fn bind(
         port,
         names,
         any_ip: bind == RemoteBind::All,
-        allow_default_port: https,
+        // `tailscale serve` and a public host's proxy both answer on 443.
+        allow_default_port: https || !extra_names.is_empty(),
     };
     Ok(Bound {
         listener,
