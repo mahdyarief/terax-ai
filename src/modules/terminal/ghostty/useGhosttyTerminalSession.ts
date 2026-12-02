@@ -38,7 +38,7 @@ import { isAgentActivePty } from "../lib/agentActivity";
 import { pasteClipboardImage } from "../lib/pasteImage";
 import { dialectForLeaf } from "../lib/useTerminalFileDrop";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
-import { applyReplayEvents, type PtyReplayPayload } from "../lib/ptyHandoff";
+import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyHandoff";
 import { takeHandoffReplay } from "../lib/handoffSession";
 import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
@@ -1048,7 +1048,11 @@ async function initializeSessionGeneration(
   const startRows = model.rows;
   const replay = session.replay;
   session.replay = null;
-  if (replay) applyReplayEvents(model, replay.events);
+  if (replay) {
+    replayWithoutReplies(model, replay.events, (bytes) =>
+      session.writer.enqueue(bytes),
+    );
+  }
   const opened = currentWorkspaceEnv();
   const server = opened.kind === "ssh" ? opened.host : null;
   session.workspace = opened;

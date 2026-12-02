@@ -2315,7 +2315,7 @@ export default function App() {
               // event already delivered to this handler must still be answered,
               // otherwise the source times out and rolls back with no replays,
               // leaving a live PTY with no tab to host it.
-              const correction = payload.tabs.length === 0;
+              const correction = payload.rolledBack === true;
               if (correction) {
                 // The source rolled back. The original event may still be
                 // mid-attach, so mark it abandoned before releasing.

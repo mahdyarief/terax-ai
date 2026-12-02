@@ -84,6 +84,8 @@ export type TabsMovedPayload = {
   leafPtyIds: Array<number | null>;
   /** Live-PTY checkpoints; empty for a rollback/correction. */
   checkpoints: PtyHandoffCheckpoint[];
+  /** Marks a correction: an empty space also sends `tabs: []`. */
+  rolledBack?: true;
 };
 
 export type SpaceRescuePayload = {

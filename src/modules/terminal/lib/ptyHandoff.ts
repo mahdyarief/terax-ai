@@ -97,6 +97,29 @@ export function decodeReplayOutput(data: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * Replays history into a live view's model without answering it. Replayed
+ * output still holds the queries programs once sent (device attributes,
+ * XTVERSION, cursor position); the programs that asked are long gone, so a
+ * fresh answer would reach the shell and print as text.
+ */
+export function replayWithoutReplies(
+  model: {
+    write(bytes: Uint8Array): void;
+    resize(cols: number, rows: number): void;
+    setReplySink(sink: ((bytes: Uint8Array) => void) | null): void;
+  },
+  events: PtyReplayEvent[],
+  sink: (bytes: Uint8Array) => void,
+): void {
+  model.setReplySink(() => {});
+  try {
+    applyReplayEvents(model, events);
+  } finally {
+    model.setReplySink(sink);
+  }
+}
+
 export function applyReplayEvents(
   model: {
     write(bytes: Uint8Array): void;

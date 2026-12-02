@@ -8,6 +8,7 @@ import {
   buildRollbackHandoff,
   decodeReplayOutput,
   nextHandoffId,
+  replayWithoutReplies,
 } from "./ptyHandoff";
 
 describe("ptyHandoff", () => {
@@ -88,5 +89,30 @@ describe("ptyHandoff", () => {
 
   it("refuses replay output that is not base64", () => {
     expect(() => decodeReplayOutput("not base64!")).toThrow();
+  });
+
+  it("never answers the queries a replay holds, then answers live ones", () => {
+    // A model that answers a device-attributes query to its current sink.
+    let sink: ((bytes: Uint8Array) => void) | null = null;
+    const model = {
+      write: (bytes: Uint8Array) => {
+        if (new TextDecoder().decode(bytes).includes("\x1b[c")) {
+          sink?.(new TextEncoder().encode("\x1b[?62;22c"));
+        }
+      },
+      resize: () => {},
+      setReplySink: (next: ((bytes: Uint8Array) => void) | null) => {
+        sink = next;
+      },
+    };
+    const toPty: string[] = [];
+    replayWithoutReplies(
+      model,
+      [{ kind: "output", data: btoa("\x1b[c") }],
+      (bytes) => toPty.push(new TextDecoder().decode(bytes)),
+    );
+    expect(toPty).toEqual([]);
+    model.write(new TextEncoder().encode("\x1b[c"));
+    expect(toPty).toEqual(["\x1b[?62;22c"]);
   });
 });

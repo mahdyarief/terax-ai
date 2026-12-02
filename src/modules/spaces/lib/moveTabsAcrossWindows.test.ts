@@ -173,6 +173,33 @@ describe("moveTabsAcrossWindows", () => {
       ids: [1],
     });
     expect(emitTo).toHaveBeenCalledTimes(2);
+    expect(emitTo.mock.calls[1][2]).toMatchObject({
+      tabs: [],
+      rolledBack: true,
+    });
+  });
+
+  it("moves a space with no tabs without marking it rolled back", async () => {
+    const invoke = vi.fn(async () => []);
+    const emitTo = vi.fn();
+    const result = await moveTabsAcrossWindows({
+      handoffId: "h5",
+      tabs: [],
+      ptyIds: [],
+      leafPtyIds: [],
+      targetWindow: "space-a",
+      spaceId: "s",
+      invoke,
+      emitTo,
+      waitForAttach: vi.fn(async () => ({ handoffId: "h5", replays: [] })),
+    });
+    expect(result.ok).toBe(true);
+    expect(emitTo).toHaveBeenCalledTimes(1);
+    expect(emitTo.mock.calls[0][2]).not.toHaveProperty("rolledBack");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "pty_rollback_handoff",
+      expect.anything(),
+    );
   });
 
   it("hands rollback replays to the caller so the source can reattach", async () => {

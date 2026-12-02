@@ -113,6 +113,7 @@ export async function moveTabsAcrossWindows({
         tabs: [],
         leafPtyIds: [],
         checkpoints: [],
+        rolledBack: true,
       };
       await Promise.resolve(
         emitTo(targetWindow, SPACE_TABS_MOVED_EVENT, correction),

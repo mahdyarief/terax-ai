@@ -3,6 +3,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { replayWithoutReplies } from "../lib/ptyHandoff";
 import { PackedCellView } from "./core/packedCells";
 import { linkUriAt } from "./core/ViewportLinkResolver";
 import { GhosttyCoreRuntime } from "./GhosttyCoreRuntime";
@@ -39,6 +40,35 @@ beforeAll(async () => {
 });
 
 describe("GhosttyCoreRuntime", () => {
+  it("answers no query a replay holds, and still answers live ones", async () => {
+    const runtime = new GhosttyCoreRuntime(() =>
+      TeraxGhostty.loadBytes(wasmBytes),
+    );
+    try {
+      const toPty: string[] = [];
+      const sink = (bytes: Uint8Array) =>
+        toPty.push(new TextDecoder().decode(bytes));
+      const model = await runtime.createModel({
+        leafId: 98,
+        cols: 80,
+        rows: 24,
+        onReply: sink,
+      });
+      // What a TUI sent at startup, as the PTY's history replays it.
+      const history = "\x1b[c\x1b[>q\x1b[6n\x1b[?2026$p";
+      replayWithoutReplies(
+        model,
+        [{ kind: "output", data: btoa(history) }],
+        sink,
+      );
+      expect(toPty).toEqual([]);
+      model.write(new TextEncoder().encode("\x1b[c"));
+      expect(toPty.join("")).toContain("\x1b[?");
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it.each(["release", "compact", "dispose"] as const)(
     "invalidates borrowed cells when presentation storage is freed by %s",
     async (operation) => {
