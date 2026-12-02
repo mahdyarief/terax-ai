@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hyper::body::Incoming;
+use crate::modules::web_remote::server::ReqBody;
 use hyper::{Request, Response, StatusCode};
 use tokio::sync::{broadcast, mpsc};
 
@@ -41,7 +41,7 @@ fn encode_callback(ev: &CallbackEvent) -> String {
     .to_string()
 }
 
-pub(crate) fn handle_callbacks(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) fn handle_callbacks(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };

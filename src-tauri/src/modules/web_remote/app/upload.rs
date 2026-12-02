@@ -525,7 +525,7 @@ impl UploadState {
 // ── HTTP ───────────────────────────────────────────────────────────────
 
 use http_body_util::{BodyExt, Limited};
-use hyper::body::Incoming;
+use crate::modules::web_remote::server::ReqBody;
 use hyper::{Method, Request, Response, StatusCode};
 
 use super::invoke::authorize_app_request;
@@ -536,7 +536,7 @@ const MAX_BEGIN_BYTES: usize = 1024 * 1024;
 
 /// `POST /api/app/upload`, `PUT /api/app/upload/<id>?file=&offset=`,
 /// `POST /api/app/upload/<id>/finish`, `DELETE /api/app/upload/<id>`.
-pub(crate) async fn handle(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn handle(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     if let Some(refusal) = same_client(request.headers()) {
         return refusal;
     }
@@ -632,7 +632,7 @@ fn upload_id_from(path: &str) -> Option<&str> {
 async fn begin(
     deps: &Deps,
     transfers: &Arc<super::transfers::Transfers>,
-    request: Request<Incoming>,
+    request: Request<ReqBody>,
     device: &str,
 ) -> Response<Body> {
     let Some(relay) = &deps.relay else {
@@ -664,7 +664,7 @@ async fn begin(
 
 async fn chunk(
     transfers: &super::transfers::Transfers,
-    request: Request<Incoming>,
+    request: Request<ReqBody>,
     device: &str,
     upload_id: &str,
 ) -> Response<Body> {
@@ -719,7 +719,7 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 }
 
 async fn read_limited(
-    body: Incoming,
+    body: ReqBody,
     limit: usize,
 ) -> Result<Vec<u8>, Box<Response<Body>>> {
     match Limited::new(body, limit).collect().await {

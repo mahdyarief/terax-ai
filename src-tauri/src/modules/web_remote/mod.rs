@@ -11,6 +11,7 @@ pub mod server;
 pub mod sse;
 pub mod stream;
 pub mod tabs;
+pub mod ws;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;

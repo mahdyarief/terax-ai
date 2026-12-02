@@ -154,6 +154,13 @@ pub(crate) struct Deps {
 }
 
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
+/// A request's body: a socket's, or one carried in a WebSocket frame.
+pub(crate) type ReqBody = BoxBody<Bytes, std::io::Error>;
+
+/// A body read from the socket, as every handler takes it.
+pub(crate) fn socket_body(body: Incoming) -> ReqBody {
+    body.map_err(std::io::Error::other).boxed()
+}
 
 /// The connection's peer, attached to every request by `accept_loop`. The
 /// bridge decides "loopback" from it, never from the `Host` header.
@@ -176,7 +183,8 @@ pub(crate) async fn accept_loop(
         let deps = deps.clone();
         let mut stopped = stopped.clone();
         tauri::async_runtime::spawn(async move {
-            let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
+            let service = hyper::service::service_fn(move |request: Request<Incoming>| {
+                let mut request = request.map(socket_body);
                 request.extensions_mut().insert(PeerAddr(peer));
                 let deps = deps.clone();
                 async move { Ok::<_, Infallible>(respond(&deps, request).await) }
@@ -192,7 +200,7 @@ pub(crate) async fn accept_loop(
     }
 }
 
-pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let host = request
         .headers()
         .get(HOST)
@@ -201,6 +209,9 @@ pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response
         return secure(text(StatusCode::FORBIDDEN, "This host is not allowed."));
     }
     let path = request.uri().path().to_string();
+    if path == super::ws::WS_PATH {
+        return super::ws::handle_upgrade(deps, request);
+    }
     if path.starts_with("/scheme/") {
         return super::app::schemes::handle_scheme(deps, request).await;
     }
@@ -411,7 +422,7 @@ pub(crate) fn same_client(headers: &hyper::header::HeaderMap) -> Option<Response
 
 /// Every POST is same-origin, marked by the web client, and not cross-site.
 /// Pairing is not exempt: the page that pairs was served from here.
-async fn post(deps: &Deps, request: Request<Incoming>, path: &str) -> Response<Body> {
+async fn post(deps: &Deps, request: Request<ReqBody>, path: &str) -> Response<Body> {
     if let Some(refusal) = same_client(request.headers()) {
         return refusal;
     }
@@ -447,7 +458,7 @@ enum TabActionRequest {
 
 /// A new or closed tab is forward to the window that hosts it, which runs its
 /// own new-tab or close-tab code; the registry then follows its next report.
-async fn tabs_action(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -506,7 +517,7 @@ struct ForgetDeviceRequest {
     id: String,
 }
 
-async fn devices_forget(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+async fn devices_forget(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -547,7 +558,7 @@ async fn devices_forget(deps: &Deps, request: Request<Incoming>) -> Response<Bod
 
 /// Raw bytes typed at a browser, written through the session's ordered
 /// writer queue exactly as the desktop's own keystrokes are.
-async fn pty_input(deps: &Deps, request: Request<Incoming>, id: u32) -> Response<Body> {
+async fn pty_input(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -586,7 +597,7 @@ struct PairRequest {
     device_name: String,
 }
 
-async fn pair(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let body = match read_body(request, 4096).await {
         Ok(body) => body,
         Err(response) => return *response,
@@ -638,7 +649,7 @@ fn device_json(caller: &Caller) -> serde_json::Value {
     })
 }
 
-async fn read_body(request: Request<Incoming>, limit: usize) -> Result<Vec<u8>, Box<Response<Body>>> {
+async fn read_body(request: Request<ReqBody>, limit: usize) -> Result<Vec<u8>, Box<Response<Body>>> {
     let collected = Limited::new(request.into_body(), limit)
         .collect()
         .await
@@ -1062,6 +1073,121 @@ mod tests {
             }
             Some(line[11..].trim().split(';').next()?.to_string())
         })
+    }
+
+    /// A page's socket: pairs a device, then opens `/api/ws` from `origin`.
+    fn open_socket(
+        port: u16,
+        deps: &Deps,
+        origin: &str,
+    ) -> Result<
+        tokio_tungstenite::tungstenite::WebSocket<std::net::TcpStream>,
+        tokio_tungstenite::tungstenite::Error,
+    > {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let host = format!("localhost:{port}");
+        let code = deps.pairing.start();
+        let paired = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{code}\",\"deviceName\":\"phone\"}}"),
+        );
+        let cookie = set_cookie(&paired).expect("a device cookie");
+        let mut request = format!("ws://{host}/api/ws").into_client_request().unwrap();
+        request.headers_mut().insert("Origin", origin.parse().unwrap());
+        request.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        tokio_tungstenite::tungstenite::client(request, stream)
+            .map(|(socket, _)| socket)
+            .map_err(|error| match error {
+                tokio_tungstenite::tungstenite::HandshakeError::Failure(error) => error,
+                tokio_tungstenite::tungstenite::HandshakeError::Interrupted(_) => {
+                    panic!("blocking handshake was interrupted")
+                }
+            })
+    }
+
+    #[test]
+    fn a_page_socket_carries_requests_and_streams_and_refuses_other_origins() {
+        use tokio_tungstenite::tungstenite::Message;
+        let (port, stop, deps) = serve_for_test();
+        let host = format!("localhost:{port}");
+
+        let refused = open_socket(port, &deps, "http://evil.example").err();
+        assert!(
+            matches!(&refused, Some(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403),
+            "{refused:?}"
+        );
+
+        let mut socket = open_socket(port, &deps, &format!("http://{host}")).expect("socket");
+        socket
+            .send(Message::Text(
+                r#"{"t":"req","id":7,"method":"GET","path":"/api/me"}"#.into(),
+            ))
+            .unwrap();
+        let head = socket.read().unwrap().into_text().unwrap();
+        assert!(head.contains(r#""id":7"#) && head.contains(r#""status":200"#), "{head}");
+        let Message::Binary(chunk) = socket.read().unwrap() else {
+            panic!("expected the body")
+        };
+        assert_eq!(&chunk[..4], &7u32.to_be_bytes());
+        assert!(String::from_utf8_lossy(&chunk[4..]).contains("phone"));
+        let end = socket.read().unwrap().into_text().unwrap();
+        assert!(end.contains(r#""t":"end""#), "{end}");
+
+        // A stream stays open on the socket, and a cancel ends it.
+        socket
+            .send(Message::Text(
+                r#"{"t":"req","id":8,"method":"GET","path":"/api/tabs"}"#.into(),
+            ))
+            .unwrap();
+        let head = socket.read().unwrap().into_text().unwrap();
+        assert!(head.contains(r#""status":200"#), "{head}");
+        // The heartbeat may come before the first snapshot.
+        let snapshot = (0..3).find_map(|_| match socket.read().unwrap() {
+            Message::Binary(chunk) => {
+                let text = String::from_utf8_lossy(&chunk[4..]).into_owned();
+                text.contains("event: tabs").then_some(text)
+            }
+            _ => None,
+        });
+        assert!(snapshot.is_some(), "no tabs snapshot");
+        socket
+            .send(Message::Text(r#"{"t":"cancel","id":8}"#.into()))
+            .unwrap();
+
+        // Pairing sets a cookie, which a carried response cannot.
+        socket
+            .send(Message::Text(
+                r#"{"t":"req","id":9,"method":"POST","path":"/api/pair","body":""}"#.into(),
+            ))
+            .unwrap();
+        // Frames of the cancelled stream may still be in flight.
+        let head = (0..5)
+            .find_map(|_| match socket.read().unwrap() {
+                Message::Text(text) if text.contains(r#""id":9"#) => Some(text.to_string()),
+                _ => None,
+            })
+            .expect("a head for the pairing request");
+        assert!(head.contains(r#""status":400"#), "{head}");
+
+        // A forgotten device loses its socket.
+        for device in deps.devices.list() {
+            deps.devices.revoke(&device.id);
+        }
+        let closed = (0..10).any(|_| {
+            matches!(
+                socket.read(),
+                Ok(Message::Close(_)) | Err(_)
+            )
+        });
+        assert!(closed, "the socket outlived its device");
+        let _ = stop.send(true);
     }
 
     #[test]

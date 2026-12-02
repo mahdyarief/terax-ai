@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 188, tokens: 1052718 }
+cost: { minutes: 230, tokens: 1454226 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -30,6 +30,7 @@ touches:
 - What the user saw on Windows (0.9.8-dy and 0.9.9-dy): in Raw and Split the editor text touched both edges and could not be scrolled, and Mermaid diagrams were very large with unclear arrows.
 - The PTY hub answers a held poll with a keepalive every 5 s (was 30 s), the source of a handoff waits 20 s for the target's ack (was 10 s), and a hidden /monitor tab closes its /api/tabs stream as well as its terminal stream.
 - Why: the production log of a "move here" to a phone (2026-12-02 01:09) showed the target's attach finishing at 30213 ms while the source rolled back at about 11 s. Over plain HTTP a browser has six connections per host across all tabs; /monitor tabs hold theirs for good (SSE), /app holds its callbacks SSE plus the output poll, so the page's invokes waited for the poll's 30 s keepalive.
+Every /app and /monitor page opens one WebSocket at /api/ws. Its fetches and EventSources to /api/* and /scheme/* travel as numbered requests on that socket. The server answers each one with the same `respond()` as a normal HTTP request, so the handlers and their checks did not change. Over plain HTTP a browser allows 6 connections per host for all its tabs together. Each Terax page held two or more of them open (event streams, the terminal's long poll), so a "move here" waited 15–30 s and could roll back. On the socket the same move finishes within 3 s, even with 4 extra monitor tabs open.
 
 ## Tried and ruled out
 - "Needs cargo-zigbuild/zig/musl to get the CLI": wrong, that is terax-agent (SSH remote agent), unrelated.
@@ -39,6 +40,8 @@ touches:
 - Looking for the cause in word wrap, the opaque gutter, touch handlers and flex heights. The web remote (`/app`) has its own policy and never showed the fault, so every probe in a browser passed.
 - Blaming the build move from the local machine to GitHub: both use the same config and lockfile.
 - A shorter keepalive alone: on Terax Dev with two visible extra /monitor tabs the target still needed about 10-15 s (several invokes, each waiting up to one keepalive), past the old 10 s ack.
+- A protocol with its own channels per feature (invoke, callbacks, PTY, tabs). It meant rewriting every handler and both clients. Carrying generic HTTP requests reuses everything, and the transport layer (src/web/transport) stays framework-free for the Solid port.
+- Keeping remote-runtime.js a classic script. Once it shares the transport chunk with the monitor page it must be `type="module"`. Module scripts run in document order, so it still runs before the app.
 
 ## Watch out
 - On aspirexc, Xvfb :99 belongs to orca.service and the terax-remote one is whichever xvfb-run -a picked. Never kill Xvfb by display range.
@@ -60,3 +63,9 @@ In the code: `src-tauri/tauri.conf.json` (`app.security`), `index.html` (boot `<
 - Orca avoids this class entirely: one daemon owns the shells, every client only subscribes over one multiplexed WebSocket, and there is no exclusive handoff to roll back. One connection per page is the real fix if this keeps biting.
 
 In the code: `src-tauri/src/modules/pty/hub.rs` (`KEEPALIVE`), `src/modules/spaces/lib/attachWaiter.ts` (`timeoutMs`), `src/web/tabs.ts`.
+- The upgrade is the only Origin/cookie check. The upgrade's cookie, host and origin are copied onto every carried request, after the page's own headers, so a page cannot replace them.
+- Not carried, because they set cookies or are large or opened by the browser itself: /api/pair, uploads, downloads, /proxy. Keep `carries()` in ws.rs and `carriedPath()` in socketFetch.ts in sync.
+- When the socket cannot open (an unpaired device gets 401, or an older server), requests fall back to plain fetch for 5 s. The 401 on the pairing screen is expected.
+- In this dev box, Terax Dev and Playwright share a 768-task cgroup with Orca and MCP servers. Run them under `systemd-run --user --scope`, or pty_open fails with os error 11 and pages hang on "Loading".
+
+In the code: src-tauri/src/modules/web_remote/ws.rs, src/web/transport/{socketFetch,fetchEventSource,install}.ts, app/serve.rs RUNTIME_SCRIPT_TAG.

@@ -4,6 +4,7 @@ import {
   fetchRetryingRateLimit,
   type RemoteSessionState,
 } from "./internals";
+import { installSocketTransport } from "../transport/install";
 import { createSessionRecovery, watchSchemeFetch } from "./sessionRecovery";
 
 const BANNER_ID = "terax-remote-reconnect-banner";
@@ -17,6 +18,8 @@ const sessionPromise = new Promise<RemoteSessionState>((resolve) => {
 
 // The session is gone (a restart of terax-remote, or it expired while the
 // laptop slept): wait for the server, then reload into a new one.
+// First: the runtime's invoke and the app's streams capture fetch below.
+installSocketTransport();
 const recovery = createSessionRecovery({});
 function recoverSession(): void {
   setReconnectBanner(true);

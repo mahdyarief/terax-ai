@@ -92,6 +92,7 @@ tempfile = "3"
 which = "8.0.4"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system", "disk"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 terax-cli = { path = "crates/terax-cli" }

@@ -21,7 +21,11 @@ describe("web client import graph", () => {
     const { files } = traceEager("src/web/runtime/main.ts");
     const invalid = [...files].filter((file) => {
       const normalized = file.replace(/\\/g, "/");
-      if (!normalized.includes("/src/web/runtime/")) {
+      // The socket transport is shared with the monitor page and framework-free.
+      if (
+        !normalized.includes("/src/web/runtime/") &&
+        !normalized.includes("/src/web/transport/")
+      ) {
         return true;
       }
       return readFileSync(file, "utf8").includes("@tauri-apps");

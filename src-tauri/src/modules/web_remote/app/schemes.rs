@@ -235,7 +235,7 @@ pub(crate) fn parse_scheme_path(path: &str) -> Option<(&str, &str, String)> {
     Some((scheme, session, tail))
 }
 
-pub(crate) async fn handle_scheme(deps: &Deps, request: Request<hyper::body::Incoming>) -> Response<Body> {
+pub(crate) async fn handle_scheme(deps: &Deps, request: Request<crate::modules::web_remote::server::ReqBody>) -> Response<Body> {
     let path = request.uri().path().to_string();
     let Some((scheme, session_id, inner_path)) = parse_scheme_path(&path) else {
         return secure(text(StatusCode::NOT_FOUND, "Unknown scheme route."));
