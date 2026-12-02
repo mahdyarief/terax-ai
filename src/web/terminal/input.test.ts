@@ -63,6 +63,19 @@ describe("browser key encoding", () => {
     ).toBe("\x1b");
   });
 
+  it("matches Ghostty for the phone row's editing keys", () => {
+    for (const [name, code, shiftKey] of [
+      ["shiftTab", "Tab", true],
+      ["backspace", "Backspace", false],
+      ["delete", "Delete", false],
+    ] as const) {
+      expect([
+        ...(encodeKeydown(model, key({ key: code, code, shiftKey })) ?? []),
+      ]).toEqual([...PHONE_KEYS[name]]);
+    }
+    expect([...PHONE_KEYS.interrupt]).toEqual([3]);
+  });
+
   it("encodes Ctrl+C as an interrupt", () => {
     const bytes = encodeKeydown(model, key({ key: "c", code: "KeyC" }), {
       ctrl: true,

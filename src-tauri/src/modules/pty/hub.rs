@@ -29,7 +29,10 @@ use super::wire::{Ack, ResponseBuilder, StreamRequest, MAX_FRAME_PAYLOAD};
 
 /// A held poll is answered with an empty response this often, so a webview
 /// that silently dropped the request recovers and an idle stream proves life.
-pub(super) const KEEPALIVE: Duration = Duration::from_secs(30);
+/// Short because a browser on plain HTTP has six connections per host: when
+/// other Terax tabs hold the rest, a page's invokes wait for this poll to
+/// return, and a 30 s hold made a handoff's ack miss its 10 s deadline.
+pub(super) const KEEPALIVE: Duration = Duration::from_secs(5);
 /// At most this much of one terminal goes into one response. Half the credit
 /// window leaves room to send the next batch while the frontend is still
 /// parsing this one, so a flood pipelines instead of ping-ponging, and several
@@ -1741,13 +1744,18 @@ mod tests {
         queue.set_exit_code(0);
         h.poll(token, &[]);
         assert_eq!(h.frames(), [(1, "sync".to_string())]);
-        // The frontend re-polls but never acknowledges.
+        // The frontend re-polls, after each keepalive too, but never
+        // acknowledges: nothing but keepalives until the drain deadline.
         h.poll(token, &[]);
-        let next = h.step().expect("the exit deadline is a timer");
-        assert!(next > h.now + Duration::from_secs(29));
-        assert!(next < h.now + KEEPALIVE);
-        h.advance(Duration::from_secs(29) + ms(500));
-        assert!(h.responses().is_empty());
+        let start = h.now;
+        while h.now - start < Duration::from_secs(29) + ms(500) {
+            h.advance(ms(500));
+            let replies = h.responses();
+            assert!(replies.iter().all(|(_, body)| body.is_empty()), "only keepalives");
+            if !replies.is_empty() {
+                h.poll(token, &[]);
+            }
+        }
         h.advance(ms(1500));
         assert_eq!(h.frames(), [(1, "exit -1".to_string())]);
         assert!(queue.summary().timed_out);
@@ -1967,7 +1975,7 @@ mod tests {
 
     #[test]
     fn a_short_burst_after_idle_on_a_focused_terminal_waits_one_interactive_tick() {
-        for idle in [ms(41), ms(100), ms(1000), Duration::from_secs(25)] {
+        for idle in [ms(41), ms(100), ms(1000), KEEPALIVE - ms(100)] {
             assert_eq!(
                 burst_latency(PresentationClass::Focused, idle),
                 INTERACTIVE_COALESCE,

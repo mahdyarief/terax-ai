@@ -14,7 +14,9 @@ type Listen = (
  */
 export function createAttachWaiter({
   listen,
-  timeoutMs = 10000,
+  // A browser target's invokes can each wait one poll keepalive (5 s) for a
+  // free connection, and attaching takes a few; under the requester's 30 s.
+  timeoutMs = 20000,
 }: {
   listen: Listen;
   timeoutMs?: number;

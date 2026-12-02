@@ -47,7 +47,12 @@ export function encodeKeydown(
 export const PHONE_KEYS = {
   escape: encoder.encode("\x1b"),
   tab: encoder.encode("\t"),
+  shiftTab: encoder.encode("\x1b[Z"),
+  interrupt: encoder.encode("\x03"),
   enter: encoder.encode("\r"),
+  space: encoder.encode(" "),
+  backspace: encoder.encode("\x7f"),
+  delete: encoder.encode("\x1b[3~"),
   up: encoder.encode("\x1b[A"),
   down: encoder.encode("\x1b[B"),
   right: encoder.encode("\x1b[C"),

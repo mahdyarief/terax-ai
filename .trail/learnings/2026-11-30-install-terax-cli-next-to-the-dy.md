@@ -3,7 +3,7 @@ title: "Install terax-cli next to the app binary; never cap the remote service's
 author: Dy
 date: 2026-11-30
 branch: dydev
-cost: { minutes: 138, tokens: 742556 }
+cost: { minutes: 188, tokens: 1052718 }
 id: l-c58e3c3f
 scope: repo
 status: active
@@ -28,6 +28,8 @@ touches:
 - `tauri.conf.json` sets `dangerousDisableAssetCspModification: ["style-src"]`, so the style policy the desktop app gets is the one written in `csp` (`'self' 'unsafe-inline'`).
 - Why: when `index.html` has an inline `<style>` (the boot screen, added 2026-11-30), Tauri adds a nonce and hashes to `style-src`. A browser ignores `'unsafe-inline'` once a nonce or hash is present, so every style injected at run time and every `style="…"` attribute in injected HTML is refused.
 - What the user saw on Windows (0.9.8-dy and 0.9.9-dy): in Raw and Split the editor text touched both edges and could not be scrolled, and Mermaid diagrams were very large with unclear arrows.
+- The PTY hub answers a held poll with a keepalive every 5 s (was 30 s), the source of a handoff waits 20 s for the target's ack (was 10 s), and a hidden /monitor tab closes its /api/tabs stream as well as its terminal stream.
+- Why: the production log of a "move here" to a phone (2026-12-02 01:09) showed the target's attach finishing at 30213 ms while the source rolled back at about 11 s. Over plain HTTP a browser has six connections per host across all tabs; /monitor tabs hold theirs for good (SSE), /app holds its callbacks SSE plus the output poll, so the page's invokes waited for the poll's 30 s keepalive.
 
 ## Tried and ruled out
 - "Needs cargo-zigbuild/zig/musl to get the CLI": wrong, that is terax-agent (SSH remote agent), unrelated.
@@ -36,6 +38,7 @@ touches:
 - `loginctl terminate-session` on closing SSH sessions had no effect; SIGTERM to the Xvfb PIDs worked.
 - Looking for the cause in word wrap, the opaque gutter, touch handlers and flex heights. The web remote (`/app`) has its own policy and never showed the fault, so every probe in a browser passed.
 - Blaming the build move from the local machine to GitHub: both use the same config and lockfile.
+- A shorter keepalive alone: on Terax Dev with two visible extra /monitor tabs the target still needed about 10-15 s (several invokes, each waiting up to one keepalive), past the old 10 s ack.
 
 ## Watch out
 - On aspirexc, Xvfb :99 belongs to orca.service and the terax-remote one is whichever xvfb-run -a picked. Never kill Xvfb by display range.
@@ -53,3 +56,7 @@ In the code:
 - Not checked on a real Windows install when this was written.
 
 In the code: `src-tauri/tauri.conf.json` (`app.security`), `index.html` (boot `<style>`), `src/app/tauriCsp.test.ts`; Tauri's `replace_csp_nonce` in `tauri/src/manager/mod.rs`.
+- Measured on Terax Dev: one desktop page moving a space to a second browser with two extra /monitor tabs. Visible tabs: before, the request never arrived in 30 s; after, attached at 15 s with no rollback. Hidden tabs (a phone shows one at a time): attached at 26 ms and the running loop kept printing.
+- Orca avoids this class entirely: one daemon owns the shells, every client only subscribes over one multiplexed WebSocket, and there is no exclusive handoff to roll back. One connection per page is the real fix if this keeps biting.
+
+In the code: `src-tauri/src/modules/pty/hub.rs` (`KEEPALIVE`), `src/modules/spaces/lib/attachWaiter.ts` (`timeoutMs`), `src/web/tabs.ts`.

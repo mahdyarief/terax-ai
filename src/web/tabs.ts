@@ -36,19 +36,36 @@ export function useTabsSnapshot(): {
   const [status, setStatus] = useState<TabsStatus>("connecting");
 
   useEffect(() => {
-    const source = new EventSource("/api/tabs");
-    source.addEventListener("tabs", (event) => {
-      const message = event as MessageEvent<string>;
-      try {
-        setSnapshot(JSON.parse(message.data) as TabSnapshot);
-        setStatus("live");
-      } catch {
-        // A malformed frame is skipped; the next one replaces it.
-      }
-    });
-    source.addEventListener("open", () => setStatus("live"));
-    source.addEventListener("error", () => setStatus("reconnecting"));
-    return () => source.close();
+    let source: EventSource | null = null;
+    const connect = () => {
+      const next = new EventSource("/api/tabs");
+      next.addEventListener("tabs", (event) => {
+        const message = event as MessageEvent<string>;
+        try {
+          setSnapshot(JSON.parse(message.data) as TabSnapshot);
+          setStatus("live");
+        } catch {
+          // A malformed frame is skipped; the next one replaces it.
+        }
+      });
+      next.addEventListener("open", () => setStatus("live"));
+      next.addEventListener("error", () => setStatus("reconnecting"));
+      source = next;
+    };
+    // A browser allows six connections to a plain-HTTP host across all its
+    // tabs; a hidden monitor gives this one back so an /app page can use it.
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        source?.close();
+        source = null;
+      } else if (!source) connect();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (document.visibilityState !== "hidden") connect();
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      source?.close();
+    };
   }, []);
 
   return { snapshot, status };
