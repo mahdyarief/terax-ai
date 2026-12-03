@@ -8,6 +8,20 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
+## 0.9.10-dy — unreleased
+
+### From upstream pull requests
+
+- Terminal: autoscroll stops when the selection is pruned during a drag
+  (#1538).
+- A code fence without a language renders as a block in AI chat and Markdown
+  previews, keeping its lines and spacing (#1473).
+- `pnpm build:cli` finds the built `terax-cli` when `CARGO_TARGET_DIR` or
+  `build.target-dir` moves Cargo's output (#1470).
+- Source Control: `git commit` waits up to 180 s for commit hooks, and a
+  timeout says the hooks did not finish and points at a possible stale
+  `index.lock` (#1370).
+
 ## 0.9.9-dy — 2026-11-30
 
 ### Fixes
