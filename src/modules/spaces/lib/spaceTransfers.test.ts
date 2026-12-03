@@ -45,11 +45,7 @@ describe("useSpaceTransfers", () => {
   });
 
   it("gives a failed bring-back a reason and a Retry that asks again", () => {
-    for (const failure of [
-      "did-not-answer",
-      "rolled-back",
-      "refused",
-    ] as const) {
+    for (const failure of ["did-not-answer", "rolled-back"] as const) {
       const retry = vi.fn();
       const toast = bringBackFailureToast("Work", failure, retry);
       expect(toast.title).toBe("Could not bring Work back");

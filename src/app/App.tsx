@@ -2724,9 +2724,10 @@ export default function App() {
         } catch (e) {
           console.error("[terax] reclaim request failed:", e);
           useSpaceTransfers.getState().end(spaceId);
+          // The host window is gone or never got ready: nobody refused.
           const failure = bringBackFailureToast(
             space.name,
-            "refused",
+            "did-not-answer",
             () => bringBackRef.current(spaceId),
           );
           toast.error(failure.title, {

@@ -54,7 +54,7 @@ export function spaceTransferToastId(spaceId: string): string {
   return `space-transfer-${spaceId}`;
 }
 
-export type BringBackFailure = "did-not-answer" | "rolled-back" | "refused";
+export type BringBackFailure = "did-not-answer" | "rolled-back";
 
 /**
  * The toast a failed bring-back shows: why it stopped and a Retry that asks
@@ -73,8 +73,6 @@ export function bringBackFailureToast(
   const reason: Record<BringBackFailure, string> = {
     "did-not-answer": "Its host window did not answer.",
     "rolled-back": "The move was rolled back.",
-    refused:
-      "Its host window refused the move, maybe to save or close tabs first.",
   };
   return {
     title: `Could not bring ${spaceName} back`,

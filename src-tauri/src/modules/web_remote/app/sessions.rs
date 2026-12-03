@@ -84,15 +84,13 @@ pub trait RelayHost: Send + Sync {
     /// parks nothing, and the ordinary destroy then reaps the terminals.
     fn park_relay(&self, _label: &str) {}
 
-    /// Whether this host has no window anyone can see, so a relay that goes
-    /// away keeps its shells parked for the same device instead of rescuing
-    /// them into `main`.
-    fn parks_on_close(&self) -> bool {
+    /// Whether a revoked device's shells are closed instead of rescued into
+    /// `main`: on a headless host nobody at the machine could close them.
+    fn closes_revoked_shells(&self) -> bool {
         false
     }
 
-    /// Kills a parked set nobody will take (a revoked device, or one that
-    /// stayed away past [`SESSION_IDLE_TIMEOUT`]).
+    /// Kills a parked set nobody will take (a revoked device's).
     fn discard_parked(&self, _label: &str) {}
 
     fn close_relay(&self, label: &str);
@@ -226,7 +224,7 @@ impl RelayHost for AppRelayHost {
         );
     }
 
-    fn parks_on_close(&self) -> bool {
+    fn closes_revoked_shells(&self) -> bool {
         super::super::is_headless()
     }
 
@@ -644,16 +642,13 @@ impl SessionManager {
             .map_err(SessionError::HostFailed)
     }
 
-    /// Disposes of a relay's terminals, then closes it. On a headless host
-    /// nobody can see `main`, so the shells stay parked for the device that
-    /// owned them; on a desktop they are rescued into `main` as before. Never
-    /// called with a `sessions` guard held: it awaits.
+    /// Rescues a relay's terminals into `main`, then closes it. A headless
+    /// host does the same: `main` publishes them, so the monitor lists them,
+    /// any device can bring their space back, and the owner's next `/app`
+    /// reclaims them through `returnTo`. Never called with a `sessions`
+    /// guard held: it awaits.
     pub async fn retire(&self, label: &str) {
         retire_label(self.host.clone(), label).await;
-    }
-
-    pub fn parks_on_close(&self) -> bool {
-        self.host.parks_on_close()
     }
 
     /// The sync form of [`Self::retire_device`], for the revoke commands and
@@ -695,11 +690,11 @@ impl SessionManager {
         retire_labels(self.host.clone(), labels, discard).await;
     }
 
-    /// A revoked device's parked set is closed, not kept: only a headless
-    /// host parks at all, so only there is there anything to discard.
+    /// A revoked device's shells are parked and then closed, not kept: only
+    /// a headless host does this, so only there is there anything to discard.
     fn discard_label(&self, device_id: &str) -> Option<String> {
         self.host
-            .parks_on_close()
+            .closes_revoked_shells()
             .then(|| relay_label(device_id))
     }
 
@@ -756,23 +751,24 @@ impl SessionManager {
     }
 }
 
-/// Disposes of one relay label's terminals, then closes its relay: parked
-/// under its own label on a headless host, rescued into `main` on a desktop.
+/// Rescues one relay label's terminals into `main`, then closes its relay.
 async fn retire_label(host: Arc<dyn RelayHost>, label: &str) {
-    if host.parks_on_close() {
-        host.park_relay(label);
-    } else {
-        host.rescue_relay(label).await;
-    }
+    host.rescue_relay(label).await;
     host.close_relay(label);
 }
 
-/// Retires every label, then closes the parked set `discard` names (a revoked
-/// device's). The discard runs even with no live session, because the device
-/// may have left its shells parked by an earlier disconnect.
+/// Retires every label. With `discard` (a revoked device on a headless host)
+/// the shells are parked instead of rescued, and the parked set is closed;
+/// the discard runs even with no live session, because a reload may have
+/// left the device's shells parked.
 async fn retire_labels(host: Arc<dyn RelayHost>, labels: Vec<String>, discard: Option<String>) {
     for label in labels {
-        retire_label(host.clone(), &label).await;
+        if discard.is_some() {
+            host.park_relay(&label);
+            host.close_relay(&label);
+        } else {
+            retire_label(host.clone(), &label).await;
+        }
     }
     if let Some(label) = discard {
         host.discard_parked(&label);
@@ -801,24 +797,16 @@ pub fn spawn_reaper(
                         pty::expire_parked(&pty_state, &label, DISCONNECT_GRACE);
                         sessions.retire(&label).await;
                     }
-                    // A park whose session is already gone belongs to a device
-                    // that has not come back.
+                    // A park whose session is already gone belongs to a reload
+                    // that never came back: rescue it into main rather than
+                    // leave it parked with nobody to take it.
                     for label in pty::parked_labels(&pty_state) {
                         if sessions.session_for_label(&label).is_some() {
                             continue;
                         }
-                        if sessions.parks_on_close() {
-                            continue; // the TTL sweep below closes it
-                        }
-                        // A desktop promised main would get these; do it now
-                        // rather than leave them parked with nobody to take
-                        // them.
                         if pty::expire_parked(&pty_state, &label, DISCONNECT_GRACE) {
                             sessions.retire(&label).await;
                         }
-                    }
-                    if sessions.parks_on_close() {
-                        pty::expire_parked_after(&pty_state, SESSION_IDLE_TIMEOUT);
                     }
                 }
                 changed = dev_rx.changed() => {
@@ -967,7 +955,7 @@ mod tests {
             self.note(format!("park:{label}"));
         }
 
-        fn parks_on_close(&self) -> bool {
+        fn closes_revoked_shells(&self) -> bool {
             self.headless
         }
 
@@ -1142,7 +1130,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_headless_close_parks_for_the_device_instead_of_rescuing_to_main() {
+    async fn a_headless_close_rescues_into_main_so_every_device_sees_the_shells() {
         let host = Arc::new(FakeHost {
             headless: true,
             ..Default::default()
@@ -1161,11 +1149,10 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "park:remote-dev-a",
+                "rescue:remote-dev-a",
                 "close:remote-dev-a",
             ]
         );
-        assert!(host.rescued.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

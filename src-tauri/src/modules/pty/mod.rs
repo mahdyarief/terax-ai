@@ -1028,19 +1028,6 @@ fn reclaim_attaching_parks(state: &PtyState, label: &str) {
     }
 }
 
-/// True while a terminal is attached under a parked handoff: the page took the
-/// set and is using it, with only the commit outstanding.
-fn attached_to(state: &PtyState, handoff: u64) -> bool {
-    state.sessions.read().unwrap().values().any(|session| {
-        let attachment = session.attachment.read().unwrap();
-        attachment.handoff_id() == Some(handoff)
-            && matches!(
-                attachment.phase(),
-                attachment::AttachmentPhase::Attaching | attachment::AttachmentPhase::Attached
-            )
-    })
-}
-
 /// Returns a set nobody took to its label `grace` after it was parked, so the
 /// ordinary retire path can rescue or close it exactly as before.
 pub(crate) fn expire_parked(state: &PtyState, label: &str, grace: Duration) -> bool {
@@ -1088,32 +1075,6 @@ pub(crate) fn close_parked(state: &PtyState, label: &str) -> usize {
         parked.handoff
     );
     closed
-}
-
-/// Closes every parked set older than `ttl` and returns their labels. On a
-/// headless host nobody else will ever claim the shells, so they must end
-/// here instead of waiting for the process to exit.
-pub(crate) fn expire_parked_after(state: &PtyState, ttl: Duration) -> Vec<String> {
-    let candidates: Vec<(String, u64)> = state
-        .parked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, set)| set.at.elapsed() >= ttl)
-        .map(|(label, set)| (label.clone(), set.handoff))
-        .collect();
-    // A set the page took and attached is in service again, waiting only for
-    // the commit that clears it: closing it would kill live shells. If the
-    // page never commits, the session idle timeout parks it afresh.
-    let stale: Vec<String> = candidates
-        .into_iter()
-        .filter(|(_, handoff)| !attached_to(state, *handoff))
-        .map(|(label, _)| label)
-        .collect();
-    for label in &stale {
-        close_parked(state, label);
-    }
-    stale
 }
 
 /// Returns a rescue's frozen terminals to their relay. The replays are not
@@ -1839,26 +1800,6 @@ mod tests {
         assert_eq!(&*one.host(), "remote-x");
         assert!(take_parked(&state, "remote-x").is_none());
         assert_eq!(rescue_prepare(&state, "remote-x", "main", 11).len(), 1);
-    }
-
-    #[test]
-    fn a_park_that_outlives_its_device_is_closed_and_its_shells_reaped() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-
-        assert!(expire_parked_after(&state, Duration::from_secs(60)).is_empty(),
-            "inside the TTL the set waits for the device");
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-
-        assert_eq!(expire_parked_after(&state, Duration::ZERO), vec!["remote-x"]);
-        assert!(state.sessions.read().unwrap().get(&1).is_none());
-        assert!(one.queue_closed());
-        assert!(take_parked(&state, "remote-x").is_none());
-        assert!(parked_labels(&state).is_empty());
     }
 
     #[test]
