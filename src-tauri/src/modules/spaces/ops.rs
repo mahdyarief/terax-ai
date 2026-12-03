@@ -9,7 +9,7 @@
 //! position is stable for the tree the caller is looking at.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::Document;
 
@@ -20,7 +20,7 @@ const ACTIVE_TAB_INDEX: &str = "activeTabIndex";
 /// list it, and the file never carries it.
 const LOCAL: &str = "local";
 
-const KNOWN_KINDS: [&str; 7] = [
+const KNOWN_KINDS: [&str; 8] = [
     "terminal",
     "editor",
     "preview",
@@ -28,15 +28,22 @@ const KNOWN_KINDS: [&str; 7] = [
     "git-diff",
     "git-history",
     "git-commit-file",
+    // Its proposed content lives only in the window, so only as `local`.
+    "ai-diff",
 ];
+
+/// Kinds that never exist outside the window that made them.
+const LOCAL_ONLY_KINDS: [&str; 1] = ["ai-diff"];
 
 /// What a view asks for. One op is one intent; the process answers with the
 /// whole new state, so the caller has nothing to merge.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum TabOp {
-    /// A serialized tab (`SerializedTab` in the frontend). Its `id` is
-    /// ignored: the process mints one and returns it.
+    /// A serialized tab (`SerializedTab` in the frontend). Its `id` is kept
+    /// when no tab holds it (a window renders the tab under an id from its own
+    /// reserved block before the op lands); otherwise the process mints one.
+    /// The id used is returned either way.
     Open {
         tab: Value,
         /// Whether the new tab becomes the space's active tab. A tab opened in
@@ -85,6 +92,26 @@ pub enum TabOp {
         tab_id: u32,
         path: Vec<usize>,
         sizes: Vec<Value>,
+    },
+    /// What a pane's window learned after the tab was opened: the shell it
+    /// started (the monitor and a rescue find panes by it) and the folder the
+    /// shell moved to. Absent fields are left as they are.
+    SetLeaf {
+        tab_id: u32,
+        leaf: usize,
+        #[serde(default)]
+        pty_id: Option<u32>,
+        #[serde(default)]
+        pty_instance: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    /// The few fields of a tab a window changes in place: `path` (a file was
+    /// renamed), `preview` (a preview tab was pinned), `kind` between `editor`
+    /// and `markdown`, and `local` (an editor became dirty or clean).
+    Patch {
+        tab_id: u32,
+        fields: Map<String, Value>,
     },
 }
 
@@ -196,7 +223,15 @@ pub fn apply(
     match op {
         TabOp::Open { mut tab, activate } => {
             check_new_tab(&tab)?;
-            let id = unique_tab_id(doc, mint);
+            let asked = tab
+                .get("id")
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+                .filter(|id| *id != 0);
+            let id = match asked {
+                Some(id) if !doc.has_tab_id(id) => id,
+                _ => unique_tab_id(doc, mint),
+            };
             match tab.as_object_mut() {
                 Some(object) => {
                     object.insert("id".into(), Value::from(id));
@@ -289,6 +324,20 @@ pub fn apply(
             let state = doc.state_mut(space_id).expect("created above");
             resize(state, tab_id, &path, sizes)?;
         }
+        TabOp::SetLeaf {
+            tab_id,
+            leaf,
+            pty_id,
+            pty_instance,
+            cwd,
+        } => {
+            let state = doc.state_mut(space_id).expect("created above");
+            set_leaf(state, tab_id, leaf, pty_id, pty_instance, cwd)?;
+        }
+        TabOp::Patch { tab_id, fields } => {
+            let state = doc.state_mut(space_id).expect("created above");
+            patch(state, tab_id, fields)?;
+        }
     }
     let state = doc
         .state_cloned(space_id)
@@ -317,6 +366,9 @@ fn check_new_tab(tab: &Value) -> Result<(), ApplyError> {
         if !local.is_boolean() {
             return Err(refused("`local` must be a boolean"));
         }
+    }
+    if LOCAL_ONLY_KINDS.contains(&kind) && tab.get(LOCAL).and_then(Value::as_bool) != Some(true) {
+        return Err(refused(format!("a {kind} tab is local to its window")));
     }
     Ok(())
 }
@@ -511,6 +563,82 @@ fn resize(
     Ok(())
 }
 
+fn set_leaf(
+    state: &mut Value,
+    tab_id: u32,
+    leaf: usize,
+    pty_id: Option<u32>,
+    pty_instance: Option<String>,
+    cwd: Option<String>,
+) -> Result<(), ApplyError> {
+    if pty_id.is_none() && pty_instance.is_none() && cwd.is_none() {
+        return Err(refused("a pane update names nothing to change"));
+    }
+    let tab = with_tab(state, tab_id, "updating a pane in")?;
+    let tree = tab
+        .get_mut("tree")
+        .ok_or_else(|| refused("a terminal tab needs a pane"))?;
+    let leaves = leaf_count(tree);
+    let node = leaf_at_mut(tree, leaf, &mut 0).ok_or_else(|| {
+        refused(format!("the tab has {leaves} pane(s), not {}", leaf + 1))
+    })?;
+    if let Some(pty_id) = pty_id {
+        node["ptyId"] = Value::from(pty_id);
+    }
+    if let Some(instance) = pty_instance {
+        node["ptyInstance"] = Value::from(instance);
+    }
+    if let Some(cwd) = cwd {
+        node["cwd"] = Value::from(cwd);
+    }
+    Ok(())
+}
+
+/// Checks every field before writing any, so a refused patch changes nothing.
+fn patch(state: &mut Value, tab_id: u32, fields: Map<String, Value>) -> Result<(), ApplyError> {
+    if fields.is_empty() {
+        return Err(refused("a patch names nothing to change"));
+    }
+    let index = position(tabs_of(state), tab_id)
+        .ok_or_else(|| refused(format!("no tab {tab_id} in this space")))?;
+    let kind = tabs_of(state)[index]
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    for (key, value) in &fields {
+        match key.as_str() {
+            "path" if !value.is_string() => return Err(refused("`path` is a string")),
+            "path" if !matches!(kind.as_str(), "editor" | "markdown" | "git-diff" | "ai-diff") => {
+                return Err(refused(format!("a {kind} tab has no path")));
+            }
+            "preview" if !value.is_boolean() => return Err(refused("`preview` is a boolean")),
+            "preview" if !matches!(kind.as_str(), "editor" | "git-diff") => {
+                return Err(refused(format!("a {kind} tab is never a preview")));
+            }
+            "kind" => {
+                let to = value.as_str().unwrap_or_default();
+                if !matches!(kind.as_str(), "editor" | "markdown")
+                    || !matches!(to, "editor" | "markdown")
+                {
+                    return Err(refused("only an editor and a markdown view trade kinds"));
+                }
+            }
+            LOCAL if !value.is_boolean() => return Err(refused("`local` must be a boolean")),
+            LOCAL if value == &Value::Bool(false) && LOCAL_ONLY_KINDS.contains(&kind.as_str()) => {
+                return Err(refused(format!("a {kind} tab is local to its window")));
+            }
+            "path" | "preview" | LOCAL => {}
+            other => return Err(refused(format!("`{other}` is not a field a view patches"))),
+        }
+    }
+    let tab = &mut tabs_mut(state)?[index];
+    for (key, value) in fields {
+        tab[key.as_str()] = value;
+    }
+    Ok(())
+}
+
 fn leaf_count(node: &Value) -> usize {
     match node.get("kind").and_then(Value::as_str) {
         Some("leaf") => 1,
@@ -614,6 +742,47 @@ fn split_leaf(node: &mut Value, target: usize, seen: &mut usize, dir: &str) -> b
             true
         }
         Some("split") => {
+            let same_dir = node.get("dir").and_then(Value::as_str) == Some(dir);
+            let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else {
+                return false;
+            };
+            if same_dir {
+                // Splitting a direct child the way its parent already runs adds
+                // a sibling, as the window's `splitLeaf` does, so both trees
+                // keep the same shape.
+                let mut at = *seen;
+                for index in 0..children.len() {
+                    let kind = children[index].get("kind").and_then(Value::as_str);
+                    if kind == Some("leaf") {
+                        if at == target {
+                            let was_active =
+                                children[index].get("active").and_then(Value::as_bool) == Some(true);
+                            let mut sibling = children[index].clone();
+                            if let Some(object) = sibling.as_object_mut() {
+                                object.remove("ptyId");
+                                object.remove("ptyInstance");
+                                object.remove("ptyAttachment");
+                                object.remove("active");
+                            }
+                            if was_active {
+                                if let Some(object) = children[index].as_object_mut() {
+                                    object.remove("active");
+                                }
+                                sibling["active"] = Value::Bool(true);
+                            }
+                            children.insert(index + 1, sibling);
+                            if let Some(object) = node.as_object_mut() {
+                                object.remove("sizes");
+                            }
+                            *seen = at + 1;
+                            return true;
+                        }
+                        at += 1;
+                    } else {
+                        at += leaf_count(&children[index]);
+                    }
+                }
+            }
             let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else {
                 return false;
             };
@@ -771,7 +940,7 @@ mod tests {
             TabOp::Open {
                 tab: json!({
                     "kind": "terminal",
-                    "id": 999,
+                    "id": 5,
                     "tree": { "kind": "leaf", "cwd": "/tmp/a" }
                 }),
                 activate: None,
@@ -779,7 +948,7 @@ mod tests {
             &mut minting(1000),
         )
         .unwrap();
-        assert_eq!(applied.tab_id, Some(1000), "the caller's id is not used");
+        assert_eq!(applied.tab_id, Some(1000), "an id another tab holds is not used");
         assert_eq!(applied.active_tab_index, 3, "a new tab becomes active");
         let tabs = tabs_of(&applied.state);
         assert_eq!(tabs.len(), 4);
@@ -1213,5 +1382,209 @@ mod tests {
         assert_eq!(tabs.len(), 3);
         assert!(tabs.iter().all(|tab| tab["local"].is_null()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_open_keeps_a_free_caller_id_and_mints_over_a_clash() {
+        let mut document = doc();
+        // A window's ids come from its own reserved block, so the id it already
+        // rendered the tab under is the one the store keeps.
+        let applied = apply(
+            &mut document,
+            "s1",
+            TabOp::Open {
+                tab: json!({ "kind": "editor", "id": 999, "path": "/tmp/a/x.rs" }),
+                activate: Some(false),
+            },
+            &mut minting(1000),
+        )
+        .unwrap();
+        assert_eq!(applied.tab_id, Some(999));
+        // An id another tab holds is never reused.
+        let applied = apply(
+            &mut document,
+            "s2",
+            TabOp::Open {
+                tab: json!({ "kind": "editor", "id": 5, "path": "/tmp/b/y.rs" }),
+                activate: None,
+            },
+            &mut minting(1000),
+        )
+        .unwrap();
+        assert_eq!(applied.tab_id, Some(1000));
+        assert_eq!(tab_of(&document, "s1", 5)["kind"], "terminal");
+    }
+
+    #[test]
+    fn a_set_leaf_records_the_shell_and_folder_of_one_pane() {
+        let mut document = doc();
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeaf {
+                tab_id: 7,
+                leaf: 1,
+                pty_id: Some(42),
+                pty_instance: Some("inst-1".into()),
+                cwd: Some("/tmp/a/src".into()),
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert_eq!(tree["children"][1]["ptyId"], 42);
+        assert_eq!(tree["children"][1]["ptyInstance"], "inst-1");
+        assert_eq!(tree["children"][1]["cwd"], "/tmp/a/src");
+        assert!(tree["children"][0]["ptyId"].is_null(), "the other pane is untouched");
+
+        // Only the fields given change.
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeaf {
+                tab_id: 7,
+                leaf: 1,
+                pty_id: None,
+                pty_instance: None,
+                cwd: Some("/tmp".into()),
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert_eq!(tree["children"][1]["ptyId"], 42);
+        assert_eq!(tree["children"][1]["cwd"], "/tmp");
+    }
+
+    #[test]
+    fn a_set_leaf_that_names_nothing_real_is_refused() {
+        let mut document = doc();
+        let before = state(&document, "s1");
+        for op in [
+            TabOp::SetLeaf { tab_id: 7, leaf: 2, pty_id: Some(1), pty_instance: None, cwd: None },
+            TabOp::SetLeaf { tab_id: 6, leaf: 0, pty_id: Some(1), pty_instance: None, cwd: None },
+            TabOp::SetLeaf { tab_id: 5, leaf: 0, pty_id: None, pty_instance: None, cwd: None },
+        ] {
+            let error = apply(&mut document, "s1", op.clone(), &mut minting(1)).unwrap_err();
+            assert!(matches!(error, ApplyError::Refused { .. }), "{op:?}");
+        }
+        assert_eq!(state(&document, "s1"), before);
+    }
+
+    #[test]
+    fn a_patch_changes_only_the_fields_a_view_may_change() {
+        let mut document = doc();
+        let mut fields = Map::new();
+        fields.insert("path".into(), json!("/tmp/a/lib.rs"));
+        fields.insert("preview".into(), json!(true));
+        fields.insert("local".into(), json!(true));
+        apply(&mut document, "s1", TabOp::Patch { tab_id: 6, fields }, &mut minting(1)).unwrap();
+        let tab = tab_of(&document, "s1", 6);
+        assert_eq!(tab["path"], "/tmp/a/lib.rs");
+        assert_eq!(tab["preview"], true);
+        assert_eq!(tab["local"], true);
+
+        // A markdown preview becomes an editor and back; nothing else does.
+        let mut fields = Map::new();
+        fields.insert("kind".into(), json!("markdown"));
+        apply(&mut document, "s1", TabOp::Patch { tab_id: 6, fields }, &mut minting(1)).unwrap();
+        assert_eq!(tab_of(&document, "s1", 6)["kind"], "markdown");
+
+        let before = state(&document, "s1");
+        for (tab_id, key, value) in [
+            (6, "kind", json!("terminal")),
+            (5, "kind", json!("editor")),
+            (6, "id", json!(1)),
+            (6, "tree", json!({ "kind": "leaf" })),
+            (6, "path", json!(3)),
+            (6, "local", json!("yes")),
+            (9, "path", json!("/tmp")),
+        ] {
+            let mut fields = Map::new();
+            fields.insert(key.into(), value.clone());
+            let error = apply(&mut document, "s1", TabOp::Patch { tab_id, fields }, &mut minting(1))
+                .unwrap_err();
+            assert!(matches!(error, ApplyError::Refused { .. }), "{tab_id} {key}={value}");
+        }
+        let error = apply(
+            &mut document,
+            "s1",
+            TabOp::Patch { tab_id: 6, fields: Map::new() },
+            &mut minting(1),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ApplyError::Refused { .. }), "an empty patch says nothing");
+        assert_eq!(state(&document, "s1"), before);
+    }
+
+    #[test]
+    fn an_ai_diff_is_accepted_only_as_a_local_tab() {
+        let mut document = doc();
+        let diff = json!({ "kind": "ai-diff", "title": "x (AI diff)", "path": "/tmp/a/x" });
+        let error = apply(
+            &mut document,
+            "s1",
+            TabOp::Open { tab: diff.clone(), activate: None },
+            &mut minting(1000),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ApplyError::Refused { .. }), "its content lives in the window");
+
+        let mut local = diff;
+        local["local"] = json!(true);
+        let applied = apply(
+            &mut document,
+            "s1",
+            TabOp::Open { tab: local, activate: None },
+            &mut minting(1000),
+        )
+        .unwrap();
+        let id = applied.tab_id.unwrap();
+        let mut fields = Map::new();
+        fields.insert("local".into(), json!(false));
+        let error = apply(
+            &mut document,
+            "s1",
+            TabOp::Patch { tab_id: id, fields },
+            &mut minting(1),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ApplyError::Refused { .. }));
+    }
+
+    #[test]
+    fn a_second_split_the_same_way_adds_a_sibling_like_the_window_does() {
+        let mut document = doc();
+        // Tab 7 is a row of two; splitting its first pane in a row again gives
+        // a row of three, not a row inside a row, which is the tree the window
+        // builds (`splitLeaf` in panes.ts).
+        apply(
+            &mut document,
+            "s1",
+            TabOp::Split { tab_id: 7, leaf: 0, dir: "row".into() },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert_eq!(tree["kind"], "split");
+        let children = tree["children"].as_array().unwrap();
+        assert_eq!(children.len(), 3);
+        assert!(children.iter().all(|child| child["kind"] == "leaf"));
+        assert!(tree["sizes"].is_null(), "an added sibling makes the row even");
+        assert!(children[0]["active"].is_null());
+        assert_eq!(children[1]["active"], true, "the new pane takes the focus");
+
+        // The other way still nests.
+        apply(
+            &mut document,
+            "s1",
+            TabOp::Split { tab_id: 7, leaf: 0, dir: "col".into() },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert_eq!(tree["children"][0]["kind"], "split");
+        assert_eq!(tree["children"][0]["dir"], "col");
+        assert_eq!(leaf_count(&tree), 4);
     }
 }

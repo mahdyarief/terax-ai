@@ -2,7 +2,8 @@
 
 Status: 2c.1 is implemented (`spaces/mod.rs` + `spaces/ops.rs`, commit
 `feat(spaces): tab mutations the process applies, with one version per
-space`). 2c.2 and 2c.3 are still proposed. The section below says what was
+space`), with the amendment below (`SetLeaf`, `Patch`, local `ai-diff`).
+2c.2 and 2c.3 are still proposed. The section below says what was
 built and where it differs from the sketch this note started as.
 
 Phase 2b made the process the only *reader* of a space's layout: the monitor
@@ -28,6 +29,9 @@ pub enum TabOp {
     Activate { tab_id: u32, leaf: Option<usize> },
     MoveToSpace { tab_id: u32, to_space: String, index: Option<usize> },
     Resize { tab_id: u32, path: Vec<usize>, sizes: Vec<Value> },  // added; see below
+    SetLeaf { tab_id: u32, leaf: usize, pty_id: Option<u32>,      // amendment
+              pty_instance: Option<String>, cwd: Option<String> },
+    Patch { tab_id: u32, fields: Map<String, Value> },            // amendment
 }
 
 pub struct Applied {
@@ -55,6 +59,38 @@ Two corrections to the sketch, both from building it:
   Once 2c.3 deletes `useSpacePersistence`, a window that only resizes locally
   would lose the drag on reload, so `Resize { path, sizes }` (path = child
   indices from the tab's root) is part of 2c.1 rather than a later addition.
+
+### Amendment (user-approved 2026-12-03)
+
+Checking 2c.2 against the code showed that the first op set could not replace
+`useSpacePersistence`: that hook was the only writer of facts a window learns
+*after* a tab opens, and two of them other parts of the app depend on.
+
+- **`SetLeaf { tab_id, leaf, pty_id?, pty_instance?, cwd? }`.** A shell starts
+  when its pane mounts, after `Open`. The monitor finds a pane's live shell
+  only through the leaf's stored `ptyId` (`web_remote/snapshot.rs`), and
+  `planRescue` matches frozen shells by it; the folder after a `cd` is what a
+  restore reopens. Absent fields are left as they are; naming none is refused.
+- **`Patch { tab_id, fields }`**, limited to `path` (a renamed file),
+  `preview` (a pinned preview tab), `kind` between `editor` and `markdown`
+  (a markdown view that opens its source) and `local` (an editor that became
+  dirty or clean). Any other key, or a value of the wrong type, refuses the
+  whole patch. Close + Open could express some of these, but it changes the
+  tab's id, and the monitor names tabs by id.
+- **`ai-diff` is a known kind only with `local: true`**: its proposed content
+  exists only in the window, so it can be listed but never restored, and a
+  patch to `local: false` is refused.
+
+Two smaller changes came out of the same check:
+
+- **`Open` keeps the caller's id when no tab holds it.** A window renders a
+  new tab under an id from its own reserved block (2b.2) the moment the user
+  asks for it, and some 25 callers use that id synchronously (agent launches,
+  file opens). An id another tab already holds is still minted fresh, and the
+  id used is returned either way.
+- **A split along the parent's own direction adds a sibling**, as the window's
+  `splitLeaf` does, instead of nesting a new split. Otherwise the store's tree
+  and the window's would differ in shape after the second split.
 
 Ids: the process mints tab ids (`next_tab_id`, Phase 2b) and returns them in
 `Applied`. Leaf ids stay window-local, so `useTabs` keeps `allocId` for leaves
