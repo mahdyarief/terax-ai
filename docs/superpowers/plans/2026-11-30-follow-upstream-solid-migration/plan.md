@@ -50,6 +50,17 @@ No port work. The goal is a small, well-described gap on the day 0.10 lands.
 
 **Phase 0 ends when** upstream merges #1550 into `main` or tags 0.10.0.
 
+**Progress (2026-12-03):**
+- **0.1 done:** `docs/contributing/dy-features.md`, 66 rows against dydev `b447a27d`. The Use column is `?` everywhere until the user marks it. Refresh it after the independent-terminals plan lands.
+- **0.4:** #1542 to #1550 are still drafts (last updated 2026-11-29); `migration/v0.10` is unchanged at `2e1a7f79`; upstream `main` gained only two Dependabot bumps (`7b41a52d`).
+- **0.5 done (Linux x86_64, this dev box):** `migration/v0.10` builds. Worktree `/home/dy/code/terax-next-spike` (detached at `2e1a7f79`, its own `src-tauri/target`); nothing installed.
+  - Native VT inputs come from `python3 scripts/provision-native-vt.py`: Zig 0.17.1 and libghostty-vt 1.0.2 sources plus deps into `.tools/` (502 MB). It needs Python 3.12+ and `minisign` on `PATH` (not packaged here; the official 0.12 binary in `.tools/bin` worked). Both archives are checked by sha256 and minisign signature.
+  - `terax-vt-sys/build.rs` unpacks the deps with the system `tar`, then builds libghostty-vt with Zig and links it statically (no extra runtime library).
+  - Times on this box: `pnpm install` 50 s, `cargo check --locked` 151 s, `pnpm tauri build --no-bundle` 415 s. Target dir 5.8 GB, `node_modules` 750 MB. Output: `terax` 26 MB, `terax-cli` 0.5 MB.
+  - The branch's identifier is still `app.crynta.terax`, the same as dy's production app. The phase 1 spike must give `dy-next` its own identifier before running it, or it shares settings and `terax-spaces.json` with production.
+  - Agent environments only: GNU tar 1.35 fails with "Function not implemented" under the agent's inherited seccomp filter, so the spike used a Python stand-in for `tar` in `.tools/bin`. A normal shell does not need it.
+  - Not done: running the built app (that is phase 1).
+
 ### Phase 1: spike on upstream 0.10 (2 days, the day it lands)
 Branch `dy-next` from the upstream tag. No dy code yet. Answer, with evidence:
 1. Does it build and run on aspirexc under `xvfb-run`, as Terax Dev, on its own port?
