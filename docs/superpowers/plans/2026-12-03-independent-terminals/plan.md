@@ -53,6 +53,8 @@ Approach: reuse the relay rescue, which is already generic over the label (`AppR
 
 **Done when:** closing a desktop space window with a running `top` and a busy agent shows the same processes, scrollback and blocks in main within a second, and the monitor never loses the tabs. App quit still kills everything.
 
+**Verified in the app:** no. The tests and the docs are in; nobody has closed a `space-*` window under Terax Dev and watched the `top` arrive in main. The log does show a relay's close rescuing into main (`a headless close rescues into main…` covers the same code path), but that is the relay label, not a `space-*` window.
+
 **Deletes:** nothing yet; this phase makes every window-loss path the same path.
 
 ## Phase 2: the tab list moves into Rust
@@ -81,6 +83,8 @@ The process becomes the single writer and source of truth for spaces and their t
 - [ ] **Task 2c.3: delete per-window persistence.** `useSpacePersistence` goes away: the store already holds the layout, so nothing is lost when a window dies.
 
 **Done when:** killing a window process (not closing it) loses no layout; the monitor lists every tab of every space with or without windows; two windows never disagree about a space's tabs.
+
+**Verified in the app (2b, 2026-12-03, Terax Dev on :7690):** the monitor listed 41 spaces / 77 tabs, all named by the shells' own OSC titles and with their live PTY ids, while `publishTabs.ts` no longer exists in the build — so the list could only come from the store. A space pointed at a label no window has (`space-parked`) still listed its tab, and closing that tab from the monitor removed it from the monitor *and* from `terax-spaces.json` with no window involved. New tab on main's `Default` returned a minted id (`16777272`), the window rendered it, and the store then held that id with the spawned PTY (`44`). New tab on the window-less space was refused with 404 (no window can render it — see 2b.3). Not checked: a second desktop window reserving its own id block (there is no way to open one without driving the app's own UI).
 
 **Deletes:** `publishTabs.ts`, `useSpacePersistence.ts`, the window-scoped tab id handling in `tabs.rs`/`RemoteApp.tsx`.
 
