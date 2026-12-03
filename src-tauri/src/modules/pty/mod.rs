@@ -1077,6 +1077,19 @@ pub(crate) fn close_parked(state: &PtyState, label: &str) -> usize {
     closed
 }
 
+/// Kills a rescue's frozen terminals when nobody adopted them and the window
+/// they came from is already gone: there is nothing left to attach them to, so
+/// they die exactly as an ordinary window destroy would have killed them.
+pub(crate) fn close_frozen(state: &PtyState, handoff: u64, ids: &[u32]) {
+    state.rescues.lock().unwrap().remove(&handoff);
+    state.handoffs.lock().unwrap().remove(&handoff);
+    for id in ids {
+        if let Some(session) = state.take(*id) {
+            reap(*id, session, "rescue failed for a closed window");
+        }
+    }
+}
+
 /// Returns a rescue's frozen terminals to their relay. The replays are not
 /// needed: the relay is about to close, so only the process must survive.
 pub(crate) fn rescue_rollback(state: &PtyState, handoff: u64, ids: &[u32]) {
@@ -1657,6 +1670,48 @@ mod tests {
         if let Some(session) = state.take(2) {
             reap(2, session, "test cleanup");
         }
+    }
+
+    #[test]
+    fn destroying_a_space_window_keeps_the_shells_it_froze_for_main() {
+        let state = Arc::new(PtyState::default());
+        let session = open(&state, 1, "space-a");
+        let frozen = rescue_prepare(&state, "space-a", "main", 41);
+        assert_eq!(frozen.len(), 1, "the window's shell is frozen for main");
+        // The Destroyed hook runs the rescue before this cleanup, exactly as
+        // the relay path does, so the window's own destroy spares them.
+        assert_eq!(
+            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(!session.queue_closed());
+        let _ = cleanup_webview(&state, "space-a", CleanupReason::AppShutdown);
+        wait_for("shutdown to reap the rescued session", || {
+            !state.sessions.read().unwrap().contains_key(&1)
+        });
+    }
+
+    #[test]
+    fn a_rescue_nobody_adopted_dies_with_the_closed_window() {
+        let state = Arc::new(PtyState::default());
+        let session = open(&state, 1, "space-a");
+        let frozen = rescue_prepare(&state, "space-a", "main", 42);
+        assert_eq!(frozen.len(), 1);
+        assert_eq!(
+            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
+            0
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        // No main answered in time: the shells die as a plain destroy would
+        // have killed them, instead of running invisibly forever.
+        close_frozen(
+            &state,
+            42,
+            &frozen.iter().map(|entry| entry.pty_id).collect::<Vec<_>>(),
+        );
+        assert!(state.sessions.read().unwrap().get(&1).is_none());
+        wait_for("the shell to be killed", || session.queue_closed());
     }
 
     #[test]

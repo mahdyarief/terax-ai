@@ -163,54 +163,10 @@ impl RelayHost for AppRelayHost {
         label: &'a str,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            // Nobody can adopt the terminals without a main window.
-            if self.0.get_webview_window("main").is_none() {
+            let Some(request) = begin_rescue(&self.0, label) else {
                 return;
-            }
-            let handoff = next_rescue_handoff();
-            let frozen = {
-                let state = self.0.state::<pty::PtyState>();
-                pty::rescue_prepare(&state, label, "main", handoff)
             };
-            let checkpoints: Vec<serde_json::Value> = frozen
-                .iter()
-                .map(pty::to_checkpoint_payload)
-                .map(|checkpoint| serde_json::to_value(checkpoint).unwrap_or_default())
-                .collect();
-            let waiters = self.0.state::<RescueWaiters>();
-            // Register before emitting: main answers as soon as it has adopted
-            // the tabs, and an answer for an unknown id would be dropped.
-            let rx = waiters.register(handoff);
-            let payload = serde_json::json!({
-                "fromWindow": label,
-                "handoffId": handoff.to_string(),
-                "checkpoints": checkpoints,
-            });
-            if let Err(error) = self.0.emit_to("main", "spaces:rescue", payload) {
-                let reason = error.to_string();
-                log::warn!("rescue emit failed label={label}: {reason}");
-                fail_rescue(&self.0, label, handoff, &frozen, &reason);
-                return;
-            }
-            let outcome = tokio::time::timeout(RESCUE_TIMEOUT, rx).await;
-            waiters.remove(handoff);
-            let failure = match outcome {
-                Ok(Ok(Ok(()))) => None,
-                Ok(Ok(Err(error))) => Some(error),
-                Ok(Err(_)) => Some("rescue channel closed without an answer".to_string()),
-                Err(_) => Some(format!(
-                    "no answer within {}s",
-                    RESCUE_TIMEOUT.as_secs()
-                )),
-            };
-            if let Some(error) = failure {
-                fail_rescue(&self.0, label, handoff, &frozen, &error);
-            } else {
-                log::info!(
-                    "rescue done label={label} handoff={handoff} pty_ids={:?}",
-                    frozen.iter().map(|checkpoint| checkpoint.pty_id).collect::<Vec<_>>()
-                );
-            }
+            await_rescue(&self.0, label, request, RescueFailure::RollBack).await;
         })
     }
 
@@ -310,6 +266,130 @@ fn next_rescue_handoff() -> u64 {
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0);
     millis * 1000 + SEQ.fetch_add(1, Ordering::Relaxed) % 1000
+}
+
+/// What to do with the frozen terminals when nobody adopted them: a relay is
+/// still alive, so they go back to it; a closed window is gone, so they die.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RescueFailure {
+    RollBack,
+    Close,
+}
+
+/// A rescue that was frozen and announced, waiting for `main` to answer.
+struct RescueRequest {
+    handoff: u64,
+    frozen: Vec<pty::Frozen>,
+    rx: oneshot::Receiver<Result<(), String>>,
+}
+
+/// Freezes a label's live terminals for `main` and emits `spaces:rescue`, so
+/// the window is free to go away before main attaches. Returns `None` when
+/// there is no main window to adopt them or main cannot be reached.
+fn begin_rescue(app: &tauri::AppHandle, label: &str) -> Option<RescueRequest> {
+    // Nobody can adopt the terminals without a main window.
+    let _main = app.get_webview_window("main")?;
+    let handoff = next_rescue_handoff();
+    let frozen = {
+        let state = app.state::<pty::PtyState>();
+        pty::rescue_prepare(&state, label, "main", handoff)
+    };
+    let checkpoints: Vec<serde_json::Value> = frozen
+        .iter()
+        .map(pty::to_checkpoint_payload)
+        .map(|checkpoint| serde_json::to_value(checkpoint).unwrap_or_default())
+        .collect();
+    let waiters = app.state::<RescueWaiters>();
+    // Register before emitting: main answers as soon as it has adopted the
+    // tabs, and an answer for an unknown id would be dropped.
+    let rx = waiters.register(handoff);
+    let payload = serde_json::json!({
+        "fromWindow": label,
+        "handoffId": handoff.to_string(),
+        "checkpoints": checkpoints,
+    });
+    if let Err(error) = app.emit_to("main", "spaces:rescue", payload) {
+        let reason = error.to_string();
+        log::warn!("rescue emit failed label={label}: {reason}");
+        fail_rescue(app, label, handoff, &frozen, &reason);
+        return None;
+    }
+    Some(RescueRequest {
+        handoff,
+        frozen,
+        rx,
+    })
+}
+
+async fn await_rescue(
+    app: &tauri::AppHandle,
+    label: &str,
+    request: RescueRequest,
+    on_failure: RescueFailure,
+) {
+    let RescueRequest {
+        handoff,
+        frozen,
+        rx,
+    } = request;
+    let waiters = app.state::<RescueWaiters>();
+    let outcome = tokio::time::timeout(RESCUE_TIMEOUT, rx).await;
+    waiters.remove(handoff);
+    let failure = match outcome {
+        Ok(Ok(Ok(()))) => None,
+        Ok(Ok(Err(error))) => Some(error),
+        Ok(Err(_)) => Some("rescue channel closed without an answer".to_string()),
+        Err(_) => Some(format!(
+            "no answer within {}s",
+            RESCUE_TIMEOUT.as_secs()
+        )),
+    };
+    match failure {
+        Some(error) => {
+            let ids: Vec<u32> = frozen.iter().map(|checkpoint| checkpoint.pty_id).collect();
+            log::warn!("rescue failed label={label} handoff={handoff} pty_ids={ids:?}: {error}");
+            let state = app.state::<pty::PtyState>();
+            match on_failure {
+                RescueFailure::RollBack => pty::rescue_rollback(&state, handoff, &ids),
+                RescueFailure::Close => {
+                    pty::close_frozen(&state, handoff, &ids);
+                    // The space has no tabs anywhere now. Main restores the
+                    // layout its window last saved instead.
+                    if let Some(space_id) = label.strip_prefix("space-") {
+                        let _ = app.emit_to(
+                            "main",
+                            "spaces:rescue-failed",
+                            serde_json::json!({ "spaceId": space_id, "fromWindow": label }),
+                        );
+                    }
+                }
+            }
+        }
+        None => log::info!(
+            "rescue done label={label} handoff={handoff} pty_ids={:?}",
+            frozen
+                .iter()
+                .map(|checkpoint| checkpoint.pty_id)
+                .collect::<Vec<_>>()
+        ),
+    }
+}
+
+/// Rescues a closing desktop window's live terminals into `main`. Called from
+/// the Destroyed hook, before the window's own cleanup can reap them; returns
+/// how many were frozen, so the caller can tell `main` not to restore the
+/// space from disk afterwards.
+pub fn rescue_closing_window(app: &tauri::AppHandle, label: &str) -> usize {
+    let Some(request) = begin_rescue(app, label) else {
+        return 0;
+    };
+    let frozen = request.frozen.len();
+    let app = app.clone();
+    let label = label.to_string();
+    tauri::async_runtime::spawn(async move {
+        await_rescue(&app, &label, request, RescueFailure::Close).await;
+    });
+    frozen
 }
 
 fn fail_rescue(

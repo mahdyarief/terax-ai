@@ -130,6 +130,7 @@ import {
   commitFrozenTerminals,
   mergeMissingSpaces,
 } from "@/modules/spaces/lib/rescue";
+import type { SpaceState } from "@/modules/spaces/lib/store";
 import { createAttachWaiter } from "@/modules/spaces/lib/attachWaiter";
 import {
   isRemoteWindowLabel,
@@ -2072,18 +2073,54 @@ export default function App() {
       return replays;
     };
 
+    // The fallback restore for a space whose window is gone: the cold path
+    // when no rescue carried its shells, and the rescue's own failure path.
+    // Never for a space this window already shows, or its tabs would double.
+    const restoreClosedSpace = async (
+      spaceId: string,
+      saved: SpaceState | undefined,
+    ): Promise<void> => {
+      if (disposed) return;
+      if (tabsRef.current.some((tab) => tab.spaceId === spaceId)) return;
+      let state = saved;
+      if (!state) {
+        const { loadAll } = await import("@/modules/spaces/lib/store");
+        state = (await loadAll()).states.get(spaceId);
+      }
+      if (!state?.tabs?.length) return;
+      const { hydrateTabs } = await import("@/modules/spaces/lib/serialize");
+      const hydrated = hydrateTabs(state.tabs, spaceId, allocId);
+      if (!hydrated.length || disposed) return;
+      attachTabsForSpace(spaceId, hydrated);
+      const idx = Math.min(
+        Math.max(0, state.activeTabIndex ?? 0),
+        hydrated.length - 1,
+      );
+      setActiveId(hydrated[idx]?.id ?? hydrated[0].id);
+    };
+
     void (async () => {
       const {
         HOST_CHANGED_REASONS,
         SPACE_DELETED_EVENT,
         SPACE_META_CHANGED_EVENT,
         SPACE_HOST_CHANGED_EVENT,
+        SPACE_RESCUE_FAILED_EVENT,
         SPACE_TABS_MOVED_EVENT,
         applyHostChanged,
         applyDeletedSpace,
       } = await import("@/modules/spaces/lib/crossWindowSync");
       const subs = await Promise.all([
         listen(SPACE_META_CHANGED_EVENT, () => void refreshRegistry()),
+        listen<{ spaceId?: string }>(SPACE_RESCUE_FAILED_EVENT, (event) => {
+          // Only main adopts, so only main restores the fallback.
+          if (windowLabel !== "main") return;
+          const spaceId = event.payload?.spaceId;
+          if (!spaceId) return;
+          void restoreClosedSpace(spaceId, undefined).catch((e) => {
+            console.error("[terax] space restore after a failed rescue:", e);
+          });
+        }),
         listen<HostChangedPayload>(
           SPACE_HOST_CHANGED_EVENT,
           (event) => {
@@ -2103,8 +2140,12 @@ export default function App() {
                 // broadcast, so only a closed host needs the on-disk registry
                 // and tab state. Reading it on every broadcast would also make
                 // several windows race to rewrite the same file.
+                // A rescued space is adopted by the rescue, not restored: the
+                // frozen shells are the saved terminals, so loading the layout
+                // as well would double every tab.
                 const restoreFromDisk =
-                  payload.reason === HOST_CHANGED_REASONS.windowClosed;
+                  payload.reason === HOST_CHANGED_REASONS.windowClosed &&
+                  payload.rescued !== true;
                 const spacesStore = restoreFromDisk
                   ? await import("@/modules/spaces/lib/store")
                   : null;
@@ -2149,23 +2190,10 @@ export default function App() {
                   // alone; doing it here too would append duplicate tabs and
                   // attach PTYs that were detached for the handoff.
                   if (!restoreFromDisk) return;
-                  const state = loaded?.states.get(payload.spaceId);
-                  if (!state?.tabs?.length) return;
-                  const { hydrateTabs } = await import(
-                    "@/modules/spaces/lib/serialize"
-                  );
-                  const hydrated = hydrateTabs(
-                    state.tabs,
+                  await restoreClosedSpace(
                     payload.spaceId,
-                    allocId,
+                    loaded?.states.get(payload.spaceId),
                   );
-                  if (!hydrated.length || disposed) return;
-                  attachTabsForSpace(payload.spaceId, hydrated);
-                  const idx = Math.min(
-                    Math.max(0, state.activeTabIndex ?? 0),
-                    hydrated.length - 1,
-                  );
-                  setActiveId(hydrated[idx]?.id ?? hydrated[0].id);
                 }
               } catch (e) {
                 console.error("[terax] spaces host sync failed:", e);

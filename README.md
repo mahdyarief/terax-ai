@@ -73,6 +73,7 @@ Terax is a lightweight open-source terminal-first AI-native development environm
 - Drag files from the explorer or desktop into a terminal as shell-safe quoted paths
 - Per-tab workspace environments on Windows (Local, or any installed WSL distro)
 - Spaces restore tabs, working directories, and split layouts across launches
+- Closing a space window returns the space to the main window with its shells still running (quitting Terax still closes every shell)
 
 ### Code editor
 

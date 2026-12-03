@@ -123,6 +123,10 @@ fn reprint_pairing_on_sighup(handle: tauri::AppHandle) {
 const SPACE_WINDOW_PREFIX: &str = "space-";
 const REMOTE_WINDOW_PREFIX: &str = "remote-";
 
+/// Set when main's window is gone and the session is ending. A space window
+/// destroyed after that point must not rescue its shells into a dying window.
+static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn is_remote_relay_label(label: &str) -> bool {
     label.starts_with(REMOTE_WINDOW_PREFIX)
 }
@@ -428,6 +432,7 @@ pub fn run() {
                         // Closing main ends the session: tear down every space
                         // window too. Their own Destroyed events run the
                         // per-label PTY cleanup, so nothing is handled here.
+                        SESSION_ENDING.store(true, std::sync::atomic::Ordering::Release);
                         let labels: Vec<String> = handle
                             .webview_windows()
                             .keys()
@@ -680,6 +685,17 @@ pub fn run() {
                         if let Some(state) = app.try_state::<net::AiStreamState>() {
                             state.cancel_window(&label);
                         }
+                        // A space window closing hands its shells to main before
+                        // the cleanup below can reap them. Only a deliberate
+                        // close gets here: an app quit destroys the space
+                        // windows itself and must still kill everything.
+                        let rescued = if space_id_from_label(&label).is_some()
+                            && !SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            modules::web_remote::app::sessions::rescue_closing_window(app, &label)
+                        } else {
+                            0
+                        };
                         if let Some(state) = app.try_state::<pty::PtyState>() {
                             state.destroy_webview(&label);
                         }
@@ -702,6 +718,10 @@ pub fn run() {
                                     "hostWindowLabel": "main",
                                     "updatedAt": now,
                                     "reason": "window-closed",
+                                    // Its shells were frozen for main, which
+                                    // adopts them; restoring the saved layout
+                                    // as well would double every tab.
+                                    "rescued": rescued > 0,
                                 }),
                             );
                         }

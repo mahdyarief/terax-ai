@@ -20,6 +20,11 @@ export const SPACE_TABS_ATTACHED_EVENT = "spaces:tabs-attached";
  * (a reload, a closed tab, a lost connection or a revoked device).
  */
 export const SPACE_RESCUE_EVENT = "spaces:rescue";
+/**
+ * A closed window's shells could not be rescued: main adopts nothing, so it
+ * falls back to the layout that window last saved.
+ */
+export const SPACE_RESCUE_FAILED_EVENT = "spaces:rescue-failed";
 /** A space window announces that its cross-window listeners are mounted. */
 export const SPACE_WINDOW_READY_EVENT = "spaces:window-ready";
 
@@ -65,6 +70,11 @@ export type HostChangedPayload = {
   updatedAt?: number;
   /** Only window closure needs tabs restored from disk; handoffs carry tabs separately. */
   reason?: HostChangedReason;
+  /**
+   * A closed window's shells were frozen for main, which adopts them. The
+   * saved layout must not be loaded too, or every tab would double.
+   */
+  rescued?: boolean;
 };
 
 export type ReclaimRequestPayload = {

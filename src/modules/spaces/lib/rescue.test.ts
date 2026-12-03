@@ -268,4 +268,17 @@ describe("planRescue", () => {
     expect(result.perSpace).toEqual([]);
     expect(result.orphanPtyIds).toEqual([4, 5]);
   });
+
+  it("keeps a shell opened after the last save as a live tab, not a closed one", () => {
+    // The window closed inside the save debounce: its newest shell is not in
+    // the saved layout. It must come back as an orphan tab of its own rather
+    // than being dropped with the window.
+    const result = plan(
+      [space("s1")],
+      statesFor({ s1: [terminal([{ ptyId: 1, ptyInstance: INSTANCE }])] }),
+      [1, 7],
+    );
+    expect(result.perSpace[0].leafPtyIds).toEqual([1]);
+    expect(result.orphanPtyIds).toEqual([7]);
+  });
 });

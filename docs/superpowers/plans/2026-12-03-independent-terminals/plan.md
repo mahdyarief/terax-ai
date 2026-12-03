@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-03):** Phase 0 implemented, not yet committed. Phases 1–4 planned.
+**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phase 1 done. Phases 2a–2c, 3 and 4 planned.
 
 ## Why the current model keeps breaking
 
@@ -36,7 +36,7 @@ What stays window-local, on purpose: dirty editor buffers, AI diff tabs and priv
 - [x] The 12 h parked TTL is gone (`pty/mod.rs` `expire_parked_after` removed).
 - [x] The bring-back toast no longer claims the host "refused" (`spaceTransfers.ts`, `App.tsx` `handleBringSpaceToWindow`).
 - [x] `docs/remote-serve.md` describes the new lifetime; learning saved.
-- [ ] Commit, push, deploy.
+- [x] Commit and push (`58f17b30`); deploy is the user's call.
 
 ## Phase 1: no window close ever kills a shell
 
@@ -44,12 +44,12 @@ Today a desktop space window (`space-<id>`) that closes reaps its PTYs (`cleanup
 
 Approach: reuse the relay rescue, which is already generic over the label (`AppRelayHost::rescue_relay` in `sessions.rs` calls `pty::rescue_prepare(state, label, "main", handoff)`; main adopts via the `spaces:rescue` listener and answers `remote_rescue_done`).
 
-- [ ] **Task 1.1: rescue before a space window closes.** In `src-tauri/src/lib.rs`, on `WindowEvent::CloseRequested` for a `space-*` label: prevent the close, flush that window's layout (emit a flush request the window answers, or rely on Task 1.2), run the same rescue as a relay (extract the body of `AppRelayHost::rescue_relay` into a function both call), then close the window. The Destroyed hook's `cleanup_webview` already spares shells detached for main (`spares_destroyed_window`).
+- [x] **Task 1.1: rescue before a space window closes.** In `src-tauri/src/lib.rs`, on `WindowEvent::CloseRequested` for a `space-*` label: prevent the close, flush that window's layout (emit a flush request the window answers, or rely on Task 1.2), run the same rescue as a relay (extract the body of `AppRelayHost::rescue_relay` into a function both call), then close the window. The Destroyed hook's `cleanup_webview` already spares shells detached for main (`spares_destroyed_window`).
   - Test (Rust, `pty/mod.rs` tests): destroying a window whose shells were rescued for `main` keeps them; existing `destroying_a_webview_closes_exactly_its_terminals` still passes for a window that was not rescued.
-- [ ] **Task 1.2: the layout is current when the rescue runs.** `planRescue` (`src/modules/spaces/lib/rescue.ts`) matches frozen PTYs against the saved layout. A tab opened in the last debounce window is missing from disk. Either flush on `beforeunload`/close request (`useSpacePersistence` already has `flushNow`), or let `planRescue` give an unmatched frozen PTY its own tab (check what `mergeMissingSpaces` does first; prefer the existing path).
+- [x] **Task 1.2: the layout is current when the rescue runs.** `planRescue` (`src/modules/spaces/lib/rescue.ts`) matches frozen PTYs against the saved layout. A tab opened in the last debounce window is missing from disk. Either flush on `beforeunload`/close request (`useSpacePersistence` already has `flushNow`), or let `planRescue` give an unmatched frozen PTY its own tab (check what `mergeMissingSpaces` does first; prefer the existing path).
   - Test (vitest, `rescue.test.ts`): a frozen PTY with no saved leaf still becomes a live tab, never a closed shell.
-- [ ] **Task 1.3: the cold restore becomes the fallback only.** The `reason: window-closed` restore in App.tsx runs only when the rescue timed out or failed (the server already rolls back on `RESCUE_TIMEOUT`; then the destroy reaps as before). Keep the "one restore owner per scenario" rule from learning `l-2f62f509`: a rescued space must not also be restored from disk.
-- [ ] **Task 1.4: docs and learning.** `docs/` on window close: "closing a space window returns the space to main with its shells running".
+- [x] **Task 1.3: the cold restore becomes the fallback only.** The `reason: window-closed` restore in App.tsx runs only when the rescue timed out or failed (the server already rolls back on `RESCUE_TIMEOUT`; then the destroy reaps as before). Keep the "one restore owner per scenario" rule from learning `l-2f62f509`: a rescued space must not also be restored from disk.
+- [x] **Task 1.4: docs and learning.** `docs/` on window close: "closing a space window returns the space to main with its shells running".
 
 **Done when:** closing a desktop space window with a running `top` and a busy agent shows the same processes, scrollback and blocks in main within a second, and the monitor never loses the tabs. App quit still kills everything.
 
