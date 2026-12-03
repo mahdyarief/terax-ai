@@ -1,6 +1,9 @@
 # Phase 2c design: tab mutations go to Rust first
 
-Status: proposed, waiting for review. Nothing here is implemented.
+Status: 2c.1 is implemented (`spaces/mod.rs` + `spaces/ops.rs`, commit
+`feat(spaces): tab mutations the process applies, with one version per
+space`). 2c.2 and 2c.3 are still proposed. The section below says what was
+built and where it differs from the sketch this note started as.
 
 Phase 2b made the process the only *reader* of a space's layout: the monitor
 lists every space from `terax-spaces.json` and the live PTYs. Windows still
@@ -14,26 +17,57 @@ side in: a tab change is a command, and a window renders the result.
 (`src/modules/spaces/lib/serialize.ts`) so the file keeps its shape:
 
 ```rust
-/// One change a view asks for. Tab and leaf ids are the caller's, as today.
+#[serde(tag = "op", rename_all = "camelCase")]
 pub enum TabOp {
-    Open   { tab: NewTab },            // kind, cwd, shell, blocks, kind-specific fields
-    Close  { tab_id: u32 },
-    Split  { tab_id: u32, leaf_id: u32, dir: SplitDir },
-    ClosePane { tab_id: u32, leaf_id: u32 },
+    Open { tab: Value, activate: Option<bool> },   // a SerializedTab; its id is ignored
+    Close { tab_id: u32 },
+    Split { tab_id: u32, leaf: usize, dir: String },
+    ClosePane { tab_id: u32, leaf: usize },
     Rename { tab_id: u32, title: Option<String> },
     Reorder { tab_id: u32, index: usize },
-    Activate { tab_id: u32, leaf_id: Option<u32> },
-    MoveToSpace { tab_id: u32, to_space: String, index: usize },
+    Activate { tab_id: u32, leaf: Option<usize> },
+    MoveToSpace { tab_id: u32, to_space: String, index: Option<usize> },
+    Resize { tab_id: u32, path: Vec<usize>, sizes: Vec<Value> },  // added; see below
 }
 
-pub struct Applied { pub rev: u64, pub tab_id: Option<u32> }
-pub struct Conflict { pub rev: u64 }   // the caller's base_rev was stale
+pub struct Applied {
+    pub rev: u64,                  // the space's version after the write
+    pub tab_id: Option<u32>,       // the id minted for Open
+    pub active_tab_index: u64,
+    pub state: Value,              // the whole state:<space>, ready to hydrate
+    pub touched: Vec<String>,      // a move writes two spaces; not on the wire
+}
+
+pub enum ApplyError {
+    Conflict { rev: u64 },         // the caller's base_rev is stale
+    Refused { reason: String },    // the op does not describe this space
+}
 ```
 
+Two corrections to the sketch, both from building it:
+
+- **Leaves are addressed by depth-first position, not by id.** A serialized
+  leaf carries no id — the window allocates ids when it hydrates — so
+  `leaf: 2` names the third pane of the tab. Adding leaf ids to the file would
+  have been an on-disk change for no gain: the positions move only when the
+  store itself splits or closes a pane, and both happen inside the same lock.
+- **`Resize` exists.** The plan's op list has no way to record a dragged split.
+  Once 2c.3 deletes `useSpacePersistence`, a window that only resizes locally
+  would lose the drag on reload, so `Resize { path, sizes }` (path = child
+  indices from the tab's root) is part of 2c.1 rather than a later addition.
+
 Ids: the process mints tab ids (`next_tab_id`, Phase 2b) and returns them in
-`Applied`. Leaf ids stay window-local — nothing outside a pane tree refers to
-them, so `useTabs` keeps `allocId` for leaves only. `spaces_reserve_ids` then
-covers leaf ids and nothing else; it is not deleted, it is narrowed.
+`Applied`. Leaf ids stay window-local, so `useTabs` keeps `allocId` for leaves
+only; `spaces_reserve_ids` is narrowed to them in 2c.2.
+
+Versions are per space and never persisted: `spaces_load` returns `revs`, every
+mutation bumps its space (a move bumps both), and `spaces:changed` reports the
+bumped number. A refused op bumps nothing, and `base_rev: null` means "whatever
+is there" for a caller that has just loaded the space.
+
+Window-local tabs carry `local: true` in the store: in memory so the monitor
+lists them, stripped by `Document::write_atomic` so the file keeps today's
+shape (a restart still does not reopen a stale diff or a dirty buffer).
 
 ## Commands
 

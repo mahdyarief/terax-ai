@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done. Phases 2c, 3 and 4 planned; 2c and 3 have their design notes (`phase-2c-design.md`, `phase-3-design.md`) and wait for review.
+**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done, and 2c.1 (the mutation commands) is in. 2c.2, 2c.3, 3 and 4 remain; 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`).
 
 ## Why the current model keeps breaking
 
@@ -77,8 +77,8 @@ The process becomes the single writer and source of truth for spaces and their t
 
 ### 2c. Tab mutations go to Rust first
 
-- [ ] **Task 2c.1: mutation commands.** `spaces_apply(space_id, base_rev, op)` with ops: open, close, split, close-pane, rename, reorder, activate, move-to-space. Each returns the new rev or a conflict. The tab tree type mirrors `SerializedTab` (`src/modules/spaces/lib/serialize.ts`) so the persisted shape stays the same.
-  - Pure Rust tests per op, including a stale `base_rev`.
+- [x] **Task 2c.1: mutation commands.** `spaces/mod.rs` + `spaces/ops.rs`: `spaces_apply(space_id, base_rev, op)` with ops open, close, split, close-pane, rename, reorder, activate, move-to-space, plus **resize** (a dragged split's `sizes` had no op in the plan, and without one a resize would be lost the moment 2c.3 removes per-window persistence). Each op either changes the space or returns `{error:"conflict", rev}` / `{error:"refused", reason}`; `spaces_rev(space_id)` answers a fresh version, and `spaces_load` now carries every space's `revs`. Leaves are addressed by depth-first position (a serialized leaf has no id) and an op returns the whole new `state`, so a window has nothing to merge. The document stays the JSON the store already holds, so unknown keys survive an op; a `local: true` tab (dirty buffer, AI diff, git view, private shell) is in memory for the monitor and stripped on write.
+  - Pure tests per op, a stale `base_rev`, an op that changes nothing when refused, and the local-tab write rule (`ops.rs`).
 - [ ] **Task 2c.2: `useTabs` becomes a projection.** A window applies `spaces:changed` to its local view; user actions call `spaces_apply` instead of mutating locally. Window-local tabs (dirty editors, AI diffs, private terminals) are flagged in the store and their content stays in the window. Keep the logic in pure TS or Rust and the components thin (the Solid migration decision, `MEMORY.md`).
 - [ ] **Task 2c.3: delete per-window persistence.** `useSpacePersistence` goes away: the store already holds the layout, so nothing is lost when a window dies.
 

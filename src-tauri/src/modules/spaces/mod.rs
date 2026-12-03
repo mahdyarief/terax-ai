@@ -10,14 +10,17 @@
 //! are debounced and atomic (temp file + rename), and every write announces
 //! `spaces:changed { spaceId, rev }`.
 
-use std::collections::{BTreeMap, BTreeSet};
+pub mod ops;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ops::{Applied, ApplyError, TabOp};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tauri::{Emitter, Manager};
@@ -107,6 +110,8 @@ impl Document {
             active_id: self.active_id(),
             active_id_by_window: self.active_by_window(),
             states: self.states(),
+            // Versions live in the store, not in the file.
+            revs: BTreeMap::new(),
         }
     }
 
@@ -151,7 +156,30 @@ impl Document {
         self.0.insert(state_key(space_id), state);
     }
 
-    fn has_space(&self, space_id: &str) -> bool {
+    pub(crate) fn state_cloned(&self, space_id: &str) -> Option<Value> {
+        self.0.get(&state_key(space_id)).cloned()
+    }
+
+    pub(crate) fn state_mut(&mut self, space_id: &str) -> Option<&mut Value> {
+        self.0.get_mut(&state_key(space_id))
+    }
+
+    /// Whether any space already holds this tab id. Tab ids are process-wide,
+    /// so a clash means an id persisted by an older process.
+    pub(crate) fn has_tab_id(&self, tab_id: u32) -> bool {
+        self.states().values().any(|state| {
+            state
+                .get("tabs")
+                .and_then(Value::as_array)
+                .is_some_and(|tabs| {
+                    tabs.iter().any(|tab| {
+                        tab.get("id").and_then(Value::as_u64) == Some(u64::from(tab_id))
+                    })
+                })
+        })
+    }
+
+    pub(crate) fn has_space(&self, space_id: &str) -> bool {
         self.spaces()
             .iter()
             .any(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
@@ -273,11 +301,26 @@ impl Document {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let tmp = path.with_extension("json.tmp");
-        let body = serde_json::to_vec_pretty(&Value::Object(self.0.clone()))
+        let body = serde_json::to_vec_pretty(&Value::Object(persisted(&self.0)))
             .map_err(|error| error.to_string())?;
         fs::write(&tmp, body).map_err(|error| error.to_string())?;
         fs::rename(&tmp, path).map_err(|error| error.to_string())
     }
+}
+
+/// The document as the file holds it: window-local tabs stay in the process,
+/// because a restart has no reason to reopen a dirty buffer or a stale diff.
+fn persisted(doc: &Map<String, Value>) -> Map<String, Value> {
+    let mut map = doc.clone();
+    for (key, value) in map.iter_mut() {
+        if !key.starts_with(STATE_PREFIX) {
+            continue;
+        }
+        if let Some(tabs) = value.get_mut("tabs").and_then(Value::as_array_mut) {
+            tabs.retain(|tab| tab.get("local").and_then(Value::as_bool) != Some(true));
+        }
+    }
+    map
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -287,15 +330,44 @@ pub struct LoadedSpaces {
     pub active_id: Value,
     pub active_id_by_window: Map<String, Value>,
     pub states: BTreeMap<String, Value>,
+    /// Each space's version, for a caller that sends it back as `baseRev`.
+    pub revs: BTreeMap<String, u64>,
 }
 
 struct Inner {
     path: PathBuf,
     doc: Mutex<Document>,
     dirty: Mutex<BTreeSet<String>>,
-    rev: AtomicU64,
+    /// One version per space, bumped by every write and never persisted: a
+    /// restart starts every space at 0 and callers read the version on load.
+    revs: Mutex<HashMap<String, u64>>,
+    /// Serializes check-base-rev-and-write, so two views cannot both apply to
+    /// the same version.
+    apply_gate: Mutex<()>,
     app: tauri::AppHandle,
     notify: Mutex<Option<Sender<()>>>,
+}
+
+impl Inner {
+    fn rev_of(&self, space_id: &str) -> u64 {
+        *self.revs.lock().unwrap().get(space_id).unwrap_or(&0)
+    }
+
+    fn bump_rev(&self, space_id: &str) -> u64 {
+        let mut revs = self.revs.lock().unwrap();
+        let rev = revs.entry(space_id.to_string()).or_insert(0);
+        *rev += 1;
+        *rev
+    }
+
+    fn all_revs(&self) -> BTreeMap<String, u64> {
+        self.revs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, rev)| (id.clone(), *rev))
+            .collect()
+    }
 }
 
 /// Managed state. Cheap to clone; the document and the writer are shared.
@@ -321,7 +393,8 @@ impl SpacesStore {
             path,
             doc: Mutex::new(doc),
             dirty: Mutex::new(BTreeSet::new()),
-            rev: AtomicU64::new(0),
+            revs: Mutex::new(HashMap::new()),
+            apply_gate: Mutex::new(()),
             app: app.clone(),
             notify: Mutex::new(Some(sender)),
         });
@@ -349,7 +422,9 @@ impl SpacesStore {
     }
 
     pub fn load_data(&self) -> LoadedSpaces {
-        self.inner.doc.lock().unwrap().loaded()
+        let mut loaded = self.inner.doc.lock().unwrap().loaded();
+        loaded.revs = self.inner.all_revs();
+        loaded
     }
 
     /// Writes anything still inside the debounce window, at app exit.
@@ -365,6 +440,9 @@ impl SpacesStore {
             doc.stamp();
             dirty
         };
+        for space_id in &dirty {
+            self.inner.bump_rev(dirty_key(space_id).as_str());
+        }
         self.touch(dirty);
     }
 
@@ -386,6 +464,7 @@ impl SpacesStore {
             doc.set_state(space_id, state);
             doc.stamp();
         }
+        self.inner.bump_rev(space_id);
         self.touch(BTreeSet::from([space_id.to_string()]));
     }
 
@@ -395,7 +474,37 @@ impl SpacesStore {
             doc.remove_state(space_id);
             doc.stamp();
         }
+        self.inner.bump_rev(space_id);
         self.touch(BTreeSet::from([space_id.to_string()]));
+    }
+
+    /// Applies one tab mutation. The base rev is checked and the write made
+    /// under one gate, so two views cannot both succeed on the same version.
+    pub fn apply(
+        &self,
+        space_id: &str,
+        base_rev: Option<u64>,
+        op: TabOp,
+    ) -> Result<Applied, ApplyError> {
+        let _gate = self.inner.apply_gate.lock().unwrap();
+        let current = self.inner.rev_of(space_id);
+        ops::check_rev(base_rev, current)?;
+        let mut applied = {
+            let mut doc = self.inner.doc.lock().unwrap();
+            let applied = ops::apply(&mut doc, space_id, op, &mut next_tab_id)?;
+            doc.stamp();
+            applied
+        };
+        for id in &applied.touched {
+            self.inner.bump_rev(id);
+        }
+        applied.rev = self.inner.rev_of(space_id);
+        self.touch(applied.touched.iter().cloned().collect());
+        Ok(applied)
+    }
+
+    pub fn rev_of(&self, space_id: &str) -> u64 {
+        self.inner.rev_of(space_id)
     }
 
     /// Removes a tab an outside view (the monitor) closed. The caller closes
@@ -407,6 +516,7 @@ impl SpacesStore {
             doc.stamp();
             removed
         };
+        self.inner.bump_rev(&removed.space_id);
         self.touch(BTreeSet::from([removed.space_id.clone()]));
         Some(removed)
     }
@@ -426,6 +536,7 @@ impl SpacesStore {
             }
             doc.stamp();
         }
+        self.inner.bump_rev(space_id);
         self.touch(BTreeSet::from([space_id.to_string()]));
         true
     }
@@ -461,11 +572,13 @@ fn flush(inner: &Inner) {
     };
     match write {
         Ok(()) => {
-            let rev = inner.rev.fetch_add(1, Ordering::Relaxed) + 1;
             for id in dirty {
+                // The version was bumped by the write that marked this space
+                // dirty, so every listener sees the same number.
+                let space_id = dirty_key(&id);
                 let payload = serde_json::json!({
-                    "spaceId": dirty_key(&id),
-                    "rev": rev,
+                    "spaceId": space_id,
+                    "rev": inner.rev_of(&space_id),
                 });
                 if let Err(error) = inner.app.emit("spaces:changed", payload) {
                     log::warn!("spaces:changed emit failed: {error}");
@@ -613,6 +726,23 @@ pub fn space_root(loaded: &LoadedSpaces, space_id: &str) -> Option<String> {
 #[tauri::command]
 pub fn spaces_load(store: tauri::State<'_, SpacesStore>) -> LoadedSpaces {
     store.load_data()
+}
+
+/// Applies one tab mutation and answers with the new state. `baseRev` is the
+/// version the caller last saw; omitted, the op applies to whatever is there.
+#[tauri::command]
+pub fn spaces_apply(
+    store: tauri::State<'_, SpacesStore>,
+    space_id: String,
+    base_rev: Option<u64>,
+    op: TabOp,
+) -> Result<Applied, ApplyError> {
+    store.apply(&space_id, base_rev, op)
+}
+
+#[tauri::command]
+pub fn spaces_rev(store: tauri::State<'_, SpacesStore>, space_id: String) -> u64 {
+    store.rev_of(&space_id)
 }
 
 #[tauri::command]

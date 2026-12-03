@@ -515,6 +515,8 @@ pub fn run() {
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
             modules::spaces::spaces_reserve_ids,
+            modules::spaces::spaces_apply,
+            modules::spaces::spaces_rev,
             modules::spaces::spaces_load,
             modules::spaces::spaces_save_meta,
             modules::spaces::spaces_save_active,

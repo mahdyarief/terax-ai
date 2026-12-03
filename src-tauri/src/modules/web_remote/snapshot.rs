@@ -279,6 +279,7 @@ mod tests {
             active_id: Value::Null,
             active_id_by_window: serde_json::Map::new(),
             states,
+            revs: std::collections::BTreeMap::new(),
         }
     }
 
