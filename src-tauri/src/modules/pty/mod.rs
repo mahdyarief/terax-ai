@@ -1,6 +1,7 @@
 pub(crate) mod agent_detect;
 mod attachment;
 mod da_filter;
+pub(crate) mod facts;
 mod foreground;
 mod gate;
 mod handoff;
@@ -166,6 +167,10 @@ pub struct PtyState {
     /// Steps of live handoffs in flight, so the commit can log where the
     /// milliseconds went. Removed at commit and rollback.
     handoffs: Mutex<HashMap<u64, HandoffTiming>>,
+    /// Bumped when a shell's title, cwd or agent state changes, so the
+    /// monitor's tab list can follow without a window publishing it.
+    facts: tokio::sync::watch::Sender<u64>,
+    _facts_keepalive: tokio::sync::watch::Receiver<u64>,
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
@@ -206,6 +211,7 @@ pub(crate) struct Parked {
 
 impl Default for PtyState {
     fn default() -> Self {
+        let (facts, facts_keepalive) = tokio::sync::watch::channel(0u64);
         Self {
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU32::new(1),
@@ -214,10 +220,21 @@ impl Default for PtyState {
             rescues: Mutex::new(HashSet::new()),
             parked: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
+            facts,
+            _facts_keepalive: facts_keepalive,
             hub: Hub::new(),
             origins: OnceLock::new(),
         }
     }
+}
+
+/// What a live terminal contributes to the monitor's tab list.
+#[derive(Clone, Debug)]
+pub(crate) struct LivePane {
+    pub pty_id: u32,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub agent: facts::AgentView,
 }
 
 /// A process-unique id, from the OS CSPRNG when one is available.
@@ -237,6 +254,9 @@ impl PtyState {
         let session = self.sessions.write().unwrap().remove(&id);
         if session.is_some() {
             self.hub.submit(Command::Unregister { id });
+            // A shell that came or went changes the monitor's list too, so the
+            // same watch that reports facts also reports the set of shells.
+            self.note_facts_changed();
         }
         session
     }
@@ -261,6 +281,31 @@ impl PtyState {
     /// A live session by id, for the remote server's viewer streams.
     pub(crate) fn session(&self, id: u32) -> Option<Arc<Session>> {
         self.sessions.read().unwrap().get(&id).cloned()
+    }
+
+    /// Every shell's title, cwd and agent, for the monitor's tab list.
+    pub(crate) fn live_panes(&self) -> Vec<LivePane> {
+        self.sessions
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(id, session)| LivePane {
+                pty_id: *id,
+                title: session.facts.title(),
+                cwd: session.facts.cwd(),
+                agent: session.facts.agent(),
+            })
+            .collect()
+    }
+
+    /// A shell's title, cwd or agent moved, or a shell joined or left.
+    pub fn note_facts_changed(&self) {
+        self.facts.send_modify(|version| *version += 1);
+    }
+
+    /// Fires after `note_facts_changed`, coalesced by the caller.
+    pub fn subscribe_facts(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.facts.subscribe()
     }
 
     /// The window's page navigated away (reload, HMR): its stream token dies
@@ -488,6 +533,7 @@ pub async fn pty_open(
     })?;
     let attachment_token = session.attachment_token().to_string();
     state.sessions.write().unwrap().insert(id, session);
+    state.note_facts_changed();
     if let Some(env) = credential {
         control.activate_shell(
             &env,
@@ -649,6 +695,12 @@ fn close_allowed(session: &Session, handoff: Option<attachment::HandoffId>) -> b
         attachment::AttachmentPhase::Attached => true,
         _ => handoff.is_some() && attachment.handoff_id() == handoff,
     }
+}
+
+/// A view outside any window (the monitor) closed a tab. The shells go with
+/// the tab whoever shows them, so the same close path runs here.
+pub(crate) fn close_from_view(state: &PtyState, id: u32) -> Result<(), String> {
+    close_session(state, id, None)
 }
 
 fn close_session(
@@ -1515,6 +1567,11 @@ mod tests {
                 notify: Arc::new(|_| {}),
                 pane_id,
                 link: agent_detect::AgentLink::new(),
+                facts: std::sync::Arc::new(super::facts::TerminalFacts::default()),
+                facts_changed: {
+                    let state = state.clone();
+                    std::sync::Arc::new(move || state.note_facts_changed())
+                },
                 reap: Box::new(move || {
                     if let Some(session) = reaper.take(id) {
                         session::drop_session(session);

@@ -370,6 +370,22 @@ pub fn run() {
                 let store = modules::spaces::SpacesStore::load(_app.handle(), path);
                 _app.manage(store);
             }
+            // What the monitor lists follows the store and the live shells, so
+            // nothing waits for a window to publish.
+            {
+                let app = _app.handle().clone();
+                modules::web_remote::refresh_tabs(&app);
+                let pty_state = app.state::<pty::PtyState>();
+                let mut facts = pty_state.subscribe_facts();
+                tauri::async_runtime::spawn(async move {
+                    while facts.changed().await.is_ok() {
+                        // A burst (a program setting its title on every prompt)
+                        // becomes one rebuild.
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        modules::web_remote::refresh_tabs(&app);
+                    }
+                });
+            }
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Some(remote) = _app.try_state::<modules::web_remote::WebRemoteState>() {
@@ -486,7 +502,6 @@ pub fn run() {
         .manage(LaunchDir(Mutex::new(cli_dir)))
         .manage(LaunchFiles(Mutex::new(launch.files)))
         .invoke_handler(tauri::generate_handler![
-            modules::web_remote::remote_publish_tabs,
             modules::web_remote::remote_access_start,
             modules::web_remote::remote_access_stop,
             modules::web_remote::remote_access_status,
@@ -499,6 +514,7 @@ pub fn run() {
             modules::web_remote::app::sessions::remote_take_parked,
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
+            modules::spaces::spaces_reserve_ids,
             modules::spaces::spaces_load,
             modules::spaces::spaces_save_meta,
             modules::spaces::spaces_save_active,

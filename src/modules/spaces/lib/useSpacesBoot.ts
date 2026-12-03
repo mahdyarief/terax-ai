@@ -98,6 +98,8 @@ type Params = {
   home: string | null;
   windowLabel: string;
   allocId: () => number;
+  /** Reserves this window's block of tab ids before any tab is created. */
+  reserveIdBase: () => Promise<void>;
   replaceTabs: (tabs: Tab[], activeId: number) => void;
   /** Drops the starting tab of a window that hosts no space yet. */
   dropBootPlaceholder: () => void;
@@ -125,6 +127,7 @@ export function useSpacesBoot({
   home,
   windowLabel,
   allocId,
+  reserveIdBase,
   replaceTabs,
   dropBootPlaceholder,
   markBooted,
@@ -139,6 +142,9 @@ export function useSpacesBoot({
 
     void (async () => {
       try {
+        // Ids first: a tab minted before the reservation could collide with
+        // another window's tab.
+        await reserveIdBase();
         const { spaces, activeIdByWindow, states } = await loadAll();
         let registry = spaces;
 

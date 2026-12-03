@@ -48,10 +48,12 @@ export type SerializedTab =
       customTitle?: string;
       /** The tab's own shell; absent follows the setting. */
       shell?: string;
+      /** Process-wide tab id, for the monitor's list. Persistence only. */
+      id?: number;
     }
-  | { kind: "editor"; path: string }
-  | { kind: "preview"; url: string }
-  | { kind: "markdown"; path: string }
+  | { kind: "editor"; path: string; id?: number }
+  | { kind: "preview"; url: string; id?: number }
+  | { kind: "markdown"; path: string; id?: number }
   // Git views only travel in a live cross-window handoff; they are never
   // persisted, since a restart has no reason to reopen a stale diff.
   | {
@@ -62,8 +64,9 @@ export type SerializedTab =
       mode: GitDiffTab["mode"];
       originalPath: string | null;
       preview: boolean;
+      id?: number;
     }
-  | { kind: "git-history"; title: string; repoRoot: string }
+  | { kind: "git-history"; title: string; repoRoot: string; id?: number }
   | {
       kind: "git-commit-file";
       title: string;
@@ -207,6 +210,8 @@ function serializeTab(
   } else if (!isSerializableTab(tab)) {
     return null;
   }
+  // A handoff carries no tab ids: the receiving window allocates its own.
+  const id = forHandoff ? {} : { id: tab.id };
   switch (tab.kind) {
     case "terminal":
       return {
@@ -215,13 +220,14 @@ function serializeTab(
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
         ...(tab.shell && { shell: tab.shell }),
+        ...id,
       };
     case "editor":
-      return { kind: "editor", path: tab.path };
+      return { kind: "editor", path: tab.path, ...id };
     case "preview":
-      return { kind: "preview", url: tab.url };
+      return { kind: "preview", url: tab.url, ...id };
     case "markdown":
-      return { kind: "markdown", path: tab.path };
+      return { kind: "markdown", path: tab.path, ...id };
     default:
       return null;
   }

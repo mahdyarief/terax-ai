@@ -793,6 +793,16 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const allocId = useCallback(() => nextIdRef.current++, []);
 
+  /**
+   * Starts this window's ids at the block the process reserved for it, so two
+   * windows never mint the same id and the monitor can name a tab by id alone.
+   */
+  const reserveIdBase = useCallback((base: number) => {
+    if (Number.isFinite(base) && base > nextIdRef.current) {
+      nextIdRef.current = base;
+    }
+  }, []);
+
   const markBooted = useCallback(() => setBooted(true), []);
 
   const setActiveSpaceForNewTabs = useCallback((spaceId: string) => {
@@ -820,9 +830,9 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   // Appends a cold terminal tab to a space without stealing focus, so the
   // overview can populate a space in place; it spawns when first opened.
   const newTabInSpace = useCallback(
-    (spaceId: string, cwd?: string) => {
+    (spaceId: string, cwd?: string, forId?: number) => {
       if (!isSpaceTabHosted(spaceId)) return null;
-      const tabId = nextIdRef.current++;
+      const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((curr) => [
         ...curr,
@@ -930,8 +940,8 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   );
 
   const newTab = useCallback(
-    (cwd?: string, shell?: string) => {
-      const tabId = nextIdRef.current++;
+    (cwd?: string, shell?: string, forId?: number) => {
+      const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((t) => [
         ...t,
@@ -953,8 +963,8 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   );
 
   const newBlockTab = useCallback(
-    (cwd?: string) => {
-      const tabId = nextIdRef.current++;
+    (cwd?: string, forId?: number) => {
+      const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((t) => [
         ...t,
@@ -1771,6 +1781,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     activeId,
     setActiveId,
     allocId,
+    reserveIdBase,
     booted,
     replaceTabs,
     dropBootPlaceholder,

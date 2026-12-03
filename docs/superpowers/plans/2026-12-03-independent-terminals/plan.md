@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phases 1 and 2a done. Phases 2b, 2c, 3 and 4 planned.
+**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done. Phases 2c, 3 and 4 planned; 2c and 3 have their design notes (`phase-2c-design.md`, `phase-3-design.md`) and wait for review.
 
 ## Why the current model keeps breaking
 
@@ -68,10 +68,10 @@ The process becomes the single writer and source of truth for spaces and their t
 
 ### 2b. The monitor reads the store
 
-- [ ] **Task 2b.1: `TabRegistry` is built from the store** plus live session facts (title, cwd, agent status, exit) that Rust already has per PTY. Spaces no window shows are listed. `publishTabs.ts` and the per-window publish path are deleted.
-- [ ] **Task 2b.2: tab ids are global.** The store assigns tab ids (u64, never reused in a process). The monitor's `tabKey` and `POST /api/tabs` keep accepting `window` for one release, then drop it (learning `l-6ee633e1` explains why it exists).
-  - Tests: `tabs.rs` — a space with no view still lists its tabs; two windows can no longer collide on an id.
-- [ ] **Task 2b.3: monitor actions go to the store,** not to "the window that hosts the workspace": close tab = close the PTY and remove the tab; new tab = add a tab and spawn its shell in Rust (spawn already happens in Rust; only the request moves).
+- [x] **Task 2b.1: `TabRegistry` is built from the store** plus live session facts (title, cwd, agent status, exit) that Rust already has per PTY. Spaces no window shows are listed. `publishTabs.ts` and the per-window publish path are deleted. (`web_remote/snapshot.rs` rebuilds on every store write and on a coalesced watch of PTY facts; `pty/facts.rs` records OSC 0/2, OSC 7 and the agent transitions. A stored `ptyId` with no live session is listed as no pane, which is how an exited shell reads.)
+- [x] **Task 2b.2: tab ids are global, never reused in a process.** Done by block reservation rather than per-tab assignment in the store: `spaces_reserve_ids` gives each window a 4096-wide block once at boot, and the process mints its own ids at `1 << 24` and above (`next_tab_id`). Two windows cannot collide and the persisted id is the tab's id in both places. Layouts saved before ids existed get one at load (`assign_missing_tab_ids`), replaced by the window's own on its next save. The monitor's `tabKey` and `POST /api/tabs` keep accepting `window` for one release, then drop it (learning `l-6ee633e1` explains why it exists).
+  - Tests: `snapshot.rs` — a space with no window still lists its tabs; `spaces/mod.rs` — blocks are handed out once each, the process never mints inside one, ids are never reused.
+- [x] **Task 2b.3: monitor actions go to the store,** not to "the window that hosts the workspace". Close tab = the store drops the tab and the PTYs are closed (`pty::close_from_view`), so it works with no window at all; the window that showed it, if still alive, only drops it from its screen. New tab = the process mints the id, adds the tab to the space's state and asks the window that shows the space to render it under that id (`newTab`/`newBlockTab`/`newTabInSpace` take the id). A space no live window shows cannot render a new tab, so the request is refused with 404 rather than left as an entry nobody spawns, and a relay-hosted (`/app` page) space is refused for the same reason until Phase 3's view attach.
 
 ### 2c. Tab mutations go to Rust first
 

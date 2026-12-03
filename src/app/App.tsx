@@ -177,12 +177,7 @@ import {
   reconcileSecondary,
   SPLIT_DEFAULT,
 } from "@/modules/tabs/lib/splitView";
-import {
-  publishTabsNow,
-  usePublishTabs,
-  useRemoteTabActions,
-  useRemotePublishingStatus,
-} from "@/modules/web-remote/publishTabs";
+import { useRemoteTabActions } from "@/modules/web-remote/remoteTabActions";
 import { setLeaveToMonitorHandler } from "@/modules/web-remote/leaveToMonitor";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import {
@@ -324,6 +319,7 @@ export default function App() {
     activeId,
     setActiveId,
     allocId,
+    reserveIdBase,
     booted,
     replaceTabs,
     dropBootPlaceholder,
@@ -465,12 +461,29 @@ export default function App() {
 
   const windowLabel = getCurrentWindow().label;
 
+  /**
+   * The process hands this window a block of tab ids once, before any tab
+   * exists. Without it two windows would both mint 3 and the monitor could not
+   * name a tab by id.
+   */
+  const reserveTabIds = useCallback(async () => {
+    try {
+      const base = await invoke<number>("spaces_reserve_ids", {
+        window: windowLabel,
+      });
+      if (typeof base === "number") reserveIdBase(base);
+    } catch {
+      // A window without the command keeps its own counter.
+    }
+  }, [reserveIdBase, windowLabel]);
+
   useSpacesBoot({
     ready: launchCwdResolved,
     launchCwd,
     home,
     windowLabel,
     allocId,
+    reserveIdBase: reserveTabIds,
     replaceTabs,
     dropBootPlaceholder,
     markBooted,
@@ -485,18 +498,18 @@ export default function App() {
     enabled: spacesHydrated,
   });
 
-  // Mirrors this window's tabs for the browser view; a no-op while remote
-  // access is off.
-  useRemotePublishingStatus();
-  usePublishTabs(tabs);
+  // The process builds the monitor's tab list from the spaces store, and it
+  // runs the browser's tab actions against that store: the store mints the
+  // new tab's id and the closed tab's shells are already gone. This window
+  // only renders what the store decided, under the id the store chose.
   useRemoteTabActions({
-    openTab: (spaceId, mode) => {
+    openTab: (spaceId, mode, tabId) => {
       if (spaceId !== (activeSpaceId ?? DEFAULT_SPACE_ID)) {
-        newTabInSpace(spaceId);
+        newTabInSpace(spaceId, undefined, tabId);
       } else if (mode === "blocks") {
-        newBlockTab();
+        newBlockTab(undefined, tabId);
       } else {
-        newTab();
+        newTab(undefined, undefined, tabId);
       }
     },
     closeTab,
@@ -2810,10 +2823,6 @@ export default function App() {
           // Opening /app again takes them straight back from main.
           useSpaces.getState().setReturnTo(space.id, windowLabel);
         }
-        // The monitor would list this page's old tabs next to main's.
-        await publishTabsNow(
-          tabsRef.current.filter((t) => !hostedIds.has(t.spaceId)),
-        );
       } catch (e) {
         console.error("[terax] handing spaces to main failed:", e);
         toast.error("Could not move your tabs", {

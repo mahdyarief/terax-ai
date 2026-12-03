@@ -431,7 +431,12 @@ mod tests {
         }
         struct NoEvents;
         impl TabEvents for NoEvents {
-            fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+            fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
         }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

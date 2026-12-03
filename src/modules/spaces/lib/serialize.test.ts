@@ -61,6 +61,17 @@ describe("serializeTabs", () => {
     expect(out.map((t) => t.kind)).toEqual(["terminal", "editor"]);
   });
 
+  it("persists each tab's id, so the monitor can name it", () => {
+    const out = serializeTabs([term({ id: 41 })]);
+    expect(out[0]).toMatchObject({ id: 41 });
+  });
+
+  it("leaves ids out of a handoff, which allocates its own", () => {
+    const out = serializeTabsForHandoff([term({ id: 41 })]);
+    expect(out).toHaveLength(1);
+    expect(out[0]).not.toHaveProperty("id");
+  });
+
   it("marks the active leaf in a split tree", () => {
     const tree: PaneNode = {
       kind: "split",

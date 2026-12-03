@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -151,6 +151,117 @@ impl Document {
         self.0.insert(state_key(space_id), state);
     }
 
+    fn has_space(&self, space_id: &str) -> bool {
+        self.spaces()
+            .iter()
+            .any(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
+    }
+
+    /// The window the registry says shows a space; main when it names none.
+    fn window_of(&self, space_id: &str) -> String {
+        self.spaces()
+            .iter()
+            .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
+            .and_then(|space| space.get("hostWindowLabel").and_then(Value::as_str))
+            .unwrap_or("main")
+            .to_string()
+    }
+
+    /// Layouts saved before tab ids were persisted have none; the monitor
+    /// cannot name a tab without one. Give each a process-wide id, in memory:
+    /// the window that shows the space replaces them with its own on its next
+    /// save.
+    pub fn assign_missing_tab_ids(&mut self, mut mint: impl FnMut() -> u32) {
+        for (space_id, mut state) in self.states() {
+            let Some(tabs) = state.get_mut("tabs").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let mut changed = false;
+            for tab in tabs.iter_mut() {
+                if tab.get("id").and_then(Value::as_u64).is_none() {
+                    tab["id"] = Value::from(mint());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.0.insert(state_key(&space_id), state);
+            }
+        }
+    }
+
+    /// Removes a tab the monitor closed, wherever it lives, and names the
+    /// shells that go with it. Tab ids are process-wide now, so no window is
+    /// needed to find it.
+    pub fn remove_tab(&mut self, tab_id: u32) -> Option<RemovedTab> {
+        for (space_id, mut state) in self.states() {
+            let Some(tabs) = state.get_mut("tabs").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let Some(index) = tabs
+                .iter()
+                .position(|tab| tab.get("id").and_then(Value::as_u64) == Some(u64::from(tab_id)))
+            else {
+                continue;
+            };
+            let tab = tabs.remove(index);
+            let pty_ids = tab_pty_ids(&tab);
+            // Keep the active index inside the list the window will read.
+            let remaining = tabs.len();
+            if let Some(active) = state.get("activeTabIndex").and_then(Value::as_u64) {
+                if active as usize >= remaining {
+                    state["activeTabIndex"] = Value::from(remaining.saturating_sub(1));
+                }
+            }
+            let window = self.window_of(&space_id);
+            self.0.insert(state_key(&space_id), state);
+            return Some(RemovedTab {
+                space_id,
+                window,
+                pty_ids,
+            });
+        }
+        None
+    }
+
+    /// Adds a terminal tab the monitor asked for. The id is minted here, so it
+    /// is the one the window renders and the one the monitor keeps naming.
+    pub fn add_terminal_tab(
+        &mut self,
+        space_id: &str,
+        tab_id: u32,
+        cwd: Option<&str>,
+        blocks: bool,
+    ) -> bool {
+        if !self.has_space(space_id) {
+            return false;
+        }
+        let mut state = self.0.get(&state_key(space_id)).cloned().unwrap_or_else(|| {
+            serde_json::json!({ "tabs": [], "activeTabIndex": 0 })
+        });
+        if !state.get("tabs").is_some_and(Value::is_array) {
+            state["tabs"] = Value::Array(Vec::new());
+        }
+        let tabs = state
+            .get_mut("tabs")
+            .and_then(Value::as_array_mut)
+            .expect("just made an array");
+        let mut leaf = serde_json::json!({ "kind": "leaf", "active": true });
+        if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
+            leaf["cwd"] = Value::from(cwd);
+        }
+        let mut tab = serde_json::json!({
+            "id": tab_id,
+            "kind": "terminal",
+            "tree": leaf,
+        });
+        if blocks {
+            tab["blocks"] = Value::Bool(true);
+        }
+        tabs.push(tab);
+        self.0.insert(state_key(space_id), state);
+        true
+    }
+
     pub fn remove_state(&mut self, space_id: &str) {
         self.0.remove(&state_key(space_id));
     }
@@ -197,7 +308,8 @@ impl SpacesStore {
     /// Loads the file (moving a corrupt one aside) and starts the debounced
     /// writer. Called once, at setup.
     pub fn load(app: &tauri::AppHandle, path: PathBuf) -> Self {
-        let (doc, moved) = load_or_move_aside(&path);
+        let (mut doc, moved) = load_or_move_aside(&path);
+        doc.assign_missing_tab_ids(next_tab_id);
         if let Some(destination) = moved {
             log::warn!(
                 "{STORE_FILE} could not be read; kept it as {}",
@@ -286,6 +398,38 @@ impl SpacesStore {
         self.touch(BTreeSet::from([space_id.to_string()]));
     }
 
+    /// Removes a tab an outside view (the monitor) closed. The caller closes
+    /// the shells it names.
+    pub fn remove_tab(&self, tab_id: u32) -> Option<RemovedTab> {
+        let removed = {
+            let mut doc = self.inner.doc.lock().unwrap();
+            let removed = doc.remove_tab(tab_id)?;
+            doc.stamp();
+            removed
+        };
+        self.touch(BTreeSet::from([removed.space_id.clone()]));
+        Some(removed)
+    }
+
+    /// Adds a tab an outside view asked for; `false` when the space is gone.
+    pub fn add_terminal_tab(
+        &self,
+        space_id: &str,
+        tab_id: u32,
+        cwd: Option<&str>,
+        blocks: bool,
+    ) -> bool {
+        {
+            let mut doc = self.inner.doc.lock().unwrap();
+            if !doc.add_terminal_tab(space_id, tab_id, cwd, blocks) {
+                return false;
+            }
+            doc.stamp();
+        }
+        self.touch(BTreeSet::from([space_id.to_string()]));
+        true
+    }
+
     /// Marks ids dirty and wakes the writer. The debounce restarts on every
     /// call, so a burst of edits becomes one write.
     fn touch(&self, dirty: BTreeSet<String>) {
@@ -327,6 +471,9 @@ fn flush(inner: &Inner) {
                     log::warn!("spaces:changed emit failed: {error}");
                 }
             }
+            // The monitor lists what the store holds, so a layout change is
+            // also a change to its tab list.
+            crate::modules::web_remote::refresh_tabs(&inner.app);
         }
         Err(error) => {
             log::error!("could not write {STORE_FILE}: {error}");
@@ -369,6 +516,98 @@ pub fn store_path(app: &tauri::AppHandle) -> Option<PathBuf> {
         .app_data_dir()
         .ok()
         .map(|dir| dir.join(STORE_FILE))
+}
+
+/// Tab ids are handed out in blocks, one per window, so two windows can never
+/// mint the same id and ids are never reused within a process. A window's leaf
+/// ids come from the same counter, as they always did.
+const ID_BLOCK: u32 = 4096;
+static NEXT_ID_BLOCK: AtomicU32 = AtomicU32::new(1);
+/// Tabs the process itself creates (the monitor's New Tab) are minted above
+/// every window's range, so no window can ever hand out the same id. Never
+/// reused in a process either.
+const MONITOR_ID_BASE: u32 = 1 << 24;
+static NEXT_MONITOR_ID: AtomicU32 = AtomicU32::new(MONITOR_ID_BASE);
+
+/// A tab id for a tab the process creates on a view's behalf.
+pub fn next_tab_id() -> u32 {
+    NEXT_MONITOR_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The space a monitor-created tab belongs to, and the shells it took with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedTab {
+    pub space_id: String,
+    /// The window the registry says showed it: the one to refresh.
+    pub window: String,
+    pub pty_ids: Vec<u32>,
+}
+
+/// Every shell a serialized tab holds, in leaf order.
+fn tab_pty_ids(tab: &Value) -> Vec<u32> {
+    fn walk(node: &Value, out: &mut Vec<u32>) {
+        match node.get("kind").and_then(Value::as_str) {
+            Some("leaf") => {
+                if let Some(id) = node.get("ptyId").and_then(Value::as_u64) {
+                    if let Ok(id) = u32::try_from(id) {
+                        out.push(id);
+                    }
+                }
+            }
+            Some("split") => {
+                if let Some(children) = node.get("children").and_then(Value::as_array) {
+                    for child in children {
+                        walk(child, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(tree) = tab.get("tree") {
+        walk(tree, &mut out);
+    }
+    out
+}
+
+/// Reserves a block of tab ids for the calling window. Called once at boot,
+/// before any tab is created.
+#[tauri::command]
+pub fn spaces_reserve_ids(window: Option<String>) -> u32 {
+    let base = NEXT_ID_BLOCK.fetch_add(ID_BLOCK, Ordering::Relaxed);
+    log::debug!(
+        "reserved tab ids [{}..{}) for {}",
+        base,
+        base.saturating_add(ID_BLOCK),
+        window.as_deref().unwrap_or("a window")
+    );
+    base
+}
+
+/// The window the registry says shows a space: where its tab actions land.
+pub fn window_for_space(loaded: &LoadedSpaces, space_id: &str) -> Option<String> {
+    loaded
+        .spaces
+        .iter()
+        .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
+        .map(|space| {
+            space
+                .get("hostWindowLabel")
+                .and_then(Value::as_str)
+                .unwrap_or("main")
+                .to_string()
+        })
+}
+
+/// The folder a new tab in this space starts in.
+pub fn space_root(loaded: &LoadedSpaces, space_id: &str) -> Option<String> {
+    loaded
+        .spaces
+        .iter()
+        .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
+        .and_then(|space| space.get("root").and_then(Value::as_str))
+        .map(str::to_string)
 }
 
 #[tauri::command]
@@ -481,6 +720,112 @@ mod tests {
         assert_eq!(doc.loaded().spaces.len(), 0);
         assert!(doc.loaded().states.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn store_doc() -> (Document, PathBuf) {
+        let dir = temp_dir();
+        let path = dir.join(STORE_FILE);
+        let mut doc = Document::default();
+        doc.set_spaces(vec![
+            serde_json::json!({ "id": "sp-1", "name": "alpha", "root": "/tmp/alpha", "hostWindowLabel": "main" }),
+            serde_json::json!({ "id": "sp-2", "name": "beta", "root": "/tmp/beta", "hostWindowLabel": "space-sp-2" }),
+        ]);
+        doc.set_state(
+            "sp-1",
+            serde_json::json!({
+                "activeTabIndex": 2,
+                "tabs": [
+                    { "id": 41, "kind": "terminal", "tree": { "kind": "leaf", "active": true, "ptyId": 7 } },
+                    { "id": 42, "kind": "editor", "path": "/tmp/a.rs" },
+                    { "id": 43, "kind": "terminal", "tree": {
+                        "kind": "split", "dir": "row", "children": [
+                            { "kind": "leaf", "ptyId": 8 },
+                            { "kind": "leaf", "ptyId": 9 },
+                            { "kind": "leaf" }
+                        ]
+                    } }
+                ]
+            }),
+        );
+        doc.set_state("sp-2", serde_json::json!({ "tabs": [], "activeTabIndex": 0 }));
+        (doc, path)
+    }
+
+    #[test]
+    fn a_removed_tab_names_its_space_window_and_shells() {
+        let (mut doc, _path) = store_doc();
+        let removed = doc.remove_tab(43).expect("the split tab is found by id");
+        assert_eq!(removed.space_id, "sp-1");
+        assert_eq!(removed.window, "main");
+        assert_eq!(removed.pty_ids, vec![8, 9]);
+        let state = doc.loaded().states.get("sp-1").cloned().unwrap();
+        assert_eq!(state["tabs"].as_array().unwrap().len(), 2);
+        // The active index no longer points past the list.
+        assert_eq!(state["activeTabIndex"], 1);
+        // Another space is untouched, and an unknown id removes nothing.
+        assert_eq!(
+            doc.loaded().states.get("sp-2").cloned().unwrap()["tabs"],
+            serde_json::json!([])
+        );
+        assert!(doc.remove_tab(99).is_none());
+    }
+
+    #[test]
+    fn a_tab_the_monitor_added_is_part_of_the_same_layout() {
+        let (mut doc, _path) = store_doc();
+        assert!(!doc.add_terminal_tab("nope", 1, Some("/tmp"), false));
+        assert!(doc.add_terminal_tab("sp-2", 77, Some("/tmp/beta"), true));
+        let state = doc.loaded().states.get("sp-2").cloned().unwrap();
+        let tabs = state["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["id"], 77);
+        assert_eq!(tabs[0]["tree"]["cwd"], "/tmp/beta");
+        assert_eq!(tabs[0]["tree"]["active"], true);
+        assert_eq!(tabs[0]["blocks"], true);
+        // It can be closed again by the id it was given.
+        assert_eq!(doc.remove_tab(77).unwrap().space_id, "sp-2");
+    }
+
+    #[test]
+    fn no_two_views_can_mint_the_same_tab_id() {
+        let a = NEXT_ID_BLOCK.fetch_add(ID_BLOCK, Ordering::Relaxed);
+        let b = NEXT_ID_BLOCK.fetch_add(ID_BLOCK, Ordering::Relaxed);
+        assert_eq!(b, a + ID_BLOCK, "blocks are handed out once each");
+        // The process's own ids sit above every block a window can get, so a
+        // monitor-created tab never collides with one a window mints.
+        let monitor = next_tab_id();
+        assert!(monitor >= MONITOR_ID_BASE);
+        assert!(b < MONITOR_ID_BASE);
+        assert_eq!(next_tab_id(), monitor + 1, "ids are never reused");
+    }
+
+    #[test]
+    fn a_layout_from_before_tab_ids_gets_them_once() {
+        let (mut doc, _path) = store_doc();
+        doc.set_state(
+            "sp-1",
+            serde_json::json!({
+                "activeTabIndex": 0,
+                "tabs": [
+                    { "kind": "terminal", "tree": { "kind": "leaf" } },
+                    { "id": 41, "kind": "editor", "path": "/tmp/a.rs" }
+                ]
+            }),
+        );
+        let counter = std::cell::Cell::new(MONITOR_ID_BASE);
+        let mint = || {
+            let id = counter.get();
+            counter.set(id + 1);
+            id
+        };
+        doc.assign_missing_tab_ids(mint);
+        let tabs = doc.loaded().states.get("sp-1").cloned().unwrap()["tabs"].clone();
+        assert_eq!(tabs[0]["id"], MONITOR_ID_BASE);
+        assert_eq!(tabs[1]["id"], 41, "a tab that has one keeps it");
+        // Running it again mints nothing.
+        let before = counter.get();
+        doc.assign_missing_tab_ids(mint);
+        assert_eq!(counter.get(), before);
     }
 
     #[test]

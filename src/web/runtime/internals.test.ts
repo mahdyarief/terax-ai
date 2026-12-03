@@ -82,7 +82,7 @@ describe("createTauriInternals", () => {
       },
     });
 
-    await expect(tauriInternals.invoke("remote_publish_tabs", { tabs: [] })).resolves.toBe("ok");
+    await expect(tauriInternals.invoke("remote_access_status", {})).resolves.toBe("ok");
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(sleeps).toHaveLength(2);
 

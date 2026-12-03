@@ -305,7 +305,12 @@ mod tests {
     }
     struct NoEvents;
     impl TabEvents for NoEvents {
-        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+        fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
     }
 
     #[tokio::test]
