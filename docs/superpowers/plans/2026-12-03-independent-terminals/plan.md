@@ -1,0 +1,121 @@
+# Independent terminals: the process owns shells and tabs, every window is a view
+
+> **For agentic workers:** implement phase by phase, task by task. Each task is one commit on `dydev`, test first where it adds behaviour. Steps use checkbox (`- [ ]`) syntax for tracking. Never restart a running `terax-remote` mid-work.
+
+**Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
+
+**Status (2026-12-03):** Phase 0 implemented, not yet committed. Phases 1–4 planned.
+
+## Why the current model keeps breaking
+
+Three things are owned by a window today:
+
+| What | Where | Consequence |
+|---|---|---|
+| Every PTY has one host window, with a lease token and epoch | `src-tauri/src/modules/pty/attachment.rs` (`Attachment`), checked in `pty/mod.rs` | A destroyed host reaps its shells (`cleanup_webview`, `pty/mod.rs:291`) unless they are frozen for a handoff or parked. |
+| A space's tab list and pane tree live in the hosting window's memory | `src/modules/tabs/lib/useTabs.ts`; saved by that window only (`src/modules/spaces/lib/useSpacePersistence.ts`, 3 s debounce, 1 s in a browser) into `terax-spaces.json` (`state:<spaceId>`) | Nobody else knows a space's tabs while it is shown; a window that dies takes the last seconds of layout with it. |
+| The monitor sees only what windows publish | `src/modules/web-remote/publishTabs.ts` → `TabRegistry` (`src-tauri/src/modules/web_remote/tabs.rs`) | A space no window shows (a parked one) is invisible. Tab ids are per window, so every monitor action must name the window. |
+
+So moving a space is a 5-step transaction across two frontends (prepare → detach → attach → commit, or rollback; `pty/handoff.rs`, `src/modules/terminal/lib/ptyHandoff.ts`, `src/modules/spaces/lib/moveTabsAcrossWindows.ts`) with tabs shipped in events, plus repairs for every way a window can vanish mid-move: rescue (`spaces:rescue`, `rescue.ts`), parking for reloads, `returnTo`, reclaim requests, `windowReady`, corrections (`rolledBack`). Every move bug since 2026-11-17 sat on one of those seams (see the learnings under `.trail/learnings/2026-11-1[78]-*`, `2026-11-29-*`, `2026-11-30-*`).
+
+The target already exists in one place: the monitor's terminal viewer (`src-tauri/src/modules/web_remote/stream.rs`) reads the session's replay log and types through the session's ordered writer queue without taking the lease. Watching costs the shell nothing and needs no handoff. This plan makes every window work that way.
+
+## Target model
+
+- **The Terax process owns** every shell (already true of the process; not of the bookkeeping) and every space's tab list and pane tree.
+- **A window is a view.** It subscribes to one space (or, for main, several), renders the tabs from the process's store, attaches its terminal stream to the PTYs it shows, and sends input and commands.
+- **A space has at most one designated view** (`view: label`, replacing `hostWindowLabel`). With none, main shows it. Moving a space sets `view`.
+- **A shell ends only** when its process exits, its tab is closed on purpose, or Terax quits. One policy exception stays: a revoked device's shells on a headless host are closed (nobody at the machine could close them).
+- **Size:** one PTY, one size. The view that last sent input or took focus sets it (tmux's `latest`). Browser monitor viewers stay passive about size, as now.
+
+What stays window-local, on purpose: dirty editor buffers, AI diff tabs and private terminals. They cannot be shown in two places without merging state, so they keep today's rule (they do not travel; a move re-homes or refuses). The store records that they exist so the monitor can list them, but not their content.
+
+## Phase 0: a closed browser page's shells go to main on every host (done, uncommitted)
+
+- [x] `retire` rescues a relay into main on a headless host too; reload still parks for the same label; headless revoke parks, closes, discards (`src-tauri/src/modules/web_remote/app/sessions.rs` `retire_label`/`retire_labels`).
+- [x] The 12 h parked TTL is gone (`pty/mod.rs` `expire_parked_after` removed).
+- [x] The bring-back toast no longer claims the host "refused" (`spaceTransfers.ts`, `App.tsx` `handleBringSpaceToWindow`).
+- [x] `docs/remote-serve.md` describes the new lifetime; learning saved.
+- [ ] Commit, push, deploy.
+
+## Phase 1: no window close ever kills a shell
+
+Today a desktop space window (`space-<id>`) that closes reaps its PTYs (`cleanup_webview`), and main restores that space's tabs from disk as **new** shells (`lib.rs` Destroyed hook emits `spaces:host-changed` with `reason: window-closed`; App.tsx restores from disk). That is the last path where a window takes shells with it.
+
+Approach: reuse the relay rescue, which is already generic over the label (`AppRelayHost::rescue_relay` in `sessions.rs` calls `pty::rescue_prepare(state, label, "main", handoff)`; main adopts via the `spaces:rescue` listener and answers `remote_rescue_done`).
+
+- [ ] **Task 1.1: rescue before a space window closes.** In `src-tauri/src/lib.rs`, on `WindowEvent::CloseRequested` for a `space-*` label: prevent the close, flush that window's layout (emit a flush request the window answers, or rely on Task 1.2), run the same rescue as a relay (extract the body of `AppRelayHost::rescue_relay` into a function both call), then close the window. The Destroyed hook's `cleanup_webview` already spares shells detached for main (`spares_destroyed_window`).
+  - Test (Rust, `pty/mod.rs` tests): destroying a window whose shells were rescued for `main` keeps them; existing `destroying_a_webview_closes_exactly_its_terminals` still passes for a window that was not rescued.
+- [ ] **Task 1.2: the layout is current when the rescue runs.** `planRescue` (`src/modules/spaces/lib/rescue.ts`) matches frozen PTYs against the saved layout. A tab opened in the last debounce window is missing from disk. Either flush on `beforeunload`/close request (`useSpacePersistence` already has `flushNow`), or let `planRescue` give an unmatched frozen PTY its own tab (check what `mergeMissingSpaces` does first; prefer the existing path).
+  - Test (vitest, `rescue.test.ts`): a frozen PTY with no saved leaf still becomes a live tab, never a closed shell.
+- [ ] **Task 1.3: the cold restore becomes the fallback only.** The `reason: window-closed` restore in App.tsx runs only when the rescue timed out or failed (the server already rolls back on `RESCUE_TIMEOUT`; then the destroy reaps as before). Keep the "one restore owner per scenario" rule from learning `l-2f62f509`: a rescued space must not also be restored from disk.
+- [ ] **Task 1.4: docs and learning.** `docs/` on window close: "closing a space window returns the space to main with its shells running".
+
+**Done when:** closing a desktop space window with a running `top` and a busy agent shows the same processes, scrollback and blocks in main within a second, and the monitor never loses the tabs. App quit still kills everything.
+
+**Deletes:** nothing yet; this phase makes every window-loss path the same path.
+
+## Phase 2: the tab list moves into Rust
+
+The process becomes the single writer and source of truth for spaces and their tabs. Done in three steps so each ships on its own.
+
+### 2a. One writer for `terax-spaces.json`
+
+- [ ] **Task 2a.1: a Rust `spaces` store.** New module `src-tauri/src/modules/spaces/` owning `terax-spaces.json` with today's keys (`spaces`, `activeId`, `activeIdByWindow`, `state:<id>`), so no migration is needed yet. Load at startup; write debounced and atomically (temp file + rename). Commands: `spaces_load`, `spaces_save_meta`, `spaces_save_tabs(space_id, SpaceState)`. Add `version: 1` on first write.
+  - Pure tests: round-trip of a real file shape; a corrupt file is moved aside, never overwritten silently.
+- [ ] **Task 2a.2: the frontend writes through commands.** `src/modules/spaces/lib/store.ts` swaps `LazyStore` for the commands; signatures stay, so `useSpaces` and `useSpacePersistence` do not change. Browser `/app` already proxies invokes.
+- [ ] **Task 2a.3: every change is broadcast.** The store emits `spaces:changed { spaceId, rev }` after each write; `refreshRegistry` in App.tsx listens to it instead of the ad-hoc `terax:space-meta-changed` emits it replaces.
+
+### 2b. The monitor reads the store
+
+- [ ] **Task 2b.1: `TabRegistry` is built from the store** plus live session facts (title, cwd, agent status, exit) that Rust already has per PTY. Spaces no window shows are listed. `publishTabs.ts` and the per-window publish path are deleted.
+- [ ] **Task 2b.2: tab ids are global.** The store assigns tab ids (u64, never reused in a process). The monitor's `tabKey` and `POST /api/tabs` keep accepting `window` for one release, then drop it (learning `l-6ee633e1` explains why it exists).
+  - Tests: `tabs.rs` — a space with no view still lists its tabs; two windows can no longer collide on an id.
+- [ ] **Task 2b.3: monitor actions go to the store,** not to "the window that hosts the workspace": close tab = close the PTY and remove the tab; new tab = add a tab and spawn its shell in Rust (spawn already happens in Rust; only the request moves).
+
+### 2c. Tab mutations go to Rust first
+
+- [ ] **Task 2c.1: mutation commands.** `spaces_apply(space_id, base_rev, op)` with ops: open, close, split, close-pane, rename, reorder, activate, move-to-space. Each returns the new rev or a conflict. The tab tree type mirrors `SerializedTab` (`src/modules/spaces/lib/serialize.ts`) so the persisted shape stays the same.
+  - Pure Rust tests per op, including a stale `base_rev`.
+- [ ] **Task 2c.2: `useTabs` becomes a projection.** A window applies `spaces:changed` to its local view; user actions call `spaces_apply` instead of mutating locally. Window-local tabs (dirty editors, AI diffs, private terminals) are flagged in the store and their content stays in the window. Keep the logic in pure TS or Rust and the components thin (the Solid migration decision, `MEMORY.md`).
+- [ ] **Task 2c.3: delete per-window persistence.** `useSpacePersistence` goes away: the store already holds the layout, so nothing is lost when a window dies.
+
+**Done when:** killing a window process (not closing it) loses no layout; the monitor lists every tab of every space with or without windows; two windows never disagree about a space's tabs.
+
+**Deletes:** `publishTabs.ts`, `useSpacePersistence.ts`, the window-scoped tab id handling in `tabs.rs`/`RemoteApp.tsx`.
+
+## Phase 3: windows view, nothing hands off
+
+- [ ] **Task 3.1: view attach in the hub.** `pty_view(label, ids)` registers the PTYs under the window's stream and starts each from a snapshot plus the tail of its replay log. The hub already does both halves: `rebind` delivers live output to a new label (`rebinding_an_entry_delivers_live_output_to_the_new_label`) and resync restarts from a rebased offset (`a_failed_pty_resyncs_and_delivers_again_from_the_rebased_offset`). The previous view's entry for those PTYs is dropped. The stream token still authenticates the window's stream; it no longer means ownership.
+  - The frontend keeps `replayWithoutReplies` (`ptyHandoff.ts` today; move it next to the view attach): a replay must not answer old terminal queries.
+  - Hub tests: a second view takes over delivery from the snapshot with no gap and no duplicate; the old view gets nothing more.
+- [ ] **Task 3.2: input and resize from the current view.** Keystrokes go through the session's ordered writer queue (as `write_remote` does). `pty_resize` is accepted from the space's current view; the last view to type or focus sets the size.
+- [ ] **Task 3.3: a move is a pointer change.** `spaces_set_view(space_id, label)` updates the store and emits `spaces:changed`. The old window drops that space's tabs from its screen; the new one renders them from the store and calls `pty_view`. If the new window never attaches within the transfer timeout, the store sets `view` back to main. There is no rollback because nothing moved.
+- [ ] **Task 3.4: window loss drops the view, nothing else.** `cleanup_webview` on Navigation, WindowDestroyed and relay close only removes the label's streams and views. AppShutdown still kills every shell. The headless revoke policy closes that device's shells explicitly.
+- [ ] **Task 3.5: browser `/app` boots by viewing.** The page reads its spaces from the store and calls `pty_view`; `planRemoteSpaces`' reclaim and `returnTo` logic go away. A reload is a new view of the same spaces.
+- [ ] **Task 3.6: delete the handoff machinery.**
+  - Rust: the handoff phases in `pty/handoff.rs` and `attachment.rs` (Preparing/Detached/Attaching, rollback, park), `parked`/`rescues` in `PtyState`, `rescue_prepare`, `spares_destroyed_window`, `RescueWaiters`/`rescue_relay`/`park_relay`/`discard_parked` in `sessions.rs`, `remote_rescue_done`, the `spaces:host-changed` emit in `lib.rs`.
+  - Frontend: `ptyHandoff.ts` (except `replayWithoutReplies`), `moveTabsAcrossWindows.ts`, `rescue.ts`, `windowReady.ts`, `handoffSession.ts`, `attachWaiter.ts`, the reclaim/rescue/tabs-moved/tabs-attached listeners in App.tsx, `SpaceMeta.returnTo`, `hostWindowLabel` (migrated to `view`).
+  - Tests for deleted code go with it; every behaviour they guarded must have a replacement test in 3.1–3.5.
+- [ ] **Task 3.7: docs and learnings.** Rewrite `docs/remote-serve.md` "What happens to /app's terminals when the page goes away" to one paragraph; save a learning that replaces the rescue/park ones (`trail note --replaces`).
+
+**Done when:** moving a space between main, a space window and a browser, in any order and at any speed, never shows "Could not bring … back", never loses output, and closing either side mid-move leaves the space visible in main with its shells running.
+
+## Phase 4 (optional): one space in several windows at once
+
+Only if wanted after Phase 3.
+
+- [ ] Credit per (view, PTY) in the hub; a view that falls behind is rebuilt from a snapshot, as `stream.rs` does past `LAG_BYTES`.
+- [ ] `view` becomes a set; input from any view; size follows the latest active view.
+
+## Risks and how each phase contains them
+
+- **Upstream merges.** Phases 2c and 3 rewrite large parts of `src/app/App.tsx` (3,500 lines) while upstream migrates to Solid. Moving behaviour into Rust and pure TS shrinks what each merge has to touch afterwards. Merge upstream before starting 2c and again before 3.
+- **The settings file.** Phase 2a keeps today's keys, so a downgrade still reads it. `view` replaces `hostWindowLabel` only in Phase 3, with a read-both migration for one release.
+- **Windows coverage.** The PTY tests are `#[cfg(all(test, unix))]`. New lifetime rules need command-level tests that also run on Windows (learning `l-030c99cf` on how the commit bug survived).
+- **Backpressure.** A desktop view keeps the credit stream (`hub.rs`); a browser view keeps the replay-log path. Phase 3 changes who is registered, not how bytes flow.
+- **Scope creep.** Window-local tabs stay window-local. No CRDT for editors.
+
+## Order
+
+Phase 0 → 1 → 2a → 2b → 2c → 3 → (4). Phases 0, 1, 2a and 2b each fix something users see on their own (no lost shells, no lost layout, a complete monitor). 2c and 3 are the refactor that removes the handoff machinery, and each needs its own design review before code.
