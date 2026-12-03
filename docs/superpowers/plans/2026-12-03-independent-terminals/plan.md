@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phase 1 done. Phases 2a–2c, 3 and 4 planned.
+**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phases 1 and 2a done. Phases 2b, 2c, 3 and 4 planned.
 
 ## Why the current model keeps breaking
 
@@ -61,10 +61,10 @@ The process becomes the single writer and source of truth for spaces and their t
 
 ### 2a. One writer for `terax-spaces.json`
 
-- [ ] **Task 2a.1: a Rust `spaces` store.** New module `src-tauri/src/modules/spaces/` owning `terax-spaces.json` with today's keys (`spaces`, `activeId`, `activeIdByWindow`, `state:<id>`), so no migration is needed yet. Load at startup; write debounced and atomically (temp file + rename). Commands: `spaces_load`, `spaces_save_meta`, `spaces_save_tabs(space_id, SpaceState)`. Add `version: 1` on first write.
+- [x] **Task 2a.1: a Rust `spaces` store.** New module `src-tauri/src/modules/spaces/` owning `terax-spaces.json` with today's keys (`spaces`, `activeId`, `activeIdByWindow`, `state:<id>`), so no migration is needed yet. Load at startup; write debounced and atomically (temp file + rename).   Commands: `spaces_load`, `spaces_save_meta`, `spaces_save_tabs(space_id, SpaceState)`, plus `spaces_save_active(id, window?)` and `spaces_delete_tabs(space_id)`: the active ids and the tab delete are separate writes, and a read-modify-write in JS would let two windows drop each other's entries. Add `version: 1` on first write.
   - Pure tests: round-trip of a real file shape; a corrupt file is moved aside, never overwritten silently.
-- [ ] **Task 2a.2: the frontend writes through commands.** `src/modules/spaces/lib/store.ts` swaps `LazyStore` for the commands; signatures stay, so `useSpaces` and `useSpacePersistence` do not change. Browser `/app` already proxies invokes.
-- [ ] **Task 2a.3: every change is broadcast.** The store emits `spaces:changed { spaceId, rev }` after each write; `refreshRegistry` in App.tsx listens to it instead of the ad-hoc `terax:space-meta-changed` emits it replaces.
+- [x] **Task 2a.2: the frontend writes through commands.** `src/modules/spaces/lib/store.ts` swaps `LazyStore` for the commands; signatures stay, so `useSpaces` and `useSpacePersistence` do not change. Browser `/app` already proxies invokes.
+- [x] **Task 2a.3: every change is broadcast.** The store emits `spaces:changed { spaceId, rev }` after each write; `refreshRegistry` in App.tsx listens to it instead of the ad-hoc `terax:space-meta-changed` emits it replaces.
 
 ### 2b. The monitor reads the store
 

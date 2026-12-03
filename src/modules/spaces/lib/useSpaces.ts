@@ -16,7 +16,6 @@ import {
   HOST_CHANGED_REASONS,
   SPACE_DELETED_EVENT,
   SPACE_HOST_CHANGED_EVENT,
-  SPACE_META_CHANGED_EVENT,
   type HostChangedPayload,
   type HostChangedReason,
 } from "./crossWindowSync";
@@ -30,10 +29,6 @@ async function emitSafely(event: string, payload?: unknown): Promise<void> {
   }
 }
 
-function emitMetaChanged(): Promise<void> {
-  return emitSafely(SPACE_META_CHANGED_EVENT);
-}
-
 function emitDeleted(id: string): Promise<void> {
   return emitSafely(SPACE_DELETED_EVENT, { spaceId: id });
 }
@@ -42,9 +37,9 @@ function emitHostChanged(payload: HostChangedPayload): Promise<void> {
   return emitSafely(SPACE_HOST_CHANGED_EVENT, payload);
 }
 
+/** The Rust store writes and announces the change; windows listen there. */
 async function persistSpaces(spaces: SpaceMeta[]): Promise<void> {
   await saveSpacesList(spaces);
-  await emitMetaChanged();
 }
 
 export function selectHostedSpaces(

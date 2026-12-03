@@ -1,4 +1,4 @@
-import { LazyStore } from "@tauri-apps/plugin-store";
+import { invoke } from "@tauri-apps/api/core";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import type { SerializedTab } from "./serialize";
 
@@ -25,14 +25,9 @@ export type SpaceState = {
   activeTabIndex: number;
 };
 
-const STORE_PATH = "terax-spaces.json";
-const KEY_SPACES = "spaces";
-const KEY_ACTIVE = "activeId";
-const KEY_ACTIVE_BY_WINDOW = "activeIdByWindow";
-const STATE_PREFIX = "state:";
-const stateKey = (id: string) => `${STATE_PREFIX}${id}`;
-
-const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 500 });
+// `terax-spaces.json` has one writer: the Rust `spaces` store. These calls
+// keep their old signatures so the rest of the app does not change; the file
+// is no longer opened from here, so two windows can never race to rewrite it.
 
 export type ActiveSpaceByWindow = Record<string, string | null>;
 
@@ -57,50 +52,45 @@ export function migrateSpaceMeta(space: SpaceMeta): SpaceMeta {
   };
 }
 
+/** The shape `spaces_load` returns; the store keeps the file's own keys. */
+type RawLoaded = {
+  spaces?: SpaceMeta[];
+  activeId?: string | null;
+  activeIdByWindow?: ActiveSpaceByWindow;
+  states?: Record<string, SpaceState>;
+};
+
 export async function loadAll(): Promise<LoadedSpaces> {
-  const entries = await store.entries();
-  let spaces: SpaceMeta[] = [];
-  let activeId: string | null = null;
-  let activeIdByWindow: ActiveSpaceByWindow = {};
-  const states = new Map<string, SpaceState>();
-  for (const [k, v] of entries) {
-    if (k === KEY_SPACES) spaces = ((v as SpaceMeta[]) ?? []).map(migrateSpaceMeta);
-    else if (k === KEY_ACTIVE) activeId = (v as string | null) ?? null;
-    else if (k === KEY_ACTIVE_BY_WINDOW) activeIdByWindow = (v as ActiveSpaceByWindow) ?? {};
-    else if (k.startsWith(STATE_PREFIX)) {
-      states.set(k.slice(STATE_PREFIX.length), v as SpaceState);
-    }
-  }
-  return { spaces, activeId, activeIdByWindow, states };
+  const raw = await invoke<RawLoaded>("spaces_load");
+  return {
+    spaces: (raw.spaces ?? []).map(migrateSpaceMeta),
+    activeId: raw.activeId ?? null,
+    activeIdByWindow: raw.activeIdByWindow ?? {},
+    states: new Map(Object.entries(raw.states ?? {})),
+  };
 }
 
 export async function saveActiveIdForWindow(
   windowLabel: string,
   id: string | null,
 ): Promise<void> {
-  const current = (await store.get<ActiveSpaceByWindow>(KEY_ACTIVE_BY_WINDOW)) ?? {};
-  await store.set(KEY_ACTIVE_BY_WINDOW, { ...current, [windowLabel]: id });
-  await store.save();
+  await invoke("spaces_save_active", { window: windowLabel, id });
 }
 
 export async function saveSpacesList(spaces: SpaceMeta[]): Promise<void> {
-  await store.set(KEY_SPACES, spaces);
-  await store.save();
+  await invoke("spaces_save_meta", { spaces });
 }
 
 export async function saveActiveId(id: string | null): Promise<void> {
-  await store.set(KEY_ACTIVE, id);
-  await store.save();
+  await invoke("spaces_save_active", { id });
 }
 
 export async function saveState(id: string, state: SpaceState): Promise<void> {
-  await store.set(stateKey(id), state);
-  await store.save();
+  await invoke("spaces_save_tabs", { spaceId: id, state });
 }
 
 export async function deleteSpaceData(id: string): Promise<void> {
-  await store.delete(stateKey(id));
-  await store.save();
+  await invoke("spaces_delete_tabs", { spaceId: id });
 }
 
 export function newSpaceId(): string {

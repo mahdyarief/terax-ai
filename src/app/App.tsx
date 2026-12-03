@@ -2103,7 +2103,7 @@ export default function App() {
       const {
         HOST_CHANGED_REASONS,
         SPACE_DELETED_EVENT,
-        SPACE_META_CHANGED_EVENT,
+        SPACE_CHANGED_EVENT,
         SPACE_HOST_CHANGED_EVENT,
         SPACE_RESCUE_FAILED_EVENT,
         SPACE_TABS_MOVED_EVENT,
@@ -2111,7 +2111,7 @@ export default function App() {
         applyDeletedSpace,
       } = await import("@/modules/spaces/lib/crossWindowSync");
       const subs = await Promise.all([
-        listen(SPACE_META_CHANGED_EVENT, () => void refreshRegistry()),
+        listen(SPACE_CHANGED_EVENT, () => void refreshRegistry()),
         listen<{ spaceId?: string }>(SPACE_RESCUE_FAILED_EVENT, (event) => {
           // Only main adopts, so only main restores the fallback.
           if (windowLabel !== "main") return;

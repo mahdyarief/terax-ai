@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { getActiveSpaceIdForWindow, migrateSpaceMeta } from "./store";
+import { describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  deleteSpaceData,
+  getActiveSpaceIdForWindow,
+  loadAll,
+  migrateSpaceMeta,
+  saveActiveId,
+  saveActiveIdForWindow,
+  saveSpacesList,
+  saveState,
+} from "./store";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+const invokeMock = vi.mocked(invoke);
 
 describe("migrateSpaceMeta", () => {
   it("defaults missing hostWindowLabel to main", () => {
@@ -34,5 +48,56 @@ describe("getActiveSpaceIdForWindow", () => {
     expect(getActiveSpaceIdForWindow(map, "space-a")).toBe("a");
     expect(getActiveSpaceIdForWindow(map, "space-missing")).toBeNull();
     expect(getActiveSpaceIdForWindow(null, "main")).toBeNull();
+  });
+});
+
+describe("the spaces store is the Rust one", () => {
+  it("loads the file through spaces_load and maps its states", async () => {
+    invokeMock.mockResolvedValueOnce({
+      spaces: [
+        {
+          id: "s1",
+          name: "One",
+          root: "/tmp/one",
+          env: "host",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
+      activeId: "s1",
+      activeIdByWindow: { main: "s1" },
+      states: { s1: { tabs: [], activeTabIndex: 0 } },
+    });
+    const loaded = await loadAll();
+    expect(invokeMock).toHaveBeenCalledWith("spaces_load");
+    expect(loaded.spaces[0].hostWindowLabel).toBe("main");
+    expect(loaded.activeId).toBe("s1");
+    expect(loaded.states.get("s1")?.activeTabIndex).toBe(0);
+  });
+
+  it("writes through the store's commands, not the file", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await saveSpacesList([]);
+    expect(invokeMock).toHaveBeenLastCalledWith("spaces_save_meta", {
+      spaces: [],
+    });
+    await saveState("s1", { tabs: [], activeTabIndex: 2 });
+    expect(invokeMock).toHaveBeenLastCalledWith("spaces_save_tabs", {
+      spaceId: "s1",
+      state: { tabs: [], activeTabIndex: 2 },
+    });
+    await deleteSpaceData("s1");
+    expect(invokeMock).toHaveBeenLastCalledWith("spaces_delete_tabs", {
+      spaceId: "s1",
+    });
+    await saveActiveId("s1");
+    expect(invokeMock).toHaveBeenLastCalledWith("spaces_save_active", {
+      id: "s1",
+    });
+    await saveActiveIdForWindow("main", "s1");
+    expect(invokeMock).toHaveBeenLastCalledWith("spaces_save_active", {
+      window: "main",
+      id: "s1",
+    });
   });
 });

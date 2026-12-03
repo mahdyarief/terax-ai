@@ -7,7 +7,12 @@ import { mergeSpacesByUpdatedAt } from "./sync";
 
 export { applyDeletedSpace } from "./sync";
 
-export const SPACE_META_CHANGED_EVENT = "terax:space-meta-changed";
+/**
+ * The Rust store wrote a space (or the space list) to disk. Every window
+ * reads the registry again, so nobody depends on the writer telling it.
+ */
+export const SPACE_CHANGED_EVENT = "spaces:changed";
+export type SpacesChangedPayload = { spaceId: string; rev: number };
 export const SPACE_HOST_CHANGED_EVENT = "spaces:host-changed";
 export const SPACE_DELETED_EVENT = "terax:space-deleted";
 /** A window asks the current host to hand the space back. */

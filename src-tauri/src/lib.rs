@@ -365,6 +365,11 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            // One writer for every space and tab layout in every window.
+            if let Some(path) = modules::spaces::store_path(_app.handle()) {
+                let store = modules::spaces::SpacesStore::load(_app.handle(), path);
+                _app.manage(store);
+            }
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Some(remote) = _app.try_state::<modules::web_remote::WebRemoteState>() {
@@ -494,6 +499,11 @@ pub fn run() {
             modules::web_remote::app::sessions::remote_take_parked,
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
+            modules::spaces::spaces_load,
+            modules::spaces::spaces_save_meta,
+            modules::spaces::spaces_save_active,
+            modules::spaces::spaces_save_tabs,
+            modules::spaces::spaces_delete_tabs,
             pty::pty_open,
             pty::pty_write,
             pty::pty_stream_open,
@@ -731,6 +741,9 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
+                        store.flush_now();
+                    }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {
