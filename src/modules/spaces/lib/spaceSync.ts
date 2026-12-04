@@ -85,6 +85,9 @@ export class SpaceSync {
   private again = false;
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** An op the link lost is sent again by this, not only on the next change. */
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private linkFailures = 0;
   private waiters: Array<() => void> = [];
   /** Spaces this window shows; the rest of the store is other views'. */
   private shown = new Set<string>();
@@ -109,6 +112,7 @@ export class SpaceSync {
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     this.flushWaiters();
   }
 
@@ -269,6 +273,10 @@ export class SpaceSync {
     }
     this.running = true;
     try {
+      // Read at start; a page that booted while its link was down has none,
+      // and without it no pane's shell would ever be written to the store.
+      if (this.ptyInstance === null)
+        this.ptyInstance = await getPtyInstanceId().catch(() => null);
       let budget = MAX_OPS_PER_RUN;
       for (;;) {
         this.again = false;
@@ -289,6 +297,16 @@ export class SpaceSync {
       if (this.again) this.schedule();
       else this.flushWaiters();
     }
+  }
+
+  private retryLater(): void {
+    if (this.stopped || this.retryTimer) return;
+    const delay = Math.min(30_000, 1000 * 2 ** this.linkFailures);
+    this.linkFailures += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.schedule();
+    }, delay);
   }
 
   private flushWaiters(): void {
@@ -327,6 +345,7 @@ export class SpaceSync {
         if (typeof op.tab.id === "number") this.skip.add(op.tab.id);
       }
       this.project(spaceId, before.state, after);
+      this.linkFailures = 0;
       return true;
     } catch (e) {
       const kind = errorKind(e);
@@ -347,10 +366,10 @@ export class SpaceSync {
         if (tabId !== null) this.skip.add(tabId);
         return tabId !== null;
       }
-      console.warn(
-        "[terax] spaces sync failed; retrying on the next change",
-        e,
-      );
+      // The link dropped (a browser page's socket): nothing else may change
+      // afterwards, and a pane's shell (`setLeaf`) would never reach the store.
+      console.warn("[terax] spaces sync failed; trying again shortly", e);
+      this.retryLater();
       return false;
     }
   }

@@ -6,6 +6,7 @@ type Space = { tabs: StoredTab[]; activeTabIndex: number; rev: number };
 const store = new Map<string, Space>();
 const sent: Array<{ spaceId: string; op: TabOp; baseRev: number }> = [];
 let conflictOnce = false;
+let linkDownOnce = false;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
@@ -19,6 +20,10 @@ vi.mock("@tauri-apps/api/core", () => ({
       return { states, revs };
     }
     if (cmd === "spaces_apply") {
+      if (linkDownOnce) {
+        linkDownOnce = false;
+        throw new TypeError("The connection to Terax was lost.");
+      }
       const spaceId = args.spaceId as string;
       const op = args.op as TabOp;
       const space = store.get(spaceId) ?? {
@@ -43,6 +48,18 @@ vi.mock("@tauri-apps/api/core", () => ({
           target.rev += 1;
         }
       }
+      if (op.op === "setLeaf") {
+        // Single-leaf tabs only, which is all these tests use.
+        const tab = space.tabs.find((t) => t.id === op.tab_id) as
+          | { tree: Record<string, unknown> }
+          | undefined;
+        if (tab && op.leaf === 0 && op.pty_id !== undefined)
+          tab.tree = {
+            ...tab.tree,
+            ptyId: op.pty_id,
+            ptyInstance: op.pty_instance,
+          };
+      }
       if (op.op === "activate") {
         space.activeTabIndex = space.tabs.findIndex((t) => t.id === op.tab_id);
       }
@@ -60,11 +77,16 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
+let instanceDown = false;
+const leafPtys = new Map<number, number>();
 vi.mock("@/modules/terminal/lib/ptyInstance", () => ({
-  getPtyInstanceId: async () => "i1",
+  getPtyInstanceId: async () => {
+    if (instanceDown) throw new TypeError("The connection to Terax was lost.");
+    return "i1";
+  },
 }));
 vi.mock("@/modules/terminal/lib/terminalSessionApi", () => ({
-  ptyIdForLeaf: () => null,
+  ptyIdForLeaf: (leafId: number) => leafPtys.get(leafId) ?? null,
 }));
 
 const { SpaceSync } = await import("./spaceSync");
@@ -127,6 +149,9 @@ beforeEach(() => {
   store.clear();
   sent.length = 0;
   conflictOnce = false;
+  linkDownOnce = false;
+  instanceDown = false;
+  leafPtys.clear();
   useSpaces.setState({
     spaces: [
       {
@@ -190,6 +215,49 @@ describe("SpaceSync", () => {
     expect(store.get("s1")?.tabs.map((t) => t.id)).toEqual([1, 2]);
     // The reply to its own op changes nothing on screen.
     expect(h.projections).toEqual([]);
+  });
+
+  it("an_op_lost_with_the_link_is_sent_again_without_another_change", async () => {
+    store.set("s1", {
+      tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],
+      activeTabIndex: 0,
+      rev: 3,
+    });
+    const h = harness([term(1)], 1);
+    await h.sync.start();
+    await h.sync.settled();
+    // The page's socket drops while the op is on its way; nothing else
+    // changes afterwards, so only a retry can bring the store up to date.
+    linkDownOnce = true;
+    h.setTabs([term(1), term(2)]);
+    h.sync.schedule();
+    await h.sync.settled();
+    expect(sent).toEqual([]);
+    // Asking `settled` would schedule a run itself; only wait.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(sent.map((s) => s.op.op)).toEqual(["open"]);
+    expect(store.get("s1")?.tabs.map((t) => t.id)).toEqual([1, 2]);
+    h.sync.stop();
+  });
+
+  it("a_page_that_booted_while_its_link_was_down_still_records_its_panes_shells", async () => {
+    store.set("s1", {
+      tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],
+      activeTabIndex: 0,
+      rev: 1,
+    });
+    instanceDown = true;
+    const h = harness([term(1)], 1);
+    await h.sync.start();
+    await h.sync.settled();
+    // The link is back and the pane's shell starts: the store must learn it.
+    instanceDown = false;
+    leafPtys.set(10, 7);
+    h.sync.schedule();
+    await h.sync.settled();
+    const stored = store.get("s1")?.tabs[0] as { tree: { ptyId?: number } };
+    const tree = stored.tree;
+    expect(tree.ptyId).toBe(7);
   });
 
   it("a stale base reloads the space, shows the other view's change, then sends again", async () => {
