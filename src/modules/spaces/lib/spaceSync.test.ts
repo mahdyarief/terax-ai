@@ -260,6 +260,24 @@ describe("SpaceSync", () => {
     expect(tree.ptyId).toBe(7);
   });
 
+  it("a_window_that_kept_leftovers_still_shows_its_space_when_it_comes_back", async () => {
+    // The user cancelled the close guard: a private shell stayed behind in
+    // the window while the space went back to main.
+    store.set("s1", {
+      tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", ptyId: 7 } }],
+      activeTabIndex: 0,
+      rev: 4,
+    });
+    setView("s1", "main");
+    const leftover = { ...term(9), private: true } as Tab;
+    const h = harness([leftover], 9, "space-s1");
+    await h.sync.start();
+    setView("s1", "space-s1");
+    h.sync.schedule();
+    await h.sync.settled();
+    expect(h.shown).toEqual([{ spaceId: "s1", ids: [1] }]);
+  });
+
   it("a stale base reloads the space, shows the other view's change, then sends again", async () => {
     store.set("s1", {
       tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],
