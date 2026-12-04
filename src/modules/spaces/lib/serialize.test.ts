@@ -66,10 +66,10 @@ describe("serializeTabs", () => {
     expect(out[0]).toMatchObject({ id: 41 });
   });
 
-  it("leaves ids out of a handoff, which allocates its own", () => {
+  it("carries ids in a handoff, which are process-wide now", () => {
     const out = serializeTabsForHandoff([term({ id: 41 })]);
     expect(out).toHaveLength(1);
-    expect(out[0]).not.toHaveProperty("id");
+    expect(out[0]).toMatchObject({ id: 41 });
   });
 
   it("marks the active leaf in a split tree", () => {
@@ -180,7 +180,7 @@ describe("hydrateTabs", () => {
     ).toBeUndefined();
   });
 
-  it("allocates fresh, unique, monotonic ids across all tabs and leaves", () => {
+  it("keeps each tab's stored id and allocates fresh, unique leaf ids", () => {
     const tree: PaneNode = {
       kind: "split",
       id: 10,
@@ -196,13 +196,20 @@ describe("hydrateTabs", () => {
     ]);
     const restored = hydrateTabs(serialized, "s1", counter(100));
 
+    expect(restored.map((t) => t.id)).toEqual([1, 2]);
     const ids: number[] = [];
     for (const t of restored) {
-      ids.push(t.id);
       if (t.kind === "terminal") ids.push(...leafIdsOf(t.paneTree));
     }
     expect(new Set(ids).size).toBe(ids.length);
     expect(Math.min(...ids)).toBeGreaterThanOrEqual(100);
+    // A tab saved without an id still gets one.
+    const [plain] = hydrateTabs(
+      [{ kind: "editor", path: "/a" }],
+      "s1",
+      counter(500),
+    );
+    expect(plain.id).toBe(500);
   });
 
   it("returns empty for corrupted input without throwing", () => {

@@ -40,7 +40,12 @@ export type SerializedNode =
       sizes?: number[];
     };
 
-export type SerializedTab =
+/**
+ * `id` is the process-wide tab id. `local` marks a tab whose content stays in
+ * its window (a private shell, a dirty buffer, an AI or git diff): the store
+ * lists it for the monitor and never writes it to disk.
+ */
+export type SerializedTab = { local?: boolean } & (
   | {
       kind: "terminal";
       tree: SerializedNode;
@@ -48,14 +53,14 @@ export type SerializedTab =
       customTitle?: string;
       /** The tab's own shell; absent follows the setting. */
       shell?: string;
-      /** Process-wide tab id, for the monitor's list. Persistence only. */
       id?: number;
     }
-  | { kind: "editor"; path: string; id?: number }
+  | { kind: "editor"; path: string; preview?: boolean; id?: number }
   | { kind: "preview"; url: string; id?: number }
   | { kind: "markdown"; path: string; id?: number }
-  // Git views only travel in a live cross-window handoff; they are never
-  // persisted, since a restart has no reason to reopen a stale diff.
+  | { kind: "ai-diff"; title: string; path: string; id?: number }
+  // Git views are only ever `local` in the store: a restart has no reason to
+  // reopen a stale diff. They also travel in a live cross-window handoff.
   | {
       kind: "git-diff";
       title: string;
@@ -76,7 +81,9 @@ export type SerializedTab =
       subject: string;
       path: string;
       originalPath: string | null;
-    };
+      id?: number;
+    }
+);
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -193,6 +200,46 @@ function serializeGitTab(
   }
 }
 
+/**
+ * A tab as the store holds it. Every tab is listed; the ones whose content
+ * cannot leave the window are `local`, and a private shell names no PTY.
+ */
+export function serializeTabForStore(tab: Tab, pty?: LeafPty): SerializedTab {
+  switch (tab.kind) {
+    case "terminal":
+      return tab.private
+        ? {
+            kind: "terminal",
+            tree: serializeNode(tab.paneTree, tab.activeLeafId),
+            id: tab.id,
+            local: true,
+          }
+        : (serializeTab(tab, false, pty) as SerializedTab);
+    case "editor":
+      return {
+        kind: "editor",
+        path: tab.path,
+        ...(tab.preview && { preview: true }),
+        id: tab.id,
+        ...(tab.dirty && { local: true }),
+      };
+    case "ai-diff":
+      return {
+        kind: "ai-diff",
+        title: tab.title,
+        path: tab.path,
+        id: tab.id,
+        local: true,
+      };
+    case "git-diff":
+    case "git-history":
+    case "git-commit-file":
+      return { ...serializeGitTab(tab), id: tab.id, local: true };
+    default:
+      return serializeTab(tab, false, pty) as SerializedTab;
+  }
+}
+
 function serializeTab(
   tab: Tab,
   forHandoff: boolean,
@@ -205,13 +252,14 @@ function serializeTab(
       tab.kind === "git-history" ||
       tab.kind === "git-commit-file"
     ) {
-      return serializeGitTab(tab);
+      return { ...serializeGitTab(tab), id: tab.id };
     }
   } else if (!isSerializableTab(tab)) {
     return null;
   }
-  // A handoff carries no tab ids: the receiving window allocates its own.
-  const id = forHandoff ? {} : { id: tab.id };
+  // Tab ids are process-wide, so a handoff carries them too: the receiving
+  // window keeps the id the store and the monitor already know.
+  const id = { id: tab.id };
   switch (tab.kind) {
     case "terminal":
       return {
@@ -345,6 +393,14 @@ function hydrateTab(
   allocId: () => number,
   keepPty: boolean,
 ): Tab | null {
+  // A `local` tab's content died with the window that had it.
+  if (s.local) return null;
+  // The stored id is process-wide (the store renumbers older ones at load),
+  // so the tab keeps it; leaf and split ids are always this window's own.
+  const tabId = (): number =>
+    typeof s.id === "number" && Number.isInteger(s.id) && s.id > 0
+      ? s.id
+      : allocId();
   switch (s.kind) {
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd, hasPtyAttachment } =
@@ -353,7 +409,7 @@ function hydrateTab(
         s.customTitle ??
         (firstLeafCwd ? basename(firstLeafCwd) : s.blocks ? "blocks" : "shell");
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "terminal",
         spaceId,
         cold: !(keepPty && hasPtyAttachment),
@@ -368,18 +424,18 @@ function hydrateTab(
     }
     case "editor":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "editor",
         spaceId,
         cold: true,
         title: basename(s.path),
         path: s.path,
         dirty: false,
-        preview: false,
+        preview: s.preview === true,
       } satisfies EditorTab;
     case "preview":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "preview",
         spaceId,
         cold: true,
@@ -388,7 +444,7 @@ function hydrateTab(
       } satisfies PreviewTab;
     case "markdown":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "markdown",
         spaceId,
         cold: true,
@@ -397,7 +453,7 @@ function hydrateTab(
       } satisfies MarkdownTab;
     case "git-diff":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "git-diff",
         spaceId,
         title: s.title,
@@ -409,7 +465,7 @@ function hydrateTab(
       } satisfies GitDiffTab;
     case "git-history":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "git-history",
         spaceId,
         title: s.title,
@@ -417,7 +473,7 @@ function hydrateTab(
       } satisfies GitHistoryTab;
     case "git-commit-file":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "git-commit-file",
         spaceId,
         title: s.title,

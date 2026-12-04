@@ -195,25 +195,25 @@ impl Document {
             .to_string()
     }
 
-    /// Layouts saved before tab ids were persisted have none; the monitor
-    /// cannot name a tab without one. Give each a process-wide id, in memory:
-    /// the window that shows the space replaces them with its own on its next
-    /// save.
-    pub fn assign_missing_tab_ids(&mut self, mut mint: impl FnMut() -> u32) {
+    /// Gives every stored tab a fresh process id, once, at load. Ids saved by
+    /// an older process lie inside the blocks this one hands to windows, and a
+    /// window keeps a stored tab's id when it hydrates it, so an old id could
+    /// collide with one the window mints. Layouts saved before ids existed get
+    /// one the same way.
+    pub fn renumber_tab_ids(&mut self, mut mint: impl FnMut() -> u32) {
         for (space_id, mut state) in self.states() {
             let Some(tabs) = state.get_mut("tabs").and_then(Value::as_array_mut) else {
                 continue;
             };
-            let mut changed = false;
+            if tabs.is_empty() {
+                continue;
+            }
             for tab in tabs.iter_mut() {
-                if tab.get("id").and_then(Value::as_u64).is_none() {
+                if tab.is_object() {
                     tab["id"] = Value::from(mint());
-                    changed = true;
                 }
             }
-            if changed {
-                self.0.insert(state_key(&space_id), state);
-            }
+            self.0.insert(state_key(&space_id), state);
         }
     }
 
@@ -381,7 +381,7 @@ impl SpacesStore {
     /// writer. Called once, at setup.
     pub fn load(app: &tauri::AppHandle, path: PathBuf) -> Self {
         let (mut doc, moved) = load_or_move_aside(&path);
-        doc.assign_missing_tab_ids(next_tab_id);
+        doc.renumber_tab_ids(next_tab_id);
         if let Some(destination) = moved {
             log::warn!(
                 "{STORE_FILE} could not be read; kept it as {}",
@@ -930,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_from_before_tab_ids_gets_them_once() {
+    fn every_stored_tab_gets_a_process_id_at_load() {
         let (mut doc, _path) = store_doc();
         doc.set_state(
             "sp-1",
@@ -948,14 +948,13 @@ mod tests {
             counter.set(id + 1);
             id
         };
-        doc.assign_missing_tab_ids(mint);
+        doc.renumber_tab_ids(mint);
         let tabs = doc.loaded().states.get("sp-1").cloned().unwrap()["tabs"].clone();
+        // An id saved by an older process lies inside a block this process
+        // hands to a window, so a window that keeps the stored ids (2c.2)
+        // would collide with its own. Above every block, they cannot.
         assert_eq!(tabs[0]["id"], MONITOR_ID_BASE);
-        assert_eq!(tabs[1]["id"], 41, "a tab that has one keeps it");
-        // Running it again mints nothing.
-        let before = counter.get();
-        doc.assign_missing_tab_ids(mint);
-        assert_eq!(counter.get(), before);
+        assert_eq!(tabs[1]["id"], MONITOR_ID_BASE + 1);
     }
 
     #[test]

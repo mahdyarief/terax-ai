@@ -92,12 +92,8 @@ import {
   useRepositoryTargeting,
   useSourceControlContext,
 } from "@/modules/source-control";
-import {
-  SpaceSwitcher,
-  useSpacePersistence,
-  useSpaces,
-  useSpacesBoot,
-} from "@/modules/spaces";
+import { SpaceSwitcher, useSpaces, useSpacesBoot } from "@/modules/spaces";
+import { useSpaceSync } from "@/modules/spaces/lib/spaceSync";
 import {
   bringSpaceToWindow,
   setBringSpaceToWindowHandler,
@@ -318,6 +314,7 @@ export default function App() {
     tabs,
     activeId,
     setActiveId,
+    applyProjection,
     allocId,
     reserveIdBase,
     booted,
@@ -491,11 +488,15 @@ export default function App() {
     adoptWorkspaceEnv,
   });
 
-  const { flushNow } = useSpacePersistence({
+  // The spaces store holds every space's layout. This window sends each tab
+  // change there as it happens and shows what the store reports back.
+  const { settled: flushNow } = useSpaceSync({
+    enabled: spacesHydrated,
+    windowLabel,
     tabs,
     activeId,
-    activeSpaceId: activeSpaceId ?? DEFAULT_SPACE_ID,
-    enabled: spacesHydrated,
+    allocId,
+    applyProjection,
   });
 
   // The process builds the monitor's tab list from the spaces store, and it

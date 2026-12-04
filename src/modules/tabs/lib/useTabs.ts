@@ -32,6 +32,11 @@ import {
   useRef,
   useState,
 } from "react";
+import type { Projected } from "@/modules/spaces/lib/projection";
+import {
+  clearTabsDeparted,
+  markTabsDeparted,
+} from "@/modules/spaces/lib/departedTabs";
 
 // Matches the renderer slot pool size — over this we'd evict an active leaf.
 export const MAX_PANES_PER_TAB = 4;
@@ -832,6 +837,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   const newTabInSpace = useCallback(
     (spaceId: string, cwd?: string, forId?: number) => {
       if (!isSpaceTabHosted(spaceId)) return null;
+      // The store may already have shown this window a tab it opened.
+      if (forId !== undefined && tabsRef.current.some((t) => t.id === forId)) {
+        return forId;
+      }
       const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((curr) => [
@@ -941,6 +950,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const newTab = useCallback(
     (cwd?: string, shell?: string, forId?: number) => {
+      if (forId !== undefined && tabsRef.current.some((t) => t.id === forId)) {
+        setActiveId(forId);
+        return forId;
+      }
       const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((t) => [
@@ -964,6 +977,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const newBlockTab = useCallback(
     (cwd?: string, forId?: number) => {
+      if (forId !== undefined && tabsRef.current.some((t) => t.id === forId)) {
+        setActiveId(forId);
+        return forId;
+      }
       const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((t) => [
@@ -1741,6 +1758,9 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       if (detached.length === 0 && kept.length === 0) {
         return { ptyIds, leafPtyIds, detached, kept };
       }
+      // The receiving window moves these in the store; this one must not
+      // close them there.
+      markTabsDeparted(detached.map((t) => t.id));
       const activeGone = !remaining.some((t) => t.id === activeIdRef.current);
       const nextActive = activeGone
         ? (kept[0]?.id ?? remaining[0]?.id ?? null)
@@ -1759,9 +1779,17 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   const attachTabsForSpaceLocal = useCallback(
     (spaceId: string, incoming: Tab[], desiredActiveId: number | null = null) => {
       if (incoming.length === 0) return;
-      const scoped = incoming.map((t) =>
-        t.spaceId === spaceId ? t : ({ ...t, spaceId } as Tab),
-      );
+      // Ids are process-wide and a handoff keeps them, so one this window
+      // already shows means the same tab twice; give the copy its own id.
+      const shown = new Set(tabsRef.current.map((t) => t.id));
+      const scoped = incoming.map((t) => {
+        const id = shown.has(t.id) ? nextIdRef.current++ : t.id;
+        shown.add(id);
+        return t.spaceId === spaceId && id === t.id
+          ? t
+          : ({ ...t, id, spaceId } as Tab);
+      });
+      clearTabsDeparted(scoped.map((t) => t.id));
       const result = attachTabsBySpace(
         tabsRef.current,
         scoped,
@@ -1776,10 +1804,24 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setActiveId, setTabs],
   );
 
+  /** Lays a change the spaces store reported onto this window's tabs. */
+  const applyProjection = useCallback(
+    (projected: Projected) => {
+      tabsRef.current = projected.tabs;
+      setTabs(projected.tabs);
+      if (projected.activeId !== activeIdRef.current) {
+        setActiveId(projected.activeId);
+      }
+      for (const leafId of projected.disposeLeafIds) disposeSession(leafId);
+    },
+    [setActiveId, setTabs],
+  );
+
   return {
     tabs,
     activeId,
     setActiveId,
+    applyProjection,
     allocId,
     reserveIdBase,
     booted,

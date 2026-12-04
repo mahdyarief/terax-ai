@@ -3,7 +3,8 @@
 Status: 2c.1 is implemented (`spaces/mod.rs` + `spaces/ops.rs`, commit
 `feat(spaces): tab mutations the process applies, with one version per
 space`), with the amendment below (`SetLeaf`, `Patch`, local `ai-diff`).
-2c.2 and 2c.3 are still proposed. The section below says what was
+2c.2 is implemented (`projection.ts`, `spaceSync.ts`; see "How 2c.2 was
+built"). 2c.3 is still proposed. The section below says what was
 built and where it differs from the sketch this note started as.
 
 Phase 2b made the process the only *reader* of a space's layout: the monitor
@@ -104,6 +105,44 @@ is there" for a caller that has just loaded the space.
 Window-local tabs carry `local: true` in the store: in memory so the monitor
 lists them, stripped by `Document::write_atomic` so the file keeps today's
 shape (a restart still does not reopen a stale diff or a dirty buffer).
+
+### How 2c.2 was built (and where it differs from the sketch)
+
+- **The window keeps its optimistic step.** `useTabs`' mutators still change
+  the window's tabs at once: about 25 callers need the new tab's id (and an
+  agent's leaf ids) synchronously. `spaceSync.ts` then sends the difference:
+  `planNextOp` (`projection.ts`, pure) compares the space as the window shows
+  it with the store's last answer and returns one op; each reply becomes the
+  base for the next plan, so the planner never predicts the store's result.
+  Every change of one tick is sent within that tick, with no debounce.
+- **The window draws from the store's answer.** Each reply's `state`, and any
+  other view's write (`spaces:changed` with a newer rev → `spaces_load`), goes
+  through `projectStoreChange`: it applies only what the *store* changed
+  between the two states (tabs added are hydrated cold under the store's id,
+  tabs removed leave the window, trees and titles are reconciled leaf by
+  depth-first position, so a pane keeps its terminal). A reply to the window's
+  own op changes nothing on screen, and an edit not sent yet is never undone.
+- **Ids.** The process does not mint ids for tabs a window opens: `Open`
+  keeps the caller's (see the amendment), so `spaces_reserve_ids` stays as it
+  is. The store gives every stored tab a fresh id at load (`renumber_tab_ids`,
+  above every window's block), so a window that hydrates a layout keeps the
+  stored ids and the monitor's ids stay the window's ids across reloads.
+  Handoffs carry ids for the same reason.
+- **Conflict.** The caller reloads, applies the other view's change, and plans
+  again from the fresh state. What goes out then is not the stale op but the
+  difference between the window and the new state: if the other write removed
+  what the op was about, nothing is sent.
+- **No `origin` on `spaces:changed`.** A reply's rev is at least the event's,
+  so a window already knows its own writes by rev.
+- **Moves between windows during 2c.** The source marks the tabs it detaches
+  as departed, so it never closes them in the store. The receiving window
+  shows them under the same ids, and its planner sends `MoveToSpace` from the
+  space the store holds them in; if the store no longer holds them, the
+  handoff's tab list is opened instead, under the same id. A space the window
+  shows no tab of is between windows and is left alone.
+- **Window-local tabs** are serialized with `local: true`: private terminals
+  (with no PTY ids, so the monitor cannot attach), dirty editors, AI diffs and
+  git views. A reloaded window never hydrates one; its planner closes them.
 
 ## Commands
 
