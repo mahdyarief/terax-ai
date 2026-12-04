@@ -240,6 +240,19 @@ impl Document {
         ids
     }
 
+    /// Every space goes back to main: at load no other window exists yet,
+    /// and a view naming one from an earlier run would show nowhere.
+    pub fn reset_all_views(&mut self) {
+        let ids: Vec<String> = self
+            .spaces()
+            .iter()
+            .filter_map(|space| space.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        for id in &ids {
+            self.set_view(id, MAIN_VIEW);
+        }
+    }
+
     /// Gives every stored tab a fresh process id, once, at load. Ids saved by
     /// an older process lie inside the blocks this one hands to windows, and a
     /// window keeps a stored tab's id when it hydrates it, so an old id could
@@ -427,6 +440,7 @@ impl SpacesStore {
     pub fn load(app: &tauri::AppHandle, path: PathBuf) -> Self {
         let (mut doc, moved) = load_or_move_aside(&path);
         doc.renumber_tab_ids(next_tab_id);
+        doc.reset_all_views();
         if let Some(destination) = moved {
             log::warn!(
                 "{STORE_FILE} could not be read; kept it as {}",
@@ -1111,6 +1125,22 @@ mod tests {
         assert_eq!(doc.reset_views_of("space-s1"), vec!["s1".to_string()]);
         assert_eq!(doc.window_of("s1"), "main");
         assert_eq!(doc.window_of("s2"), "relay-x");
+    }
+
+    #[test]
+    fn a_cold_start_shows_every_space_in_main() {
+        let mut doc = Document::default();
+        doc.set_spaces(vec![
+            serde_json::json!({ "id": "s1", "name": "a" }),
+            serde_json::json!({ "id": "s2", "name": "b" }),
+            serde_json::json!({ "id": "s3", "name": "c" }),
+        ]);
+        doc.set_view("s1", "space-s1");
+        doc.set_view("s2", "remote-dev");
+        doc.reset_all_views();
+        for id in ["s1", "s2", "s3"] {
+            assert_eq!(doc.window_of(id), "main", "{id}");
+        }
     }
 
     #[test]

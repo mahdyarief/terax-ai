@@ -485,14 +485,22 @@ export default function App() {
       void (async () => {
         const meta = useSpaces.getState().spaces.find((s) => s.id === spaceId);
         if (meta) await adoptWorkspaceEnv(meta.env);
-        const hydrated = hydrateTabs(state.tabs as SerializedTab[], spaceId, allocId);
+        const hydrated = hydrateTabs(
+          state.tabs as SerializedTab[],
+          spaceId,
+          allocId,
+        );
         if (hydrated.length === 0) return;
         const index = Math.min(
           Math.max(0, state.activeTabIndex),
           hydrated.length - 1,
         );
         const focus = useSpaces.getState().activeId === spaceId;
-        attachTabsForSpace(spaceId, hydrated, focus ? hydrated[index].id : null);
+        attachTabsForSpace(
+          spaceId,
+          hydrated,
+          focus ? hydrated[index].id : null,
+        );
       })();
     },
     [adoptWorkspaceEnv, allocId, attachTabsForSpace],
@@ -2717,9 +2725,8 @@ export default function App() {
     return setBringSpaceToWindowHandler(handleBringSpaceToWindow);
   }, [handleBringSpaceToWindow]);
 
-  // The Monitor switcher: this page's spaces go to the host's main window
-  // first, so their terminals keep running and the monitor lists them.
-  // "Open full app" takes them back (planRemoteSpaces).
+  // The Monitor switcher: this page's spaces are shown by the host's main
+  // window from now on; their shells keep running either way.
   useEffect(() => {
     if (!isRemoteRuntime()) return;
     return setLeaveToMonitorHandler(async () => {
@@ -2737,20 +2744,10 @@ export default function App() {
         });
         return false;
       }
-      const handOff = handOffSpaceRef.current;
-      if (!handOff) return false;
       const toastId = "leave-to-monitor";
-      toast.loading("Moving your tabs to the monitor…", { id: toastId });
       try {
-        for (const space of hosted) {
-          const outcome = await handOff(space.id, "main", nextHandoffId());
-          if (outcome !== "moved") {
-            toast.dismiss(toastId);
-            return false;
-          }
-          // Opening /app again takes them straight back from main.
-          useSpaces.getState().setReturnTo(space.id, windowLabel);
-        }
+        const { assignSpaceToWindow } = useSpaces.getState();
+        for (const space of hosted) await assignSpaceToWindow(space.id, "main");
       } catch (e) {
         console.error("[terax] handing spaces to main failed:", e);
         toast.error("Could not move your tabs", {
@@ -2763,15 +2760,10 @@ export default function App() {
     });
   }, [windowLabel]);
 
-  // A browser session that hosts no space would put every new tab in a space
-  // nothing shows. Take the hidden main window's spaces on a headless host,
-  // otherwise make one for this browser.
-  //
-  // The plan is asked again whenever the registry changes, not once at boot: a
-  // rescue lands after the page booted (the relay's spaces move to `main` and
-  // their `returnTo` names this device), and a page that planned once kept
-  // showing tabs whose PTYs now live in `main` — blank and dead unless the
-  // browser was reloaded.
+  // A browser session that shows no space would put every new tab in a space
+  // nothing shows. Show the hidden main window's spaces on a headless host,
+  // otherwise make one for this browser. Asked again on every registry change,
+  // so a page whose spaces all left is never left empty.
   useEffect(() => {
     if (!spacesHydrated) return;
     const session = remoteSessionInfo();
@@ -2798,8 +2790,6 @@ export default function App() {
         createOwnSpace(plan.name);
         return;
       }
-      // `handleBringSpaceToWindow` is single-flight per space, so a repeated
-      // plan while the move is in flight costs nothing.
       for (const spaceId of plan.spaceIds) handleBringSpaceToWindow(spaceId);
     };
     run();

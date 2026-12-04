@@ -45,7 +45,7 @@ describe("planRemoteSpaces", () => {
         headless: true,
         deviceName: "Laptop",
       }),
-    ).toEqual({ kind: "reclaim", spaceIds: ["default", "legacy"] });
+    ).toEqual({ kind: "take", spaceIds: ["default", "legacy"] });
   });
 
   it("makes its own space on a desktop someone is using", () => {
@@ -59,59 +59,15 @@ describe("planRemoteSpaces", () => {
     ).toEqual({ kind: "create", name: "Laptop" });
   });
 
-  it("reclaims a space that returned to this device, and only that one", () => {
-    const returning = { ...space("mine", "main"), returnTo: label };
-    const elsewhere = { ...space("theirs", "remote-ffff"), returnTo: "remote-ffff" };
+  it("a_reloaded_page_takes_nothing_back_by_itself", () => {
+    // A reload keeps its spaces' views, so there is nothing to reclaim; a
+    // space that went to main stays there until someone brings it back.
+    const left = { ...space("mine", "main"), returnTo: label } as SpaceMeta;
     expect(
       planRemoteSpaces({
-        spaces: [space("default", "main"), returning, elsewhere],
+        spaces: [space("default", "main"), left],
         windowLabel: label,
         headless: false,
-        deviceName: "Laptop",
-      }),
-    ).toEqual({ kind: "reclaim", spaceIds: ["mine"] });
-  });
-
-  it("leaves a space returning to another device alone", () => {
-    const theirs = { ...space("theirs", "main"), returnTo: "remote-ffff" };
-    expect(
-      planRemoteSpaces({
-        spaces: [space("default", "main"), theirs],
-        windowLabel: label,
-        headless: false,
-        deviceName: "Laptop",
-      }),
-    ).toEqual({ kind: "create", name: "Laptop" });
-  });
-
-  it("adds a headless host's returning and main spaces without duplicates", () => {
-    const returning = { ...space("mine", "main"), returnTo: label };
-    expect(
-      planRemoteSpaces({
-        spaces: [space("default", "main"), returning, space("win", "space-win")],
-        windowLabel: label,
-        headless: true,
-        deviceName: "Laptop",
-      }),
-    ).toEqual({ kind: "reclaim", spaceIds: ["mine", "default"] });
-  });
-
-  it("never takes a space parked in main for another device", () => {
-    const parked = { ...space("theirs", "main"), returnTo: "remote-ffff" };
-    const returning = { ...space("mine", "main"), returnTo: label };
-    expect(
-      planRemoteSpaces({
-        spaces: [space("default", "main"), parked, returning],
-        windowLabel: label,
-        headless: true,
-        deviceName: "Laptop",
-      }),
-    ).toEqual({ kind: "reclaim", spaceIds: ["mine", "default"] });
-    expect(
-      planRemoteSpaces({
-        spaces: [parked],
-        windowLabel: label,
-        headless: true,
         deviceName: "Laptop",
       }),
     ).toEqual({ kind: "create", name: "Laptop" });
@@ -138,42 +94,6 @@ describe("createRemoteSpacesPlanner", () => {
       deviceName: "Phone",
     });
 
-  it("reclaims a space that gains returnTo after boot, once", () => {
-    const plan = planner();
-    // Booted before the rescue landed: nothing returns here yet.
-    expect(plan.plan([space("default", "main")])).toEqual({
-      kind: "create",
-      name: "Phone",
-    });
-    // The rescue lands: main holds the space and remembers this device.
-    const rescued = { ...space("mine", "main"), returnTo: label };
-    expect(plan.plan([space("default", "main"), rescued])).toEqual({
-      kind: "reclaim",
-      spaceIds: ["mine"],
-    });
-    // The same registry again must not ask twice.
-    expect(plan.plan([space("default", "main"), rescued])).toEqual({
-      kind: "none",
-    });
-  });
-
-  it("asks again once the space is back here and returns later", () => {
-    const plan = planner();
-    const returning = { ...space("mine", "main"), returnTo: label };
-    expect(plan.plan([returning])).toEqual({
-      kind: "reclaim",
-      spaceIds: ["mine"],
-    });
-    // Arrived: hosted here, returnTo forgotten on the way.
-    expect(plan.plan([space("mine", label)])).toEqual({ kind: "none" });
-    // It went to the monitor and is on its way back again.
-    const again = { ...space("mine", "main"), returnTo: label };
-    expect(plan.plan([again])).toEqual({
-      kind: "reclaim",
-      spaceIds: ["mine"],
-    });
-  });
-
   it("does not ask again after a move from a headless main rolled back", () => {
     // The loop seen live: each rollback rewrote the registry, and a main space
     // (no returnTo) was asked for again on every write, dozens a second.
@@ -183,7 +103,7 @@ describe("createRemoteSpacesPlanner", () => {
       deviceName: "Phone",
     });
     expect(plan.plan([space("default", "main")])).toEqual({
-      kind: "reclaim",
+      kind: "take",
       spaceIds: ["default"],
     });
     const rolledBack = { ...space("default", "main"), updatedAt: 1 };
