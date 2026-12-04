@@ -678,34 +678,36 @@ pub fn pty_set_colors(
 #[tauri::command]
 pub fn pty_close(
     state: tauri::State<PtyState>,
+    webview: tauri::Webview,
     id: u32,
     handoff_id: Option<String>,
 ) -> Result<(), String> {
     let handoff = handoff_id.as_deref().map(parse_handoff).transpose()?;
-    close_session(&state, id, handoff)
+    close_session(&state, id, Some(webview.label()), handoff)
 }
 
 /// A terminal moving between windows belongs to its handoff transaction, not
 /// to whichever view last showed it. Closing it then is only allowed for that
 /// transaction (its abort path); a stray close from the source window's view
 /// teardown would otherwise kill the process mid-move.
-fn close_allowed(session: &Session, handoff: Option<attachment::HandoffId>) -> bool {
-    let attachment = session.attachment.read().unwrap();
-    match attachment.phase() {
-        attachment::AttachmentPhase::Attached => true,
-        _ => handoff.is_some() && attachment.handoff_id() == handoff,
-    }
+fn close_allowed(
+    session: &Session,
+    label: Option<&str>,
+    handoff: Option<attachment::HandoffId>,
+) -> bool {
+    session.attachment.read().unwrap().closable_by(label, handoff)
 }
 
 /// A view outside any window (the monitor) closed a tab. The shells go with
 /// the tab whoever shows them, so the same close path runs here.
 pub(crate) fn close_from_view(state: &PtyState, id: u32) -> Result<(), String> {
-    close_session(state, id, None)
+    close_session(state, id, None, None)
 }
 
 fn close_session(
     state: &PtyState,
     id: u32,
+    label: Option<&str>,
     handoff: Option<attachment::HandoffId>,
 ) -> Result<(), String> {
     let allowed = state
@@ -713,10 +715,10 @@ fn close_session(
         .read()
         .unwrap()
         .get(&id)
-        .map(|session| close_allowed(session, handoff));
+        .map(|session| close_allowed(session, label, handoff));
     if allowed == Some(false) {
-        log::warn!("pty_close refused id={id}: terminal is being handed off");
-        return Err(format!("terminal {id} is being moved to another window"));
+        log::warn!("pty_close refused id={id} by={label:?}: another view holds it or it is moving");
+        return Err(format!("terminal {id} is shown by another window"));
     }
     // Detached drop: on Windows `ClosePseudoConsole` can block until conhost
     // drains, which would freeze this Tauri worker thread and stall IPC.
@@ -1706,12 +1708,12 @@ mod tests {
         handoff::handoff_detach(&state, 7, &[1], "main").expect("detach");
 
         // The source view tearing down must not kill the moving process.
-        assert!(close_session(&state, 1, None).is_err());
-        assert!(close_session(&state, 1, Some(8)).is_err());
+        assert!(close_session(&state, 1, None, None).is_err());
+        assert!(close_session(&state, 1, None, Some(8)).is_err());
         assert!(state.sessions.read().unwrap().contains_key(&1));
 
         // The owning transaction may still abort and close it.
-        close_session(&state, 1, Some(7)).expect("close by owning handoff");
+        close_session(&state, 1, None, Some(7)).expect("close by owning handoff");
         assert!(!state.sessions.read().unwrap().contains_key(&1));
     }
 
@@ -1719,10 +1721,10 @@ mod tests {
     fn closing_an_attached_terminal_is_unconditional() {
         let state = Arc::new(PtyState::default());
         let _session = open(&state, 1, "main");
-        close_session(&state, 1, None).expect("close");
+        close_session(&state, 1, None, None).expect("close");
         assert!(!state.sessions.read().unwrap().contains_key(&1));
         // Unknown ids stay a no-op.
-        close_session(&state, 99, None).expect("unknown id");
+        close_session(&state, 99, None, None).expect("unknown id");
     }
 
     #[test]

@@ -289,6 +289,17 @@ impl Attachment {
         self.handoff = None;
     }
 
+    /// Whether a close may end this terminal. `label` is the closing window
+    /// (`None` for the monitor, which closes tabs from outside any window): a
+    /// window that no longer holds the terminal must not end the shell
+    /// another view shows. Mid-handoff only that handoff may close it.
+    pub(super) fn closable_by(&self, label: Option<&str>, handoff: Option<HandoffId>) -> bool {
+        match self.phase {
+            AttachmentPhase::Attached => label.is_none_or(|label| &*self.host == label),
+            _ => handoff.is_some() && self.handoff_id() == handoff,
+        }
+    }
+
     /// True only for the one host holding the current token and epoch.
     pub(super) fn authorizes(&self, host: &str, token: AttachToken, epoch: LeaseEpoch) -> bool {
         matches!(
@@ -360,6 +371,20 @@ mod tests {
         let again = viewed.view(Arc::from("space-a"), 13).expect("view again");
         assert!(again.authorizes("space-a", 13, 2));
         assert!(!again.authorizes("space-a", 12, 1));
+    }
+
+    #[test]
+    fn only_the_current_view_may_type_resize_or_close() {
+        let viewed = source().view(Arc::from("space-a"), 12).expect("view");
+        // Keystrokes and resizes are checked with `authorizes`.
+        assert!(viewed.authorizes("space-a", 12, 1));
+        assert!(!viewed.authorizes("main", 11, 0));
+        // A window that lost the terminal tidies up its pane: that close must
+        // not end the shell the new view shows.
+        assert!(viewed.closable_by(Some("space-a"), None));
+        assert!(!viewed.closable_by(Some("main"), None));
+        // The monitor closes a tab from outside any window.
+        assert!(viewed.closable_by(None, None));
     }
 
     #[test]
