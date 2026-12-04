@@ -21,7 +21,7 @@ mod unix_reader;
 mod wake;
 mod wire;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -157,13 +157,6 @@ pub struct PtyState {
     /// Unique per process: PTY ids restart at 1 on every launch, so a saved
     /// layout may only reclaim a shell when its recorded instance matches.
     instance_id: u64,
-    /// Handoff ids this process minted for a rescue. A destroyed window spares
-    /// terminals detached for one of these; an ordinary handoff whose target
-    /// vanished must still reap its shells.
-    rescues: Mutex<HashSet<u64>>,
-    /// Terminals frozen for a label by its own reload, waiting for the new
-    /// page under the same label to take them. Keyed by that label.
-    parked: Mutex<HashMap<String, Parked>>,
     /// Steps of live handoffs in flight, so the commit can log where the
     /// milliseconds went. Removed at commit and rollback.
     handoffs: Mutex<HashMap<u64, HandoffTiming>>,
@@ -201,14 +194,6 @@ fn with_timing(state: &PtyState, handoff: u64, update: impl FnOnce(&mut HandoffT
     update(map.entry(handoff).or_default());
 }
 
-/// A label's shells, frozen for the page that takes the label back. `at` is
-/// when they were parked, so a set nobody claims can expire.
-pub(crate) struct Parked {
-    handoff: u64,
-    frozen: Vec<Frozen>,
-    at: Instant,
-}
-
 impl Default for PtyState {
     fn default() -> Self {
         let (facts, facts_keepalive) = tokio::sync::watch::channel(0u64);
@@ -217,8 +202,6 @@ impl Default for PtyState {
             next_id: AtomicU32::new(1),
             next_token: AtomicU64::new(1),
             instance_id: random_instance_id(),
-            rescues: Mutex::new(HashSet::new()),
-            parked: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
             facts,
             _facts_keepalive: facts_keepalive,
@@ -330,94 +313,76 @@ impl PtyState {
     }
 }
 
-/// Unifies page-navigation, window-destruction and shutdown cleanup. A
-/// destroyed source window must not kill terminals already frozen for a
-/// handoff: the target window is about to attach them.
+/// What a window's going away does to its terminals. A window only views
+/// them: a reload or a destroy drops its stream and its views, and the shells
+/// keep running for the next view (the store's view of its spaces goes back
+/// to main). Only quitting Terax ends them.
 pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> usize {
+    let held: Vec<u32> = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, session)| &*session.host() == label)
+        .map(|(id, _)| *id)
+        .collect();
     match reason {
         CleanupReason::Navigation => {
             state.hub.submit(Command::ResetWebview {
                 label: Arc::from(label),
             });
-            // A terminal frozen for a handoff or parked for a reload still
-            // names this label as its host, and a relay window rebuilt under
-            // that label loads a page too. Closing its output here would end
-            // its reader for good: the page that takes it back would attach a
-            // shell that runs commands and never shows anything again.
-            for session in state.sessions.read().unwrap().values() {
-                if &*session.host() == label && !spares_destroyed_window(state, session, label) {
-                    session.close_output();
-                }
-            }
-            return 0;
+            0
         }
-        CleanupReason::WindowDestroyed | CleanupReason::AppShutdown => {}
+        CleanupReason::WindowDestroyed => {
+            // The hub keeps serving them until the next view rebinds them; a
+            // forgotten entry would leave a shell that runs and shows nothing.
+            state.hub.submit(Command::RemoveWebview {
+                label: Arc::from(label),
+                keep: held,
+            });
+            0
+        }
+        CleanupReason::AppShutdown => {
+            state.hub.submit(Command::RemoveWebview {
+                label: Arc::from(label),
+                keep: Vec::new(),
+            });
+            close_shells_of(state, label)
+        }
     }
-    let mut spared: Vec<u32> = Vec::new();
-    let owned: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = state.sessions.write().unwrap();
-        let mut ids: Vec<u32> = Vec::new();
-        for (id, session) in sessions.iter() {
-            if &*session.host() != label {
-                continue;
-            }
-            if reason == CleanupReason::WindowDestroyed
-                && spares_destroyed_window(state, session, label)
-            {
-                spared.push(*id);
-            } else {
-                ids.push(*id);
-            }
-        }
-        ids.into_iter()
-            .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
-            .collect()
-    };
-    // A spared terminal outlives the window, so the hub must keep serving it:
-    // its entry is only relabelled when the next window attaches it, and a
-    // forgotten entry leaves a shell that runs commands and shows nothing.
-    state.hub.submit(Command::RemoveWebview {
-        label: Arc::from(label),
-        keep: spared,
-    });
-    let count = owned.len();
-    for (id, session) in owned {
-        reap(id, session, "webview cleanup");
+}
+
+/// Ends every shell, whichever window holds it (Terax is quitting).
+pub fn close_every_shell(state: &PtyState) -> usize {
+    let drained: Vec<(u32, Arc<Session>)> = state.sessions.write().unwrap().drain().collect();
+    let count = drained.len();
+    for (id, session) in drained {
+        state.hub.submit(Command::Unregister { id });
+        reap(id, session, "app exit");
     }
     count
 }
 
-/// A destroyed window must not kill terminals a handoff already took out of
-/// it. `Preparing` is frozen for a target that is about to attach. `Detached`
-/// is spared only for a rescue (a handoff id this process minted for one):
-/// an ordinary handoff whose target crashed or never answered has nobody left
-/// to attach it, so its shells must die with the source window as they did
-/// before rescues existed.
-fn spares_destroyed_window(state: &PtyState, session: &Session, label: &str) -> bool {
-    // Drop the attachment guard before taking `rescues`: rescue_prepare takes
-    // them in the other order.
-    let (phase, handoff, to) = {
-        let attachment = session.attachment.read().unwrap();
-        (attachment.phase(), attachment.handoff_id(), attachment.handoff_to())
+/// Ends every shell `label` holds: Terax quitting, or a revoked device on a
+/// headless host, where nobody at the machine could close them.
+pub(crate) fn close_shells_of(state: &PtyState, label: &str) -> usize {
+    let owned: Vec<(u32, Arc<Session>)> = {
+        let mut sessions = state.sessions.write().unwrap();
+        let ids: Vec<u32> = sessions
+            .iter()
+            .filter(|(_, session)| &*session.host() == label)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
+            .collect()
     };
-    match phase {
-        attachment::AttachmentPhase::Preparing => true,
-        attachment::AttachmentPhase::Detached => {
-            let parked_here = to.as_deref() == Some(label)
-                && handoff.is_some_and(|id| {
-                    state
-                        .parked
-                        .lock()
-                        .unwrap()
-                        .get(label)
-                        .is_some_and(|parked| parked.handoff == id)
-                });
-            parked_here
-                || (handoff.is_some_and(|id| state.rescues.lock().unwrap().contains(&id))
-                    && to.as_deref() != Some(label))
-        }
-        _ => false,
+    let count = owned.len();
+    for (id, session) in owned {
+        state.hub.submit(Command::Unregister { id });
+        reap(id, session, "close shells of a label");
     }
+    count
 }
 
 fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
@@ -841,318 +806,6 @@ pub(crate) fn to_checkpoint_payload(frozen: &Frozen) -> PtyHandoffCheckpoint {
         cols: frozen.cols,
         rows: frozen.rows,
         attach_token: frozen.token.to_string(),
-    }
-}
-
-/// Freezes every live terminal a relay window hosts, one by one, for `to` to
-/// adopt. A terminal that cannot be frozen is left attached where it was, so
-/// one bad PTY never strands the rest.
-pub(crate) fn rescue_prepare(
-    state: &PtyState,
-    from: &str,
-    to: &str,
-    handoff: u64,
-) -> Vec<Frozen> {
-    let ids: Vec<u32> = state
-        .sessions
-        .read()
-        .unwrap()
-        .iter()
-        .filter(|(_, session)| {
-            &*session.host() == from
-                && session.attachment_phase() == attachment::AttachmentPhase::Attached
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    let mut frozen = Vec::with_capacity(ids.len());
-    for id in ids {
-        let Ok(mut checkpoints) = handoff::handoff_prepare(state, handoff, &[id], from, to)
-        else {
-            log::warn!("rescue prepare skipped id={id} from={from} to={to}");
-            continue;
-        };
-        // Remember before the detach that can race a window destroy: a shell
-        // this rescue froze must survive the relay closing.
-        state.rescues.lock().unwrap().insert(handoff);
-        if let Err(error) = handoff::handoff_detach(state, handoff, &[id], from) {
-            log::warn!("rescue detach failed id={id} from={from} to={to}: {error}");
-            if let Err(rollback) = handoff::handoff_rollback(state, handoff, &[id]) {
-                log::warn!("rescue rollback failed id={id}: {rollback}");
-            }
-            continue;
-        }
-        frozen.append(&mut checkpoints);
-    }
-    // A failed detach above rolled its one PTY back, and a rollback forgets
-    // the whole handoff: remember it again for the PTYs that did freeze, or
-    // they would die with the relay.
-    if !frozen.is_empty() {
-        state.rescues.lock().unwrap().insert(handoff);
-    }
-    frozen
-}
-
-/// Freezes a relay's live terminals for the same label to take back after its
-/// page reloads. Nothing is emitted: the page asks for the set at boot, and
-/// the relay window is destroyed and rebuilt as before.
-pub(crate) fn park_prepare(state: &PtyState, label: &str, handoff: u64) -> Vec<Frozen> {
-    // A set still waiting here belongs to a page that was replaced again
-    // before it could commit it: it may have been taken, and even attached,
-    // but no commit cleared it. Return those to the label so this park owns
-    // every terminal under one handoff id, the only id the page can attach.
-    let stale = state.parked.lock().unwrap().remove(label);
-    if let Some(old) = stale {
-        roll_back_uncommitted_park(state, label, &old);
-    }
-    // A handoff whose target is its own host is a park, so an `Attaching` one
-    // is a page that attached the set and never committed. Finalize it to the
-    // label, or this park would skip it and the destroy would reap it.
-    reclaim_attaching_parks(state, label);
-    let ids: Vec<u32> = state
-        .sessions
-        .read()
-        .unwrap()
-        .iter()
-        .filter(|(_, session)| {
-            &*session.host() == label
-                && session.attachment_phase() == attachment::AttachmentPhase::Attached
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    let mut frozen = Vec::with_capacity(ids.len());
-    for id in ids {
-        match handoff::prepare_park(state, handoff, &[id], label) {
-            Ok(mut checkpoints) => frozen.append(&mut checkpoints),
-            Err(error) => log::warn!("park prepare skipped id={id} label={label}: {error}"),
-        }
-    }
-    if frozen.is_empty() {
-        return frozen;
-    }
-    // Remember before detaching: the relay's destroy must spare a terminal
-    // that is already Detached for this parked handoff.
-    state.parked.lock().unwrap().insert(
-        label.to_string(),
-        Parked {
-            handoff,
-            frozen: frozen.clone(),
-            at: Instant::now(),
-        },
-    );
-    let mut kept = Vec::with_capacity(frozen.len());
-    for entry in frozen {
-        if let Err(error) = handoff::handoff_detach(state, handoff, &[entry.pty_id], label) {
-            log::warn!(
-                "park detach failed id={} label={label}: {error}",
-                entry.pty_id
-            );
-            if let Err(rollback) = handoff::handoff_rollback(state, handoff, &[entry.pty_id]) {
-                log::warn!("park rollback failed id={}: {rollback}", entry.pty_id);
-            }
-            continue;
-        }
-        kept.push(entry);
-    }
-    let mut parked = state.parked.lock().unwrap();
-    if kept.is_empty() {
-        parked.remove(label);
-    } else {
-        parked.insert(
-            label.to_string(),
-            Parked {
-                handoff,
-                frozen: kept.clone(),
-                at: Instant::now(),
-            },
-        );
-    }
-    kept
-}
-
-/// A label's parked set for its page to take. The set stays recorded until
-/// its handoff commits: a reload (or a boot that fails) between taking and
-/// committing must still find it, or the rebuilt relay's destroy would reap
-/// shells nobody has adopted yet.
-pub(crate) fn take_parked(state: &PtyState, label: &str) -> Option<(u64, Vec<Frozen>)> {
-    state
-        .parked
-        .lock()
-        .unwrap()
-        .get(label)
-        .map(|parked| (parked.handoff, parked.frozen.clone()))
-}
-
-/// Drops a park's record once its handoff finished: committed, the label owns
-/// the terminals normally again; rolled back, they are back on the label and
-/// not parked. A later close of the label must behave as it did before the
-/// park, so the record must not linger.
-pub(crate) fn release_parked(state: &PtyState, handoff: u64) {
-    let mut parked = state.parked.lock().unwrap();
-    let label = parked
-        .iter()
-        .find(|(_, set)| set.handoff == handoff)
-        .map(|(label, _)| label.clone());
-    if let Some(label) = label {
-        parked.remove(&label);
-    }
-}
-
-/// Returns the terminals of a parked set that never committed back to its
-/// label. One the page attached is in service again, so only the phases a
-/// commit still owns are rolled back; anything already attached or gone is
-/// left alone.
-fn roll_back_uncommitted_park(state: &PtyState, label: &str, parked: &Parked) {
-    for entry in &parked.frozen {
-        // Clone the attachment before taking any handoff lock: rollback and
-        // commit take the session map themselves.
-        let attachment = {
-            let sessions = state.sessions.read().unwrap();
-            sessions
-                .get(&entry.pty_id)
-                .map(|session| session.attachment.read().unwrap().clone())
-        };
-        let Some(attachment) = attachment else {
-            continue;
-        };
-        if attachment.handoff_id() != Some(parked.handoff) {
-            continue;
-        }
-        match attachment.phase() {
-            // The page attached the set but never committed it. Finalize the
-            // attach to the label so the next park can freeze it again; a
-            // rollback would see the attach as the retried rollback of a park
-            // (its target is its own host) and change nothing.
-            attachment::AttachmentPhase::Attaching => {
-                if let Err(error) = handoff::handoff_commit(
-                    state,
-                    parked.handoff,
-                    &[(entry.pty_id, attachment.token(), attachment.epoch())],
-                ) {
-                    log::warn!(
-                        "park reclaim failed label={label} handoff={} id={}: {error}",
-                        parked.handoff,
-                        entry.pty_id
-                    );
-                }
-            }
-            attachment::AttachmentPhase::Preparing | attachment::AttachmentPhase::Detached => {
-                if let Err(error) =
-                    handoff::handoff_rollback(state, parked.handoff, &[entry.pty_id])
-                {
-                    log::warn!(
-                        "park rollback failed label={label} handoff={} id={}: {error}",
-                        parked.handoff,
-                        entry.pty_id
-                    );
-                }
-            }
-            // Already committed (a stale record) or gone: leave it alone.
-            _ => {}
-        }
-    }
-}
-
-/// Commits every self-targeted handoff still `Attaching` under `label`, so a
-/// page that attached a parked set and never committed leaves the terminals
-/// attachable instead of `Attaching`, where a park and a destroy both skip
-/// them. Lock-free between reading the sessions and each commit: a commit
-/// takes the session map itself.
-fn reclaim_attaching_parks(state: &PtyState, label: &str) {
-    let attaching: Vec<(u32, u64, u64, u64)> = state
-        .sessions
-        .read()
-        .unwrap()
-        .iter()
-        .filter_map(|(id, session)| {
-            let attachment = session.attachment.read().unwrap();
-            if attachment.phase() != attachment::AttachmentPhase::Attaching
-                || attachment.host().as_ref() != label
-                || attachment.handoff_to().as_deref() != Some(label)
-            {
-                return None;
-            }
-            let handoff = attachment.handoff_id()?;
-            Some((*id, handoff, attachment.token(), attachment.epoch()))
-        })
-        .collect();
-    for (id, handoff, token, epoch) in attaching {
-        if let Err(error) = handoff::handoff_commit(state, handoff, &[(id, token, epoch)]) {
-            log::warn!("park reclaim failed label={label} handoff={handoff} id={id}: {error}");
-        }
-    }
-}
-
-/// Returns a set nobody took to its label `grace` after it was parked, so the
-/// ordinary retire path can rescue or close it exactly as before.
-pub(crate) fn expire_parked(state: &PtyState, label: &str, grace: Duration) -> bool {
-    let stale = {
-        let mut parked = state.parked.lock().unwrap();
-        match parked.get(label) {
-            Some(set) if set.at.elapsed() >= grace => parked.remove(label),
-            _ => None,
-        }
-    };
-    let Some(stale) = stale else {
-        return false;
-    };
-    log::warn!(
-        "parked expired label={label} handoff={} n={}",
-        stale.handoff,
-        stale.frozen.len()
-    );
-    roll_back_uncommitted_park(state, label, &stale);
-    true
-}
-
-/// The labels holding a parked set, for the reaper's sweep of parks whose
-/// session is gone because the device never came back.
-pub(crate) fn parked_labels(state: &PtyState) -> Vec<String> {
-    state.parked.lock().unwrap().keys().cloned().collect()
-}
-
-/// Closes a label's parked set for good: its shells are killed instead of
-/// waiting for a page that may never return.
-pub(crate) fn close_parked(state: &PtyState, label: &str) -> usize {
-    let Some(parked) = state.parked.lock().unwrap().remove(label) else {
-        return 0;
-    };
-    state.handoffs.lock().unwrap().remove(&parked.handoff);
-    let mut closed = 0;
-    for entry in &parked.frozen {
-        if let Some(session) = state.take(entry.pty_id) {
-            reap(entry.pty_id, session, "parked");
-            closed += 1;
-        }
-    }
-    log::info!(
-        "parked closed label={label} handoff={} n={closed}",
-        parked.handoff
-    );
-    closed
-}
-
-/// Kills a rescue's frozen terminals when nobody adopted them and the window
-/// they came from is already gone: there is nothing left to attach them to, so
-/// they die exactly as an ordinary window destroy would have killed them.
-pub(crate) fn close_frozen(state: &PtyState, handoff: u64, ids: &[u32]) {
-    state.rescues.lock().unwrap().remove(&handoff);
-    state.handoffs.lock().unwrap().remove(&handoff);
-    for id in ids {
-        if let Some(session) = state.take(*id) {
-            reap(*id, session, "rescue failed for a closed window");
-        }
-    }
-}
-
-/// Returns a rescue's frozen terminals to their relay. The replays are not
-/// needed: the relay is about to close, so only the process must survive.
-pub(crate) fn rescue_rollback(state: &PtyState, handoff: u64, ids: &[u32]) {
-    if ids.is_empty() {
-        state.rescues.lock().unwrap().remove(&handoff);
-        return;
-    }
-    if let Err(error) = handoff::handoff_rollback(state, handoff, ids) {
-        log::warn!("rescue rollback failed id={handoff} pty_ids={ids:?}: {error}");
     }
 }
 
@@ -1684,23 +1337,6 @@ mod tests {
     }
 
     #[test]
-    fn window_destroyed_during_handoff_does_not_kill_the_session() {
-        let state = Arc::new(PtyState::default());
-        let session = open(&state, 1, "main");
-        handoff::handoff_prepare(&state, 1, &[1], "main", "space-a").expect("prepare");
-        assert_eq!(
-            cleanup_webview(&state, "main", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-        assert!(!session.queue_closed());
-        let _ = cleanup_webview(&state, "main", CleanupReason::AppShutdown);
-        wait_for("shutdown to reap the frozen session", || {
-            !state.sessions.read().unwrap().contains_key(&1)
-        });
-    }
-
-    #[test]
     fn closing_a_terminal_mid_handoff_needs_its_handoff_id() {
         let state = Arc::new(PtyState::default());
         let _session = open(&state, 1, "main");
@@ -1735,23 +1371,6 @@ mod tests {
     }
 
     #[test]
-    fn reloading_a_page_stops_its_terminals_streaming_but_leaves_them_for_pty_close_all() {
-        let state = Arc::new(PtyState::default());
-        let main = open(&state, 1, "main");
-        let other = open(&state, 2, "settings");
-        state.reset_webview("main");
-        wait_for("main's output to close", || main.queue_closed());
-        assert!(!other.queue_closed());
-        // Both sessions are still registered: only pty_close_all reaps them.
-        assert_eq!(state.sessions.read().unwrap().len(), 2);
-        for id in [1, 2] {
-            if let Some(session) = state.take(id) {
-                reap(id, session, "test cleanup");
-            }
-        }
-    }
-
-    #[test]
     fn a_pane_resolves_to_its_newest_live_terminal_only() {
         let state = Arc::new(PtyState::default());
         let first = open_in_pane(&state, 1, "main", Some(7));
@@ -1782,392 +1401,37 @@ mod tests {
     }
 
     #[test]
-    fn destroying_a_webview_closes_exactly_its_terminals() {
+    fn destroying_a_webview_only_drops_its_views() {
         let state = Arc::new(PtyState::default());
-        let doomed = open(&state, 1, "main");
-        let survivor = open(&state, 2, "settings");
-        let pid = doomed.shell_pid as i32;
-        drop(doomed);
-        state.destroy_webview("main");
-        assert!(state.sessions.read().unwrap().get(&1).is_none());
-        assert!(state.sessions.read().unwrap().get(&2).is_some());
-        wait_for("the shell to be killed", || unsafe {
-            let mut status = 0;
-            libc::waitpid(pid, &mut status, libc::WNOHANG) == pid || libc::kill(pid, 0) != 0
-        });
-        assert!(!survivor.queue_closed());
-        if let Some(session) = state.take(2) {
-            reap(2, session, "test cleanup");
-        }
+        let shown = open(&state, 1, "space-a");
+        let elsewhere = open(&state, 2, "main");
+        assert_eq!(
+            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
+            0,
+            "nothing is closed"
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&1));
+        assert!(!shown.queue_closed(), "its output keeps flowing for the next view");
+        // A reload (navigation) leaves the shells as they are, too.
+        state.reset_webview("main");
+        assert!(!elsewhere.queue_closed());
+        // Quitting still ends everything.
+        let _ = cleanup_webview(&state, "space-a", CleanupReason::AppShutdown);
+        let _ = cleanup_webview(&state, "main", CleanupReason::AppShutdown);
+        wait_for("shutdown to reap both", || state.sessions.read().unwrap().is_empty());
     }
 
     #[test]
-    fn destroying_a_space_window_keeps_the_shells_it_froze_for_main() {
+    fn a_revoked_device_s_shells_are_closed_explicitly() {
         let state = Arc::new(PtyState::default());
-        let session = open(&state, 1, "space-a");
-        let frozen = rescue_prepare(&state, "space-a", "main", 41);
-        assert_eq!(frozen.len(), 1, "the window's shell is frozen for main");
-        // The Destroyed hook runs the rescue before this cleanup, exactly as
-        // the relay path does, so the window's own destroy spares them.
-        assert_eq!(
-            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-        assert!(!session.queue_closed());
-        let _ = cleanup_webview(&state, "space-a", CleanupReason::AppShutdown);
-        wait_for("shutdown to reap the rescued session", || {
+        let _relay = open(&state, 1, "remote-dev-a");
+        let _other = open(&state, 2, "main");
+        assert_eq!(close_shells_of(&state, "remote-dev-a"), 1);
+        wait_for("the relay's shell to go", || {
             !state.sessions.read().unwrap().contains_key(&1)
         });
-    }
-
-    #[test]
-    fn a_rescue_nobody_adopted_dies_with_the_closed_window() {
-        let state = Arc::new(PtyState::default());
-        let session = open(&state, 1, "space-a");
-        let frozen = rescue_prepare(&state, "space-a", "main", 42);
-        assert_eq!(frozen.len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-        // No main answered in time: the shells die as a plain destroy would
-        // have killed them, instead of running invisibly forever.
-        close_frozen(
-            &state,
-            42,
-            &frozen.iter().map(|entry| entry.pty_id).collect::<Vec<_>>(),
-        );
-        assert!(state.sessions.read().unwrap().get(&1).is_none());
-        wait_for("the shell to be killed", || session.queue_closed());
-    }
-
-    #[test]
-    fn rescue_freezes_only_the_relays_live_terminals() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        let two = open(&state, 2, "remote-x");
-        let other = open(&state, 3, "main");
-        let mut frozen = rescue_prepare(&state, "remote-x", "main", 9);
-        frozen.sort_by_key(|checkpoint| checkpoint.pty_id);
-        assert_eq!(
-            frozen
-                .iter()
-                .map(|checkpoint| checkpoint.pty_id)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
-        );
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-        assert_eq!(
-            two.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-        assert_eq!(
-            other.attachment_phase(),
-            super::attachment::AttachmentPhase::Attached
-        );
-        assert_eq!(&*other.host(), "main");
-    }
-
-    #[test]
-    fn a_rescued_terminal_survives_its_relay_closing() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        let two = open(&state, 2, "remote-x");
-        let frozen = rescue_prepare(&state, "remote-x", "main", 9);
-        assert_eq!(frozen.len(), 2);
-
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
         assert!(state.sessions.read().unwrap().contains_key(&2));
-        assert!(!one.queue_closed());
-        assert!(!two.queue_closed());
-
-        let replays = handoff::handoff_attach(&state, 9, &[1, 2], "main").expect("attach");
-        assert_eq!(replays.len(), 2);
-        assert_eq!(&*one.host(), "main");
-        assert_eq!(&*two.host(), "main");
+        let _ = cleanup_webview(&state, "main", CleanupReason::AppShutdown);
     }
 
-    #[test]
-    fn a_rolled_back_rescue_returns_the_terminals_to_the_relay() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        let frozen = rescue_prepare(&state, "remote-x", "main", 9);
-        assert_eq!(frozen.len(), 1);
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-
-        rescue_rollback(&state, 9, &[1]);
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Attached
-        );
-        assert_eq!(&*one.host(), "remote-x");
-        assert!(!state.rescues.lock().unwrap().contains(&9));
-    }
-
-    #[test]
-    fn parked_terminals_survive_the_relay_destroy_and_only_their_label_takes_them() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        let other = open(&state, 2, "main");
-        let frozen = park_prepare(&state, "remote-x", 9);
-        assert_eq!(frozen.len(), 1);
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-
-        // The relay window is destroyed and rebuilt for the reload.
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-        assert!(!one.queue_closed());
-        assert!(!other.queue_closed());
-
-        // The rebuilt relay loads its page under the same label. That must
-        // not end the parked terminal's reader, or it comes back mute.
-        cleanup_webview(&state, "remote-x", CleanupReason::Navigation);
-        assert!(!one.queue_closed());
-
-        // Another label can never take them.
-        assert!(take_parked(&state, "remote-y").is_none());
-        let (handoff, taken) = take_parked(&state, "remote-x").expect("parked set");
-        assert_eq!(handoff, 9);
-        assert_eq!(
-            taken.iter().map(|entry| entry.pty_id).collect::<Vec<_>>(),
-            vec![1]
-        );
-        // Still recorded until the page commits it: a reload in between
-        // takes the same set again instead of losing it.
-        let (again, again_taken) = take_parked(&state, "remote-x").expect("still parked");
-        assert_eq!(again, 9);
-        assert_eq!(again_taken.len(), 1);
-
-        // The new page attaches it to the label it already owned.
-        let replays = handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
-        assert_eq!(replays.len(), 1);
-        assert_eq!(&*one.host(), "remote-x");
-    }
-
-    #[test]
-    fn a_park_nobody_takes_rolls_back_before_the_ordinary_retire() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-
-        // Still inside the grace: the set stays parked.
-        assert!(!expire_parked(&state, "remote-x", Duration::from_secs(60)));
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-
-        // Grace passed: back to the label, then the existing rescue path.
-        assert!(expire_parked(&state, "remote-x", Duration::ZERO));
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Attached
-        );
-        assert_eq!(&*one.host(), "remote-x");
-        assert!(take_parked(&state, "remote-x").is_none());
-        assert_eq!(rescue_prepare(&state, "remote-x", "main", 11).len(), 1);
-    }
-
-    #[test]
-    fn a_taken_park_survives_a_reload_before_it_attaches() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-
-        // The new page takes the set, then reloads again before attaching.
-        assert!(take_parked(&state, "remote-x").is_some());
-        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-        assert!(!one.queue_closed());
-
-        let (handoff, taken) = take_parked(&state, "remote-x").expect("re-parked set");
-        assert_eq!(handoff, 10);
-        assert_eq!(taken.len(), 1);
-        let replays = handoff::handoff_attach(&state, 10, &[1], "remote-x").expect("attach");
-        assert_eq!(replays.len(), 1);
-    }
-
-    #[test]
-    fn a_taken_park_that_attached_survives_a_reload_before_the_commit() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-
-        // The page took the set and attached it, but has not committed yet.
-        assert!(take_parked(&state, "remote-x").is_some());
-        handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Attaching
-        );
-
-        // A reload now must take the attached set back and re-park it, not
-        // leave the rebuilt relay to reap it.
-        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-        assert!(!one.queue_closed());
-
-        let (handoff, _) = take_parked(&state, "remote-x").expect("re-parked set");
-        assert_eq!(handoff, 10);
-        handoff::handoff_attach(&state, 10, &[1], "remote-x").expect("attach again");
-    }
-
-    #[test]
-    fn finishing_a_park_releases_it_so_later_closes_are_ordinary() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(take_parked(&state, "remote-x").is_some());
-        handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
-        let (token, epoch) = {
-            let attachment = one.attachment.read().unwrap();
-            (attachment.token(), attachment.epoch())
-        };
-        handoff::handoff_commit(&state, 9, &[(1, token, epoch)]).expect("commit");
-
-        assert!(
-            take_parked(&state, "remote-x").is_none(),
-            "a committed set is no longer parked"
-        );
-        // The relay closing now is the ordinary close it was before the park.
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            1
-        );
-        assert!(state.sessions.read().unwrap().get(&1).is_none());
-    }
-
-    #[test]
-    fn a_rolled_back_park_stays_on_the_label_and_is_no_longer_parked() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(take_parked(&state, "remote-x").is_some());
-        handoff::handoff_attach(&state, 9, &[1], "remote-x").expect("attach");
-        // A park's target is its own host, so a rollback of the attached set
-        // is the retried-rollback branch: the terminal keeps its lease on the
-        // label and only the parked record goes away.
-        handoff::handoff_rollback(&state, 9, &[1]).expect("rollback");
-
-        assert!(take_parked(&state, "remote-x").is_none());
-        assert_eq!(&*one.host(), "remote-x");
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Attaching
-        );
-
-        // A reload now still finds the terminal: the park reclaims the
-        // attached handoff instead of leaving it for the destroy to reap.
-        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-    }
-
-    #[test]
-    fn parking_again_returns_the_previous_set_to_the_label_first() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(park_prepare(&state, "remote-x", 9).len(), 1);
-
-        // A second reload beats the page to its set: the old park comes back
-        // and everything is frozen under the new handoff id.
-        assert_eq!(park_prepare(&state, "remote-x", 10).len(), 1);
-        let (handoff, taken) = take_parked(&state, "remote-x").expect("parked set");
-        assert_eq!(handoff, 10);
-        assert_eq!(taken.len(), 1);
-        assert_eq!(
-            one.attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-    }
-
-    #[test]
-    fn a_window_closed_mid_handoff_still_kills_its_detached_terminals() {
-        let state = Arc::new(PtyState::default());
-        let moving = open(&state, 1, "space-a");
-        let pid = moving.shell_pid as i32;
-        drop(moving);
-        handoff::handoff_prepare(&state, 7, &[1], "space-a", "main").expect("prepare");
-        handoff::handoff_detach(&state, 7, &[1], "space-a").expect("detach");
-        assert_eq!(
-            state.sessions.read().unwrap().get(&1).unwrap().attachment_phase(),
-            super::attachment::AttachmentPhase::Detached
-        );
-
-        assert_eq!(
-            cleanup_webview(&state, "space-a", CleanupReason::WindowDestroyed),
-            1
-        );
-        assert!(state.sessions.read().unwrap().get(&1).is_none());
-        wait_for("the shell to be killed", || unsafe {
-            let mut status = 0;
-            libc::waitpid(pid, &mut status, libc::WNOHANG) == pid
-                || libc::kill(pid, 0) != 0
-        });
-    }
-
-    #[test]
-    fn a_committed_rescue_is_forgotten() {
-        let state = Arc::new(PtyState::default());
-        let one = open(&state, 1, "remote-x");
-        assert_eq!(rescue_prepare(&state, "remote-x", "main", 9).len(), 1);
-        handoff::handoff_attach(&state, 9, &[1], "main").expect("attach");
-        let (token, epoch) = {
-            let attachment = one.attachment.read().unwrap();
-            (attachment.token(), attachment.epoch())
-        };
-        handoff::handoff_commit(&state, 9, &[(1, token, epoch)]).expect("commit");
-        assert!(!state.rescues.lock().unwrap().contains(&9));
-
-        // The relay is history: closing it now would be a plain cleanup.
-        assert_eq!(
-            cleanup_webview(&state, "remote-x", CleanupReason::WindowDestroyed),
-            0
-        );
-    }
 }

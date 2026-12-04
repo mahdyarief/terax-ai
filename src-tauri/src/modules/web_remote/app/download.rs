@@ -828,10 +828,6 @@ mod http_tests {
 
         fn close_relay(&self, _: &str) {}
 
-        fn rescue_relay<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async {})
-        }
-
         fn invoke<'a>(
             &'a self,
             _: &'a str,

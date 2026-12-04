@@ -7,7 +7,6 @@ use modules::{
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 #[cfg(target_os = "macos")]
 use tauri::PhysicalPosition;
@@ -135,6 +134,7 @@ fn space_window_label(space_id: &str) -> String {
     format!("{SPACE_WINDOW_PREFIX}{space_id}")
 }
 
+#[cfg(test)]
 fn space_id_from_label(label: &str) -> Option<String> {
     label
         .strip_prefix(SPACE_WINDOW_PREFIX)
@@ -485,7 +485,6 @@ pub fn run() {
         .manage(fs::preview::HtmlPreviews::default())
         .manage(modules::live_server::LiveServers::default())
         .manage(modules::web_remote::WebRemoteState::default())
-        .manage(modules::web_remote::app::sessions::RescueWaiters::default())
         .manage(git::watch::GitWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -510,8 +509,6 @@ pub fn run() {
             modules::web_remote::remote_device_update,
             modules::web_remote::remote_device_revoke,
             modules::web_remote::app::sessions::remote_relay_push,
-            modules::web_remote::app::sessions::remote_rescue_done,
-            modules::web_remote::app::sessions::remote_take_parked,
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
             modules::spaces::spaces_reserve_ids,
@@ -716,19 +713,17 @@ pub fn run() {
                         if let Some(state) = app.try_state::<net::AiStreamState>() {
                             state.cancel_window(&label);
                         }
-                        // A space window closing hands its shells to main before
-                        // the cleanup below can reap them. Only a deliberate
-                        // close gets here: an app quit destroys the space
-                        // windows itself and must still kill everything.
-                        let rescued = if space_id_from_label(&label).is_some()
-                            && !SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire)
-                        {
-                            modules::web_remote::app::sessions::rescue_closing_window(app, &label)
-                        } else {
-                            0
-                        };
+                        // A window only views its shells: closing it drops its
+                        // views and the shells keep running for main to show.
+                        // Closing main ends the session, and with it every shell.
+                        let ending = label == "main"
+                            || SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire);
                         if let Some(state) = app.try_state::<pty::PtyState>() {
-                            state.destroy_webview(&label);
+                            if ending {
+                                pty::cleanup_webview(&state, &label, pty::CleanupReason::AppShutdown);
+                            } else {
+                                state.destroy_webview(&label);
+                            }
                         }
                         // A closed window's tabs leave the browser's list at once;
                         // its PTYs may still be alive until the window's own cleanup.
@@ -737,30 +732,14 @@ pub fn run() {
                             state.hooks().broker.set_window_ready(&label, false);
                             state.control_frontend_ready(&label, false);
                         }
-                        // Whatever this window showed is main's to show now.
-                        if !SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire) {
+                        // Whatever this window showed is main's to show now. A
+                        // browser page's relay is rebuilt under the same label
+                        // when the page reloads, so its views are released only
+                        // when the session retires (`release_relay`).
+                        if !ending && !is_remote_relay_label(&label) {
                             if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
                                 store.reset_views_of(&label);
                             }
-                        }
-                        if let Some(space_id) = space_id_from_label(&label) {
-                            let now = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .map(|d| d.as_millis() as i64)
-                                .unwrap_or(0);
-                            let _ = app.emit(
-                                "spaces:host-changed",
-                                serde_json::json!({
-                                    "spaceId": space_id,
-                                    "hostWindowLabel": "main",
-                                    "updatedAt": now,
-                                    "reason": "window-closed",
-                                    // Its shells were frozen for main, which
-                                    // adopts them; restoring the saved layout
-                                    // as well would double every tab.
-                                    "rescued": rescued > 0,
-                                }),
-                            );
                         }
                     }
                     _ => {}
@@ -770,6 +749,10 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
                         store.flush_now();
+                    }
+                    // Quitting is the one time every shell ends.
+                    if let Some(state) = app.try_state::<pty::PtyState>() {
+                        pty::close_every_shell(&state);
                     }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();

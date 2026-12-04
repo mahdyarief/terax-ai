@@ -1,6 +1,5 @@
 import "./styles/globals.css";
 
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
@@ -45,11 +44,8 @@ if (!(await ensureTauriBridge())) {
   );
 }
 
-// Reap PTY sessions orphaned by a prior main-window load before any tab spawns.
-// Scope to main: other windows must not kill PTYs owned by the main window.
-if (getCurrentWindow().label === "main") {
-  await invoke("pty_close_all").catch(() => {});
-}
+// A reloaded window views the shells it showed (they outlive any page), so
+// nothing is reaped here.
 
 // Seed before first paint so default tab mounts at target cwd (no flicker).
 await initLaunchDir();

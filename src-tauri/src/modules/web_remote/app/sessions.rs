@@ -12,14 +12,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse};
 use tauri::webview::InvokeRequest;
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::modules::pty;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -29,9 +29,6 @@ use super::super::devices::DeviceStore;
 pub const MAX_RELAY_SESSIONS: usize = 3;
 pub const DISCONNECT_GRACE: Duration = Duration::from_secs(60);
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
-/// How long the server waits for `main` to adopt a relay's terminals before it
-/// rolls them back and closes the relay exactly as before.
-pub const RESCUE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const REPLAY_MAX_EVENTS: usize = 1_000;
 pub const REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
 const BROADCAST_CAP: usize = 256;
@@ -71,27 +68,18 @@ pub trait RelayHost: Send + Sync {
         label: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
-    /// Freezes the label's live terminals and asks `main` to adopt them,
-    /// waiting at most [`RESCUE_TIMEOUT`]. Rolls back on any failure, so a
-    /// timeout behaves exactly like the old close.
-    fn rescue_relay<'a>(
-        &'a self,
-        label: &'a str,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+    /// The page is gone for good: the spaces it showed are main's to show.
+    /// Its shells keep running; main views them.
+    fn release_relay(&self, _label: &str) {}
 
-    /// Freezes the label's live terminals for the same label to take back,
-    /// without waiting for anyone to answer. A host without native PTY state
-    /// parks nothing, and the ordinary destroy then reaps the terminals.
-    fn park_relay(&self, _label: &str) {}
-
-    /// Whether a revoked device's shells are closed instead of rescued into
-    /// `main`: on a headless host nobody at the machine could close them.
+    /// Whether a revoked device's shells are closed instead of left to main:
+    /// on a headless host nobody at the machine could close them.
     fn closes_revoked_shells(&self) -> bool {
         false
     }
 
-    /// Kills a parked set nobody will take (a revoked device's).
-    fn discard_parked(&self, _label: &str) {}
+    /// Ends the shells a revoked device's page holds.
+    fn close_shells(&self, _label: &str) {}
 
     fn close_relay(&self, label: &str);
 
@@ -158,34 +146,20 @@ impl RelayHost for AppRelayHost {
         })
     }
 
-    fn rescue_relay<'a>(
-        &'a self,
-        label: &'a str,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            let Some(request) = begin_rescue(&self.0, label) else {
-                return;
-            };
-            await_rescue(&self.0, label, request, RescueFailure::RollBack).await;
-        })
-    }
-
-    fn park_relay(&self, label: &str) {
-        let handoff = next_rescue_handoff();
-        let state = self.0.state::<pty::PtyState>();
-        let frozen = pty::park_prepare(&state, label, handoff);
-        log::info!(
-            "parked label={label} handoff={handoff} n={}",
-            frozen.len()
-        );
+    fn release_relay(&self, label: &str) {
+        if let Some(store) = self.0.try_state::<crate::modules::spaces::SpacesStore>() {
+            let spaces = store.reset_views_of(label);
+            log::info!("relay {label} gone; main shows spaces={spaces:?}");
+        }
     }
 
     fn closes_revoked_shells(&self) -> bool {
         super::super::is_headless()
     }
 
-    fn discard_parked(&self, label: &str) {
-        pty::close_parked(&self.0.state::<pty::PtyState>(), label);
+    fn close_shells(&self, label: &str) {
+        let closed = pty::close_shells_of(&self.0.state::<pty::PtyState>(), label);
+        log::info!("revoked relay {label}: closed {closed} shell(s)");
     }
 
     fn close_relay(&self, label: &str) {
@@ -257,182 +231,6 @@ impl RelayHost for AppRelayHost {
     }
 }
 
-/// A handoff id for a server-minted rescue: `now_ms * 1000 + seq`, the same
-/// shape as the frontend's `nextHandoffId`, kept inside `u64`.
-fn next_rescue_handoff() -> u64 {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0);
-    millis * 1000 + SEQ.fetch_add(1, Ordering::Relaxed) % 1000
-}
-
-/// What to do with the frozen terminals when nobody adopted them: a relay is
-/// still alive, so they go back to it; a closed window is gone, so they die.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RescueFailure {
-    RollBack,
-    Close,
-}
-
-/// A rescue that was frozen and announced, waiting for `main` to answer.
-struct RescueRequest {
-    handoff: u64,
-    frozen: Vec<pty::Frozen>,
-    rx: oneshot::Receiver<Result<(), String>>,
-}
-
-/// Freezes a label's live terminals for `main` and emits `spaces:rescue`, so
-/// the window is free to go away before main attaches. Returns `None` when
-/// there is no main window to adopt them or main cannot be reached.
-fn begin_rescue(app: &tauri::AppHandle, label: &str) -> Option<RescueRequest> {
-    // Nobody can adopt the terminals without a main window.
-    let _main = app.get_webview_window("main")?;
-    let handoff = next_rescue_handoff();
-    let frozen = {
-        let state = app.state::<pty::PtyState>();
-        pty::rescue_prepare(&state, label, "main", handoff)
-    };
-    let checkpoints: Vec<serde_json::Value> = frozen
-        .iter()
-        .map(pty::to_checkpoint_payload)
-        .map(|checkpoint| serde_json::to_value(checkpoint).unwrap_or_default())
-        .collect();
-    let waiters = app.state::<RescueWaiters>();
-    // Register before emitting: main answers as soon as it has adopted the
-    // tabs, and an answer for an unknown id would be dropped.
-    let rx = waiters.register(handoff);
-    let payload = serde_json::json!({
-        "fromWindow": label,
-        "handoffId": handoff.to_string(),
-        "checkpoints": checkpoints,
-    });
-    if let Err(error) = app.emit_to("main", "spaces:rescue", payload) {
-        let reason = error.to_string();
-        log::warn!("rescue emit failed label={label}: {reason}");
-        fail_rescue(app, label, handoff, &frozen, &reason);
-        return None;
-    }
-    Some(RescueRequest {
-        handoff,
-        frozen,
-        rx,
-    })
-}
-
-async fn await_rescue(
-    app: &tauri::AppHandle,
-    label: &str,
-    request: RescueRequest,
-    on_failure: RescueFailure,
-) {
-    let RescueRequest {
-        handoff,
-        frozen,
-        rx,
-    } = request;
-    let waiters = app.state::<RescueWaiters>();
-    let outcome = tokio::time::timeout(RESCUE_TIMEOUT, rx).await;
-    waiters.remove(handoff);
-    let failure = match outcome {
-        Ok(Ok(Ok(()))) => None,
-        Ok(Ok(Err(error))) => Some(error),
-        Ok(Err(_)) => Some("rescue channel closed without an answer".to_string()),
-        Err(_) => Some(format!(
-            "no answer within {}s",
-            RESCUE_TIMEOUT.as_secs()
-        )),
-    };
-    match failure {
-        Some(error) => {
-            let ids: Vec<u32> = frozen.iter().map(|checkpoint| checkpoint.pty_id).collect();
-            log::warn!("rescue failed label={label} handoff={handoff} pty_ids={ids:?}: {error}");
-            let state = app.state::<pty::PtyState>();
-            match on_failure {
-                RescueFailure::RollBack => pty::rescue_rollback(&state, handoff, &ids),
-                RescueFailure::Close => {
-                    pty::close_frozen(&state, handoff, &ids);
-                    // The space has no tabs anywhere now. Main restores the
-                    // layout its window last saved instead.
-                    if let Some(space_id) = label.strip_prefix("space-") {
-                        let _ = app.emit_to(
-                            "main",
-                            "spaces:rescue-failed",
-                            serde_json::json!({ "spaceId": space_id, "fromWindow": label }),
-                        );
-                    }
-                }
-            }
-        }
-        None => log::info!(
-            "rescue done label={label} handoff={handoff} pty_ids={:?}",
-            frozen
-                .iter()
-                .map(|checkpoint| checkpoint.pty_id)
-                .collect::<Vec<_>>()
-        ),
-    }
-}
-
-/// Rescues a closing desktop window's live terminals into `main`. Called from
-/// the Destroyed hook, before the window's own cleanup can reap them; returns
-/// how many were frozen, so the caller can tell `main` not to restore the
-/// space from disk afterwards.
-pub fn rescue_closing_window(app: &tauri::AppHandle, label: &str) -> usize {
-    let Some(request) = begin_rescue(app, label) else {
-        return 0;
-    };
-    let frozen = request.frozen.len();
-    let app = app.clone();
-    let label = label.to_string();
-    tauri::async_runtime::spawn(async move {
-        await_rescue(&app, &label, request, RescueFailure::Close).await;
-    });
-    frozen
-}
-
-fn fail_rescue(
-    app: &tauri::AppHandle,
-    label: &str,
-    handoff: u64,
-    frozen: &[pty::Frozen],
-    reason: &str,
-) {
-    let ids: Vec<u32> = frozen.iter().map(|checkpoint| checkpoint.pty_id).collect();
-    log::warn!("rescue failed label={label} handoff={handoff} pty_ids={ids:?}: {reason}");
-    let state = app.state::<pty::PtyState>();
-    pty::rescue_rollback(&state, handoff, &ids);
-}
-
-/// Rescues in flight: a waiter per handoff id, completed by `main` through
-/// `remote_rescue_done`.
-#[derive(Default)]
-pub struct RescueWaiters {
-    waiters: Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>,
-}
-
-impl RescueWaiters {
-    pub fn register(&self, handoff: u64) -> oneshot::Receiver<Result<(), String>> {
-        let (sender, receiver) = oneshot::channel();
-        self.waiters.lock().unwrap().insert(handoff, sender);
-        receiver
-    }
-
-    /// Completes a waiter. Unknown ids (an early answer, or one after the
-    /// timeout) are ignored.
-    pub fn complete(&self, handoff: u64, result: Result<(), String>) -> bool {
-        let sender = self.waiters.lock().unwrap().remove(&handoff);
-        match sender {
-            Some(sender) => sender.send(result).is_ok(),
-            None => false,
-        }
-    }
-
-    pub fn remove(&self, handoff: u64) {
-        self.waiters.lock().unwrap().remove(&handoff);
-    }
-}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CallbackEvent {
@@ -541,10 +339,8 @@ impl SessionManager {
         if let Some(entry) = replaced {
             self.mark_superseded(&entry.id);
             drop(entry);
-            // The same device that just left is the one coming back, so its
-            // shells wait for it (parked) instead of going to a main window
-            // nobody may see. The new page takes them at boot.
-            self.host.park_relay(&label);
+            // The same device's new page views the same spaces under the
+            // same label: nothing is handed over, nothing moves to main.
         }
 
         self.host
@@ -833,25 +629,19 @@ impl SessionManager {
 
 /// Rescues one relay label's terminals into `main`, then closes its relay.
 async fn retire_label(host: Arc<dyn RelayHost>, label: &str) {
-    host.rescue_relay(label).await;
     host.close_relay(label);
+    host.release_relay(label);
 }
 
 /// Retires every label. With `discard` (a revoked device on a headless host)
-/// the shells are parked instead of rescued, and the parked set is closed;
-/// the discard runs even with no live session, because a reload may have
-/// left the device's shells parked.
+/// that device's shells are closed first; otherwise they keep running and
+/// main shows its spaces.
 async fn retire_labels(host: Arc<dyn RelayHost>, labels: Vec<String>, discard: Option<String>) {
-    for label in labels {
-        if discard.is_some() {
-            host.park_relay(&label);
-            host.close_relay(&label);
-        } else {
-            retire_label(host.clone(), &label).await;
-        }
+    if let Some(label) = &discard {
+        host.close_shells(label);
     }
-    if let Some(label) = discard {
-        host.discard_parked(&label);
+    for label in labels {
+        retire_label(host.clone(), &label).await;
     }
 }
 
@@ -859,7 +649,6 @@ async fn retire_labels(host: Arc<dyn RelayHost>, labels: Vec<String>, discard: O
 /// closes sessions for devices whose `app` grant was removed or revoked, and
 /// closes all sessions when the listener stops.
 pub fn spawn_reaper(
-    app: tauri::AppHandle,
     sessions: Arc<SessionManager>,
     devices: Arc<DeviceStore>,
     mut stop: watch::Receiver<bool>,
@@ -870,23 +659,8 @@ pub fn spawn_reaper(
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    let pty_state = app.state::<pty::PtyState>();
                     for label in sessions.sweep_expired(Instant::now()) {
-                        // A park nobody took returns to the label first, so
-                        // retiring it behaves exactly as before.
-                        pty::expire_parked(&pty_state, &label, DISCONNECT_GRACE);
                         sessions.retire(&label).await;
-                    }
-                    // A park whose session is already gone belongs to a reload
-                    // that never came back: rescue it into main rather than
-                    // leave it parked with nobody to take it.
-                    for label in pty::parked_labels(&pty_state) {
-                        if sessions.session_for_label(&label).is_some() {
-                            continue;
-                        }
-                        if pty::expire_parked(&pty_state, &label, DISCONNECT_GRACE) {
-                            sessions.retire(&label).await;
-                        }
                     }
                 }
                 changed = dev_rx.changed() => {
@@ -920,55 +694,6 @@ fn random_hex(bytes: usize) -> String {
         return format!("{:016x}", Instant::now().elapsed().as_nanos());
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// `main` finished adopting a rescued relay, or failed and wants the server
-/// to roll the terminals back. Native: a browser must never fake a rescue.
-#[tauri::command]
-pub fn remote_rescue_done(
-    state: tauri::State<'_, RescueWaiters>,
-    handoff_id: String,
-    error: Option<String>,
-) -> Result<(), String> {
-    let handoff: u64 = handoff_id
-        .parse()
-        .map_err(|_| format!("invalid handoff id: {handoff_id}"))?;
-    let result = match error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    };
-    state.complete(handoff, result);
-    Ok(())
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ParkedTake {
-    pub handoff_id: String,
-    pub checkpoints: Vec<pty::PtyHandoffCheckpoint>,
-}
-
-/// A reloaded `/app` page takes the terminals its relay parked for it. Relay
-/// windows only: the label is the caller's own, and `main` or a desktop window
-/// never parked shells under its label this way.
-#[tauri::command]
-pub fn remote_take_parked(
-    state: tauri::State<'_, pty::PtyState>,
-    webview: tauri::Webview,
-) -> Option<ParkedTake> {
-    let label = webview.label();
-    if !label.starts_with("remote-") {
-        return None;
-    }
-    let (handoff, frozen) = pty::take_parked(&state, label)?;
-    log::info!(
-        "parked taken label={label} handoff={handoff} n={}",
-        frozen.len()
-    );
-    Some(ParkedTake {
-        handoff_id: handoff.to_string(),
-        checkpoints: frozen.iter().map(pty::to_checkpoint_payload).collect(),
-    })
 }
 
 /// Forwards every callback (event or channel) received inside a `remote-*`
@@ -1021,27 +746,18 @@ mod tests {
             })
         }
 
-        fn rescue_relay<'a>(
-            &'a self,
-            label: &'a str,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async move {
-                self.rescued.lock().unwrap().push(label.to_string());
-                self.note(format!("rescue:{label}"));
-            })
-        }
-
-        fn park_relay(&self, label: &str) {
-            self.note(format!("park:{label}"));
+        fn release_relay(&self, label: &str) {
+            self.rescued.lock().unwrap().push(label.to_string());
+            self.note(format!("release:{label}"));
         }
 
         fn closes_revoked_shells(&self) -> bool {
             self.headless
         }
 
-        fn discard_parked(&self, label: &str) {
+        fn close_shells(&self, label: &str) {
             self.discarded.lock().unwrap().push(label.to_string());
-            self.note(format!("discard:{label}"));
+            self.note(format!("close-shells:{label}"));
         }
 
         fn close_relay(&self, label: &str) {
@@ -1108,7 +824,6 @@ mod tests {
             &[
                 "open:remote-dev-a",
                 "open:remote-dev-b",
-                "park:remote-dev-a",
                 "open:remote-dev-a",
             ]
         );
@@ -1168,7 +883,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_superseded_session_parks_its_terminals_for_the_same_device() {
+    async fn a_reloaded_page_keeps_its_label_and_hands_nothing_over() {
         let host = Arc::new(FakeHost::default());
         let mgr = SessionManager::new(host.clone());
         mgr.create_or_reuse("dev-a", None).await.unwrap();
@@ -1180,14 +895,13 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "park:remote-dev-a",
                 "open:remote-dev-a",
             ]
         );
     }
 
     #[tokio::test]
-    async fn an_expired_session_is_rescued_before_its_relay_closes() {
+    async fn a_retired_relay_only_drops_its_views() {
         let host = Arc::new(FakeHost::default());
         let mgr = SessionManager::new(host.clone());
         let s = mgr.create_or_reuse("dev-a", None).await.unwrap();
@@ -1203,14 +917,14 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "rescue:remote-dev-a",
                 "close:remote-dev-a",
+                "release:remote-dev-a",
             ]
         );
     }
 
     #[tokio::test]
-    async fn a_headless_close_rescues_into_main_so_every_device_sees_the_shells() {
+    async fn a_headless_close_leaves_the_shells_to_main() {
         let host = Arc::new(FakeHost {
             headless: true,
             ..Default::default()
@@ -1229,14 +943,14 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "rescue:remote-dev-a",
                 "close:remote-dev-a",
+                "release:remote-dev-a",
             ]
         );
     }
 
     #[tokio::test]
-    async fn a_headless_revoke_parks_and_then_closes_the_set() {
+    async fn a_headless_revoke_closes_the_set() {
         let host = Arc::new(FakeHost {
             headless: true,
             ..Default::default()
@@ -1250,12 +964,11 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "park:remote-dev-a",
+                "close-shells:remote-dev-a",
                 "close:remote-dev-a",
-                "discard:remote-dev-a",
+                "release:remote-dev-a",
             ]
         );
-        assert!(host.rescued.lock().unwrap().is_empty());
     }
 
     async fn wait_for_events(host: &FakeHost, count: usize) {
@@ -1272,7 +985,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_headless_revoke_on_the_command_path_parks_and_discards_instead_of_rescuing() {
+    async fn a_headless_revoke_on_the_command_path_closes_the_set() {
         let host = Arc::new(FakeHost {
             headless: true,
             ..Default::default()
@@ -1289,12 +1002,11 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "park:remote-dev-a",
+                "close-shells:remote-dev-a",
                 "close:remote-dev-a",
-                "discard:remote-dev-a",
+                "release:remote-dev-a",
             ]
         );
-        assert!(host.rescued.lock().unwrap().is_empty());
 
         // With no live session left, a later revoke still closes the set an
         // earlier disconnect parked.
@@ -1307,7 +1019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_revoked_device_is_rescued_before_its_relay_closes() {
+    async fn a_revoked_device_s_spaces_go_to_main_and_its_shells_live() {
         let host = Arc::new(FakeHost::default());
         let mgr = SessionManager::new(host.clone());
         mgr.create_or_reuse("dev-a", None).await.unwrap();
@@ -1318,22 +1030,10 @@ mod tests {
             host.events.lock().unwrap().as_slice(),
             &[
                 "open:remote-dev-a",
-                "rescue:remote-dev-a",
                 "close:remote-dev-a",
+                "release:remote-dev-a",
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn rescue_done_completes_the_waiter_and_unknown_ids_are_ignored() {
-        let waiters = RescueWaiters::default();
-        let receiver = waiters.register(7);
-        assert!(waiters.complete(7, Ok(())));
-        assert!(receiver.await.unwrap().is_ok());
-
-        // An early or late answer for an id nobody waits on is a no-op.
-        assert!(!waiters.complete(7, Ok(())));
-        assert!(!waiters.complete(99, Err("nope".into())));
     }
 
     #[tokio::test]

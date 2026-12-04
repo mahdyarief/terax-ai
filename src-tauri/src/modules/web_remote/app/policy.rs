@@ -43,8 +43,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "remote_device_update"
         | "remote_device_revoke"
         | "remote_report_ports"
-        | "remote_relay_push"
-        | "remote_rescue_done" => Some(CommandClass::Native),
+        | "remote_relay_push" => Some(CommandClass::Native),
 
         // Spaces store: the one writer for every window's layout. A browser
         // session saves the spaces it hosts, like any other window.
@@ -71,8 +70,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
             Some(CommandClass::Write)
         }
-        "remote_take_parked"
-        | "pty_open"
+        "pty_open"
         | "pty_write"
         | "pty_prepare_handoff"
         | "pty_detach"
@@ -459,11 +457,6 @@ mod tests {
         assert!(allowed("remote_access_status", true, Transport::PlainRemote));
         assert!(allowed("remote_devices_list", true, Transport::PlainRemote));
 
-        // Only main may finish a rescue; a browser must never fake one.
-        assert_eq!(class("remote_rescue_done"), Some(CommandClass::Native));
-        for transport in [Transport::Loopback, Transport::Https, Transport::PlainRemote] {
-            assert!(!allowed("remote_rescue_done", true, transport), "{transport:?}");
-        }
     }
 
     #[test]

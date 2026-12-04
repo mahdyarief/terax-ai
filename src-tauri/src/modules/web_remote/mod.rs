@@ -272,7 +272,7 @@ pub async fn start_listener(
     if let Some(old_relay) = state.relay_sessions.lock().unwrap().replace(relay.clone()) {
         old_relay.close_all();
     }
-    app::sessions::spawn_reaper(app.clone(), relay.clone(), state.devices(), stopped.clone());
+    app::sessions::spawn_reaper(relay.clone(), state.devices(), stopped.clone());
     let staging_base = app
         .path()
         .app_cache_dir()

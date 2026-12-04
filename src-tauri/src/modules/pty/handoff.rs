@@ -120,18 +120,6 @@ pub(super) fn handoff_prepare(
     prepare(&targets, handoff, ids, from, to)
 }
 
-/// Freezes terminals so the same label can take them back once its relay
-/// window has been rebuilt: the handoff's target is its own host.
-pub(super) fn prepare_park(
-    state: &super::PtyState,
-    handoff: HandoffId,
-    ids: &[u32],
-    from: &str,
-) -> Result<Vec<Frozen>, String> {
-    let targets = session_targets(state, ids)?;
-    prepare_into(&targets, handoff, ids, from, from, true)
-}
-
 pub(super) fn handoff_detach(
     state: &super::PtyState,
     handoff: HandoffId,
@@ -164,15 +152,7 @@ pub(super) fn handoff_commit(
 ) -> Result<(), String> {
     let ids = leases.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
     let targets = session_targets(state, &ids)?;
-    let result = commit(&targets, handoff, leases);
-    // The rescue is over either way: a destroyed window must not spare these.
-    state.rescues.lock().unwrap().remove(&handoff);
-    if result.is_ok() {
-        // A parked set is committed too: the label owns its shells normally.
-        // A failed commit keeps the park, so the set can still be recovered.
-        super::release_parked(state, handoff);
-    }
-    result
+    commit(&targets, handoff, leases)
 }
 
 pub(super) fn handoff_rollback(
@@ -186,15 +166,7 @@ pub(super) fn handoff_rollback(
             .next_token
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     };
-    let result = rollback(&targets, handoff, ids, &mut mint);
-    // Rolled back: the next close of either window is an ordinary one.
-    state.rescues.lock().unwrap().remove(&handoff);
-    if result.is_ok() {
-        // The terminals are back on their label, not parked: a later close
-        // there must reap them as before the park.
-        super::release_parked(state, handoff);
-    }
-    result
+    rollback(&targets, handoff, ids, &mut mint)
 }
 
 /// Freezes each terminal's output boundary and marks it as moving away from

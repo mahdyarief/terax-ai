@@ -174,12 +174,6 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         fn close_relay(&self, _label: &str) {}
-        fn rescue_relay<'a>(
-            &'a self,
-            _label: &'a str,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async {})
-        }
         fn invoke<'a>(
             &'a self,
             _label: &'a str,
