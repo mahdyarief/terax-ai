@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
  * Shows a running shell in this window: takes its lease and returns the
  * history to rebuild the terminal from (`pty_view`). Null when the shell is
  * gone (it exited, or belonged to an earlier run); the pane then starts a
- * fresh one.
+ * fresh one. Any other failure (the page's link dropped, the stream is not
+ * open yet) throws: the shell still runs, and a new one would replace it.
  */
 export async function viewPty(ptyId: number): Promise<PtyReplayPayload | null> {
   try {
@@ -13,10 +14,10 @@ export async function viewPty(ptyId: number): Promise<PtyReplayPayload | null> {
     });
     return replay ?? null;
   } catch (error) {
-    console.warn(
-      `[terax] pty_view ${ptyId} failed, starting a new shell:`,
-      error,
-    );
+    // `view_ptys` in `pty/mod.rs`: the one answer that means the shell is gone.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/^no terminal \d+$/.test(message)) throw error;
+    console.warn(`[terax] pty_view ${ptyId}: shell gone, starting a new one`);
     return null;
   }
 }

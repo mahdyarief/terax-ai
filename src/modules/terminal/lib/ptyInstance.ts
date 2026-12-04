@@ -17,3 +17,21 @@ export function getPtyInstanceId(): Promise<string> {
   }
   return cached;
 }
+
+/**
+ * `getPtyInstanceId`, tried again after each of `delaysMs` (a browser page's
+ * link can blink while it boots). Null once every try failed.
+ */
+export async function waitForPtyInstanceId(
+  delaysMs: readonly number[] = [500, 1000, 2000, 4000],
+): Promise<string | null> {
+  for (const delay of [...delaysMs, -1]) {
+    try {
+      return await getPtyInstanceId();
+    } catch {
+      if (delay < 0) return null;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return null;
+}

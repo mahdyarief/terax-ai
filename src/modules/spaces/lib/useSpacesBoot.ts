@@ -3,7 +3,7 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
-import { getPtyInstanceId } from "@/modules/terminal/lib/ptyInstance";
+import { waitForPtyInstanceId } from "@/modules/terminal/lib/ptyInstance";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
@@ -124,7 +124,7 @@ export function useSpacesBoot({
 
         // Panes whose shells are still running (this window reloaded, or the
         // space was shown elsewhere) view them instead of spawning new ones.
-        setLivePtyInstance(await getPtyInstanceId().catch(() => null));
+        setLivePtyInstance(await waitForPtyInstanceId());
         const { hosted, restored } = restoreHostedTabs(
           registry,
           states,

@@ -1,9 +1,33 @@
-import { describe, expect, it } from "vitest";
-import {
-  applyReplayEvents,
-  decodeReplayOutput,
-  replayWithoutReplies,
-} from "./ptyView";
+import { describe, expect, it, vi } from "vitest";
+
+const invoke = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invoke(...args),
+}));
+
+const { applyReplayEvents, decodeReplayOutput, replayWithoutReplies, viewPty } =
+  await import("./ptyView");
+
+describe("viewPty", () => {
+  it("a_gone_shell_lets_the_pane_start_a_new_one", async () => {
+    invoke.mockRejectedValueOnce("no terminal 21");
+    await expect(viewPty(21)).resolves.toBeNull();
+  });
+
+  it("a_gone_shell_is_recognised_through_the_browser_runtime_s_error", async () => {
+    invoke.mockRejectedValueOnce(new Error("no terminal 21"));
+    await expect(viewPty(21)).resolves.toBeNull();
+  });
+
+  it("a_lost_link_is_not_a_gone_shell", async () => {
+    // The page's socket dropped: the shell still runs on the host, so the
+    // pane must not open a new one in its place.
+    invoke.mockRejectedValueOnce(
+      new TypeError("The connection to Terax was lost."),
+    );
+    await expect(viewPty(21)).rejects.toThrow("connection to Terax was lost");
+  });
+});
 
 describe("pty replay", () => {
   it("decodes base64 output and applies resize in order", () => {
