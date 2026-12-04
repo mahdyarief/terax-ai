@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-04):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done, Phase 2 is done: 2c.1 (the mutation commands, with the `SetLeaf`/`Patch` amendment), 2c.2 (windows project the store) and 2c.3 (no per-window persistence) are in. 3 and 4 remain; 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`).
+**Status (2026-12-04):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done, Phase 2 is done: 2c.1 (the mutation commands, with the `SetLeaf`/`Patch` amendment), 2c.2 (windows project the store) and 2c.3 (no per-window persistence) are in. 3 and 4 remain; 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`; the Phase 3 note was updated to the code after 2c and approved by the user on 2026-12-04).
 
 ## Why the current model keeps breaking
 
