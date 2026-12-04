@@ -71,36 +71,16 @@ back.
 
 ## What happens to /app's terminals when the page goes away
 
-`/app/` hosts its spaces in a hidden relay window (`remote-<device>`). When the
-page goes away without the Monitor switcher, the server does not kill its
-shells:
-
-- a reload replaces the device's session in place. The server freezes the
-  relay's live terminals for that same relay label, destroys and rebuilds the
-  relay window with fresh listeners, and the new page takes the set back at
-  boot, before any restored tab could spawn a fresh shell. Scrollback comes
-  back with the shells, and nothing waits on another window, so the terminals
-  return in about a second;
-- a closed tab or a sleeping laptop (after the 60 s grace) ends the session.
-  The server freezes the relay's live terminals and asks main to adopt them
-  before the relay closes, on a desktop and on a headless host alike: the
-  shells never stop because a page went away;
-- a revoked `app` grant ends the session too. On a desktop the shells are
-  rescued into main as above; on a headless host, where nobody at the machine
-  could close them, the revoked device's shells are closed;
-- main attaches them with their scrollback and records the spaces as hosted
-  there, so the monitor lists them and they keep running;
-- the next `/app/` on that device reclaims the spaces it left (the relay label
-  is stable per device), so the terminals come back as they were. Any other
-  device can bring one of those spaces to itself in the meantime;
-- a shell opened too recently to be in the saved layout comes back as a
-  "Recovered terminal" tab instead of being killed.
-
-A reload's parked set nobody takes goes back to the relay after the 60 s grace
-and is rescued into main as above. If main does not answer within
-15 seconds, the server rolls the terminals back to the relay and closes it as
-before, so a stalled host is never worse than a plain close. On a desktop with
-a person at it, the rescued spaces appear there until the device comes back.
+Nothing. A page only views shells; they belong to the Terax process and run
+until you close their tab or quit Terax. The store records which window shows
+each space (`remote-<device>` for a browser), and every window renders what
+the store says and views those shells. A reload is a new view of the same
+spaces: the page gets each terminal's history and its live output with no
+gap. When a page is gone for good (a closed tab, or a sleeping laptop after
+the 60 s grace), its spaces go back to main with their shells still running,
+so the monitor lists them and any device can bring one over. The one
+exception is a revoked `app` grant on a headless host, where nobody at the
+machine could close them: that device's shells are closed.
 
 ## Quick start on a fresh VPS
 
@@ -177,8 +157,9 @@ then `systemctl --user restart terax-remote`.
 
 The webview needs an X server even though nothing is shown. `xvfb-run` gives it
 one. The host's main window stays mapped on that virtual display (nobody sees
-it): WebKit suspends a hidden webview, and a suspended main window never answers
-a rescue or an App to Monitor move, so the moving page rolls back.
+it): WebKit suspends a hidden webview, and a suspended main window would stop
+following the store, so the spaces a browser leaves to it would not be shown
+there.
 
 ```sh
 xvfb-run -a terax --remote-serve --bind tailscale --port 7681

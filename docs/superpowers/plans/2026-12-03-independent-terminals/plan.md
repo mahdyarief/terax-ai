@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-04):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done, Phase 2 is done and Phase 3 is under way (3.1–3.6 in): 2c.1 (the mutation commands, with the `SetLeaf`/`Patch` amendment), 2c.2 (windows project the store) and 2c.3 (no per-window persistence) are in. 3 and 4 remain; 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`; the Phase 3 note was updated to the code after 2c and approved by the user on 2026-12-04).
+**Status (2026-12-04):** Phase 0 committed (`58f17b30`). Phases 1, 2 (2a, 2b, 2c.1–2c.3) and 3 (3.1–3.7) are done; Phase 4 is optional and not started. 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`; the Phase 3 note was updated to the code after 2c and approved by the user on 2026-12-04).
 
 ## Why the current model keeps breaking
 
@@ -115,7 +115,8 @@ The process becomes the single writer and source of truth for spaces and their t
   - Kept, against the list above: `spaces/lib/handoff.ts` survives as `windows.ts` (window-label helpers only; `pickHandoffFallback`/`planSpaceHandoff` renamed `pickFallbackSpace`/`planOpenInWindow`); `PtyAttachmentRef` stays as the hydrated leaf's "view this shell" marker (moved to `ptyView.ts`); `sync.ts`'s `mergeSpacesByUpdatedAt` stays because a window's own meta edits are still merged with the file; `remote:tab-action`'s hop to the window stays.
   - Changed: git views are `local` in the store, so they now stay in their window when a space moves (`isMovableToWindow` is "the store carries it").
   - Replacement tests: `spaceSync.test.ts` `a_tab_moved_to_another_window_s_space_keeps_its_shell`; `view.rs` (was `handoff.rs`) view tests; `attachment.rs` `stale_token_or_epoch_is_refused`; `spaces/mod.rs` `a_new_space_s_view_is_written_under_both_names`; `store.test.ts` reads a pre-`view` file. The design's `move.test.ts` row is `assignHost.test.ts` (`spaces_set_view`) plus `a_set_view_moves_the_space_and_nothing_else`; its `lib.rs` close row is `destroying_a_webview_only_drops_its_views` plus `the_views_of_a_gone_window_go_back_to_main`.
-- [ ] **Task 3.7: docs and learnings.** Rewrite `docs/remote-serve.md` "What happens to /app's terminals when the page goes away" to one paragraph; save a learning that replaces the rescue/park ones (`trail note --replaces`).
+- [x] **Task 3.7: docs and learnings.** Rewrite `docs/remote-serve.md` "What happens to /app's terminals when the page goes away" to one paragraph; save a learning that replaces the rescue/park ones (`trail note --replaces`).
+  - Done: `docs/remote-serve.md`'s section is one paragraph, and its note on keeping main mapped no longer mentions rescues. The learning `2026-12-04-a-window-only-views-shells-closing-dy.md` was saved without `--replaces` (that needs the user's yes). It supersedes `l-2f62f509`, `l-030c99cf`, `l-7fcb2089`, `l-205cb390`, `l-73dedb6c`, `l-abecc731`, `l-d6ec166e`, `l-f64fdd23`, `l-2261f2e2`, `l-96794c35`, `l-5e0a81d7`, `l-ed27aa35`, `l-bf1c696c` and the 2026-12-03 closing-space-window rescue learning; `l-6c097bf4` (show main under `--remote-serve`) still holds, but for a different reason.
 
 **Done when:** moving a space between main, a space window and a browser, in any order and at any speed, never shows "Could not bring … back", never loses output, and closing either side mid-move leaves the space visible in main with its shells running.
 

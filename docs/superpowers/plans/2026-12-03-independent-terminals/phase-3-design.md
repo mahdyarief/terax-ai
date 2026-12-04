@@ -2,7 +2,8 @@
 
 Status: approved by the user 2026-12-04, after an update to match the code
 as 2c left it (see "What 2c already changed"). Implementation follows
-plan.md Tasks 3.1–3.7; 3.1 (`pty_view`), 3.2 (the view's lease decides input, size and close) 3.3 (a move is `spaces_set_view`) 3.4 (a window's loss drops only its views) 3.5 (`/app` boots by viewing) and 3.6 (the handoff machinery deleted) are in.
+plan.md Tasks 3.1–3.7, all of which are in; plan.md notes where the code
+differs from the deletion list below.
 
 Phase 2 made the process the owner of layouts and the monitor's list. Phase 3
 does the same for the live stream: a window *views* PTYs instead of owning them,
