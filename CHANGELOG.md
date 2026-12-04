@@ -48,6 +48,10 @@ code-signed; see the release notes for how to open them.
   empty spaces can be moved.
 - A page that takes several spaces at once shows the right terminal under each
   space's name.
+- After a page's connection drops (a phone sleeping, a network change), its
+  terminals view their running shells again by themselves; Retry opens a new
+  shell only when the old one is gone, and the layout always records each
+  pane's shell.
 - Terminal: autoscroll stops when the selection is pruned during a drag
   (#1538).
 - A code fence without a language renders as a block in AI chat and Markdown
