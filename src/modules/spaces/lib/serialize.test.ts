@@ -3,10 +3,8 @@ import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import {
   hydrateTabs,
-  isHandoffMovable,
-  serializeTabs,
-  serializeTabsForHandoff,
-  stampHandoffAttachments,
+  isMovableToWindow,
+  serializeTabsForStore,
   type SerializedTab,
 } from "./serialize";
 
@@ -31,8 +29,8 @@ function term(over: Partial<Extract<Tab, { kind: "terminal" }>>): Tab {
   } as Tab;
 }
 
-describe("serializeTabs", () => {
-  it("drops private terminals and transient kinds", () => {
+describe("serializeTabsForStore", () => {
+  it("lists every tab and marks the ones that stay in the window", () => {
     const tabs: Tab[] = [
       term({ id: 1 }),
       term({ id: 3, private: true }),
@@ -57,8 +55,29 @@ describe("serializeTabs", () => {
         preview: false,
       },
     ];
-    const out = serializeTabs(tabs);
-    expect(out.map((t) => t.kind)).toEqual(["terminal", "editor"]);
+    const out = serializeTabsForStore(tabs);
+    expect(out.map((t) => [t.kind, t.local === true])).toEqual([
+      ["terminal", false],
+      ["terminal", true],
+      ["git-diff", true],
+      ["editor", false],
+    ]);
+    // A private shell's panes name no PTY, so the monitor cannot attach.
+    const [, privateTab] = serializeTabsForStore(tabs, {
+      ptyIdForLeaf: () => 9,
+      ptyInstance: "i",
+    });
+    expect(JSON.stringify(privateTab)).not.toContain("ptyId");
+  });
+
+  it("persists each tab's id, so the monitor can name it", () => {
+    const out = serializeTabsForStore([term({ id: 41 })]);
+    expect(out[0]).toMatchObject({ id: 41 });
+  });
+
+  it("lets another window show only what the store carries", () => {
+    expect(isMovableToWindow(term({}))).toBe(true);
+    expect(isMovableToWindow(term({ private: true }))).toBe(false);
   });
 
   it("marks the active leaf in a split tree", () => {
@@ -71,7 +90,7 @@ describe("serializeTabs", () => {
         { kind: "leaf", id: 12, cwd: "/b" },
       ],
     };
-    const [s] = serializeTabs([term({ paneTree: tree, activeLeafId: 12 })]);
+    const [s] = serializeTabsForStore([term({ paneTree: tree, activeLeafId: 12 })]);
     const node = s as Extract<SerializedTab, { kind: "terminal" }>;
     expect(node.tree.kind).toBe("split");
     if (node.tree.kind === "split") {
@@ -85,13 +104,13 @@ describe("hydrateTabs", () => {
   it("keeps the shell a tab was opened with, and nothing for the default", () => {
     const shell = String.raw`C:\Program Files\Git\bin\bash.exe`;
     const [own, plain] = hydrateTabs(
-      serializeTabs([term({ shell }), term({})]),
+      serializeTabsForStore([term({ shell }), term({})]),
       "s2",
       counter(),
     );
     expect(own.kind === "terminal" && own.shell).toBe(shell);
     expect(plain.kind === "terminal" && plain.shell).toBeUndefined();
-    expect(serializeTabs([term({})])[0]).not.toHaveProperty("shell");
+    expect(serializeTabsForStore([term({})])[0]).not.toHaveProperty("shell");
   });
 
   it("round-trips structure, cwd, blocks and active leaf", () => {
@@ -112,7 +131,7 @@ describe("hydrateTabs", () => {
         customTitle: "x",
       }),
     ];
-    const serialized = serializeTabs(tabs);
+    const serialized = serializeTabsForStore(tabs);
     const [restored] = hydrateTabs(serialized, "s2", counter());
     expect(restored.kind).toBe("terminal");
     if (restored.kind !== "terminal") return;
@@ -144,7 +163,7 @@ describe("hydrateTabs", () => {
       }) as PaneNode;
     const restore = (sizes: unknown) => {
       const [tab] = hydrateTabs(
-        serializeTabs([term({ paneTree: tree(sizes), activeLeafId: 11 })]),
+        serializeTabsForStore([term({ paneTree: tree(sizes), activeLeafId: 11 })]),
         "s",
         counter(),
       );
@@ -157,7 +176,7 @@ describe("hydrateTabs", () => {
     expect(restore([70, 20, 10])).toBeUndefined();
 
     // A hand-edited or older file with bad sizes still restores the panes.
-    const saved = serializeTabs([term({ paneTree: tree(undefined) })]);
+    const saved = serializeTabsForStore([term({ paneTree: tree(undefined) })]);
     const node = (saved[0] as { tree: { sizes?: unknown } }).tree;
     node.sizes = ["x", 1];
     const [tab] = hydrateTabs(saved, "s", counter());
@@ -169,7 +188,7 @@ describe("hydrateTabs", () => {
     ).toBeUndefined();
   });
 
-  it("allocates fresh, unique, monotonic ids across all tabs and leaves", () => {
+  it("keeps each tab's stored id and allocates fresh, unique leaf ids", () => {
     const tree: PaneNode = {
       kind: "split",
       id: 10,
@@ -179,19 +198,26 @@ describe("hydrateTabs", () => {
         { kind: "leaf", id: 12, cwd: "/b" },
       ],
     };
-    const serialized = serializeTabs([
+    const serialized = serializeTabsForStore([
       term({ id: 1, paneTree: tree, activeLeafId: 11 }),
       term({ id: 2 }),
     ]);
     const restored = hydrateTabs(serialized, "s1", counter(100));
 
+    expect(restored.map((t) => t.id)).toEqual([1, 2]);
     const ids: number[] = [];
     for (const t of restored) {
-      ids.push(t.id);
       if (t.kind === "terminal") ids.push(...leafIdsOf(t.paneTree));
     }
     expect(new Set(ids).size).toBe(ids.length);
     expect(Math.min(...ids)).toBeGreaterThanOrEqual(100);
+    // A tab saved without an id still gets one.
+    const [plain] = hydrateTabs(
+      [{ kind: "editor", path: "/a" }],
+      "s1",
+      counter(500),
+    );
+    expect(plain.id).toBe(500);
   });
 
   it("returns empty for corrupted input without throwing", () => {
@@ -210,119 +236,16 @@ describe("hydrateTabs", () => {
         ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
       },
     });
-    const [serialized] = serializeTabs([tab]);
+    const [serialized] = serializeTabsForStore([tab]);
     expect(JSON.stringify(serialized)).not.toContain("ptyAttachment");
-    const [hydrated] = hydrateTabs([serialized], "s1", counter(), {
-      keepPty: true,
-    });
-    expect(hydrated.kind === "terminal" && hydrated.cold).toBe(true);
-  });
-
-  it("drops PTY attachments when hydrating without keepPty", () => {
-    const stamped = stampHandoffAttachments(serializeTabs([term({})]), [
-      { ptyId: 41, checkpoint: "128", cols: 80, rows: 24, attachToken: "5" },
-    ]);
-    const [hydrated] = hydrateTabs(stamped, "s1", counter());
-    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
-    expect((leaf as { ptyAttachment?: unknown }).ptyAttachment).toBeUndefined();
-  });
-
-  it("clears a stale attachment from a leaf whose PTY id is null", () => {
-    const serialized: SerializedTab[] = [
-      {
-        kind: "terminal",
-        tree: {
-          kind: "leaf",
-          cwd: "/a",
-          ptyAttachment: { ptyId: 9, checkpoint: "1", cols: 80, rows: 24 },
-        },
-      },
-    ];
-    const stamped = stampHandoffAttachments(serialized, [], [null]);
-    expect(JSON.stringify(stamped)).not.toContain("ptyAttachment");
-  });
-
-  it("carries git views and clean editors in a handoff, not dirty editors", () => {
-    const tabs: Tab[] = [
-      {
-        id: 1,
-        kind: "git-diff",
-        spaceId: "s1",
-        title: "a.ts",
-        path: "a.ts",
-        repoRoot: "/r",
-        mode: "+",
-        originalPath: null,
-        preview: false,
-      },
-      { id: 2, kind: "git-history", spaceId: "s1", title: "History", repoRoot: "/r" },
-      {
-        id: 3,
-        kind: "git-commit-file",
-        spaceId: "s1",
-        title: "b.ts",
-        repoRoot: "/r",
-        sha: "abc123",
-        shortSha: "abc",
-        subject: "fix",
-        path: "b.ts",
-        originalPath: null,
-      },
-      { id: 4, kind: "editor", spaceId: "s1", title: "c", path: "/c", dirty: true, preview: false },
-      { id: 5, kind: "editor", spaceId: "s1", title: "d", path: "/d", dirty: false, preview: false },
-    ];
-    expect(tabs.map(isHandoffMovable)).toEqual([true, true, true, false, true]);
-    // Persistence is unchanged: git views are not written to disk.
-    expect(serializeTabs(tabs).map((t) => t.kind)).toEqual(["editor", "editor"]);
-    const moved = serializeTabsForHandoff(tabs);
-    expect(moved.map((t) => t.kind)).toEqual([
-      "git-diff",
-      "git-history",
-      "git-commit-file",
-      "editor",
-    ]);
-    const hydrated = hydrateTabs(moved, "s2", counter());
-    expect(hydrated[0]).toMatchObject({ kind: "git-diff", spaceId: "s2", repoRoot: "/r", mode: "+" });
-    expect(hydrated[2]).toMatchObject({ kind: "git-commit-file", sha: "abc123", subject: "fix" });
-  });
-
-  it("keeps legacy state cold when no PTY attachment exists", () => {
-    const [serialized] = serializeTabs([term({})]);
     const [hydrated] = hydrateTabs([serialized], "s1", counter());
     expect(hydrated.kind === "terminal" && hydrated.cold).toBe(true);
   });
 
-  it("stamps prepared PTY checkpoints onto terminal leaves for handoff", () => {
-    const serialized = serializeTabs([term({})]);
-    const stamped = stampHandoffAttachments(serialized, [
-      { ptyId: 41, checkpoint: "128", cols: 80, rows: 24, attachToken: "5" },
-    ]);
-    const [hydrated] = hydrateTabs(stamped, "s1", counter(), {
-      keepPty: true,
-    });
-    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
-    expect(leaf).toMatchObject({
-      kind: "leaf",
-      ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
-    });
-    expect(hydrated.kind === "terminal" && hydrated.cold).toBe(false);
-  });
-
-  it("keeps cold leaves unattached when leaf PTY ids are known", () => {
-    const serialized = serializeTabs([term({})]);
-    const stamped = stampHandoffAttachments(
-      serialized,
-      [
-        { ptyId: 41, checkpoint: "128", cols: 80, rows: 24, attachToken: "5" },
-      ],
-      [null],
-    );
-    const [hydrated] = hydrateTabs(stamped, "s1", counter(), {
-      keepPty: true,
-    });
-    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
-    expect(leaf).toMatchObject({ kind: "leaf" });
-    expect((leaf as { ptyAttachment?: unknown }).ptyAttachment).toBeUndefined();
+  it("keeps legacy state cold when no PTY attachment exists", () => {
+    const [serialized] = serializeTabsForStore([term({})]);
+    const [hydrated] = hydrateTabs([serialized], "s1", counter());
+    expect(hydrated.kind === "terminal" && hydrated.cold).toBe(true);
   });
 
   it("hydrates editor/preview/markdown as cold with derived titles", () => {
@@ -345,10 +268,10 @@ describe("persisted leaf PTY ids", () => {
   const opts = { ptyIdForLeaf: () => 41, ptyInstance: "inst-a" };
 
   it("writes the leaf's shell for persistence only when asked", () => {
-    const [plain] = serializeTabs([term({})]);
+    const [plain] = serializeTabsForStore([term({})]);
     expect(JSON.stringify(plain)).not.toContain("ptyId");
 
-    const [saved] = serializeTabs([term({})], opts) as Extract<
+    const [saved] = serializeTabsForStore([term({})], opts) as Extract<
       SerializedTab,
       { kind: "terminal" }
     >[];
@@ -359,14 +282,8 @@ describe("persisted leaf PTY ids", () => {
     });
   });
 
-  it("never writes them for a handoff", () => {
-    const [moved] = serializeTabsForHandoff([term({})]);
-    expect(JSON.stringify(moved)).not.toContain("ptyId");
-    expect(JSON.stringify(moved)).not.toContain("ptyInstance");
-  });
-
   it("ignores them when hydrating, so a restore still spawns a shell", () => {
-    const saved = serializeTabs([term({})], opts);
+    const saved = serializeTabsForStore([term({})], opts);
     const [hydrated] = hydrateTabs(saved, "s1", counter());
     const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
     expect((leaf as { ptyId?: unknown }).ptyId).toBeUndefined();
@@ -385,7 +302,7 @@ describe("persisted leaf PTY ids", () => {
       ],
     };
     const ids: Record<number, number> = { 11: 41, 12: 42 };
-    const [saved] = serializeTabs([term({ paneTree: tree, activeLeafId: 11 })], {
+    const [saved] = serializeTabsForStore([term({ paneTree: tree, activeLeafId: 11 })], {
       ptyIdForLeaf: (leafId) => ids[leafId] ?? null,
       ptyInstance: "inst-a",
     }) as Extract<SerializedTab, { kind: "terminal" }>[];
@@ -407,7 +324,7 @@ describe("persisted leaf PTY ids", () => {
         ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
       },
     });
-    const [saved] = serializeTabs([tab], {
+    const [saved] = serializeTabsForStore([tab], {
       ptyIdForLeaf: () => null,
       ptyInstance: "inst-a",
     }) as Extract<SerializedTab, { kind: "terminal" }>[];
@@ -424,7 +341,7 @@ describe("persisted leaf PTY ids", () => {
         ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
       },
     });
-    const [saved] = serializeTabs([tab], {
+    const [saved] = serializeTabsForStore([tab], {
       ptyIdForLeaf: () => 57,
       ptyInstance: "inst-a",
     }) as Extract<SerializedTab, { kind: "terminal" }>[];

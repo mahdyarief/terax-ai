@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hyper::body::Incoming;
+use crate::modules::web_remote::server::ReqBody;
 use hyper::{Request, Response, StatusCode};
 use tokio::sync::{broadcast, mpsc};
 
@@ -41,7 +41,7 @@ fn encode_callback(ev: &CallbackEvent) -> String {
     .to_string()
 }
 
-pub(crate) fn handle_callbacks(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) fn handle_callbacks(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -174,12 +174,6 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         fn close_relay(&self, _label: &str) {}
-        fn rescue_relay<'a>(
-            &'a self,
-            _label: &'a str,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async {})
-        }
         fn invoke<'a>(
             &'a self,
             _label: &'a str,
@@ -209,7 +203,12 @@ mod tests {
     }
     struct NoEvents;
     impl TabEvents for NoEvents {
-        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+        fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
     }
 
     async fn read_for(stream: &mut tokio::net::TcpStream, needle: &str) -> String {

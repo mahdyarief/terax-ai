@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, StreamBody};
-use hyper::body::{Frame, Incoming};
+use hyper::body::Frame;
+use crate::modules::web_remote::server::ReqBody;
 use hyper::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     RANGE,
@@ -606,7 +607,7 @@ fn is_token(token: &str) -> bool {
 
 /// `GET /api/app/download/<token>/<name>` (and HEAD). The name in the URL is
 /// cosmetic; the token alone decides what is sent.
-pub(crate) async fn handle_get(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn handle_get(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let caller = match authorize_app_request(deps, &request, CommandClass::Read) {
         Ok(caller) => caller,
         Err(response) => return *response,
@@ -808,7 +809,12 @@ mod http_tests {
 
     struct NoEvents;
     impl TabEvents for NoEvents {
-        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+        fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
     }
 
     struct FakeRelay;
@@ -821,10 +827,6 @@ mod http_tests {
         }
 
         fn close_relay(&self, _: &str) {}
-
-        fn rescue_relay<'a>(&'a self, _: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async {})
-        }
 
         fn invoke<'a>(
             &'a self,

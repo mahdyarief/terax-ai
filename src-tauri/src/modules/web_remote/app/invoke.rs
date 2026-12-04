@@ -71,7 +71,7 @@ pub(crate) fn app_caller(
 /// download routes for `Read`.
 pub(crate) fn authorize_app_request(
     deps: &Deps,
-    request: &Request<Incoming>,
+    request: &Request<ReqBody>,
     class: CommandClass,
 ) -> Result<Caller, Box<Response<Body>>> {
     let caller = app_caller(deps, request.headers())?;
@@ -101,7 +101,7 @@ struct SessionRequest {
     session: Option<String>,
 }
 
-pub(crate) async fn handle_session(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn handle_session(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -170,9 +170,9 @@ fn default_args() -> serde_json::Value {
     serde_json::json!({})
 }
 
-use hyper::body::Incoming;
+use crate::modules::web_remote::server::ReqBody;
 
-pub(crate) async fn handle_invoke(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let caller = match app_caller(deps, request.headers()) {
         Ok(caller) => caller,
         Err(response) => return *response,
@@ -248,7 +248,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<Incoming>) -> Re
         )
     };
 
-    // Handoff commands bypass the per-device budget; see `handoff_exempt`.
+    // Views bypass the per-device budget; see `handoff_exempt`.
     if !super::audit::admits(deps.rate_limit.as_deref(), &caller.id, &cmd) {
         return secure(text(
             StatusCode::TOO_MANY_REQUESTS,
@@ -288,7 +288,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<Incoming>) -> Re
     }
 }
 
-async fn read_limited(body: Incoming, limit: usize) -> Result<Vec<u8>, Box<Response<Body>>> {
+async fn read_limited(body: ReqBody, limit: usize) -> Result<Vec<u8>, Box<Response<Body>>> {
     let collected = Limited::new(body, limit)
         .collect()
         .await
@@ -333,13 +333,6 @@ mod tests {
         }
 
         fn close_relay(&self, _label: &str) {}
-
-        fn rescue_relay<'a>(
-            &'a self,
-            _label: &'a str,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async {})
-        }
 
         fn invoke<'a>(
             &'a self,
@@ -431,7 +424,12 @@ mod tests {
         }
         struct NoEvents;
         impl TabEvents for NoEvents {
-            fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+            fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
         }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

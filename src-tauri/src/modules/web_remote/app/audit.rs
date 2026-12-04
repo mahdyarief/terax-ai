@@ -19,19 +19,16 @@ pub const RATE_WINDOW: Duration = Duration::from_secs(10);
 /// every keystroke is one invoke (a held key repeats about 30 times a second).
 pub const RATE_MAX_CALLS: usize = 600;
 
-/// Commands that finish a terminal handoff never wait behind the per-device
-/// budget. A booting `/app` sends about 110 invokes, so a reclaim right after
-/// boot would otherwise draw 429s and sit through seconds of backoff. Each is
-/// authorized per label or per handoff, and none can spawn work on its own.
+/// Viewing a terminal never waits behind the per-device budget. A booting
+/// `/app` sends about 110 invokes and then one `pty_view` per pane, so the
+/// views would otherwise draw 429s and sit through seconds of backoff. A view
+/// is authorized per label and spawns nothing.
 pub fn handoff_exempt(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "pty_attach" | "pty_commit_handoff" | "pty_rollback_handoff" | "remote_take_parked"
-    )
+    cmd == "pty_view"
 }
 
-/// Whether a command may run now. Handoff commands never touch the budget, so
-/// a reclaim right after a boot cannot be starved by the boot's own invokes.
+/// Whether a command may run now. Views never touch the budget, so a reloaded
+/// page's terminals cannot be starved by the boot's own invokes.
 pub fn admits(limiter: Option<&RateLimiter>, device_id: &str, cmd: &str) -> bool {
     if handoff_exempt(cmd) {
         return true;
@@ -141,16 +138,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_full_budget_never_refuses_a_handoff_command() {
+    fn a_full_budget_never_refuses_a_view() {
         let limiter = RateLimiter::default();
         for _ in 0..RATE_MAX_CALLS {
             assert!(limiter.check("dev-1"));
         }
         assert!(!admits(Some(&limiter), "dev-1", "pty_open"));
-        assert!(admits(Some(&limiter), "dev-1", "pty_attach"));
-        assert!(admits(Some(&limiter), "dev-1", "pty_commit_handoff"));
-        assert!(admits(Some(&limiter), "dev-1", "pty_rollback_handoff"));
-        assert!(admits(Some(&limiter), "dev-1", "remote_take_parked"));
+        assert!(admits(Some(&limiter), "dev-1", "pty_view"));
         // No limiter configured: everything is admitted.
         assert!(admits(None, "dev-1", "pty_open"));
     }

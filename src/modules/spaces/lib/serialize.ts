@@ -5,10 +5,6 @@ import {
   validSplitSizes,
 } from "@/modules/terminal/lib/panes";
 import type {
-  PtyAttachmentRef,
-  PtyHandoffCheckpoint,
-} from "@/modules/terminal/lib/ptyHandoff";
-import type {
   EditorTab,
   GitCommitFileDiffTab,
   GitDiffTab,
@@ -24,10 +20,9 @@ export type SerializedNode =
       kind: "leaf";
       cwd?: string;
       active?: boolean;
-      ptyAttachment?: PtyAttachmentRef;
       /**
-       * The shell this leaf had when the layout was saved. Persistence only:
-       * a restore ignores both, and a handoff carries `leafPtyIds` instead.
+       * The shell this leaf shows. A leaf of this run views that shell
+       * again; a leaf of an earlier run spawns a new one.
        */
       ptyId?: number;
       ptyInstance?: string;
@@ -40,7 +35,12 @@ export type SerializedNode =
       sizes?: number[];
     };
 
-export type SerializedTab =
+/**
+ * `id` is the process-wide tab id. `local` marks a tab whose content stays in
+ * its window (a private shell, a dirty buffer, an AI or git diff): the store
+ * lists it for the monitor and never writes it to disk.
+ */
+export type SerializedTab = { local?: boolean } & (
   | {
       kind: "terminal";
       tree: SerializedNode;
@@ -48,12 +48,14 @@ export type SerializedTab =
       customTitle?: string;
       /** The tab's own shell; absent follows the setting. */
       shell?: string;
+      id?: number;
     }
-  | { kind: "editor"; path: string }
-  | { kind: "preview"; url: string }
-  | { kind: "markdown"; path: string }
-  // Git views only travel in a live cross-window handoff; they are never
-  // persisted, since a restart has no reason to reopen a stale diff.
+  | { kind: "editor"; path: string; preview?: boolean; id?: number }
+  | { kind: "preview"; url: string; id?: number }
+  | { kind: "markdown"; path: string; id?: number }
+  | { kind: "ai-diff"; title: string; path: string; id?: number }
+  // Git views are only ever `local` in the store: a restart has no reason to
+  // reopen a stale diff, so they stay in their window when a space moves.
   | {
       kind: "git-diff";
       title: string;
@@ -62,8 +64,9 @@ export type SerializedTab =
       mode: GitDiffTab["mode"];
       originalPath: string | null;
       preview: boolean;
+      id?: number;
     }
-  | { kind: "git-history"; title: string; repoRoot: string }
+  | { kind: "git-history"; title: string; repoRoot: string; id?: number }
   | {
       kind: "git-commit-file";
       title: string;
@@ -73,7 +76,9 @@ export type SerializedTab =
       subject: string;
       path: string;
       originalPath: string | null;
-    };
+      id?: number;
+    }
+);
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -99,16 +104,9 @@ function serializeNode(
   pty?: LeafPty,
 ): SerializedNode {
   if (isLeaf(node)) {
-    // A live leaf's `ptyAttachment` is a leftover from the handoff that
-    // created it. It is never written out: on disk it would point a restored
-    // leaf at a dead PTY, and in a later handoff it would let a cold leaf claim
-    // a PTY it no longer owns. `stampHandoffAttachments` sets it fresh. The
-    // persisted `ptyId` is different: it says which shell to *rescue* when the
-    // page that owned it goes away, and the restore still spawns a fresh one.
-    // A leaf adopted in a handoff owns its PTY before its terminal mounts, so
-    // until the session starts only the attachment names the shell. Ids are
-    // never reused within a process, and a rescue only claims frozen ids, so
-    // an attachment whose shell has since exited claims nothing.
+    // The shell the leaf shows, so another window (or this one, reloaded)
+    // can view it. A leaf hydrated to view a shell names it in its
+    // `ptyAttachment` until its terminal mounts.
     const ptyId = pty
       ? (pty.ptyIdForLeaf(node.id) ?? node.ptyAttachment?.ptyId ?? null)
       : null;
@@ -143,21 +141,12 @@ export function isSerializableTab(tab: Tab): boolean {
 }
 
 /**
- * Whether a cross-window handoff can carry this tab without losing anything.
- * Broader than {@link isSerializableTab} (git views travel too) but stricter
- * for editors: a dirty buffer only serializes its path, so it stays behind.
+ * Whether a tab can be shown by another window: the store carries it (it is
+ * not `local`). A move changes only the space's view, so what the store does
+ * not hold stays in this window.
  */
-export function isHandoffMovable(tab: Tab): boolean {
-  switch (tab.kind) {
-    case "git-diff":
-    case "git-history":
-    case "git-commit-file":
-      return true;
-    case "editor":
-      return !tab.dirty;
-    default:
-      return isSerializableTab(tab);
-  }
+export function isMovableToWindow(tab: Tab): boolean {
+  return serializeTabForStore(tab).local !== true;
 }
 
 function serializeGitTab(
@@ -190,23 +179,51 @@ function serializeGitTab(
   }
 }
 
-function serializeTab(
-  tab: Tab,
-  forHandoff: boolean,
-  pty?: LeafPty,
-): SerializedTab | null {
-  if (forHandoff) {
-    if (!isHandoffMovable(tab)) return null;
-    if (
-      tab.kind === "git-diff" ||
-      tab.kind === "git-history" ||
-      tab.kind === "git-commit-file"
-    ) {
-      return serializeGitTab(tab);
-    }
-  } else if (!isSerializableTab(tab)) {
-    return null;
+/**
+ * A tab as the store holds it. Every tab is listed; the ones whose content
+ * cannot leave the window are `local`, and a private shell names no PTY.
+ */
+export function serializeTabForStore(tab: Tab, pty?: LeafPty): SerializedTab {
+  switch (tab.kind) {
+    case "terminal":
+      return tab.private
+        ? {
+            kind: "terminal",
+            tree: serializeNode(tab.paneTree, tab.activeLeafId),
+            id: tab.id,
+            local: true,
+          }
+        : (serializeTab(tab, pty) as SerializedTab);
+    case "editor":
+      return {
+        kind: "editor",
+        path: tab.path,
+        ...(tab.preview && { preview: true }),
+        id: tab.id,
+        ...(tab.dirty && { local: true }),
+      };
+    case "ai-diff":
+      return {
+        kind: "ai-diff",
+        title: tab.title,
+        path: tab.path,
+        id: tab.id,
+        local: true,
+      };
+    case "git-diff":
+    case "git-history":
+    case "git-commit-file":
+      return { ...serializeGitTab(tab), id: tab.id, local: true };
+    default:
+      return serializeTab(tab, pty) as SerializedTab;
   }
+}
+
+function serializeTab(tab: Tab, pty?: LeafPty): SerializedTab | null {
+  if (!isSerializableTab(tab)) return null;
+  // Tab ids are process-wide: every window keeps the id the store and the
+  // monitor already know.
+  const id = { id: tab.id };
   switch (tab.kind) {
     case "terminal":
       return {
@@ -215,20 +232,21 @@ function serializeTab(
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
         ...(tab.shell && { shell: tab.shell }),
+        ...id,
       };
     case "editor":
-      return { kind: "editor", path: tab.path };
+      return { kind: "editor", path: tab.path, ...id };
     case "preview":
-      return { kind: "preview", url: tab.url };
+      return { kind: "preview", url: tab.url, ...id };
     case "markdown":
-      return { kind: "markdown", path: tab.path };
+      return { kind: "markdown", path: tab.path, ...id };
     default:
       return null;
   }
 }
 
-/** Tabs as persisted to disk. */
-export function serializeTabs(
+/** Tabs as the spaces store holds them (see {@link serializeTabForStore}). */
+export function serializeTabsForStore(
   tabs: Tab[],
   opts: {
     ptyIdForLeaf?: (leafId: number) => number | null;
@@ -239,31 +257,7 @@ export function serializeTabs(
     opts.ptyIdForLeaf && opts.ptyInstance
       ? { ptyIdForLeaf: opts.ptyIdForLeaf, ptyInstance: opts.ptyInstance }
       : undefined;
-  return serializeTabList(tabs, false, pty);
-}
-
-/**
- * Tabs as carried by a cross-window handoff: only {@link isHandoffMovable}
- * tabs, in order, so leaf order matches `detachTabsForHandoff`.
- */
-export function serializeTabsForHandoff(tabs: Tab[]): SerializedTab[] {
-  // Never the persisted PTY ids: a handoff carries `leafPtyIds` separately,
-  // and a stale id here would make `stampHandoffAttachments` attach the wrong
-  // shell.
-  return serializeTabList(tabs, true);
-}
-
-function serializeTabList(
-  tabs: Tab[],
-  forHandoff: boolean,
-  pty?: LeafPty,
-): SerializedTab[] {
-  const out: SerializedTab[] = [];
-  for (const tab of tabs) {
-    const s = serializeTab(tab, forHandoff, pty);
-    if (s) out.push(s);
-  }
-  return out;
+  return tabs.map((tab) => serializeTabForStore(tab, pty));
 }
 
 type HydratedTree = {
@@ -273,29 +267,42 @@ type HydratedTree = {
   hasPtyAttachment: boolean;
 };
 
+/**
+ * This process run's PTY instance. A stored leaf whose shell belongs to it is
+ * still running: hydrating it views that shell (`pty_view`) instead of
+ * spawning one. Unset (tests, before boot), every leaf spawns fresh.
+ */
+let livePtyInstance: string | null = null;
+
+export function setLivePtyInstance(instance: string | null): void {
+  livePtyInstance = instance;
+}
+
 function hydrateNode(
   node: SerializedNode,
   allocId: () => number,
   acc: { activeLeafId: number | null },
-  keepPty: boolean,
 ): PaneNode {
   if (node.kind === "leaf") {
-    // `ptyId`/`ptyInstance` are rescue metadata, not an attachment: a normal
-    // restore must still spawn a fresh shell. Only `ptyAttachment` (stamped by
-    // a live handoff) is kept, and only with `keepPty`.
+    // A shell of an earlier run is gone, so that leaf spawns a fresh one; a
+    // shell of this run is viewed.
     const id = allocId();
     if (node.active && acc.activeLeafId === null) acc.activeLeafId = id;
+    const viewed =
+      livePtyInstance !== null &&
+      typeof node.ptyId === "number" &&
+      node.ptyInstance === livePtyInstance
+        ? { ptyId: node.ptyId, checkpoint: "0", cols: 0, rows: 0 }
+        : undefined;
+    const attachment = viewed;
     return {
       kind: "leaf",
       id,
       ...(node.cwd !== undefined && { cwd: node.cwd }),
-      ...(keepPty &&
-        node.ptyAttachment && { ptyAttachment: node.ptyAttachment }),
+      ...(attachment && { ptyAttachment: attachment }),
     };
   }
-  const children = node.children.map((c) =>
-    hydrateNode(c, allocId, acc, keepPty),
-  );
+  const children = node.children.map((c) => hydrateNode(c, allocId, acc));
   if (children.length === 0) return { kind: "leaf", id: allocId() };
   if (children.length === 1) return children[0];
   return {
@@ -312,10 +319,9 @@ function hydrateNode(
 function hydrateTree(
   tree: SerializedNode,
   allocId: () => number,
-  keepPty: boolean,
 ): HydratedTree {
   const acc: { activeLeafId: number | null } = { activeLeafId: null };
-  const paneTree = hydrateNode(tree, allocId, acc, keepPty);
+  const paneTree = hydrateNode(tree, allocId, acc);
   const leaves = collectLeaves(paneTree);
   const activeLeafId = acc.activeLeafId ?? leaves[0]?.id ?? allocId();
   const firstLeafCwd =
@@ -337,20 +343,27 @@ function hydrateTab(
   s: SerializedTab,
   spaceId: string,
   allocId: () => number,
-  keepPty: boolean,
 ): Tab | null {
+  // A `local` tab's content died with the window that had it.
+  if (s.local) return null;
+  // The stored id is process-wide (the store renumbers older ones at load),
+  // so the tab keeps it; leaf and split ids are always this window's own.
+  const tabId = (): number =>
+    typeof s.id === "number" && Number.isInteger(s.id) && s.id > 0
+      ? s.id
+      : allocId();
   switch (s.kind) {
     case "terminal": {
       const { tree, activeLeafId, firstLeafCwd, hasPtyAttachment } =
-        hydrateTree(s.tree, allocId, keepPty);
+        hydrateTree(s.tree, allocId);
       const title =
         s.customTitle ??
         (firstLeafCwd ? basename(firstLeafCwd) : s.blocks ? "blocks" : "shell");
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "terminal",
         spaceId,
-        cold: !(keepPty && hasPtyAttachment),
+        cold: !hasPtyAttachment,
         title,
         cwd: firstLeafCwd,
         paneTree: tree,
@@ -362,18 +375,18 @@ function hydrateTab(
     }
     case "editor":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "editor",
         spaceId,
         cold: true,
         title: basename(s.path),
         path: s.path,
         dirty: false,
-        preview: false,
+        preview: s.preview === true,
       } satisfies EditorTab;
     case "preview":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "preview",
         spaceId,
         cold: true,
@@ -382,7 +395,7 @@ function hydrateTab(
       } satisfies PreviewTab;
     case "markdown":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "markdown",
         spaceId,
         cold: true,
@@ -391,7 +404,7 @@ function hydrateTab(
       } satisfies MarkdownTab;
     case "git-diff":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "git-diff",
         spaceId,
         title: s.title,
@@ -403,7 +416,7 @@ function hydrateTab(
       } satisfies GitDiffTab;
     case "git-history":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "git-history",
         spaceId,
         title: s.title,
@@ -411,7 +424,7 @@ function hydrateTab(
       } satisfies GitHistoryTab;
     case "git-commit-file":
       return {
-        id: allocId(),
+        id: tabId(),
         kind: "git-commit-file",
         spaceId,
         title: s.title,
@@ -445,65 +458,16 @@ export function freshTerminalTab(
   };
 }
 
-function stampNode(
-  node: SerializedNode,
-  next: () => PtyAttachmentRef | null,
-): SerializedNode {
-  if (node.kind === "leaf") {
-    const attachment = next();
-    const { ptyAttachment: _stale, ...rest } = node;
-    return attachment ? { ...rest, ptyAttachment: attachment } : rest;
-  }
-  return {
-    ...node,
-    children: node.children.map((child) => stampNode(child, next)),
-  };
-}
-
-/**
- * Attach prepared handoff checkpoints to serialized terminal leaves.
- *
- * `leafPtyIds` is the leaf-order PTY id list returned by
- * `detachTabsForHandoff`; each entry names the PTY the leaf owned before the
- * move, so cold leaves stay cold instead of inheriting a neighbour's
- * checkpoint. Without it, checkpoints are assigned in request order.
- */
-export function stampHandoffAttachments(
-  serialized: SerializedTab[],
-  checkpoints: PtyHandoffCheckpoint[],
-  leafPtyIds?: Array<number | null>,
-): SerializedTab[] {
-  const byPty = new Map(checkpoints.map((c) => [c.ptyId, c]));
-  const ordered = leafPtyIds
-    ? leafPtyIds.map((ptyId) => (ptyId === null ? null : byPty.get(ptyId)))
-    : checkpoints;
-  let index = 0;
-  const next = (): PtyAttachmentRef | null => {
-    const checkpoint = ordered[index++];
-    if (!checkpoint) return null;
-    return {
-      ptyId: checkpoint.ptyId,
-      checkpoint: checkpoint.checkpoint,
-      cols: checkpoint.cols,
-      rows: checkpoint.rows,
-    };
-  };
-  return serialized.map((tab) =>
-    tab.kind === "terminal" ? { ...tab, tree: stampNode(tab.tree, next) } : tab,
-  );
-}
-
 export function hydrateTabs(
   serialized: SerializedTab[],
   spaceId: string,
   allocId: () => number,
-  opts: { keepPty?: boolean } = {},
 ): Tab[] {
   if (!Array.isArray(serialized)) return [];
   const out: Tab[] = [];
   for (const s of serialized) {
     try {
-      const tab = hydrateTab(s, spaceId, allocId, opts.keepPty === true);
+      const tab = hydrateTab(s, spaceId, allocId);
       if (tab) out.push(tab);
     } catch {
       // Skip corrupted entries rather than failing the whole restore.

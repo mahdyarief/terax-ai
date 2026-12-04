@@ -82,7 +82,7 @@ describe("createTauriInternals", () => {
       },
     });
 
-    await expect(tauriInternals.invoke("remote_publish_tabs", { tabs: [] })).resolves.toBe("ok");
+    await expect(tauriInternals.invoke("remote_access_status", {})).resolves.toBe("ok");
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(sleeps).toHaveLength(2);
 
@@ -133,6 +133,32 @@ describe("createTauriInternals", () => {
     expect(onSessionLost).toHaveBeenCalledTimes(1);
     await expect(tauriInternals.invoke("fs_read_file", {})).rejects.toThrow();
     expect(onSessionLost).toHaveBeenCalledTimes(1);
+  });
+
+  it("a_failed_command_names_itself_even_when_the_server_said_nothing", async () => {
+    const { tauriInternals } = createTauriInternals({
+      getSession: () => ({ id: "sess-1", label: "remote-0" }),
+      waitForSession: async () => ({ id: "sess-1", label: "remote-0" }),
+      fetchFn: (async () =>
+        new Response("", { status: 502 })) as unknown as typeof fetch,
+    });
+    await expect(tauriInternals.invoke("pty_resize", {})).rejects.toThrow(
+      "pty_resize failed (HTTP 502)",
+    );
+  });
+
+  it("a_command_the_lost_link_dropped_says_which_one_it_was", async () => {
+    const { tauriInternals } = createTauriInternals({
+      getSession: () => ({ id: "sess-1", label: "remote-0" }),
+      waitForSession: async () => ({ id: "sess-1", label: "remote-0" }),
+      fetchFn: (async () => {
+        throw new TypeError("The connection to Terax was lost.");
+      }) as unknown as typeof fetch,
+    });
+    const error = await tauriInternals.invoke("pty_view", {}).catch((e) => e);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(String(error)).toContain("The connection to Terax was lost.");
+    expect(String(error)).toContain("pty_view");
   });
 
   it("lets the session bootstrap retry the rate limit too", async () => {

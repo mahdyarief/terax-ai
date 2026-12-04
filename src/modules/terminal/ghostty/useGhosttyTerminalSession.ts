@@ -38,8 +38,9 @@ import { isAgentActivePty } from "../lib/agentActivity";
 import { pasteClipboardImage } from "../lib/pasteImage";
 import { dialectForLeaf } from "../lib/useTerminalFileDrop";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
-import { applyReplayEvents, type PtyReplayPayload } from "../lib/ptyHandoff";
-import { takeHandoffReplay } from "../lib/handoffSession";
+import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyView";
+import { viewPty } from "../lib/ptyView";
+import { afterStartFailure, shellToView } from "./viewRetry";
 import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
@@ -149,6 +150,13 @@ type GhosttySession = {
   font: TerminalFontSpec;
   /** Set only while adopting a PTY handed over from another window. */
   replay: PtyReplayPayload | null;
+  /**
+   * A running shell this pane shows: viewed (`pty_view`) when it starts, and
+   * kept until it is attached, so a failed start views it again.
+   */
+  viewPtyId: number | null;
+  /** Automatic tries to view `viewPtyId` since the last attach. */
+  viewRetries: number;
   /** A failed output stream is being rebuilt from a fresh replay. */
   resyncing: boolean;
   /** When the last automatic resyncs ran; caps them so a broken PTY can't loop. */
@@ -249,8 +257,7 @@ export function useGhosttyTerminalSession({
     session.shell = shellRef.current;
     if (!replayConsumedRef.current) {
       replayConsumedRef.current = true;
-      const replay = ptyId === undefined ? null : takeHandoffReplay(ptyId);
-      if (replay) session.replay = replay;
+      if (ptyId !== undefined) session.viewPtyId = ptyId;
     }
     if (blocks) ensureGhosttyBlocks(leafId);
     const node = container.current;
@@ -362,6 +369,7 @@ export function useGhosttyTerminalSession({
       retryGhosttyRenderer(session);
       return;
     }
+    if (session) session.viewRetries = 0;
     void respawnGhosttySession(leafId).catch((error: unknown) =>
       setError({ kind: "startup", message: toError(error).message }),
     );
@@ -569,12 +577,12 @@ export async function attachGhosttyView(
 }
 
 /**
- * Hand the native PTY to a cross-window transaction. The view is torn down and
- * the session forgotten *without* closing the PTY, so the pane-tree disposal
- * that follows the tab removal cannot `pty_close` a terminal mid-handoff. The
+ * Stop showing the native PTY here (another window views it). The view is
+ * torn down and the session forgotten *without* closing the PTY, so the
+ * pane-tree disposal that follows the tab removal cannot `pty_close` it. The
  * generation bump makes an in-flight `pty_open` close its own result.
  */
-export function releaseGhosttySessionForHandoff(leafId: number): boolean {
+export function releaseGhosttySessionView(leafId: number): boolean {
   const session = sessions.get(leafId);
   if (!session) return false;
   detachGhosttyView(leafId);
@@ -623,8 +631,16 @@ async function respawnGhosttySession(
   session.ptyResize.reset();
   session.writer.detach();
   session.writer.clear();
-  await session.pty?.close();
+  // A shell that still runs is viewed again; only a gone one is replaced.
+  const live = shellToView({
+    ptyId: session.pty?.id ?? null,
+    shellExited: session.shellExited,
+    viewPtyId: session.viewPtyId,
+  });
+  if (session.pty && session.pty.id === live) session.pty.releaseView();
+  else await session.pty?.close();
   session.pty = null;
+  session.viewPtyId = live;
   session.shellExited = false;
   session.promptIntegrated = false;
   session.commandRunning = false;
@@ -769,6 +785,8 @@ function ensureSession(
     resyncTimes: [],
     startup: createStartupTimings(),
     replay: null,
+    viewPtyId: null,
+    viewRetries: 0,
     font:
       font ??
       ({
@@ -789,7 +807,8 @@ function initializeSession(session: GhosttySession): Promise<void> {
     (generation) => initializeSessionGeneration(session, generation),
     (error) => {
       session.cancelFocusRetry?.();
-      session.shellExited = session.pty === null;
+      // A shell still to be viewed runs on: Retry must view it, not replace it.
+      session.shellExited = session.pty === null && session.viewPtyId === null;
       if (!session.pty) {
         session.input?.dispose();
         session.input = null;
@@ -802,11 +821,40 @@ function initializeSession(session: GhosttySession): Promise<void> {
         session.writer.clear();
         session.ptyResize.reset();
       }
+      const next = afterStartFailure({
+        viewPtyId: session.viewPtyId,
+        retries: session.viewRetries,
+      });
+      if (next.kind === "retry" && !session.disposed) {
+        // The page's link dropped, or the stream is not open yet: the pane
+        // shows "connecting" and views its shell again by itself.
+        console.warn(
+          `[terax] viewing terminal ${session.viewPtyId} failed; trying again in ${next.delayMs} ms:`,
+          toError(error).message,
+        );
+        session.viewRetries += 1;
+        retryViewLater(session, next.delayMs);
+        return;
+      }
       session.startupError = toError(error).message;
       console.error("[terax] Ghostty session initialization failed:", error);
       session.callbacks.onError?.(sessionFailure(session));
     },
   );
+}
+
+function retryViewLater(session: GhosttySession, delayMs: number): void {
+  session.cancelReconnect?.();
+  const generation = session.generation;
+  const timer = setTimeout(() => {
+    session.cancelReconnect = null;
+    if (session.disposed || generation !== session.generation) return;
+    void respawnGhosttySession(session.leafId).catch((error: unknown) => {
+      session.startupError = toError(error).message;
+      session.callbacks.onError?.(sessionFailure(session));
+    });
+  }, delayMs);
+  session.cancelReconnect = () => clearTimeout(timer);
 }
 
 async function initializeSessionGeneration(
@@ -1046,9 +1094,19 @@ async function initializeSessionGeneration(
 
   const startCols = model.cols;
   const startRows = model.rows;
-  const replay = session.replay;
+  let replay = session.replay;
   session.replay = null;
-  if (replay) applyReplayEvents(model, replay.events);
+  if (!replay && session.viewPtyId !== null) {
+    // Throws when the shell runs but cannot be reached; null when it is gone.
+    replay = await viewPty(session.viewPtyId);
+    if (session.disposed || generation !== session.generation) return;
+    if (!replay) session.viewPtyId = null;
+  }
+  if (replay) {
+    replayWithoutReplies(model, replay.events, (bytes) =>
+      session.writer.enqueue(bytes),
+    );
+  }
   const opened = currentWorkspaceEnv();
   const server = opened.kind === "ssh" ? opened.host : null;
   session.workspace = opened;
@@ -1118,6 +1176,8 @@ async function initializeSessionGeneration(
   }
   mark("ptyReadyMs");
   session.pty = pty;
+  session.viewPtyId = null;
+  session.viewRetries = 0;
   session.writer.attach(pty);
   notifyPtyChange();
   if (model.cols !== startCols || model.rows !== startRows) {
@@ -1159,7 +1219,7 @@ function createGhosttyInput(
         !(bytes.length === 1 && bytes[0] === 3)
       )
         return;
-      // No PTY yet (starting, waiting for a handoff or a reclaim): the pane
+      // No PTY yet (starting, or waiting for its view): the pane
       // shows the connecting overlay, so keys must not queue up invisibly.
       if (!session.pty) return;
       enqueueTerminalInput(session, bytes);

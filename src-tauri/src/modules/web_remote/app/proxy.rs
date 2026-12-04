@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
+use crate::modules::web_remote::server::ReqBody;
 use hyper::header::{CONNECTION, HOST, HeaderValue, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -91,7 +91,7 @@ fn is_websocket_upgrade(headers: &hyper::HeaderMap) -> bool {
     has_upgrade && is_ws
 }
 
-pub(crate) async fn handle_proxy(deps: &Deps, mut request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn handle_proxy(deps: &Deps, mut request: Request<ReqBody>) -> Response<Body> {
     let path = request.uri().path().to_string();
     let Some((port, inner_path)) = parse_proxy_path(&path) else {
         return secure(text(StatusCode::NOT_FOUND, "Not found."));
@@ -190,7 +190,7 @@ pub(crate) async fn handle_proxy(deps: &Deps, mut request: Request<Incoming>) ->
 async fn handle_ws_upgrade(
     port: u16,
     path_and_query: &str,
-    request: &mut Request<Incoming>,
+    request: &mut Request<ReqBody>,
 ) -> Response<Body> {
     let mut upstream = match TcpStream::connect(("127.0.0.1", port)).await {
         Ok(s) => s,
@@ -305,7 +305,12 @@ mod tests {
     }
     struct NoEvents;
     impl TabEvents for NoEvents {
-        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+        fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
     }
 
     #[tokio::test]

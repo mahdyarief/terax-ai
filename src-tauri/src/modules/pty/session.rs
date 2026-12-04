@@ -75,6 +75,8 @@ pub struct Session {
     pub pane_id: Option<u32>,
     /// Agent state shared with the control server's structured hooks.
     pub link: Arc<AgentLink>,
+    /// The terminal's title, cwd and agent, for the monitor's tab list.
+    pub facts: Arc<super::facts::TerminalFacts>,
     /// One active window attachment and its writer lease.
     pub(super) attachment: RwLock<Attachment>,
     /// Ordered record of everything the terminal emitted, so a new window can
@@ -108,10 +110,6 @@ impl Session {
             .read()
             .unwrap()
             .authorizes(host, token, epoch)
-    }
-
-    pub(super) fn attachment_phase(&self) -> super::attachment::AttachmentPhase {
-        self.attachment.read().unwrap().phase()
     }
 
     pub(super) fn replace_attachment(&self, attachment: Attachment) {
@@ -254,7 +252,7 @@ impl Session {
     /// a window that rebuilds this terminal from scratch. The output queue is
     /// rebased to that offset under the replay lock, so nothing the snapshot
     /// holds is delivered again and nothing after it is lost.
-    pub(super) fn snapshot_for_handoff(
+    pub(super) fn snapshot_history(
         &self,
     ) -> Result<(Vec<super::replay::ReplayEvent>, u64), super::replay::ReplayError> {
         let replay = self.replay.lock().unwrap();
@@ -262,14 +260,6 @@ impl Session {
         let offset = replay.output_bytes();
         self.output.rebase(offset);
         Ok((events, offset))
-    }
-
-    pub(super) fn stream_offset(&self) -> u64 {
-        self.output.stream_offset()
-    }
-
-    pub(super) fn checkpoint(&self) -> Result<u64, super::replay::ReplayError> {
-        Ok(self.replay.lock().unwrap().sequence())
     }
 
     pub(super) fn size(&self) -> (u16, u16) {
@@ -371,6 +361,10 @@ pub(super) struct Host {
     pub notify: Arc<dyn Fn(TerminalNotificationEvent) + Send + Sync>,
     pub pane_id: Option<u32>,
     pub link: Arc<AgentLink>,
+    /// The terminal's title, cwd and agent, for the monitor's tab list.
+    pub facts: Arc<super::facts::TerminalFacts>,
+    /// Nudges the monitor's view when a title or cwd changes.
+    pub facts_changed: Arc<dyn Fn() + Send + Sync>,
     /// Runs on the waiter thread once the exit frame was delivered.
     pub reap: Box<dyn FnOnce() + Send>,
     /// The theme colour queries are answered from; unknown until pushed.
@@ -411,6 +405,15 @@ pub fn spawn(
         }),
         pane_id,
         link: AgentLink::new(),
+        facts: Arc::new(super::facts::TerminalFacts::default()),
+        facts_changed: {
+            let app = app.clone();
+            Arc::new(move || {
+                if let Some(state) = app.try_state::<super::PtyState>() {
+                    state.note_facts_changed();
+                }
+            })
+        },
         reap: Box::new(move || {
             if let Some(state) = app.try_state::<super::PtyState>() {
                 if let Some(s) = state.take(id) {
@@ -513,6 +516,8 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
         notify,
         pane_id,
         link,
+        facts,
+        facts_changed,
         reap,
         colors,
     } = host;
@@ -571,6 +576,7 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
         shell_program,
         pane_id,
         link: link.clone(),
+        facts: facts.clone(),
         attachment: RwLock::new(Attachment::new(owner.clone(), token)),
         replay: Arc::new(Mutex::new(ReplayLog::new(size.cols, size.rows))),
         replay_watch: replay_watch.clone(),
@@ -607,6 +613,8 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
     let output_r = output.clone();
     let replay_r = session.replay.clone();
     let replay_watch_r = replay_watch.clone();
+    let facts_r = facts.clone();
+    let facts_changed_r = facts_changed.clone();
     let reader_thread = thread::Builder::new()
         .name("terax-pty-reader".into())
         .stack_size(READER_STACK)
@@ -615,7 +623,10 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
             // Reused for every filtered read: no per-chunk allocation.
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::with_colors(color_state);
-            let mut agent_detect = AgentDetector::with_link(link);
+            let mut agent_detect = AgentDetector::with_link(link).with_facts(
+                facts_r.clone(),
+                facts_changed_r.clone(),
+            );
             let mut first_byte = false;
             loop {
                 match reader.read(&mut buf) {
@@ -636,7 +647,12 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
                         }
                         let read = &buf[..n];
                         agent_detect.process(read, |event| match event {
-                            Signal::Transition(t) => signal(t.into_signal(id)),
+                            Signal::Transition(t) => {
+                                if facts_r.apply_transition(&t) {
+                                    facts_changed_r();
+                                }
+                                signal(t.into_signal(id));
+                            }
                             Signal::Notification(n) => notify(n.into_event(id)),
                         });
                         let chunk: &[u8] = if da_filter.passes_through(read) {
@@ -686,6 +702,9 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
             }
             agent_detect.finish(|event| {
                 if let Signal::Transition(t) = event {
+                    if facts_r.apply_transition(&t) {
+                        facts_changed_r();
+                    }
                     signal(t.into_signal(id));
                 }
             });
@@ -897,6 +916,8 @@ pub(super) mod testing {
                 notify: Arc::new(|_| {}),
                 pane_id: None,
                 link: AgentLink::new(),
+                facts: Arc::new(crate::modules::pty::facts::TerminalFacts::default()),
+                facts_changed: Arc::new(|| {}),
                 reap: Box::new(move || {
                     let _ = reaped.send(());
                 }),

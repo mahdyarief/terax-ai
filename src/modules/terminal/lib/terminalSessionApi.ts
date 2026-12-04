@@ -8,7 +8,7 @@ import {
   ghosttyLeafIdForPty,
   ghosttyCwdForLeaf,
   ghosttyPtyIdForLeaf,
-  releaseGhosttySessionForHandoff,
+  releaseGhosttySessionView,
   ghosttySelectionForLeaf,
   hasGhosttySession,
   interruptGhosttySession,
@@ -178,9 +178,9 @@ export function disposeSession(leafId: number): void {
   forgetLeafPresentation(leafId);
 }
 
-/** Detach the local view without closing the native PTY (live handoff). */
+/** Drop the local view without closing the native PTY (another window views it). */
 export function detachSessionView(leafId: number): boolean {
-  return releaseGhosttySessionForHandoff(leafId);
+  return releaseGhosttySessionView(leafId);
 }
 
 function delay(milliseconds: number): Promise<void> {

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
@@ -12,14 +13,7 @@ import {
   saveSpacesList,
   type SpaceMeta,
 } from "./store";
-import {
-  HOST_CHANGED_REASONS,
-  SPACE_DELETED_EVENT,
-  SPACE_HOST_CHANGED_EVENT,
-  SPACE_META_CHANGED_EVENT,
-  type HostChangedPayload,
-  type HostChangedReason,
-} from "./crossWindowSync";
+import { SPACE_DELETED_EVENT } from "./crossWindowSync";
 
 async function emitSafely(event: string, payload?: unknown): Promise<void> {
   try {
@@ -30,30 +24,20 @@ async function emitSafely(event: string, payload?: unknown): Promise<void> {
   }
 }
 
-function emitMetaChanged(): Promise<void> {
-  return emitSafely(SPACE_META_CHANGED_EVENT);
-}
-
 function emitDeleted(id: string): Promise<void> {
   return emitSafely(SPACE_DELETED_EVENT, { spaceId: id });
 }
 
-function emitHostChanged(payload: HostChangedPayload): Promise<void> {
-  return emitSafely(SPACE_HOST_CHANGED_EVENT, payload);
-}
-
+/** The Rust store writes and announces the change; windows listen there. */
 async function persistSpaces(spaces: SpaceMeta[]): Promise<void> {
   await saveSpacesList(spaces);
-  await emitMetaChanged();
 }
 
 export function selectHostedSpaces(
   spaces: SpaceMeta[],
   windowLabel: string,
 ): SpaceMeta[] {
-  return spaces.filter(
-    (s) => (s.hostWindowLabel ?? "main") === windowLabel,
-  );
+  return spaces.filter((s) => (s.view ?? "main") === windowLabel);
 }
 
 type CreateInput = {
@@ -85,13 +69,8 @@ type State = {
   reorder: (orderedIds: string[]) => void;
   remove: (id: string) => string | null;
   setActive: (id: string) => void;
-  assignSpaceToWindow: (
-    id: string,
-    hostWindowLabel: string | null,
-    reason?: HostChangedReason,
-  ) => Promise<void>;
-  /** Remember (or clear) the browser this space should go back to. */
-  setReturnTo: (id: string, returnTo: string | null) => void;
+  /** Shows a space in another window: only the store's view changes. */
+  assignSpaceToWindow: (id: string, view: string | null) => Promise<void>;
 };
 
 export const useSpaces = create<State>((set, get) => ({
@@ -116,7 +95,7 @@ export const useSpaces = create<State>((set, get) => ({
         parseWorkspaceScopeKey(
           usePreferencesStore.getState().defaultWorkspaceEnv,
         ),
-      hostWindowLabel: get().windowLabel || "main",
+      view: get().windowLabel || "main",
       createdAt: now,
       updatedAt: now,
     };
@@ -194,38 +173,13 @@ export const useSpaces = create<State>((set, get) => ({
     void saveActiveIdForWindow(label, id);
   },
 
-  assignSpaceToWindow: async (
-    id,
-    hostWindowLabel,
-    reason = HOST_CHANGED_REASONS.handoff,
-  ) => {
-    const updatedAt = Date.now();
-    const hostWindowLabelResolved = hostWindowLabel || "main";
-    const spaces = get().spaces.map((s) => {
-      if (s.id !== id) return s;
-      const moved = { ...s, hostWindowLabel: hostWindowLabelResolved, updatedAt };
-      // Back where it should return: forget it, in every writer's copy, or a
-      // later full-registry write would bring the stale returnTo back.
-      if (moved.returnTo === hostWindowLabelResolved) delete moved.returnTo;
-      return moved;
+  assignSpaceToWindow: async (id, view) => {
+    const label = view || "main";
+    set({
+      spaces: get().spaces.map((s) =>
+        s.id === id ? { ...s, view: label } : s,
+      ),
     });
-    set({ spaces });
-    await persistSpaces(spaces);
-    await emitHostChanged({
-      spaceId: id,
-      hostWindowLabel: hostWindowLabelResolved,
-      updatedAt,
-      reason,
-    });
-  },
-
-  setReturnTo: (id, returnTo) => {
-    const spaces = get().spaces.map((s) =>
-      s.id === id
-        ? { ...s, returnTo: returnTo ?? undefined, updatedAt: Date.now() }
-        : s,
-    );
-    set({ spaces });
-    persistSpaces(spaces);
+    await invoke("spaces_set_view", { spaceId: id, label });
   },
 }));

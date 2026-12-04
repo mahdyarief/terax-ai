@@ -228,6 +228,13 @@ export function createTauriInternals(options: {
         invokeOptions.headers,
       );
     }
+    // A dropped link fails every command in flight at once; say which.
+    const post = (init: RequestInit) =>
+      fetchImpl("/api/app/invoke", init).catch((error: unknown) => {
+        if (error instanceof TypeError)
+          throw new TypeError(`${error.message} (${cmd})`);
+        throw error;
+      });
     let response: Response;
     if (isRawBody(args)) {
       const body =
@@ -237,7 +244,7 @@ export function createTauriInternals(options: {
               args.byteOffset + args.byteLength,
             ) as ArrayBuffer)
           : args;
-      response = await fetchImpl("/api/app/invoke", {
+      response = await post({
         method: "POST",
         headers: {
           "X-Terax-Remote": "1",
@@ -249,7 +256,7 @@ export function createTauriInternals(options: {
         body,
       });
     } else {
-      response = await fetchImpl("/api/app/invoke", {
+      response = await post({
         method: "POST",
         headers: {
           "X-Terax-Remote": "1",
@@ -271,7 +278,7 @@ export function createTauriInternals(options: {
       }
       const text = await response.text();
       if (isSessionLost(response.status, text)) options.onSessionLost?.();
-      throw new Error(text);
+      throw new Error(text || `${cmd} failed (HTTP ${response.status})`);
     }
     if (contentType.includes("application/octet-stream")) {
       return response.arrayBuffer();

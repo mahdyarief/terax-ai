@@ -268,6 +268,9 @@ pub struct AgentDetector {
     limiter: NotificationLimiter,
     kitty: KittyPending,
     clock: fn() -> Instant,
+    /// Title and cwd, and a nudge to rebuild the monitor's view when they change.
+    facts: Option<Arc<super::facts::TerminalFacts>>,
+    facts_changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl AgentDetector {
@@ -295,6 +298,26 @@ impl AgentDetector {
             limiter: NotificationLimiter::new(),
             kitty: KittyPending::default(),
             clock,
+            facts: None,
+            facts_changed: None,
+        }
+    }
+
+    /// Records the terminal's own title and cwd too, telling `changed` when
+    /// either moves.
+    pub fn with_facts(
+        mut self,
+        facts: Arc<super::facts::TerminalFacts>,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.facts = Some(facts);
+        self.facts_changed = Some(changed);
+        self
+    }
+
+    fn note_facts_changed(&self) {
+        if let Some(changed) = &self.facts_changed {
+            changed();
         }
     }
 
@@ -402,6 +425,27 @@ impl AgentDetector {
             None => (&body[..], &body[0..0]),
         };
         match ps {
+            // OSC 0 and OSC 2 set the window title; OSC 7 reports the cwd.
+            // Both are kept on the session so the monitor can list a tab's
+            // title and folder without asking a window.
+            b"0" | b"2" => {
+                if let Some(facts) = &self.facts {
+                    if let Ok(title) = std::str::from_utf8(pt) {
+                        if facts.set_title(title.to_string()) {
+                            self.note_facts_changed();
+                        }
+                    }
+                }
+            }
+            b"7" => {
+                if let Some(facts) = &self.facts {
+                    if let Some(cwd) = crate::modules::pty::facts::osc7_path(pt) {
+                        if facts.set_cwd(cwd) {
+                            self.note_facts_changed();
+                        }
+                    }
+                }
+            }
             b"133" => self.handle_osc133(pt, emit),
             // OSC 9;4 is taskbar progress and 9;<n>; are ConEmu commands.
             b"9" if !is_conemu_command(pt) => {

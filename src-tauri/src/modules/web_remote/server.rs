@@ -154,6 +154,13 @@ pub(crate) struct Deps {
 }
 
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
+/// A request's body: a socket's, or one carried in a WebSocket frame.
+pub(crate) type ReqBody = BoxBody<Bytes, std::io::Error>;
+
+/// A body read from the socket, as every handler takes it.
+pub(crate) fn socket_body(body: Incoming) -> ReqBody {
+    body.map_err(std::io::Error::other).boxed()
+}
 
 /// The connection's peer, attached to every request by `accept_loop`. The
 /// bridge decides "loopback" from it, never from the `Host` header.
@@ -176,7 +183,8 @@ pub(crate) async fn accept_loop(
         let deps = deps.clone();
         let mut stopped = stopped.clone();
         tauri::async_runtime::spawn(async move {
-            let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
+            let service = hyper::service::service_fn(move |request: Request<Incoming>| {
+                let mut request = request.map(socket_body);
                 request.extensions_mut().insert(PeerAddr(peer));
                 let deps = deps.clone();
                 async move { Ok::<_, Infallible>(respond(&deps, request).await) }
@@ -192,7 +200,7 @@ pub(crate) async fn accept_loop(
     }
 }
 
-pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let host = request
         .headers()
         .get(HOST)
@@ -201,6 +209,9 @@ pub(crate) async fn respond(deps: &Deps, request: Request<Incoming>) -> Response
         return secure(text(StatusCode::FORBIDDEN, "This host is not allowed."));
     }
     let path = request.uri().path().to_string();
+    if path == super::ws::WS_PATH {
+        return super::ws::handle_upgrade(deps, request);
+    }
     if path.starts_with("/scheme/") {
         return super::app::schemes::handle_scheme(deps, request).await;
     }
@@ -310,7 +321,8 @@ fn tabs_stream(deps: &Deps, headers: &hyper::header::HeaderMap) -> Response<Body
 /// is split by the client.
 pub(crate) const MAX_INPUT_BYTES: usize = 64 * 1024;
 
-/// What a browser asked a window to do with its tabs.
+/// What the process did with a tab on a browser's behalf, in a form the
+/// window that shows the space can render.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "action")]
 pub enum TabAction {
@@ -320,30 +332,94 @@ pub enum TabAction {
         space_id: String,
         /// `terminal` or `blocks`.
         mode: String,
+        /// The id the store minted, so the window's tab is the same tab.
+        #[serde(rename = "tabId")]
+        tab_id: u32,
     },
     #[serde(rename = "close")]
     Close {
-        /// The window that hosts the tab: ids are per window.
-        window: String,
+        /// Process-wide, so the window needs no further address.
         #[serde(rename = "tabId")]
         tab_id: u32,
     },
 }
 
-/// The windows' inbox. Implemented over Tauri events in the app and over a
-/// recorder in tests.
+/// The monitor's tab actions. The process performs them against the spaces
+/// store and the live shells; a window that shows the space is only asked to
+/// render the result. Implemented over the app in `server`, over a recorder in
+/// tests.
 pub(crate) trait TabEvents: Send + Sync {
-    fn emit(&self, window: &str, action: &TabAction);
+    /// Adds a terminal tab to a space. `Some(id)` when a live window shows the
+    /// space and can render the tab.
+    fn open(&self, space_id: &str, mode: &str) -> Option<u32>;
+    /// Closes a tab and its shells wherever the tab lives.
+    fn close(&self, tab_id: u32) -> bool;
 }
 
 pub(crate) struct AppTabEvents(pub tauri::AppHandle);
 
-impl TabEvents for AppTabEvents {
-    fn emit(&self, window: &str, action: &TabAction) {
+impl AppTabEvents {
+    fn tell(&self, window: &str, action: &TabAction) {
         use tauri::Emitter;
         if let Err(error) = self.0.emit_to(window, "remote:tab-action", action) {
             log::debug!("remote tab action to {window} failed: {error}");
         }
+    }
+
+    /// A relay page is not a Tauri window, so it cannot be told; the store is
+    /// already right and its own next save follows the tab it shows.
+    fn shows(&self, window: &str) -> bool {
+        use tauri::Manager;
+        self.0.get_webview_window(window).is_some()
+    }
+}
+
+impl TabEvents for AppTabEvents {
+    fn open(&self, space_id: &str, mode: &str) -> Option<u32> {
+        use tauri::Manager;
+        let store = Manager::try_state::<crate::modules::spaces::SpacesStore>(&self.0)?;
+        let loaded = store.load_data();
+        let window = crate::modules::spaces::window_for_space(&loaded, space_id)?;
+        // Nobody shows the space here, so a tab would be a layout entry with no
+        // window to spawn its shell. The monitor keeps building it once one does.
+        if !self.shows(&window) {
+            return None;
+        }
+        let tab_id = crate::modules::spaces::next_tab_id();
+        let cwd = crate::modules::spaces::space_root(&loaded, space_id);
+        if !store.add_terminal_tab(space_id, tab_id, cwd.as_deref(), mode == "blocks") {
+            return None;
+        }
+        self.tell(
+            &window,
+            &TabAction::New {
+                space_id: space_id.to_string(),
+                mode: mode.to_string(),
+                tab_id,
+            },
+        );
+        Some(tab_id)
+    }
+
+    fn close(&self, tab_id: u32) -> bool {
+        use tauri::Manager;
+        let Some(store) = Manager::try_state::<crate::modules::spaces::SpacesStore>(&self.0) else {
+            return false;
+        };
+        let Some(removed) = store.remove_tab(tab_id) else {
+            return false;
+        };
+        if let Some(state) = Manager::try_state::<crate::modules::pty::PtyState>(&self.0) {
+            for pty_id in &removed.pty_ids {
+                if let Err(error) = crate::modules::pty::close_from_view(&state, *pty_id) {
+                    log::debug!("monitor close of pty {pty_id} refused: {error}");
+                }
+            }
+        }
+        if self.shows(&removed.window) {
+            self.tell(&removed.window, &TabAction::Close { tab_id });
+        }
+        true
     }
 }
 
@@ -411,7 +487,7 @@ pub(crate) fn same_client(headers: &hyper::header::HeaderMap) -> Option<Response
 
 /// Every POST is same-origin, marked by the web client, and not cross-site.
 /// Pairing is not exempt: the page that pairs was served from here.
-async fn post(deps: &Deps, request: Request<Incoming>, path: &str) -> Response<Body> {
+async fn post(deps: &Deps, request: Request<ReqBody>, path: &str) -> Response<Body> {
     if let Some(refusal) = same_client(request.headers()) {
         return refusal;
     }
@@ -438,16 +514,19 @@ enum TabActionRequest {
         mode: String,
     },
     Close {
-        /// The window the browser saw the tab in.
+        /// Accepted for one release: ids are process-wide now, so the window
+        /// only says where the browser saw the tab.
+        #[serde(default)]
         window: String,
         #[serde(rename = "tabId")]
         tab_id: u32,
     },
 }
 
-/// A new or closed tab is forward to the window that hosts it, which runs its
-/// own new-tab or close-tab code; the registry then follows its next report.
-async fn tabs_action(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+/// The process performs the action against the store and the shells. A new tab
+/// gets an id minted here and is rendered by the window that shows the space;
+/// a closed tab takes its shells with it, whoever was showing it.
+async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -464,36 +543,35 @@ async fn tabs_action(deps: &Deps, request: Request<Incoming>) -> Response<Body> 
     let Ok(action) = serde_json::from_slice::<TabActionRequest>(&body) else {
         return secure(text(StatusCode::BAD_REQUEST, "Unknown tab action."));
     };
-    let (window, event) = match action {
+    match action {
         TabActionRequest::New { space_id, mode } => {
-            let Some(window) = deps.tabs.window_for_space(&space_id) else {
-                return secure(text(StatusCode::NOT_FOUND, "No such workspace."));
-            };
             let mode = if mode == "blocks" {
                 "blocks"
             } else {
                 "terminal"
             };
-            (
-                window,
-                TabAction::New {
-                    space_id,
-                    mode: mode.to_string(),
-                },
-            )
+            let Some(tab_id) = deps.events.open(&space_id, mode) else {
+                return secure(text(
+                    StatusCode::NOT_FOUND,
+                    "No window shows that workspace.",
+                ));
+            };
+            secure(json(
+                StatusCode::OK,
+                &serde_json::json!({ "ok": true, "tabId": tab_id }),
+            ))
         }
         TabActionRequest::Close { window, tab_id } => {
-            if deps.tabs.tab_in(&window, tab_id).is_none() {
+            log::debug!("monitor close of tab {tab_id} (reported from {window})");
+            if !deps.events.close(tab_id) {
                 return secure(text(StatusCode::NOT_FOUND, "No such tab."));
             }
-            (window.clone(), TabAction::Close { window, tab_id })
+            secure(json(
+                StatusCode::OK,
+                &serde_json::json!({ "ok": true, "tabId": tab_id }),
+            ))
         }
-    };
-    deps.events.emit(&window, &event);
-    secure(json(
-        StatusCode::OK,
-        &serde_json::json!({ "ok": true, "window": window }),
-    ))
+    }
 }
 
 /**
@@ -506,7 +584,7 @@ struct ForgetDeviceRequest {
     id: String,
 }
 
-async fn devices_forget(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+async fn devices_forget(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -547,7 +625,7 @@ async fn devices_forget(deps: &Deps, request: Request<Incoming>) -> Response<Bod
 
 /// Raw bytes typed at a browser, written through the session's ordered
 /// writer queue exactly as the desktop's own keystrokes are.
-async fn pty_input(deps: &Deps, request: Request<Incoming>, id: u32) -> Response<Body> {
+async fn pty_input(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
@@ -586,7 +664,7 @@ struct PairRequest {
     device_name: String,
 }
 
-async fn pair(deps: &Deps, request: Request<Incoming>) -> Response<Body> {
+async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let body = match read_body(request, 4096).await {
         Ok(body) => body,
         Err(response) => return *response,
@@ -638,7 +716,7 @@ fn device_json(caller: &Caller) -> serde_json::Value {
     })
 }
 
-async fn read_body(request: Request<Incoming>, limit: usize) -> Result<Vec<u8>, Box<Response<Body>>> {
+async fn read_body(request: Request<ReqBody>, limit: usize) -> Result<Vec<u8>, Box<Response<Body>>> {
     let collected = Limited::new(request.into_body(), limit)
         .collect()
         .await
@@ -830,7 +908,8 @@ pub(crate) async fn bind(
         port,
         names,
         any_ip: bind == RemoteBind::All,
-        allow_default_port: https,
+        // `tailscale serve` and a public host's proxy both answer on 443.
+        allow_default_port: https || !extra_names.is_empty(),
     };
     Ok(Bound {
         listener,
@@ -925,20 +1004,38 @@ mod tests {
     struct NoEvents;
 
     impl TabEvents for NoEvents {
-        fn emit(&self, _window: &str, _action: &TabAction) {}
+        fn open(&self, _space_id: &str, _mode: &str) -> Option<u32> {
+            None
+        }
+
+        fn close(&self, _tab_id: u32) -> bool {
+            false
+        }
     }
 
+    /// Stands in for the store and the PTYs: records the actions and answers
+    /// as if one space existed and one tab was openable.
     #[derive(Default)]
     struct RecordingEvents {
-        sent: std::sync::Mutex<Vec<(String, TabAction)>>,
+        sent: std::sync::Mutex<Vec<String>>,
+        closed: std::sync::Mutex<Vec<u32>>,
     }
 
     impl TabEvents for RecordingEvents {
-        fn emit(&self, window: &str, action: &TabAction) {
+        fn open(&self, space_id: &str, mode: &str) -> Option<u32> {
+            if space_id == "nope" {
+                return None;
+            }
             self.sent
                 .lock()
                 .unwrap()
-                .push((window.to_string(), action.clone()));
+                .push(format!("{space_id}/{mode}"));
+            Some(4242)
+        }
+
+        fn close(&self, tab_id: u32) -> bool {
+            self.closed.lock().unwrap().push(tab_id);
+            tab_id != 404
         }
     }
 
@@ -1062,6 +1159,121 @@ mod tests {
             }
             Some(line[11..].trim().split(';').next()?.to_string())
         })
+    }
+
+    /// A page's socket: pairs a device, then opens `/api/ws` from `origin`.
+    fn open_socket(
+        port: u16,
+        deps: &Deps,
+        origin: &str,
+    ) -> Result<
+        tokio_tungstenite::tungstenite::WebSocket<std::net::TcpStream>,
+        tokio_tungstenite::tungstenite::Error,
+    > {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let host = format!("localhost:{port}");
+        let code = deps.pairing.start();
+        let paired = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{code}\",\"deviceName\":\"phone\"}}"),
+        );
+        let cookie = set_cookie(&paired).expect("a device cookie");
+        let mut request = format!("ws://{host}/api/ws").into_client_request().unwrap();
+        request.headers_mut().insert("Origin", origin.parse().unwrap());
+        request.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        tokio_tungstenite::tungstenite::client(request, stream)
+            .map(|(socket, _)| socket)
+            .map_err(|error| match error {
+                tokio_tungstenite::tungstenite::HandshakeError::Failure(error) => error,
+                tokio_tungstenite::tungstenite::HandshakeError::Interrupted(_) => {
+                    panic!("blocking handshake was interrupted")
+                }
+            })
+    }
+
+    #[test]
+    fn a_page_socket_carries_requests_and_streams_and_refuses_other_origins() {
+        use tokio_tungstenite::tungstenite::Message;
+        let (port, stop, deps) = serve_for_test();
+        let host = format!("localhost:{port}");
+
+        let refused = open_socket(port, &deps, "http://evil.example").err();
+        assert!(
+            matches!(&refused, Some(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403),
+            "{refused:?}"
+        );
+
+        let mut socket = open_socket(port, &deps, &format!("http://{host}")).expect("socket");
+        socket
+            .send(Message::Text(
+                r#"{"t":"req","id":7,"method":"GET","path":"/api/me"}"#.into(),
+            ))
+            .unwrap();
+        let head = socket.read().unwrap().into_text().unwrap();
+        assert!(head.contains(r#""id":7"#) && head.contains(r#""status":200"#), "{head}");
+        let Message::Binary(chunk) = socket.read().unwrap() else {
+            panic!("expected the body")
+        };
+        assert_eq!(&chunk[..4], &7u32.to_be_bytes());
+        assert!(String::from_utf8_lossy(&chunk[4..]).contains("phone"));
+        let end = socket.read().unwrap().into_text().unwrap();
+        assert!(end.contains(r#""t":"end""#), "{end}");
+
+        // A stream stays open on the socket, and a cancel ends it.
+        socket
+            .send(Message::Text(
+                r#"{"t":"req","id":8,"method":"GET","path":"/api/tabs"}"#.into(),
+            ))
+            .unwrap();
+        let head = socket.read().unwrap().into_text().unwrap();
+        assert!(head.contains(r#""status":200"#), "{head}");
+        // The heartbeat may come before the first snapshot.
+        let snapshot = (0..3).find_map(|_| match socket.read().unwrap() {
+            Message::Binary(chunk) => {
+                let text = String::from_utf8_lossy(&chunk[4..]).into_owned();
+                text.contains("event: tabs").then_some(text)
+            }
+            _ => None,
+        });
+        assert!(snapshot.is_some(), "no tabs snapshot");
+        socket
+            .send(Message::Text(r#"{"t":"cancel","id":8}"#.into()))
+            .unwrap();
+
+        // Pairing sets a cookie, which a carried response cannot.
+        socket
+            .send(Message::Text(
+                r#"{"t":"req","id":9,"method":"POST","path":"/api/pair","body":""}"#.into(),
+            ))
+            .unwrap();
+        // Frames of the cancelled stream may still be in flight.
+        let head = (0..5)
+            .find_map(|_| match socket.read().unwrap() {
+                Message::Text(text) if text.contains(r#""id":9"#) => Some(text.to_string()),
+                _ => None,
+            })
+            .expect("a head for the pairing request");
+        assert!(head.contains(r#""status":400"#), "{head}");
+
+        // A forgotten device loses its socket.
+        for device in deps.devices.list() {
+            deps.devices.revoke(&device.id);
+        }
+        let closed = (0..10).any(|_| {
+            matches!(
+                socket.read(),
+                Ok(Message::Close(_)) | Err(_)
+            )
+        });
+        assert!(closed, "the socket outlived its device");
+        let _ = stop.send(true);
     }
 
     #[test]
@@ -1398,26 +1610,10 @@ mod tests {
     }
 
     #[test]
-    fn tab_actions_are_routed_to_the_window_that_hosts_them() {
+    fn tab_actions_are_performed_by_the_process_not_relayed_to_a_window() {
         let events = Arc::new(RecordingEvents::default());
         let (port, stop, deps) = serve_full(Arc::new(NoSessions), events.clone());
         let host = format!("localhost:{port}");
-        publish_pty(&deps, 7);
-        deps.tabs.publish(
-            "space-b",
-            vec![crate::modules::web_remote::tabs::RemoteTab {
-                id: 2,
-                title: "other".into(),
-                kind: "terminal".into(),
-                space_id: Some("space-b".into()),
-                workspace: None,
-                space_name: None,
-                cwd: None,
-                mode: Some("blocks".into()),
-                panes: Vec::new(),
-                agent: None,
-            }],
-        );
         let (info, token) = deps.devices.add("phone");
         let cookie = format!("terax_remote={token}");
         let new_tab = "{\"action\":\"new\",\"spaceId\":\"space-b\",\"mode\":\"blocks\"}";
@@ -1436,6 +1632,9 @@ mod tests {
         ));
         let created = post(port, &host, "/api/tabs", &[("Cookie", &cookie)], new_tab);
         assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+        // The id the store minted comes back, so the monitor can name the tab.
+        assert!(created.contains("4242"), "{created}");
+
         let closed = post(
             port,
             &host,
@@ -1445,25 +1644,10 @@ mod tests {
         );
         assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
 
-        let sent = events.sent.lock().unwrap().clone();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].0, "space-b");
-        assert_eq!(
-            sent[0].1,
-            TabAction::New {
-                space_id: "space-b".into(),
-                mode: "blocks".into()
-            }
-        );
-        assert_eq!(sent[1].0, "main");
-        assert_eq!(
-            sent[1].1,
-            TabAction::Close {
-                window: "main".into(),
-                tab_id: 1
-            }
-        );
+        assert_eq!(*events.sent.lock().unwrap(), vec!["space-b/blocks"]);
+        assert_eq!(*events.closed.lock().unwrap(), vec![1]);
 
+        // Unknown space, unknown tab: refused, not guessed at.
         let unknown = post(
             port,
             &host,
@@ -1472,31 +1656,22 @@ mod tests {
             "{\"action\":\"new\",\"spaceId\":\"nope\"}",
         );
         assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+        let missing = post(
+            port,
+            &host,
+            "/api/tabs",
+            &[("Cookie", &cookie)],
+            "{\"action\":\"close\",\"tabId\":404}",
+        );
+        assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
         let _ = stop.send(true);
     }
 
     #[test]
-    fn a_close_names_its_window_and_never_reaches_another() {
+    fn a_close_needs_no_window_to_name() {
         let events = Arc::new(RecordingEvents::default());
         let (port, stop, deps) = serve_full(Arc::new(NoSessions), events.clone());
         let host = format!("localhost:{port}");
-        publish_pty(&deps, 7);
-        // ids are per window: both windows host a tab with id 1.
-        deps.tabs.publish(
-            "space-b",
-            vec![crate::modules::web_remote::tabs::RemoteTab {
-                id: 1,
-                title: "other".into(),
-                kind: "terminal".into(),
-                space_id: Some("space-b".into()),
-                workspace: None,
-                space_name: None,
-                cwd: None,
-                mode: Some("terminal".into()),
-                panes: Vec::new(),
-                agent: None,
-            }],
-        );
         let (info, token) = deps.devices.add("phone");
         let cookie = format!("terax_remote={token}");
         assert!(deps.devices.update(
@@ -1507,35 +1682,16 @@ mod tests {
                 app: false,
             }
         ));
-
+        // Ids are process-wide: a tab of a space no window shows closes too.
         let closed = post(
             port,
             &host,
             "/api/tabs",
             &[("Cookie", &cookie)],
-            "{\"action\":\"close\",\"window\":\"space-b\",\"tabId\":1}",
+            "{\"action\":\"close\",\"tabId\":2}",
         );
         assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
-        let sent = events.sent.lock().unwrap().clone();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0, "space-b");
-        assert_eq!(
-            sent[0].1,
-            TabAction::Close {
-                window: "space-b".into(),
-                tab_id: 1
-            }
-        );
-
-        // A window that hosts no such tab is refused, never guessed at.
-        for body in [
-            "{\"action\":\"close\",\"window\":\"main\",\"tabId\":2}",
-            "{\"action\":\"close\",\"window\":\"nope\",\"tabId\":1}",
-        ] {
-            let refused = post(port, &host, "/api/tabs", &[("Cookie", &cookie)], body);
-            assert!(refused.starts_with("HTTP/1.1 404"), "{refused}");
-        }
-        assert_eq!(events.sent.lock().unwrap().len(), 1);
+        assert_eq!(*events.closed.lock().unwrap(), vec![2]);
         let _ = stop.send(true);
     }
 

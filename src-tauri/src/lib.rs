@@ -7,7 +7,6 @@ use modules::{
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 #[cfg(target_os = "macos")]
 use tauri::PhysicalPosition;
@@ -123,6 +122,10 @@ fn reprint_pairing_on_sighup(handle: tauri::AppHandle) {
 const SPACE_WINDOW_PREFIX: &str = "space-";
 const REMOTE_WINDOW_PREFIX: &str = "remote-";
 
+/// Set when main's window is gone and the session is ending. A space window
+/// destroyed after that point ends its shells instead of leaving them to main.
+static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn is_remote_relay_label(label: &str) -> bool {
     label.starts_with(REMOTE_WINDOW_PREFIX)
 }
@@ -131,6 +134,7 @@ fn space_window_label(space_id: &str) -> String {
     format!("{SPACE_WINDOW_PREFIX}{space_id}")
 }
 
+#[cfg(test)]
 fn space_id_from_label(label: &str) -> Option<String> {
     label
         .strip_prefix(SPACE_WINDOW_PREFIX)
@@ -361,6 +365,27 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            // One writer for every space and tab layout in every window.
+            if let Some(path) = modules::spaces::store_path(_app.handle()) {
+                let store = modules::spaces::SpacesStore::load(_app.handle(), path);
+                _app.manage(store);
+            }
+            // What the monitor lists follows the store and the live shells, so
+            // nothing waits for a window to publish.
+            {
+                let app = _app.handle().clone();
+                modules::web_remote::refresh_tabs(&app);
+                let pty_state = app.state::<pty::PtyState>();
+                let mut facts = pty_state.subscribe_facts();
+                tauri::async_runtime::spawn(async move {
+                    while facts.changed().await.is_ok() {
+                        // A burst (a program setting its title on every prompt)
+                        // becomes one rebuild.
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        modules::web_remote::refresh_tabs(&app);
+                    }
+                });
+            }
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Some(remote) = _app.try_state::<modules::web_remote::WebRemoteState>() {
@@ -372,7 +397,7 @@ pub fn run() {
                 modules::web_remote::set_headless(true);
                 // Nobody is at this machine, but main must stay mapped: WebKit
                 // suspends a hidden webview's process, and then main never
-                // answers a rescue or a handoff (App -> Monitor rolls back).
+                // views the spaces a browser leaves to it.
                 // Showing it natively also removes the race with the page's
                 // own show, which could otherwise run before this setup and be
                 // hidden again here.
@@ -380,10 +405,17 @@ pub fn run() {
                     let _ = main.show();
                 }
                 let handle = _app.handle().clone();
+                let serve = serve.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<modules::web_remote::WebRemoteState>();
                     match modules::web_remote::start_listener(
-                        &handle, &state, serve.bind, serve.port, false, false,
+                        &handle,
+                        &state,
+                        serve.bind,
+                        serve.port,
+                        false,
+                        false,
+                        serve.public_host,
                     )
                     .await
                     {
@@ -421,6 +453,7 @@ pub fn run() {
                         // Closing main ends the session: tear down every space
                         // window too. Their own Destroyed events run the
                         // per-label PTY cleanup, so nothing is handled here.
+                        SESSION_ENDING.store(true, std::sync::atomic::Ordering::Release);
                         let labels: Vec<String> = handle
                             .webview_windows()
                             .keys()
@@ -452,7 +485,6 @@ pub fn run() {
         .manage(fs::preview::HtmlPreviews::default())
         .manage(modules::live_server::LiveServers::default())
         .manage(modules::web_remote::WebRemoteState::default())
-        .manage(modules::web_remote::app::sessions::RescueWaiters::default())
         .manage(git::watch::GitWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -469,7 +501,6 @@ pub fn run() {
         .manage(LaunchDir(Mutex::new(cli_dir)))
         .manage(LaunchFiles(Mutex::new(launch.files)))
         .invoke_handler(tauri::generate_handler![
-            modules::web_remote::remote_publish_tabs,
             modules::web_remote::remote_access_start,
             modules::web_remote::remote_access_stop,
             modules::web_remote::remote_access_status,
@@ -478,19 +509,23 @@ pub fn run() {
             modules::web_remote::remote_device_update,
             modules::web_remote::remote_device_revoke,
             modules::web_remote::app::sessions::remote_relay_push,
-            modules::web_remote::app::sessions::remote_rescue_done,
-            modules::web_remote::app::sessions::remote_take_parked,
             modules::web_remote::app::proxy::remote_report_ports,
             modules::web_remote::app::audit::remote_audit_log,
+            modules::spaces::spaces_reserve_ids,
+            modules::spaces::spaces_apply,
+            modules::spaces::spaces_set_view,
+            modules::spaces::spaces_rev,
+            modules::spaces::spaces_load,
+            modules::spaces::spaces_save_meta,
+            modules::spaces::spaces_save_active,
+            modules::spaces::spaces_save_tabs,
+            modules::spaces::spaces_delete_tabs,
             pty::pty_open,
             pty::pty_write,
             pty::pty_stream_open,
-            pty::pty_prepare_handoff,
-            pty::pty_detach,
-            pty::pty_attach,
+            pty::pty_view,
+            pty::pty_view_drop,
             pty::pty_resync,
-            pty::pty_commit_handoff,
-            pty::pty_rollback_handoff,
             pty::pty_set_presentation,
             pty::pty_set_colors,
             pty::pty_diagnostics,
@@ -673,8 +708,17 @@ pub fn run() {
                         if let Some(state) = app.try_state::<net::AiStreamState>() {
                             state.cancel_window(&label);
                         }
+                        // A window only views its shells: closing it drops its
+                        // views and the shells keep running for main to show.
+                        // Closing main ends the session, and with it every shell.
+                        let ending = label == "main"
+                            || SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire);
                         if let Some(state) = app.try_state::<pty::PtyState>() {
-                            state.destroy_webview(&label);
+                            if ending {
+                                pty::cleanup_webview(&state, &label, pty::CleanupReason::AppShutdown);
+                            } else {
+                                state.destroy_webview(&label);
+                            }
                         }
                         // A closed window's tabs leave the browser's list at once;
                         // its PTYs may still be alive until the window's own cleanup.
@@ -683,20 +727,14 @@ pub fn run() {
                             state.hooks().broker.set_window_ready(&label, false);
                             state.control_frontend_ready(&label, false);
                         }
-                        if let Some(space_id) = space_id_from_label(&label) {
-                            let now = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .map(|d| d.as_millis() as i64)
-                                .unwrap_or(0);
-                            let _ = app.emit(
-                                "spaces:host-changed",
-                                serde_json::json!({
-                                    "spaceId": space_id,
-                                    "hostWindowLabel": "main",
-                                    "updatedAt": now,
-                                    "reason": "window-closed",
-                                }),
-                            );
+                        // Whatever this window showed is main's to show now. A
+                        // browser page's relay is rebuilt under the same label
+                        // when the page reloads, so its views are released only
+                        // when the session retires (`release_relay`).
+                        if !ending && !is_remote_relay_label(&label) {
+                            if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
+                                store.reset_views_of(&label);
+                            }
                         }
                     }
                     _ => {}
@@ -704,6 +742,13 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
+                        store.flush_now();
+                    }
+                    // Quitting is the one time every shell ends.
+                    if let Some(state) = app.try_state::<pty::PtyState>() {
+                        pty::close_every_shell(&state);
+                    }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {

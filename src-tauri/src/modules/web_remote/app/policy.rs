@@ -35,9 +35,6 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // asked for it, 2026-11-28). The new device starts with no grant and
         // a browser cannot grant one, so this adds watch-only devices.
         "remote_pairing_start" => Some(CommandClass::Control),
-        // A browser session's own tabs, so the monitor lists them. The
-        // registry keys them by the caller's window label.
-        "remote_publish_tabs" => Some(CommandClass::Control),
         // Desktop only. Managing remote access from a browser would let a
         // paired device widen its own grants or move the listener; reporting
         // ports would let it aim /proxy/ at any local service.
@@ -46,8 +43,18 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "remote_device_update"
         | "remote_device_revoke"
         | "remote_report_ports"
-        | "remote_relay_push"
-        | "remote_rescue_done" => Some(CommandClass::Native),
+        | "remote_relay_push" => Some(CommandClass::Native),
+
+        // Spaces store: the one writer for every window's layout. A browser
+        // session saves the spaces it hosts, like any other window.
+        "spaces_load" | "spaces_rev" => Some(CommandClass::Read),
+        "spaces_apply"
+        | "spaces_set_view"
+        | "spaces_reserve_ids"
+        | "spaces_save_meta"
+        | "spaces_save_active"
+        | "spaces_save_tabs"
+        | "spaces_delete_tabs" => Some(CommandClass::Control),
 
         // PTY
         "pty_diagnostics"
@@ -63,15 +70,11 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
             Some(CommandClass::Write)
         }
-        "remote_take_parked"
-        | "pty_open"
+        "pty_open"
         | "pty_write"
-        | "pty_prepare_handoff"
-        | "pty_detach"
-        | "pty_attach"
+        | "pty_view"
+        | "pty_view_drop"
         | "pty_resync"
-        | "pty_commit_handoff"
-        | "pty_rollback_handoff"
         | "pty_resize"
         | "pty_close"
         | "pty_close_all"
@@ -449,11 +452,6 @@ mod tests {
         assert!(allowed("remote_access_status", true, Transport::PlainRemote));
         assert!(allowed("remote_devices_list", true, Transport::PlainRemote));
 
-        // Only main may finish a rescue; a browser must never fake one.
-        assert_eq!(class("remote_rescue_done"), Some(CommandClass::Native));
-        for transport in [Transport::Loopback, Transport::Https, Transport::PlainRemote] {
-            assert!(!allowed("remote_rescue_done", true, transport), "{transport:?}");
-        }
     }
 
     #[test]
@@ -470,13 +468,6 @@ mod tests {
         assert_eq!(class("fs_download_grant"), Some(CommandClass::Read));
         assert!(allowed("fs_download_grant", true, Transport::PlainRemote));
         assert!(!allowed("fs_download_grant", false, Transport::PlainRemote));
-    }
-
-    #[test]
-    fn a_browser_with_app_access_publishes_its_own_tabs_for_the_monitor() {
-        assert_eq!(class("remote_publish_tabs"), Some(CommandClass::Control));
-        assert!(allowed("remote_publish_tabs", true, Transport::PlainRemote));
-        assert!(!allowed("remote_publish_tabs", false, Transport::PlainRemote));
     }
 
     #[test]

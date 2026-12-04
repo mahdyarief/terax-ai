@@ -1,8 +1,9 @@
-//! Which terminal tabs exist, as each window publishes them.
+//! Which terminal tabs exist, as the process last built them.
 //!
-//! Windows own their tabs: the registry only mirrors what they report, keyed
-//! by window label, and a remote viewer reads the merged snapshot. Nothing
-//! here touches a PTY or a window.
+//! The snapshot is rebuilt from the spaces store plus the live shells
+//! (`snapshot.rs`), keyed by the window the store says shows each space. A
+//! remote viewer reads the merged snapshot. Nothing here touches a PTY or a
+//! window.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -136,8 +137,27 @@ impl TabRegistry {
         self.updates.borrow().clone()
     }
 
-    /// Replaces one window's tabs. An unchanged report is a no-op, so a
-    /// frontend republishing on every render never wakes a viewer.
+    /// Replaces the whole snapshot: the process built it from the store and
+    /// the live shells, so no partial report exists. An unchanged set is a
+    /// no-op and does not wake a viewer.
+    pub fn replace_all(&self, entries: Vec<RemoteTabEntry>) -> Arc<TabSnapshot> {
+        let mut windows: HashMap<String, Vec<RemoteTab>> = HashMap::new();
+        for entry in entries {
+            windows.entry(entry.window).or_default().push(entry.tab);
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.windows == windows {
+            return self.updates.borrow().clone();
+        }
+        inner.windows = windows;
+        let snapshot = Self::snapshot_of(&mut inner);
+        let _ = self.updates.send(snapshot.clone());
+        snapshot
+    }
+
+    /// Replaces one window's tabs. Only tests report per window now: a real
+    /// snapshot comes from the store through [`Self::replace_all`].
+    #[cfg(test)]
     pub fn publish(&self, window: &str, tabs: Vec<RemoteTab>) -> Arc<TabSnapshot> {
         let mut inner = self.inner.lock().unwrap();
         if inner.windows.get(window) == Some(&tabs) {
@@ -176,7 +196,8 @@ impl TabRegistry {
             .collect()
     }
 
-    /// The window whose space hosts a tab action.
+    /// The window whose space hosts a tab action, as the last build spelled
+    /// it. The store answers authoritatively now; this reads the build.
     pub fn window_for_space(&self, space_id: &str) -> Option<String> {
         let inner = self.inner.lock().unwrap();
         inner
@@ -189,8 +210,8 @@ impl TabRegistry {
             .map(|(window, _)| window.clone())
     }
 
-    /// The tab a close request names, looked up only in the window it named.
-    /// Tab ids are per window, so a bare id would close another window's tab.
+    /// A tab as one window's list holds it. Tab ids are process-wide now, so
+    /// this is only for callers that already know the window.
     pub fn tab_in(&self, window: &str, tab_id: u32) -> Option<RemoteTab> {
         let inner = self.inner.lock().unwrap();
         inner

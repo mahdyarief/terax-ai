@@ -235,7 +235,7 @@ pub(crate) fn parse_scheme_path(path: &str) -> Option<(&str, &str, String)> {
     Some((scheme, session, tail))
 }
 
-pub(crate) async fn handle_scheme(deps: &Deps, request: Request<hyper::body::Incoming>) -> Response<Body> {
+pub(crate) async fn handle_scheme(deps: &Deps, request: Request<crate::modules::web_remote::server::ReqBody>) -> Response<Body> {
     let path = request.uri().path().to_string();
     let Some((scheme, session_id, inner_path)) = parse_scheme_path(&path) else {
         return secure(text(StatusCode::NOT_FOUND, "Unknown scheme route."));
@@ -422,12 +422,6 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         fn close_relay(&self, _label: &str) {}
-        fn rescue_relay<'a>(
-            &'a self,
-            _label: &'a str,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-            Box::pin(async {})
-        }
         fn invoke<'a>(
             &'a self,
             _label: &'a str,
@@ -457,7 +451,12 @@ mod tests {
     }
     struct NoEvents;
     impl TabEvents for NoEvents {
-        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+        fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
     }
 
     #[tokio::test]

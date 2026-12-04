@@ -80,8 +80,12 @@ export async function sendInput(
 }
 
 export type TabAction =
+  /** The process mints the new tab's id and returns it in the response. */
   | { action: "new"; spaceId: string; mode: "terminal" | "blocks" }
-  /** `window` is required: tab ids are per window. */
+  /**
+   * Tab ids are process-wide. `window` is still sent for one release: the
+   * server accepts and ignores it.
+   */
   | { action: "close"; window: string; tabId: number };
 
 export async function requestTabAction(action: TabAction): Promise<void> {

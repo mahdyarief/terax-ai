@@ -1,75 +1,93 @@
-import { describe, expect, it } from "vitest";
-import { reclaimOrphanSpaces, resolveBootTargets, spacesForWindow } from "./useSpacesBoot";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLivePtyInstance } from "./serialize";
+import type { SpaceMeta, SpaceState } from "./store";
+import { restoreHostedTabs, spacesForWindow } from "./useSpacesBoot";
 
 describe("spacesForWindow", () => {
   it("boot only hydrates spaces hosted by this window", () => {
     const spaces = [
-      { id: "a", hostWindowLabel: "main" },
-      { id: "b", hostWindowLabel: "space-b" },
+      { id: "a", view: "main" },
+      { id: "b", view: "space-b" },
     ] as any;
     const hosted = spacesForWindow(spaces, "space-b");
     expect(hosted.map((s) => s.id)).toEqual(["b"]);
   });
 });
 
-describe("resolveBootTargets", () => {
-  const spaces = [
-    { id: "a", hostWindowLabel: "main" },
-    { id: "b", hostWindowLabel: "main" },
-  ] as any;
+describe("restoreHostedTabs", () => {
+  afterEach(() => setLivePtyInstance(null));
 
-  it("claims the space named in a new window's label before the host is published", () => {
-    const result = resolveBootTargets(spaces, "space-b");
-    expect(result.hosted.map((s) => s.id)).toEqual(["b"]);
-    expect(result.awaitingHandoff).toBe(true);
+  const alloc = () => {
+    let next = 1;
+    return () => next++;
+  };
+  const shellTab = (ptyId: number, ptyInstance: string): SpaceState => ({
+    activeTabIndex: 0,
+    tabs: [
+      {
+        kind: "terminal",
+        tree: { kind: "leaf", cwd: "/w", ptyId, ptyInstance },
+      } as SpaceState["tabs"][number],
+    ],
   });
+  const leafOf = (tab: unknown) =>
+    (tab as { paneTree: { ptyAttachment?: { ptyId: number } } }).paneTree;
 
-  it("uses persisted hosts once the handoff has been published", () => {
-    const result = resolveBootTargets(
-      [{ id: "a", hostWindowLabel: "main" }, { id: "b", hostWindowLabel: "space-b" }] as any,
-      "space-b",
-    );
-    expect(result.hosted.map((s) => s.id)).toEqual(["b"]);
-    expect(result.awaitingHandoff).toBe(false);
-  });
-
-  it("stays empty when a space window's id is unknown", () => {
-    const result = resolveBootTargets(spaces, "space-missing");
-    expect(result.hosted).toEqual([]);
-    expect(result.awaitingHandoff).toBe(false);
-  });
-
-  it("never claims a space from the main window", () => {
-    const result = resolveBootTargets(spaces, "main");
-    expect(result.hosted.map((s) => s.id)).toEqual(["a", "b"]);
-    expect(result.awaitingHandoff).toBe(false);
-  });
-});
-
-describe("reclaimOrphanSpaces", () => {
-  const base = [
-    { id: "a", hostWindowLabel: "main", updatedAt: 1 },
-    { id: "b", hostWindowLabel: "space-b", updatedAt: 1 },
-    { id: "c", hostWindowLabel: "space-c", updatedAt: 1 },
-  ] as any;
-
-  it("moves spaces whose window is gone back to main", () => {
-    const next = reclaimOrphanSpaces(base, (label) => label === "space-c", 99);
-    expect(next.map((s) => s.hostWindowLabel)).toEqual([
-      "main",
-      "main",
-      "space-c",
+  it("a_reloaded_page_views_the_spaces_it_had", () => {
+    setLivePtyInstance("run-1");
+    const spaces = [
+      { id: "a", view: "remote-x" },
+      { id: "b", view: "main" },
+    ] as SpaceMeta[];
+    const states = new Map([
+      ["a", shellTab(7, "run-1")],
+      ["b", shellTab(8, "run-1")],
     ]);
-    expect(next[1]).toMatchObject({ id: "b", updatedAt: 99 });
-    expect(base[1].hostWindowLabel).toBe("space-b");
+    const { hosted, restored } = restoreHostedTabs(
+      spaces,
+      states,
+      "remote-x",
+      alloc(),
+    );
+    expect(hosted.map((s) => s.id)).toEqual(["a"]);
+    expect(restored).toHaveLength(1);
+    // The leaf views shell 7 again instead of spawning a new one.
+    expect(leafOf(restored[0]).ptyAttachment?.ptyId).toBe(7);
   });
 
-  it("returns the same array when nothing is orphaned", () => {
-    const next = reclaimOrphanSpaces(
-      base,
-      (label) => label === "space-b" || label === "space-c",
-      99,
+  it("a_space_is_rendered_once_from_the_store", () => {
+    setLivePtyInstance("run-1");
+    const spaces = [{ id: "a", view: "remote-x" }] as SpaceMeta[];
+    const states = new Map([["a", shellTab(7, "run-1")]]);
+    expect(restoreHostedTabs(spaces, states, "main", alloc()).restored).toEqual(
+      [],
     );
-    expect(next).toBe(base);
+    expect(
+      restoreHostedTabs(spaces, states, "remote-x", alloc()).restored,
+    ).toHaveLength(1);
+  });
+
+  it("a_late_window_boots_from_the_store", () => {
+    const states = new Map([["b", shellTab(9, "old-run")]]);
+    // The move set the view before the window opened: it restores the tabs.
+    const moved = restoreHostedTabs(
+      [{ id: "b", view: "space-b" }] as SpaceMeta[],
+      states,
+      "space-b",
+      alloc(),
+    );
+    expect(moved.hosted.map((s) => s.id)).toEqual(["b"]);
+    expect(moved.restored).toHaveLength(1);
+    // A shell of an earlier run is gone, so that leaf spawns anew.
+    expect(leafOf(moved.restored[0]).ptyAttachment).toBeUndefined();
+    // Its label alone claims nothing: the store says who shows a space.
+    const notMoved = restoreHostedTabs(
+      [{ id: "b", view: "main" }] as SpaceMeta[],
+      states,
+      "space-b",
+      alloc(),
+    );
+    expect(notMoved.hosted).toEqual([]);
+    expect(notMoved.restored).toEqual([]);
   });
 });

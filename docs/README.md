@@ -11,7 +11,7 @@ If a guide conflicts with `TERAX.md`, `TERAX.md` wins.
 
 ## Remote access
 
-- [Running Terax without a desktop session](remote-serve.md) - pairing, per-device grants, the monitor and the full app in a browser, what happens to `/app` terminals when the page goes away, and a systemd user unit on a headless Linux host.
+- [Running Terax without a desktop session](remote-serve.md) - pairing, per-device grants, the monitor and the full app in a browser, what happens to `/app` terminals when the page goes away, a quick start on a fresh VPS, and a systemd user unit on a headless Linux host.
 
 ## Architecture guides
 

@@ -8,7 +8,10 @@ use hyper::{Response, StatusCode};
 use super::super::http_rules::{self, WEB_INDEX};
 use super::super::server::{asset_response, caller, secure, text, Body, Deps};
 
-const RUNTIME_SCRIPT_TAG: &str = "<script src=\"/app/remote-runtime.js\"></script>";
+// A module: the runtime shares chunks with the monitor page. Module scripts
+// run in document order, so it still runs before the app's own.
+const RUNTIME_SCRIPT_TAG: &str =
+    "<script type=\"module\" src=\"/app/remote-runtime.js\"></script>";
 
 pub(crate) fn inject_runtime(html: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(html);
@@ -124,7 +127,12 @@ mod tests {
     }
     struct NoEvents;
     impl TabEvents for NoEvents {
-        fn emit(&self, _: &str, _: &crate::modules::web_remote::server::TabAction) {}
+        fn open(&self, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn close(&self, _: u32) -> bool {
+            false
+        }
     }
 
     async fn get(port: u16, path: &str, cookie: Option<&str>) -> (u16, String, String) {
@@ -200,7 +208,9 @@ mod tests {
         let (status, head, body) = get(port, "/app/", Some(&token)).await;
         assert_eq!(status, 200);
         assert!(
-            body.contains("<head><script src=\"/app/remote-runtime.js\"></script><title>Terax</title>"),
+            body.contains(
+                "<head><script type=\"module\" src=\"/app/remote-runtime.js\"></script><title>Terax</title>"
+            ),
             "{body}"
         );
         let lower_head = head.to_ascii_lowercase();

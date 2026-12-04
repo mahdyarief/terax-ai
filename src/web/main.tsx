@@ -4,6 +4,9 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fetchDevice, type Device } from "./api";
 import { PairingScreen, takePairCode } from "./PairingScreen";
+import { installSocketTransport } from "./transport/install";
+
+installSocketTransport();
 
 // The terminal renderer and its WASM are heavy; the pairing screen must not
 // wait for them.

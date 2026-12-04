@@ -1,3 +1,4 @@
+import { dropPtyViews } from "@/modules/terminal/lib/ptyView";
 import { planTabRetention } from "./planTabRetention";
 import { defaultSourceView, hasSourcePreview } from "@/lib/utils";
 import {
@@ -32,6 +33,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { Projected } from "@/modules/spaces/lib/projection";
 
 // Matches the renderer slot pool size — over this we'd evict an active leaf.
 export const MAX_PANES_PER_TAB = 4;
@@ -597,73 +599,6 @@ export function detachTabsBySpace(
   return { detached, remaining };
 }
 
-export function detachTabsForHandoff(
-  tabs: Tab[],
-  spaceId: string,
-  deps: {
-    ptyIdForLeaf: (leafId: number) => number | null;
-    detachGhosttyView: (leafId: number) => boolean;
-    tabIds?: number[];
-  },
-): { ptyIds: number[]; leafPtyIds: Array<number | null> } {
-  const ptyIds: number[] = [];
-  const leafPtyIds: Array<number | null> = [];
-  const tabIdFilter = deps.tabIds ? new Set(deps.tabIds) : null;
-  for (const tab of tabs) {
-    if (tab.spaceId !== spaceId || tab.kind !== "terminal") continue;
-    if (tabIdFilter && !tabIdFilter.has(tab.id)) continue;
-    // Private terminals have no serialized representation, so skipping them
-    // here keeps leaf order aligned with `serializeTabs`.
-    if (tab.private) continue;
-    for (const leafId of leafIds(tab.paneTree)) {
-      const ptyId = deps.ptyIdForLeaf(leafId);
-      leafPtyIds.push(ptyId);
-      if (ptyId !== null && !ptyIds.includes(ptyId)) ptyIds.push(ptyId);
-      deps.detachGhosttyView(leafId);
-    }
-  }
-  return { ptyIds, leafPtyIds };
-}
-
-/**
- * Splits a space's tabs for a cross-window handoff. `detached` are the tabs
- * that travel (in tab order, matching `serializeTabsForHandoff`); `kept` are
- * the ones that cannot travel losslessly, re-homed onto `fallbackSpaceId` so
- * they stay in this window instead of being dropped. Without a fallback the
- * unmovable tabs are reported in `kept` but left in place untouched.
- */
-export function planHandoffDetach(
-  tabs: Tab[],
-  spaceId: string,
-  opts: {
-    isMovable: (tab: Tab) => boolean;
-    fallbackSpaceId: string | null;
-    tabIds?: number[];
-  },
-): { detached: Tab[]; kept: Tab[]; remaining: Tab[] } {
-  const idFilter = opts.tabIds ? new Set(opts.tabIds) : null;
-  const detached: Tab[] = [];
-  const kept: Tab[] = [];
-  const remaining: Tab[] = [];
-  for (const tab of tabs) {
-    const inScope =
-      tab.spaceId === spaceId && (!idFilter || idFilter.has(tab.id));
-    if (!inScope) {
-      remaining.push(tab);
-    } else if (opts.isMovable(tab)) {
-      detached.push(tab);
-    } else if (opts.fallbackSpaceId !== null) {
-      const rehomed = { ...tab, spaceId: opts.fallbackSpaceId } as Tab;
-      kept.push(rehomed);
-      remaining.push(rehomed);
-    } else {
-      kept.push(tab);
-      remaining.push(tab);
-    }
-  }
-  return { detached, kept, remaining };
-}
-
 export function attachTabsBySpace(
   tabs: Tab[],
   incoming: Tab[],
@@ -673,10 +608,12 @@ export function attachTabsBySpace(
   if (incoming.length === 0) return { tabs, activeId };
   const next = [...tabs, ...incoming];
   const has = (id: number) => next.some((t) => t.id === id);
-  if (has(activeId)) return { tabs: next, activeId };
+  // Asked for when the space is the active one: its tab must be the one
+  // shown, even if another space's tab took the focus while it was on its way.
   if (desiredActiveId !== null && has(desiredActiveId)) {
     return { tabs: next, activeId: desiredActiveId };
   }
+  if (has(activeId)) return { tabs: next, activeId };
   const fallback = incoming[0]?.id ?? next[0]?.id ?? activeId;
   return { tabs: next, activeId: fallback };
 }
@@ -714,8 +651,8 @@ export function planSpaceRemoval(
 export const BOOT_PLACEHOLDER_TAB_ID = 1;
 
 /**
- * A window that boots hosting no space shows nothing until a handoff brings
- * one. The placeholder sits in the default space, so keeping it would add a
+ * A window that boots hosting no space shows nothing until one is moved
+ * here. The placeholder sits in the default space, so keeping it would add a
  * fresh shell to that space when it arrives.
  */
 export function withoutBootPlaceholder(tabs: Tab[]): Tab[] {
@@ -793,6 +730,16 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const allocId = useCallback(() => nextIdRef.current++, []);
 
+  /**
+   * Starts this window's ids at the block the process reserved for it, so two
+   * windows never mint the same id and the monitor can name a tab by id alone.
+   */
+  const reserveIdBase = useCallback((base: number) => {
+    if (Number.isFinite(base) && base > nextIdRef.current) {
+      nextIdRef.current = base;
+    }
+  }, []);
+
   const markBooted = useCallback(() => setBooted(true), []);
 
   const setActiveSpaceForNewTabs = useCallback((spaceId: string) => {
@@ -820,9 +767,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   // Appends a cold terminal tab to a space without stealing focus, so the
   // overview can populate a space in place; it spawns when first opened.
   const newTabInSpace = useCallback(
-    (spaceId: string, cwd?: string) => {
+    (spaceId: string, cwd?: string, forId?: number) => {
       if (!isSpaceTabHosted(spaceId)) return null;
-      const tabId = nextIdRef.current++;
+      // The store may already have shown this window a tab it opened.
+      if (forId !== undefined && tabsRef.current.some((t) => t.id === forId)) {
+        return forId;
+      }
+      const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((curr) => [
         ...curr,
@@ -930,8 +881,12 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   );
 
   const newTab = useCallback(
-    (cwd?: string, shell?: string) => {
-      const tabId = nextIdRef.current++;
+    (cwd?: string, shell?: string, forId?: number) => {
+      if (forId !== undefined && tabsRef.current.some((t) => t.id === forId)) {
+        setActiveId(forId);
+        return forId;
+      }
+      const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((t) => [
         ...t,
@@ -953,8 +908,12 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   );
 
   const newBlockTab = useCallback(
-    (cwd?: string) => {
-      const tabId = nextIdRef.current++;
+    (cwd?: string, forId?: number) => {
+      if (forId !== undefined && tabsRef.current.some((t) => t.id === forId)) {
+        setActiveId(forId);
+        return forId;
+      }
+      const tabId = forId ?? nextIdRef.current++;
       const leafId = nextIdRef.current++;
       setTabs((t) => [
         ...t,
@@ -1703,55 +1662,19 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setActiveId, setTabs],
   );
 
-  const detachTabsForHandoffLocal = useCallback(
-    (
-      spaceId: string,
-      opts: {
-        isMovable: (tab: Tab) => boolean;
-        fallbackSpaceId: string | null;
-        tabIds?: number[];
-      },
-    ): {
-      ptyIds: number[];
-      leafPtyIds: Array<number | null>;
-      detached: Tab[];
-      kept: Tab[];
-    } => {
-      // Plan, collect PTYs and release views from one array in one tick, so
-      // the serialized tabs and leaf->PTY order can never drift apart.
-      const { detached, kept, remaining } = planHandoffDetach(
-        tabsRef.current,
-        spaceId,
-        opts,
-      );
-      const { ptyIds, leafPtyIds } = detachTabsForHandoff(detached, spaceId, {
-        ptyIdForLeaf,
-        detachGhosttyView: detachSessionView,
-      });
-      if (detached.length === 0 && kept.length === 0) {
-        return { ptyIds, leafPtyIds, detached, kept };
-      }
-      const activeGone = !remaining.some((t) => t.id === activeIdRef.current);
-      const nextActive = activeGone
-        ? (kept[0]?.id ?? remaining[0]?.id ?? null)
-        : null;
-      tabsRef.current = remaining;
-      setTabs(remaining);
-      if (nextActive !== null) {
-        activeIdRef.current = nextActive;
-        setActiveId(nextActive);
-      }
-      return { ptyIds, leafPtyIds, detached, kept };
-    },
-    [setActiveId, setTabs],
-  );
-
   const attachTabsForSpaceLocal = useCallback(
     (spaceId: string, incoming: Tab[], desiredActiveId: number | null = null) => {
       if (incoming.length === 0) return;
-      const scoped = incoming.map((t) =>
-        t.spaceId === spaceId ? t : ({ ...t, spaceId } as Tab),
-      );
+      // Ids are process-wide and a move keeps them, so one this window
+      // already shows means the same tab twice; give the copy its own id.
+      const shown = new Set(tabsRef.current.map((t) => t.id));
+      const scoped = incoming.map((t) => {
+        const id = shown.has(t.id) ? nextIdRef.current++ : t.id;
+        shown.add(id);
+        return t.spaceId === spaceId && id === t.id
+          ? t
+          : ({ ...t, id, spaceId } as Tab);
+      });
       const result = attachTabsBySpace(
         tabsRef.current,
         scoped,
@@ -1766,11 +1689,72 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setActiveId, setTabs],
   );
 
+  /**
+   * Drops a space another window shows now. Its shells keep running: each
+   * pane only releases its view. A tab that cannot be shown elsewhere moves
+   * to `fallbackSpaceId`, or stays where it is when there is none.
+   */
+  const releaseTabsForSpaceLocal = useCallback(
+    (
+      spaceId: string,
+      opts: {
+        isMovable: (tab: Tab) => boolean;
+        fallbackSpaceId: string | null;
+      },
+    ) => {
+      const ptyIds: number[] = [];
+      const leaves: number[] = [];
+      const next = tabsRef.current.flatMap((tab): Tab[] => {
+        if (tab.spaceId !== spaceId) return [tab];
+        if (!opts.isMovable(tab)) {
+          return opts.fallbackSpaceId
+            ? [{ ...tab, spaceId: opts.fallbackSpaceId } as Tab]
+            : [tab];
+        }
+        if (tab.kind === "terminal") {
+          for (const leaf of leafIds(tab.paneTree)) {
+            const pty = ptyIdForLeaf(leaf);
+            if (pty !== null) ptyIds.push(pty);
+            leaves.push(leaf);
+          }
+        }
+        return [];
+      });
+      if (next.length === tabsRef.current.length && leaves.length === 0) return;
+      for (const leaf of leaves) detachSessionView(leaf);
+      dropPtyViews(ptyIds);
+      tabsRef.current = next;
+      setTabs(next);
+      if (!next.some((t) => t.id === activeIdRef.current) && next[0]) {
+        activeIdRef.current = next[0].id;
+        setActiveId(next[0].id);
+      }
+    },
+    [setActiveId, setTabs],
+  );
+
+  /** Lays a change the spaces store reported onto this window's tabs. */
+  const applyProjection = useCallback(
+    (projected: Projected) => {
+      tabsRef.current = projected.tabs;
+      setTabs(projected.tabs);
+      if (projected.activeId !== activeIdRef.current) {
+        setActiveId(projected.activeId);
+      }
+      for (const leafId of projected.disposeLeafIds) disposeSession(leafId);
+      // Moved to a space another window shows: that window views the shell.
+      for (const leafId of projected.releaseLeafIds) detachSessionView(leafId);
+    },
+    [setActiveId, setTabs],
+  );
+
   return {
     tabs,
     activeId,
     setActiveId,
+    applyProjection,
     allocId,
+    reserveIdBase,
     booted,
     replaceTabs,
     dropBootPlaceholder,
@@ -1780,7 +1764,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     newTabInSpace,
     removeTabsForSpace,
     detachTabsForSpace: detachTabsForSpaceLocal,
-    detachTabsForHandoff: detachTabsForHandoffLocal,
+    releaseTabsForSpace: releaseTabsForSpaceLocal,
     attachTabsForSpace: attachTabsForSpaceLocal,
     markBooted,
     setActiveSpaceForNewTabs,

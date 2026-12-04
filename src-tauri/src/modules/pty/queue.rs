@@ -309,6 +309,7 @@ impl OutputQueue {
     }
 
     /// The offset the next data frame will carry.
+    #[cfg(test)]
     pub fn stream_offset(&self) -> u64 {
         self.lock().credit.sent_bytes()
     }
