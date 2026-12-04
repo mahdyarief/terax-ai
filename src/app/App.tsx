@@ -1665,8 +1665,19 @@ export default function App() {
       if (!plan) return;
 
       if (plan.kind === "focus") {
-        void invoke("focus_space_window", { spaceId }).catch((e) => {
+        if (!isSpaceWindow(plan.windowLabel)) {
+          toast(`${space.name} is shown on another device`, {
+            description: "Use “Bring back to this window” to show it here.",
+          });
+          return;
+        }
+        // Idempotent: shows a window that never painted itself visible, and
+        // recreates one that is gone, instead of focusing nothing.
+        void invoke("open_space_window", { spaceId }).catch((e) => {
           console.error("[terax] focus space window failed:", e);
+          toast.error(`Could not show ${space.name}'s window`, {
+            description: String(e),
+          });
         });
         return;
       }
