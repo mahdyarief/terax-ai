@@ -269,4 +269,19 @@ describe("SpaceSync", () => {
     // Showing the store's own tabs sends nothing back.
     expect(sent.filter((s) => s.op.op !== "activate")).toEqual([]);
   });
+
+  it("a_space_taken_before_the_sync_starts_is_rendered_from_the_store", async () => {
+    store.set("s1", {
+      tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", ptyId: 7 } }],
+      activeTabIndex: 0,
+      rev: 2,
+    });
+    // A new browser page takes main's space after boot restored nothing.
+    setView("s1", "remote-a");
+    const h = harness([], 0, "remote-a");
+    await h.sync.start();
+    await h.sync.settled();
+    expect(h.shown).toEqual([{ spaceId: "s1", ids: [1] }]);
+    expect(sent.filter((s) => s.op.op !== "activate")).toEqual([]);
+  });
 });

@@ -96,8 +96,12 @@ export class SpaceSync {
   async start(): Promise<void> {
     this.ptyInstance = await getPtyInstanceId().catch(() => null);
     await this.reload(false);
-    // Boot already rendered the spaces this window shows.
-    this.shown = this.hosted();
+    // Boot rendered the spaces it found; one taken since (a new page taking
+    // main's spaces) has no tab here yet and is rendered by the first follow.
+    const tabs = this.deps.getTabs();
+    this.shown = new Set(
+      [...this.hosted()].filter((id) => tabs.some((t) => t.spaceId === id)),
+    );
     this.started = true;
     this.schedule();
   }
