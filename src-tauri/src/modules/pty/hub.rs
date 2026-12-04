@@ -95,6 +95,12 @@ pub(super) enum Command {
         id: u32,
         label: Arc<str>,
     },
+    /// A window stopped showing these terminals (`pty_view_drop`): nothing
+    /// more is delivered to it for them until a view takes them again.
+    DropView {
+        label: Arc<str>,
+        ids: Vec<u32>,
+    },
     /// `seq` is the frontend's counter for presentation reports. Commands run
     /// on a multi-threaded runtime and can arrive out of order, so each
     /// terminal keeps the class of the newest report that named it.
@@ -309,6 +315,14 @@ impl HubCore {
                         if let Some(stream) = self.streams.get_mut(&old) {
                             release(stream.held.take(), STATUS_SUPERSEDED);
                         }
+                    }
+                }
+            }
+            Command::DropView { label, ids } => {
+                for id in ids {
+                    if let Some(entry) = self.entries.get_mut(&id).filter(|e| e.label == label) {
+                        entry.attached = false;
+                        entry.nudged = None;
                     }
                 }
             }
@@ -1537,6 +1551,51 @@ mod tests {
             "the failure is reported exactly once"
         );
         assert_eq!(other.summary().acknowledged, 0);
+    }
+
+    #[test]
+    fn a_second_view_takes_over_from_the_snapshot_and_the_old_view_gets_nothing() {
+        let mut h = Harness::new();
+        let old = h.open(100, 0);
+        let new = h.open_with_label("space-2", 200, 0);
+        let queue = h.register(1, PresentationClass::Focused);
+        h.attach(old, &[1]);
+        h.push(&queue, b"abc");
+        h.advance(ms(4));
+        assert_eq!(h.frames(), [(1, "data@0+3".to_string())]);
+
+        // `pty_view`: rebind, hold until the new receiver announces itself,
+        // then rebase after the snapshot it replays.
+        h.rebind(1, "space-2");
+        assert!(h.resync(1, "space-2"));
+        queue.rebase(3);
+        h.push(&queue, b"de");
+        h.poll(old, &[]);
+        h.advance(ms(100));
+        assert!(h.frames().is_empty(), "the old view gets nothing more");
+        h.request_with("space-2", Endpoint::Poll, new, 0, &[ack(1, 0)]);
+        h.advance(ms(4));
+        assert_eq!(h.frames(), [(1, "data@3+2".to_string())], "no gap, no repeat");
+    }
+
+    #[test]
+    fn a_dropped_view_stops_delivery_until_another_view_takes_it() {
+        let mut h = Harness::new();
+        let token = h.open(100, 0);
+        let label = h.label();
+        let queue = h.register(1, PresentationClass::Focused);
+        h.attach(token, &[1]);
+        h.core.apply(
+            Command::DropView {
+                label: label.clone(),
+                ids: vec![1],
+            },
+            h.now,
+        );
+        h.push(&queue, b"abc");
+        h.poll(token, &[]);
+        h.advance(ms(100));
+        assert!(h.frames().is_empty());
     }
 
     #[test]

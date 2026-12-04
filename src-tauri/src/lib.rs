@@ -528,6 +528,8 @@ pub fn run() {
             pty::pty_prepare_handoff,
             pty::pty_detach,
             pty::pty_attach,
+            pty::pty_view,
+            pty::pty_view_drop,
             pty::pty_resync,
             pty::pty_commit_handoff,
             pty::pty_rollback_handoff,

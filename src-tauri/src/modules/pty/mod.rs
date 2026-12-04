@@ -1241,6 +1241,76 @@ pub async fn pty_resync(
     }))
 }
 
+/// This window starts showing these terminals. It takes each one's lease
+/// (the previous view's writes and resizes are refused from now on) and gets
+/// back the history to rebuild the view from; live output follows from where
+/// that history ends, with no gap and no repeat. Nothing about the shell
+/// changes, so a view of a terminal another window shows simply moves it.
+#[tauri::command]
+pub async fn pty_view(
+    state: tauri::State<'_, PtyState>,
+    webview: tauri::Webview,
+    ids: Vec<u32>,
+) -> Result<Vec<PtyReplayPayload>, String> {
+    view_ptys(&state, webview.label(), &ids)
+        .await
+        .inspect_err(|e| log::warn!("pty_view by={} pty_ids={ids:?}: {e}", webview.label()))
+}
+
+pub(crate) async fn view_ptys(
+    state: &PtyState,
+    label: &str,
+    ids: &[u32],
+) -> Result<Vec<PtyReplayPayload>, String> {
+    let label: Arc<str> = Arc::from(label);
+    // Validate and take the leases first, all or nothing.
+    let targets = {
+        let sessions = state.sessions.read().unwrap();
+        ids.iter()
+            .map(|id| sessions.get(id).cloned().ok_or_else(|| format!("no terminal {id}")))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if let Some((id, _)) = ids
+        .iter()
+        .zip(&targets)
+        .find(|(_, session)| session.attachment_phase() != attachment::AttachmentPhase::Attached)
+    {
+        return Err(format!("terminal {id} is being moved"));
+    }
+    // Hold delivery to the new label before the snapshot rebases the stream,
+    // as `pty_resync` does: no byte past the rebase may reach an old receiver.
+    for id in ids {
+        state.hub.submit(Command::RebindEntry {
+            id: *id,
+            label: label.clone(),
+        });
+        let (reply, held) = tokio::sync::oneshot::channel();
+        state.hub.submit(Command::ResyncEntry {
+            id: *id,
+            label: label.clone(),
+            reply: Box::new(move |ok| {
+                let _ = reply.send(ok);
+            }),
+        });
+        if !held.await.unwrap_or(false) {
+            return Err(format!("terminal {id} has no output stream"));
+        }
+    }
+    let replays = handoff::handoff_view(state, ids, &label)?;
+    log::info!("pty_view by={label} pty_ids={ids:?}");
+    Ok(replays.into_iter().map(to_replay_payload).collect())
+}
+
+/// This window stops showing these terminals. Their shells keep running and
+/// their output waits for the next view; the lease stays until one takes it.
+#[tauri::command]
+pub fn pty_view_drop(state: tauri::State<'_, PtyState>, webview: tauri::Webview, ids: Vec<u32>) {
+    state.hub.submit(Command::DropView {
+        label: Arc::from(webview.label()),
+        ids,
+    });
+}
+
 #[tauri::command]
 pub async fn pty_attach(
     state: tauri::State<'_, PtyState>,

@@ -279,6 +279,55 @@ fn prepare_into(
     Ok(frozen)
 }
 
+/// Gives `to` the lease of each terminal and returns the history its view
+/// replays. All or nothing: every terminal is checked before any changes.
+pub(super) fn view(
+    targets: &HashMap<u32, Arc<dyn Target>>,
+    ids: &[u32],
+    to: &str,
+    mint: &mut dyn FnMut() -> u64,
+) -> Result<Vec<Replay>, String> {
+    let mut staged = Vec::with_capacity(ids.len());
+    for id in ids {
+        let target = targets.get(id).ok_or_else(|| format!("no terminal {id}"))?;
+        let next = target
+            .attachment()
+            .view(Arc::from(to), mint())
+            .map_err(|error| format!("terminal {id}: {}", explain(error)))?;
+        staged.push((*id, target, next));
+    }
+    let mut replays = Vec::with_capacity(staged.len());
+    for (id, target, next) in staged {
+        let (events, stream_offset) = target.snapshot().map_err(replay_error)?;
+        let (cols, rows) = target.size();
+        replays.push(Replay {
+            pty_id: id,
+            cols,
+            rows,
+            token: next.token(),
+            epoch: next.epoch(),
+            stream_offset,
+            events,
+        });
+        target.install(next);
+    }
+    Ok(replays)
+}
+
+pub(super) fn handoff_view(
+    state: &super::PtyState,
+    ids: &[u32],
+    to: &str,
+) -> Result<Vec<Replay>, String> {
+    let targets = session_targets(state, ids)?;
+    let mut mint = || {
+        state
+            .next_token
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    };
+    view(&targets, ids, to, &mut mint)
+}
+
 /// Revokes the source view's authorization without touching the process.
 pub(super) fn detach(
     targets: &HashMap<u32, Arc<dyn Target>>,
@@ -503,6 +552,62 @@ mod tests {
         let mut map: HashMap<u32, Arc<dyn Target>> = HashMap::new();
         map.insert(1, fake.clone());
         map
+    }
+
+    #[test]
+    fn a_new_view_attaches_an_unlisted_pty_from_its_snapshot() {
+        // A shell no layout names (or names under another window) is viewed
+        // straight from its history: nothing has to be prepared or detached.
+        let fake = Fake::new("main", 7, 80, 24);
+        fake.output(b"abc");
+        let map = targets(&fake);
+        let mut next = 40;
+        let mut mint = || {
+            next += 1;
+            next
+        };
+        let replays = view(&map, &[1], "space-a", &mut mint).expect("view");
+        assert!(matches!(&replays[0].events[0], ReplayEvent::Output { bytes } if bytes == b"abc"));
+        assert_eq!(replays[0].stream_offset, 3);
+        assert!(fake.attachment().authorizes("space-a", replays[0].token, replays[0].epoch));
+        assert!(!fake.attachment().authorizes("main", 7, 0));
+    }
+
+    #[test]
+    fn a_view_that_reloads_reattaches_the_same_ptys() {
+        let fake = Fake::new("relay", 7, 80, 24);
+        fake.output(b"before");
+        let map = targets(&fake);
+        let mut next = 40;
+        let mut mint = || {
+            next += 1;
+            next
+        };
+        let first = view(&map, &[1], "relay", &mut mint).expect("view");
+        fake.output(b" after");
+        // The page reloads: same label, same PTY, all of its output.
+        let again = view(&map, &[1], "relay", &mut mint).expect("view again");
+        assert_eq!(again[0].pty_id, first[0].pty_id);
+        let replayed: Vec<u8> = again[0]
+            .events
+            .iter()
+            .flat_map(|event| match event {
+                ReplayEvent::Output { bytes } => bytes.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(replayed, b"before after");
+        assert!(fake.attachment().authorizes("relay", again[0].token, again[0].epoch));
+        assert!(!fake.attachment().authorizes("relay", first[0].token, first[0].epoch));
+    }
+
+    #[test]
+    fn a_view_is_all_or_nothing() {
+        let fake = Fake::new("main", 7, 80, 24);
+        let map = targets(&fake);
+        let mut mint = || 99;
+        assert!(view(&map, &[1, 2], "space-a", &mut mint).is_err());
+        assert!(fake.attachment().authorizes("main", 7, 0), "nothing changed");
     }
 
     #[test]

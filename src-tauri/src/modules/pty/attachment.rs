@@ -63,6 +63,24 @@ impl Attachment {
         }
     }
 
+    /// A window starts showing this terminal: it takes the lease (a fresh
+    /// token, the next epoch), so the previous view's writes and resizes are
+    /// refused from now on. Only a settled terminal can be viewed; one in the
+    /// middle of a handoff belongs to that transaction.
+    pub(super) fn view(&self, to: Arc<str>, token: AttachToken) -> Result<Attachment, TransitionError> {
+        if self.phase != AttachmentPhase::Attached {
+            return Err(TransitionError::WrongPhase);
+        }
+        Ok(Attachment {
+            host: to,
+            token,
+            epoch: self.epoch + 1,
+            phase: AttachmentPhase::Attached,
+            handoff: None,
+            checkpoint: 0,
+        })
+    }
+
     /// Freezes the output boundary and starts a move away from this host.
     pub(super) fn prepare(&self, handoff: Handoff) -> Result<Attachment, TransitionError> {
         if self.phase != AttachmentPhase::Attached {
@@ -330,6 +348,30 @@ mod tests {
             .and_then(|a| a.attach(7, Arc::from("space-a"), 12, 1))
             .and_then(|a| a.commit(7, 12, 1))
             .expect("complete handoff")
+    }
+
+    #[test]
+    fn a_view_takes_the_lease_from_the_previous_view() {
+        let origin = source();
+        let viewed = origin.view(Arc::from("space-a"), 12).expect("view");
+        assert!(viewed.authorizes("space-a", 12, 1));
+        assert!(!viewed.authorizes("main", 11, 0), "the old view lost its lease");
+        // The same label viewing again (a reload) gets a newer lease.
+        let again = viewed.view(Arc::from("space-a"), 13).expect("view again");
+        assert!(again.authorizes("space-a", 13, 2));
+        assert!(!again.authorizes("space-a", 12, 1));
+    }
+
+    #[test]
+    fn a_terminal_mid_handoff_cannot_be_viewed() {
+        let origin = source();
+        let preparing = origin
+            .prepare(handoff(7, "space-a", 42, origin.clone()))
+            .expect("prepare");
+        assert_eq!(
+            preparing.view(Arc::from("space-b"), 12).unwrap_err(),
+            TransitionError::WrongPhase
+        );
     }
 
     #[test]
