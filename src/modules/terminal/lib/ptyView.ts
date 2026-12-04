@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { PtyReplayPayload } from "./ptyHandoff";
 
 /**
  * Shows a running shell in this window: takes its lease and returns the
@@ -26,4 +25,84 @@ export async function viewPty(ptyId: number): Promise<PtyReplayPayload | null> {
 export function dropPtyViews(ptyIds: number[]): void {
   if (ptyIds.length === 0) return;
   void invoke("pty_view_drop", { ids: ptyIds }).catch(() => undefined);
+}
+
+export type PtyReplayEvent =
+  | { kind: "output"; data: string }
+  | { kind: "resize"; cols: number; rows: number };
+
+export type PtyReplayPayload = {
+  ptyId: number;
+  cols: number;
+  rows: number;
+  attachToken: string;
+  leaseEpoch: string;
+  /**
+   * Stream offset of the first live data frame after `events`. The backend
+   * rebases the PTY's output stream here when it snapshots the history, so the
+   * receiver must start counting from it, not from zero.
+   */
+  streamOffset?: number;
+  events: PtyReplayEvent[];
+};
+
+export type PtyAttachmentRef = {
+  ptyId: number;
+  checkpoint: string;
+  cols: number;
+  rows: number;
+};
+
+export function decodeReplayOutput(data: string): Uint8Array {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Replays history into a live view's model without answering it. Replayed
+ * output still holds the queries programs once sent (device attributes,
+ * XTVERSION, cursor position); the programs that asked are long gone, so a
+ * fresh answer would reach the shell and print as text.
+ */
+export function replayWithoutReplies(
+  model: {
+    write(bytes: Uint8Array): void;
+    resize(cols: number, rows: number): void;
+    setReplySink(sink: ((bytes: Uint8Array) => void) | null): void;
+  },
+  events: PtyReplayEvent[],
+  sink: (bytes: Uint8Array) => void,
+): void {
+  model.setReplySink(() => {});
+  try {
+    applyReplayEvents(model, events);
+  } finally {
+    model.setReplySink(sink);
+  }
+}
+
+export function applyReplayEvents(
+  model: {
+    write(bytes: Uint8Array): void;
+    resize(cols: number, rows: number): void;
+  },
+  events: PtyReplayEvent[],
+): void {
+  for (const event of events) {
+    if (event.kind === "output") {
+      model.write(decodeReplayOutput(event.data));
+      continue;
+    }
+    if (
+      !Number.isSafeInteger(event.cols) ||
+      !Number.isSafeInteger(event.rows) ||
+      event.cols <= 0 ||
+      event.rows <= 0
+    ) {
+      throw new Error("invalid replay resize");
+    }
+    model.resize(event.cols, event.rows);
+  }
 }

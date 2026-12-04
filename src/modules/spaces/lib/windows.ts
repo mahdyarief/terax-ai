@@ -47,29 +47,29 @@ export function visibleSpacesForWindow<
  * Where tabs that cannot travel with `spaceId` stay in `windowLabel`: the
  * first other space this window still hosts, or null when there is none.
  */
-export function pickHandoffFallback<
-  T extends { id: string; hostWindowLabel?: string | null },
+export function pickFallbackSpace<
+  T extends { id: string; view?: string | null },
 >(spaces: T[], spaceId: string, windowLabel: string): string | null {
   const other = spaces.find(
-    (s) => s.id !== spaceId && (s.hostWindowLabel ?? "main") === windowLabel,
+    (s) => s.id !== spaceId && (s.view ?? "main") === windowLabel,
   );
   return other?.id ?? null;
 }
 
-export type HandoffPlan =
+export type OpenInWindowPlan =
   | { kind: "focus"; windowLabel: string }
-  | { kind: "handoff"; spaceId: string; from: string; to: string }
+  | { kind: "open"; spaceId: string; from: string; to: string }
   | null;
 
-export function planSpaceHandoff(
-  space: { spaceId: string; hostWindowLabel: string | null | undefined },
+export function planOpenInWindow(
+  space: { spaceId: string; view: string | null | undefined },
   currentWindowLabel: string,
-): HandoffPlan {
-  const host = space.hostWindowLabel ?? "main";
+): OpenInWindowPlan {
+  const host = space.view ?? "main";
   if (host !== currentWindowLabel) return { kind: "focus", windowLabel: host };
   if (currentWindowLabel !== "main") return null;
   return {
-    kind: "handoff",
+    kind: "open",
     spaceId: space.spaceId,
     from: currentWindowLabel,
     to: spaceWindowLabel(space.spaceId),

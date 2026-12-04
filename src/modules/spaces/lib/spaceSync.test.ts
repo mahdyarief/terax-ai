@@ -34,6 +34,15 @@ vi.mock("@tauri-apps/api/core", () => ({
       if (op.op === "open") space.tabs.push(op.tab as StoredTab);
       if (op.op === "close")
         space.tabs = space.tabs.filter((t) => t.id !== op.tab_id);
+      if (op.op === "moveToSpace") {
+        const moving = space.tabs.find((t) => t.id === op.tab_id);
+        space.tabs = space.tabs.filter((t) => t.id !== op.tab_id);
+        const target = store.get(op.to_space);
+        if (moving && target) {
+          target.tabs.push(moving);
+          target.rev += 1;
+        }
+      }
       if (op.op === "activate") {
         space.activeTabIndex = space.tabs.findIndex((t) => t.id === op.tab_id);
       }
@@ -62,7 +71,7 @@ const { SpaceSync } = await import("./spaceSync");
 const setView = (spaceId: string, label: string) =>
   useSpaces.setState((s) => ({
     spaces: s.spaces.map((space) =>
-      space.id === spaceId ? { ...space, hostWindowLabel: label } : space,
+      space.id === spaceId ? { ...space, view: label } : space,
     ),
   }));
 const { useSpaces } = await import("./useSpaces");
@@ -125,7 +134,7 @@ beforeEach(() => {
         name: "one",
         root: null,
         env: { kind: "local" },
-        hostWindowLabel: "main",
+        view: "main",
         createdAt: 0,
         updatedAt: 0,
       },
@@ -134,6 +143,35 @@ beforeEach(() => {
 });
 
 describe("SpaceSync", () => {
+  it("a_tab_moved_to_another_window_s_space_keeps_its_shell", async () => {
+    useSpaces.setState((s) => ({
+      spaces: [...s.spaces, { ...s.spaces[0], id: "s2", view: "space-s2" }],
+    }));
+    store.set("s1", {
+      tabs: [
+        { id: 1, kind: "terminal", tree: { kind: "leaf", active: true } },
+        { id: 2, kind: "terminal", tree: { kind: "leaf" } },
+      ],
+      activeTabIndex: 0,
+      rev: 1,
+    });
+    store.set("s2", { tabs: [], activeTabIndex: 0, rev: 1 });
+    const h = harness([term(1), term(2)], 1);
+    await h.sync.start();
+    await h.sync.settled();
+
+    await h.sync.moveTab(2, "s2");
+    expect(sent.map((s) => s.op)).toEqual([
+      { op: "moveToSpace", tab_id: 2, to_space: "s2" },
+    ]);
+    expect(store.get("s2")?.tabs.map((t) => t.id)).toEqual([2]);
+    // It leaves this window, and its shell is the other window's to view.
+    expect(h.tabs().map((t) => t.id)).toEqual([1]);
+    const last = h.projections[h.projections.length - 1];
+    expect(last?.disposeLeafIds).toEqual([]);
+    expect(last?.releaseLeafIds).toEqual([20]);
+  });
+
   it("a_window_that_never_flushes_loses_nothing: a new tab is in the store once the op returns", async () => {
     store.set("s1", {
       tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],

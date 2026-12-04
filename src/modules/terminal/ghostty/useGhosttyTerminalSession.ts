@@ -38,8 +38,7 @@ import { isAgentActivePty } from "../lib/agentActivity";
 import { pasteClipboardImage } from "../lib/pasteImage";
 import { dialectForLeaf } from "../lib/useTerminalFileDrop";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
-import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyHandoff";
-import { takeHandoffReplay } from "../lib/handoffSession";
+import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyView";
 import { viewPty } from "../lib/ptyView";
 import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
@@ -252,9 +251,7 @@ export function useGhosttyTerminalSession({
     session.shell = shellRef.current;
     if (!replayConsumedRef.current) {
       replayConsumedRef.current = true;
-      const replay = ptyId === undefined ? null : takeHandoffReplay(ptyId);
-      if (replay) session.replay = replay;
-      else if (ptyId !== undefined) session.viewPtyId = ptyId;
+      if (ptyId !== undefined) session.viewPtyId = ptyId;
     }
     if (blocks) ensureGhosttyBlocks(leafId);
     const node = container.current;
@@ -573,12 +570,12 @@ export async function attachGhosttyView(
 }
 
 /**
- * Hand the native PTY to a cross-window transaction. The view is torn down and
- * the session forgotten *without* closing the PTY, so the pane-tree disposal
- * that follows the tab removal cannot `pty_close` a terminal mid-handoff. The
+ * Stop showing the native PTY here (another window views it). The view is
+ * torn down and the session forgotten *without* closing the PTY, so the
+ * pane-tree disposal that follows the tab removal cannot `pty_close` it. The
  * generation bump makes an in-flight `pty_open` close its own result.
  */
-export function releaseGhosttySessionForHandoff(leafId: number): boolean {
+export function releaseGhosttySessionView(leafId: number): boolean {
   const session = sessions.get(leafId);
   if (!session) return false;
   detachGhosttyView(leafId);
@@ -1174,7 +1171,7 @@ function createGhosttyInput(
         !(bytes.length === 1 && bytes[0] === 3)
       )
         return;
-      // No PTY yet (starting, waiting for a handoff or a reclaim): the pane
+      // No PTY yet (starting, or waiting for its view): the pane
       // shows the connecting overlay, so keys must not queue up invisibly.
       if (!session.pty) return;
       enqueueTerminalInput(session, bytes);

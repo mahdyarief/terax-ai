@@ -9,13 +9,8 @@ export type SpaceMeta = {
   env: WorkspaceEnv;
   /** Opt-in accent, index into SPACE_COLORS. Undefined = theme primary. */
   color?: number;
-  /** Webview label hosting this space. undefined/null => "main" for compat. */
-  hostWindowLabel?: string | null;
-  /**
-   * The browser relay this space left, if any: when that device opens /app
-   * again it reclaims the space wherever it is now. Absent on old registries.
-   */
-  returnTo?: string;
+  /** The window that shows this space (`main` when unset). */
+  view?: string | null;
   createdAt: number;
   updatedAt: number;
 };
@@ -46,13 +41,12 @@ export type LoadedSpaces = {
 };
 
 export function migrateSpaceMeta(space: SpaceMeta): SpaceMeta {
-  // `view` replaced `hostWindowLabel` in the store; both are read for one
-  // release, and the window keeps using the older name until Phase 3 ends.
-  const { view, ...rest } = space as SpaceMeta & { view?: string | null };
-  return {
-    ...rest,
-    hostWindowLabel: view ?? space.hostWindowLabel ?? "main",
+  // Files written before `view` name the window `hostWindowLabel`; the store
+  // writes both, and an old file has only the older name.
+  const { hostWindowLabel, ...rest } = space as SpaceMeta & {
+    hostWindowLabel?: string | null;
   };
+  return { ...rest, view: space.view ?? hostWindowLabel ?? "main" };
 }
 
 /** The shape `spaces_load` returns; the store keeps the file's own keys. */

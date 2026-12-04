@@ -1,60 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   applyReplayEvents,
-  buildAttachHandoff,
-  buildCommitHandoff,
-  buildDetachHandoff,
-  buildPrepareHandoff,
-  buildRollbackHandoff,
   decodeReplayOutput,
-  nextHandoffId,
   replayWithoutReplies,
-} from "./ptyHandoff";
+} from "./ptyView";
 
-describe("ptyHandoff", () => {
-  it("keeps u64 values as decimal strings in the prepare payload", () => {
-    expect(buildPrepareHandoff("18446744073709551615", [7], "space-a")).toEqual(
-      {
-        handoffId: "18446744073709551615",
-        ids: [7],
-        to: "space-a",
-      },
-    );
-    expect(buildDetachHandoff("9", [7, 8])).toEqual({
-      handoffId: "9",
-      ids: [7, 8],
-    });
-    expect(buildAttachHandoff("9", [7])).toEqual({ handoffId: "9", ids: [7] });
-    expect(buildRollbackHandoff("9", [7])).toEqual({
-      handoffId: "9",
-      ids: [7],
-    });
-  });
-
-  it("mints handoff ids the backend can parse as u64", () => {
-    const a = nextHandoffId(1_794_976_123_706);
-    const b = nextHandoffId(1_794_976_123_706);
-    for (const id of [a, b, nextHandoffId()]) {
-      expect(id).toMatch(/^\d+$/);
-      expect(Number.isSafeInteger(Number(id))).toBe(true);
-    }
-    expect(a).not.toBe(b);
-  });
-
-  it("passes each lease token and epoch through as strings", () => {
-    const leases = [
-      {
-        ptyId: 4,
-        attachToken: "18446744073709551615",
-        leaseEpoch: "3",
-      },
-    ];
-    expect(buildCommitHandoff("9", leases)).toEqual({
-      handoffId: "9",
-      leases,
-    });
-  });
-
+describe("pty replay", () => {
   it("decodes base64 output and applies resize in order", () => {
     const written: Uint8Array[] = [];
     const resized: Array<[number, number]> = [];

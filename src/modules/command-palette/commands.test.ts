@@ -107,7 +107,7 @@ describe("createCommandItems", () => {
     const reason = reasonById(
       {
         windowLabel: "main",
-        spaces: [{ id: "sp2", name: "Two", hostWindowLabel: "space-sp2" }],
+        spaces: [{ id: "sp2", name: "Two", view: "space-sp2" }],
       },
       "spaces.switch.sp2",
     );
@@ -118,7 +118,7 @@ describe("createCommandItems", () => {
     const reason = reasonById(
       {
         windowLabel: "space-sp3",
-        spaces: [{ id: "sp3", name: "Three", hostWindowLabel: "space-sp3" }],
+        spaces: [{ id: "sp3", name: "Three", view: "space-sp3" }],
       },
       "spaces.switch.sp3",
     );

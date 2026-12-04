@@ -34,10 +34,6 @@ import {
   useState,
 } from "react";
 import type { Projected } from "@/modules/spaces/lib/projection";
-import {
-  clearTabsDeparted,
-  markTabsDeparted,
-} from "@/modules/spaces/lib/departedTabs";
 
 // Matches the renderer slot pool size — over this we'd evict an active leaf.
 export const MAX_PANES_PER_TAB = 4;
@@ -603,73 +599,6 @@ export function detachTabsBySpace(
   return { detached, remaining };
 }
 
-export function detachTabsForHandoff(
-  tabs: Tab[],
-  spaceId: string,
-  deps: {
-    ptyIdForLeaf: (leafId: number) => number | null;
-    detachGhosttyView: (leafId: number) => boolean;
-    tabIds?: number[];
-  },
-): { ptyIds: number[]; leafPtyIds: Array<number | null> } {
-  const ptyIds: number[] = [];
-  const leafPtyIds: Array<number | null> = [];
-  const tabIdFilter = deps.tabIds ? new Set(deps.tabIds) : null;
-  for (const tab of tabs) {
-    if (tab.spaceId !== spaceId || tab.kind !== "terminal") continue;
-    if (tabIdFilter && !tabIdFilter.has(tab.id)) continue;
-    // Private terminals have no serialized representation, so skipping them
-    // here keeps leaf order aligned with `serializeTabsForHandoff`.
-    if (tab.private) continue;
-    for (const leafId of leafIds(tab.paneTree)) {
-      const ptyId = deps.ptyIdForLeaf(leafId);
-      leafPtyIds.push(ptyId);
-      if (ptyId !== null && !ptyIds.includes(ptyId)) ptyIds.push(ptyId);
-      deps.detachGhosttyView(leafId);
-    }
-  }
-  return { ptyIds, leafPtyIds };
-}
-
-/**
- * Splits a space's tabs for a cross-window handoff. `detached` are the tabs
- * that travel (in tab order, matching `serializeTabsForHandoff`); `kept` are
- * the ones that cannot travel losslessly, re-homed onto `fallbackSpaceId` so
- * they stay in this window instead of being dropped. Without a fallback the
- * unmovable tabs are reported in `kept` but left in place untouched.
- */
-export function planHandoffDetach(
-  tabs: Tab[],
-  spaceId: string,
-  opts: {
-    isMovable: (tab: Tab) => boolean;
-    fallbackSpaceId: string | null;
-    tabIds?: number[];
-  },
-): { detached: Tab[]; kept: Tab[]; remaining: Tab[] } {
-  const idFilter = opts.tabIds ? new Set(opts.tabIds) : null;
-  const detached: Tab[] = [];
-  const kept: Tab[] = [];
-  const remaining: Tab[] = [];
-  for (const tab of tabs) {
-    const inScope =
-      tab.spaceId === spaceId && (!idFilter || idFilter.has(tab.id));
-    if (!inScope) {
-      remaining.push(tab);
-    } else if (opts.isMovable(tab)) {
-      detached.push(tab);
-    } else if (opts.fallbackSpaceId !== null) {
-      const rehomed = { ...tab, spaceId: opts.fallbackSpaceId } as Tab;
-      kept.push(rehomed);
-      remaining.push(rehomed);
-    } else {
-      kept.push(tab);
-      remaining.push(tab);
-    }
-  }
-  return { detached, kept, remaining };
-}
-
 export function attachTabsBySpace(
   tabs: Tab[],
   incoming: Tab[],
@@ -720,8 +649,8 @@ export function planSpaceRemoval(
 export const BOOT_PLACEHOLDER_TAB_ID = 1;
 
 /**
- * A window that boots hosting no space shows nothing until a handoff brings
- * one. The placeholder sits in the default space, so keeping it would add a
+ * A window that boots hosting no space shows nothing until one is moved
+ * here. The placeholder sits in the default space, so keeping it would add a
  * fresh shell to that space when it arrives.
  */
 export function withoutBootPlaceholder(tabs: Tab[]): Tab[] {
@@ -1731,56 +1660,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setActiveId, setTabs],
   );
 
-  const detachTabsForHandoffLocal = useCallback(
-    (
-      spaceId: string,
-      opts: {
-        isMovable: (tab: Tab) => boolean;
-        fallbackSpaceId: string | null;
-        tabIds?: number[];
-      },
-    ): {
-      ptyIds: number[];
-      leafPtyIds: Array<number | null>;
-      detached: Tab[];
-      kept: Tab[];
-    } => {
-      // Plan, collect PTYs and release views from one array in one tick, so
-      // the serialized tabs and leaf->PTY order can never drift apart.
-      const { detached, kept, remaining } = planHandoffDetach(
-        tabsRef.current,
-        spaceId,
-        opts,
-      );
-      const { ptyIds, leafPtyIds } = detachTabsForHandoff(detached, spaceId, {
-        ptyIdForLeaf,
-        detachGhosttyView: detachSessionView,
-      });
-      if (detached.length === 0 && kept.length === 0) {
-        return { ptyIds, leafPtyIds, detached, kept };
-      }
-      // The receiving window moves these in the store; this one must not
-      // close them there.
-      markTabsDeparted(detached.map((t) => t.id));
-      const activeGone = !remaining.some((t) => t.id === activeIdRef.current);
-      const nextActive = activeGone
-        ? (kept[0]?.id ?? remaining[0]?.id ?? null)
-        : null;
-      tabsRef.current = remaining;
-      setTabs(remaining);
-      if (nextActive !== null) {
-        activeIdRef.current = nextActive;
-        setActiveId(nextActive);
-      }
-      return { ptyIds, leafPtyIds, detached, kept };
-    },
-    [setActiveId, setTabs],
-  );
-
   const attachTabsForSpaceLocal = useCallback(
     (spaceId: string, incoming: Tab[], desiredActiveId: number | null = null) => {
       if (incoming.length === 0) return;
-      // Ids are process-wide and a handoff keeps them, so one this window
+      // Ids are process-wide and a move keeps them, so one this window
       // already shows means the same tab twice; give the copy its own id.
       const shown = new Set(tabsRef.current.map((t) => t.id));
       const scoped = incoming.map((t) => {
@@ -1790,7 +1673,6 @@ export function useTabs(initial?: Partial<TerminalTab>) {
           ? t
           : ({ ...t, id, spaceId } as Tab);
       });
-      clearTabsDeparted(scoped.map((t) => t.id));
       const result = attachTabsBySpace(
         tabsRef.current,
         scoped,
@@ -1858,6 +1740,8 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         setActiveId(projected.activeId);
       }
       for (const leafId of projected.disposeLeafIds) disposeSession(leafId);
+      // Moved to a space another window shows: that window views the shell.
+      for (const leafId of projected.releaseLeafIds) detachSessionView(leafId);
     },
     [setActiveId, setTabs],
   );
@@ -1879,7 +1763,6 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     removeTabsForSpace,
     detachTabsForSpace: detachTabsForSpaceLocal,
     releaseTabsForSpace: releaseTabsForSpaceLocal,
-    detachTabsForHandoff: detachTabsForHandoffLocal,
     attachTabsForSpace: attachTabsForSpaceLocal,
     markBooted,
     setActiveSpaceForNewTabs,

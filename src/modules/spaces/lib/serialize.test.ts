@@ -3,10 +3,8 @@ import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import {
   hydrateTabs,
-  isHandoffMovable,
+  isMovableToWindow,
   serializeTabsForStore,
-  serializeTabsForHandoff,
-  stampHandoffAttachments,
   type SerializedTab,
 } from "./serialize";
 
@@ -77,10 +75,9 @@ describe("serializeTabsForStore", () => {
     expect(out[0]).toMatchObject({ id: 41 });
   });
 
-  it("carries ids in a handoff, which are process-wide now", () => {
-    const out = serializeTabsForHandoff([term({ id: 41 })]);
-    expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({ id: 41 });
+  it("lets another window show only what the store carries", () => {
+    expect(isMovableToWindow(term({}))).toBe(true);
+    expect(isMovableToWindow(term({ private: true }))).toBe(false);
   });
 
   it("marks the active leaf in a split tree", () => {
@@ -241,123 +238,14 @@ describe("hydrateTabs", () => {
     });
     const [serialized] = serializeTabsForStore([tab]);
     expect(JSON.stringify(serialized)).not.toContain("ptyAttachment");
-    const [hydrated] = hydrateTabs([serialized], "s1", counter(), {
-      keepPty: true,
-    });
+    const [hydrated] = hydrateTabs([serialized], "s1", counter());
     expect(hydrated.kind === "terminal" && hydrated.cold).toBe(true);
-  });
-
-  it("drops PTY attachments when hydrating without keepPty", () => {
-    const stamped = stampHandoffAttachments(serializeTabsForStore([term({})]), [
-      { ptyId: 41, checkpoint: "128", cols: 80, rows: 24, attachToken: "5" },
-    ]);
-    const [hydrated] = hydrateTabs(stamped, "s1", counter());
-    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
-    expect((leaf as { ptyAttachment?: unknown }).ptyAttachment).toBeUndefined();
-  });
-
-  it("clears a stale attachment from a leaf whose PTY id is null", () => {
-    const serialized: SerializedTab[] = [
-      {
-        kind: "terminal",
-        tree: {
-          kind: "leaf",
-          cwd: "/a",
-          ptyAttachment: { ptyId: 9, checkpoint: "1", cols: 80, rows: 24 },
-        },
-      },
-    ];
-    const stamped = stampHandoffAttachments(serialized, [], [null]);
-    expect(JSON.stringify(stamped)).not.toContain("ptyAttachment");
-  });
-
-  it("carries git views and clean editors in a handoff, not dirty editors", () => {
-    const tabs: Tab[] = [
-      {
-        id: 1,
-        kind: "git-diff",
-        spaceId: "s1",
-        title: "a.ts",
-        path: "a.ts",
-        repoRoot: "/r",
-        mode: "+",
-        originalPath: null,
-        preview: false,
-      },
-      { id: 2, kind: "git-history", spaceId: "s1", title: "History", repoRoot: "/r" },
-      {
-        id: 3,
-        kind: "git-commit-file",
-        spaceId: "s1",
-        title: "b.ts",
-        repoRoot: "/r",
-        sha: "abc123",
-        shortSha: "abc",
-        subject: "fix",
-        path: "b.ts",
-        originalPath: null,
-      },
-      { id: 4, kind: "editor", spaceId: "s1", title: "c", path: "/c", dirty: true, preview: false },
-      { id: 5, kind: "editor", spaceId: "s1", title: "d", path: "/d", dirty: false, preview: false },
-    ];
-    expect(tabs.map(isHandoffMovable)).toEqual([true, true, true, false, true]);
-    // The store lists git views and a dirty editor only as window-local.
-    expect(serializeTabsForStore(tabs).map((t) => t.local === true)).toEqual([
-      true,
-      true,
-      true,
-      true,
-      false,
-    ]);
-    const moved = serializeTabsForHandoff(tabs);
-    expect(moved.map((t) => t.kind)).toEqual([
-      "git-diff",
-      "git-history",
-      "git-commit-file",
-      "editor",
-    ]);
-    const hydrated = hydrateTabs(moved, "s2", counter());
-    expect(hydrated[0]).toMatchObject({ kind: "git-diff", spaceId: "s2", repoRoot: "/r", mode: "+" });
-    expect(hydrated[2]).toMatchObject({ kind: "git-commit-file", sha: "abc123", subject: "fix" });
   });
 
   it("keeps legacy state cold when no PTY attachment exists", () => {
     const [serialized] = serializeTabsForStore([term({})]);
     const [hydrated] = hydrateTabs([serialized], "s1", counter());
     expect(hydrated.kind === "terminal" && hydrated.cold).toBe(true);
-  });
-
-  it("stamps prepared PTY checkpoints onto terminal leaves for handoff", () => {
-    const serialized = serializeTabsForStore([term({})]);
-    const stamped = stampHandoffAttachments(serialized, [
-      { ptyId: 41, checkpoint: "128", cols: 80, rows: 24, attachToken: "5" },
-    ]);
-    const [hydrated] = hydrateTabs(stamped, "s1", counter(), {
-      keepPty: true,
-    });
-    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
-    expect(leaf).toMatchObject({
-      kind: "leaf",
-      ptyAttachment: { ptyId: 41, checkpoint: "128", cols: 80, rows: 24 },
-    });
-    expect(hydrated.kind === "terminal" && hydrated.cold).toBe(false);
-  });
-
-  it("keeps cold leaves unattached when leaf PTY ids are known", () => {
-    const serialized = serializeTabsForStore([term({})]);
-    const stamped = stampHandoffAttachments(
-      serialized,
-      [
-        { ptyId: 41, checkpoint: "128", cols: 80, rows: 24, attachToken: "5" },
-      ],
-      [null],
-    );
-    const [hydrated] = hydrateTabs(stamped, "s1", counter(), {
-      keepPty: true,
-    });
-    const leaf = hydrated.kind === "terminal" ? hydrated.paneTree : null;
-    expect(leaf).toMatchObject({ kind: "leaf" });
-    expect((leaf as { ptyAttachment?: unknown }).ptyAttachment).toBeUndefined();
   });
 
   it("hydrates editor/preview/markdown as cold with derived titles", () => {
@@ -392,12 +280,6 @@ describe("persisted leaf PTY ids", () => {
       ptyId: 41,
       ptyInstance: "inst-a",
     });
-  });
-
-  it("never writes them for a handoff", () => {
-    const [moved] = serializeTabsForHandoff([term({})]);
-    expect(JSON.stringify(moved)).not.toContain("ptyId");
-    expect(JSON.stringify(moved)).not.toContain("ptyInstance");
   });
 
   it("ignores them when hydrating, so a restore still spawns a shell", () => {

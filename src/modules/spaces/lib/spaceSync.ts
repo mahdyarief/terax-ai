@@ -20,7 +20,6 @@ import {
   SPACE_CHANGED_EVENT,
   type SpacesChangedPayload,
 } from "./crossWindowSync";
-import { departedTabIds as departed } from "./departedTabs";
 import {
   type PlannedOp,
   type Projected,
@@ -89,6 +88,8 @@ export class SpaceSync {
   private waiters: Array<() => void> = [];
   /** Spaces this window shows; the rest of the store is other views'. */
   private shown = new Set<string>();
+  /** Tabs to move into a space another window shows, sent before any plan. */
+  private moves: PlannedOp[] = [];
 
   constructor(private deps: SpaceSyncDeps) {}
 
@@ -120,12 +121,30 @@ export class SpaceSync {
   settled(): Promise<void> {
     if (
       !this.started ||
-      (!this.running && !this.timer && !this.plan() && !this.viewChanged())
+      (!this.running &&
+        !this.timer &&
+        this.moves.length === 0 &&
+        !this.plan() &&
+        !this.viewChanged())
     ) {
       return Promise.resolve();
     }
     this.schedule();
     return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  /**
+   * Moves a tab into a space another window shows. Only the store changes:
+   * the tab leaves here as a move and that window views its shell.
+   */
+  moveTab(tabId: number, toSpace: string): Promise<void> {
+    const from = this.storeSpaceOf(tabId);
+    if (!from || !this.started) return Promise.resolve();
+    this.moves.push({
+      spaceId: from,
+      op: { op: "moveToSpace", tab_id: tabId, to_space: toSpace },
+    });
+    return this.settled();
   }
 
   /** Another view (or this one) wrote; reload only what moved past us. */
@@ -158,7 +177,7 @@ export class SpaceSync {
     const { spaces } = useSpaces.getState();
     return new Set(
       spaces
-        .filter((s) => (s.hostWindowLabel ?? "main") === this.deps.windowLabel)
+        .filter((s) => (s.view ?? "main") === this.deps.windowLabel)
         .map((s) => s.id),
     );
   }
@@ -231,7 +250,6 @@ export class SpaceSync {
         local,
         activeTabId: local.some((t) => t.id === activeId) ? activeId : null,
         localElsewhere,
-        departed,
         skip: this.skip,
         storeSpaceOf: (id) => this.storeSpaceOf(id),
       });
@@ -251,7 +269,7 @@ export class SpaceSync {
       for (;;) {
         this.again = false;
         if (!this.stopped && this.viewChanged()) await this.follow();
-        const next = this.stopped ? null : this.plan();
+        const next = this.stopped ? null : (this.moves.shift() ?? this.plan());
         if (!next) break;
         if (budget-- <= 0) {
           console.warn(
@@ -285,6 +303,13 @@ export class SpaceSync {
         baseRev: before.rev,
         op,
       });
+      if (op.op === "moveToSpace") {
+        // A move wrote the target space too, at a version this reply does not
+        // carry: take both, so the source drops the tab as a move (its shell
+        // stays for whoever shows the target).
+        await this.reload(true);
+        return true;
+      }
       const after = toStored(applied.state);
       this.mirror.set(spaceId, { state: after, rev: applied.rev });
       if (op.op === "open" && applied.tabId !== op.tab.id) {
@@ -298,9 +323,6 @@ export class SpaceSync {
         if (typeof op.tab.id === "number") this.skip.add(op.tab.id);
       }
       this.project(spaceId, before.state, after);
-      // A move wrote the target space too, at a version this reply does not
-      // carry.
-      if (op.op === "moveToSpace") await this.reload(true);
       return true;
     } catch (e) {
       const kind = errorKind(e);
@@ -344,7 +366,6 @@ export class SpaceSync {
       after,
       allocId: this.deps.allocId,
       storeHas: (id) => this.storeSpaceOf(id) !== null,
-      departed,
       activeId: this.deps.getActiveId(),
     });
     if (projected) this.deps.applyProjection(projected);
@@ -398,7 +419,10 @@ export function useSpaceSync(params: {
   applyProjection: (projected: Projected) => void;
   showSpace: (spaceId: string, state: StoredState) => void;
   releaseSpace: (spaceId: string) => void;
-}): { settled: () => Promise<void> } {
+}): {
+  settled: () => Promise<void>;
+  moveTab: (tabId: number, toSpace: string) => Promise<void>;
+} {
   const latest = useRef(params);
   latest.current = params;
   const sync = useRef<SpaceSync | null>(null);
@@ -463,5 +487,10 @@ export function useSpaceSync(params: {
     () => sync.current?.settled() ?? Promise.resolve(),
     [],
   );
-  return { settled };
+  const moveTab = useCallback(
+    (tabId: number, toSpace: string) =>
+      sync.current?.moveTab(tabId, toSpace) ?? Promise.resolve(),
+    [],
+  );
+  return { settled, moveTab };
 }

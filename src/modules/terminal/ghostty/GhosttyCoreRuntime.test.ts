@@ -3,7 +3,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { replayWithoutReplies } from "../lib/ptyHandoff";
+import { replayWithoutReplies } from "../lib/ptyView";
 import { PackedCellView } from "./core/packedCells";
 import { linkUriAt } from "./core/ViewportLinkResolver";
 import { GhosttyCoreRuntime } from "./GhosttyCoreRuntime";

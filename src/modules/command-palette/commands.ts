@@ -61,7 +61,7 @@ export type CommandPaletteActionContext = {
   askAiSelection: () => void;
   openSettings: () => void;
   openKeyboardShortcuts: () => void;
-  spaces: { id: string; name: string; hostWindowLabel?: string | null }[];
+  spaces: { id: string; name: string; view?: string | null }[];
   activeSpaceId: string | null;
   /** Webview label of the window rendering the palette; spaces hosted by a
    * different window cannot be activated here. */
@@ -160,7 +160,7 @@ export function createCommandItems(
       run: ctx.openFolderAsSpace ?? noop,
     },
     ...ctx.spaces.map((sp) => {
-      const host = sp.hostWindowLabel ?? "main";
+      const host = sp.view ?? "main";
       const hostedElsewhere = host !== ctx.windowLabel;
       return {
         id: `spaces.switch.${sp.id}`,

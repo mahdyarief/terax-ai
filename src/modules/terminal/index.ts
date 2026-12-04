@@ -21,7 +21,6 @@ export {
   writeToFocusedTerminal,
   writeToSession,
 } from "./lib/terminalSessionApi";
-export { dropHandoffReplays, queueHandoffReplay } from "./lib/handoffSession";
 export { isTerminalSurfaceTarget } from "./lib/terminalSurfaceTarget";
 export { isPtyRunning, usePtyActivityStore } from "./lib/ptyActivity";
 export {

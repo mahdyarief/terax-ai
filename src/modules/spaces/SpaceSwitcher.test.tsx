@@ -32,7 +32,7 @@ vi.mock("./lib/useSpaces", () => ({
           env: mainEnv,
           createdAt: 0,
           updatedAt: 0,
-          hostWindowLabel: currentHostWindowLabel,
+          view: currentHostWindowLabel,
         },
         ...extraSpaces,
       ],
@@ -123,7 +123,7 @@ it("lists only its own space in a dedicated space window", () => {
     env: { kind: "local" },
     createdAt: 0,
     updatedAt: 0,
-    hostWindowLabel: "main",
+    view: "main",
   };
   extraSpaces = [other];
 

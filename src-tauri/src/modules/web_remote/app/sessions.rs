@@ -518,11 +518,9 @@ impl SessionManager {
             .map_err(SessionError::HostFailed)
     }
 
-    /// Rescues a relay's terminals into `main`, then closes it. A headless
-    /// host does the same: `main` publishes them, so the monitor lists them,
-    /// any device can bring their space back, and the owner's next `/app`
-    /// reclaims them through `returnTo`. Never called with a `sessions`
-    /// guard held: it awaits.
+    /// Closes a relay; its spaces go back to main and their shells keep
+    /// running, so the monitor lists them and any device can bring a space
+    /// back. Never called with a `sessions` guard held: it awaits.
     pub async fn retire(&self, label: &str) {
         retire_label(self.host.clone(), label).await;
     }
@@ -566,8 +564,8 @@ impl SessionManager {
         retire_labels(self.host.clone(), labels, discard).await;
     }
 
-    /// A revoked device's shells are parked and then closed, not kept: only
-    /// a headless host does this, so only there is there anything to discard.
+    /// A revoked device's shells are closed, not kept: only a headless host
+    /// does this, since nobody at the machine could close them.
     fn discard_label(&self, device_id: &str) -> Option<String> {
         self.host
             .closes_revoked_shells()
@@ -587,8 +585,8 @@ impl SessionManager {
         });
     }
 
-    /// Removes and returns the expired sessions' labels; the caller rescues
-    /// and closes them, because a sweep must not await.
+    /// Removes and returns the expired sessions' labels; the caller retires
+    /// them, because a sweep must not await.
     pub fn sweep_expired(&self, now: Instant) -> Vec<String> {
         let labels: Vec<String> = {
             let mut guard = self.sessions.lock().unwrap();
@@ -627,7 +625,7 @@ impl SessionManager {
     }
 }
 
-/// Rescues one relay label's terminals into `main`, then closes its relay.
+/// Closes one relay label; main shows its spaces from now on.
 async fn retire_label(host: Arc<dyn RelayHost>, label: &str) {
     host.close_relay(label);
     host.release_relay(label);
@@ -722,7 +720,7 @@ mod tests {
     struct FakeHost {
         opened: Mutex<Vec<String>>,
         closed: Mutex<Vec<String>>,
-        rescued: Mutex<Vec<String>>,
+        released: Mutex<Vec<String>>,
         discarded: Mutex<Vec<String>>,
         events: Mutex<Vec<String>>,
         headless: bool,
@@ -747,7 +745,7 @@ mod tests {
         }
 
         fn release_relay(&self, label: &str) {
-            self.rescued.lock().unwrap().push(label.to_string());
+            self.released.lock().unwrap().push(label.to_string());
             self.note(format!("release:{label}"));
         }
 
@@ -1008,8 +1006,8 @@ mod tests {
             ]
         );
 
-        // With no live session left, a later revoke still closes the set an
-        // earlier disconnect parked.
+        // With no live session left, a later revoke still closes the shells
+        // the device's last page held.
         mgr.close_for_device("dev-a");
         wait_for_events(&host, 5).await;
         assert_eq!(
@@ -1049,7 +1047,7 @@ mod tests {
         sweep_and_retire(&mgr, future).await;
         assert!(mgr.lookup(&s0.id, "dev-a").is_some());
         assert!(mgr.lookup(&s1.id, "dev-b").is_none());
-        assert_eq!(host.rescued.lock().unwrap().as_slice(), &["remote-dev-b"]);
+        assert_eq!(host.released.lock().unwrap().as_slice(), &["remote-dev-b"]);
 
         // Disconnecting and sweeping after 60s closes s0.
         mgr.unsubscribe(&s0.id);
@@ -1074,6 +1072,6 @@ mod tests {
             host.closed.lock().unwrap().as_slice(),
             &["remote-dev-b", "remote-dev-a", "remote-dev-c", "remote-dev-d"]
         );
-        assert_eq!(host.rescued.lock().unwrap().as_slice(), host.closed.lock().unwrap().as_slice());
+        assert_eq!(host.released.lock().unwrap().as_slice(), host.closed.lock().unwrap().as_slice());
     }
 }

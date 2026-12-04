@@ -63,8 +63,6 @@ export type PlanInput = {
   activeTabId: number | null;
   /** Tab ids the window shows in its other spaces. */
   localElsewhere: ReadonlySet<number>;
-  /** Tabs this window handed to another one: not closed, not re-added. */
-  departed: ReadonlySet<number>;
   /** Tabs the store refused once; left alone rather than retried forever. */
   skip: ReadonlySet<number>;
   /** The space the store holds a tab in, if any. */
@@ -344,17 +342,17 @@ function tabOp(base: StoredTab, local: StoredTab): TabOp | null {
  * for the next plan, so the plan never has to predict the store's result.
  */
 export function planNextOp(input: PlanInput): PlannedOp | null {
-  const { spaceId, base, departed, skip } = input;
+  const { spaceId, base, skip } = input;
   const own = (op: TabOp): PlannedOp => ({ spaceId, op });
   const local = input.local.filter((t) => !skip.has(t.id));
   const localIds = new Set(local.map((t) => t.id));
   const baseTabs = base.tabs.filter((t) => !skip.has(t.id));
 
   // 1. What the window no longer shows. A tab another of this window's spaces
-  // shows is being moved, and one handed to another window is that window's.
+  // shows is being moved.
   for (const b of baseTabs) {
     if (localIds.has(b.id)) continue;
-    if (input.localElsewhere.has(b.id) || departed.has(b.id)) continue;
+    if (input.localElsewhere.has(b.id)) continue;
     return own({ op: "close", tab_id: b.id });
   }
 
@@ -416,6 +414,8 @@ export type Projected = {
   activeId: number;
   /** Leaves whose terminals the window must dispose. */
   disposeLeafIds: number[];
+  /** Leaves of tabs that moved to a space shown elsewhere: drop the view only. */
+  releaseLeafIds: number[];
 };
 
 function leafNodesOf(
@@ -597,14 +597,14 @@ export function projectStoreChange(input: {
   allocId: () => number;
   /** Whether the store holds a tab id in any space after the change. */
   storeHas: (tabId: number) => boolean;
-  departed: ReadonlySet<number>;
   activeId: number;
 }): Projected | null {
-  const { tabs, spaceId, before, after, allocId, departed } = input;
+  const { tabs, spaceId, before, after, allocId } = input;
   const beforeById = new Map(before.tabs.map((t) => [t.id, t]));
   const afterById = new Map(after.tabs.map((t) => [t.id, t]));
   const localById = new Map(tabs.map((t) => [t.id, t]));
   const dispose: number[] = [];
+  const release: number[] = [];
   let changed = false;
 
   // Dropped by the store, and still shown here in this space.
@@ -614,8 +614,9 @@ export function projectStoreChange(input: {
     const mine = localById.get(b.id);
     if (!mine || mine.spaceId !== spaceId) continue;
     drop.add(b.id);
-    if (!input.storeHas(b.id) && mine.kind === "terminal") {
-      dispose.push(...leafNodesOf(mine.paneTree).map((l) => l.id));
+    if (mine.kind === "terminal") {
+      const leaves = leafNodesOf(mine.paneTree).map((l) => l.id);
+      (input.storeHas(b.id) ? release : dispose).push(...leaves);
     }
   }
 
@@ -645,8 +646,7 @@ export function projectStoreChange(input: {
   // Added by the store, and not shown here: a tab another view opened.
   const added: StoredTab[] = [];
   for (const a of after.tabs) {
-    if (beforeById.has(a.id) || localById.has(a.id) || departed.has(a.id))
-      continue;
+    if (beforeById.has(a.id) || localById.has(a.id)) continue;
     added.push(a);
   }
   const hydrated = hydrateTabs(added, spaceId, allocId);
@@ -670,5 +670,10 @@ export function projectStoreChange(input: {
       out[0]?.id ??
       activeId;
   }
-  return { tabs: out, activeId, disposeLeafIds: dispose };
+  return {
+    tabs: out,
+    activeId,
+    disposeLeafIds: dispose,
+    releaseLeafIds: release,
+  };
 }

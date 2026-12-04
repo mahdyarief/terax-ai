@@ -111,7 +111,7 @@ export function useSpacesBoot({
             env: parseWorkspaceScopeKey(
               usePreferencesStore.getState().defaultWorkspaceEnv,
             ),
-            hostWindowLabel: windowLabel || "main",
+            view: windowLabel || "main",
             createdAt: Date.now(),
             updatedAt: Date.now(),
           };

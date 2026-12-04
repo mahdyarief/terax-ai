@@ -22,7 +22,7 @@ import type { TerminalGpuTheme } from "@/modules/terminal/ghostty/gpu/terminalVi
 import {
   applyReplayEvents,
   type PtyReplayPayload,
-} from "@/modules/terminal/lib/ptyHandoff";
+} from "@/modules/terminal/lib/ptyView";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";

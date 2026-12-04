@@ -139,8 +139,13 @@ impl Document {
                 continue;
             };
             // Where a space is shown is decided by `set_view` alone: a window's
-            // copy of the list may predate the last move.
-            if let (Some(view), Some(object)) = (stored.get(&id), space.as_object_mut()) {
+            // copy of the list may predate the last move. A new space keeps the
+            // view it was created with, under both names.
+            let view = match stored.get(&id) {
+                Some(view) => view.clone(),
+                None => view_field(space).map(str::to_string),
+            };
+            if let Some(object) = space.as_object_mut() {
                 write_view(object, view.as_deref().unwrap_or(MAIN_VIEW));
             }
             dirty.insert(id);
@@ -1125,6 +1130,15 @@ mod tests {
         assert_eq!(doc.reset_views_of("space-s1"), vec!["s1".to_string()]);
         assert_eq!(doc.window_of("s1"), "main");
         assert_eq!(doc.window_of("s2"), "relay-x");
+    }
+
+    #[test]
+    fn a_new_space_s_view_is_written_under_both_names() {
+        let mut doc = Document::default();
+        doc.set_spaces(vec![serde_json::json!({ "id": "s1", "name": "a", "view": "remote-x" })]);
+        let space = &doc.spaces()[0];
+        assert_eq!(space.get("view").and_then(Value::as_str), Some("remote-x"));
+        assert_eq!(space.get("hostWindowLabel").and_then(Value::as_str), Some("remote-x"));
     }
 
     #[test]

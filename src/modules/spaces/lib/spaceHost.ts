@@ -1,4 +1,4 @@
-import { isRemoteWindowLabel } from "./handoff";
+import { isRemoteWindowLabel } from "./windows";
 
 /**
  * Where a space is open, as the end of "<space> is open …": a browser session's window

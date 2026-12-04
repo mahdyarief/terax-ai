@@ -56,7 +56,6 @@ function plan(over: Partial<PlanInput> & Pick<PlanInput, "base" | "local">) {
     spaceId: "s1",
     activeTabId: null,
     localElsewhere: new Set(),
-    departed: new Set(),
     skip: new Set(),
     storeSpaceOf: () => null,
     ...over,
@@ -91,7 +90,7 @@ describe("planNextOp", () => {
     });
   });
 
-  it("closes what the window closed, but not a tab it moved or handed off", () => {
+  it("closes what the window closed, but not a tab it moved", () => {
     const base = state([term(1), term(2), term(3)]);
     expect(plan({ base, local: stored([term(1), term(3)]) })?.op).toEqual({
       op: "close",
@@ -103,9 +102,6 @@ describe("planNextOp", () => {
         local: stored([term(1), term(3)]),
         localElsewhere: new Set([2]),
       }),
-    ).toBeNull();
-    expect(
-      plan({ base, local: stored([term(1), term(3)]), departed: new Set([2]) }),
     ).toBeNull();
   });
 
@@ -274,7 +270,6 @@ describe("projectStoreChange", () => {
       after,
       allocId: counter(),
       storeHas: over.storeHas ?? (() => false),
-      departed: new Set(),
       activeId: over.activeId ?? tabs[0].id,
     });
 

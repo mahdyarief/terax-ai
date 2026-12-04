@@ -6,8 +6,8 @@ import { restoreHostedTabs, spacesForWindow } from "./useSpacesBoot";
 describe("spacesForWindow", () => {
   it("boot only hydrates spaces hosted by this window", () => {
     const spaces = [
-      { id: "a", hostWindowLabel: "main" },
-      { id: "b", hostWindowLabel: "space-b" },
+      { id: "a", view: "main" },
+      { id: "b", view: "space-b" },
     ] as any;
     const hosted = spacesForWindow(spaces, "space-b");
     expect(hosted.map((s) => s.id)).toEqual(["b"]);
@@ -36,8 +36,8 @@ describe("restoreHostedTabs", () => {
   it("a_reloaded_page_views_the_spaces_it_had", () => {
     setLivePtyInstance("run-1");
     const spaces = [
-      { id: "a", hostWindowLabel: "remote-x" },
-      { id: "b", hostWindowLabel: "main" },
+      { id: "a", view: "remote-x" },
+      { id: "b", view: "main" },
     ] as SpaceMeta[];
     const states = new Map([
       ["a", shellTab(7, "run-1")],
@@ -57,7 +57,7 @@ describe("restoreHostedTabs", () => {
 
   it("a_space_is_rendered_once_from_the_store", () => {
     setLivePtyInstance("run-1");
-    const spaces = [{ id: "a", hostWindowLabel: "remote-x" }] as SpaceMeta[];
+    const spaces = [{ id: "a", view: "remote-x" }] as SpaceMeta[];
     const states = new Map([["a", shellTab(7, "run-1")]]);
     expect(restoreHostedTabs(spaces, states, "main", alloc()).restored).toEqual(
       [],
@@ -71,7 +71,7 @@ describe("restoreHostedTabs", () => {
     const states = new Map([["b", shellTab(9, "old-run")]]);
     // The move set the view before the window opened: it restores the tabs.
     const moved = restoreHostedTabs(
-      [{ id: "b", hostWindowLabel: "space-b" }] as SpaceMeta[],
+      [{ id: "b", view: "space-b" }] as SpaceMeta[],
       states,
       "space-b",
       alloc(),
@@ -82,7 +82,7 @@ describe("restoreHostedTabs", () => {
     expect(leafOf(moved.restored[0]).ptyAttachment).toBeUndefined();
     // Its label alone claims nothing: the store says who shows a space.
     const notMoved = restoreHostedTabs(
-      [{ id: "b", hostWindowLabel: "main" }] as SpaceMeta[],
+      [{ id: "b", view: "main" }] as SpaceMeta[],
       states,
       "space-b",
       alloc(),

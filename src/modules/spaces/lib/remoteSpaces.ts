@@ -1,4 +1,4 @@
-export { isHomeWindow, isRemoteWindowLabel } from "./handoff";
+export { isHomeWindow, isRemoteWindowLabel } from "./windows";
 import type { SpaceMeta } from "./store";
 import { selectHostedSpaces } from "./useSpaces";
 
@@ -31,7 +31,7 @@ export function planRemoteSpaces(
     return { kind: "none" };
   if (headless) {
     const fromMain = spaces
-      .filter((s) => (s.hostWindowLabel ?? "main") === "main")
+      .filter((s) => (s.view ?? "main") === "main")
       .map((s) => s.id);
     if (fromMain.length > 0) return { kind: "take", spaceIds: fromMain };
   }
@@ -54,8 +54,7 @@ export function createRemoteSpacesPlanner(input: RemoteSpacesInput): {
     plan(spaces) {
       for (const id of requested) {
         const space = spaces.find((candidate) => candidate.id === id);
-        const hostedHere =
-          (space?.hostWindowLabel ?? "main") === input.windowLabel;
+        const hostedHere = (space?.view ?? "main") === input.windowLabel;
         if (!space || hostedHere) {
           requested.delete(id);
         }

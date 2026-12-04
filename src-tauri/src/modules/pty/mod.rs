@@ -4,7 +4,7 @@ mod da_filter;
 pub(crate) mod facts;
 mod foreground;
 mod gate;
-mod handoff;
+mod view;
 pub(crate) mod hub;
 mod output;
 pub mod paste_image;
@@ -23,12 +23,11 @@ mod wire;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use base64::Engine;
 use serde::Serialize;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use portable_pty::PtySize;
 use tauri::Manager;
@@ -39,7 +38,6 @@ use attachment::{AttachToken, LeaseEpoch};
 use hub::{Command, Hub};
 pub use presentation::PresentationClass;
 pub use protocol::stream_protocol;
-pub(crate) use handoff::Frozen;
 pub(crate) use replay::{ReplayError, ReplayEvent};
 pub(crate) use session::{ReplaySnapshot, Session};
 pub(crate) use terminal_colors::TerminalColors;
@@ -54,24 +52,6 @@ pub struct PaneTarget {
     pub pty_id: u32,
     pub host: Arc<str>,
     pub link: Arc<agent_detect::AgentLink>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PtyHandoffCheckpoint {
-    pty_id: u32,
-    checkpoint: String,
-    cols: u16,
-    rows: u16,
-    attach_token: String,
-}
-
-#[derive(Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PtyLeaseAck {
-    pub pty_id: u32,
-    pub attach_token: String,
-    pub lease_epoch: String,
 }
 
 #[derive(Serialize)]
@@ -95,32 +75,7 @@ pub struct PtyReplayPayload {
     events: Vec<PtyReplayEvent>,
 }
 
-/// Decimals cross IPC as strings so a token or epoch above 2^53 keeps every
-/// digit; a JS number would silently round it and break the lease check.
-fn parse_handoff(value: &str) -> Result<u64, String> {
-    value
-        .parse()
-        .map_err(|_| format!("invalid handoff id: {value}"))
-}
-
-fn parse_leases(leases: &[PtyLeaseAck]) -> Result<Vec<(u32, u64, u64)>, String> {
-    leases
-        .iter()
-        .map(|lease| {
-            let token = lease
-                .attach_token
-                .parse()
-                .map_err(|_| format!("invalid attach token for terminal {}", lease.pty_id))?;
-            let epoch = lease
-                .lease_epoch
-                .parse()
-                .map_err(|_| format!("invalid lease epoch for terminal {}", lease.pty_id))?;
-            Ok((lease.pty_id, token, epoch))
-        })
-        .collect()
-}
-
-fn to_replay_payload(replay: handoff::Replay) -> PtyReplayPayload {
+fn to_replay_payload(replay: view::Replay) -> PtyReplayPayload {
     PtyReplayPayload {
         pty_id: replay.pty_id,
         cols: replay.cols,
@@ -157,9 +112,6 @@ pub struct PtyState {
     /// Unique per process: PTY ids restart at 1 on every launch, so a saved
     /// layout may only reclaim a shell when its recorded instance matches.
     instance_id: u64,
-    /// Steps of live handoffs in flight, so the commit can log where the
-    /// milliseconds went. Removed at commit and rollback.
-    handoffs: Mutex<HashMap<u64, HandoffTiming>>,
     /// Bumped when a shell's title, cwd or agent state changes, so the
     /// monitor's tab list can follow without a window publishing it.
     facts: tokio::sync::watch::Sender<u64>,
@@ -167,31 +119,6 @@ pub struct PtyState {
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
-}
-
-/// One live handoff's wall-clock steps. `attached_at` is when the target's
-/// `pty_attach` started, so the gap after `detached_at` is the move itself.
-#[derive(Default)]
-struct HandoffTiming {
-    prepare: Option<Duration>,
-    detach: Option<Duration>,
-    attach: Option<Duration>,
-    detached_at: Option<Instant>,
-    attached_at: Option<Instant>,
-    attached_ended_at: Option<Instant>,
-}
-
-const HANDOFF_TIMING_CAP: usize = 64;
-
-fn with_timing(state: &PtyState, handoff: u64, update: impl FnOnce(&mut HandoffTiming)) {
-    let mut map = state.handoffs.lock().unwrap();
-    if map.len() >= HANDOFF_TIMING_CAP && !map.contains_key(&handoff) {
-        // A page that died mid-move never commits; keep the map bounded.
-        if let Some(oldest) = map.keys().next().copied() {
-            map.remove(&oldest);
-        }
-    }
-    update(map.entry(handoff).or_default());
 }
 
 impl Default for PtyState {
@@ -202,7 +129,6 @@ impl Default for PtyState {
             next_id: AtomicU32::new(1),
             next_token: AtomicU64::new(1),
             instance_id: random_instance_id(),
-            handoffs: Mutex::new(HashMap::new()),
             facts,
             _facts_keepalive: facts_keepalive,
             hub: Hub::new(),
@@ -645,44 +571,29 @@ pub fn pty_close(
     state: tauri::State<PtyState>,
     webview: tauri::Webview,
     id: u32,
-    handoff_id: Option<String>,
 ) -> Result<(), String> {
-    let handoff = handoff_id.as_deref().map(parse_handoff).transpose()?;
-    close_session(&state, id, Some(webview.label()), handoff)
-}
-
-/// A terminal moving between windows belongs to its handoff transaction, not
-/// to whichever view last showed it. Closing it then is only allowed for that
-/// transaction (its abort path); a stray close from the source window's view
-/// teardown would otherwise kill the process mid-move.
-fn close_allowed(
-    session: &Session,
-    label: Option<&str>,
-    handoff: Option<attachment::HandoffId>,
-) -> bool {
-    session.attachment.read().unwrap().closable_by(label, handoff)
+    close_session(&state, id, Some(webview.label()))
 }
 
 /// A view outside any window (the monitor) closed a tab. The shells go with
 /// the tab whoever shows them, so the same close path runs here.
 pub(crate) fn close_from_view(state: &PtyState, id: u32) -> Result<(), String> {
-    close_session(state, id, None, None)
+    close_session(state, id, None)
 }
 
 fn close_session(
     state: &PtyState,
     id: u32,
     label: Option<&str>,
-    handoff: Option<attachment::HandoffId>,
 ) -> Result<(), String> {
     let allowed = state
         .sessions
         .read()
         .unwrap()
         .get(&id)
-        .map(|session| close_allowed(session, label, handoff));
+        .map(|session| session.attachment.read().unwrap().closable_by(label));
     if allowed == Some(false) {
-        log::warn!("pty_close refused id={id} by={label:?}: another view holds it or it is moving");
+        log::warn!("pty_close refused id={id} by={label:?}: another view holds it");
         return Err(format!("terminal {id} is shown by another window"));
     }
     // Detached drop: on Windows `ClosePseudoConsole` can block until conhost
@@ -760,88 +671,6 @@ pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Opens (or reopens) this webview's output stream and returns the secret
-/// that authorizes its `terax-pty` requests. Only the page's own frame can
-/// invoke commands, so other frames and origins cannot read terminal output
-/// even though the custom protocol is reachable from any frame. Reopening
-/// supersedes the previous stream and detaches its terminals.
-#[tauri::command]
-pub async fn pty_prepare_handoff(
-    state: tauri::State<'_, PtyState>,
-    webview: tauri::Webview,
-    handoff_id: String,
-    ids: Vec<u32>,
-    to: String,
-) -> Result<Vec<PtyHandoffCheckpoint>, String> {
-    let handoff_id = parse_handoff(&handoff_id)?;
-    let started = Instant::now();
-    let checkpoints = handoff::handoff_prepare(&state, handoff_id, &ids, webview.label(), &to)
-        .inspect_err(|e| {
-            log::warn!(
-                "handoff prepare failed id={handoff_id} from={} to={to} pty_ids={ids:?}: {e}",
-                webview.label()
-            )
-        })?;
-    with_timing(&state, handoff_id, |timing| {
-        timing.prepare = Some(started.elapsed());
-    });
-    log::debug!(
-        "handoff prepare id={} from={} to={} pty_ids={:?} checkpoints={}",
-        handoff_id,
-        webview.label(),
-        to,
-        ids,
-        checkpoints.len()
-    );
-    Ok(checkpoints
-        .iter()
-        .map(to_checkpoint_payload)
-        .collect())
-}
-
-pub(crate) fn to_checkpoint_payload(frozen: &Frozen) -> PtyHandoffCheckpoint {
-    PtyHandoffCheckpoint {
-        pty_id: frozen.pty_id,
-        checkpoint: frozen.checkpoint.to_string(),
-        cols: frozen.cols,
-        rows: frozen.rows,
-        attach_token: frozen.token.to_string(),
-    }
-}
-
-#[tauri::command]
-pub async fn pty_detach(
-    state: tauri::State<'_, PtyState>,
-    webview: tauri::Webview,
-    handoff_id: String,
-    ids: Vec<u32>,
-) -> Result<(), String> {
-    let handoff_id = parse_handoff(&handoff_id)?;
-    let started = Instant::now();
-    let result = handoff::handoff_detach(&state, handoff_id, &ids, webview.label());
-    if result.is_ok() {
-        let elapsed = started.elapsed();
-        with_timing(&state, handoff_id, |timing| {
-            timing.detach = Some(elapsed);
-            timing.detached_at = Some(Instant::now());
-        });
-    }
-    if let Err(e) = &result {
-        log::warn!(
-            "handoff detach failed id={handoff_id} from={} pty_ids={ids:?}: {e}",
-            webview.label()
-        );
-    }
-    log::debug!(
-        "handoff detach id={} from={} pty_ids={:?} result={:?}",
-        handoff_id,
-        webview.label(),
-        ids,
-        result.as_ref().map(|_| ()).map_err(|e| e.as_str())
-    );
-    result
-}
-
 /// Rebuilds a terminal whose output delivery failed (bytes lost in transit,
 /// a refused acknowledgement) without restarting its shell: returns the
 /// retained history and rebases the output stream right after it, the same
@@ -879,13 +708,13 @@ pub async fn pty_resync(
     if !held.await.unwrap_or(false) {
         return Err("pty_resync: this terminal's stream is not served here".to_string());
     }
-    let (events, stream_offset) = session.snapshot_for_handoff().map_err(|error| {
+    let (events, stream_offset) = session.snapshot_history().map_err(|error| {
         log::warn!("pty_resync id={id} failed: {error:?}");
         "terminal history is unavailable; reopen this terminal".to_string()
     })?;
     let (cols, rows) = session.size();
     log::info!("pty_resync id={id} offset={stream_offset}");
-    Ok(to_replay_payload(handoff::Replay {
+    Ok(to_replay_payload(view::Replay {
         pty_id: id,
         cols,
         rows,
@@ -918,19 +747,12 @@ pub(crate) async fn view_ptys(
     ids: &[u32],
 ) -> Result<Vec<PtyReplayPayload>, String> {
     let label: Arc<str> = Arc::from(label);
-    // Validate and take the leases first, all or nothing.
-    let targets = {
-        let sessions = state.sessions.read().unwrap();
-        ids.iter()
-            .map(|id| sessions.get(id).cloned().ok_or_else(|| format!("no terminal {id}")))
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    if let Some((id, _)) = ids
-        .iter()
-        .zip(&targets)
-        .find(|(_, session)| session.attachment_phase() != attachment::AttachmentPhase::Attached)
+    // All or nothing: every terminal must exist before any is rebound.
     {
-        return Err(format!("terminal {id} is being moved"));
+        let sessions = state.sessions.read().unwrap();
+        if let Some(id) = ids.iter().find(|id| !sessions.contains_key(id)) {
+            return Err(format!("no terminal {id}"));
+        }
     }
     // Hold delivery to the new label before the snapshot rebases the stream,
     // as `pty_resync` does: no byte past the rebase may reach an old receiver.
@@ -951,7 +773,7 @@ pub(crate) async fn view_ptys(
             return Err(format!("terminal {id} has no output stream"));
         }
     }
-    let replays = handoff::handoff_view(state, ids, &label)?;
+    let replays = view::view_in(state, ids, &label)?;
     log::info!("pty_view by={label} pty_ids={ids:?}");
     Ok(replays.into_iter().map(to_replay_payload).collect())
 }
@@ -964,179 +786,6 @@ pub fn pty_view_drop(state: tauri::State<'_, PtyState>, webview: tauri::Webview,
         label: Arc::from(webview.label()),
         ids,
     });
-}
-
-#[tauri::command]
-pub async fn pty_attach(
-    state: tauri::State<'_, PtyState>,
-    webview: tauri::Webview,
-    handoff_id: String,
-    ids: Vec<u32>,
-) -> Result<Vec<PtyReplayPayload>, String> {
-    let handoff_id = parse_handoff(&handoff_id)?;
-    let started = Instant::now();
-    with_timing(&state, handoff_id, |timing| {
-        timing.attached_at = Some(started);
-    });
-    let replays =
-        handoff::handoff_attach(&state, handoff_id, &ids, webview.label()).inspect_err(|e| {
-            log::warn!(
-                "handoff attach failed id={handoff_id} to={} pty_ids={ids:?}: {e}",
-                webview.label()
-            )
-        })?;
-    let elapsed = started.elapsed();
-    with_timing(&state, handoff_id, |timing| {
-        timing.attach = Some(elapsed);
-        timing.attached_ended_at = Some(Instant::now());
-    });
-    log::debug!(
-        "handoff attach id={} to={} pty_ids={:?} replays={}",
-        handoff_id,
-        webview.label(),
-        ids,
-        replays.len()
-    );
-    for id in &ids {
-        state.hub.submit(Command::RebindEntry {
-            id: *id,
-            label: Arc::from(webview.label()),
-        });
-    }
-    Ok(replays.into_iter().map(to_replay_payload).collect())
-}
-
-#[tauri::command]
-pub async fn pty_commit_handoff(
-    state: tauri::State<'_, PtyState>,
-    webview: tauri::Webview,
-    handoff_id: String,
-    leases: Vec<PtyLeaseAck>,
-) -> Result<(), String> {
-    let handoff_id = parse_handoff(&handoff_id)?;
-    let leases = parse_leases(&leases)?;
-    for (id, _, _) in &leases {
-        let session = state
-            .sessions
-            .read()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| format!("no terminal {id}"))?;
-        // The source window drives the transaction and commits it after the
-        // target attached, by which point the host is already the target.
-        let caller_owns = {
-            let attachment = session.attachment.read().unwrap();
-            &*attachment.host() == webview.label()
-                || (attachment.handoff_id() == Some(handoff_id)
-                    && attachment.handoff_from().as_deref() == Some(webview.label()))
-        };
-        if !caller_owns {
-            log::warn!(
-                "handoff commit refused id={handoff_id} by={} pty={id}: host is {}",
-                webview.label(),
-                session.host()
-            );
-            return Err(format!("terminal {id} is not attached to this window"));
-        }
-    }
-    log::debug!(
-        "handoff commit id={} by={} leases={:?}",
-        handoff_id,
-        webview.label(),
-        leases.iter().map(|(id, _, _)| *id).collect::<Vec<_>>()
-    );
-    let started = Instant::now();
-    let result = handoff::handoff_commit(&state, handoff_id, &leases)
-        .inspect_err(|e| log::warn!("handoff commit failed id={handoff_id}: {e}"));
-    if result.is_ok() {
-        log_handoff_timing(&state, handoff_id, started);
-    }
-    result
-}
-
-/// One line per live handoff, written by the commit: where a person waits is
-/// the move between detach and attach, which no single call can see.
-fn log_handoff_timing(state: &PtyState, handoff: u64, commit_started: Instant) {
-    let Some(timing) = state.handoffs.lock().unwrap().remove(&handoff) else {
-        return;
-    };
-    // Only a source-driven move has a prepare step; a rescue attach is timed
-    // by its step lines instead.
-    let Some(prepare) = timing.prepare else {
-        return;
-    };
-    let ms = |value: Option<Duration>| value.map(|value| value.as_millis()).unwrap_or(0);
-    let moved = timing
-        .detached_at
-        .zip(timing.attached_at)
-        .map(|(detached, attached)| attached.saturating_duration_since(detached));
-    let ack = timing
-        .attached_ended_at
-        .map(|ended| commit_started.saturating_duration_since(ended));
-    log::info!(
-        "handoff timing id={handoff} prepare={}ms detach={}ms moved={}ms attach={}ms ack={}ms commit={}ms",
-        ms(Some(prepare)),
-        ms(timing.detach),
-        ms(moved),
-        ms(timing.attach),
-        ms(ack),
-        ms(Some(commit_started.elapsed())),
-    );
-}
-
-#[tauri::command]
-pub async fn pty_rollback_handoff(
-    state: tauri::State<'_, PtyState>,
-    webview: tauri::Webview,
-    handoff_id: String,
-    ids: Vec<u32>,
-) -> Result<Vec<PtyReplayPayload>, String> {
-    let handoff_id = parse_handoff(&handoff_id)?;
-    for id in &ids {
-        let session = state
-            .sessions
-            .read()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| format!("no terminal {id}"))?;
-        if session.host().as_ref() != webview.label()
-            && session.attachment.read().unwrap().handoff_id() != Some(handoff_id)
-        {
-            log::warn!(
-                "handoff rollback refused id={handoff_id} by={} pty={id}: host is {}",
-                webview.label(),
-                session.host()
-            );
-            return Err(format!("terminal {id} does not belong to this handoff"));
-        }
-    }
-    log::warn!(
-        "handoff rollback id={} by={} pty_ids={:?}",
-        handoff_id,
-        webview.label(),
-        ids
-    );
-    let replays = handoff::handoff_rollback(&state, handoff_id, &ids).inspect_err(|e| {
-        log::warn!("handoff rollback failed id={handoff_id} pty_ids={ids:?}: {e}")
-    })?;
-    state.handoffs.lock().unwrap().remove(&handoff_id);
-    for id in &ids {
-        let host = state
-            .sessions
-            .read()
-            .unwrap()
-            .get(id)
-            .map(|session| session.host());
-        if let Some(host) = host {
-            state.hub.submit(Command::RebindEntry {
-                id: *id,
-                label: host,
-            });
-        }
-    }
-    Ok(replays.into_iter().map(to_replay_payload).collect())
 }
 
 #[tauri::command]
@@ -1337,30 +986,13 @@ mod tests {
     }
 
     #[test]
-    fn closing_a_terminal_mid_handoff_needs_its_handoff_id() {
-        let state = Arc::new(PtyState::default());
-        let _session = open(&state, 1, "main");
-        handoff::handoff_prepare(&state, 7, &[1], "main", "space-a").expect("prepare");
-        handoff::handoff_detach(&state, 7, &[1], "main").expect("detach");
-
-        // The source view tearing down must not kill the moving process.
-        assert!(close_session(&state, 1, None, None).is_err());
-        assert!(close_session(&state, 1, None, Some(8)).is_err());
-        assert!(state.sessions.read().unwrap().contains_key(&1));
-
-        // The owning transaction may still abort and close it.
-        close_session(&state, 1, None, Some(7)).expect("close by owning handoff");
-        assert!(!state.sessions.read().unwrap().contains_key(&1));
-    }
-
-    #[test]
     fn closing_an_attached_terminal_is_unconditional() {
         let state = Arc::new(PtyState::default());
         let _session = open(&state, 1, "main");
-        close_session(&state, 1, None, None).expect("close");
+        close_session(&state, 1, None).expect("close");
         assert!(!state.sessions.read().unwrap().contains_key(&1));
         // Unknown ids stay a no-op.
-        close_session(&state, 99, None, None).expect("unknown id");
+        close_session(&state, 99, None).expect("unknown id");
     }
 
     #[test]

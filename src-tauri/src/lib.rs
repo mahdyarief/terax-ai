@@ -123,7 +123,7 @@ const SPACE_WINDOW_PREFIX: &str = "space-";
 const REMOTE_WINDOW_PREFIX: &str = "remote-";
 
 /// Set when main's window is gone and the session is ending. A space window
-/// destroyed after that point must not rescue its shells into a dying window.
+/// destroyed after that point ends its shells instead of leaving them to main.
 static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn is_remote_relay_label(label: &str) -> bool {
@@ -397,7 +397,7 @@ pub fn run() {
                 modules::web_remote::set_headless(true);
                 // Nobody is at this machine, but main must stay mapped: WebKit
                 // suspends a hidden webview's process, and then main never
-                // answers a rescue or a handoff (App -> Monitor rolls back).
+                // views the spaces a browser leaves to it.
                 // Showing it natively also removes the race with the page's
                 // own show, which could otherwise run before this setup and be
                 // hidden again here.
@@ -523,14 +523,9 @@ pub fn run() {
             pty::pty_open,
             pty::pty_write,
             pty::pty_stream_open,
-            pty::pty_prepare_handoff,
-            pty::pty_detach,
-            pty::pty_attach,
             pty::pty_view,
             pty::pty_view_drop,
             pty::pty_resync,
-            pty::pty_commit_handoff,
-            pty::pty_rollback_handoff,
             pty::pty_set_presentation,
             pty::pty_set_colors,
             pty::pty_diagnostics,

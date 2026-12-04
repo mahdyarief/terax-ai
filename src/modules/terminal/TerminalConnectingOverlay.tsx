@@ -13,7 +13,7 @@ type Props = {
 
 /**
  * Covers a terminal pane whose PTY has not been attached yet — a cold start, a
- * space being rescued or reclaimed, or a resync. Without it the pane is a
+ * shell being viewed, or a resync. Without it the pane is a
  * blank canvas: nothing says "wait" and typing disappears.
  */
 export function TerminalConnectingOverlay({

@@ -43,7 +43,7 @@ import {
   isRemoteWindowLabel,
   isSpaceWindow,
   visibleSpacesForWindow,
-} from "./lib/handoff";
+} from "./lib/windows";
 import { accentFor } from "./lib/spaceColor";
 import { describeSpaceHost } from "./lib/spaceHost";
 import { useSpaceTransfers } from "./lib/spaceTransfers";
@@ -457,7 +457,7 @@ export function SpaceSwitcher({
                 onToggle={() => toggleExpand(sp.id)}
                 onSwitch={() => {
                   onOpenChange(false);
-                  const host = sp.hostWindowLabel ?? "main";
+                  const host = sp.view ?? "main";
                   // Its tabs live in that window: switching here would show an
                   // empty space that only looks switched. Say where, and ask.
                   if (host !== windowLabel) {
@@ -620,7 +620,7 @@ function SpaceRow({
   onJumpTab,
   onCloseTab,
 }: SpaceRowProps) {
-  const host = space.hostWindowLabel ?? "main";
+  const host = space.view ?? "main";
   const hostedHere = host === windowLabel;
   const transfer = useSpaceTransfers((s) => s.pending[space.id]);
   const isDragging = dragging?.kind === "space" && dragging.id === space.id;

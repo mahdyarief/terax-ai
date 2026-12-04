@@ -112,10 +112,6 @@ impl Session {
             .authorizes(host, token, epoch)
     }
 
-    pub(super) fn attachment_phase(&self) -> super::attachment::AttachmentPhase {
-        self.attachment.read().unwrap().phase()
-    }
-
     pub(super) fn replace_attachment(&self, attachment: Attachment) {
         *self.attachment.write().unwrap() = attachment;
     }
@@ -256,7 +252,7 @@ impl Session {
     /// a window that rebuilds this terminal from scratch. The output queue is
     /// rebased to that offset under the replay lock, so nothing the snapshot
     /// holds is delivered again and nothing after it is lost.
-    pub(super) fn snapshot_for_handoff(
+    pub(super) fn snapshot_history(
         &self,
     ) -> Result<(Vec<super::replay::ReplayEvent>, u64), super::replay::ReplayError> {
         let replay = self.replay.lock().unwrap();
@@ -264,14 +260,6 @@ impl Session {
         let offset = replay.output_bytes();
         self.output.rebase(offset);
         Ok((events, offset))
-    }
-
-    pub(super) fn stream_offset(&self) -> u64 {
-        self.output.stream_offset()
-    }
-
-    pub(super) fn checkpoint(&self) -> Result<u64, super::replay::ReplayError> {
-        Ok(self.replay.lock().unwrap().sequence())
     }
 
     pub(super) fn size(&self) -> (u16, u16) {

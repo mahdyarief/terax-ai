@@ -1,4 +1,4 @@
-import type { PtyAttachmentRef } from "./ptyHandoff";
+import type { PtyAttachmentRef } from "./ptyView";
 
 export type PaneId = number;
 

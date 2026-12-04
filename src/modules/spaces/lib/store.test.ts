@@ -7,6 +7,7 @@ import {
   migrateSpaceMeta,
   saveActiveId,
   saveActiveIdForWindow,
+  type SpaceMeta,
   saveSpacesList,
 } from "./store";
 
@@ -15,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);
 
 describe("migrateSpaceMeta", () => {
-  it("defaults missing hostWindowLabel to main", () => {
+  it("defaults missing view to main", () => {
     const migrated = migrateSpaceMeta({
       id: "default",
       name: "Default",
@@ -24,10 +25,23 @@ describe("migrateSpaceMeta", () => {
       createdAt: 1,
       updatedAt: 1,
     } as any);
-    expect(migrated.hostWindowLabel).toBe("main");
+    expect(migrated.view).toBe("main");
   });
 
-  it("preserves explicit hostWindowLabel", () => {
+  it("preserves explicit view", () => {
+    const migrated = migrateSpaceMeta({
+      id: "s1",
+      name: "Space 1",
+      root: null,
+      env: "host",
+      createdAt: 1,
+      updatedAt: 1,
+      view: "space-s1",
+    } as any);
+    expect(migrated.view).toBe("space-s1");
+  });
+
+  it("reads a file written before view, which names the window hostWindowLabel", () => {
     const migrated = migrateSpaceMeta({
       id: "s1",
       name: "Space 1",
@@ -36,8 +50,9 @@ describe("migrateSpaceMeta", () => {
       createdAt: 1,
       updatedAt: 1,
       hostWindowLabel: "space-s1",
-    } as any);
-    expect(migrated.hostWindowLabel).toBe("space-s1");
+    } as unknown as SpaceMeta);
+    expect(migrated.view).toBe("space-s1");
+    expect(migrated).not.toHaveProperty("hostWindowLabel");
   });
 });
 
@@ -69,7 +84,7 @@ describe("the spaces store is the Rust one", () => {
     });
     const loaded = await loadAll();
     expect(invokeMock).toHaveBeenCalledWith("spaces_load");
-    expect(loaded.spaces[0].hostWindowLabel).toBe("main");
+    expect(loaded.spaces[0].view).toBe("main");
     expect(loaded.activeId).toBe("s1");
     expect(loaded.states.get("s1")?.activeTabIndex).toBe(0);
   });

@@ -52,8 +52,8 @@ export function TerminalStack({
   // A tab whose space moved to another window shows nothing useful here: its
   // PTYs went with the space. Offer to ask that window to hand them back.
   const hostedElsewhere = (spaceId: string) =>
-    (spaces.find((space) => space.id === spaceId)?.hostWindowLabel ?? "main") !==
-      windowLabel;
+    (spaces.find((space) => space.id === spaceId)?.view ?? "main") !==
+    windowLabel;
 
   const registerRef = useRef(registerHandle);
   const searchReadyRef = useRef(onSearchReady);

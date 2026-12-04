@@ -12,7 +12,7 @@ function space(id: string, host?: string | null): SpaceMeta {
     id,
     name: id,
     root: null,
-    hostWindowLabel: host ?? undefined,
+    view: host ?? undefined,
     createdAt: 0,
     updatedAt: 0,
   } as SpaceMeta;

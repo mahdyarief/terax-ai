@@ -72,9 +72,8 @@ pub(super) enum Command {
     ResetWebview {
         label: Arc<str>,
     },
-    /// The window is gone. `keep` names its terminals that outlive it (parked
-    /// for a reload, or frozen for a handoff): they stay registered, detached,
-    /// until the window that takes them rebinds them.
+    /// The window is gone. `keep` names its terminals that outlive it: they
+    /// stay registered, detached, until the next view rebinds them.
     RemoveWebview {
         label: Arc<str>,
         keep: Vec<u32>,
@@ -88,9 +87,9 @@ pub(super) enum Command {
     Unregister {
         id: u32,
     },
-    /// A live PTY moved to another window during a handoff. Its output queue
-    /// and replay stay put; only the label that serves it changes, so the
-    /// target window's polls and acks reach the same native session.
+    /// Another window views a live PTY. Its output queue and replay stay put;
+    /// only the label that serves it changes, so the new view's polls and
+    /// acks reach the same native session.
     RebindEntry {
         id: u32,
         label: Arc<str>,

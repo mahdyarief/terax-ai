@@ -248,7 +248,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Res
         )
     };
 
-    // Handoff commands bypass the per-device budget; see `handoff_exempt`.
+    // Views bypass the per-device budget; see `handoff_exempt`.
     if !super::audit::admits(deps.rate_limit.as_deref(), &caller.id, &cmd) {
         return secure(text(
             StatusCode::TOO_MANY_REQUESTS,
