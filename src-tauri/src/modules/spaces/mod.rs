@@ -353,8 +353,8 @@ impl Document {
         true
     }
 
-    pub fn remove_state(&mut self, space_id: &str) {
-        self.0.remove(&state_key(space_id));
+    pub fn remove_state(&mut self, space_id: &str) -> Option<Value> {
+        self.0.remove(&state_key(space_id))
     }
 
     /// Writes through a temp file in the same directory and renames it, so a
@@ -563,14 +563,17 @@ impl SpacesStore {
         self.touch(BTreeSet::from([space_id.to_string()]));
     }
 
-    pub fn delete_tabs(&self, space_id: &str) {
-        {
+    /// Drops a deleted space's layout and returns it.
+    pub fn delete_tabs(&self, space_id: &str) -> Option<Value> {
+        let removed = {
             let mut doc = self.inner.doc.lock().unwrap();
-            doc.remove_state(space_id);
+            let removed = doc.remove_state(space_id);
             doc.stamp();
-        }
+            removed
+        };
         self.inner.bump_rev(space_id);
         self.touch(BTreeSet::from([space_id.to_string()]));
+        removed
     }
 
     /// Applies one tab mutation. The base rev is checked and the write made
@@ -779,6 +782,36 @@ fn tab_pty_ids(tab: &Value) -> Vec<u32> {
     out
 }
 
+/// The shells of this run (`instance`) a space's layout holds. A shell
+/// recorded by an earlier run is left out: its id may name another one now.
+pub fn live_pty_ids(state: &Value, instance: &str) -> Vec<u32> {
+    fn walk(node: &Value, instance: &str, out: &mut Vec<u32>) {
+        match node.get("kind").and_then(Value::as_str) {
+            Some("leaf") => {
+                let live = node.get("ptyInstance").and_then(Value::as_str) == Some(instance);
+                if let Some(id) = node.get("ptyId").and_then(Value::as_u64) {
+                    if let (true, Ok(id)) = (live, u32::try_from(id)) {
+                        out.push(id);
+                    }
+                }
+            }
+            Some("split") => {
+                for child in node.get("children").and_then(Value::as_array).into_iter().flatten() {
+                    walk(child, instance, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for tab in state.get("tabs").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(tree) = tab.get("tree") {
+            walk(tree, instance, &mut out);
+        }
+    }
+    out
+}
+
 /// Reserves a block of tab ids for the calling window. Called once at boot,
 /// before any tab is created.
 #[tauri::command]
@@ -913,8 +946,21 @@ pub fn spaces_save_tabs(store: tauri::State<'_, SpacesStore>, space_id: String, 
 }
 
 #[tauri::command]
-pub fn spaces_delete_tabs(store: tauri::State<'_, SpacesStore>, space_id: String) {
-    store.delete_tabs(&space_id);
+pub fn spaces_delete_tabs(
+    store: tauri::State<'_, SpacesStore>,
+    pty: tauri::State<'_, crate::modules::pty::PtyState>,
+    space_id: String,
+) {
+    // A deleted space's shells go with it, even when the window that showed
+    // it (another window than the one deleting) only drops its views.
+    let Some(state) = store.delete_tabs(&space_id) else {
+        return;
+    };
+    for id in live_pty_ids(&state, &pty.instance()) {
+        if let Err(error) = crate::modules::pty::close_from_view(&pty, id) {
+            log::debug!("closing pty {id} of deleted space {space_id}: {error}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1027,6 +1073,26 @@ mod tests {
         );
         doc.set_state("sp-2", serde_json::json!({ "tabs": [], "activeTabIndex": 0 }));
         (doc, path)
+    }
+
+    #[test]
+    fn a_deleted_space_names_the_shells_of_this_run_it_held() {
+        let (mut doc, _path) = store_doc();
+        doc.set_state(
+            "sp-3",
+            serde_json::json!({ "tabs": [
+                { "id": 51, "kind": "terminal", "tree": { "kind": "leaf", "ptyId": 4, "ptyInstance": "run-2" } },
+                { "id": 52, "kind": "terminal", "tree": { "kind": "split", "dir": "row", "children": [
+                    { "kind": "leaf", "ptyId": 5, "ptyInstance": "run-2" },
+                    // A shell of an earlier run: its id may name another shell now.
+                    { "kind": "leaf", "ptyId": 6, "ptyInstance": "run-1" }
+                ] } }
+            ], "activeTabIndex": 0 }),
+        );
+        let removed = doc.remove_state("sp-3").expect("its layout is returned");
+        assert_eq!(live_pty_ids(&removed, "run-2"), vec![4, 5]);
+        assert!(!doc.loaded().states.contains_key("sp-3"));
+        assert!(doc.remove_state("sp-3").is_none());
     }
 
     #[test]
