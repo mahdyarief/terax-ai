@@ -1,5 +1,3 @@
-import { Spinner } from "@/components/ui/spinner";
-
 type Props = {
   /** Ten seconds passed with no PTY: stop spinning and offer a way out. */
   waited: boolean;
@@ -27,8 +25,16 @@ export function TerminalConnectingOverlay({
       aria-live="polite"
       className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center text-sm"
     >
-      {waited ? null : <Spinner className="size-5 text-muted-foreground" />}
-      <p className="text-muted-foreground">Connecting terminal…</p>
+      {waited ? null : (
+        // The same quiet bar as the boot screen, on the stepped tab-progress sweep.
+        <div
+          aria-hidden="true"
+          className="relative h-0.5 w-24 overflow-hidden rounded-full bg-muted-foreground/25"
+        >
+          <div className="terax-progress-sweep absolute inset-y-0 w-1/4 rounded-full bg-muted-foreground" />
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">Connecting terminal…</p>
       {waited ? (
         <div className="flex items-center gap-2">
           <button

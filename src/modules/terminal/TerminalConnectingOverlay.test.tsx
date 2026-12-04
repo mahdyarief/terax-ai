@@ -11,7 +11,7 @@ describe("TerminalConnectingOverlay", () => {
     const html = render({ waited: false, onRetry: () => {} });
     expect(html).toContain("Connecting terminal…");
     expect(html).toContain("role=\"status\"");
-    expect(html).toContain("animate-spin");
+    expect(html).toContain("terax-progress-sweep");
     expect(html).not.toContain("<button");
   });
 
@@ -19,7 +19,7 @@ describe("TerminalConnectingOverlay", () => {
     const html = render({ waited: true, onRetry: () => {} });
     expect(html).toContain(">Retry</button>");
     expect(html).not.toContain("Bring terminals back");
-    expect(html).not.toContain("animate-spin");
+    expect(html).not.toContain("terax-progress-sweep");
   });
 
   it("offers to bring the terminals back when the space is elsewhere", () => {

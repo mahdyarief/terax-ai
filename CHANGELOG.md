@@ -34,6 +34,12 @@ code-signed; see the release notes for how to open them.
   limit.
 - `--public-host` serves Terax behind a Cloudflare Tunnel.
 
+### Look
+
+- The loading screen and a connecting terminal show the Terax mark over one
+  slim progress bar instead of a spinner; the words appear only when loading
+  takes longer than a moment.
+
 ### Fixes
 
 - A PDF opens from a phone's browser: where the browser has no inline PDF
