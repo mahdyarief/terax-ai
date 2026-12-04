@@ -33,6 +33,8 @@ code-signed; see the release notes for how to open them.
   phone with several tabs open no longer waits on the browser's connection
   limit.
 - `--public-host` serves Terax behind a Cloudflare Tunnel.
+- `/monitor` shows a jump-to-bottom button when a zoomed terminal is scrolled
+  away from its newest lines.
 
 ### Look
 
