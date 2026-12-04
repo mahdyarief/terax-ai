@@ -8,7 +8,6 @@ import {
   saveActiveId,
   saveActiveIdForWindow,
   saveSpacesList,
-  saveState,
 } from "./store";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -80,11 +79,6 @@ describe("the spaces store is the Rust one", () => {
     await saveSpacesList([]);
     expect(invokeMock).toHaveBeenLastCalledWith("spaces_save_meta", {
       spaces: [],
-    });
-    await saveState("s1", { tabs: [], activeTabIndex: 2 });
-    expect(invokeMock).toHaveBeenLastCalledWith("spaces_save_tabs", {
-      spaceId: "s1",
-      state: { tabs: [], activeTabIndex: 2 },
     });
     await deleteSpaceData("s1");
     expect(invokeMock).toHaveBeenLastCalledWith("spaces_delete_tabs", {

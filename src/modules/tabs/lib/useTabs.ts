@@ -618,7 +618,7 @@ export function detachTabsForHandoff(
     if (tab.spaceId !== spaceId || tab.kind !== "terminal") continue;
     if (tabIdFilter && !tabIdFilter.has(tab.id)) continue;
     // Private terminals have no serialized representation, so skipping them
-    // here keeps leaf order aligned with `serializeTabs`.
+    // here keeps leaf order aligned with `serializeTabsForHandoff`.
     if (tab.private) continue;
     for (const leafId of leafIds(tab.paneTree)) {
       const ptyId = deps.ptyIdForLeaf(leafId);

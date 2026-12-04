@@ -490,7 +490,7 @@ export default function App() {
 
   // The spaces store holds every space's layout. This window sends each tab
   // change there as it happens and shows what the store reports back.
-  const { settled: flushNow } = useSpaceSync({
+  const { settled: spacesSettled } = useSpaceSync({
     enabled: spacesHydrated,
     windowLabel,
     tabs,
@@ -1757,7 +1757,7 @@ export default function App() {
         let rollbackCheckpoints: PtyHandoffCheckpoint[] = [];
         const wasActive = useSpaces.getState().activeId === spaceId;
         try {
-          await flushNow();
+          await spacesSettled();
           // A previous window for this space announced readiness and was
           // closed; a new one must announce again before we emit to it.
           if (isWindowReady(plan.to) && !(await windowExists(plan.to))) {
@@ -1866,7 +1866,7 @@ export default function App() {
     },
     [
       windowLabel,
-      flushNow,
+      spacesSettled,
       detachTabsForHandoff,
       attachTabsForSpace,
       newTabInSpace,
@@ -1902,7 +1902,7 @@ export default function App() {
       toWindow: string,
       handoffId: string,
     ): Promise<"moved" | "blocked"> => {
-      await flushNow();
+      await spacesSettled();
       const fallbackSpaceId = pickHandoffFallback(
         useSpaces.getState().spaces,
         spaceId,
@@ -2633,7 +2633,7 @@ export default function App() {
     attachTabsForSpace,
     detachTabsForSpace,
     detachTabsForHandoff,
-    flushNow,
+    spacesSettled,
     setActiveId,
   ]);
 

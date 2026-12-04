@@ -4,7 +4,8 @@ Status: 2c.1 is implemented (`spaces/mod.rs` + `spaces/ops.rs`, commit
 `feat(spaces): tab mutations the process applies, with one version per
 space`), with the amendment below (`SetLeaf`, `Patch`, local `ai-diff`).
 2c.2 is implemented (`projection.ts`, `spaceSync.ts`; see "How 2c.2 was
-built"). 2c.3 is still proposed. The section below says what was
+built"), and 2c.3 deleted `useSpacePersistence` (see the note under
+"Replacement tests"). The section below says what was
 built and where it differs from the sketch this note started as.
 
 Phase 2b made the process the only *reader* of a space's layout: the monitor
@@ -202,6 +203,19 @@ One row per deleted behaviour; each row names the test that replaces it.
 | Split and close-pane trees persist | `splitView.test.ts` (pure) | `ops.rs`: `a_split_then_close_pane_round_trips_the_tree` |
 | A tab's id is stable across a reload | `serialize.test.ts` (2b) | `ops.rs`: `a_tab_keeps_its_id_when_the_window_reloads` |
 | Move to another space | `useTabs.transfer.test.ts` | `ops.rs`: `moving_a_tab_leaves_both_spaces_written`, plus the existing pure test for the follow-active rule |
+
+As built (2c.3): `a_mutation_is_on_disk_when_the_command_returns`,
+`a_window_that_never_flushes_loses_nothing` (also as a runner test in
+`spaceSync.test.ts`) and `a_mutation_on_a_deleted_space_is_refused` are new in
+`ops.rs`. The other rows were already covered by 2c.1's tests under other
+names, so they were not duplicated: `a_stale_base_rev_is_a_conflict_not_a_write`
+(stale base), `a_split_adds_a_pane_and_closing_it_collapses_again` (split and
+close-pane round trip), `a_move_writes_both_spaces` (move), and
+`an_open_keeps_a_free_caller_id_and_mints_over_a_clash` with `mod.rs`
+`every_stored_tab_gets_a_process_id_at_load` (ids across a reload; the
+2b-era `serialize.test.ts` test now checks that hydration keeps the id).
+`serializeTabs` became `serializeTabsForStore`, which the runner uses and the
+serializer tests exercise; nothing writes a whole layout any more.
 
 ## Risks
 

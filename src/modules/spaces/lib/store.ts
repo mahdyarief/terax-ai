@@ -85,10 +85,6 @@ export async function saveActiveId(id: string | null): Promise<void> {
   await invoke("spaces_save_active", { id });
 }
 
-export async function saveState(id: string, state: SpaceState): Promise<void> {
-  await invoke("spaces_save_tabs", { spaceId: id, state });
-}
-
 export async function deleteSpaceData(id: string): Promise<void> {
   await invoke("spaces_delete_tabs", { spaceId: id });
 }

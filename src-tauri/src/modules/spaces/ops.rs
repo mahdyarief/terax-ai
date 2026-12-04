@@ -1587,4 +1587,100 @@ mod tests {
         assert_eq!(tree["children"][0]["dir"], "col");
         assert_eq!(leaf_count(&tree), 4);
     }
+
+    // Replacement tests for `useSpacePersistence` (2c.3): the layout reaches
+    // the store with the op, not after a window's debounce.
+
+    fn write_and_read(document: &Document, name: &str) -> Value {
+        let dir = std::env::temp_dir().join(format!(
+            "terax-spaces-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(super::super::STORE_FILE);
+        document.write_atomic(&path).unwrap();
+        let written = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        written
+    }
+
+    #[test]
+    fn a_mutation_is_on_disk_when_the_command_returns() {
+        let mut document = doc();
+        let applied = apply(
+            &mut document,
+            "s1",
+            TabOp::Open {
+                tab: json!({ "kind": "terminal", "id": 400, "tree": { "kind": "leaf", "cwd": "/tmp/a" } }),
+                activate: None,
+            },
+            &mut minting(1000),
+        )
+        .unwrap();
+        // The answer is the stored state, and the next write carries it: no
+        // window has to save anything for it to be kept.
+        assert_eq!(applied.state, state(&document, "s1"));
+        let written = write_and_read(&document, "on-disk");
+        let ids: Vec<u64> = written["state:s1"]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tab| tab["id"].as_u64())
+            .collect();
+        assert_eq!(ids, vec![5, 6, 7, 400]);
+    }
+
+    #[test]
+    fn a_window_that_never_flushes_loses_nothing() {
+        let mut document = doc();
+        // What a window sends while it lives: the tab, then its shell once it
+        // starts. It dies without ever saving a layout.
+        apply(
+            &mut document,
+            "s1",
+            TabOp::Open {
+                tab: json!({ "kind": "terminal", "id": 400, "tree": { "kind": "leaf", "cwd": "/tmp/a" } }),
+                activate: None,
+            },
+            &mut minting(1000),
+        )
+        .unwrap();
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeaf {
+                tab_id: 400,
+                leaf: 0,
+                pty_id: Some(77),
+                pty_instance: Some("inst".into()),
+                cwd: Some("/tmp/a/src".into()),
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let written = write_and_read(&document, "never-flushes");
+        let tab = written["state:s1"]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == 400)
+            .cloned()
+            .expect("the tab survives its window");
+        assert_eq!(tab["tree"]["ptyId"], 77);
+        assert_eq!(tab["tree"]["cwd"], "/tmp/a/src");
+        assert_eq!(written["state:s1"][ACTIVE_TAB_INDEX], 3);
+    }
+
+    #[test]
+    fn a_mutation_on_a_deleted_space_is_refused() {
+        let mut document = doc();
+        document.set_spaces(vec![json!({ "id": "s2", "name": "beta" })]);
+        document.remove_state("s1");
+        let error = apply(&mut document, "s1", TabOp::Close { tab_id: 5 }, &mut minting(1))
+            .unwrap_err();
+        assert!(matches!(error, ApplyError::Refused { .. }));
+        assert!(document.state_cloned("s1").is_none(), "nothing brings it back");
+    }
 }

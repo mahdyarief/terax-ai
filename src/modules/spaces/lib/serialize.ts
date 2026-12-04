@@ -281,8 +281,8 @@ function serializeTab(
   }
 }
 
-/** Tabs as persisted to disk. */
-export function serializeTabs(
+/** Tabs as the spaces store holds them (see {@link serializeTabForStore}). */
+export function serializeTabsForStore(
   tabs: Tab[],
   opts: {
     ptyIdForLeaf?: (leafId: number) => number | null;
@@ -293,7 +293,7 @@ export function serializeTabs(
     opts.ptyIdForLeaf && opts.ptyInstance
       ? { ptyIdForLeaf: opts.ptyIdForLeaf, ptyInstance: opts.ptyInstance }
       : undefined;
-  return serializeTabList(tabs, false, pty);
+  return tabs.map((tab) => serializeTabForStore(tab, pty));
 }
 
 /**

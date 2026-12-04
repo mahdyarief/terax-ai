@@ -4,7 +4,7 @@
 
 **Goal:** A terminal lives as long as its shell does, whatever happens to the windows that show it. Desktop windows, the browser `/app` and the monitor only display a space and send input or commands. Closing, reloading or losing any of them never stops, hides or strands a shell. Moving a space between windows changes who shows it; no shell moves, so nothing can roll back.
 
-**Status (2026-12-03):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done, 2c.1 (the mutation commands, with the `SetLeaf`/`Patch` amendment) and 2c.2 (windows project the store) are in. 2c.3, 3 and 4 remain; 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`).
+**Status (2026-12-04):** Phase 0 committed (`58f17b30`). Phases 1, 2a and 2b done, Phase 2 is done: 2c.1 (the mutation commands, with the `SetLeaf`/`Patch` amendment), 2c.2 (windows project the store) and 2c.3 (no per-window persistence) are in. 3 and 4 remain; 2c and 3 have design notes (`phase-2c-design.md`, `phase-3-design.md`).
 
 ## Why the current model keeps breaking
 
@@ -82,7 +82,8 @@ The process becomes the single writer and source of truth for spaces and their t
   - Pure tests per op, a stale `base_rev`, an op that changes nothing when refused, and the local-tab write rule (`ops.rs`).
 - [x] **Task 2c.2: `useTabs` becomes a projection.** A window applies `spaces:changed` to its local view; user actions call `spaces_apply` instead of mutating locally. Window-local tabs (dirty editors, AI diffs, private terminals) are flagged in the store and their content stays in the window. Keep the logic in pure TS or Rust and the components thin (the Solid migration decision, `MEMORY.md`).
   - Built as `src/modules/spaces/lib/projection.ts` (pure: `planNextOp`, `projectStoreChange`) and `spaceSync.ts` (the runner). The mutators keep their immediate local step (their callers need ids synchronously); every change goes out as ops in the same tick, one at a time against the last reply's rev, and each reply or other view's write is projected back. Stored tab ids are renumbered at load so windows keep them; handoffs carry ids. Differences from the sketch are listed in the design note.
-- [ ] **Task 2c.3: delete per-window persistence.** `useSpacePersistence` goes away: the store already holds the layout, so nothing is lost when a window dies.
+- [x] **Task 2c.3: delete per-window persistence.** `useSpacePersistence` goes away: the store already holds the layout, so nothing is lost when a window dies.
+  - Deleted `useSpacePersistence.ts`, its export and `store.ts` `saveState`; `serializeTabs` became `serializeTabsForStore`. The handoff paths that called `flushNow` now await the sync's `settled()`. `spaces_save_tabs` stays in Rust for one release (older `/app` pages). Replacement tests in `ops.rs` (see the design note).
 
 **Done when:** killing a window process (not closing it) loses no layout; the monitor lists every tab of every space with or without windows; two windows never disagree about a space's tabs.
 
