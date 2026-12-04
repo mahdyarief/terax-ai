@@ -64,6 +64,11 @@ code-signed; see the release notes for how to open them.
   terminals view their running shells again by themselves; Retry opens a new
   shell only when the old one is gone, and the layout always records each
   pane's shell.
+- Space windows: a window closes once its space is brought back or shown
+  elsewhere (not if it comes back first), shows its space again after a
+  cancelled close, takes its last tab with it when its last shell exits, and
+  ends its private terminals on close; deleting a space ends its shells
+  wherever it was shown; main keeps at least one space of its own.
 - Terminal: autoscroll stops when the selection is pruned during a drag
   (#1538).
 - A code fence without a language renders as a block in AI chat and Markdown

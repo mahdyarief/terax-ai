@@ -73,6 +73,16 @@ type State = {
   assignSpaceToWindow: (id: string, view: string | null) => Promise<void>;
 };
 
+let viewChangeCount = 0;
+
+/**
+ * How many times this window moved a space (`assignSpaceToWindow`). A registry
+ * read that started before the latest move may still carry the old view.
+ */
+export function viewChanges(): number {
+  return viewChangeCount;
+}
+
 export const useSpaces = create<State>((set, get) => ({
   spaces: [],
   activeId: null,
@@ -175,6 +185,7 @@ export const useSpaces = create<State>((set, get) => ({
 
   assignSpaceToWindow: async (id, view) => {
     const label = view || "main";
+    viewChangeCount += 1;
     set({
       spaces: get().spaces.map((s) =>
         s.id === id ? { ...s, view: label } : s,

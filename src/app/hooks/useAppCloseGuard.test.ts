@@ -3,6 +3,7 @@ import {
   CLOSE_FLUSH_TIMEOUT_MS,
   canOptOutOfAppClosePrompt,
   closeAfterFlush,
+  privateShellLeaves,
 } from "./useAppCloseGuard";
 
 describe("canOptOutOfAppClosePrompt", () => {
@@ -38,5 +39,29 @@ describe("closeAfterFlush", () => {
   it("bounds how long closing waits for the disk", () => {
     expect(CLOSE_FLUSH_TIMEOUT_MS).toBeGreaterThan(0);
     expect(CLOSE_FLUSH_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
+  });
+});
+
+describe("privateShellLeaves", () => {
+  it("a_closing_window_s_private_shells_are_the_ones_nobody_can_reach_again", () => {
+    const tabs = [
+      {
+        id: 1,
+        kind: "terminal",
+        private: true,
+        paneTree: {
+          kind: "split",
+          id: 9,
+          dir: "row",
+          children: [
+            { kind: "leaf", id: 10 },
+            { kind: "leaf", id: 11 },
+          ],
+        },
+      },
+      { id: 2, kind: "terminal", paneTree: { kind: "leaf", id: 20 } },
+      { id: 3, kind: "editor", path: "/a" },
+    ] as never;
+    expect(privateShellLeaves(tabs)).toEqual([10, 11]);
   });
 });

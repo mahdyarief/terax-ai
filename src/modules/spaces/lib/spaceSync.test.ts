@@ -278,6 +278,25 @@ describe("SpaceSync", () => {
     expect(h.shown).toEqual([{ spaceId: "s1", ids: [1] }]);
   });
 
+  it("a_space_window_s_last_tab_closed_by_its_shell_is_gone_from_the_store", async () => {
+    // The last shell of a space window exited: the window closes, and main
+    // must not reload a dead tab.
+    store.set("s1", {
+      tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],
+      activeTabIndex: 0,
+      rev: 2,
+    });
+    setView("s1", "space-s1");
+    const h = harness([term(1)], 1, "space-s1");
+    await h.sync.start();
+    await h.sync.closeTab(1);
+    expect(sent.map((s) => s.op)).toEqual([{ op: "close", tab_id: 1 }]);
+    expect(store.get("s1")?.tabs).toEqual([]);
+    await h.sync.settled();
+    // Nothing opens it again.
+    expect(sent).toHaveLength(1);
+  });
+
   it("a stale base reloads the space, shows the other view's change, then sends again", async () => {
     store.set("s1", {
       tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],

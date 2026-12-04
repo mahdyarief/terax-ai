@@ -157,6 +157,18 @@ export class SpaceSync {
     return this.settled();
   }
 
+  /**
+   * Closes a tab in the store although the window keeps it on screen: a
+   * window that is about to close (its last shell exited) cannot drop its
+   * last tab, so the plan would never send this close.
+   */
+  closeTab(tabId: number): Promise<void> {
+    const from = this.storeSpaceOf(tabId);
+    if (!from || !this.started) return Promise.resolve();
+    this.moves.push({ spaceId: from, op: { op: "close", tab_id: tabId } });
+    return this.settled();
+  }
+
   /** Another view (or this one) wrote; reload only what moved past us. */
   onChanged(payload: SpacesChangedPayload | undefined): void {
     if (!this.started || !payload?.spaceId) return;
@@ -450,6 +462,7 @@ export function useSpaceSync(params: {
 }): {
   settled: () => Promise<void>;
   moveTab: (tabId: number, toSpace: string) => Promise<void>;
+  closeTab: (tabId: number) => Promise<void>;
 } {
   const latest = useRef(params);
   latest.current = params;
@@ -520,5 +533,9 @@ export function useSpaceSync(params: {
       sync.current?.moveTab(tabId, toSpace) ?? Promise.resolve(),
     [],
   );
-  return { settled, moveTab };
+  const closeTab = useCallback(
+    (tabId: number) => sync.current?.closeTab(tabId) ?? Promise.resolve(),
+    [],
+  );
+  return { settled, moveTab, closeTab };
 }

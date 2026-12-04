@@ -97,16 +97,23 @@ import type { StoredState } from "@/modules/spaces/lib/projection";
 import { useSpaceSync } from "@/modules/spaces/lib/spaceSync";
 import { setBringSpaceToWindowHandler } from "@/modules/spaces/lib/bringBack";
 import { createRemoteSpacesPlanner } from "@/modules/spaces/lib/remoteSpaces";
-import { selectHostedSpaces } from "@/modules/spaces/lib/useSpaces";
+import {
+  selectHostedSpaces,
+  viewChanges,
+} from "@/modules/spaces/lib/useSpaces";
 import {
   spaceTransferToastId,
   useSpaceTransfers,
 } from "@/modules/spaces/lib/spaceTransfers";
 import { reclaimHost } from "@/modules/spaces/lib/crossWindowSync";
 import {
+  canOpenInWindow,
   isSpaceWindow,
+  ownSpaceShownElsewhere,
   pickFallbackSpace,
+  planLastShellExit,
   planOpenInWindow,
+  spaceIdFromWindowLabel,
 } from "@/modules/spaces/lib/windows";
 import {
   hydrateTabs,
@@ -194,7 +201,7 @@ import {
   WorkspaceInputBar,
 } from "./components/WorkspaceInputBar";
 import { WorkspaceSurface } from "./components/WorkspaceSurface";
-import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
+import { privateShellLeaves, useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import {
   hasOpenPathTab,
   renamedPath,
@@ -404,7 +411,10 @@ export default function App() {
     (spaceId: string, state: StoredState) => {
       void (async () => {
         const meta = useSpaces.getState().spaces.find((s) => s.id === spaceId);
-        if (meta) await adoptWorkspaceEnv(meta.env);
+        // New tabs take the adopted env: only the space shown now sets it,
+        // or main's next tab would start in an arriving space's WSL or SSH.
+        if (meta && useSpaces.getState().activeId === spaceId)
+          await adoptWorkspaceEnv(meta.env);
         const hydrated = hydrateTabs(
           state.tabs as SerializedTab[],
           spaceId,
@@ -426,6 +436,17 @@ export default function App() {
     [adoptWorkspaceEnv, allocId, attachTabsForSpace],
   );
 
+  // Set when this space window closes because its space left; the close is
+  // dropped if the space came back before it went through.
+  const autoClosing = useRef(false);
+  const closeEmptySpaceWindow = useCallback(() => {
+    if (!ownSpaceShownElsewhere(windowLabel, useSpaces.getState().spaces))
+      return;
+    autoClosing.current = true;
+    // close(), not destroy(): the close guard still asks about unsaved tabs.
+    void getCurrentWindow().close();
+  }, [windowLabel]);
+
   // A space moved to another window: drop it here, its shells still running.
   // Tabs that cannot be shown elsewhere stay in another space of this window.
   const releaseSpace = useCallback(
@@ -438,23 +459,38 @@ export default function App() {
           windowLabel,
         ),
       });
+      // A space window exists for its one space: once that space shows
+      // elsewhere (brought back, taken by a page), the window goes too.
+      if (spaceIdFromWindowLabel(windowLabel) === spaceId)
+        closeEmptySpaceWindow();
     },
-    [releaseTabsForSpace, windowLabel],
+    [releaseTabsForSpace, windowLabel, closeEmptySpaceWindow],
   );
 
   // The spaces store holds every space's layout. This window sends each tab
   // change there as it happens and shows what the store reports back.
-  const { settled: spacesSettled, moveTab: moveTabToOtherWindow } =
-    useSpaceSync({
-      enabled: spacesHydrated,
-      windowLabel,
-      tabs,
-      activeId,
-      allocId,
-      applyProjection,
-      showSpace,
-      releaseSpace,
-    });
+  const {
+    settled: spacesSettled,
+    moveTab: moveTabToOtherWindow,
+    closeTab: closeStoredTab,
+  } = useSpaceSync({
+    enabled: spacesHydrated,
+    windowLabel,
+    tabs,
+    activeId,
+    allocId,
+    applyProjection,
+    showSpace,
+    releaseSpace,
+  });
+
+  // A space window that boots with its space shown elsewhere ("Focus window"
+  // raced the window's own close, so the space is back in main) would stay
+  // empty: it closes itself once its sync has looked.
+  useEffect(() => {
+    if (!spacesHydrated || !isSpaceWindow(windowLabel)) return;
+    void spacesSettled().then(closeEmptySpaceWindow);
+  }, [spacesHydrated, windowLabel, spacesSettled, closeEmptySpaceWindow]);
 
   // The process builds the monitor's tab list from the spaces store, and it
   // runs the browser's tab actions against that store: the store mints the
@@ -697,8 +733,25 @@ export default function App() {
     disposeTabs,
   });
 
-  const { pendingAppClose, confirmAppClose, cancelAppClose } =
-    useAppCloseGuard(tabsRef);
+  const beforeWindowClose = useCallback(() => {
+    if (autoClosing.current) {
+      autoClosing.current = false;
+      // Brought back and opened here again while the close was on its way.
+      if (!ownSpaceShownElsewhere(windowLabel, useSpaces.getState().spaces))
+        return false;
+    }
+    // Private shells are in no stored layout: no other window can ever show
+    // them, so they end with the window (main's end with the app anyway).
+    if (windowLabel !== "main")
+      for (const leaf of privateShellLeaves(tabsRef.current))
+        disposeSession(leaf);
+    return true;
+  }, [windowLabel]);
+
+  const { pendingAppClose, confirmAppClose, cancelAppClose } = useAppCloseGuard(
+    tabsRef,
+    beforeWindowClose,
+  );
 
   useEffect(() => {
     const live = new Set<number>();
@@ -1454,14 +1507,20 @@ export default function App() {
         (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
       );
       if (!tab || tab.kind !== "terminal") return;
-      // Last pane of the last tab: quit instead of respawning a shell.
+      // Last pane of the last tab: close the window instead of respawning
+      // a shell. A space window takes the dead tab out of the store first,
+      // or main would show it again.
       if (leafIds(tab.paneTree).length === 1 && all.length === 1) {
-        void getCurrentWindow().close();
+        if (planLastShellExit(windowLabel) === "close-tab-then-window")
+          void closeStoredTab(tab.id).finally(
+            () => void getCurrentWindow().close(),
+          );
+        else void getCurrentWindow().close();
       } else {
         closePaneByLeaf(leafId);
       }
     },
-    [closePaneByLeaf],
+    [closePaneByLeaf, closeStoredTab, windowLabel],
   );
 
   const handleEditorDirty = useCallback(
@@ -1689,16 +1748,16 @@ export default function App() {
         spaceId,
         windowLabel,
       );
-      const unmovable = tabsRef.current.filter(
-        (t) => t.spaceId === spaceId && !isMovableToWindow(t),
-      );
-      if (unmovable.length > 0 && fallbackSpaceId === null) {
-        toast(`Save or close ${unmovable.length} tab(s) first`, {
+      if (!canOpenInWindow({ fallbackSpaceId })) {
+        toast(`${space.name} is this window's only space`, {
           description:
-            "Private terminals, AI diffs and unsaved editors cannot move, and no other space in this window can keep them.",
+            "Create another space first: this window needs one to show.",
         });
         return;
       }
+      const unmovable = tabsRef.current.filter(
+        (t) => t.spaceId === spaceId && !isMovableToWindow(t),
+      );
 
       const transfers = useSpaceTransfers.getState();
       if (transfers.pending[spaceId]) return;
@@ -1770,13 +1829,17 @@ export default function App() {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
-    const refreshRegistry = async () => {
+    const refreshRegistry = async (): Promise<void> => {
       try {
         const { loadMergedRegistry } = await import(
           "@/modules/spaces/lib/crossWindowSync"
         );
+        const moves = viewChanges();
         const spaces = await loadMergedRegistry(useSpaces.getState().spaces);
         if (disposed) return;
+        // A move made while this read was out may not be in it: read again
+        // rather than put the old view back.
+        if (viewChanges() !== moves) return refreshRegistry();
         useSpaces.setState((s) => ({ spaces, hydrated: s.hydrated }));
       } catch (e) {
         console.error("[terax] spaces registry sync failed:", e);
