@@ -44,4 +44,17 @@ describe("attachTabsBySpace", () => {
     const result = attachTabsBySpace(current, incoming, 1, 2);
     expect(result.activeId).toBe(2);
   });
+
+  it("a_space_brought_here_shows_its_own_shell_not_the_page_s_own_space", () => {
+    // The page's own space has the focus; the space brought over became the
+    // active one before its tab arrived. Its tab, viewing the moved shell and
+    // its replayed output, must be the one shown, not the page's fresh shell.
+    const own = [{ id: 7, spaceId: "devB" }] as never;
+    const brought = [
+      { id: 3, spaceId: "default" },
+      { id: 4, spaceId: "default" },
+    ] as never;
+    const result = attachTabsBySpace(own, brought, 7, 4);
+    expect(result.activeId).toBe(4);
+  });
 });
