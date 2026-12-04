@@ -191,13 +191,24 @@ async fn open_space_window(
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    #[cfg_attr(windows, allow(unused_variables))]
     let window = builder.build().map_err(|e| e.to_string())?;
 
     #[cfg(target_os = "linux")]
     {
         let _ = window.set_decorations(false);
     }
+
+    // The page shows itself after its first paint. If its boot stalls (seen on
+    // Windows: the space was marked open and no window appeared), show it
+    // anyway, so the user gets the window and any error screen, not nothing.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        if !window.is_visible().unwrap_or(true) {
+            log::warn!("space window {} did not show itself; showing it", window.label());
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
 
     Ok(())
 }

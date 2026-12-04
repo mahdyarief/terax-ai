@@ -75,3 +75,37 @@ export function planOpenInWindow(
     to: spaceWindowLabel(space.spaceId),
   };
 }
+
+/**
+ * A space window exists for its one space: true once that space shows in
+ * another window or is gone, so the window has nothing left to show. Checked
+ * again right before an automatic close, since the space may have come back.
+ */
+export function ownSpaceShownElsewhere(
+  windowLabel: string,
+  spaces: readonly { id: string; view?: string | null }[],
+): boolean {
+  const own = spaceIdFromWindowLabel(windowLabel);
+  if (own === null) return false;
+  const space = spaces.find((s) => s.id === own);
+  return !space || (space.view ?? "main") !== windowLabel;
+}
+
+/**
+ * Main gives a space its own window only while another space stays to show:
+ * an empty main would put every new tab in a space it does not show.
+ */
+export function canOpenInWindow(plan: { fallbackSpaceId: string | null }) {
+  return plan.fallbackSpaceId !== null;
+}
+
+/**
+ * The last shell of a window's last tab exited. A space window first closes
+ * that tab in the store (it cannot drop its last tab locally), or main would
+ * show the dead tab again when the space comes back.
+ */
+export function planLastShellExit(
+  windowLabel: string,
+): "close-window" | "close-tab-then-window" {
+  return isSpaceWindow(windowLabel) ? "close-tab-then-window" : "close-window";
+}

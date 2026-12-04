@@ -33,6 +33,8 @@ code-signed; see the release notes for how to open them.
   phone with several tabs open no longer waits on the browser's connection
   limit.
 - `--public-host` serves Terax behind a Cloudflare Tunnel.
+- `/monitor` shows a jump-to-bottom button when a zoomed terminal is scrolled
+  away from its newest lines.
 
 ### Look
 
@@ -54,10 +56,19 @@ code-signed; see the release notes for how to open them.
   empty spaces can be moved.
 - A page that takes several spaces at once shows the right terminal under each
   space's name.
+- "Focus window" on a space shows its window even when the window never
+  painted itself visible or is gone (it is recreated), and a space shown on
+  another device says so instead of doing nothing. A new space window that
+  has not shown itself after 3 s is shown anyway.
 - After a page's connection drops (a phone sleeping, a network change), its
   terminals view their running shells again by themselves; Retry opens a new
   shell only when the old one is gone, and the layout always records each
   pane's shell.
+- Space windows: a window closes once its space is brought back or shown
+  elsewhere (not if it comes back first), shows its space again after a
+  cancelled close, takes its last tab with it when its last shell exits, and
+  ends its private terminals on close; deleting a space ends its shells
+  wherever it was shown; main keeps at least one space of its own.
 - Terminal: autoscroll stops when the selection is pruned during a drag
   (#1538).
 - A code fence without a language renders as a block in AI chat and Markdown

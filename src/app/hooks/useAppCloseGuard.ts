@@ -25,6 +25,17 @@ async function anyTerminalBusy(tabs: Tab[]): Promise<boolean> {
   return checks.some(Boolean);
 }
 
+/**
+ * The leaves of private terminals: shells no other window can show, since
+ * the store never names them. A closing window closes them, or they would
+ * run on unreachable until quit.
+ */
+export function privateShellLeaves(tabs: Tab[]): number[] {
+  return tabs.flatMap((t) =>
+    t.kind === "terminal" && t.private ? leafIds(t.paneTree) : [],
+  );
+}
+
 /** How long closing waits for chat history to reach the disk. */
 export const CLOSE_FLUSH_TIMEOUT_MS = 4_000;
 
@@ -53,13 +64,23 @@ export function canOptOutOfAppClosePrompt(blocker: AppCloseBlocker): boolean {
   return blocker.busyTerminal && blocker.dirtyEditors === 0;
 }
 
-export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
+/**
+ * `beforeClose` runs right before the window really closes (after the
+ * prompts and the history flush); returning false keeps it open.
+ */
+export function useAppCloseGuard(
+  tabsRef: RefObject<Tab[]>,
+  beforeClose?: () => boolean,
+) {
+  const beforeCloseRef = useRef(beforeClose);
+  beforeCloseRef.current = beforeClose;
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
   const forceClose = useRef(false);
   const closing = useRef(false);
   const warned = useRef(false);
   const closeWindow = useCallback(async () => {
+    if (beforeCloseRef.current?.() === false) return;
     forceClose.current = true;
     try {
       await getCurrentWindow().close();

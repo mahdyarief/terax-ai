@@ -158,6 +158,11 @@ fn random_instance_id() -> u64 {
 }
 
 impl PtyState {
+    /// This run's PTY id space, as layouts record it (`ptyInstance`).
+    pub(crate) fn instance(&self) -> String {
+        self.instance_id.to_string()
+    }
+
     /// Removes a session from the registry and from the hub's delivery set.
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
         let session = self.sessions.write().unwrap().remove(&id);
@@ -909,7 +914,7 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 /// shell whose id was reused by a later launch.
 #[tauri::command]
 pub fn pty_instance_id(state: tauri::State<PtyState>) -> String {
-    state.instance_id.to_string()
+    state.instance()
 }
 
 #[cfg(all(test, unix))]

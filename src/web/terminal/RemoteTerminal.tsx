@@ -55,6 +55,7 @@ export function RemoteTerminal({
   const [natural, setNatural] = useState({ width: 0, height: 0 });
   const [viewportWidth, setViewportWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -256,45 +257,76 @@ export function RemoteTerminal({
       ? Math.min(1, viewportWidth / natural.width) * zoom
       : zoom;
 
+  // A zoom or a taller grid can push the newest lines out of view without a
+  // scroll event.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the drawn size changes
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (viewport) setAwayFromBottom(isAwayFromBottom(viewport));
+  }, [fit, natural.height]);
+
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col">
-      <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto bg-black">
+      <div className="relative min-h-0 flex-1">
         <div
-          style={{
-            width: natural.width ? natural.width * fit : undefined,
-            height: natural.height ? natural.height * fit : undefined,
-          }}
+          ref={viewportRef}
+          className="h-full overflow-auto bg-black"
+          onScroll={(event) =>
+            setAwayFromBottom(isAwayFromBottom(event.currentTarget))
+          }
         >
           <div
-            className="relative"
             style={{
-              width: natural.width || undefined,
-              height: natural.height || undefined,
-              transform: `scale(${fit})`,
-              transformOrigin: "top left",
+              width: natural.width ? natural.width * fit : undefined,
+              height: natural.height ? natural.height * fit : undefined,
             }}
           >
-            <div ref={hostRef} className="absolute inset-0" />
-            {blockSurface ? (
-              <RemoteBlockOverlay
-                controller={blockSurface.controller}
-                model={blockSurface.model}
-                cellHeight={blockSurface.cellHeight}
+            <div
+              className="relative"
+              style={{
+                width: natural.width || undefined,
+                height: natural.height || undefined,
+                transform: `scale(${fit})`,
+                transformOrigin: "top left",
+              }}
+            >
+              <div ref={hostRef} className="absolute inset-0" />
+              {blockSurface ? (
+                <RemoteBlockOverlay
+                  controller={blockSurface.controller}
+                  model={blockSurface.model}
+                  cellHeight={blockSurface.cellHeight}
+                />
+              ) : null}
+              <textarea
+                ref={inputRef}
+                readOnly={!typing}
+                aria-label="Terminal input"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                className="absolute inset-0 size-full resize-none bg-transparent p-0 text-transparent caret-transparent outline-none"
               />
-            ) : null}
-            <textarea
-              ref={inputRef}
-              readOnly={!typing}
-              aria-label="Terminal input"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
-              className="absolute inset-0 size-full resize-none bg-transparent p-0 text-transparent caret-transparent outline-none"
-            />
+            </div>
           </div>
         </div>
+        {awayFromBottom ? (
+          <button
+            type="button"
+            aria-label="Jump to bottom"
+            title="Jump to bottom"
+            data-remote-touch-target=""
+            className="absolute bottom-3 right-4 z-10 flex size-9 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm hover:bg-accent"
+            onClick={() => {
+              const viewport = viewportRef.current;
+              if (viewport) viewport.scrollTop = viewport.scrollHeight;
+            }}
+          >
+            ↓
+          </button>
+        ) : null}
       </div>
 
       {status !== "live" ? (
@@ -357,4 +389,13 @@ export function RemoteTerminal({
       </div>
     </div>
   );
+}
+
+/** The view is scrolled up from its newest lines by more than a few pixels. */
+export function isAwayFromBottom(el: {
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+}): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight > 8;
 }

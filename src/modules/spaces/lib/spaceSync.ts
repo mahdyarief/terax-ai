@@ -28,7 +28,7 @@ import {
   type StoredState,
   type StoredTab,
 } from "./projection";
-import { serializeTabForStore } from "./serialize";
+import { isMovableToWindow, serializeTabForStore } from "./serialize";
 import { useSpaces } from "./useSpaces";
 
 type Applied = { rev: number; tabId: number | null; state: unknown };
@@ -103,7 +103,9 @@ export class SpaceSync {
     // main's spaces) has no tab here yet and is rendered by the first follow.
     const tabs = this.deps.getTabs();
     this.shown = new Set(
-      [...this.hosted()].filter((id) => tabs.some((t) => t.spaceId === id)),
+      [...this.hosted()].filter((id) =>
+        tabs.some((t) => t.spaceId === id && isMovableToWindow(t)),
+      ),
     );
     this.started = true;
     this.schedule();
@@ -152,6 +154,18 @@ export class SpaceSync {
       spaceId: from,
       op: { op: "moveToSpace", tab_id: tabId, to_space: toSpace },
     });
+    return this.settled();
+  }
+
+  /**
+   * Closes a tab in the store although the window keeps it on screen: a
+   * window that is about to close (its last shell exited) cannot drop its
+   * last tab, so the plan would never send this close.
+   */
+  closeTab(tabId: number): Promise<void> {
+    const from = this.storeSpaceOf(tabId);
+    if (!from || !this.started) return Promise.resolve();
+    this.moves.push({ spaceId: from, op: { op: "close", tab_id: tabId } });
     return this.settled();
   }
 
@@ -217,7 +231,10 @@ export class SpaceSync {
     for (const spaceId of arriving) {
       if (!this.hosted().has(spaceId)) continue;
       this.shown.add(spaceId);
-      if (tabs.some((t) => t.spaceId === spaceId)) continue;
+      // Leftovers a cancelled close kept here (private shells, unsaved
+      // editors) are not the space: it is still to be shown from the store.
+      if (tabs.some((t) => t.spaceId === spaceId && isMovableToWindow(t)))
+        continue;
       const stored = this.mirror.get(spaceId)?.state;
       if (stored && stored.tabs.length > 0)
         this.deps.showSpace(spaceId, stored);
@@ -445,6 +462,7 @@ export function useSpaceSync(params: {
 }): {
   settled: () => Promise<void>;
   moveTab: (tabId: number, toSpace: string) => Promise<void>;
+  closeTab: (tabId: number) => Promise<void>;
 } {
   const latest = useRef(params);
   latest.current = params;
@@ -515,5 +533,9 @@ export function useSpaceSync(params: {
       sync.current?.moveTab(tabId, toSpace) ?? Promise.resolve(),
     [],
   );
-  return { settled, moveTab };
+  const closeTab = useCallback(
+    (tabId: number) => sync.current?.closeTab(tabId) ?? Promise.resolve(),
+    [],
+  );
+  return { settled, moveTab, closeTab };
 }
