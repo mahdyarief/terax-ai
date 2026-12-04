@@ -608,10 +608,12 @@ export function attachTabsBySpace(
   if (incoming.length === 0) return { tabs, activeId };
   const next = [...tabs, ...incoming];
   const has = (id: number) => next.some((t) => t.id === id);
-  if (has(activeId)) return { tabs: next, activeId };
+  // Asked for when the space is the active one: its tab must be the one
+  // shown, even if another space's tab took the focus while it was on its way.
   if (desiredActiveId !== null && has(desiredActiveId)) {
     return { tabs: next, activeId: desiredActiveId };
   }
+  if (has(activeId)) return { tabs: next, activeId };
   const fallback = incoming[0]?.id ?? next[0]?.id ?? activeId;
   return { tabs: next, activeId: fallback };
 }

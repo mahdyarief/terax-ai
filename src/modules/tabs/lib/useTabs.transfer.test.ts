@@ -35,4 +35,13 @@ describe("attachTabsBySpace", () => {
     const result = attachTabsBySpace(current, incoming, 99, 2);
     expect(result.activeId).toBe(2);
   });
+
+  it("a_space_shown_while_active_gets_the_focus_even_if_another_space_s_tab_has_it", () => {
+    // A page took two spaces: the first one's tab arrived first and took the
+    // focus; the second is the active space, so its tab must be shown.
+    const current = [{ id: 1, spaceId: "default" }] as never;
+    const incoming = [{ id: 2, spaceId: "two" }] as never;
+    const result = attachTabsBySpace(current, incoming, 1, 2);
+    expect(result.activeId).toBe(2);
+  });
 });
