@@ -173,5 +173,10 @@ export async function loadMergedRegistry(
   remote: SpaceMeta[],
 ): Promise<SpaceMeta[]> {
   const { spaces } = await loadAll();
-  return mergeSpacesByUpdatedAt(spaces, remote);
+  // Where a space is shown is the store's alone (`spaces_set_view`); a
+  // window's newer copy of the rest of the meta must not carry an old view.
+  const views = new Map(spaces.map((s) => [s.id, s.hostWindowLabel]));
+  return mergeSpacesByUpdatedAt(spaces, remote).map((s) =>
+    views.has(s.id) ? { ...s, hostWindowLabel: views.get(s.id) } : s,
+  );
 }

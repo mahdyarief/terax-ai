@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
@@ -206,6 +207,11 @@ export const useSpaces = create<State>((set, get) => ({
     });
     set({ spaces });
     await persistSpaces(spaces);
+    // The list save above cannot move a view; only the store's own command can.
+    await invoke("spaces_set_view", {
+      spaceId: id,
+      label: hostWindowLabelResolved,
+    });
     await emitHostChanged({
       spaceId: id,
       hostWindowLabel: hostWindowLabelResolved,

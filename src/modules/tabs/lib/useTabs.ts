@@ -1,3 +1,4 @@
+import { dropPtyViews } from "@/modules/terminal/lib/ptyView";
 import { planTabRetention } from "./planTabRetention";
 import { defaultSourceView, hasSourcePreview } from "@/lib/utils";
 import {
@@ -1804,6 +1805,50 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [setActiveId, setTabs],
   );
 
+  /**
+   * Drops a space another window shows now. Its shells keep running: each
+   * pane only releases its view. A tab that cannot be shown elsewhere moves
+   * to `fallbackSpaceId`, or stays where it is when there is none.
+   */
+  const releaseTabsForSpaceLocal = useCallback(
+    (
+      spaceId: string,
+      opts: {
+        isMovable: (tab: Tab) => boolean;
+        fallbackSpaceId: string | null;
+      },
+    ) => {
+      const ptyIds: number[] = [];
+      const leaves: number[] = [];
+      const next = tabsRef.current.flatMap((tab): Tab[] => {
+        if (tab.spaceId !== spaceId) return [tab];
+        if (!opts.isMovable(tab)) {
+          return opts.fallbackSpaceId
+            ? [{ ...tab, spaceId: opts.fallbackSpaceId } as Tab]
+            : [tab];
+        }
+        if (tab.kind === "terminal") {
+          for (const leaf of leafIds(tab.paneTree)) {
+            const pty = ptyIdForLeaf(leaf);
+            if (pty !== null) ptyIds.push(pty);
+            leaves.push(leaf);
+          }
+        }
+        return [];
+      });
+      if (next.length === tabsRef.current.length && leaves.length === 0) return;
+      for (const leaf of leaves) detachSessionView(leaf);
+      dropPtyViews(ptyIds);
+      tabsRef.current = next;
+      setTabs(next);
+      if (!next.some((t) => t.id === activeIdRef.current) && next[0]) {
+        activeIdRef.current = next[0].id;
+        setActiveId(next[0].id);
+      }
+    },
+    [setActiveId, setTabs],
+  );
+
   /** Lays a change the spaces store reported onto this window's tabs. */
   const applyProjection = useCallback(
     (projected: Projected) => {
@@ -1833,6 +1878,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     newTabInSpace,
     removeTabsForSpace,
     detachTabsForSpace: detachTabsForSpaceLocal,
+    releaseTabsForSpace: releaseTabsForSpaceLocal,
     detachTabsForHandoff: detachTabsForHandoffLocal,
     attachTabsForSpace: attachTabsForSpaceLocal,
     markBooted,

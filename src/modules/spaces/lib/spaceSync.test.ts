@@ -59,6 +59,12 @@ vi.mock("@/modules/terminal/lib/terminalSessionApi", () => ({
 }));
 
 const { SpaceSync } = await import("./spaceSync");
+const setView = (spaceId: string, label: string) =>
+  useSpaces.setState((s) => ({
+    spaces: s.spaces.map((space) =>
+      space.id === spaceId ? { ...space, hostWindowLabel: label } : space,
+    ),
+  }));
 const { useSpaces } = await import("./useSpaces");
 
 function term(id: number): Tab {
@@ -72,12 +78,14 @@ function term(id: number): Tab {
   };
 }
 
-function harness(initial: Tab[], activeId: number) {
+function harness(initial: Tab[], activeId: number, windowLabel = "main") {
   let tabs = initial;
   const projections: Projected[] = [];
+  const shown: Array<{ spaceId: string; ids: number[] }> = [];
+  const released: string[] = [];
   let next = 5000;
   const sync = new SpaceSync({
-    windowLabel: "main",
+    windowLabel,
     getTabs: () => tabs,
     getActiveId: () => activeId,
     allocId: () => next++,
@@ -85,10 +93,20 @@ function harness(initial: Tab[], activeId: number) {
       projections.push(p);
       tabs = p.tabs;
     },
+    showSpace: (spaceId, state) => {
+      shown.push({ spaceId, ids: state.tabs.map((t) => t.id) });
+      tabs = [...tabs, ...state.tabs.map((t) => ({ ...term(t.id), spaceId }))];
+    },
+    releaseSpace: (spaceId) => {
+      released.push(spaceId);
+      tabs = tabs.filter((t) => t.spaceId !== spaceId);
+    },
   });
   return {
     sync,
     projections,
+    shown,
+    released,
     setTabs: (t: Tab[]) => {
       tabs = t;
     },
@@ -174,5 +192,43 @@ describe("SpaceSync", () => {
     await h.sync.settled();
     expect(sent).toEqual([]);
     expect(store.get("s1")?.tabs).toHaveLength(1);
+  });
+
+  it("a_space_that_leaves_the_window_is_dropped_without_closing_its_shells", async () => {
+    store.set("s1", {
+      tabs: [{ id: 1, kind: "terminal", tree: { kind: "leaf", active: true } }],
+      activeTabIndex: 0,
+      rev: 1,
+    });
+    const h = harness([term(1)], 1);
+    await h.sync.start();
+    setView("s1", "space-s1");
+    h.sync.schedule();
+    await h.sync.settled();
+    expect(h.released).toEqual(["s1"]);
+    expect(h.tabs()).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(store.get("s1")?.tabs.map((t) => t.id)).toEqual([1]);
+  });
+
+  it("two_windows_read_one_layout: a space moved here is rendered from the store", async () => {
+    store.set("s1", {
+      tabs: [
+        { id: 1, kind: "terminal", tree: { kind: "leaf", ptyId: 7 } },
+        { id: 2, kind: "terminal", tree: { kind: "leaf" } },
+      ],
+      activeTabIndex: 1,
+      rev: 4,
+    });
+    setView("s1", "main");
+    const h = harness([], 0, "space-s1");
+    await h.sync.start();
+    expect(h.shown).toEqual([]);
+    setView("s1", "space-s1");
+    h.sync.schedule();
+    await h.sync.settled();
+    expect(h.shown).toEqual([{ spaceId: "s1", ids: [1, 2] }]);
+    // Showing the store's own tabs sends nothing back.
+    expect(sent.filter((s) => s.op.op !== "activate")).toEqual([]);
   });
 });

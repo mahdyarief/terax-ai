@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { HOST_CHANGED_REASONS, SPACE_HOST_CHANGED_EVENT } from "./crossWindowSync";
 import type { SpaceMeta } from "./store";
 import { useSpaces } from "./useSpaces";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("@tauri-apps/api/event", () => ({
   emit: vi.fn().mockResolvedValue(undefined),
@@ -37,6 +42,15 @@ const space: SpaceMeta = {
 };
 
 describe("assignSpaceToWindow", () => {
+  it("moves the view through the store, the only writer of where a space shows", async () => {
+    useSpaces.setState({ spaces: [space] } as never);
+    await useSpaces.getState().assignSpaceToWindow("a", "space-a");
+    expect(invoke).toHaveBeenCalledWith("spaces_set_view", {
+      spaceId: "a",
+      label: "space-a",
+    });
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     useSpaces.setState({

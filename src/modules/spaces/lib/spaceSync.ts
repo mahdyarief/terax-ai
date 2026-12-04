@@ -71,6 +71,10 @@ export type SpaceSyncDeps = {
   getActiveId: () => number;
   allocId: () => number;
   applyProjection: (projected: Projected) => void;
+  /** A space this window now shows: render its stored tabs. */
+  showSpace: (spaceId: string, state: StoredState) => void;
+  /** A space another window shows now: drop it here, its shells running. */
+  releaseSpace: (spaceId: string) => void;
 };
 
 export class SpaceSync {
@@ -83,12 +87,16 @@ export class SpaceSync {
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private waiters: Array<() => void> = [];
+  /** Spaces this window shows; the rest of the store is other views'. */
+  private shown = new Set<string>();
 
   constructor(private deps: SpaceSyncDeps) {}
 
   async start(): Promise<void> {
     this.ptyInstance = await getPtyInstanceId().catch(() => null);
     await this.reload(false);
+    // Boot already rendered the spaces this window shows.
+    this.shown = this.hosted();
     this.started = true;
     this.schedule();
   }
@@ -110,7 +118,10 @@ export class SpaceSync {
 
   /** Resolves once everything the window shows has reached the store. */
   settled(): Promise<void> {
-    if (!this.started || (!this.running && !this.timer && !this.plan())) {
+    if (
+      !this.started ||
+      (!this.running && !this.timer && !this.plan() && !this.viewChanged())
+    ) {
       return Promise.resolve();
     }
     this.schedule();
@@ -152,6 +163,40 @@ export class SpaceSync {
     );
   }
 
+  private viewChanged(): boolean {
+    const hosted = this.hosted();
+    return (
+      hosted.size !== this.shown.size ||
+      [...hosted].some((id) => !this.shown.has(id))
+    );
+  }
+
+  /**
+   * Follows the registry's `view`: a space moved here is rendered from the
+   * store (its panes view their running shells), one moved away is dropped
+   * without closing anything. Nothing travels between windows.
+   */
+  private async follow(): Promise<void> {
+    const hosted = this.hosted();
+    for (const spaceId of [...this.shown]) {
+      if (hosted.has(spaceId)) continue;
+      this.shown.delete(spaceId);
+      this.deps.releaseSpace(spaceId);
+    }
+    const arriving = [...hosted].filter((id) => !this.shown.has(id));
+    if (arriving.length === 0) return;
+    await this.reload(false);
+    const tabs = this.deps.getTabs();
+    for (const spaceId of arriving) {
+      if (!this.hosted().has(spaceId)) continue;
+      this.shown.add(spaceId);
+      if (tabs.some((t) => t.spaceId === spaceId)) continue;
+      const stored = this.mirror.get(spaceId)?.state;
+      if (stored && stored.tabs.length > 0)
+        this.deps.showSpace(spaceId, stored);
+    }
+  }
+
   private storeSpaceOf(tabId: number): string | null {
     for (const [spaceId, m] of this.mirror) {
       if (m.state.tabs.some((t) => t.id === tabId)) return spaceId;
@@ -168,7 +213,7 @@ export class SpaceSync {
       : undefined;
     const groups = new Map<string, StoredTab[]>();
     for (const tab of tabs) {
-      if (!hosted.has(tab.spaceId)) continue;
+      if (!hosted.has(tab.spaceId) || !this.shown.has(tab.spaceId)) continue;
       const list = groups.get(tab.spaceId) ?? [];
       list.push(serializeTabForStore(tab, pty) as StoredTab);
       groups.set(tab.spaceId, list);
@@ -205,6 +250,7 @@ export class SpaceSync {
       let budget = MAX_OPS_PER_RUN;
       for (;;) {
         this.again = false;
+        if (!this.stopped && this.viewChanged()) await this.follow();
         const next = this.stopped ? null : this.plan();
         if (!next) break;
         if (budget-- <= 0) {
@@ -350,6 +396,8 @@ export function useSpaceSync(params: {
   activeId: number;
   allocId: () => number;
   applyProjection: (projected: Projected) => void;
+  showSpace: (spaceId: string, state: StoredState) => void;
+  releaseSpace: (spaceId: string) => void;
 }): { settled: () => Promise<void> } {
   const latest = useRef(params);
   latest.current = params;
@@ -363,6 +411,8 @@ export function useSpaceSync(params: {
       getActiveId: () => latest.current.activeId,
       allocId: () => latest.current.allocId(),
       applyProjection: (p) => latest.current.applyProjection(p),
+      showSpace: (id, state) => latest.current.showSpace(id, state),
+      releaseSpace: (id) => latest.current.releaseSpace(id),
     });
     sync.current = instance;
     let disposed = false;
@@ -377,6 +427,12 @@ export function useSpaceSync(params: {
       else unlisten.push(off);
     });
     unlisten.push(subscribePtyChanges(() => instance.schedule()));
+    // A move changes only the registry's `view`.
+    unlisten.push(
+      useSpaces.subscribe((state, previous) => {
+        if (state.spaces !== previous.spaces) instance.schedule();
+      }),
+    );
     // A browser page that lost its link missed events; check on return.
     if (isRemoteRuntime()) {
       const onBack = () => {

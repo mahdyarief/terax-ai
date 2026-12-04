@@ -14,7 +14,7 @@ import {
   type ParkedTake,
   takeParkedTerminals,
 } from "./parked";
-import { freshTerminalTab, hydrateTabs } from "./serialize";
+import { freshTerminalTab, hydrateTabs, setLivePtyInstance } from "./serialize";
 import { loadAll, type SpaceMeta, saveActiveId, saveSpacesList } from "./store";
 import { selectHostedSpaces, useSpaces } from "./useSpaces";
 
@@ -227,6 +227,9 @@ export function useSpacesBoot({
           }
         }
 
+        // Stored panes whose shells are still running (this window reloaded,
+        // or the space was shown elsewhere) are viewed, not respawned.
+        setLivePtyInstance(await getPtyInstanceId().catch(() => null));
         const restored: Tab[] = [];
         if (!awaitingHandoff) {
           let adopted: Tab[] | null = null;

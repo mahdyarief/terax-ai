@@ -93,6 +93,7 @@ import {
   useSourceControlContext,
 } from "@/modules/source-control";
 import { SpaceSwitcher, useSpaces, useSpacesBoot } from "@/modules/spaces";
+import type { StoredState } from "@/modules/spaces/lib/projection";
 import { useSpaceSync } from "@/modules/spaces/lib/spaceSync";
 import {
   bringSpaceToWindow,
@@ -146,9 +147,7 @@ import {
 } from "@/modules/spaces/lib/serialize";
 import {
   forgetWindowReady,
-  isWindowReady,
   noteWindowReady,
-  waitForWindowReady,
 } from "@/modules/spaces/lib/windowReady";
 import {
   buildAttachHandoff,
@@ -262,16 +261,6 @@ const tauriAttachListen = (
   fn: (event: { payload: TabsAttachedPayload }) => void,
 ) => listen(event, fn);
 
-async function windowExists(label: string): Promise<boolean> {
-  try {
-    const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    return (await WebviewWindow.getByLabel(label)) !== null;
-  } catch {
-    // Unknown: keep the readiness we have rather than wait on a guess.
-    return true;
-  }
-}
-
 function restoreHandoffSource(
   snapshot: Tab[],
   spaceId: string,
@@ -328,6 +317,7 @@ export default function App() {
     detachTabsForSpace,
     detachTabsForHandoff,
     attachTabsForSpace,
+    releaseTabsForSpace,
     markBooted,
     setActiveSpaceForNewTabs,
     newTab,
@@ -488,6 +478,42 @@ export default function App() {
     adoptWorkspaceEnv,
   });
 
+  // A space moved to this window: render it from the store. Its panes view
+  // their running shells (`pty_view`); nothing is sent between windows.
+  const showSpace = useCallback(
+    (spaceId: string, state: StoredState) => {
+      void (async () => {
+        const meta = useSpaces.getState().spaces.find((s) => s.id === spaceId);
+        if (meta) await adoptWorkspaceEnv(meta.env);
+        const hydrated = hydrateTabs(state.tabs as SerializedTab[], spaceId, allocId);
+        if (hydrated.length === 0) return;
+        const index = Math.min(
+          Math.max(0, state.activeTabIndex),
+          hydrated.length - 1,
+        );
+        const focus = useSpaces.getState().activeId === spaceId;
+        attachTabsForSpace(spaceId, hydrated, focus ? hydrated[index].id : null);
+      })();
+    },
+    [adoptWorkspaceEnv, allocId, attachTabsForSpace],
+  );
+
+  // A space moved to another window: drop it here, its shells still running.
+  // Tabs that cannot be shown elsewhere stay in another space of this window.
+  const releaseSpace = useCallback(
+    (spaceId: string) => {
+      releaseTabsForSpace(spaceId, {
+        isMovable: isHandoffMovable,
+        fallbackSpaceId: pickHandoffFallback(
+          useSpaces.getState().spaces,
+          spaceId,
+          windowLabel,
+        ),
+      });
+    },
+    [releaseTabsForSpace, windowLabel],
+  );
+
   // The spaces store holds every space's layout. This window sends each tab
   // change there as it happens and shows what the store reports back.
   const { settled: spacesSettled } = useSpaceSync({
@@ -497,6 +523,8 @@ export default function App() {
     activeId,
     allocId,
     applyProjection,
+    showSpace,
+    releaseSpace,
   });
 
   // The process builds the monitor's tab list from the spaces store, and it
@@ -1747,65 +1775,23 @@ export default function App() {
       transfers.begin(spaceId, "opening");
       toast.loading(`Opening ${space.name} in a new window…`, {
         id: toastId,
-        description: "Moving its tabs and terminals.",
+        description: undefined,
       });
 
       void (async () => {
-        let detachedTabs: Tab[] = [];
-        let leafPtyIdsSnapshot: Array<number | null> = [];
-        let rollbackReplays: PtyReplayPayload[] = [];
-        let rollbackCheckpoints: PtyHandoffCheckpoint[] = [];
         const wasActive = useSpaces.getState().activeId === spaceId;
         try {
           await spacesSettled();
-          // A previous window for this space announced readiness and was
-          // closed; a new one must announce again before we emit to it.
-          if (isWindowReady(plan.to) && !(await windowExists(plan.to))) {
-            forgetWindowReady(plan.to);
-          }
+          // A move is a pointer change: the new window renders the space from
+          // the store and views its shells; this one drops it from its screen
+          // (`releaseSpace`). The view is set first, so the window boots
+          // already showing the space.
+          await state.assignSpaceToWindow(spaceId, plan.to);
           await invoke("open_space_window", { spaceId });
-          await waitForWindowReady(plan.to);
-
-          // Publish the new host before the target window's debounced
-          // persistence can flush; otherwise it sees no hosted space and
-          // overwrites the space state on disk with an empty list.
-          await state.assignSpaceToWindow(spaceId, plan.to);
-
-          // Plan, serialize and detach from the same tabs in the same tick so
-          // the leaf -> PTY order always matches what is sent.
-          const { ptyIds, leafPtyIds, detached, kept } = detachTabsForHandoff(
-            spaceId,
-            { isMovable: isHandoffMovable, fallbackSpaceId },
-          );
-          detachedTabs = detached;
-          leafPtyIdsSnapshot = leafPtyIds;
-
-          const result = await moveTabsAcrossWindows({
-            handoffId: nextHandoffId(),
-            tabs: serializeTabsForHandoff(detached),
-            ptyIds,
-            leafPtyIds,
-            targetWindow: plan.to,
-            spaceId,
-            fromWindow: windowLabel,
-            invoke,
-            emitTo,
-            waitForAttach: createAttachWaiter({ listen: tauriAttachListen })
-              .waitForAttach,
-            onRollback: (replays, checkpoints) => {
-              rollbackReplays = replays;
-              rollbackCheckpoints = checkpoints;
-            },
-          });
-          if (!result.ok) throw new Error(result.error);
-          await state.assignSpaceToWindow(spaceId, plan.to);
           toast.success(`${space.name} opened in its own window`, {
             id: toastId,
             description: undefined,
           });
-
-          // This window no longer shows the moved space; land on the space
-          // that kept the leftovers (or any other one this window hosts).
           if (wasActive && fallbackSpaceId) {
             useSpaces.getState().setActive(fallbackSpaceId);
             if (!tabsRef.current.some((t) => t.spaceId === fallbackSpaceId)) {
@@ -1815,46 +1801,23 @@ export default function App() {
               newTabInSpace(fallbackSpaceId, root ?? undefined);
             }
           }
-          if (kept.length > 0 && fallbackSpaceId) {
+          if (unmovable.length > 0 && fallbackSpaceId) {
             const name =
               useSpaces
                 .getState()
                 .spaces.find((s) => s.id === fallbackSpaceId)?.name ??
               "another space";
-            toast(`${kept.length} tab(s) stayed in ${name}`, {
+            toast(`${unmovable.length} tab(s) stayed in ${name}`, {
               description:
                 "Private terminals, AI diffs and unsaved editors cannot move between windows.",
             });
           }
         } catch (e) {
           console.error("[terax] open space window failed:", e);
-          try {
-            await state.assignSpaceToWindow(spaceId, plan.from);
-            if (detachedTabs.length > 0) {
-              const restored = restoreHandoffSource(
-                detachedTabs,
-                spaceId,
-                rollbackReplays,
-                rollbackCheckpoints,
-                leafPtyIdsSnapshot,
-                allocId,
-              );
-              attachTabsForSpace(spaceId, restored);
-            } else {
-              // Nothing moved (the new window never became ready). Close the
-              // empty window instead of leaving a dead frame behind.
-              forgetWindowReady(plan.to);
-              const { WebviewWindow } = await import(
-                "@tauri-apps/api/webviewWindow"
-              );
-              await (await WebviewWindow.getByLabel(plan.to))?.destroy();
-            }
-          } catch (rollbackError) {
-            console.error(
-              "[terax] open space window rollback failed:",
-              rollbackError,
-            );
-          }
+          // Nothing moved; the space shows here again.
+          await state
+            .assignSpaceToWindow(spaceId, windowLabel)
+            .catch(() => undefined);
           toast.error("Could not open the space in a new window", {
             id: toastId,
             description: e instanceof Error ? e.message : String(e),
@@ -1867,10 +1830,7 @@ export default function App() {
     [
       windowLabel,
       spacesSettled,
-      detachTabsForHandoff,
-      attachTabsForSpace,
       newTabInSpace,
-      allocId,
     ],
   );
 
@@ -2720,65 +2680,32 @@ export default function App() {
       const space = useSpaces
         .getState()
         .spaces.find((s) => s.id === spaceId);
-      const host = reclaimHost(space, windowLabel);
-      if (!host || !space) return;
+      if (!space || !reclaimHost(space, windowLabel)) return;
       const transfers = useSpaceTransfers.getState();
       if (transfers.pending[spaceId]) return;
       const toastId = spaceTransferToastId(spaceId);
-      // The other window does the move; this one hears back when the tabs
-      // arrive (SPACE_TABS_MOVED_EVENT), or gives up.
-      transfers.begin(spaceId, "returning", () => {
-        const failure = bringBackFailureToast(
-          space.name,
-          "did-not-answer",
-          () => bringBackRef.current(spaceId),
-        );
-        toast.error(failure.title, {
-          id: toastId,
-          description: failure.description,
-          action: failure.action,
-        });
-      });
-      toast.loading(`Bringing ${space.name} back…`, {
-        id: toastId,
-        description: "Moving its tabs and terminals to this window.",
-      });
-      void (async () => {
-        try {
-          // This window's registry can be stale (another device took the
-          // space since); a source persists the new host before it
-          // broadcasts, so ask the host on disk, not a window that no longer
-          // has the tabs and could only roll the move back.
-          const { loadAll } = await import("@/modules/spaces/lib/store");
-          const onDisk = (await loadAll()).spaces.find((s) => s.id === spaceId);
-          const target = onDisk ? reclaimHost(onDisk, windowLabel) : host;
-          if (target === null) {
-            useSpaceTransfers.getState().end(spaceId);
-            toast.dismiss(toastId);
-            return;
-          }
-          await waitForWindowReady(target);
-          await emitTo(target, SPACE_RECLAIM_REQUEST_EVENT, {
-            spaceId,
-            toWindow: windowLabel,
-            handoffId: nextHandoffId(),
-          });
-        } catch (e) {
-          console.error("[terax] reclaim request failed:", e);
-          useSpaceTransfers.getState().end(spaceId);
-          // The host window is gone or never got ready: nobody refused.
-          const failure = bringBackFailureToast(
-            space.name,
-            "did-not-answer",
-            () => bringBackRef.current(spaceId),
-          );
-          toast.error(failure.title, {
+      transfers.begin(spaceId, "returning");
+      // A pointer change: the window that showed the space drops it, this one
+      // renders it from the store and views its running shells.
+      void useSpaces
+        .getState()
+        .assignSpaceToWindow(spaceId, windowLabel)
+        .then(() => {
+          useSpaces.getState().setActive(spaceId);
+          toast.dismiss(toastId);
+        })
+        .catch((e) => {
+          console.error("[terax] bringing the space here failed:", e);
+          toast.error(`Could not bring ${space.name} here`, {
             id: toastId,
-            description: failure.description,
-            action: failure.action,
+            description: e instanceof Error ? e.message : String(e),
+            action: {
+              label: "Retry",
+              onClick: () => bringBackRef.current(spaceId),
+            },
           });
-        }
-      })();
+        })
+        .finally(() => useSpaceTransfers.getState().end(spaceId));
     },
     [windowLabel],
   );

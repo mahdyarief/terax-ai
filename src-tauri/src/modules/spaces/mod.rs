@@ -124,12 +124,26 @@ impl Document {
         }
     }
 
-    pub fn set_spaces(&mut self, spaces: Vec<Value>) -> BTreeSet<String> {
+    pub fn set_spaces(&mut self, mut spaces: Vec<Value>) -> BTreeSet<String> {
         let mut dirty = BTreeSet::new();
-        for space in &spaces {
-            if let Some(id) = space.get("id").and_then(Value::as_str) {
-                dirty.insert(id.to_string());
+        let stored: HashMap<String, Option<String>> = self
+            .spaces()
+            .iter()
+            .filter_map(|space| {
+                let id = space.get("id").and_then(Value::as_str)?;
+                Some((id.to_string(), view_field(space).map(str::to_string)))
+            })
+            .collect();
+        for space in &mut spaces {
+            let Some(id) = space.get("id").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            // Where a space is shown is decided by `set_view` alone: a window's
+            // copy of the list may predate the last move.
+            if let (Some(view), Some(object)) = (stored.get(&id), space.as_object_mut()) {
+                write_view(object, view.as_deref().unwrap_or(MAIN_VIEW));
             }
+            dirty.insert(id);
         }
         self.0.insert(SPACES_KEY.into(), Value::Array(spaces));
         dirty
@@ -190,9 +204,40 @@ impl Document {
         self.spaces()
             .iter()
             .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
-            .and_then(|space| space.get("hostWindowLabel").and_then(Value::as_str))
-            .unwrap_or("main")
+            .and_then(view_field)
+            .unwrap_or(MAIN_VIEW)
             .to_string()
+    }
+
+    /// Shows a space in `label` from now on. Only the pointer changes: the
+    /// tab list stays where it is. False for an unknown space.
+    pub fn set_view(&mut self, space_id: &str, label: &str) -> bool {
+        let Some(Value::Array(spaces)) = self.0.get_mut(SPACES_KEY) else {
+            return false;
+        };
+        let Some(object) = spaces
+            .iter_mut()
+            .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
+            .and_then(Value::as_object_mut)
+        else {
+            return false;
+        };
+        write_view(object, label);
+        true
+    }
+
+    /// Every space `label` showed goes back to main (the window is gone).
+    pub fn reset_views_of(&mut self, label: &str) -> Vec<String> {
+        let ids: Vec<String> = self
+            .spaces()
+            .iter()
+            .filter(|space| view_field(space) == Some(label))
+            .filter_map(|space| space.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        for id in &ids {
+            self.set_view(id, MAIN_VIEW);
+        }
+        ids
     }
 
     /// Gives every stored tab a fresh process id, once, at load. Ids saved by
@@ -444,6 +489,37 @@ impl SpacesStore {
             self.inner.bump_rev(dirty_key(space_id).as_str());
         }
         self.touch(dirty);
+    }
+
+    /// Shows a space in `label`; announced like a space-list change.
+    pub fn set_view(&self, space_id: &str, label: &str) -> bool {
+        let changed = {
+            let mut doc = self.inner.doc.lock().unwrap();
+            let changed = doc.window_of(space_id) != label && doc.set_view(space_id, label);
+            doc.stamp();
+            changed
+        };
+        if changed {
+            self.inner.bump_rev(dirty_key(space_id).as_str());
+            self.touch(BTreeSet::from([space_id.to_string()]));
+        }
+        changed
+    }
+
+    /// The window `label` is gone: main shows its spaces from now on.
+    pub fn reset_views_of(&self, label: &str) -> Vec<String> {
+        let ids = self.inner.doc.lock().unwrap().reset_views_of(label);
+        for space_id in &ids {
+            self.inner.bump_rev(dirty_key(space_id).as_str());
+        }
+        if !ids.is_empty() {
+            self.touch(ids.iter().cloned().collect());
+        }
+        ids
+    }
+
+    pub fn view_of(&self, space_id: &str) -> String {
+        self.inner.doc.lock().unwrap().window_of(space_id)
     }
 
     pub fn save_active(&self, id: Option<&str>, window: Option<&str>) {
@@ -704,13 +780,24 @@ pub fn window_for_space(loaded: &LoadedSpaces, space_id: &str) -> Option<String>
         .spaces
         .iter()
         .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
-        .map(|space| {
-            space
-                .get("hostWindowLabel")
-                .and_then(Value::as_str)
-                .unwrap_or("main")
-                .to_string()
-        })
+        .map(|space| view_field(space).unwrap_or(MAIN_VIEW).to_string())
+}
+
+const MAIN_VIEW: &str = "main";
+
+/// The window that shows a space: `view`, or the older `hostWindowLabel`
+/// (read both for one release).
+pub fn view_field(space: &Value) -> Option<&str> {
+    space
+        .get("view")
+        .or_else(|| space.get("hostWindowLabel"))
+        .and_then(Value::as_str)
+}
+
+/// Writes both names, so a build that reads only `hostWindowLabel` agrees.
+fn write_view(space: &mut serde_json::Map<String, Value>, label: &str) {
+    space.insert("view".into(), Value::from(label));
+    space.insert("hostWindowLabel".into(), Value::from(label));
 }
 
 /// The folder a new tab in this space starts in.
@@ -738,6 +825,48 @@ pub fn spaces_apply(
     op: TabOp,
 ) -> Result<Applied, ApplyError> {
     store.apply(&space_id, base_rev, op)
+}
+
+/// How long a window has to appear after a space is moved to it before the
+/// space goes back to main.
+const VIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Shows a space in another window (`main`, `space-<id>` or a browser's
+/// relay). Only the pointer moves: the old window drops the space from its
+/// screen, the new one renders it from the store and views its terminals.
+/// A target that never appears leaves nothing behind: after a few seconds
+/// the space is back in main.
+#[tauri::command]
+pub fn spaces_set_view(
+    app: tauri::AppHandle,
+    store: tauri::State<'_, SpacesStore>,
+    space_id: String,
+    label: String,
+) -> Result<(), String> {
+    if !store.inner.doc.lock().unwrap().has_space(&space_id) {
+        return Err(format!("no space {space_id}"));
+    }
+    store.set_view(&space_id, &label);
+    log::info!("space view space={space_id} view={label}");
+    if label != MAIN_VIEW {
+        let store = store.inner().clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(VIEW_TIMEOUT).await;
+            use tauri::Manager;
+            let shown = app.get_webview_window(&label).is_some();
+            if falls_back_to_main(&store.view_of(&space_id), &label, shown) {
+                log::warn!("space view space={space_id} view={label} never appeared; back to main");
+                store.set_view(&space_id, MAIN_VIEW);
+            }
+        });
+    }
+    Ok(())
+}
+
+/// A move to a window that never appeared (or is gone again) is undone; one
+/// a later move already replaced is left alone.
+fn falls_back_to_main(view_now: &str, moved_to: &str, window_exists: bool) -> bool {
+    view_now == moved_to && moved_to != MAIN_VIEW && !window_exists
 }
 
 #[tauri::command]
@@ -927,6 +1056,61 @@ mod tests {
         assert!(monitor >= MONITOR_ID_BASE);
         assert!(b < MONITOR_ID_BASE);
         assert_eq!(next_tab_id(), monitor + 1, "ids are never reused");
+    }
+
+    #[test]
+    fn a_set_view_moves_the_space_and_nothing_else() {
+        let mut doc = Document::default();
+        doc.set_spaces(vec![
+            serde_json::json!({ "id": "s1", "name": "alpha", "hostWindowLabel": "main" }),
+            serde_json::json!({ "id": "s2", "name": "beta" }),
+        ]);
+        doc.set_state("s1", serde_json::json!({ "tabs": [{ "id": 3, "kind": "terminal" }], "activeTabIndex": 0 }));
+        let before = doc.state_cloned("s1");
+        assert!(doc.set_view("s1", "space-s1"));
+        assert_eq!(doc.window_of("s1"), "space-s1");
+        assert_eq!(doc.window_of("s2"), "main");
+        assert_eq!(doc.state_cloned("s1"), before, "no tab list moves");
+        assert!(!doc.set_view("gone", "main"));
+    }
+
+    #[test]
+    fn a_window_saving_its_space_list_cannot_move_a_view() {
+        // A window's copy of the list can be older than the last move; only
+        // `spaces_set_view` decides where a space is shown.
+        let mut doc = Document::default();
+        doc.set_spaces(vec![serde_json::json!({ "id": "s1", "name": "alpha" })]);
+        doc.set_view("s1", "space-s1");
+        doc.set_spaces(vec![
+            serde_json::json!({ "id": "s1", "name": "renamed", "hostWindowLabel": "main" }),
+            serde_json::json!({ "id": "s2", "name": "new", "hostWindowLabel": "relay-x" }),
+        ]);
+        assert_eq!(doc.window_of("s1"), "space-s1");
+        assert_eq!(doc.spaces()[0]["name"], "renamed");
+        // A space the store did not know yet keeps the view its creator gave.
+        assert_eq!(doc.window_of("s2"), "relay-x");
+    }
+
+    #[test]
+    fn a_view_that_never_attaches_falls_back_to_main() {
+        assert!(falls_back_to_main("space-s1", "space-s1", false));
+        assert!(!falls_back_to_main("space-s1", "space-s1", true), "it appeared");
+        assert!(!falls_back_to_main("relay-x", "space-s1", false), "moved on since");
+        assert!(!falls_back_to_main("main", "main", false));
+    }
+
+    #[test]
+    fn the_views_of_a_gone_window_go_back_to_main() {
+        let mut doc = Document::default();
+        doc.set_spaces(vec![
+            serde_json::json!({ "id": "s1", "name": "a" }),
+            serde_json::json!({ "id": "s2", "name": "b" }),
+        ]);
+        doc.set_view("s1", "space-s1");
+        doc.set_view("s2", "relay-x");
+        assert_eq!(doc.reset_views_of("space-s1"), vec!["s1".to_string()]);
+        assert_eq!(doc.window_of("s1"), "main");
+        assert_eq!(doc.window_of("s2"), "relay-x");
     }
 
     #[test]

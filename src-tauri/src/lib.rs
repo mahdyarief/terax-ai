@@ -516,6 +516,7 @@ pub fn run() {
             modules::web_remote::app::audit::remote_audit_log,
             modules::spaces::spaces_reserve_ids,
             modules::spaces::spaces_apply,
+            modules::spaces::spaces_set_view,
             modules::spaces::spaces_rev,
             modules::spaces::spaces_load,
             modules::spaces::spaces_save_meta,
@@ -735,6 +736,12 @@ pub fn run() {
                         if let Some(state) = app.try_state::<control::ControlState>() {
                             state.hooks().broker.set_window_ready(&label, false);
                             state.control_frontend_ready(&label, false);
+                        }
+                        // Whatever this window showed is main's to show now.
+                        if !SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire) {
+                            if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
+                                store.reset_views_of(&label);
+                            }
                         }
                         if let Some(space_id) = space_id_from_label(&label) {
                             let now = SystemTime::now()

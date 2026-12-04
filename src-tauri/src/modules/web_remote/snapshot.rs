@@ -24,10 +24,7 @@ pub fn build(loaded: &LoadedSpaces, live: &[LivePane]) -> Vec<RemoteTabEntry> {
         let Some(space_id) = space.get("id").and_then(Value::as_str) else {
             continue;
         };
-        let window = space
-            .get("hostWindowLabel")
-            .and_then(Value::as_str)
-            .unwrap_or("main");
+        let window = crate::modules::spaces::view_field(space).unwrap_or("main");
         let space_name = space.get("name").and_then(Value::as_str).map(str::to_string);
         let workspace = workspace_of(space);
         let Some(state) = loaded.states.get(space_id) else {

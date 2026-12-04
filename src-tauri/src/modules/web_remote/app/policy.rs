@@ -50,6 +50,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // session saves the spaces it hosts, like any other window.
         "spaces_load" | "spaces_rev" => Some(CommandClass::Read),
         "spaces_apply"
+        | "spaces_set_view"
         | "spaces_reserve_ids"
         | "spaces_save_meta"
         | "spaces_save_active"

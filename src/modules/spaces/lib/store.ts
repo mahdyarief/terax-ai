@@ -46,9 +46,12 @@ export type LoadedSpaces = {
 };
 
 export function migrateSpaceMeta(space: SpaceMeta): SpaceMeta {
+  // `view` replaced `hostWindowLabel` in the store; both are read for one
+  // release, and the window keeps using the older name until Phase 3 ends.
+  const { view, ...rest } = space as SpaceMeta & { view?: string | null };
   return {
-    ...space,
-    hostWindowLabel: space.hostWindowLabel ?? "main",
+    ...rest,
+    hostWindowLabel: view ?? space.hostWindowLabel ?? "main",
   };
 }
 

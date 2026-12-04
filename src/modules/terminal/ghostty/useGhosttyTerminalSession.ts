@@ -40,6 +40,7 @@ import { dialectForLeaf } from "../lib/useTerminalFileDrop";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
 import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyHandoff";
 import { takeHandoffReplay } from "../lib/handoffSession";
+import { viewPty } from "../lib/ptyView";
 import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
@@ -149,6 +150,8 @@ type GhosttySession = {
   font: TerminalFontSpec;
   /** Set only while adopting a PTY handed over from another window. */
   replay: PtyReplayPayload | null;
+  /** A running shell this pane shows: viewed (`pty_view`) when it starts. */
+  viewPtyId: number | null;
   /** A failed output stream is being rebuilt from a fresh replay. */
   resyncing: boolean;
   /** When the last automatic resyncs ran; caps them so a broken PTY can't loop. */
@@ -251,6 +254,7 @@ export function useGhosttyTerminalSession({
       replayConsumedRef.current = true;
       const replay = ptyId === undefined ? null : takeHandoffReplay(ptyId);
       if (replay) session.replay = replay;
+      else if (ptyId !== undefined) session.viewPtyId = ptyId;
     }
     if (blocks) ensureGhosttyBlocks(leafId);
     const node = container.current;
@@ -769,6 +773,7 @@ function ensureSession(
     resyncTimes: [],
     startup: createStartupTimings(),
     replay: null,
+    viewPtyId: null,
     font:
       font ??
       ({
@@ -1046,8 +1051,14 @@ async function initializeSessionGeneration(
 
   const startCols = model.cols;
   const startRows = model.rows;
-  const replay = session.replay;
+  let replay = session.replay;
   session.replay = null;
+  if (!replay && session.viewPtyId !== null) {
+    const viewed = session.viewPtyId;
+    session.viewPtyId = null;
+    replay = await viewPty(viewed);
+    if (session.disposed || generation !== session.generation) return;
+  }
   if (replay) {
     replayWithoutReplies(model, replay.events, (bytes) =>
       session.writer.enqueue(bytes),

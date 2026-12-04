@@ -327,6 +327,17 @@ type HydratedTree = {
   hasPtyAttachment: boolean;
 };
 
+/**
+ * This process run's PTY instance. A stored leaf whose shell belongs to it is
+ * still running: hydrating it views that shell (`pty_view`) instead of
+ * spawning one. Unset (tests, before boot), every leaf spawns fresh.
+ */
+let livePtyInstance: string | null = null;
+
+export function setLivePtyInstance(instance: string | null): void {
+  livePtyInstance = instance;
+}
+
 function hydrateNode(
   node: SerializedNode,
   allocId: () => number,
@@ -334,17 +345,23 @@ function hydrateNode(
   keepPty: boolean,
 ): PaneNode {
   if (node.kind === "leaf") {
-    // `ptyId`/`ptyInstance` are rescue metadata, not an attachment: a normal
-    // restore must still spawn a fresh shell. Only `ptyAttachment` (stamped by
-    // a live handoff) is kept, and only with `keepPty`.
+    // A shell of an earlier run is gone, so that leaf spawns a fresh one; a
+    // shell of this run is viewed. `ptyAttachment` stamped by a live handoff
+    // is kept only with `keepPty`.
     const id = allocId();
     if (node.active && acc.activeLeafId === null) acc.activeLeafId = id;
+    const viewed =
+      livePtyInstance !== null &&
+      typeof node.ptyId === "number" &&
+      node.ptyInstance === livePtyInstance
+        ? { ptyId: node.ptyId, checkpoint: "0", cols: 0, rows: 0 }
+        : undefined;
+    const attachment = (keepPty && node.ptyAttachment) || viewed;
     return {
       kind: "leaf",
       id,
       ...(node.cwd !== undefined && { cwd: node.cwd }),
-      ...(keepPty &&
-        node.ptyAttachment && { ptyAttachment: node.ptyAttachment }),
+      ...(attachment && { ptyAttachment: attachment }),
     };
   }
   const children = node.children.map((c) =>
@@ -412,7 +429,7 @@ function hydrateTab(
         id: tabId(),
         kind: "terminal",
         spaceId,
-        cold: !(keepPty && hasPtyAttachment),
+        cold: !hasPtyAttachment,
         title,
         cwd: firstLeafCwd,
         paneTree: tree,
