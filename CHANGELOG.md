@@ -8,21 +8,31 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
-## 0.9.10-dy — unreleased
+## 0.9.9-dy — 2026-12-04
 
-### From upstream pull requests
+### Terminals outlive every window and page
 
-- Terminal: autoscroll stops when the selection is pruned during a drag
-  (#1538).
-- A code fence without a language renders as a block in AI chat and Markdown
-  previews, keeping its lines and spacing (#1473).
-- `pnpm build:cli` finds the built `terax-cli` when `CARGO_TARGET_DIR` or
-  `build.target-dir` moves Cargo's output (#1470).
-- Source Control: `git commit` waits up to 180 s for commit hooks, and a
-  timeout says the hooks did not finish and points at a possible stale
-  `index.lock` (#1370).
+- A terminal lives as long as its shell. Desktop windows, the browser `/app`
+  and `/monitor` only show a space and type into it; closing a window,
+  reloading or closing a page, or a phone losing its connection never ends a
+  shell. A closed page's spaces are shown in the main window again after a
+  60 s grace.
+- Moving a space to another window or device changes which one shows it; the
+  shell stays where it is and the new view replays its recent output. The
+  old handoff (lease transfer, rescue, parking, rollback) is gone, and with it
+  the moves that could fail half way.
+- One writer for `terax-spaces.json`: tab changes from any window or page are
+  applied by the Terax process and written at once, so windows no longer
+  overwrite each other's layout and a window that dies mid-edit loses nothing.
+- `/monitor` lists every space from that store, including spaces no window
+  shows, and its open, close and type actions run in the process.
 
-## 0.9.9-dy — 2026-11-30
+### Web remote
+
+- Each `/app` and `/monitor` page sends its requests over one WebSocket, so a
+  phone with several tabs open no longer waits on the browser's connection
+  limit.
+- `--public-host` serves Terax behind a Cloudflare Tunnel.
 
 ### Fixes
 
@@ -34,6 +44,19 @@ code-signed; see the release notes for how to open them.
   so instead of doing nothing.
 - A tap on a URL in a phone's terminal opens it, unless the program is reading
   the mouse; the key row gained a Copy button for the selected text.
+- A replayed terminal no longer types old query answers into the shell, and
+  empty spaces can be moved.
+- A page that takes several spaces at once shows the right terminal under each
+  space's name.
+- Terminal: autoscroll stops when the selection is pruned during a drag
+  (#1538).
+- A code fence without a language renders as a block in AI chat and Markdown
+  previews, keeping its lines and spacing (#1473).
+- `pnpm build:cli` finds the built `terax-cli` when `CARGO_TARGET_DIR` or
+  `build.target-dir` moves Cargo's output (#1470).
+- Source Control: `git commit` waits up to 180 s for commit hooks, and a
+  timeout says the hooks did not finish and points at a possible stale
+  `index.lock` (#1370).
 
 ## 0.9.8-dy — 2026-11-30
 

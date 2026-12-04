@@ -9,7 +9,7 @@ The outcomes are:
 - **Not needed:** the problem does not exist in dy.
 - **Later:** useful, but not taken yet.
 
-Last reviewed: **2026-12-03**, against `dydev` for 0.9.10-dy. `upstream/main` reaches ddc8a5f (2026-11-29); the safe commits missing from dydev are taken here, and the rest wait under Later with their reasons. The open PRs were reviewed on 2026-11-30 (21 not reviewed before); the ones worth taking are planned in `docs/superpowers/plans/2026-11-30-upstream-prs-round-2/plan.md`, and its steps 1 to 4 were taken on 2026-12-03.
+Last reviewed: **2026-12-03**, against `dydev` for 0.9.9-dy (re-released 2026-12-04). `upstream/main` reaches ddc8a5f (2026-11-29); the safe commits missing from dydev are taken here, and the rest wait under Later with their reasons. The open PRs were reviewed on 2026-11-30 (21 not reviewed before); the ones worth taking are planned in `docs/superpowers/plans/2026-11-30-upstream-prs-round-2/plan.md`, and its steps 1 to 4 were taken on 2026-12-03.
 
 ## Taken (next dy version)
 
