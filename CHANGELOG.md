@@ -40,6 +40,9 @@ code-signed; see the release notes for how to open them.
 - HTTPS through `tailscale serve` is on by default with the Tailscale bind,
   for `--remote-serve` too (`--no-https` turns it off). Without it Terax
   serves plain HTTP and logs why.
+- Typing in `/app` no longer stops after a few reloads: a page sent every
+  resize in a terminal's history back to the host, doubling each boot until
+  the connection refused keystrokes. Keystrokes also get their own budget.
 
 ### Look
 
