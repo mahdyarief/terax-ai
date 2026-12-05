@@ -151,6 +151,16 @@ struct Carried {
     body: Option<String>,
 }
 
+impl Carried {
+    /// A keystroke is never refused for a full socket: typing must not wait
+    /// behind other requests. The terminal rate budget still bounds it.
+    fn is_keystroke(&self) -> bool {
+        self.headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-terax-cmd") && value == "pty_write")
+    }
+}
+
 async fn serve<S>(
     socket: WebSocketStream<S>,
     deps: Deps,
@@ -171,6 +181,7 @@ async fn serve<S>(
         let _ = sink.close().await;
     });
     let mut running: HashMap<u32, tokio::task::AbortHandle> = HashMap::new();
+    let mut reported_full = false;
     let mut device_updates = deps.devices.subscribe();
     loop {
         let message = tokio::select! {
@@ -195,7 +206,17 @@ async fn serve<S>(
             Ok(PageFrame::Req(carried)) => {
                 running.retain(|_, task| !task.is_finished());
                 let id = carried.id;
-                if running.len() >= MAX_IN_FLIGHT && !running.contains_key(&id) {
+                if running.len() >= MAX_IN_FLIGHT
+                    && !running.contains_key(&id)
+                    && !carried.is_keystroke()
+                {
+                    if !reported_full {
+                        reported_full = true;
+                        log::warn!(
+                            "socket for {device}: {MAX_IN_FLIGHT} requests in flight, refusing {}",
+                            carried.path
+                        );
+                    }
                     let refused = serde_json::json!({
                         "t": "head", "id": id, "status": 429, "headers": [],
                     });
@@ -395,6 +416,19 @@ mod tests {
         assert_eq!(headers["x-terax-cmd"], "pty_write");
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(headers[REMOTE_HEADER], "1");
+    }
+
+    #[test]
+    fn only_a_keystroke_passes_a_full_socket() {
+        let carried = |cmd: &str| Carried {
+            id: 1,
+            method: "POST".into(),
+            path: "/api/app/invoke".into(),
+            headers: vec![("X-Terax-Cmd".into(), cmd.into())],
+            body: None,
+        };
+        assert!(carried("pty_write").is_keystroke());
+        assert!(!carried("pty_resize").is_keystroke());
     }
 
     #[test]
