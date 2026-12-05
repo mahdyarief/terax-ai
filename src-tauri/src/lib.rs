@@ -419,17 +419,29 @@ pub fn run() {
                 let serve = serve.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<modules::web_remote::WebRemoteState>();
-                    match modules::web_remote::start_listener(
-                        &handle,
-                        &state,
-                        serve.bind,
-                        serve.port,
-                        false,
-                        false,
-                        serve.public_host,
-                    )
-                    .await
-                    {
+                    let start = |https: bool| {
+                        modules::web_remote::start_listener(
+                            &handle,
+                            &state,
+                            serve.bind,
+                            serve.port,
+                            false,
+                            https,
+                            serve.public_host.clone(),
+                        )
+                    };
+                    let mut started = start(serve.https).await;
+                    // HTTPS needs `tailscale serve`; without it, serve plain
+                    // HTTP rather than nothing.
+                    if serve.https && serve.bind == modules::web_remote::RemoteBind::Tailscale {
+                        if let Err(error) = &started {
+                            log::warn!(
+                                "remote serve: HTTPS unavailable ({error}); serving plain HTTP"
+                            );
+                            started = start(false).await;
+                        }
+                    }
+                    match started {
                         Ok(info) => {
                             log::info!(
                                 "remote serve listening on {} for {}",

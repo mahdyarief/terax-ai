@@ -34,18 +34,31 @@ fn failure(output: &Output) -> String {
 
 /// Whether a serve configuration already exists. Terax refuses to add to one:
 /// overwriting someone's handlers would break whatever it was serving.
-pub fn serve_conflict(status_json: &str) -> bool {
+pub fn serve_conflict(status_json: &str, target: &str) -> bool {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(status_json) else {
         return false;
     };
-    for key in ["Web", "TCP"] {
-        if let Some(map) = json.get(key).and_then(|value| value.as_object()) {
-            if !map.is_empty() {
-                return true;
-            }
-        }
+    // Terax's own mount from an earlier run (a restart never releases it) is
+    // not a conflict: HTTPS on 443 whose every handler proxies to `target`.
+    let https_port = HTTPS_PORT.to_string();
+    let tcp = json.get("TCP").and_then(|value| value.as_object());
+    if tcp.is_some_and(|tcp| tcp.keys().any(|port| *port != https_port)) {
+        return true;
     }
-    false
+    let web = json.get("Web").and_then(|value| value.as_object());
+    let Some(web) = web.filter(|web| !web.is_empty()) else {
+        return tcp.is_some_and(|tcp| !tcp.is_empty());
+    };
+    web.iter().any(|(host, site)| {
+        let handlers = site.get("Handlers").and_then(|value| value.as_object());
+        !host.ends_with(&format!(":{https_port}"))
+            || handlers.is_none_or(|handlers| {
+                handlers.is_empty()
+                    || handlers.values().any(|handler| {
+                        handler.get("Proxy").and_then(|p| p.as_str()) != Some(target)
+                    })
+            })
+    })
 }
 
 /// `Self.DNSName` from `tailscale status --json`, without its trailing dot.
@@ -74,7 +87,7 @@ pub async fn magic_dns() -> Result<String, String> {
 /// serve configuration already exists.
 pub async fn claim(target: &str) -> Result<(), String> {
     let status = tailscale(&["serve", "status", "--json"]).await?;
-    if status.status.success() && serve_conflict(&String::from_utf8_lossy(&status.stdout)) {
+    if status.status.success() && serve_conflict(&String::from_utf8_lossy(&status.stdout), target) {
         return Err(
             "Tailscale serve is already configured on this machine. Remove it first.".to_string(),
         );
@@ -104,17 +117,36 @@ mod tests {
 
     #[test]
     fn an_empty_status_has_nothing_to_conflict_with() {
-        assert!(!serve_conflict("{}"));
-        assert!(!serve_conflict(r#"{"Web":{},"TCP":{}}"#));
-        assert!(!serve_conflict("not json"));
+        assert!(!serve_conflict("{}", OURS));
+        assert!(!serve_conflict(r#"{"Web":{},"TCP":{}}"#, OURS));
+        assert!(!serve_conflict("not json", OURS));
     }
 
     #[test]
     fn any_existing_handler_is_a_conflict() {
         assert!(serve_conflict(
-            r#"{"Web":{"box.tail1.ts.net:443":{"Handlers":{}}}}"#
+            r#"{"Web":{"box.tail1.ts.net:443":{"Handlers":{}}}}"#,
+            OURS
         ));
-        assert!(serve_conflict(r#"{"TCP":{"443":{"HTTPS":true}}}"#));
+        assert!(serve_conflict(r#"{"TCP":{"443":{"HTTPS":true}}}"#, OURS));
+        assert!(serve_conflict(
+            r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#,
+            OURS
+        ));
+        assert!(serve_conflict(
+            r#"{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},"Web":{"box.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7681"}}}}}"#,
+            OURS
+        ));
+    }
+
+    const OURS: &str = "http://127.0.0.1:7681";
+
+    #[test]
+    fn terax_s_own_mount_from_an_earlier_run_is_not_a_conflict() {
+        assert!(!serve_conflict(
+            r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7681"}}}}}"#,
+            OURS
+        ));
     }
 
     #[test]

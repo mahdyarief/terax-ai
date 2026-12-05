@@ -147,8 +147,11 @@ explained in the sections below.
 
    Over the SSH tunnel, open the printed path on `http://localhost:7681`.
 
-5. Optional, with Tailscale: turn on [HTTPS](#https) so the phone gets a real
-   certificate (clipboard paste and other secure-context features need it).
+5. With `--bind tailscale`, [HTTPS](#https) is on by default: open
+   `https://<machine>.<tailnet>.ts.net/` instead of the `100.x` address. It
+   needs HTTPS certificates enabled for the tailnet and
+   `sudo tailscale set --operator=$USER` once; without them Terax serves plain
+   HTTP and logs why. `--no-https` turns it off.
 
 To update, download the new `.deb`, `sudo apt install -y ./Terax_<version>_amd64.deb`,
 then `systemctl --user restart terax-remote`.
@@ -224,6 +227,10 @@ loginctl enable-linger "$USER"   # keep it running after logout
 
 ## HTTPS
 
-With `tailscale serve`, the browser gets a real certificate on 443. Turn it on
-in Settings → Remote (bind must be Tailscale). Terax refuses to add to a serve
-configuration it did not create, and removes its own mount on stop.
+With `tailscale serve`, the browser gets a real certificate on 443 and speaks
+HTTP/2, so open tabs no longer share the six connections a browser allows over
+plain HTTP, and clipboard and other secure-context features work. It is on by
+default with the Tailscale bind, in Settings → Remote and for `--remote-serve`
+(`--no-https` turns it off). Terax refuses to add to a serve configuration it
+did not create, takes back its own mount left by an earlier run, and removes it
+on stop.

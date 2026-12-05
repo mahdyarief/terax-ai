@@ -37,6 +37,9 @@ code-signed; see the release notes for how to open them.
   away from its newest lines.
 - A Live Server page opened from `/app` loads through the host's `/proxy/`,
   instead of a blocked frame pointing at the browser's own localhost.
+- HTTPS through `tailscale serve` is on by default with the Tailscale bind,
+  for `--remote-serve` too (`--no-https` turns it off). Without it Terax
+  serves plain HTTP and logs why.
 
 ### Look
 

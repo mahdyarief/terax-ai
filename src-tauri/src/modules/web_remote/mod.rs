@@ -122,6 +122,9 @@ pub struct ServeOptions {
     /// The name a reverse proxy (a Cloudflare Tunnel) serves this at over
     /// HTTPS, e.g. `terax.example.com`.
     pub public_host: Option<String>,
+    /// HTTPS through `tailscale serve` (bind tailscale only); `--no-https`
+    /// turns it off. HTTP/2 lifts the browser's six-connection cap.
+    pub https: bool,
 }
 
 impl Default for ServeOptions {
@@ -131,6 +134,7 @@ impl Default for ServeOptions {
             bind: RemoteBind::Loopback,
             port: DEFAULT_PORT,
             public_host: None,
+            https: true,
         }
     }
 }
@@ -160,13 +164,17 @@ fn host_name_from(value: &str) -> Option<String> {
 }
 
 /// `--remote-serve [--bind loopback|tailscale|all] [--port N]
-/// [--public-host NAME]`, also accepting the `--flag=value` spelling.
+/// [--public-host NAME] [--no-https]`, also accepting the `--flag=value` spelling.
 pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions {
     let mut options = ServeOptions::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--remote-serve" {
             options.enabled = true;
+        } else if arg == "--no-https" {
+            options.https = false;
+        } else if arg == "--https" {
+            options.https = true;
         } else if arg == "--bind" {
             if let Some(bind) = args.next().as_deref().and_then(bind_from) {
                 options.bind = bind;
@@ -467,6 +475,8 @@ mod tests {
         assert!(options.enabled);
         assert_eq!(options.bind, RemoteBind::Loopback);
         assert_eq!(options.port, DEFAULT_PORT);
+        assert!(options.https);
+        assert!(!parse_serve_args(args(&["--remote-serve", "--no-https"])).https);
     }
 
     #[test]
