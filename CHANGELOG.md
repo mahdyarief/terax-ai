@@ -35,6 +35,8 @@ code-signed; see the release notes for how to open them.
 - `--public-host` serves Terax behind a Cloudflare Tunnel.
 - `/monitor` shows a jump-to-bottom button when a zoomed terminal is scrolled
   away from its newest lines.
+- A Live Server page opened from `/app` loads through the host's `/proxy/`,
+  instead of a blocked frame pointing at the browser's own localhost.
 
 ### Look
 

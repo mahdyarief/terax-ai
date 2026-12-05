@@ -18,7 +18,11 @@ import {
   PreviewAddressBar,
   type PreviewAddressBarHandle,
 } from "./PreviewAddressBar";
-import { isAllowedPreviewUrl, loopbackPreviewOrigin } from "./lib/previewUrl";
+import {
+  isAllowedPreviewUrl,
+  loopbackPreviewOrigin,
+  remoteProxyUrl,
+} from "./lib/previewUrl";
 
 export type PreviewPaneHandle = {
   reload: () => void;
@@ -169,7 +173,8 @@ export const PreviewPane = forwardRef<PreviewPaneHandle, Props>(
             loaded ? (
               <iframe
                 key={`${url}#${nonce}`}
-                src={url}
+                // In a browser on /app the host's localhost is reached through /proxy/.
+                src={remoteProxyUrl(url)}
                 title="Preview"
                 className="h-full w-full border-0"
                 // sandbox grants the bare minimum for a dev preview: scripts,

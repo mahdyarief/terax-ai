@@ -10,7 +10,8 @@ const RESERVED_HOSTS = new Set([
 export function remoteProxyUrl(rawUrl: string): string {
   if (!isRemoteRuntime()) return rawUrl;
   try {
-    const url = new URL(rawUrl, location.origin);
+    const base = typeof location === "undefined" ? undefined : location.origin;
+    const url = new URL(rawUrl, base);
     if (
       (url.protocol === "http:" || url.protocol === "https:") &&
       (url.hostname === "localhost" || url.hostname === "127.0.0.1") &&
