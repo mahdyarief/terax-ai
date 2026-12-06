@@ -241,8 +241,8 @@ pub async fn start_listener(
     https: bool,
     public_host: Option<String>,
 ) -> Result<RemoteAccessInfo, String> {
-    // `tailscale serve` terminates TLS on 443 and proxies to the loopback
-    // listener, so HTTPS only makes sense where a tailnet address exists.
+    // `tailscale serve` terminates TLS on 443 and proxies to the listener,
+    // which this bind puts on the tailnet address, never on loopback.
     let https = https && bind == RemoteBind::Tailscale;
     if let Some(running) = state.running.lock().unwrap().as_ref() {
         if running.bind == bind
@@ -257,7 +257,11 @@ pub async fn start_listener(
     let mut public_urls = None;
     if https {
         let dns = https::magic_dns().await?;
-        https::claim(&format!("http://127.0.0.1:{port}")).await?;
+        let ip = server::tailscale_ipv4()
+            .ok_or_else(|| "No Tailscale address on this machine.".to_string())?;
+        let target = format!("http://{ip}:{port}");
+        let legacy = format!("http://127.0.0.1:{port}");
+        https::claim(&target, &[target.as_str(), legacy.as_str()]).await?;
         public_urls = Some(vec![format!("https://{dns}/monitor")]);
         extra_names.push(dns);
     }
