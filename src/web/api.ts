@@ -79,13 +79,19 @@ export async function sendInput(
   }
 }
 
-/** Fits a terminal to this device's screen. Needs the input grant. */
+/**
+ * Resizes a terminal for the monitor's Desktop | Mobile switch: to a size, or
+ * `"view"`, back to the size the app's own view last gave it. Needs the input
+ * grant.
+ */
 export async function sendResize(
   ptyId: number,
-  cols: number,
-  rows: number,
+  size: { cols: number; rows: number } | "view",
 ): Promise<void> {
-  await post(`/api/pty/${ptyId}/resize`, JSON.stringify({ cols, rows }));
+  await post(
+    `/api/pty/${ptyId}/resize`,
+    JSON.stringify(size === "view" ? { view: true } : size),
+  );
 }
 
 export type TabAction =

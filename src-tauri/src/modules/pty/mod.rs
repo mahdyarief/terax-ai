@@ -549,6 +549,9 @@ pub fn pty_resize(
             log::warn!("pty_resize id={id} failed: {e}");
             e
         });
+    if result.is_ok() {
+        *session.view_size.lock().unwrap() = (cols, rows);
+    }
     result
 }
 

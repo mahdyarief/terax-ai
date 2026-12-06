@@ -677,10 +677,16 @@ async fn pty_input(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<
     }
 }
 
+/// `{cols, rows}` fits the shell to the device; `{"view": true}` puts it back
+/// to the size the app's own view last gave it (the monitor's "Desktop").
 #[derive(Deserialize)]
 struct ResizeRequest {
+    #[serde(default)]
     cols: u16,
+    #[serde(default)]
     rows: u16,
+    #[serde(default)]
+    view: bool,
 }
 
 /// "Fit to this screen" on the monitor: a device with the input grant may
@@ -708,8 +714,23 @@ async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response
         Err(response) => return *response,
     };
     // The bounds of the app's own fit (`TerminalFit.ts`).
-    let Ok(ResizeRequest { cols, rows }) = serde_json::from_slice::<ResizeRequest>(&body) else {
+    let Ok(request) = serde_json::from_slice::<ResizeRequest>(&body) else {
         return secure(text(StatusCode::BAD_REQUEST, "Expected cols and rows."));
+    };
+    let (cols, rows) = if request.view {
+        let Some(size) = terminal.view_size() else {
+            return secure(text(
+                StatusCode::CONFLICT,
+                "The desktop size of this terminal is unknown.",
+            ));
+        };
+        let current = terminal.snapshot();
+        if size == (current.cols, current.rows) {
+            return secure(json(StatusCode::OK, &serde_json::json!({ "ok": true })));
+        }
+        size
+    } else {
+        (request.cols, request.rows)
     };
     if !(2..=512).contains(&cols) || !(1..=256).contains(&rows) {
         return secure(text(StatusCode::BAD_REQUEST, "That size is out of range."));
@@ -1158,6 +1179,10 @@ mod tests {
         fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
             self.resizes.lock().unwrap().push((cols, rows));
             Ok(())
+        }
+
+        fn view_size(&self) -> Option<(u16, u16)> {
+            Some((132, 43))
         }
     }
 
@@ -1719,6 +1744,11 @@ mod tests {
         let unlisted = post(port, &host, "/api/pty/8/resize", &h, size);
         assert!(unlisted.starts_with("HTTP/1.1 404"), "{unlisted}");
         assert_eq!(terminal.resizes.lock().unwrap().len(), 1);
+
+        // "Desktop": back to the size the app's own view last gave the shell.
+        let back = post(port, &host, resize, &h, "{\"view\":true}");
+        assert!(back.starts_with("HTTP/1.1 200"), "{back}");
+        assert_eq!(terminal.resizes.lock().unwrap()[1], (132, 43));
         let _ = stop.send(true);
     }
 
