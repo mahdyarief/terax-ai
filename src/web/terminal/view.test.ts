@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import {
+  READING_SCALE_FLOOR,
+  followCursorScrollLeft,
+  parseStoredZoom,
+  readingScale,
+  resizeToSend,
+} from "./view";
+
+describe("readingScale", () => {
+  it("never shrinks a wide grid below the floor", () => {
+    // A 200-column desktop shell (~1560 px) on a 390 px phone.
+    expect(readingScale(390, 1560, 1)).toBe(READING_SCALE_FLOOR);
+    expect(13 * readingScale(390, 1560, 1)).toBeCloseTo(11);
+  });
+
+  it("fits a grid that is only a little wider, and never enlarges one", () => {
+    expect(readingScale(900, 1000, 1)).toBe(0.9);
+    expect(readingScale(1200, 600, 1)).toBe(1);
+  });
+
+  it("applies the user's zoom on top", () => {
+    expect(readingScale(1200, 600, 2)).toBe(2);
+    expect(readingScale(390, 1560, 0.5)).toBe(READING_SCALE_FLOOR * 0.5);
+    expect(readingScale(0, 0, 1.5)).toBe(1.5);
+  });
+});
+
+describe("followCursorScrollLeft", () => {
+  const view = { scrollLeft: 0, clientWidth: 400, scrollWidth: 1600 };
+
+  it("stays put while the cursor is on screen", () => {
+    expect(
+      followCursorScrollLeft({ left: 100, right: 108 }, view, true),
+    ).toBeNull();
+  });
+
+  it("scrolls to centre a cursor that moved off screen", () => {
+    expect(followCursorScrollLeft({ left: 900, right: 908 }, view, true)).toBe(
+      700,
+    );
+    expect(
+      followCursorScrollLeft(
+        { left: 10, right: 18 },
+        { ...view, scrollLeft: 800 },
+        true,
+      ),
+    ).toBe(0);
+    expect(
+      followCursorScrollLeft({ left: 1590, right: 1598 }, view, true),
+    ).toBe(1200);
+  });
+
+  it("leaves a user who scrolled away alone, and a grid that fits", () => {
+    expect(
+      followCursorScrollLeft({ left: 900, right: 908 }, view, false),
+    ).toBeNull();
+    expect(
+      followCursorScrollLeft(
+        { left: 900, right: 908 },
+        { scrollLeft: 0, clientWidth: 400, scrollWidth: 400 },
+        true,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("resizeToSend", () => {
+  const fit = { cols: 45, rows: 30 };
+
+  it("sends a new size once", () => {
+    expect(resizeToSend(fit, null, { cols: 200, rows: 50 })).toEqual(fit);
+    expect(resizeToSend(fit, fit, { cols: 200, rows: 50 })).toBeNull();
+  });
+
+  it("sends nothing on a reload when the shell already has the size", () => {
+    expect(resizeToSend(fit, null, { cols: 45, rows: 30 })).toBeNull();
+  });
+
+  it("sends each real change, e.g. a rotation and back", () => {
+    const wide = { cols: 105, rows: 12 };
+    const sent: unknown[] = [];
+    let last: { cols: number; rows: number } | null = null;
+    for (const next of [fit, fit, wide, wide, fit]) {
+      const size = resizeToSend(next, last, { cols: 200, rows: 50 });
+      if (size) {
+        sent.push(size);
+        last = size;
+      }
+    }
+    expect(sent).toEqual([fit, wide, fit]);
+  });
+
+  it("sends nothing without a fit", () => {
+    expect(resizeToSend(null, null, null)).toBeNull();
+  });
+});
+
+describe("parseStoredZoom", () => {
+  it("reads a saved zoom, clamped", () => {
+    expect(parseStoredZoom("1.5")).toBe(1.5);
+    expect(parseStoredZoom("9")).toBe(4);
+    expect(parseStoredZoom("0.01")).toBe(0.25);
+  });
+
+  it("falls back to 1", () => {
+    for (const raw of [null, "", "abc", "-1", "0", "NaN", "Infinity"]) {
+      expect(parseStoredZoom(raw)).toBe(1);
+    }
+  });
+});

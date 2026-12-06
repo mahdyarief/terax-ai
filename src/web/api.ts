@@ -79,6 +79,15 @@ export async function sendInput(
   }
 }
 
+/** Fits a terminal to this device's screen. Needs the input grant. */
+export async function sendResize(
+  ptyId: number,
+  cols: number,
+  rows: number,
+): Promise<void> {
+  await post(`/api/pty/${ptyId}/resize`, JSON.stringify({ cols, rows }));
+}
+
 export type TabAction =
   /** The process mints the new tab's id and returns it in the response. */
   | { action: "new"; spaceId: string; mode: "terminal" | "blocks" }

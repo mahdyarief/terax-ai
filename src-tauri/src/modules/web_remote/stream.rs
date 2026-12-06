@@ -40,6 +40,8 @@ pub(crate) trait Terminal: Send + Sync {
         &'a self,
         bytes: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    /// Fits the shell to a typing device's screen; no lease, like typing.
+    fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String>;
 }
 
 struct SessionTerminal(Arc<Session>);
@@ -70,6 +72,10 @@ impl Terminal for SessionTerminal {
         bytes: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(self.0.write_remote(bytes))
+    }
+
+    fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.0.resize_remote(cols, rows)
     }
 }
 
@@ -444,6 +450,10 @@ mod tests {
         {
             self.writes.lock().unwrap().extend_from_slice(&bytes);
             Box::pin(async { Ok(()) })
+        }
+
+        fn resize_remote(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+            Ok(())
         }
     }
 

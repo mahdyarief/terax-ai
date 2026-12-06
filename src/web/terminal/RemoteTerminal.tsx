@@ -9,8 +9,9 @@ import {
   type WebGlRendererProfile,
 } from "@/modules/terminal/ghostty/webgl/WebGlCellRenderer";
 import { GhosttyBlocks } from "@/modules/terminal/ghostty/GhosttyBlocks";
+import { fitTerminalViewport } from "@/modules/terminal/ghostty/gpu/TerminalFit";
 import { useEffect, useRef, useState } from "react";
-import { sendInput } from "../api";
+import { sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
 import { encodeCtrlLetter, encodeKeydown, encodePaste } from "./input";
 import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
@@ -22,13 +23,27 @@ import {
   gpuThemeFromRemote,
   loadGhosttyCore,
 } from "./model";
+import {
+  type CursorSpan,
+  type GridSize,
+  ZOOM_KEY,
+  clampZoom,
+  cursorInView,
+  followCursorScrollLeft,
+  parseStoredZoom,
+  readingScale,
+  resizeToSend,
+} from "./view";
 
 type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
 
 /**
  * One terminal as the browser sees it: the PTY's replay log in, Ghostty's WASM
- * core and the WebGL renderer out. The view is scaled to fit and never resizes
- * the desktop's terminal.
+ * core and the WebGL renderer out. By default the view is scaled to fit, no
+ * smaller than readable text (wider grids scroll sideways and follow the
+ * cursor), and never resizes the shell. A device that may type can turn on
+ * "Fit to this screen", which does resize it: one shell has one size, so the
+ * last resizer (this page or the desktop's next fit) wins.
  */
 export function RemoteTerminal({
   ptyId,
@@ -53,20 +68,70 @@ export function RemoteTerminal({
   const [status, setStatus] = useState<Status>("loading");
   const [message, setMessage] = useState<string | null>(null);
   const [natural, setNatural] = useState({ width: 0, height: 0 });
-  const [viewportWidth, setViewportWidth] = useState(0);
-  const [zoom, setZoom] = useState(1);
+  const [box, setBox] = useState({ width: 0, height: 0 });
+  const [zoom, setZoom] = useState(() => {
+    try {
+      return parseStoredZoom(localStorage.getItem(ZOOM_KEY));
+    } catch {
+      return 1;
+    }
+  });
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const [metrics, setMetrics] = useState<TerminalFontMetrics | null>(null);
+  const [fitScreen, setFitScreen] = useState(false);
+  const scaleRef = useRef(1);
+  const cellWidthRef = useRef(0);
+  /** False once the user scrolls the cursor column out of view. */
+  const followingRef = useRef(true);
+  const lastSentRef = useRef<GridSize | null>(null);
+  const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
 
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const observer = new ResizeObserver(() => {
-      setViewportWidth(viewport.clientWidth);
-    });
+    const measure = () =>
+      setBox((previous) =>
+        previous.width === viewport.clientWidth &&
+        previous.height === viewport.clientHeight
+          ? previous
+          : { width: viewport.clientWidth, height: viewport.clientHeight },
+      );
+    const observer = new ResizeObserver(measure);
     observer.observe(viewport);
-    setViewportWidth(viewport.clientWidth);
+    measure();
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ZOOM_KEY, String(zoom));
+    } catch {
+      // Private mode or storage full: the zoom just isn't remembered.
+    }
+  }, [zoom]);
+
+  // Fit to this screen: one resize per real size change, debounced through a
+  // rotation or the keyboard sliding in. Only the viewport drives this; the
+  // replay's resize events (ours echoed, or the desktop's) never do, or two
+  // views would answer each other's resizes forever.
+  useEffect(() => {
+    if (!fitScreen || !metrics || !box.width || !box.height) return;
+    const timer = setTimeout(() => {
+      const model = modelRef.current;
+      const next = resizeToSend(
+        fitTerminalViewport(box.width, box.height, metrics),
+        lastSentRef.current,
+        model ? { cols: model.cols, rows: model.rows } : null,
+      );
+      if (!next) return;
+      lastSentRef.current = next;
+      void sendResize(ptyId, next.cols, next.rows).catch(() => {
+        // Redone on the next viewport change, never retried in a loop.
+        lastSentRef.current = null;
+      });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [fitScreen, metrics, box.width, box.height, ptyId]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -102,6 +167,16 @@ export function RemoteTerminal({
           ? previous
           : { width, height },
       );
+      cellWidthRef.current = model.cols ? width / model.cols : 0;
+      const viewport = viewportRef.current;
+      if (viewport && cellWidthRef.current) {
+        const target = followCursorScrollLeft(
+          cursorSpan(model, cellWidthRef.current, scaleRef.current),
+          viewport,
+          followingRef.current,
+        );
+        if (target !== null) viewport.scrollLeft = target;
+      }
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(paint);
@@ -127,6 +202,7 @@ export function RemoteTerminal({
         if (blocks) controller = new GhosttyBlocks(model);
         metrics = await measureTerminalFont(WEB_TERMINAL_FONT);
         if (disposed) return;
+        setMetrics(metrics);
         if (controller) {
           setBlockSurface({
             controller,
@@ -252,10 +328,14 @@ export function RemoteTerminal({
     sendBytes(encodePaste(model, text));
   };
 
-  const fit =
-    viewportWidth && natural.width
-      ? Math.min(1, viewportWidth / natural.width) * zoom
-      : zoom;
+  const fit = fitScreen ? 1 : readingScale(box.width, natural.width, zoom);
+  scaleRef.current = fit;
+
+  const pinchDistance = (touches: React.TouchList) =>
+    Math.hypot(
+      touches[0].clientX - touches[1].clientX,
+      touches[0].clientY - touches[1].clientY,
+    );
 
   // A zoom or a taller grid can push the newest lines out of view without a
   // scroll event.
@@ -270,10 +350,42 @@ export function RemoteTerminal({
       <div className="relative min-h-0 flex-1">
         <div
           ref={viewportRef}
-          className="h-full overflow-auto bg-black"
-          onScroll={(event) =>
-            setAwayFromBottom(isAwayFromBottom(event.currentTarget))
-          }
+          // Fitted, the grid matches the box; a scrollbar would change the
+          // box and the fit with it.
+          className={`h-full bg-black ${fitScreen ? "overflow-hidden" : "overflow-auto"}`}
+          // The page keeps one-finger panning; two fingers zoom the terminal.
+          style={{ touchAction: "pan-x pan-y" }}
+          onScroll={(event) => {
+            const viewport = event.currentTarget;
+            setAwayFromBottom(isAwayFromBottom(viewport));
+            const model = modelRef.current;
+            if (model && cellWidthRef.current) {
+              followingRef.current = cursorInView(
+                cursorSpan(model, cellWidthRef.current, scaleRef.current),
+                viewport,
+              );
+            }
+          }}
+          onTouchStart={(event) => {
+            if (event.touches.length === 2 && !fitScreen) {
+              pinchRef.current = {
+                distance: pinchDistance(event.touches),
+                zoom,
+              };
+            }
+          }}
+          onTouchMove={(event) => {
+            const pinch = pinchRef.current;
+            if (!pinch || event.touches.length !== 2 || !pinch.distance) return;
+            setZoom(
+              clampZoom(
+                (pinch.zoom * pinchDistance(event.touches)) / pinch.distance,
+              ),
+            );
+          }}
+          onTouchEnd={(event) => {
+            if (event.touches.length < 2) pinchRef.current = null;
+          }}
         >
           <div
             style={{
@@ -360,35 +472,64 @@ export function RemoteTerminal({
         className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
         style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
       >
-        <button
-          type="button"
-          onClick={() => setZoom((value) => Math.max(0.25, value - 0.1))}
-          className="rounded px-2 py-1 hover:bg-accent"
-          aria-label="Zoom out"
-          data-remote-touch-target=""
-        >
-          −
-        </button>
-        <button
-          type="button"
-          onClick={() => setZoom(1)}
-          className="rounded px-2 py-1 tabular-nums hover:bg-accent"
-          data-remote-touch-target=""
-        >
-          {Math.round(zoom * 100)}%
-        </button>
-        <button
-          type="button"
-          onClick={() => setZoom((value) => Math.min(4, value + 0.1))}
-          className="rounded px-2 py-1 hover:bg-accent"
-          aria-label="Zoom in"
-          data-remote-touch-target=""
-        >
-          +
-        </button>
+        {typing ? (
+          <button
+            type="button"
+            aria-pressed={fitScreen}
+            title="Resize this terminal to this screen. The desktop shows it at this size until it resizes it back."
+            onClick={() => {
+              lastSentRef.current = null;
+              setFitScreen((value) => !value);
+            }}
+            className={`mr-auto rounded px-2 py-1 hover:bg-accent ${fitScreen ? "bg-accent" : ""}`}
+            data-remote-touch-target=""
+          >
+            Fit to this screen
+          </button>
+        ) : null}
+        {fitScreen ? null : (
+          <>
+            <button
+              type="button"
+              onClick={() => setZoom((value) => clampZoom(value - 0.1))}
+              className="rounded px-2 py-1 hover:bg-accent"
+              aria-label="Zoom out"
+              data-remote-touch-target=""
+            >
+              −
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              className="rounded px-2 py-1 tabular-nums hover:bg-accent"
+              data-remote-touch-target=""
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((value) => clampZoom(value + 0.1))}
+              className="rounded px-2 py-1 hover:bg-accent"
+              aria-label="Zoom in"
+              data-remote-touch-target=""
+            >
+              +
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
+}
+
+/** The cursor cell in the viewport's scrolled CSS pixels. */
+function cursorSpan(
+  model: AdaptedGhosttyTerminalModel,
+  cellWidth: number,
+  scale: number,
+): CursorSpan {
+  const left = model.cursor().x * cellWidth * scale;
+  return { left, right: left + cellWidth * scale };
 }
 
 /** The view is scrolled up from its newest lines by more than a few pixels. */

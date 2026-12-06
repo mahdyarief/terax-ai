@@ -518,6 +518,7 @@ async fn post(deps: &Deps, request: Request<ReqBody>, path: &str) -> Response<Bo
         "/api/app/invoke" => super::app::invoke::handle_invoke(deps, request).await,
         _ => match pty_route(path) {
             Some((id, "input")) => pty_input(deps, request, id).await,
+            Some((id, "resize")) => pty_resize(deps, request, id).await,
             _ => secure(text(StatusCode::NOT_FOUND, "Not found.")),
         },
     }
@@ -671,6 +672,55 @@ async fn pty_input(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<
             secure(text(
                 StatusCode::CONFLICT,
                 "The terminal is not taking input.",
+            ))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ResizeRequest {
+    cols: u16,
+    rows: u16,
+}
+
+/// "Fit to this screen" on the monitor: a device with the input grant may
+/// resize a PTY it may type into, under exactly `pty_input`'s checks. One
+/// shell has one size, so the last resizer (this device or a desktop view's
+/// next fit) wins.
+async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<Body> {
+    let Some(caller) = caller(deps, request.headers()) else {
+        return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
+    };
+    if !caller.grant.input {
+        return secure(text(
+            StatusCode::FORBIDDEN,
+            "This device may watch but not resize.",
+        ));
+    }
+    if !stream::listed(&deps.tabs, id) {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    }
+    let Some(terminal) = deps.sessions.terminal(id) else {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    };
+    let body = match read_body(request, 256).await {
+        Ok(body) => body,
+        Err(response) => return *response,
+    };
+    // The bounds of the app's own fit (`TerminalFit.ts`).
+    let Ok(ResizeRequest { cols, rows }) = serde_json::from_slice::<ResizeRequest>(&body) else {
+        return secure(text(StatusCode::BAD_REQUEST, "Expected cols and rows."));
+    };
+    if !(2..=512).contains(&cols) || !(1..=256).contains(&rows) {
+        return secure(text(StatusCode::BAD_REQUEST, "That size is out of range."));
+    }
+    match terminal.resize_remote(cols, rows) {
+        Ok(()) => secure(json(StatusCode::OK, &serde_json::json!({ "ok": true }))),
+        Err(error) => {
+            log::debug!("remote resize of pty {id} failed: {error}");
+            secure(text(
+                StatusCode::CONFLICT,
+                "The terminal could not be resized.",
             ))
         }
     }
@@ -1061,6 +1111,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingTerminal {
         writes: std::sync::Mutex<Vec<u8>>,
+        resizes: std::sync::Mutex<Vec<(u16, u16)>>,
     }
 
     impl stream::Terminal for RecordingTerminal {
@@ -1102,6 +1153,11 @@ mod tests {
         {
             self.writes.lock().unwrap().extend_from_slice(&bytes);
             Box::pin(async { Ok(()) })
+        }
+
+        fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
+            self.resizes.lock().unwrap().push((cols, rows));
+            Ok(())
         }
     }
 
@@ -1625,6 +1681,44 @@ mod tests {
             "x",
         );
         assert!(unlisted.starts_with("HTTP/1.1 404"), "{unlisted}");
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn resize_needs_the_input_grant_and_a_sane_size() {
+        let terminal = Arc::new(RecordingTerminal::default());
+        let (port, stop, deps) = serve_with(Arc::new(OneTerminal(terminal.clone())));
+        let host = format!("localhost:{port}");
+        publish_pty(&deps, 7);
+        let (info, token) = deps.devices.add("phone");
+        let cookie = format!("terax_remote={token}");
+        let size = "{\"cols\":45,\"rows\":30}";
+        let resize = "/api/pty/7/resize";
+        let h = [("Cookie", cookie.as_str())];
+
+        // A watch-only device is refused and the shell keeps its size.
+        let refused = post(port, &host, resize, &h, size);
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        assert!(terminal.resizes.lock().unwrap().is_empty());
+
+        assert!(deps.devices.update(
+            &info.id,
+            crate::modules::web_remote::devices::Grant {
+                input: true,
+                tabs: false,
+                app: false,
+            }
+        ));
+        let resized = post(port, &host, resize, &h, size);
+        assert!(resized.starts_with("HTTP/1.1 200"), "{resized}");
+        assert_eq!(*terminal.resizes.lock().unwrap(), vec![(45, 30)]);
+
+        let zero = "{\"cols\":0,\"rows\":30}";
+        let bad = post(port, &host, resize, &h, zero);
+        assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+        let unlisted = post(port, &host, "/api/pty/8/resize", &h, size);
+        assert!(unlisted.starts_with("HTTP/1.1 404"), "{unlisted}");
+        assert_eq!(terminal.resizes.lock().unwrap().len(), 1);
         let _ = stop.send(true);
     }
 

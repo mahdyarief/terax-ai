@@ -66,6 +66,16 @@ After pairing, two pages share the host:
   (Settings → Remote, `tailscale serve`) the drawer can also notify the
   browser; over plain HTTP the Notification API is unavailable and the drawer
   says so instead.
+  A terminal wider than the screen is scaled down only to readable text
+  (about 11 px) and scrolls sideways, keeping the cursor column in view unless
+  you scroll away; pinch or the −/+ buttons zoom, and the zoom is remembered
+  on the device. A device with the **Type** grant also gets **Fit to this
+  screen**, which resizes the shell itself to the phone's grid and refits on
+  rotation or when the keyboard opens. The monitor otherwise never resizes a
+  shell. One shell has one size and the last resizer wins: the desktop shows
+  the phone's size until its own view refits (for example when its pane or
+  window changes size). Turning Fit off stops resizing; it does not restore
+  the old size.
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.

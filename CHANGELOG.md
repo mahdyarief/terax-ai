@@ -44,6 +44,11 @@ code-signed; see the release notes for how to open them.
   WebGPU: over HTTPS a phone's WebGPU drew terminal text invisible.
 - `/monitor`'s typing keys are one row that swipes sideways, like `/app`'s
   key bar on a phone.
+- `/monitor` keeps a wide terminal readable on a phone: it shrinks text no
+  smaller than about 11 px and scrolls sideways, following the cursor, pinch
+  zooms, and remembers the zoom. A device that may type can turn on **Fit to
+  this screen**, which resizes the shell to the phone (the desktop shows it at
+  that size until its own view refits).
 - Typing in `/app` no longer stops after a few reloads: a page sent every
   resize in a terminal's history back to the host, doubling each boot until
   the connection refused keystrokes. Keystrokes also get their own budget.

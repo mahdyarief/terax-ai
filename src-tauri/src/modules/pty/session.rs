@@ -242,6 +242,18 @@ impl Session {
         self.colors.snapshot()
     }
 
+    /// A browser device with the input grant fits this shell to its screen.
+    /// Like typing it takes no lease: one shell has one size and the last
+    /// resizer (desktop view or browser) wins.
+    pub(crate) fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+    }
+
     /// Remote input shares the ordered writer queue with the desktop's own
     /// keystrokes but never needs the attachment lease: it takes no lease.
     pub(crate) async fn write_remote(&self, bytes: Vec<u8>) -> Result<(), String> {
