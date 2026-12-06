@@ -42,6 +42,8 @@ code-signed; see the release notes for how to open them.
   serves plain HTTP and logs why.
 - Terminals in a browser on `/app` draw with WebGL unless Settings asks for
   WebGPU: over HTTPS a phone's WebGPU drew terminal text invisible.
+- `/monitor`'s typing keys are one row that swipes sideways, like `/app`'s
+  key bar on a phone.
 - Typing in `/app` no longer stops after a few reloads: a page sent every
   resize in a terminal's history back to the host, doubling each boot until
   the connection refused keystrokes. Keystrokes also get their own budget.
