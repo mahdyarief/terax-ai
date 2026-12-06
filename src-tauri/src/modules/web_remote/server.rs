@@ -689,7 +689,7 @@ struct ResizeRequest {
     view: bool,
 }
 
-/// "Fit to this screen" on the monitor: a device with the input grant may
+/// The monitor's Desktop | Mobile switch: a device with the input grant may
 /// resize a PTY it may type into, under exactly `pty_input`'s checks. One
 /// shell has one size, so the last resizer (this device or a desktop view's
 /// next fit) wins.
