@@ -256,12 +256,31 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
             request.method() == Method::HEAD,
         );
     }
+    if path == http_rules::MANIFEST_PATH {
+        return manifest(request.headers(), request.method() == Method::HEAD);
+    }
     if path == "/" {
         // Two pages: the monitor and the full app. The bare host opens the
         // monitor, which every paired device may use.
         return secure(redirect(http_rules::MONITOR_PATH));
     }
     serve_static(deps, &path, request.method() == Method::HEAD)
+}
+
+/// Readable before pairing, like the pages: it names this host and its
+/// icons, nothing a device's grant guards.
+fn manifest(headers: &hyper::header::HeaderMap, head: bool) -> Response<Body> {
+    let host = headers.get(HOST).and_then(|value| value.to_str().ok());
+    let system = sysinfo::System::host_name().ok();
+    let machine = http_rules::machine_name(host, system);
+    let body = serde_json::to_vec(&http_rules::manifest_json(&machine)).unwrap_or_default();
+    secure(asset_response(
+        StatusCode::OK,
+        "application/manifest+json",
+        "no-cache",
+        body,
+        head,
+    ))
 }
 
 fn redirect(location: &'static str) -> Response<Body> {

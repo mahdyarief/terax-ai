@@ -13,19 +13,19 @@ use super::super::server::{asset_response, caller, secure, text, Body, Deps};
 const RUNTIME_SCRIPT_TAG: &str =
     "<script type=\"module\" src=\"/app/remote-runtime.js\"></script>";
 
+/// The runtime script first, then the install links: the desktop's
+/// `index.html` must not carry a manifest, so `/app/` gets them here.
 pub(crate) fn inject_runtime(html: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(html);
-    if let Some(pos) = text.to_ascii_lowercase().find("<head>") {
-        let insert_at = pos + "<head>".len();
-        let mut out = String::with_capacity(text.len() + RUNTIME_SCRIPT_TAG.len() + 1);
-        out.push_str(&text[..insert_at]);
-        out.push_str(RUNTIME_SCRIPT_TAG);
-        out.push_str(&text[insert_at..]);
-        return out.into_bytes();
-    }
-    let mut out = String::with_capacity(RUNTIME_SCRIPT_TAG.len() + text.len());
-    out.push_str(RUNTIME_SCRIPT_TAG);
-    out.push_str(&text);
+    let tags = [RUNTIME_SCRIPT_TAG, http_rules::INSTALL_LINKS].concat();
+    let insert_at = text
+        .to_ascii_lowercase()
+        .find("<head>")
+        .map_or(0, |pos| pos + "<head>".len());
+    let mut out = String::with_capacity(text.len() + tags.len());
+    out.push_str(&text[..insert_at]);
+    out.push_str(&tags);
+    out.push_str(&text[insert_at..]);
     out.into_bytes()
 }
 
@@ -112,6 +112,7 @@ mod tests {
                 "index.html" => Some(b"<!doctype html><html><head><title>Terax</title></head><body></body></html>".to_vec()),
                 "web-index.html" => Some(b"<!doctype html><html><head><title>Pair</title></head></html>".to_vec()),
                 "remote-runtime.js" => Some(b"window.__TERAX_REMOTE__=true;".to_vec()),
+                "icons/icon-192.png" => Some(b"\x89PNG".to_vec()),
                 _ => None,
             }
         }
@@ -136,10 +137,19 @@ mod tests {
     }
 
     async fn get(port: u16, path: &str, cookie: Option<&str>) -> (u16, String, String) {
+        get_as(port, &format!("localhost:{port}"), path, cookie).await
+    }
+
+    async fn get_as(
+        port: u16,
+        host: &str,
+        path: &str,
+        cookie: Option<&str>,
+    ) -> (u16, String, String) {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
-        let mut req = format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n");
+        let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
         if let Some(c) = cookie {
             req.push_str(&format!("Cookie: terax_remote={c}\r\n"));
         }
@@ -161,20 +171,13 @@ mod tests {
         (status, head.to_string(), body.to_string())
     }
 
-    #[tokio::test]
-    async fn app_route_requires_app_grant_and_injects_runtime_script() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let devices = Arc::new(DeviceStore::memory());
-        let (info, token) = devices.add("browser");
-        let (_stop_tx, stop_rx) = watch::channel(false);
-
-        let deps = Deps {
+    fn deps(port: u16, devices: Arc<DeviceStore>) -> Deps {
+        Deps {
             assets: Arc::new(FakeAssets),
             tabs: Arc::new(TabRegistry::new()),
             hosts: HostPolicy::loopback(port),
             viewers: Arc::new(AtomicUsize::new(0)),
-            devices: devices.clone(),
+            devices,
             pairing: Arc::new(Pairing::default()),
             sessions: Arc::new(NoPtys),
             limits: Arc::new(StreamLimits::default()),
@@ -186,8 +189,72 @@ mod tests {
             audit: None,
             rate_limit: None,
             transfers: None,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpaired_browser_may_read_the_manifest_and_icons_but_only_from_this_host() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let deps = deps(port, Arc::new(DeviceStore::memory()));
         tokio::spawn(accept_loop(listener, deps, stop_rx));
+
+        let (status, head, body) = get(port, "/manifest.webmanifest", None).await;
+        assert_eq!(status, 200, "{body}");
+        let head = head.to_ascii_lowercase();
+        assert!(
+            head.contains("content-type: application/manifest+json"),
+            "{head}"
+        );
+        assert!(head.contains("cache-control: no-cache"), "{head}");
+        let manifest: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(manifest["start_url"], "/app/");
+        assert!(manifest["name"].as_str().unwrap().starts_with("Terax · "));
+
+        let (status, _, _) = get(port, "/icons/icon-192.png", None).await;
+        assert_eq!(status, 200);
+
+        let foreign = "evil.example";
+        let (status, _, _) = get_as(port, foreign, "/manifest.webmanifest", None).await;
+        assert_eq!(status, 403);
+        let (status, _, _) = get_as(port, foreign, "/icons/icon-192.png", None).await;
+        assert_eq!(status, 403);
+    }
+
+    #[tokio::test]
+    async fn the_app_page_links_the_manifest() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let (info, token) = devices.add("browser");
+        assert!(devices.update(
+            &info.id,
+            Grant {
+                input: false,
+                tabs: false,
+                app: true,
+            }
+        ));
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        tokio::spawn(accept_loop(listener, deps(port, devices), stop_rx));
+        let (_, _, body) = get(port, "/app/", Some(&token)).await;
+        assert!(
+            body.contains("<link rel=\"manifest\" href=\"/manifest.webmanifest\">"),
+            "{body}"
+        );
+        assert!(body.contains("rel=\"apple-touch-icon\""), "{body}");
+        assert!(body.contains("name=\"theme-color\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn app_route_requires_app_grant_and_injects_runtime_script() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let (info, token) = devices.add("browser");
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        tokio::spawn(accept_loop(listener, deps(port, devices.clone()), stop_rx));
 
         // Unpaired / no app grant gets pairing page on /app/ and 403 on /app/remote-runtime.js.
         let (status, _, body) = get(port, "/app/", None).await;
@@ -208,9 +275,7 @@ mod tests {
         let (status, head, body) = get(port, "/app/", Some(&token)).await;
         assert_eq!(status, 200);
         assert!(
-            body.contains(
-                "<head><script type=\"module\" src=\"/app/remote-runtime.js\"></script><title>Terax</title>"
-            ),
+            body.contains("<head><script type=\"module\" src=\"/app/remote-runtime.js\"></script>"),
             "{body}"
         );
         let lower_head = head.to_ascii_lowercase();
