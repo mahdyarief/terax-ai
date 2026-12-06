@@ -41,6 +41,15 @@ const UNSUPPORTED = Symbol("unsupported body");
 const NULL_BODY_STATUS = new Set([101, 204, 205, 304]);
 /** After a socket fails to open, requests use plain fetch this long. */
 const RETRY_AFTER_MS = 5000;
+/**
+ * A socket can die without closing (a phone changing networks or sleeping):
+ * requests then wait for nothing while the browser still calls it open. A
+ * socket quiet this long is pinged, and one that does not answer within
+ * PONG_TIMEOUT_MS is dropped, so the next request opens a new one.
+ */
+export const PING_AFTER_QUIET_MS = 15000;
+export const PONG_TIMEOUT_MS = 10000;
+const WATCHDOG_TICK_MS = 2500;
 
 export type SocketTransportDeps = {
   socketUrl: string;
@@ -120,6 +129,52 @@ export function createSocketTransport(deps: SocketTransportDeps): {
   }
 
   let socket: WebSocket | null = null;
+  let lastFrameAt = 0;
+  let pingSentAt: number | null = null;
+  let watchdog: ReturnType<typeof setInterval> | null = null;
+
+  function ping(): void {
+    if (socket?.readyState !== 1 || pingSentAt !== null) return;
+    pingSentAt = now();
+    socket.send(JSON.stringify({ t: "ping" }));
+  }
+
+  function checkAlive(): void {
+    const ws = socket;
+    if (!ws) return;
+    if (pingSentAt !== null) {
+      if (now() - pingSentAt >= PONG_TIMEOUT_MS) drop(ws);
+    } else if (now() - lastFrameAt >= PING_AFTER_QUIET_MS) {
+      ping();
+    }
+  }
+
+  /** Gives up on a socket that stopped answering. */
+  function drop(ws: WebSocket): void {
+    if (socket === ws) socket = null;
+    stopWatchdog();
+    try {
+      ws.close();
+    } catch {
+      // Already closing.
+    }
+    failAll();
+  }
+
+  function stopWatchdog(): void {
+    if (watchdog !== null) clearInterval(watchdog);
+    watchdog = null;
+    pingSentAt = null;
+  }
+
+  // Back from sleep or a network change: find out now, not after the quiet.
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const wake = () => {
+      if (document.visibilityState === "visible") ping();
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+  }
 
   function send(frame: object): void {
     if (socket?.readyState === 1) socket.send(JSON.stringify(frame));
@@ -145,9 +200,18 @@ export function createSocketTransport(deps: SocketTransportDeps): {
         opened = true;
         socket = ws;
         opening = null;
+        lastFrameAt = now();
+        stopWatchdog();
+        watchdog = setInterval(checkAlive, WATCHDOG_TICK_MS);
         resolve(ws);
       };
-      ws.onmessage = (event) => onFrame(event.data);
+      ws.onmessage = (event) => {
+        if (socket === ws) {
+          lastFrameAt = now();
+          pingSentAt = null;
+        }
+        onFrame(event.data);
+      };
       ws.onclose = () => {
         if (!opened) {
           failedAt = now();
@@ -155,7 +219,10 @@ export function createSocketTransport(deps: SocketTransportDeps): {
           resolve(null);
           return;
         }
-        if (socket === ws) socket = null;
+        // A socket the watchdog dropped has already failed its requests.
+        if (socket !== ws) return;
+        socket = null;
+        stopWatchdog();
         failAll();
       };
     });

@@ -8,7 +8,8 @@
 //! request on its own connection: handlers and their checks do not change.
 //!
 //! Page to server (text): `{"t":"req","id","method","path","headers","body"}`
-//! with a base64 body, and `{"t":"cancel","id"}`.
+//! with a base64 body, `{"t":"cancel","id"}`, and `{"t":"ping"}`, answered
+//! `{"t":"pong"}` so the page can tell a dead socket from a quiet one.
 //! Server to page: text `{"t":"head","id","status","headers"}`, then binary
 //! frames of the body, each prefixed with the id (u32, big-endian), then text
 //! `{"t":"end","id"}`.
@@ -138,6 +139,7 @@ pub(crate) fn handle_upgrade(deps: &Deps, mut request: Request<ReqBody>) -> Resp
 enum PageFrame {
     Req(Carried),
     Cancel { id: u32 },
+    Ping,
 }
 
 #[derive(Deserialize)]
@@ -235,6 +237,10 @@ async fn serve<S>(
                 if let Some(previous) = running.insert(id, task.abort_handle()) {
                     previous.abort();
                 }
+            }
+            Ok(PageFrame::Ping) => {
+                let pong = serde_json::json!({ "t": "pong" });
+                let _ = outbox.send(Message::Text(pong.to_string().into())).await;
             }
             Ok(PageFrame::Cancel { id }) => {
                 // Dropping the response body ends its stream on the server.
