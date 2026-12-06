@@ -67,6 +67,19 @@ describe("terminal backend selection", () => {
       }
     });
 
+    it("draws with WebGL in a browser on /app unless WebGPU is chosen", () => {
+      vi.stubGlobal("navigator", gpu);
+      vi.stubGlobal("window", { localStorage: createStorage() });
+      const runtime = globalThis as { __TERAX_REMOTE__?: boolean };
+      runtime.__TERAX_REMOTE__ = true;
+      try {
+        expect(terminalBackendFor("auto")).toBe("ghostty-webgl");
+        expect(terminalBackendFor("webgpu")).toBe("ghostty-webgpu");
+      } finally {
+        delete runtime.__TERAX_REMOTE__;
+      }
+    });
+
     it("falls back to WebGL where the webview has no WebGPU, whatever was chosen", () => {
       vi.stubGlobal("navigator", noGpu);
       vi.stubGlobal("window", { localStorage: createStorage() });

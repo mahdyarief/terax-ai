@@ -1,3 +1,4 @@
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import type { TerminalRendererSetting } from "@/modules/settings/store";
 import type { TerminalBackendKind } from "./contracts";
 
@@ -69,6 +70,9 @@ export function resolveTerminalBackend(
 }
 
 function resolvedTerminalBackend(): TerminalBackendKind {
+  // A browser on /app draws with WebGL unless Settings asks for WebGPU: over
+  // HTTPS a phone's WebGPU exists but drew terminal text invisible.
+  if (isRemoteRuntime()) return "ghostty-webgl";
   const preferred = selectedTerminalBackend();
   if (preferred === "ghostty-webgpu" && canUseWebGpu()) return preferred;
   return "ghostty-webgl";
