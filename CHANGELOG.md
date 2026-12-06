@@ -45,6 +45,8 @@ code-signed; see the release notes for how to open them.
 - Typing in `/app` no longer stops after a few reloads: a page sent every
   resize in a terminal's history back to the host, doubling each boot until
   the connection refused keystrokes. Keystrokes also get their own budget.
+- `/app` installs as an app, one per host ("Terax · <machine>"), from its
+  HTTPS address; Settings → Remote keeps a list of other hosts to open.
 
 ### Look
 

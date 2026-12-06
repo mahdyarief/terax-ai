@@ -241,3 +241,20 @@ default with the Tailscale bind, in Settings → Remote and for `--remote-serve`
 (`--no-https` turns it off). Terax refuses to add to a serve configuration it
 did not create, takes back its own mount left by an earlier run, and removes it
 on stop.
+
+## Installing /app as an app
+
+Each host can be installed as its own app, named "Terax · <machine>", from the
+browser's install or "Add to Home screen" action on `/app/` or `/monitor`.
+
+- Install from the HTTPS address (`https://<machine>.<tailnet>.ts.net`). A
+  browser installs only from a secure context, and an install belongs to the
+  address it came from, as a pairing does.
+- One install per host. Several hosts give several apps, told apart by name.
+- On iPhone and iPad an app added to the Home Screen keeps its own storage, so
+  it pairs separately from Safari.
+- There is no service worker: the app always loads the bundle of the Terax it
+  talks to, and it needs that host to be reachable to open.
+- Settings → Remote → Other Terax hosts keeps a list of other hosts' addresses
+  in this browser, with Open to go to one. On Android, Open goes through the
+  browser; use its "Open in app" to switch to that host's installed app.
