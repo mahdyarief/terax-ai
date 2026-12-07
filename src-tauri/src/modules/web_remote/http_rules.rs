@@ -16,9 +16,78 @@ pub const ASSETS_PREFIX: &str = "/assets/";
 /// block watermark's logo, the notification sound, the boot screen's theme
 /// pick, which can't be inline under the CSP). Listed one by one so the
 /// relay page, the settings page and the desktop index stay unreachable.
-const PUBLIC_FILES: [&str; 3] = ["logo.png", "notification.mp3", "theme-boot.js"];
+/// The icons are the installed app's (see [`manifest_json`]).
+const PUBLIC_FILES: [&str; 7] = [
+    "logo.png",
+    "notification.mp3",
+    "theme-boot.js",
+    "icons/icon-192.png",
+    "icons/icon-512.png",
+    "icons/icon-512-maskable.png",
+    "icons/apple-touch-icon.png",
+];
 /// Third-party notices, also from `public/`: one level, plain names only.
 const LICENSES_PREFIX: &str = "/licenses/";
+
+/// The web app manifest: with its icons, the only thing served before
+/// pairing besides the pages, so a browser can install `/app/` for this host.
+pub const MANIFEST_PATH: &str = "/manifest.webmanifest";
+/// The boot screen's dark background (`web-index.html`, `theme-boot.js`).
+const APP_BACKGROUND: &str = "#141414";
+/// What `/app/` and the monitor carry in `<head>` so a browser can install
+/// them. Added where the remote serves the pages, never to the desktop's.
+pub const INSTALL_LINKS: &str = "<link rel=\"manifest\" href=\"/manifest.webmanifest\">\
+<meta name=\"theme-color\" content=\"#141414\">\
+<link rel=\"apple-touch-icon\" href=\"/icons/apple-touch-icon.png\">";
+
+/// The name an installed app carries: the machine the browser asked for (the
+/// first label of a MagicDNS or host name), or this system's name when it
+/// asked by address. One install per host, told apart by this name.
+pub fn machine_name(host: Option<&str>, system: Option<String>) -> String {
+    let asked = host
+        .map(|host| host.trim().to_ascii_lowercase())
+        .and_then(|host| split_host_port(&host).map(|(name, _)| name.to_string()));
+    let by_name = asked.filter(|name| {
+        name != "localhost"
+            && name
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_err()
+    });
+    by_name
+        .or(system)
+        .and_then(|name| name.split('.').next().map(str::to_string))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Terax".to_string())
+}
+
+pub fn manifest_json(machine: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": format!("Terax · {machine}"),
+        "short_name": machine,
+        "id": "/app/",
+        "start_url": "/app/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": APP_BACKGROUND,
+        "theme_color": APP_BACKGROUND,
+        "icons": [
+            { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+            { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+            {
+                "src": "/icons/icon-512-maskable.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "maskable"
+            }
+        ],
+        "shortcuts": [
+            { "name": "App", "url": "/app/" },
+            { "name": "Monitor", "url": MONITOR_PATH }
+        ]
+    })
+}
 
 /// No inline script anywhere: the page and every bundle come from Terax's
 /// own bundle, and the Ghostty core is WASM. `wasm-unsafe-eval` is what
@@ -209,7 +278,7 @@ pub fn is_immutable(path: &str) -> bool {
 pub fn cache_control(path: &str) -> &'static str {
     if is_immutable(path) {
         "public, max-age=31536000, immutable"
-    } else if path == "/logo.png" {
+    } else if path == "/logo.png" || path.starts_with("/icons/") {
         // The tab icon: a browser asks for it last, and with `no-store` it asks
         // on every load, behind the page's own held connections.
         "public, max-age=86400"
@@ -283,7 +352,69 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_app_is_named_for_the_machine_the_browser_asked() {
+        let system = || Some("Desk-Box.local".to_string());
+        assert_eq!(machine_name(Some("box.tail1234.ts.net"), system()), "box");
+        assert_eq!(
+            machine_name(Some("Box.tail1234.ts.net:7681"), system()),
+            "box"
+        );
+        assert_eq!(machine_name(Some("desk-box:7681"), system()), "desk-box");
+        for by_address in [
+            "127.0.0.1:7681",
+            "[::1]:7681",
+            "localhost:7681",
+            "100.84.56.62",
+        ] {
+            assert_eq!(
+                machine_name(Some(by_address), system()),
+                "Desk-Box",
+                "{by_address}"
+            );
+        }
+        assert_eq!(machine_name(None, None), "Terax");
+    }
+
+    #[test]
+    fn the_manifest_installs_the_app_for_one_host() {
+        let manifest = manifest_json("box");
+        assert_eq!(manifest["name"], "Terax · box");
+        assert_eq!(manifest["short_name"], "box");
+        assert_eq!(manifest["id"], "/app/");
+        assert_eq!(manifest["start_url"], "/app/");
+        assert_eq!(manifest["scope"], "/");
+        assert_eq!(manifest["display"], "standalone");
+        assert_eq!(manifest["background_color"], "#141414");
+        assert_eq!(manifest["theme_color"], "#141414");
+        let icons = manifest["icons"].as_array().unwrap();
+        for icon in icons {
+            let src = icon["src"].as_str().unwrap();
+            assert!(asset_key(src).is_some(), "{src} is not served");
+        }
+        assert!(icons.iter().any(|i| i["sizes"] == "192x192"));
+        assert!(icons
+            .iter()
+            .any(|i| i["sizes"] == "512x512" && i["purpose"] == "maskable"));
+        let shortcuts: Vec<_> = manifest["shortcuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["url"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(shortcuts, ["/app/", "/monitor"]);
+    }
+
+    #[test]
     fn the_listed_public_files_are_served_and_nothing_else_at_the_root() {
+        assert_eq!(
+            asset_key("/icons/icon-512-maskable.png"),
+            Some("icons/icon-512-maskable.png".into())
+        );
+        assert_eq!(asset_key("/icons/other.png"), None);
+        assert_eq!(
+            cache_control("/icons/icon-192.png"),
+            "public, max-age=86400"
+        );
         assert_eq!(asset_key("/logo.png"), Some("logo.png".into()));
         assert_eq!(asset_key("/notification.mp3"), Some("notification.mp3".into()));
         assert_eq!(asset_key("/theme-boot.js"), Some("theme-boot.js".into()));

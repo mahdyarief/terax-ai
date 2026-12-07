@@ -56,18 +56,24 @@ export function TypingBar({
 
   return (
     <div className="border-t border-border bg-card">
-      <div className="flex flex-wrap items-center gap-1 p-1">
+      {/* One row that swipes sideways, like /app's key bar on a phone. */}
+      <div
+        role="toolbar"
+        aria-label="Terminal keys"
+        className="flex touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain px-1 py-1"
+      >
         {ROW.map(({ key, label }) => (
           <button
             key={key}
             type="button"
             // Keep the typing area focused so a phone keyboard stays open.
+            onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() =>
               key === "ctrl" ? onCtrl(!ctrl) : onBytes(PHONE_KEYS[key])
             }
             aria-pressed={key === "ctrl" ? ctrl : undefined}
-            className={`min-w-9 rounded px-2 py-1.5 font-mono text-xs ${
+            className={`h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${
               key === "ctrl" && ctrl
                 ? "bg-primary text-primary-foreground"
                 : "bg-background hover:bg-accent"

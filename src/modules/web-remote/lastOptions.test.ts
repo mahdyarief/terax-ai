@@ -52,4 +52,11 @@ describe("remote access options", () => {
       "loopback",
     );
   });
+
+  it("uses HTTPS unless it was turned off", () => {
+    expect(normalizeRemoteOptions({ bind: "tailscale" }).https).toBe(true);
+    expect(
+      normalizeRemoteOptions({ bind: "tailscale", https: false }).https,
+    ).toBe(false);
+  });
 });

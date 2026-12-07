@@ -179,3 +179,49 @@ describe("event streams over fetch", () => {
     expect(refused.readyState).toBe(FetchEventSource.CLOSED);
   });
 });
+
+describe("socket watchdog", () => {
+  it("pings a quiet socket and drops one that never answers", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      const { sockets, transport } = setup();
+      const held = transport.fetch("http://h/api/app/invoke", {
+        method: "POST",
+        body: "{}",
+      });
+      const outcome = held.then(
+        () => "answered",
+        (error: unknown) => String(error),
+      );
+      await tick();
+      await tick();
+      const first = sockets[0];
+      expect(first.sent.some((f) => f.t === "req")).toBe(true);
+
+      // Quiet but alive: the pong keeps it.
+      vi.advanceTimersByTime(15000);
+      expect(first.sent.filter((f) => f.t === "ping")).toHaveLength(1);
+      first.text({ t: "pong" });
+      vi.advanceTimersByTime(10000);
+      expect(first.readyState).toBe(1);
+
+      // Dead: no answer to the next ping, so the held request fails.
+      vi.advanceTimersByTime(15000);
+      expect(first.sent.filter((f) => f.t === "ping")).toHaveLength(2);
+      vi.advanceTimersByTime(10000);
+      expect(first.readyState).toBe(3);
+      expect(await outcome).toContain("connection to Terax was lost");
+
+      // The next request opens a new socket.
+      void transport.fetch("http://h/api/app/invoke", {
+        method: "POST",
+        body: "{}",
+      });
+      await tick();
+      await tick();
+      expect(sockets).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

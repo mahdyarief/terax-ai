@@ -19,10 +19,7 @@ import {
 } from "@/modules/terminal/lib/ptyPresentation";
 import { tokenBytes } from "@/modules/terminal/lib/ptyWire";
 import type { TerminalGpuTheme } from "@/modules/terminal/ghostty/gpu/terminalVisuals";
-import {
-  applyReplayEvents,
-  type PtyReplayPayload,
-} from "@/modules/terminal/lib/ptyView";
+import type { PtyReplayPayload } from "@/modules/terminal/lib/ptyView";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -258,24 +255,9 @@ export async function openPty(
       id = opened.id;
       attachToken = opened.token;
     }
-    if (attached !== undefined)
-      // Replay output is applied to the model by the view layer before this
-      // bridge starts live delivery. Only replay resizes must reach the native
-      // PTY here; echoing output through onData would double the terminal text.
-      applyReplayEvents(
-        {
-          write: () => {},
-          resize: (colsValue, rowsValue) =>
-            void invoke("pty_resize", {
-              id: attached.ptyId,
-              cols: colsValue,
-              rows: rowsValue,
-              token: Number(attachToken),
-              epoch: Number(attachEpoch),
-            }),
-        },
-        attached.events,
-      );
+    // The view layer applies the replay to the model. Its resizes are not sent
+    // back: native already holds the last of them and logs every resize, so
+    // echoing them doubled the next view's replay, and its resizes, each boot.
   } catch (error) {
     releaseHandlers();
     throw error;
@@ -339,8 +321,9 @@ export async function openPty(
         token: Number(attachToken ?? "0"),
         epoch: Number(attachEpoch),
       }).catch((error: unknown) => {
-        if (!isLeaseRefusal(error)) throw error;
-        leaseGone = true;
+        // A missed resize is redone by the next fit; nobody awaits this one.
+        if (!isLeaseRefusal(error)) console.warn("pty_resize refused:", error);
+        else leaseGone = true;
       });
     },
     setColors: (next) =>

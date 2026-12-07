@@ -4,8 +4,9 @@
 window hidden, so a machine nobody sits at still serves its terminals to a
 browser. It serves two pages: `/monitor`, a light view of the open terminals
 for phones, and `/app/`, the whole app (needs the `app` grant); `/` opens the
-monitor. Pair a device from that browser: open `http://<host>:<port>/monitor`
-with a pairing code. On start, `--remote-serve` prints one pairing URL to
+monitor. Pair a device from that browser: open `/monitor` with a pairing code,
+at `https://<machine>.<tailnet>.ts.net/` with [HTTPS](#https) or
+`http://<host>:<port>/` without. On start, `--remote-serve` prints one pairing URL to
 stderr (`journalctl --user -u terax-remote` under systemd). Each code works
 once and expires after 10 minutes. For another code, without a restart, send
 the `terax` process `SIGHUP`; it prints a new URL the same way. Under systemd,
@@ -15,6 +16,12 @@ add `ExecReload` to the unit (see the unit below), then:
 systemctl --user reload terax-remote
 journalctl --user -u terax-remote | grep "pair a browser" | tail -1
 ```
+
+A pairing is a cookie, and a browser keeps a cookie per address. Moving from
+`http://100.x.y.z:7681` to the HTTPS name (or any other address) needs one new
+pairing per device. The earlier pairings are not deleted: they stay in
+Settings → Remote and keep working on the old address. Revoke the ones no
+longer used there.
 
 Send the signal to `terax` only. `systemctl kill` signals every process of the
 unit, and `xvfb-run` exits on it. `SIGUSR1` is not used because WebKitGTK
@@ -59,6 +66,20 @@ After pairing, two pages share the host:
   (Settings → Remote, `tailscale serve`) the drawer can also notify the
   browser; over plain HTTP the Notification API is unavailable and the drawer
   says so instead.
+  A terminal wider than the screen is scaled down only to readable text
+  (about 11 px) and scrolls sideways, keeping the cursor column in view unless
+  you scroll away; pinch or the −/+ buttons zoom, and the zoom is remembered
+  on the device. While typing, a device with the **Type** grant also gets a
+  **Desktop | Mobile** switch. Mobile resizes the shell itself to the phone's
+  grid and refits on rotation or when the keyboard opens. Desktop puts the
+  shell back to the size it had before Mobile, remembered per terminal on
+  that device; without that memory (Mobile was switched on elsewhere) it uses
+  the size the desktop's own view last gave the shell, and when the host does
+  not know that either the switch is disabled rather than guess. A reload
+  never resizes; the switch shows Mobile while the shell still has the phone's
+  size. One shell has one size and the last resizer wins: the desktop shows
+  the phone's size until its own view refits (for example when its pane or
+  window changes size) or the switch goes back to Desktop.
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.
@@ -147,8 +168,11 @@ explained in the sections below.
 
    Over the SSH tunnel, open the printed path on `http://localhost:7681`.
 
-5. Optional, with Tailscale: turn on [HTTPS](#https) so the phone gets a real
-   certificate (clipboard paste and other secure-context features need it).
+5. With `--bind tailscale`, [HTTPS](#https) is on by default: open
+   `https://<machine>.<tailnet>.ts.net/` instead of the `100.x` address. It
+   needs HTTPS certificates enabled for the tailnet and
+   `sudo tailscale set --operator=$USER` once; without them Terax serves plain
+   HTTP and logs why. `--no-https` turns it off.
 
 To update, download the new `.deb`, `sudo apt install -y ./Terax_<version>_amd64.deb`,
 then `systemctl --user restart terax-remote`.
@@ -224,6 +248,27 @@ loginctl enable-linger "$USER"   # keep it running after logout
 
 ## HTTPS
 
-With `tailscale serve`, the browser gets a real certificate on 443. Turn it on
-in Settings → Remote (bind must be Tailscale). Terax refuses to add to a serve
-configuration it did not create, and removes its own mount on stop.
+With `tailscale serve`, the browser gets a real certificate on 443 and speaks
+HTTP/2, so open tabs no longer share the six connections a browser allows over
+plain HTTP, and clipboard and other secure-context features work. It is on by
+default with the Tailscale bind, in Settings → Remote and for `--remote-serve`
+(`--no-https` turns it off). Terax refuses to add to a serve configuration it
+did not create, takes back its own mount left by an earlier run, and removes it
+on stop.
+
+## Installing /app as an app
+
+Each host can be installed as its own app, named "Terax · <machine>", from the
+browser's install or "Add to Home screen" action on `/app/` or `/monitor`.
+
+- Install from the HTTPS address (`https://<machine>.<tailnet>.ts.net`). A
+  browser installs only from a secure context, and an install belongs to the
+  address it came from, as a pairing does.
+- One install per host. Several hosts give several apps, told apart by name.
+- On iPhone and iPad an app added to the Home Screen keeps its own storage, so
+  it pairs separately from Safari.
+- There is no service worker: the app always loads the bundle of the Terax it
+  talks to, and it needs that host to be reachable to open.
+- Settings → Remote → Other Terax hosts keeps a list of other hosts' addresses
+  in this browser, with Open to go to one. On Android, Open goes through the
+  browser; use its "Open in app" to switch to that host's installed app.

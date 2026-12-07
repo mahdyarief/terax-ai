@@ -21,6 +21,8 @@ export type MetaMessage = {
   readonly rows: number;
   readonly truncated: boolean;
   readonly theme: RemoteTheme | null;
+  /** The size the app's own view last gave the shell; absent from older hosts. */
+  readonly viewSize?: readonly [number, number] | null;
 };
 
 /** The part of the Ghostty model a feed touches. */

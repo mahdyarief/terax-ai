@@ -40,6 +40,10 @@ pub(crate) trait Terminal: Send + Sync {
         &'a self,
         bytes: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    /// Fits the shell to a typing device's screen; no lease, like typing.
+    fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String>;
+    /// The size the app's own view last gave the shell (`Session::view_size`).
+    fn view_size(&self) -> Option<(u16, u16)>;
 }
 
 struct SessionTerminal(Arc<Session>);
@@ -70,6 +74,14 @@ impl Terminal for SessionTerminal {
         bytes: Vec<u8>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(self.0.write_remote(bytes))
+    }
+
+    fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.0.resize_remote(cols, rows)
+    }
+
+    fn view_size(&self) -> Option<(u16, u16)> {
+        Some(self.0.view_size())
     }
 }
 
@@ -219,6 +231,9 @@ fn send_snapshot(terminal: &Arc<dyn Terminal>, tx: &mpsc::Sender<Item>, cursor: 
         "rows": snapshot.rows,
         "truncated": snapshot.truncated,
         "theme": terminal.theme(),
+        // The monitor's "Desktop" switch: the size to put a phone-sized shell
+        // back to when this device did not remember one.
+        "viewSize": terminal.view_size().map(|(cols, rows)| [cols, rows]),
     })
     .to_string();
     sse::send(tx, sse::event(None, "meta", &meta));
@@ -444,6 +459,14 @@ mod tests {
         {
             self.writes.lock().unwrap().extend_from_slice(&bytes);
             Box::pin(async { Ok(()) })
+        }
+
+        fn resize_remote(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn view_size(&self) -> Option<(u16, u16)> {
+            None
         }
     }
 

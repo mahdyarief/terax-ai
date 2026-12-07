@@ -16,7 +16,8 @@ export const DEFAULT_REMOTE_OPTIONS: RemoteStartOptions = {
   bind: "loopback",
   port: 7681,
   allowPlainLan: false,
-  https: false,
+  // Applies with the tailscale bind only; HTTP/2 lifts the six-connection cap.
+  https: true,
 };
 
 type OptionStorage = Pick<Storage, "getItem" | "setItem">;
@@ -49,7 +50,8 @@ export function normalizeRemoteOptions(value: unknown): RemoteStartOptions {
     bind,
     port,
     allowPlainLan: bind === "all" && raw.allowPlainLan === true,
-    https: bind === "tailscale" && raw.https === true,
+    // Sent only with the tailscale bind (see the start calls).
+    https: raw.https !== false,
   };
 }
 

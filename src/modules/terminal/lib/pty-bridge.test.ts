@@ -398,13 +398,18 @@ describe("PTY bridge over the multiplexed stream", () => {
     });
   });
 
-  it("stops resizing once native refuses its lease, and still reports other failures", async () => {
+  it("stops resizing once native refuses its lease, and never rejects a resize", async () => {
     const { openPty } = await load();
     nativeInvoke();
     const session = await openPty(80, 24, { onData: vi.fn() });
     mocks.invoke.mockClear();
-    mocks.invoke.mockRejectedValueOnce("disk on fire");
-    await expect(session.resize(90, 30)).rejects.toBe("disk on fire");
+    // Callers fire resizes and forget them; a refused one (a 429 from a busy
+    // remote) must not surface as an uncaught rejection.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.invoke.mockRejectedValueOnce(new Error("pty_resize failed (HTTP 429)"));
+    await expect(session.resize(90, 30)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
     mocks.invoke.mockRejectedValueOnce("pty_resize: not the active attachment");
     await expect(session.resize(91, 30)).resolves.toBeUndefined();
     await session.resize(92, 30);
@@ -464,13 +469,9 @@ describe("PTY bridge over the multiplexed stream", () => {
     // The view layer applies replay output to the model; the bridge must not
     // write it a second time, or the target terminal shows doubled content.
     expect(onData).not.toHaveBeenCalled();
-    expect(mocks.invoke).toHaveBeenCalledWith("pty_resize", {
-      id: 77,
-      cols: 90,
-      rows: 30,
-      token: Number("00000000000000cc"),
-      epoch: 7,
-    });
+    // Native already holds the replay's last size. Sending its resizes back
+    // would log them again, so every view would double the next replay's.
+    expect(mocks.invoke).not.toHaveBeenCalledWith("pty_resize", expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith("pty_open", expect.anything());
   });
 });

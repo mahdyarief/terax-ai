@@ -35,6 +35,29 @@ code-signed; see the release notes for how to open them.
 - `--public-host` serves Terax behind a Cloudflare Tunnel.
 - `/monitor` shows a jump-to-bottom button when a zoomed terminal is scrolled
   away from its newest lines.
+- A Live Server page opened from `/app` loads through the host's `/proxy/`,
+  instead of a blocked frame pointing at the browser's own localhost.
+- HTTPS through `tailscale serve` is on by default with the Tailscale bind,
+  for `--remote-serve` too (`--no-https` turns it off). Without it Terax
+  serves plain HTTP and logs why.
+- Terminals in a browser on `/app` draw with WebGL unless Settings asks for
+  WebGPU: over HTTPS a phone's WebGPU drew terminal text invisible.
+- `/monitor`'s typing keys are one row that swipes sideways, like `/app`'s
+  key bar on a phone.
+- A page notices a dead connection within about 25 s (a phone that changed
+  networks or slept) and opens a new one, instead of holding keystrokes until
+  the browser gives up.
+- `/monitor` keeps a wide terminal readable on a phone: it shrinks text no
+  smaller than about 11 px and scrolls sideways, following the cursor, pinch
+  zooms, and remembers the zoom. A device that may type gets a **Desktop |
+  Mobile** switch: Mobile resizes the shell to the phone (the desktop shows it
+  at that size until its own view refits), Desktop puts it back to the size it
+  had before, or to the size the desktop's view last gave it.
+- Typing in `/app` no longer stops after a few reloads: a page sent every
+  resize in a terminal's history back to the host, doubling each boot until
+  the connection refused keystrokes. Keystrokes also get their own budget.
+- `/app` installs as an app, one per host ("Terax · <machine>"), from its
+  HTTPS address; Settings → Remote keeps a list of other hosts to open.
 
 ### Look
 
@@ -44,6 +67,9 @@ code-signed; see the release notes for how to open them.
 
 ### Fixes
 
+- A terminal in a browser (`/app` and `/monitor`) no longer flashes black
+  while output streams: its WebGL canvas is composited normally instead of
+  being sent desynchronized to the display.
 - A PDF opens from a phone's browser: where the browser has no inline PDF
   viewer, the editor shows the file with an Open PDF action instead of the
   browser's blocked-content page.

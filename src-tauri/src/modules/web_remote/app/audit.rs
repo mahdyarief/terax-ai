@@ -27,19 +27,53 @@ pub fn handoff_exempt(cmd: &str) -> bool {
     cmd == "pty_view"
 }
 
+/// Typing and resizing a terminal draw on their own budget, so a burst of
+/// other commands (a boot, a runaway loop) can never starve the keyboard. Still
+/// a runaway guard: a held key sends about 300 writes per window.
+pub const TERMINAL_RATE_MAX_CALLS: usize = 2400;
+
+fn terminal_input(cmd: &str) -> bool {
+    matches!(cmd, "pty_write" | "pty_resize")
+}
+
 /// Whether a command may run now. Views never touch the budget, so a reloaded
-/// page's terminals cannot be starved by the boot's own invokes.
+/// page's terminals cannot be starved by the boot's own invokes. The first
+/// refusal in a window logs which commands filled the budget.
 pub fn admits(limiter: Option<&RateLimiter>, device_id: &str, cmd: &str) -> bool {
     if handoff_exempt(cmd) {
         return true;
     }
-    limiter.is_none_or(|limiter| limiter.check(device_id))
+    let Some(limiter) = limiter else {
+        return true;
+    };
+    let verdict = if terminal_input(cmd) {
+        let key = format!("{device_id}#terminal");
+        limiter.check_cmd_at(&key, cmd, TERMINAL_RATE_MAX_CALLS, Instant::now())
+    } else {
+        limiter.check_cmd_at(device_id, cmd, limiter.max, Instant::now())
+    };
+    match verdict {
+        Ok(()) => true,
+        Err(report) => {
+            if let Some(report) = report {
+                log::warn!("{report}");
+            }
+            false
+        }
+    }
 }
 pub const MAX_AUDIT_ENTRIES: usize = 500;
 
 pub struct RateLimiter {
     max: usize,
-    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+    buckets: Mutex<HashMap<String, Bucket>>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    calls: VecDeque<(Instant, Box<str>)>,
+    /// When a refusal was last logged, so a window logs it once.
+    reported: Option<Instant>,
 }
 
 impl Default for RateLimiter {
@@ -63,20 +97,51 @@ impl RateLimiter {
     }
 
     pub fn check_at(&self, device_id: &str, now: Instant) -> bool {
+        self.check_cmd_at(device_id, "", self.max, now).is_ok()
+    }
+
+    /// Records `cmd` against `key` if fewer than `max` calls fall in the last
+    /// window. A refusal carries a report of what filled the window, the first
+    /// time in that window only.
+    pub fn check_cmd_at(
+        &self,
+        key: &str,
+        cmd: &str,
+        max: usize,
+        now: Instant,
+    ) -> Result<(), Option<String>> {
         let mut guard = self.buckets.lock().unwrap();
-        let queue = guard.entry(device_id.to_string()).or_default();
-        while let Some(&front) = queue.front() {
-            if now.saturating_duration_since(front) >= RATE_WINDOW {
-                queue.pop_front();
+        let bucket = guard.entry(key.to_string()).or_default();
+        while let Some((front, _)) = bucket.calls.front() {
+            if now.saturating_duration_since(*front) >= RATE_WINDOW {
+                bucket.calls.pop_front();
             } else {
                 break;
             }
         }
-        if queue.len() >= self.max {
-            return false;
+        if bucket.calls.len() < max {
+            bucket.calls.push_back((now, cmd.into()));
+            return Ok(());
         }
-        queue.push_back(now);
-        true
+        if bucket
+            .reported
+            .is_some_and(|at| now.saturating_duration_since(at) < RATE_WINDOW)
+        {
+            return Err(None);
+        }
+        bucket.reported = Some(now);
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for (_, called) in &bucket.calls {
+            *counts.entry(called).or_default() += 1;
+        }
+        let mut counts: Vec<_> = counts.into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let filled: Vec<String> = counts.iter().map(|(c, n)| format!("{c}={n}")).collect();
+        Err(Some(format!(
+            "rate limit: refused {cmd} for {key}; the last {}s held {}",
+            RATE_WINDOW.as_secs(),
+            filled.join(", ")
+        )))
     }
 }
 
@@ -147,6 +212,43 @@ mod tests {
         assert!(admits(Some(&limiter), "dev-1", "pty_view"));
         // No limiter configured: everything is admitted.
         assert!(admits(None, "dev-1", "pty_open"));
+    }
+
+    #[test]
+    fn typing_is_never_starved_by_other_commands() {
+        let limiter = RateLimiter::default();
+        for _ in 0..RATE_MAX_CALLS {
+            assert!(admits(Some(&limiter), "dev-1", "spaces_apply"));
+        }
+        assert!(!admits(Some(&limiter), "dev-1", "spaces_apply"));
+        assert!(admits(Some(&limiter), "dev-1", "pty_write"));
+        assert!(admits(Some(&limiter), "dev-1", "pty_resize"));
+        // Its own budget is still a runaway guard.
+        for _ in 2..TERMINAL_RATE_MAX_CALLS {
+            assert!(admits(Some(&limiter), "dev-1", "pty_resize"));
+        }
+        assert!(!admits(Some(&limiter), "dev-1", "pty_write"));
+    }
+
+    #[test]
+    fn a_refusal_names_what_filled_the_budget_once_per_window() {
+        let limiter = RateLimiter::with_limit(3);
+        let t0 = Instant::now();
+        for cmd in ["pty_resize", "spaces_apply", "pty_resize"] {
+            assert_eq!(limiter.check_cmd_at("dev-1", cmd, 3, t0), Ok(()));
+        }
+        let later = t0 + Duration::from_secs(1);
+        assert_eq!(
+            limiter.check_cmd_at("dev-1", "pty_open", 3, later),
+            Err(Some(
+                "rate limit: refused pty_open for dev-1; the last 10s held pty_resize=2, spaces_apply=1"
+                    .to_string()
+            ))
+        );
+        assert_eq!(
+            limiter.check_cmd_at("dev-1", "pty_open", 3, later),
+            Err(None)
+        );
     }
 
     #[test]

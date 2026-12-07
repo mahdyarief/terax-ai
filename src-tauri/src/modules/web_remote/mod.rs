@@ -122,6 +122,9 @@ pub struct ServeOptions {
     /// The name a reverse proxy (a Cloudflare Tunnel) serves this at over
     /// HTTPS, e.g. `terax.example.com`.
     pub public_host: Option<String>,
+    /// HTTPS through `tailscale serve` (bind tailscale only); `--no-https`
+    /// turns it off. HTTP/2 lifts the browser's six-connection cap.
+    pub https: bool,
 }
 
 impl Default for ServeOptions {
@@ -131,6 +134,7 @@ impl Default for ServeOptions {
             bind: RemoteBind::Loopback,
             port: DEFAULT_PORT,
             public_host: None,
+            https: true,
         }
     }
 }
@@ -160,13 +164,17 @@ fn host_name_from(value: &str) -> Option<String> {
 }
 
 /// `--remote-serve [--bind loopback|tailscale|all] [--port N]
-/// [--public-host NAME]`, also accepting the `--flag=value` spelling.
+/// [--public-host NAME] [--no-https]`, also accepting the `--flag=value` spelling.
 pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions {
     let mut options = ServeOptions::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--remote-serve" {
             options.enabled = true;
+        } else if arg == "--no-https" {
+            options.https = false;
+        } else if arg == "--https" {
+            options.https = true;
         } else if arg == "--bind" {
             if let Some(bind) = args.next().as_deref().and_then(bind_from) {
                 options.bind = bind;
@@ -233,8 +241,8 @@ pub async fn start_listener(
     https: bool,
     public_host: Option<String>,
 ) -> Result<RemoteAccessInfo, String> {
-    // `tailscale serve` terminates TLS on 443 and proxies to the loopback
-    // listener, so HTTPS only makes sense where a tailnet address exists.
+    // `tailscale serve` terminates TLS on 443 and proxies to the listener,
+    // which this bind puts on the tailnet address, never on loopback.
     let https = https && bind == RemoteBind::Tailscale;
     if let Some(running) = state.running.lock().unwrap().as_ref() {
         if running.bind == bind
@@ -249,7 +257,11 @@ pub async fn start_listener(
     let mut public_urls = None;
     if https {
         let dns = https::magic_dns().await?;
-        https::claim(&format!("http://127.0.0.1:{port}")).await?;
+        let ip = server::tailscale_ipv4()
+            .ok_or_else(|| "No Tailscale address on this machine.".to_string())?;
+        let target = format!("http://{ip}:{port}");
+        let legacy = format!("http://127.0.0.1:{port}");
+        https::claim(&target, &[target.as_str(), legacy.as_str()]).await?;
         public_urls = Some(vec![format!("https://{dns}/monitor")]);
         extra_names.push(dns);
     }
@@ -467,6 +479,8 @@ mod tests {
         assert!(options.enabled);
         assert_eq!(options.bind, RemoteBind::Loopback);
         assert_eq!(options.port, DEFAULT_PORT);
+        assert!(options.https);
+        assert!(!parse_serve_args(args(&["--remote-serve", "--no-https"])).https);
     }
 
     #[test]

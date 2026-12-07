@@ -98,7 +98,7 @@ function reportInputStall(stalled: boolean): void {
     id: INPUT_STALL_TOAST_ID,
     duration: Number.POSITIVE_INFINITY,
     description:
-      "Terax has not accepted the last keystrokes. In a browser, several open Terax tabs can use up its connections: close the others, or turn on HTTPS in Settings → Remote.",
+      "Terax has not accepted the last keystrokes. In a browser, several open Terax tabs can use up its connections: close the others, or open Terax at its HTTPS address (Settings → Remote).",
   });
 }
 
