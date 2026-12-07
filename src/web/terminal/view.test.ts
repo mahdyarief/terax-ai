@@ -9,6 +9,8 @@ import {
   READING_SCALE_FLOOR,
   readingScale,
   resizeToSend,
+  scrollbackStep,
+  viewportCanScroll,
 } from "./view";
 
 describe("readingScale", () => {
@@ -166,5 +168,23 @@ describe("Desktop | Mobile", () => {
     expect(
       desktopRestore(desktop, { desktop, phone: desktop }, false),
     ).toBeNull();
+  });
+});
+
+describe("swipe scrollback", () => {
+  it("turns pixels into whole lines and keeps the rest", () => {
+    expect(scrollbackStep(35, 10)).toEqual({ lines: 3, rest: 5 });
+    expect(scrollbackStep(-25, 10)).toEqual({ lines: -2, rest: -5 });
+    expect(scrollbackStep(9, 10)).toEqual({ lines: 0, rest: 9 });
+    expect(scrollbackStep(50, 0)).toEqual({ lines: 0, rest: 0 });
+  });
+
+  it("lets the zoomed drawing move before the scrollback", () => {
+    const el = { scrollTop: 0, clientHeight: 100, scrollHeight: 300 };
+    expect(viewportCanScroll(10, el)).toBe(true);
+    expect(viewportCanScroll(-10, el)).toBe(false);
+    expect(
+      viewportCanScroll(10, { scrollTop: 200, clientHeight: 100, scrollHeight: 300 }),
+    ).toBe(false);
   });
 });

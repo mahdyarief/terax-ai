@@ -161,3 +161,27 @@ export function desktopRestore(
   }
   return viewKnown ? "view" : "unknown";
 }
+
+/**
+ * Whole terminal lines for a swipe or wheel of `pendingPx` (positive toward
+ * the newest lines), and the pixels left over for the next move.
+ */
+export function scrollbackStep(
+  pendingPx: number,
+  cellPx: number,
+): { lines: number; rest: number } {
+  if (!(cellPx > 0) || !Number.isFinite(pendingPx))
+    return { lines: 0, rest: 0 };
+  const lines = Math.trunc(pendingPx / cellPx);
+  return { lines, rest: pendingPx - lines * cellPx };
+}
+
+/** Whether the zoomed drawing itself can still move `dy` pixels vertically. */
+export function viewportCanScroll(
+  dy: number,
+  el: { scrollTop: number; clientHeight: number; scrollHeight: number },
+): boolean {
+  if (dy > 0) return el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+  if (dy < 0) return el.scrollTop > 0;
+  return false;
+}

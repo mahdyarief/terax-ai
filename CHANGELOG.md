@@ -53,6 +53,9 @@ code-signed; see the release notes for how to open them.
   Mobile** switch: Mobile resizes the shell to the phone (the desktop shows it
   at that size until its own view refits), Desktop puts it back to the size it
   had before, or to the size the desktop's view last gave it.
+- `/monitor`'s terminal scrolls through its history with a swipe or the mouse
+  wheel, after a zoomed view has scrolled to its edge; the jump-to-bottom
+  button brings it back to the newest lines.
 - Typing in `/app` no longer stops after a few reloads: a page sent every
   resize in a terminal's history back to the host, doubling each boot until
   the connection refused keystrokes. Keystrokes also get their own budget.
