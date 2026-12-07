@@ -67,6 +67,9 @@ code-signed; see the release notes for how to open them.
 
 ### Fixes
 
+- A terminal in a browser (`/app` and `/monitor`) no longer flashes black
+  while output streams: its WebGL canvas is composited normally instead of
+  being sent desynchronized to the display.
 - A PDF opens from a phone's browser: where the browser has no inline PDF
   viewer, the editor shows the file with an Open PDF action instead of the
   browser's blocked-content page.

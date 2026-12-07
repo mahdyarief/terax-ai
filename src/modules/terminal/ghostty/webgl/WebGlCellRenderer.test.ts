@@ -9,6 +9,7 @@ import {
   nextWebGlCellCapacity,
   rendererProfileKey,
   resetGlyphGrid,
+  WEBGL_CONTEXT_ATTRIBUTES,
   type WebGlRendererProfile,
 } from "./WebGlCellRenderer";
 
@@ -196,5 +197,14 @@ describe("WebGL shaders", () => {
     expect(GLYPH_FRAGMENT_SHADER).toMatch(
       /v_intrinsic_color > 0\.5 && v_intrinsic_color < 1\.5/,
     );
+  });
+});
+
+describe("WebGL context attributes", () => {
+  // Chrome sends a desynchronized canvas straight to the display, and clears a
+  // WebGL buffer that is not preserved between frames: the screen can show it
+  // empty while every frame is redrawn, i.e. a black flicker under streaming output.
+  it("composites the canvas normally, never desynchronized", () => {
+    expect(WEBGL_CONTEXT_ATTRIBUTES.desynchronized).not.toBe(true);
   });
 });

@@ -29,6 +29,19 @@ import {
 import { WebGlGlyphAtlas, type WebGlGlyphEntry } from "./WebGlGlyphAtlas";
 
 const GLYPH_FLOATS = 15;
+/**
+ * Not desynchronized: Chrome then scans the canvas out directly, and a buffer
+ * it clears between frames shows as a black flash while output streams.
+ */
+export const WEBGL_CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
+  alpha: false,
+  antialias: false,
+  depth: false,
+  failIfMajorPerformanceCaveat: false,
+  powerPreference: "low-power",
+  preserveDrawingBuffer: false,
+  stencil: false,
+};
 const GLYPH_POSITION_OFFSET = 13;
 const RECTANGLE_FLOATS = 9;
 const INITIAL_RECTANGLE_CAPACITY = 64;
@@ -179,16 +192,7 @@ export class WebGlCellRenderer {
   constructor() {
     this.canvas.className = "block";
     this.canvas.setAttribute("aria-hidden", "true");
-    const context = this.canvas.getContext("webgl2", {
-      alpha: false,
-      antialias: false,
-      depth: false,
-      desynchronized: true,
-      failIfMajorPerformanceCaveat: false,
-      powerPreference: "low-power",
-      preserveDrawingBuffer: false,
-      stencil: false,
-    });
+    const context = this.canvas.getContext("webgl2", WEBGL_CONTEXT_ATTRIBUTES);
     if (!context) throw new Error("WebGL2 is unavailable in this webview");
     this.gl = context;
     this.resources = this.createResources();
