@@ -57,11 +57,15 @@ export function RemoteTerminal({
   ptyId,
   blocks = false,
   typing = false,
+  canResize = false,
 }: {
   ptyId: number;
   blocks?: boolean;
-  /** The device may type here: show a keyboard target and the key row. */
+  /** Typing is on: show a keyboard target and the key row. */
   typing?: boolean;
+  /** The device holds the input grant: offer the Desktop | Mobile switch,
+   * whether or not typing is on. */
+  canResize?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -98,7 +102,7 @@ export function RemoteTerminal({
   const lastSentRef = useRef<GridSize | null>(null);
   /** The shell's size when Mobile was switched on in this page. */
   const desktopForMobileRef = useRef<GridSize | null>(null);
-  const mobile = typing && mode === "mobile";
+  const mobile = canResize && mode === "mobile";
   const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
 
   useEffect(() => {
@@ -533,7 +537,7 @@ export function RemoteTerminal({
         className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
         style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
       >
-        {typing ? (
+        {canResize ? (
           <fieldset className="mr-auto flex rounded border border-border">
             <legend className="sr-only">Terminal size</legend>
             <button
