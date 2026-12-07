@@ -69,8 +69,8 @@ After pairing, two pages share the host:
   A terminal wider than the screen is scaled down only to readable text
   (about 11 px) and scrolls sideways, keeping the cursor column in view unless
   you scroll away; pinch or the −/+ buttons zoom, and the zoom is remembered
-  on the device. While typing, a device with the **Type** grant also gets a
-  **Desktop | Mobile** switch. Mobile resizes the shell itself to the phone's
+  on the device. A device with the **Type** grant also gets a
+  **Desktop | Mobile** switch, whether or not typing is on. Mobile resizes the shell itself to the phone's
   grid and refits on rotation or when the keyboard opens. Desktop puts the
   shell back to the size it had before Mobile, remembered per terminal on
   that device; without that memory (Mobile was switched on elsewhere) it uses

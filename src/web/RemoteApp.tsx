@@ -774,6 +774,7 @@ export default function RemoteApp({ device }: { device: Device }) {
               ptyId={ptyId}
               blocks={current.mode === "blocks"}
               typing={typing && device.grant.input}
+              canResize={device.grant.input}
             />
           ) : (
             <p className="p-4 text-sm text-muted-foreground">
