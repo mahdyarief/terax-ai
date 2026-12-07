@@ -196,6 +196,9 @@ export function RemoteTerminal({
     const paint = () => {
       frame = 0;
       if (!renderer || !model) return;
+      // Inside a synchronized update the screen may be half drawn (a TUI's
+      // cleared frame); the model's damage callback repaints when it ends.
+      if (model.deferPresentation()) return;
       renderer.resize(model.cols, model.rows);
       renderer.render({
         model,
