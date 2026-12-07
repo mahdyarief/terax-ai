@@ -38,7 +38,9 @@ import {
   readingScale,
   resizeToSend,
   sameSize,
+  scrollbackStep,
   sizesKey,
+  viewportCanScroll,
   ZOOM_KEY,
 } from "./view";
 
@@ -97,6 +99,11 @@ export function RemoteTerminal({
   const [viewKnown, setViewKnown] = useState(false);
   const scaleRef = useRef(1);
   const cellWidthRef = useRef(0);
+  const cellHeightRef = useRef(0);
+  /** Pixels of a swipe or wheel not yet a whole line of scrollback. */
+  const scrollPendingRef = useRef(0);
+  const swipeRef = useRef<{ y: number } | null>(null);
+  const [scrolledBack, setScrolledBack] = useState(false);
   /** False once the user scrolls the cursor column out of view. */
   const followingRef = useRef(true);
   const lastSentRef = useRef<GridSize | null>(null);
@@ -225,6 +232,9 @@ export function RemoteTerminal({
       const size = { cols: model.cols, rows: model.rows };
       setGrid((previous) => (sameSize(previous, size) ? previous : size));
       cellWidthRef.current = model.cols ? width / model.cols : 0;
+      cellHeightRef.current = model.rows ? height / model.rows : 0;
+      const back = model.scrollPosition().offset > 0;
+      setScrolledBack((previous) => (previous === back ? previous : back));
       const viewport = viewportRef.current;
       if (viewport && cellWidthRef.current) {
         const target = followCursorScrollLeft(
@@ -396,6 +406,20 @@ export function RemoteTerminal({
   const fit = mobile ? 1 : readingScale(box.width, natural.width, zoom);
   scaleRef.current = fit;
 
+  /** Moves the terminal's scrollback by `dy` pixels (positive: newer). */
+  const scrollback = (dy: number) => {
+    const model = modelRef.current;
+    if (!model) return;
+    const step = scrollbackStep(
+      scrollPendingRef.current + dy,
+      cellHeightRef.current * scaleRef.current,
+    );
+    scrollPendingRef.current = step.rest;
+    if (step.lines !== 0 && model.scrollBy(step.lines)) {
+      setScrolledBack(model.scrollPosition().offset > 0);
+    }
+  };
+
   const pinchDistance = (touches: React.TouchList) =>
     Math.hypot(
       touches[0].clientX - touches[1].clientX,
@@ -418,8 +442,17 @@ export function RemoteTerminal({
           // Fitted, the grid matches the box; a scrollbar would change the
           // box and the fit with it.
           className={`h-full bg-black ${mobile ? "overflow-hidden" : "overflow-auto"}`}
-          // The page keeps one-finger panning; two fingers zoom the terminal.
-          style={{ touchAction: "pan-x pan-y" }}
+          // Sideways panning stays native; a vertical swipe moves the zoomed
+          // drawing first, then the terminal's scrollback. Two fingers zoom.
+          style={{ touchAction: "pan-x" }}
+          onWheel={(event) => {
+            const viewport = event.currentTarget;
+            const dy =
+              event.deltaMode === 1
+                ? event.deltaY * cellHeightRef.current * scaleRef.current
+                : event.deltaY;
+            if (!viewportCanScroll(dy, viewport)) scrollback(dy);
+          }}
           onScroll={(event) => {
             const viewport = event.currentTarget;
             setAwayFromBottom(isAwayFromBottom(viewport));
@@ -432,6 +465,10 @@ export function RemoteTerminal({
             }
           }}
           onTouchStart={(event) => {
+            swipeRef.current =
+              event.touches.length === 1
+                ? { y: event.touches[0].clientY }
+                : null;
             if (event.touches.length === 2 && !mobile) {
               pinchRef.current = {
                 distance: pinchDistance(event.touches),
@@ -440,6 +477,16 @@ export function RemoteTerminal({
             }
           }}
           onTouchMove={(event) => {
+            const swipe = swipeRef.current;
+            if (swipe && event.touches.length === 1) {
+              const y = event.touches[0].clientY;
+              const dy = swipe.y - y;
+              swipe.y = y;
+              const viewport = event.currentTarget;
+              if (viewportCanScroll(dy, viewport)) viewport.scrollTop += dy;
+              else scrollback(dy);
+              return;
+            }
             const pinch = pinchRef.current;
             if (!pinch || event.touches.length !== 2 || !pinch.distance) return;
             setZoom(
@@ -450,6 +497,7 @@ export function RemoteTerminal({
           }}
           onTouchEnd={(event) => {
             if (event.touches.length < 2) pinchRef.current = null;
+            if (event.touches.length === 0) swipeRef.current = null;
           }}
         >
           <div
@@ -489,7 +537,7 @@ export function RemoteTerminal({
             </div>
           </div>
         </div>
-        {awayFromBottom ? (
+        {awayFromBottom || scrolledBack ? (
           <button
             type="button"
             aria-label="Jump to bottom"
@@ -499,6 +547,8 @@ export function RemoteTerminal({
             onClick={() => {
               const viewport = viewportRef.current;
               if (viewport) viewport.scrollTop = viewport.scrollHeight;
+              scrollPendingRef.current = 0;
+              if (modelRef.current?.scrollToBottom()) setScrolledBack(false);
             }}
           >
             ↓
