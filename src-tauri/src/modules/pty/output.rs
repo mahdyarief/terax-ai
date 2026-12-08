@@ -66,6 +66,19 @@ impl OutputCredit {
         self.boundaries.clear();
     }
 
+    /// Forgets the chunks sent after `offset`, which must be the acknowledged
+    /// offset or a chunk boundary; they are sent again. False when it is not.
+    pub fn rewind(&mut self, offset: u64) -> bool {
+        if offset != self.acknowledged && !self.boundaries.contains(&offset) {
+            return false;
+        }
+        while self.boundaries.back().is_some_and(|end| *end > offset) {
+            self.boundaries.pop_back();
+        }
+        self.sent = offset;
+        true
+    }
+
     pub fn acknowledge(&mut self, bytes: u64) -> Result<bool, InvalidBoundary> {
         if bytes <= self.acknowledged {
             return Ok(false);

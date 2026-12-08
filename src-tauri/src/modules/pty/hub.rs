@@ -146,6 +146,7 @@ pub(super) struct HubStats {
     exit_frames: AtomicU64,
     failed_frames: AtomicU64,
     unknown_acks: AtomicU64,
+    resumes: AtomicU64,
 }
 
 impl HubStats {
@@ -168,6 +169,7 @@ impl HubStats {
             exit_frames: load(&self.exit_frames),
             failed_frames: load(&self.failed_frames),
             unknown_acks: load(&self.unknown_acks),
+            resumes: load(&self.resumes),
         }
     }
 }
@@ -187,6 +189,8 @@ pub(super) struct HubDiagnostics {
     pub(super) exit_frames: u64,
     pub(super) failed_frames: u64,
     pub(super) unknown_acks: u64,
+    /// Lost responses sent again from a receiver's resume offset.
+    pub(super) resumes: u64,
 }
 
 struct Held {
@@ -397,6 +401,7 @@ impl HubCore {
             return;
         }
         self.apply_acks(label, &request.acks);
+        self.apply_resumes(label, &request.resumes, now);
         match endpoint {
             Endpoint::Ack => {
                 HubStats::bump(&self.stats.ack_requests, 1);
@@ -431,6 +436,20 @@ impl HubCore {
                     ack.bytes
                 );
                 entry.failure = Some("invalid output acknowledgement boundary");
+            }
+        }
+    }
+
+    /// A receiver lost the bytes after its resume offset in transit: they are
+    /// sent again. A refused resume leaves the gap, and the receiver then
+    /// fails and rebuilds from the replay log (`ResyncEntry`).
+    fn apply_resumes(&mut self, label: &Arc<str>, resumes: &[Ack], now: Instant) {
+        for resume in resumes {
+            let Some(entry) = self.entries.get(&resume.id).filter(|e| &e.label == label) else {
+                continue;
+            };
+            if entry.queue.resume(resume.bytes, now) {
+                HubStats::bump(&self.stats.resumes, 1);
             }
         }
     }
@@ -751,7 +770,9 @@ fn run(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::super::presentation::{INTERACTIVE_COALESCE, SUSTAINED_COALESCE, SUSTAINED_WINDOW};
-    use super::super::wire::{decode_frames, Frame, RESPONSE_CAP};
+    use super::super::wire::{
+        decode_frames, decode_request, encode_request, Frame, RESPONSE_CAP, RESUME_FLAG,
+    };
     use super::*;
     use crate::modules::pty::output::MAX_IN_FLIGHT_BYTES;
     use std::sync::mpsc;
@@ -866,11 +887,8 @@ mod tests {
                 Command::Request {
                     label: Arc::from(label),
                     endpoint,
-                    request: StreamRequest {
-                        token,
-                        epoch,
-                        acks: acks.to_vec(),
-                    },
+                    // Through the wire codec: it sorts resumes from acks.
+                    request: decode_request(&encode_request(token, epoch, acks)).unwrap(),
                     reply: Box::new(Capture(self.replies.clone())),
                 },
                 self.now,
@@ -954,6 +972,11 @@ mod tests {
 
     fn ack(id: u32, bytes: u64) -> Ack {
         Ack { id, bytes }
+    }
+
+    /// A resume entry, as the wire carries it (`RESUME_FLAG` on the id).
+    fn resume(id: u32, bytes: u64) -> Ack {
+        ack(id | RESUME_FLAG, bytes)
     }
 
     fn ms(n: u64) -> Duration {
@@ -1595,6 +1618,39 @@ mod tests {
         h.poll(token, &[]);
         h.advance(ms(100));
         assert!(h.frames().is_empty());
+    }
+
+    #[test]
+    fn a_response_lost_in_transit_is_sent_again_from_the_resume_offset() {
+        let mut h = Harness::new();
+        let token = h.open(100, 0);
+        let queue = h.register(1, PresentationClass::Focused);
+        h.attach(token, &[1]);
+        h.push(&queue, b"abc");
+        h.advance(ms(4));
+        assert_eq!(h.frames(), [(1, "data@0+3".to_string())]);
+        // This response never reaches the page.
+        h.push(&queue, b"defg");
+        h.poll(token, &[]);
+        h.advance(ms(100));
+        assert_eq!(h.frames(), [(1, "data@3+4".to_string())]);
+        // The page has bytes 0..3 only: it resumes there and gets the rest
+        // again, not a gap and not a failure.
+        h.poll(token, &[ack(1, 3), resume(1, 3)]);
+        h.advance(ms(100));
+        assert_eq!(h.frames(), [(1, "data@3+4".to_string())]);
+        assert_eq!(h.core.stats.snapshot().resumes, 1);
+        h.request(Endpoint::Ack, token, &[ack(1, 7)]);
+        assert_eq!(queue.summary().acknowledged, 7);
+        // A resume off a chunk boundary is refused and changes nothing.
+        h.push(&queue, b"hi");
+        h.poll(token, &[]);
+        h.advance(ms(100));
+        assert_eq!(h.frames(), [(1, "data@7+2".to_string())]);
+        h.poll(token, &[resume(1, 8)]);
+        h.advance(ms(100));
+        assert!(h.frames().is_empty());
+        assert_eq!(h.core.stats.snapshot().resumes, 1);
     }
 
     #[test]

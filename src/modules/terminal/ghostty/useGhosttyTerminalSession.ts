@@ -87,8 +87,9 @@ export const INPUT_STALL_MS = 5000;
 const INPUT_STALL_TOAST_ID = "terax-input-stalled";
 
 // Writes go out one at a time, so one that never settles holds every later
-// keystroke. Seen in a browser over plain HTTP, where a few open Terax tabs
-// use up its six connections; without this nothing says so.
+// keystroke. Seen on a slow or interrupted connection, and in a browser over
+// plain HTTP, where a few open Terax tabs use up its six connections;
+// without this nothing says so.
 function reportInputStall(stalled: boolean): void {
   if (!stalled) {
     toast.dismiss(INPUT_STALL_TOAST_ID);
@@ -98,7 +99,7 @@ function reportInputStall(stalled: boolean): void {
     id: INPUT_STALL_TOAST_ID,
     duration: Number.POSITIVE_INFINITY,
     description:
-      "Terax has not accepted the last keystrokes. In a browser, several open Terax tabs can use up its connections: close the others, or open Terax at its HTTPS address (Settings → Remote).",
+      "Terax has not accepted the last keystrokes yet. The connection may be slow or interrupted. In a browser over plain HTTP, several open Terax tabs can also use up its connections: close the others, or open Terax at its HTTPS address (Settings → Remote).",
   });
 }
 

@@ -68,6 +68,11 @@ code-signed; see the release notes for how to open them.
 - A web upload of many small files sends them as one batch request (one PUT
   to `/api/app/upload/<id>/batch?files=…`, at most 8 MiB and 512 files), so a
   folder of hundreds of files no longer meets the 64-request transfer limit.
+- Terminal output lost on a flaky connection is sent again instead of the
+  terminal being rebuilt from its history (which could garble a full-screen
+  app such as Claude Code). The host keeps sent output until the page
+  confirms it, and the page asks for it again after a lost response.
+- The agent launcher starts with 1 instance instead of 2.
 
 ### Look
 

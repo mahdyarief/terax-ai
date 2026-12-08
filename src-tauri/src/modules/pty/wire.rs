@@ -9,6 +9,10 @@
 //! [u64 token][u64 epoch][u32 count] then count x [u32 pty_id][u64 cumulative_parsed_bytes]
 //! ```
 //!
+//! An entry whose `pty_id` has `RESUME_FLAG` set is a resume, not an
+//! acknowledgement: the receiver has every byte before the offset and none
+//! after it (a response was lost in transit), so delivery restarts there.
+//!
 //! Response body (`/poll`), frames back to back:
 //!
 //! ```text
@@ -45,6 +49,9 @@ pub(super) const MAX_ACKS_PER_REQUEST: usize = 256;
 /// Longest legal request body. Anything longer is refused before it is read.
 pub(super) const MAX_REQUEST_LEN: usize = REQUEST_HEADER_LEN + MAX_ACKS_PER_REQUEST * ACK_ENTRY_LEN;
 
+/// Marks a request entry as a resume (see the module docs).
+pub(super) const RESUME_FLAG: u32 = 1 << 31;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ack {
     pub id: u32,
@@ -59,6 +66,8 @@ pub(super) struct StreamRequest {
     /// token is still the live one for that label.
     pub epoch: u64,
     pub acks: Vec<Ack>,
+    /// Receivers that lost the bytes after `bytes`: send them again.
+    pub resumes: Vec<Ack>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +114,7 @@ pub(super) fn decode_request(body: &[u8]) -> Result<StreamRequest, WireError> {
     if entries.len() != count * ACK_ENTRY_LEN {
         return Err(WireError::LengthMismatch);
     }
-    let acks = entries
+    let (resumes, acks): (Vec<Ack>, Vec<Ack>) = entries
         .as_chunks::<ACK_ENTRY_LEN>()
         .0
         .iter()
@@ -113,8 +122,20 @@ pub(super) fn decode_request(body: &[u8]) -> Result<StreamRequest, WireError> {
             id: u32::from_le_bytes(entry[..4].try_into().expect("4-byte slice")),
             bytes: u64::from_le_bytes(entry[4..].try_into().expect("8-byte slice")),
         })
+        .partition(|ack| ack.id & RESUME_FLAG != 0);
+    let resumes = resumes
+        .into_iter()
+        .map(|ack| Ack {
+            id: ack.id & !RESUME_FLAG,
+            ..ack
+        })
         .collect();
-    Ok(StreamRequest { token, epoch, acks })
+    Ok(StreamRequest {
+        token,
+        epoch,
+        acks,
+        resumes,
+    })
 }
 
 #[cfg(test)]
@@ -335,7 +356,15 @@ mod tests {
         assert_eq!(body.len(), REQUEST_HEADER_LEN + 3 * ACK_ENTRY_LEN);
         let decoded = decode_request(&body).unwrap();
         assert_eq!(decoded.token, 0xDEAD_BEEF_0123_4567);
-        assert_eq!(decoded.acks, acks);
+        assert_eq!(decoded.acks, [acks[0], acks[2]]);
+        // The flagged entry is a resume, its id without the flag.
+        assert_eq!(
+            decoded.resumes,
+            [Ack {
+                id: !RESUME_FLAG,
+                bytes: u64::MAX,
+            }]
+        );
         assert_eq!(decode_request(&encode_request(9, 0, &[])).unwrap().acks, []);
     }
 

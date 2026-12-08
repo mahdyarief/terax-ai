@@ -872,6 +872,7 @@ pub(super) mod testing {
                     token: self.token,
                     epoch: 0,
                     acks,
+                    resumes: Vec::new(),
                 },
                 reply: Box::new(ChannelReply(tx)),
             });

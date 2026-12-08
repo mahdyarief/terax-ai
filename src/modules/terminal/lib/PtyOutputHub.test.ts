@@ -298,7 +298,44 @@ describe("PtyOutputHub", () => {
     expect(term.receiver.hasFailed).toBe(false);
   });
 
-  it("fails a terminal whose stream skipped ahead", async () => {
+  it("asks native to resend after a gap instead of failing", async () => {
+    await hub.ensureStream();
+    const term = open(hub, 1);
+    await flush();
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 0, bytes: Uint8Array.of(1, 2) },
+    ]);
+    await flush();
+    // The response carrying bytes 2..5 was lost on the way.
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 5, bytes: Uint8Array.of(6) },
+    ]);
+    await flush();
+    expect(term.receiver.hasFailed).toBe(false);
+    // The poll was already out: the resume goes at once, ack-only.
+    expect(transport.acks[transport.acks.length - 1]?.acks).toEqual([
+      { id: 1, bytes: 2, resume: true },
+    ]);
+    // A response native served before it heard of the resume: dropped.
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 6, bytes: Uint8Array.of(7) },
+    ]);
+    await flush();
+    transport.acks[transport.acks.length - 1]?.respond();
+    await flush();
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 2, bytes: Uint8Array.of(3, 4, 5, 6, 7) },
+    ]);
+    await flush();
+    expect(term.parse.mock.calls.map(([chunk]) => [...chunk])).toEqual([
+      [1, 2],
+      [3, 4, 5, 6, 7],
+    ]);
+    expect(term.receiver.hasFailed).toBe(false);
+    expect(hub.diagnostics().gapBytes).toBe(2);
+  });
+
+  it("fails a terminal whose gap stays after native took the resume", async () => {
     await hub.ensureStream();
     const term = open(hub, 1);
     await flush();
@@ -306,8 +343,48 @@ describe("PtyOutputHub", () => {
       { kind: "data", id: 1, offset: 5, bytes: Uint8Array.of(1) },
     ]);
     await flush();
+    expect(term.receiver.hasFailed).toBe(false);
+    transport.acks[transport.acks.length - 1]?.respond();
+    await flush();
+    // Served before the resume: still not a verdict.
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 6, bytes: Uint8Array.of(2) },
+    ]);
+    await flush();
+    expect(term.receiver.hasFailed).toBe(false);
+    // Served after it: native could not resend, so the terminal fails and
+    // is rebuilt from its history.
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 7, bytes: Uint8Array.of(3) },
+    ]);
+    await flush();
     expect(term.parse).not.toHaveBeenCalled();
     expect(term.receiver.hasFailed).toBe(true);
+  });
+
+  it("asks native to resend after a poll whose answer was lost", async () => {
+    await hub.ensureStream();
+    const term = open(hub, 1);
+    await flush();
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 0, bytes: Uint8Array.of(1, 2) },
+    ]);
+    await flush();
+    transport.held.fail();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(transport.held.acks).toEqual([
+      { id: 1, bytes: 2, resume: true },
+      { id: 1, bytes: 2 },
+    ]);
+    transport.held.respond([
+      { kind: "data", id: 1, offset: 2, bytes: Uint8Array.of(3) },
+    ]);
+    await flush();
+    expect(term.parse).toHaveBeenCalledTimes(2);
+    // Taken: not sent again.
+    transport.held.respond();
+    await flush();
+    expect(transport.held.acks).toEqual([{ id: 1, bytes: 3 }]);
   });
 
   it("issues the next poll before parsing the response", async () => {
@@ -517,8 +594,12 @@ describe("PtyOutputHub", () => {
       expect(transport.polls).toHaveLength(3);
       await vi.advanceTimersByTimeAsync(1);
       expect(transport.polls).toHaveLength(4);
-      // The lost request's progress is sent again, cumulative and current.
-      expect(transport.held.acks).toEqual([{ id: 1, bytes: 10 }]);
+      // The lost request's progress is sent again, cumulative and current,
+      // with a resume in case its answer was lost.
+      expect(transport.held.acks).toEqual([
+        { id: 1, bytes: 10, resume: true },
+        { id: 1, bytes: 10 },
+      ]);
       transport.held.fail();
       await vi.advanceTimersByTimeAsync(99);
       expect(transport.polls).toHaveLength(4);
@@ -580,19 +661,13 @@ describe("PtyOutputHub", () => {
         { kind: "data", id: 2, offset: 0, bytes: bytes(8) },
       ]);
       await flush();
-      expect(a.status).toHaveBeenLastCalledWith("failed");
       expect(a.parse).not.toHaveBeenCalled();
+      expect(b.parse).toHaveBeenCalledTimes(1);
+      const sent = transport.acks[transport.acks.length - 1]?.acks ?? [];
+      expect(sent).toContainEqual({ id: 1, bytes: 0, resume: true });
+      expect(sent.filter((ack) => ack.resume)).toHaveLength(1);
+      expect(a.status).not.toHaveBeenCalledWith("failed");
       expect(b.status).not.toHaveBeenCalledWith("failed");
-      transport.held.respond([
-        { kind: "data", id: 2, offset: 8, bytes: bytes(2) },
-        { kind: "data", id: 1, offset: 82, bytes: bytes(1) },
-      ]);
-      await flush();
-      expect(b.parse).toHaveBeenCalledTimes(2);
-      expect(transport.held.acks).toEqual([{ id: 2, bytes: 8 }]);
-      transport.held.respond();
-      await flush();
-      expect(transport.held.acks).toEqual([{ id: 2, bytes: 10 }]);
     });
 
     it("stops acknowledging a terminal whose parser failed without touching the rest", async () => {

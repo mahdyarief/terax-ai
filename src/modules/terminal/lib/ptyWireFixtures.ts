@@ -70,11 +70,14 @@ export function decodeRequest(body: Uint8Array): {
   const acks: PtyAck[] = [];
   for (let index = 0; index < count; index++) {
     const at = 20 + index * 12;
-    acks.push({
-      id: view.getUint32(at, true),
+    const id = view.getUint32(at, true);
+    const ack: PtyAck = {
+      id: id & 0x7fff_ffff,
       bytes:
         view.getUint32(at + 4, true) + view.getUint32(at + 8, true) * 2 ** 32,
-    });
+    };
+    if (id >= 0x8000_0000) ack.resume = true;
+    acks.push(ack);
   }
   return { token, epoch, acks };
 }

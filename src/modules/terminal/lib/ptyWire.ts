@@ -31,7 +31,14 @@ export const PTY_WINDOW_CHUNKS = 128;
  */
 export const MAX_ACKS_PER_REQUEST = 64;
 
-export type PtyAck = { id: number; bytes: number };
+/**
+ * A request entry. `resume`: the receiver has every byte before `bytes` and
+ * none after (a response was lost in transit), so native sends again from
+ * there. Sent as the pty id with `RESUME_FLAG` set (native `wire.rs`).
+ */
+export type PtyAck = { id: number; bytes: number; resume?: boolean };
+
+const RESUME_FLAG = 0x8000_0000;
 
 export type PtyFrame =
   | { kind: "data"; id: number; offset: number; bytes: Uint8Array }
@@ -90,7 +97,13 @@ export function encodeRequestWithEpoch(
   for (const ack of acks) {
     if (!Number.isSafeInteger(ack.bytes) || ack.bytes < 0)
       throw new PtyWireError("acknowledgement offset out of range");
-    view.setUint32(at, ack.id, true);
+    if (!Number.isInteger(ack.id) || ack.id < 0 || ack.id >= RESUME_FLAG)
+      throw new PtyWireError("pty id out of range");
+    view.setUint32(
+      at,
+      ack.resume ? (ack.id | RESUME_FLAG) >>> 0 : ack.id,
+      true,
+    );
     view.setUint32(at + 4, ack.bytes % 2 ** 32, true);
     view.setUint32(at + 8, Math.floor(ack.bytes / 2 ** 32), true);
     at += ACK_ENTRY_BYTES;
