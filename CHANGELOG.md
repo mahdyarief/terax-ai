@@ -47,12 +47,12 @@ code-signed; see the release notes for how to open them.
 - A page notices a dead connection within about 25 s (a phone that changed
   networks or slept) and opens a new one, instead of holding keystrokes until
   the browser gives up.
-- `/monitor` keeps a wide terminal readable on a phone: it shrinks text no
-  smaller than about 11 px and scrolls sideways, following the cursor, pinch
-  zooms, and remembers the zoom. A device that may type gets a **Desktop |
-  Mobile** switch: Mobile resizes the shell to the phone (the desktop shows it
-  at that size until its own view refits), Desktop puts it back to the size it
-  had before, or to the size the desktop's view last gave it.
+- `/monitor` fits the terminal to the screen it is on, phone or desktop, for
+  any device that may type (typing on or off). One shell has one size, so the
+  view in use wins: the monitor when it is shown or touched, a desktop pane
+  when it takes the focus, which puts its own size back. A watch-only device
+  cannot resize: it shrinks text no smaller than about 11 px and scrolls
+  sideways, following the cursor, pinch zooms, and remembers the zoom.
 - `/monitor`'s terminal scrolls through its history with a swipe or the mouse
   wheel, after a zoomed view has scrolled to its edge; the jump-to-bottom
   button brings it back to the newest lines.

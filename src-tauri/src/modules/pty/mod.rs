@@ -543,7 +543,7 @@ pub fn pty_resize(
         log::warn!("pty_resize: unauthorized resize id={id}");
         return Err("pty_resize: not the active attachment".to_string());
     }
-    let result = session
+    session
         .resize(PtySize {
             rows,
             cols,
@@ -553,11 +553,7 @@ pub fn pty_resize(
         .map_err(|e| {
             log::warn!("pty_resize id={id} failed: {e}");
             e
-        });
-    if result.is_ok() {
-        *session.view_size.lock().unwrap() = (cols, rows);
-    }
-    result
+        })
 }
 
 /// Pushes the terminal's theme so colour queries (`OSC 4/10/11/12`,

@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  desktopRestore,
-  desktopToRemember,
   followCursorScrollLeft,
-  isMobileSize,
-  parseRememberedSizes,
   parseStoredZoom,
   READING_SCALE_FLOOR,
   readingScale,
@@ -113,61 +109,6 @@ describe("parseStoredZoom", () => {
     for (const raw of [null, "", "abc", "-1", "0", "NaN", "Infinity"]) {
       expect(parseStoredZoom(raw)).toBe(1);
     }
-  });
-});
-
-describe("Desktop | Mobile", () => {
-  const desktop = { cols: 200, rows: 50 };
-  const phone = { cols: 45, rows: 30 };
-  const remembered = { desktop, phone };
-
-  it("reads remembered sizes, rejecting anything malformed", () => {
-    expect(parseRememberedSizes(JSON.stringify(remembered))).toEqual(
-      remembered,
-    );
-    for (const raw of [
-      null,
-      "",
-      "{",
-      "null",
-      "[]",
-      JSON.stringify({ desktop }),
-      JSON.stringify({ desktop, phone: { cols: 0, rows: 3 } }),
-      JSON.stringify({ desktop, phone: { cols: 1.5, rows: 3 } }),
-    ]) {
-      expect(parseRememberedSizes(raw)).toBeNull();
-    }
-  });
-
-  it("shows Mobile only while the shell has this device's phone size", () => {
-    expect(isMobileSize(phone, remembered)).toBe(true);
-    expect(isMobileSize(desktop, remembered)).toBe(false);
-    expect(isMobileSize(phone, null)).toBe(false);
-  });
-
-  it("remembers the size before Mobile, not a phone size", () => {
-    expect(desktopToRemember(desktop, null)).toEqual(desktop);
-    expect(desktopToRemember(phone, remembered)).toEqual(desktop);
-    const resized = { cols: 160, rows: 40 };
-    expect(desktopToRemember(resized, remembered)).toEqual(resized);
-  });
-
-  it("puts the shell back to the remembered size", () => {
-    expect(desktopRestore(phone, remembered, false)).toEqual(desktop);
-    expect(desktopRestore(phone, remembered, true)).toEqual(desktop);
-  });
-
-  it("falls back to the host's view size, or refuses to guess", () => {
-    const other = { cols: 50, rows: 20 };
-    expect(desktopRestore(other, null, true)).toBe("view");
-    expect(desktopRestore(other, remembered, true)).toBe("view");
-    expect(desktopRestore(other, null, false)).toBe("unknown");
-  });
-
-  it("sends nothing when there is nothing to undo", () => {
-    expect(
-      desktopRestore(desktop, { desktop, phone: desktop }, false),
-    ).toBeNull();
   });
 });
 

@@ -66,20 +66,16 @@ After pairing, two pages share the host:
   (Settings → Remote, `tailscale serve`) the drawer can also notify the
   browser; over plain HTTP the Notification API is unavailable and the drawer
   says so instead.
-  A terminal wider than the screen is scaled down only to readable text
-  (about 11 px) and scrolls sideways, keeping the cursor column in view unless
-  you scroll away; pinch or the −/+ buttons zoom, and the zoom is remembered
-  on the device. A device with the **Type** grant also gets a
-  **Desktop | Mobile** switch, whether or not typing is on. Mobile resizes the shell itself to the phone's
-  grid and refits on rotation or when the keyboard opens. Desktop puts the
-  shell back to the size it had before Mobile, remembered per terminal on
-  that device; without that memory (Mobile was switched on elsewhere) it uses
-  the size the desktop's own view last gave the shell, and when the host does
-  not know that either the switch is disabled rather than guess. A reload
-  never resizes; the switch shows Mobile while the shell still has the phone's
-  size. One shell has one size and the last resizer wins: the desktop shows
-  the phone's size until its own view refits (for example when its pane or
-  window changes size) or the switch goes back to Desktop.
+  A device with the **Type** grant fits the terminal to its screen, whether
+  or not typing is on: the shell itself takes the screen's grid and refits on
+  rotation or when the keyboard opens. One shell has one size, so the view in
+  use wins: the monitor takes the shell when it is shown, focused or touched,
+  and a desktop pane takes it back with its own size when it gets the focus.
+  A resize to the size the shell already has changes nothing. A device that
+  may only watch cannot resize: a terminal wider than its screen is scaled
+  down only to readable text (about 11 px) and scrolls sideways, keeping the
+  cursor column in view unless you scroll away; pinch or the −/+ buttons
+  zoom, and the zoom is remembered on the device.
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.

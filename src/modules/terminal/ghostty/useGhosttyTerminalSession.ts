@@ -1230,6 +1230,13 @@ function createGhosttyInput(
         blocks?.getMode() === "prompt" && (blocks.keyDown?.(event) ?? false)
       );
     },
+    // Another view (a phone on /monitor) may have resized this shell to
+    // its screen. The view in use wins: focusing this one puts its own fit
+    // back. Same size twice is a no-op for the shell (no SIGWINCH).
+    onFocus: () => {
+      session.ptyResize.reset();
+      session.ptyResize.send(model.cols, model.rows);
+    },
     onText: insertPromptText,
     onPaste: insertPromptText,
     nativePaste: () =>

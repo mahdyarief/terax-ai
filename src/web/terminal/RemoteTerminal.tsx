@@ -11,7 +11,7 @@ import {
 import { GhosttyBlocks } from "@/modules/terminal/ghostty/GhosttyBlocks";
 import { fitTerminalViewport } from "@/modules/terminal/ghostty/gpu/TerminalFit";
 import { useEffect, useRef, useState } from "react";
-import { RemoteError, sendInput, sendResize } from "../api";
+import { sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
 import { encodeCtrlLetter, encodeKeydown, encodePaste } from "./input";
 import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
@@ -27,19 +27,12 @@ import {
   type CursorSpan,
   clampZoom,
   cursorInView,
-  desktopRestore,
-  desktopToRemember,
   followCursorScrollLeft,
   type GridSize,
-  isMobileSize,
-  parseRememberedSizes,
   parseStoredZoom,
-  type RememberedSizes,
   readingScale,
   resizeToSend,
-  sameSize,
   scrollbackStep,
-  sizesKey,
   viewportCanScroll,
   ZOOM_KEY,
 } from "./view";
@@ -48,12 +41,12 @@ type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
 
 /**
  * One terminal as the browser sees it: the PTY's replay log in, Ghostty's WASM
- * core and the WebGL renderer out. By default the view is scaled to fit, no
- * smaller than readable text (wider grids scroll sideways and follow the
- * cursor), and never resizes the shell. A device that may type gets a
- * Desktop | Mobile switch: Mobile resizes the shell to this screen, Desktop
- * puts it back. One shell has one size, so the last resizer (this page or the
- * desktop's next fit) wins.
+ * core and the WebGL renderer out. A device that may type (the input grant,
+ * typing on or off) fits the shell to this screen, as any Terax view does;
+ * one shell has one size, so the view in use wins: this page when it is
+ * shown or touched, a desktop pane when it takes the focus. A device that may
+ * only watch cannot resize: its view is scaled down to readable text, and
+ * wider grids scroll sideways and follow the cursor.
  */
 export function RemoteTerminal({
   ptyId,
@@ -65,7 +58,7 @@ export function RemoteTerminal({
   blocks?: boolean;
   /** Typing is on: show a keyboard target and the key row. */
   typing?: boolean;
-  /** The device holds the input grant: offer the Desktop | Mobile switch,
+  /** The device holds the input grant: fit the shell to this screen,
    * whether or not typing is on. */
   canResize?: boolean;
 }) {
@@ -92,11 +85,8 @@ export function RemoteTerminal({
   });
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [metrics, setMetrics] = useState<TerminalFontMetrics | null>(null);
-  const [mode, setMode] = useState<"desktop" | "mobile">("desktop");
-  /** The shell's size as drawn: the replay's, whoever resized it. */
-  const [grid, setGrid] = useState<GridSize | null>(null);
-  /** The host knows the size its own view last gave this shell. */
-  const [viewKnown, setViewKnown] = useState(false);
+  /** Bumped when this page is shown or touched: fit the shell again. */
+  const [active, setActive] = useState(0);
   const scaleRef = useRef(1);
   const cellWidthRef = useRef(0);
   const cellHeightRef = useRef(0);
@@ -107,9 +97,7 @@ export function RemoteTerminal({
   /** False once the user scrolls the cursor column out of view. */
   const followingRef = useRef(true);
   const lastSentRef = useRef<GridSize | null>(null);
-  /** The shell's size when Mobile was switched on in this page. */
-  const desktopForMobileRef = useRef<GridSize | null>(null);
-  const mobile = canResize && mode === "mobile";
+  const fits = canResize;
   const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
 
   useEffect(() => {
@@ -136,13 +124,31 @@ export function RemoteTerminal({
     }
   }, [zoom]);
 
-  // Mobile: one resize per real size change, debounced through a rotation or
-  // the keyboard sliding in. Only the viewport drives this; the replay's
-  // resize events (ours echoed, or the desktop's) never do, or two views would
-  // answer each other's resizes forever. A reload sends nothing: the fit
-  // equals the shell's size, and Mobile waits for the device to type.
+  // The view in use wins: being shown, focused or touched again takes the
+  // shell back from whichever view resized it last (a desktop pane's focus
+  // does the same there). A repeat of the shell's own size sends nothing.
   useEffect(() => {
-    if (!mobile || !metrics || !box.width || !box.height) return;
+    if (!fits) return;
+    const wake = () => {
+      if (document.visibilityState === "visible") setActive((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
+  }, [fits]);
+
+  // One resize per real size change, debounced through a rotation or the
+  // keyboard sliding in. Only this page's viewport and activity drive it;
+  // the replay's resize events (ours echoed, or another view's) never do, or
+  // two views would answer each other's resizes forever.
+  useEffect(() => {
+    if (!fits || !metrics || !box.width || !box.height) return;
+    // `active` changed: whatever was sent before may have been undone since.
+    void active;
+    lastSentRef.current = null;
     const timer = setTimeout(() => {
       const model = modelRef.current;
       const next = resizeToSend(
@@ -152,39 +158,13 @@ export function RemoteTerminal({
       );
       if (!next) return;
       lastSentRef.current = next;
-      const desktop =
-        desktopForMobileRef.current ?? readSizes(ptyId)?.desktop ?? null;
-      if (desktop) writeSizes(ptyId, { desktop, phone: next });
       void sendResize(ptyId, next).catch(() => {
-        // Redone on the next viewport change, never retried in a loop.
+        // Redone on the next viewport change or wake, never in a loop.
         lastSentRef.current = null;
       });
     }, 150);
     return () => clearTimeout(timer);
-  }, [mobile, metrics, box.width, box.height, ptyId]);
-
-  const switchToMobile = () => {
-    if (!grid) return;
-    desktopForMobileRef.current = desktopToRemember(grid, readSizes(ptyId));
-    lastSentRef.current = null;
-    setMode("mobile");
-  };
-
-  const restore = desktopRestore(grid, readSizes(ptyId), viewKnown);
-  const switchToDesktop = () => {
-    if (restore === "unknown") return;
-    setMode("desktop");
-    lastSentRef.current = null;
-    desktopForMobileRef.current = null;
-    if (restore === null) return;
-    void sendResize(ptyId, restore)
-      .then(() => writeSizes(ptyId, null))
-      .catch((error: unknown) => {
-        if (error instanceof RemoteError && error.status === 409) {
-          setViewKnown(false);
-        }
-      });
-  };
+  }, [fits, metrics, box.width, box.height, ptyId, active]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -197,12 +177,7 @@ export function RemoteTerminal({
     let metrics: TerminalFontMetrics | null = null;
     let theme = fallbackTheme();
     let frame = 0;
-    // A new terminal starts in Desktop until its first meta says otherwise.
-    let detected = false;
-    setMode("desktop");
-    setViewKnown(false);
     lastSentRef.current = null;
-    desktopForMobileRef.current = null;
 
     const paint = () => {
       frame = 0;
@@ -229,8 +204,6 @@ export function RemoteTerminal({
           ? previous
           : { width, height },
       );
-      const size = { cols: model.cols, rows: model.rows };
-      setGrid((previous) => (sameSize(previous, size) ? previous : size));
       cellWidthRef.current = model.cols ? width / model.cols : 0;
       cellHeightRef.current = model.rows ? height / model.rows : 0;
       const back = model.scrollPosition().offset > 0;
@@ -315,13 +288,6 @@ export function RemoteTerminal({
           events.addEventListener("meta", (event) => {
             const meta = JSON.parse((event as MessageEvent<string>).data);
             feed.meta(meta);
-            setViewKnown(Array.isArray(meta.viewSize));
-            // The shell still has the phone size this device gave it.
-            if (!detected) {
-              detected = true;
-              const size = { cols: feed.cols, rows: feed.rows };
-              if (isMobileSize(size, readSizes(ptyId))) setMode("mobile");
-            }
             applyTheme();
             setStatus("live");
             schedule();
@@ -403,7 +369,7 @@ export function RemoteTerminal({
     sendBytes(encodePaste(model, text));
   };
 
-  const fit = mobile ? 1 : readingScale(box.width, natural.width, zoom);
+  const fit = fits ? 1 : readingScale(box.width, natural.width, zoom);
   scaleRef.current = fit;
 
   /** Moves the terminal's scrollback by `dy` pixels (positive: newer). */
@@ -441,10 +407,13 @@ export function RemoteTerminal({
           ref={viewportRef}
           // Fitted, the grid matches the box; a scrollbar would change the
           // box and the fit with it.
-          className={`h-full bg-black ${mobile ? "overflow-hidden" : "overflow-auto"}`}
+          className={`h-full bg-black ${fits ? "overflow-hidden" : "overflow-auto"}`}
           // Sideways panning stays native; a vertical swipe moves the zoomed
           // drawing first, then the terminal's scrollback. Two fingers zoom.
           style={{ touchAction: "pan-x" }}
+          // Touching this view takes the shell back if another view
+          // resized it meanwhile.
+          onPointerDown={fits ? () => setActive((n) => n + 1) : undefined}
           onWheel={(event) => {
             const viewport = event.currentTarget;
             const dy =
@@ -469,7 +438,7 @@ export function RemoteTerminal({
               event.touches.length === 1
                 ? { y: event.touches[0].clientY }
                 : null;
-            if (event.touches.length === 2 && !mobile) {
+            if (event.touches.length === 2 && !fits) {
               pinchRef.current = {
                 distance: pinchDistance(event.touches),
                 zoom,
@@ -587,41 +556,7 @@ export function RemoteTerminal({
         className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
         style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
       >
-        {canResize ? (
-          <fieldset className="mr-auto flex rounded border border-border">
-            <legend className="sr-only">Terminal size</legend>
-            <button
-              type="button"
-              aria-pressed={!mobile}
-              disabled={restore === "unknown"}
-              title={
-                restore === "unknown"
-                  ? "desktop size unknown — resize the desktop pane"
-                  : "Put the terminal back to the desktop's size and read it scaled."
-              }
-              // Also while Desktop shows: the shell may still have the size
-              // another device's Mobile gave it.
-              onClick={switchToDesktop}
-              className={`rounded-l px-2 py-1 disabled:opacity-50 ${mobile ? "hover:bg-accent" : "bg-accent"}`}
-              data-remote-touch-target=""
-            >
-              Desktop
-            </button>
-            <button
-              type="button"
-              aria-pressed={mobile}
-              title="Resize the terminal to this screen. The desktop shows it at this size until it resizes it back."
-              onClick={() => {
-                if (!mobile) switchToMobile();
-              }}
-              className={`rounded-r px-2 py-1 ${mobile ? "bg-accent" : "hover:bg-accent"}`}
-              data-remote-touch-target=""
-            >
-              Mobile
-            </button>
-          </fieldset>
-        ) : null}
-        {mobile ? null : (
+        {fits ? null : (
           <>
             <button
               type="button"
@@ -654,24 +589,6 @@ export function RemoteTerminal({
       </div>
     </div>
   );
-}
-
-function readSizes(ptyId: number): RememberedSizes | null {
-  try {
-    return parseRememberedSizes(localStorage.getItem(sizesKey(ptyId)));
-  } catch {
-    return null;
-  }
-}
-
-/** Null forgets them: the shell is back at its desktop size. */
-function writeSizes(ptyId: number, sizes: RememberedSizes | null): void {
-  try {
-    if (sizes) localStorage.setItem(sizesKey(ptyId), JSON.stringify(sizes));
-    else localStorage.removeItem(sizesKey(ptyId));
-  } catch {
-    // Private mode or storage full: Desktop falls back to the host's size.
-  }
 }
 
 /** The cursor cell in the viewport's scrolled CSS pixels. */
