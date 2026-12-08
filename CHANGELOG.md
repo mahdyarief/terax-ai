@@ -88,6 +88,8 @@ code-signed; see the release notes for how to open them.
 
 ### Fixes
 
+- `/monitor` sends a terminal's input in order: text typed before Enter
+  could arrive after it, so a prompt submitted from a phone stayed unsent.
 - Typing in `/app` no longer waits for the host's GTK main thread: each
   command read the relay page's address through it, so any stall there held
   every keystroke ("Typing is not reaching the terminal"). The address is now
