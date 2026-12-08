@@ -27,6 +27,7 @@ import {
   type CursorSpan,
   clampZoom,
   cursorInView,
+  fittedScale,
   followCursorScrollLeft,
   type GridSize,
   parseStoredZoom,
@@ -369,7 +370,9 @@ export function RemoteTerminal({
     sendBytes(encodePaste(model, text));
   };
 
-  const fit = fits ? 1 : readingScale(box.width, natural.width, zoom);
+  const fit = fits
+    ? fittedScale(box, natural)
+    : readingScale(box.width, natural.width, zoom);
   scaleRef.current = fit;
 
   /** Moves the terminal's scrollback by `dy` pixels (positive: newer). */
@@ -401,7 +404,13 @@ export function RemoteTerminal({
   }, [fit, natural.height]);
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col">
+    <div
+      className="relative flex h-full min-h-0 w-full flex-col"
+      // Fitted, no zoom bar sits under the terminal to clear the home bar.
+      style={
+        fits ? { paddingBottom: "env(safe-area-inset-bottom)" } : undefined
+      }
+    >
       <div className="relative min-h-0 flex-1">
         <div
           ref={viewportRef}
@@ -552,41 +561,39 @@ export function RemoteTerminal({
         />
       ) : null}
 
-      <div
-        className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
-        style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
-      >
-        {fits ? null : (
-          <>
-            <button
-              type="button"
-              onClick={() => setZoom((value) => clampZoom(value - 0.1))}
-              className="rounded px-2 py-1 hover:bg-accent"
-              aria-label="Zoom out"
-              data-remote-touch-target=""
-            >
-              −
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="rounded px-2 py-1 tabular-nums hover:bg-accent"
-              data-remote-touch-target=""
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((value) => clampZoom(value + 0.1))}
-              className="rounded px-2 py-1 hover:bg-accent"
-              aria-label="Zoom in"
-              data-remote-touch-target=""
-            >
-              +
-            </button>
-          </>
-        )}
-      </div>
+      {fits ? null : (
+        <div
+          className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
+          style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
+        >
+          <button
+            type="button"
+            onClick={() => setZoom((value) => clampZoom(value - 0.1))}
+            className="rounded px-2 py-1 hover:bg-accent"
+            aria-label="Zoom out"
+            data-remote-touch-target=""
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="rounded px-2 py-1 tabular-nums hover:bg-accent"
+            data-remote-touch-target=""
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((value) => clampZoom(value + 0.1))}
+            className="rounded px-2 py-1 hover:bg-accent"
+            aria-label="Zoom in"
+            data-remote-touch-target=""
+          >
+            +
+          </button>
+        </div>
+      )}
     </div>
   );
 }

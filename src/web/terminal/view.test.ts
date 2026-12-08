@@ -3,6 +3,7 @@ import {
   followCursorScrollLeft,
   parseStoredZoom,
   READING_SCALE_FLOOR,
+  fittedScale,
   readingScale,
   resizeToSend,
   scrollbackStep,
@@ -25,6 +26,32 @@ describe("readingScale", () => {
     expect(readingScale(1200, 600, 2)).toBe(2);
     expect(readingScale(390, 1560, 0.5)).toBe(READING_SCALE_FLOOR * 0.5);
     expect(readingScale(0, 0, 1.5)).toBe(1.5);
+  });
+});
+
+describe("fittedScale", () => {
+  it("draws a grid that fits at its own size", () => {
+    expect(
+      fittedScale({ width: 400, height: 800 }, { width: 392, height: 780 }),
+    ).toBe(1);
+  });
+
+  it("shrinks a grid another view sized larger so it stays whole", () => {
+    expect(
+      fittedScale({ width: 400, height: 800 }, { width: 800, height: 600 }),
+    ).toBe(0.5);
+    expect(
+      fittedScale({ width: 400, height: 300 }, { width: 400, height: 600 }),
+    ).toBe(0.5);
+  });
+
+  it("does nothing before either size is known", () => {
+    expect(
+      fittedScale({ width: 0, height: 0 }, { width: 800, height: 600 }),
+    ).toBe(1);
+    expect(
+      fittedScale({ width: 400, height: 800 }, { width: 0, height: 0 }),
+    ).toBe(1);
   });
 });
 

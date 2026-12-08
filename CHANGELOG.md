@@ -93,6 +93,9 @@ code-signed; see the release notes for how to open them.
   same palette.
 - Tap a space's header to fold or unfold its tabs; folded spaces are
   remembered across reloads and still show a waiting agent.
+- A monitor that may type fills the screen: a grid another view sized larger
+  shrinks to stay whole instead of being cut off at the edges, and the empty
+  zoom bar under it is gone.
 
 ### Fixes
 
