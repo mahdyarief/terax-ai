@@ -7,7 +7,10 @@ use hyper::{Request, Response, StatusCode};
 use serde::Deserialize;
 
 use super::policy::{self, CommandClass, Transport};
-use super::sessions::{InvokeRequestBody, InvokeResult, SessionError};
+use super::sessions::{
+    InvokeRequestBody, InvokeResult, SessionError, MAX_APP_TABS_HTTP, MAX_APP_TABS_HTTPS,
+    MAX_RELAY_SESSIONS,
+};
 use super::super::server::{caller, json, secure, text, Body, Deps, PeerAddr};
 use crate::modules::web_remote::devices::Caller;
 
@@ -99,6 +102,26 @@ fn max_body_for(class: CommandClass) -> usize {
 struct SessionRequest {
     #[serde(default)]
     session: Option<String>,
+    /// The `/app` tab id this page kept from an earlier load.
+    #[serde(default)]
+    tab: Option<String>,
+}
+
+fn refused_session(err: SessionError) -> Response<Body> {
+    match err {
+        SessionError::TooManyTabs(cap) => secure(text(
+            StatusCode::CONFLICT,
+            &format!("This browser already has {cap} Terax tabs open. Close one, then reload."),
+        )),
+        SessionError::TooManySessions => secure(text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!(
+                "Terax already serves {MAX_RELAY_SESSIONS} browser tabs. Close one, then reload."
+            ),
+        )),
+        SessionError::NotFound => secure(text(StatusCode::NOT_FOUND, "Session not found.")),
+        SessionError::HostFailed(err) => secure(text(StatusCode::INTERNAL_SERVER_ERROR, &err)),
+    }
 }
 
 pub(crate) async fn handle_session(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
@@ -125,36 +148,40 @@ pub(crate) async fn handle_session(deps: &Deps, request: Request<ReqBody>) -> Re
             ));
         }
     }
+    // Over HTTP/1.1 a browser opens six connections to a host and each tab
+    // keeps two; HTTPS multiplexes them.
+    let tab_cap = if transport_for(deps, &request) == Transport::Https {
+        MAX_APP_TABS_HTTPS
+    } else {
+        MAX_APP_TABS_HTTP
+    };
     let body = match read_limited(request.into_body(), 4096).await {
         Ok(b) => b,
         Err(resp) => return *resp,
     };
-    let requested = if body.is_empty() {
-        None
+    let (requested, tab) = if body.is_empty() {
+        (None, None)
     } else {
         serde_json::from_slice::<SessionRequest>(&body)
-            .ok()
-            .and_then(|r| r.session)
+            .map(|r| (r.session, r.tab))
+            .unwrap_or_default()
     };
-    match relay.create_or_reuse(&caller.id, requested.as_deref()).await {
+    match relay
+        .create_or_reuse(&caller.id, tab.as_deref(), requested.as_deref(), tab_cap)
+        .await
+    {
         Ok(info) => secure(json(
             StatusCode::OK,
             &serde_json::json!({
                 "id": info.id,
                 "label": info.label,
+                "tab": info.tab,
                 // Nobody is at the host: the browser takes over its spaces.
                 "headless": super::super::is_headless(),
                 "deviceName": caller.name,
             }),
         )),
-        Err(SessionError::TooManySessions) => secure(text(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many active remote app sessions.",
-        )),
-        Err(SessionError::NotFound) => secure(text(StatusCode::NOT_FOUND, "Session not found.")),
-        Err(SessionError::HostFailed(err)) => {
-            secure(text(StatusCode::INTERNAL_SERVER_ERROR, &err))
-        }
+        Err(err) => refused_session(err),
     }
 }
 
@@ -280,11 +307,8 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Res
         ),
         Ok(InvokeResult::Err(err)) => secure(json(StatusCode::BAD_REQUEST, &err)),
         Err(SessionError::NotFound) => secure(text(StatusCode::NOT_FOUND, "Session not found.")),
-        Err(SessionError::TooManySessions) => secure(text(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many active remote app sessions.",
-        )),
         Err(SessionError::HostFailed(err)) => secure(text(StatusCode::BAD_GATEWAY, &err)),
+        Err(err) => refused_session(err),
     }
 }
 
@@ -438,6 +462,7 @@ mod tests {
         let (info, token) = devices.add("browser");
         let host = Arc::new(MockHost::new());
         let relay = Arc::new(SessionManager::new(host.clone()));
+        let sessions = relay.clone();
         let (_stop_tx, stop_rx) = watch::channel(false);
 
         let deps = Deps {
@@ -479,7 +504,8 @@ mod tests {
         assert_eq!(status, 200);
         let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let session_id = sess["id"].as_str().unwrap().to_string();
-        assert!(sess["label"].as_str().unwrap().starts_with("remote-"), "{sess}");
+        let tab = sess["tab"].as_str().unwrap().to_string();
+        assert_eq!(sess["label"], format!("remote-{}-{tab}", info.id), "{sess}");
         assert_eq!(sess["headless"], serde_json::json!(false), "{sess}");
         assert!(sess["deviceName"].is_string(), "{sess}");
 
@@ -539,6 +565,32 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert_eq!(body, b"\x01\x02\x03");
+
+        // The tab id comes back on a reload; a second tab gets its own.
+        let reload = serde_json::json!({ "tab": tab });
+        let (status, body) = client(
+            "/api/app/session",
+            &[],
+            serde_json::to_vec(&reload).unwrap().as_slice(),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let reloaded: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reloaded["tab"], serde_json::json!(tab));
+        let (status, body) = client("/api/app/session", &[], b"{}").await;
+        assert_eq!(status, 200);
+        let second: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_ne!(second["tab"], serde_json::json!(tab));
+
+        // Both tabs stream: over plain HTTP a third is refused with 409.
+        let _a = sessions
+            .subscribe(reloaded["id"].as_str().unwrap(), &info.id, None)
+            .unwrap();
+        let _b = sessions
+            .subscribe(second["id"].as_str().unwrap(), &info.id, None)
+            .unwrap();
+        let (status, body) = client("/api/app/session", &[], b"{}").await;
+        assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
     }
 
     type PostFuture = Pin<Box<dyn Future<Output = (u16, Vec<u8>)> + Send>>;

@@ -66,23 +66,26 @@ After pairing, two pages share the host:
   (Settings → Remote, `tailscale serve`) the drawer can also notify the
   browser; over plain HTTP the Notification API is unavailable and the drawer
   says so instead.
-  A terminal wider than the screen is scaled down only to readable text
-  (about 11 px) and scrolls sideways, keeping the cursor column in view unless
-  you scroll away; pinch or the −/+ buttons zoom, and the zoom is remembered
-  on the device. A device with the **Type** grant also gets a
-  **Desktop | Mobile** switch, whether or not typing is on. Mobile resizes the shell itself to the phone's
-  grid and refits on rotation or when the keyboard opens. Desktop puts the
-  shell back to the size it had before Mobile, remembered per terminal on
-  that device; without that memory (Mobile was switched on elsewhere) it uses
-  the size the desktop's own view last gave the shell, and when the host does
-  not know that either the switch is disabled rather than guess. A reload
-  never resizes; the switch shows Mobile while the shell still has the phone's
-  size. One shell has one size and the last resizer wins: the desktop shows
-  the phone's size until its own view refits (for example when its pane or
-  window changes size) or the switch goes back to Desktop.
+  A device with the **Type** grant fits the terminal to its screen, whether
+  or not typing is on: the shell itself takes the screen's grid and refits on
+  rotation or when the keyboard opens. One shell has one size, so the view in
+  use wins: the monitor takes the shell when it is shown, focused or touched,
+  and a desktop pane takes it back with its own size when it gets the focus.
+  A resize to the size the shell already has changes nothing. A device that
+  may only watch cannot resize: a terminal wider than its screen is scaled
+  down only to readable text (about 11 px) and scrolls sideways, keeping the
+  cursor column in view unless you scroll away; pinch or the −/+ buttons
+  zoom, and the zoom is remembered on the device.
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.
+  Each `/app` tab of a browser is its own session with its own spaces: a
+  reload keeps the tab's spaces, and a new or duplicated tab is a new tab. A
+  browser may keep 2 `/app` tabs open over plain HTTP and 3 over HTTPS, and
+  the host serves 3 `/app` tabs in all; one more tab says which limit it hit
+  and offers **Reload**. A tab closed less than 60 s ago gives its place to a
+  new one. A space shows in one tab at a time: **Bring here** moves it, and
+  the tab that showed it lets it go.
 
 Settings -> Remote shows each paired device with a **Type**, **Tabs** and
 **App** switch and a **Revoke** button; a revoke ends that device's browser
@@ -94,14 +97,14 @@ back.
 
 Nothing. A page only views shells; they belong to the Terax process and run
 until you close their tab or quit Terax. The store records which window shows
-each space (`remote-<device>` for a browser), and every window renders what
-the store says and views those shells. A reload is a new view of the same
-spaces: the page gets each terminal's history and its live output with no
-gap. When a page is gone for good (a closed tab, or a sleeping laptop after
-the 60 s grace), its spaces go back to main with their shells still running,
-so the monitor lists them and any device can bring one over. The one
+each space (`remote-<device>-<tab>` for a browser tab), and every window
+renders what the store says and views those shells. A reload is a new view of
+the same spaces: the page gets each terminal's history and its live output
+with no gap. When a page is gone for good (a closed tab, or a sleeping laptop
+after the 60 s grace), its spaces go back to main with their shells still
+running, so the monitor lists them and any device can bring one over. The one
 exception is a revoked `app` grant on a headless host, where nobody at the
-machine could close them: that device's shells are closed.
+machine could close them: the shells of every tab of that device are closed.
 
 ## Quick start on a fresh VPS
 

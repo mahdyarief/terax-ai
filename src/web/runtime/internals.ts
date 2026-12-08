@@ -2,6 +2,8 @@ import { isSessionLost } from "./sessionRecovery";
 export interface RemoteSessionState {
   id: string;
   label: string;
+  /** This `/app` tab's id, kept across reloads; part of `label`. */
+  tab?: string;
   /** The host runs `--remote-serve`: nobody uses its own window. */
   headless?: boolean;
   /** The paired device's name, for the space a browser session creates. */

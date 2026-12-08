@@ -44,7 +44,7 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
   const hydrated = usePreferencesStore((s) => s.hydrated);
   const agents = useMemo(() => enabledAgentProfiles(settings), [settings]);
   const [picked, setPicked] = useState<string | null>(null);
-  const [instances, setInstances] = useState<AgentInstanceCount>(2);
+  const [instances, setInstances] = useState<AgentInstanceCount>(1);
   const agent = agents.find((a) => a.id === picked) ?? agents[0] ?? null;
   const env = useWorkspaceEnvStore((s) => s.env);
   const scope = workspaceScopeKey(env);

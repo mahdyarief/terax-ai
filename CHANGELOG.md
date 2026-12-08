@@ -47,12 +47,12 @@ code-signed; see the release notes for how to open them.
 - A page notices a dead connection within about 25 s (a phone that changed
   networks or slept) and opens a new one, instead of holding keystrokes until
   the browser gives up.
-- `/monitor` keeps a wide terminal readable on a phone: it shrinks text no
-  smaller than about 11 px and scrolls sideways, following the cursor, pinch
-  zooms, and remembers the zoom. A device that may type gets a **Desktop |
-  Mobile** switch: Mobile resizes the shell to the phone (the desktop shows it
-  at that size until its own view refits), Desktop puts it back to the size it
-  had before, or to the size the desktop's view last gave it.
+- `/monitor` fits the terminal to the screen it is on, phone or desktop, for
+  any device that may type (typing on or off). One shell has one size, so the
+  view in use wins: the monitor when it is shown or touched, a desktop pane
+  when it takes the focus, which puts its own size back. A watch-only device
+  cannot resize: it shrinks text no smaller than about 11 px and scrolls
+  sideways, following the cursor, pinch zooms, and remembers the zoom.
 - `/monitor`'s terminal scrolls through its history with a swipe or the mouse
   wheel, after a zoomed view has scrolled to its edge; the jump-to-bottom
   button brings it back to the newest lines.
@@ -61,6 +61,21 @@ code-signed; see the release notes for how to open them.
   the connection refused keystrokes. Keystrokes also get their own budget.
 - `/app` installs as an app, one per host ("Terax · <machine>"), from its
   HTTPS address; Settings → Remote keeps a list of other hosts to open.
+- One browser can keep several `/app` tabs open, each with its own spaces: 2
+  over plain HTTP, 3 over HTTPS. A reload keeps the tab's spaces, a duplicated
+  tab is a new one, and a revoke closes every tab of the device. A tab past
+  the limit says so instead of staying blank.
+- A web upload of many small files sends them as one batch request (one PUT
+  to `/api/app/upload/<id>/batch?files=…`, at most 8 MiB and 512 files), so a
+  folder of hundreds of files no longer meets the 64-request transfer limit.
+- Terminal output lost on a flaky connection is sent again instead of the
+  terminal being rebuilt from its history (which could garble a full-screen
+  app such as Claude Code). The host keeps sent output until the page
+  confirms it, and the page asks for it again after a lost response.
+- The agent launcher starts with 1 instance instead of 2.
+- Live Server serves a folder on a predictable port: the base port from
+  Settings → General → Live Server (5500 by default), or the next free one
+  after it, instead of a random port.
 
 ### Look
 
@@ -70,9 +85,15 @@ code-signed; see the release notes for how to open them.
 
 ### Fixes
 
+- An `/app` tab whose session another tab took over shows only that notice,
+  without a "could not process output" toast for each of its terminals.
 - A terminal in a browser (`/app` and `/monitor`) no longer flashes black
   while output streams: its WebGL canvas is composited normally instead of
   being sent desynchronized to the display.
+- Uploading a folder of many small files from `/app` no longer fails with
+  "The host is busy (429)": the host's refusal says when its transfer budget
+  has room (`Retry-After`), and the upload waits that long instead of
+  spending one of its six retries.
 - A PDF opens from a phone's browser: where the browser has no inline PDF
   viewer, the editor shows the file with an Open PDF action instead of the
   browser's blocked-content page.

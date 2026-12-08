@@ -132,7 +132,9 @@ import {
 } from "@/modules/tabs";
 import {
   planSplitRight,
+  recentTabIn,
   reconcileSecondary,
+  withSecondary,
   SPLIT_DEFAULT,
 } from "@/modules/tabs/lib/splitView";
 import { useRemoteTabActions } from "@/modules/web-remote/remoteTabActions";
@@ -534,9 +536,15 @@ export default function App() {
     const inSpace = tabsRef.current.filter((t) => t.spaceId === activeSpaceId);
     if (inSpace.length === 0) return;
     // Keep the active tab if it already belongs to the newly active space (a
-    // cross-space jump set it explicitly); else fall to the space's last tab.
+    // cross-space jump set it explicitly); else go back to the space's most
+    // recently used tab, the left side of its split.
     if (inSpace.some((t) => t.id === activeId)) return;
-    setActiveId(inSpace[inSpace.length - 1].id);
+    setActiveId(
+      recentTabIn(
+        inSpace.map((t) => t.id),
+        mruRef.current,
+      ),
+    );
   }, [
     activeSpaceId,
     activeId,
@@ -595,7 +603,18 @@ export default function App() {
 
   const activeTab = tabs.find((t) => t.id === activeId);
   // Split view: the active tab on the left, `secondaryTabId` on the right.
-  const [rawSecondaryTabId, setSecondaryTabId] = useState<number | null>(null);
+  // Kept per space, so leaving a space and coming back keeps its split.
+  const [secondaryBySpace, setSecondaryBySpace] = useState<
+    Record<string, number>
+  >({});
+  const splitSpace = activeTab?.spaceId ?? DEFAULT_SPACE_ID;
+  const rawSecondaryTabId = secondaryBySpace[splitSpace] ?? null;
+  const setSecondaryTabId = useCallback((id: number | null) => {
+    const space =
+      tabsRef.current.find((t) => t.id === activeIdRef.current)?.spaceId ??
+      DEFAULT_SPACE_ID;
+    setSecondaryBySpace((map) => withSecondary(map, space, id));
+  }, []);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   // Read through the rules on every render, so a stale id (closed, moved to
   // another space, or now the active tab) never shows for a frame.
@@ -606,8 +625,8 @@ export default function App() {
       : tabs.find((t) => t.id === secondaryTabId);
   useEffect(() => {
     if (rawSecondaryTabId !== null && secondaryTabId === null)
-      setSecondaryTabId(null);
-  }, [rawSecondaryTabId, secondaryTabId]);
+      setSecondaryBySpace((map) => withSecondary(map, splitSpace, null));
+  }, [rawSecondaryTabId, secondaryTabId, splitSpace]);
   const splitTabRight = useCallback(
     (tabId: number) => {
       // Read through refs so the callback stays stable across tab switches;
@@ -618,9 +637,12 @@ export default function App() {
       if (plan.activeId !== current) setActiveId(plan.activeId);
       setSecondaryTabId(plan.secondaryId);
     },
-    [setActiveId],
+    [setActiveId, setSecondaryTabId],
   );
-  const closeSplit = useCallback(() => setSecondaryTabId(null), []);
+  const closeSplit = useCallback(
+    () => setSecondaryTabId(null),
+    [setSecondaryTabId],
+  );
   // The right-hand tab is already on screen: picking it in the tab bar moves
   // the keyboard into its pane instead of rearranging the split.
   const selectTab = useCallback(
@@ -2200,7 +2222,7 @@ export default function App() {
         else pendingEditorNavigation.current.set(id, { line, focus: false });
       }
     },
-    [openFileTab, setMarkdownView, splitTabRight],
+    [openFileTab, setMarkdownView, setSecondaryTabId, splitTabRight],
   );
 
   const openPaletteFile = useCallback(

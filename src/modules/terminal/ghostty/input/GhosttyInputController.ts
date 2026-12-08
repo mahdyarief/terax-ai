@@ -65,6 +65,8 @@ export type GhosttyInputControllerOptions = {
   readonly agentActive?: () => boolean;
   readonly onText?: (text: string) => boolean;
   readonly onKeyDown?: (event: KeyboardEvent) => boolean;
+  /** The terminal took the keyboard focus. */
+  readonly onFocus?: () => void;
   /** Which Option key acts as Alt (Meta); read per key so a preference change applies at once. */
   readonly macOptionAsAlt?: () => MacOptionAsAlt;
   readonly isMac?: boolean;
@@ -495,6 +497,7 @@ export class GhosttyInputController {
   };
 
   private readonly handleFocus = (): void => {
+    this.options.onFocus?.();
     if (this.options.model.modes().focusReporting) {
       this.emitText("\x1b[I", "keydown", false, false);
     }

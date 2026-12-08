@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   currentWorkspaceEnv,
   sameWorkspaceEnv,
@@ -39,6 +40,7 @@ export const useLiveServerStore = create<LiveServerStore>((set) => ({
       path,
       workspace,
       lan: opts.lan ?? false,
+      basePort: usePreferencesStore.getState().liveServerBasePort,
     });
     const server: LiveServer = { ...info, workspace };
     set((s) => ({

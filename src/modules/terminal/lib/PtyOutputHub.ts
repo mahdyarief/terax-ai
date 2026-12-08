@@ -60,9 +60,23 @@ type Entry = {
   urgent: boolean;
   /** Exited or failed: no more acknowledgements. */
   dead: boolean;
+  /**
+   * Offset to resume from, to send native: a response may have been lost in
+   * transit, and native sends again everything after it. Null when none.
+   */
+  resume: number | null;
+  /** `resume` is in a request that is outstanding. */
+  resumeSent: boolean;
+  /** Frames past `received` arrived: they are dropped until the resend. */
+  gap: boolean;
+  /**
+   * Native took the resume: every poll from this sequence number on is
+   * served after it, so a gap in its response means native could not resend.
+   */
+  resumedFrom: number | null;
 };
 
-type Included = { entry: Entry; bytes: number };
+type Included = { entry: Entry; bytes: number; resume?: true };
 
 export type PtyStreamHandle = {
   /** The receiver parsed up to this cumulative offset. */
@@ -84,7 +98,8 @@ export class PtyOutputHub {
   private readonly entries = new Map<number, Entry>();
   private token: Uint8Array | null = null;
   private opening: Promise<void> | null = null;
-  private poll: { controller: AbortController } | null = null;
+  private poll: { controller: AbortController; seq: number } | null = null;
+  private pollSeq = 0;
   private ackInFlight = false;
   private ackQueued = false;
   private kickQueued = false;
@@ -101,6 +116,10 @@ export class PtyOutputHub {
     dataBytes: 0,
     /** Bytes dropped because the receiver already had them. */
     staleBytes: 0,
+    /** Bytes dropped after a gap, until native resent them. */
+    gapBytes: 0,
+    /** Resumes sent after a lost response or a gap. */
+    resumes: 0,
     failures: 0,
     attachOnlyRequests: 0,
   };
@@ -158,6 +177,10 @@ export class PtyOutputHub {
       attached: false,
       urgent: false,
       dead: false,
+      resume: null,
+      resumeSent: false,
+      gap: false,
+      resumedFrom: null,
     };
     this.entries.set(id, entry);
     receiver.setTransportStatus(this.transportStatus);
@@ -238,6 +261,7 @@ export class PtyOutputHub {
     for (const entry of this.entries.values()) {
       if (entry.dead || entry.receiver.hasFailed) continue;
       if (!entry.attachSent) return true;
+      if (entry.resume !== null && !entry.resumeSent) return true;
       const unsent = entry.target - entry.sent;
       if (unsent > 0 && (entry.urgent || unsent >= ACK_ONLY_BYTES)) return true;
     }
@@ -254,6 +278,13 @@ export class PtyOutputHub {
     for (const entry of this.entries.values()) {
       if (acks.length >= MAX_ACKS_PER_REQUEST) break;
       if (entry.dead || entry.receiver.hasFailed) continue;
+      if (entry.resume !== null && !entry.resumeSent) {
+        acks.push({ id: entry.id, bytes: entry.resume, resume: true });
+        included.push({ entry, bytes: entry.resume, resume: true });
+        entry.resumeSent = true;
+        this.stats.resumes++;
+        if (acks.length >= MAX_ACKS_PER_REQUEST) break;
+      }
       if (entry.attachSent && entry.target <= entry.sent) continue;
       acks.push({ id: entry.id, bytes: entry.target });
       included.push({ entry, bytes: entry.target });
@@ -265,14 +296,25 @@ export class PtyOutputHub {
   }
 
   private confirm(included: readonly Included[]): void {
-    for (const { entry, bytes } of included) {
+    for (const { entry, bytes, resume } of included) {
+      if (resume) {
+        entry.resumeSent = false;
+        if (entry.resume === bytes) entry.resume = null;
+        // The next poll is the first one native serves after the resume.
+        entry.resumedFrom = this.pollSeq;
+        continue;
+      }
       entry.confirmed = Math.max(entry.confirmed, bytes);
       entry.attached = true;
     }
   }
 
   private revert(included: readonly Included[]): void {
-    for (const { entry, bytes } of included) {
+    for (const { entry, bytes, resume } of included) {
+      if (resume) {
+        entry.resumeSent = false;
+        continue;
+      }
       if (entry.sent === bytes) entry.sent = entry.confirmed;
       if (!entry.attached) entry.attachSent = false;
     }
@@ -297,7 +339,7 @@ export class PtyOutputHub {
       this.failAll(error);
       return;
     }
-    const current = { controller: new AbortController() };
+    const current = { controller: new AbortController(), seq: this.pollSeq++ };
     this.poll = current;
     this.stats.polls++;
     this.transport.poll(body, current.controller.signal).then(
@@ -309,7 +351,7 @@ export class PtyOutputHub {
   }
 
   private pollSettled(
-    current: { controller: AbortController },
+    current: { controller: AbortController; seq: number },
     included: readonly Included[],
     response: PtyStreamResponse,
   ): void {
@@ -329,17 +371,23 @@ export class PtyOutputHub {
       this.stats.keepalives++;
       return;
     }
-    this.dispatch(response.body);
+    this.dispatch(response.body, current.seq);
     if (this.needsAckOnly()) this.queueAckOnly();
   }
 
   private pollRejected(
-    current: { controller: AbortController },
+    current: { controller: AbortController; seq: number },
     included: readonly Included[],
     error: unknown,
   ): void {
     if (this.poll !== current) return; // aborted by stop()
     this.poll = null;
+    // Native may have answered and the answer been lost on the way: the
+    // next request asks it to send again from what each receiver has.
+    for (const entry of this.entries.values()) {
+      if (entry.dead || entry.receiver.hasFailed) continue;
+      entry.resume = entry.received;
+    }
     this.requestFailed(included, error);
   }
 
@@ -397,7 +445,7 @@ export class PtyOutputHub {
 
   // -- frames --------------------------------------------------------------
 
-  private dispatch(body: Uint8Array): void {
+  private dispatch(body: Uint8Array, seq: number): void {
     let frames: PtyFrame[];
     try {
       frames = decodeFrames(body);
@@ -414,14 +462,33 @@ export class PtyOutputHub {
       switch (frame.kind) {
         case "data": {
           if (frame.offset > entry.received) {
-            this.failEntry(
-              entry,
-              new Error(
-                `PTY output stream lost bytes (expected offset ${entry.received}, received ${frame.offset})`,
-              ),
-            );
+            // Bytes were lost in transit. Native resends from `received`
+            // once it hears so; only if it could not is the terminal
+            // rebuilt from its history (the receiver fails, then resyncs).
+            if (
+              entry.gap &&
+              entry.resumedFrom !== null &&
+              seq >= entry.resumedFrom
+            ) {
+              this.failEntry(
+                entry,
+                new Error(
+                  `PTY output stream lost bytes (expected offset ${entry.received}, received ${frame.offset})`,
+                ),
+              );
+              break;
+            }
+            if (!entry.gap) {
+              entry.gap = true;
+              entry.resume = entry.received;
+              entry.resumedFrom = null;
+              this.kick();
+            }
+            this.stats.gapBytes += frame.bytes.length;
             break;
           }
+          entry.gap = false;
+          entry.resumedFrom = null;
           // Behind: bytes this receiver already has. A frame served before a
           // resync rebased the stream lands here; only a new tail is parsed.
           const skip = entry.received - frame.offset;

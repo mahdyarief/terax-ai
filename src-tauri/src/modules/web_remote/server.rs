@@ -677,22 +677,19 @@ async fn pty_input(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<
     }
 }
 
-/// `{cols, rows}` fits the shell to the device; `{"view": true}` puts it back
-/// to the size the app's own view last gave it (the monitor's "Desktop").
+/// `{cols, rows}`: fit the shell to the device's screen.
 #[derive(Deserialize)]
 struct ResizeRequest {
     #[serde(default)]
     cols: u16,
     #[serde(default)]
     rows: u16,
-    #[serde(default)]
-    view: bool,
 }
 
-/// The monitor's Desktop | Mobile switch: a device with the input grant may
+/// The monitor fits a shell to its screen: a device with the input grant may
 /// resize a PTY it may type into, under exactly `pty_input`'s checks. One
-/// shell has one size, so the last resizer (this device or a desktop view's
-/// next fit) wins.
+/// shell has one size, so the view in use wins (this page when shown or
+/// touched, a desktop pane when it takes the focus).
 async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
@@ -717,21 +714,7 @@ async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response
     let Ok(request) = serde_json::from_slice::<ResizeRequest>(&body) else {
         return secure(text(StatusCode::BAD_REQUEST, "Expected cols and rows."));
     };
-    let (cols, rows) = if request.view {
-        let Some(size) = terminal.view_size() else {
-            return secure(text(
-                StatusCode::CONFLICT,
-                "The desktop size of this terminal is unknown.",
-            ));
-        };
-        let current = terminal.snapshot();
-        if size == (current.cols, current.rows) {
-            return secure(json(StatusCode::OK, &serde_json::json!({ "ok": true })));
-        }
-        size
-    } else {
-        (request.cols, request.rows)
-    };
+    let (cols, rows) = (request.cols, request.rows);
     if !(2..=512).contains(&cols) || !(1..=256).contains(&rows) {
         return secure(text(StatusCode::BAD_REQUEST, "That size is out of range."));
     }
@@ -1181,9 +1164,6 @@ mod tests {
             Ok(())
         }
 
-        fn view_size(&self) -> Option<(u16, u16)> {
-            Some((132, 43))
-        }
     }
 
     struct OneTerminal(Arc<RecordingTerminal>);
@@ -1745,10 +1725,10 @@ mod tests {
         assert!(unlisted.starts_with("HTTP/1.1 404"), "{unlisted}");
         assert_eq!(terminal.resizes.lock().unwrap().len(), 1);
 
-        // "Desktop": back to the size the app's own view last gave the shell.
-        let back = post(port, &host, resize, &h, "{\"view\":true}");
-        assert!(back.starts_with("HTTP/1.1 200"), "{back}");
-        assert_eq!(terminal.resizes.lock().unwrap()[1], (132, 43));
+        // The old Desktop switch's body names no size: refused, nothing sent.
+        let old_switch = post(port, &host, resize, &h, "{\"view\":true}");
+        assert!(old_switch.starts_with("HTTP/1.1 400"), "{old_switch}");
+        assert_eq!(terminal.resizes.lock().unwrap().len(), 1);
         let _ = stop.send(true);
     }
 

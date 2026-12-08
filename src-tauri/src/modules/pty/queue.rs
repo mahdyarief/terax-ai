@@ -20,8 +20,13 @@ use super::wake::Wake;
 const RETAINED_CAPACITY: usize = 64 * 1024;
 
 struct QueueState {
+    /// Sent but unacknowledged bytes (`front..head`), then unsent ones
+    /// (`head..`). Sent bytes stay until acknowledged, so a response lost in
+    /// transit can be sent again (`resume`).
     pending: Vec<u8>,
-    /// Bytes at the front of `pending` that were already taken.
+    /// Index of the first unacknowledged byte.
+    front: usize,
+    /// Index of the first unsent byte.
     head: usize,
     pending_since: Option<Instant>,
     credit: OutputCredit,
@@ -61,6 +66,7 @@ impl QueueState {
 
     fn clear_pending(&mut self) {
         self.pending.clear();
+        self.front = 0;
         self.head = 0;
         self.pending_since = None;
         if self.pending.capacity() > RETAINED_CAPACITY {
@@ -139,6 +145,7 @@ impl OutputQueue {
             state: Mutex::new(QueueState {
                 pending: Vec::new(),
                 head: 0,
+                front: 0,
                 pending_since: None,
                 credit: OutputCredit::default(),
                 last_sent_at: None,
@@ -229,12 +236,13 @@ impl OutputQueue {
         }
         let before = state.pending_len();
         if before == 0 {
-            state.clear_pending();
             state.pending_since = Some(now());
-        } else if state.head >= RETAINED_CAPACITY {
-            let head = state.head;
-            state.pending.drain(..head);
-            state.head = 0;
+        }
+        if state.front >= RETAINED_CAPACITY {
+            let front = state.front;
+            state.pending.drain(..front);
+            state.front = 0;
+            state.head -= front;
         }
         state.pending.extend_from_slice(bytes);
         let crossed = before < IMMEDIATE_BYTES && state.pending_len() >= IMMEDIATE_BYTES;
@@ -278,7 +286,7 @@ impl OutputQueue {
         out.extend_from_slice(&state.pending[start..start + n]);
         state.head += n;
         if state.head == state.pending.len() {
-            state.clear_pending();
+            state.pending_since = None;
         } else {
             // The remainder starts a fresh coalescing window.
             state.pending_since = Some(now);
@@ -308,6 +316,23 @@ impl OutputQueue {
         self.changed.notify_all();
     }
 
+    /// The receiver has every byte before `offset` and nothing after it: a
+    /// response was lost in transit. Delivery restarts at `offset` from the
+    /// retained bytes. Returns false, changing nothing, unless `offset` is the
+    /// acknowledged offset or a sent chunk's end short of the sent offset.
+    pub fn resume(&self, offset: u64, now: Instant) -> bool {
+        let mut state = self.lock();
+        let sent = state.credit.sent_bytes();
+        if offset >= sent || !state.credit.rewind(offset) {
+            return false;
+        }
+        state.head -= (sent - offset) as usize;
+        if state.pending_since.is_none() {
+            state.pending_since = Some(now);
+        }
+        true
+    }
+
     /// The offset the next data frame will carry.
     #[cfg(test)]
     pub fn stream_offset(&self) -> u64 {
@@ -316,8 +341,14 @@ impl OutputQueue {
 
     pub fn acknowledge(&self, bytes: u64) -> Result<bool, InvalidBoundary> {
         let mut state = self.lock();
+        let before = state.credit.acknowledged_bytes();
         let progressed = state.credit.acknowledge(bytes)?;
         if progressed {
+            // Acknowledged bytes are never sent again.
+            state.front += (state.credit.acknowledged_bytes() - before) as usize;
+            if state.front == state.pending.len() {
+                state.clear_pending();
+            }
             state.renew_deadline();
             drop(state);
             self.changed.notify_all();
@@ -512,6 +543,48 @@ mod tests {
         assert!(queue.push(b"live"));
         assert_eq!(take_with_offset(&queue), Some((offset, b"live".to_vec())));
         assert_eq!(queue.acknowledge(offset + 4), Ok(true));
+    }
+
+    #[test]
+    fn sent_bytes_stay_until_acknowledged_so_a_lost_response_is_sent_again() {
+        let queue = OutputQueue::new(None);
+        assert!(queue.push(b"abc"));
+        assert_eq!(take_with_offset(&queue), Some((0, b"abc".to_vec())));
+        assert!(queue.push(b"def"));
+        assert_eq!(take_with_offset(&queue), Some((3, b"def".to_vec())));
+        let now = Instant::now();
+        // Only a chunk boundary or the acknowledged offset short of the sent
+        // offset is a valid resume point.
+        assert!(!queue.resume(2, now));
+        assert!(!queue.resume(6, now));
+        assert!(queue.resume(3, now));
+        assert_eq!(queue.summary().in_flight_bytes, 3);
+        assert_eq!(take_with_offset(&queue), Some((3, b"def".to_vec())));
+        assert!(queue.resume(0, now));
+        assert_eq!(take_with_offset(&queue), Some((0, b"abcdef".to_vec())));
+        // Acknowledged bytes are released and never sent again.
+        assert_eq!(queue.acknowledge(6), Ok(true));
+        assert!(!queue.resume(0, now));
+        assert_eq!(queue.summary().in_flight_bytes, 0);
+        assert!(queue.push(b"g"));
+        assert_eq!(take_with_offset(&queue), Some((6, b"g".to_vec())));
+    }
+
+    #[test]
+    fn retained_sent_bytes_are_compacted_as_they_are_acknowledged() {
+        let queue = OutputQueue::new(None);
+        let chunk = vec![7; 32 * 1024];
+        let mut offset = 0;
+        for _ in 0..64 {
+            assert!(queue.push(&chunk));
+            let (at, n) = take_with_offset(&queue)
+                .map(|(at, bytes)| (at, bytes.len()))
+                .unwrap();
+            assert_eq!(at, offset);
+            offset += n as u64;
+            assert_eq!(queue.acknowledge(offset), Ok(true));
+            assert!(queue.diagnostics().pending_capacity <= 2 * RETAINED_CAPACITY);
+        }
     }
 
     #[test]
@@ -793,6 +866,8 @@ mod tests {
         assert!(queue.push(&vec![9; MAX_IN_FLIGHT_BYTES]));
         assert!(queue.diagnostics().pending_capacity >= MAX_IN_FLIGHT_BYTES);
         assert_eq!(take(&queue).unwrap().len(), MAX_IN_FLIGHT_BYTES);
+        // Sent bytes stay until acknowledged (a lost response is sent again).
+        assert_eq!(queue.acknowledge(MAX_IN_FLIGHT_BYTES as u64), Ok(true));
         assert_eq!(queue.diagnostics().pending_capacity, 0);
         assert!(queue.push(&[1, 2, 3]));
         assert!(queue.diagnostics().pending_capacity < RETAINED_CAPACITY);

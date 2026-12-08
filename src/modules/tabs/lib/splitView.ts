@@ -61,3 +61,25 @@ export function reconcileSecondary(
     return null;
   return secondaryId;
 }
+
+/** `map` with `space`'s right-hand tab set to `id`, or removed for null. */
+export function withSecondary(
+  map: Record<string, number>,
+  space: string,
+  id: number | null,
+): Record<string, number> {
+  if (id === null) {
+    if (!(space in map)) return map;
+    const { [space]: _, ...rest } = map;
+    return rest;
+  }
+  return map[space] === id ? map : { ...map, [space]: id };
+}
+
+/**
+ * The tab a space shows when it becomes active again: its most recently used
+ * one (the left side of its split), else its last tab. `ids` is not empty.
+ */
+export function recentTabIn(ids: number[], mru: readonly number[]): number {
+  return mru.find((id) => ids.includes(id)) ?? ids[ids.length - 1];
+}

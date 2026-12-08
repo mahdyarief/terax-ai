@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -17,13 +18,17 @@ import {
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { ThemePref } from "@/modules/settings/store";
 import {
+  clampLiveServerBasePort,
   coerceTerminalRenderer,
+  LIVE_SERVER_BASE_PORT_MAX,
+  LIVE_SERVER_BASE_PORT_MIN,
   setAgentNotificationSound,
   setAgentNotifications,
   setAutostart,
   setConfirmCloseRunningTerminal,
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
+  setLiveServerBasePort,
   setStatusBarGitBranch,
   setStatusBarResourceUsage,
   setRestoreWindowState,
@@ -115,6 +120,7 @@ export function GeneralSection() {
   const statusBarResourceUsage = usePreferencesStore(
     (s) => s.statusBarResourceUsage,
   );
+  const liveServerBasePort = usePreferencesStore((s) => s.liveServerBasePort);
   const terminalRenderer = usePreferencesStore((s) => s.terminalRenderer);
   const terminalScreenReader = usePreferencesStore(
     (s) => s.terminalScreenReader,
@@ -287,6 +293,14 @@ export function GeneralSection() {
             onCheckedChange={(v) => void setStatusBarResourceUsage(v)}
           />
         </SettingRow>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <Label>Live Server</Label>
+        <LiveServerPortInput
+          value={liveServerBasePort}
+          onChange={(v) => void setLiveServerBasePort(v)}
+        />
       </div>
 
       <div className="flex flex-col gap-2">
@@ -738,6 +752,53 @@ function FontFamilyInput({
           if (e.key === "Enter") e.currentTarget.blur();
         }}
         className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-[12px] outline-none focus:border-foreground/40"
+      />
+    </SettingRow>
+  );
+}
+
+function LiveServerPortInput({
+  value,
+  onChange,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const n = Number(draft);
+    if (!Number.isFinite(n) || draft.trim() === "") {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = clampLiveServerBasePort(n);
+    setDraft(String(clamped));
+    if (clamped !== value) onChange(clamped);
+  };
+
+  return (
+    <SettingRow
+      title="Base port"
+      description="A served folder takes this port, or the next free one after it. A folder already served keeps its port."
+    >
+      <Input
+        type="number"
+        min={LIVE_SERVER_BASE_PORT_MIN}
+        max={LIVE_SERVER_BASE_PORT_MAX}
+        step={1}
+        value={draft}
+        aria-label="Live Server base port"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+        className="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-right text-[12px] md:text-[12px] tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
       />
     </SettingRow>
   );

@@ -618,11 +618,8 @@ pub(crate) async fn handle_get(deps: &Deps, request: Request<ReqBody>) -> Respon
             "Transfers are unavailable.",
         ));
     };
-    if !transfers.allow_request(&caller.id) {
-        return secure(text(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many transfer requests; slow down.",
-        ));
+    if let Err(response) = transfers.admit(&caller.id) {
+        return *response;
     }
     let path = request.uri().path();
     let Some(token) = path
@@ -779,7 +776,7 @@ mod http_tests {
 
     use super::super::audit::RateLimiter;
     use super::super::sessions::{
-        InvokeRequestBody, InvokeResult, RelayHost, SessionManager,
+        InvokeRequestBody, InvokeResult, RelayHost, SessionManager, MAX_APP_TABS_HTTP,
     };
     use super::super::transfers::Transfers;
     use super::super::upload::{TransferHost, UploadState};
@@ -881,7 +878,7 @@ mod http_tests {
         ));
         let relay = Arc::new(SessionManager::new(Arc::new(FakeRelay)));
         let session = relay
-            .create_or_reuse(&info.id, None)
+            .create_or_reuse(&info.id, None, None, MAX_APP_TABS_HTTP)
             .await
             .unwrap()
             .id;
@@ -1070,12 +1067,18 @@ mod http_tests {
     }
 
     #[tokio::test]
-    async fn a_download_survives_a_second_tab_replacing_the_page_session() {
+    async fn a_download_survives_a_reload_replacing_the_page_session() {
         let h = harness().await;
         let (_dir, path) = temp_file("big.bin", b"0123456789");
         let info = h.grant(&[path]);
-        // A second /app tab on the same device replaces the first's session.
-        let second = h.relay.create_or_reuse(&h.device, None).await.unwrap();
+        // A reload of the /app tab replaces the page's session.
+        let label = h.relay.lookup(&h.session, &h.device).unwrap();
+        let tab = label.rsplit('-').next().unwrap();
+        let second = h
+            .relay
+            .create_or_reuse(&h.device, Some(tab), None, MAX_APP_TABS_HTTP)
+            .await
+            .unwrap();
         assert_ne!(second.id, h.session);
         assert!(h.relay.lookup(&h.session, &h.device).is_none());
 

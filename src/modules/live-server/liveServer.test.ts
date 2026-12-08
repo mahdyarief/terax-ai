@@ -74,6 +74,7 @@ describe("useLiveServerStore", () => {
       path: "D:\\Work\\site",
       workspace: local,
       lan: true,
+      basePort: 5500,
     });
     expect(useLiveServerStore.getState().servers.map((s) => s.id)).toEqual([2]);
   });

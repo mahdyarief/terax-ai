@@ -8,12 +8,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hyper::header::{HeaderValue, RETRY_AFTER};
+use hyper::{Response, StatusCode};
 use tokio::sync::watch;
 
 use super::audit::RateLimiter;
 use super::download::DownloadGrants;
 use super::upload::UploadState;
 use crate::modules::web_remote::devices::DeviceStore;
+use crate::modules::web_remote::server::{secure, text, Body};
 
 /// Chunk (and other transfer) requests per 10 s per device.
 pub const TRANSFER_RATE_MAX_CALLS: usize = 64;
@@ -37,9 +40,26 @@ impl Transfers {
     }
 
     /// Whether this device may make another transfer request now.
-    pub fn allow_request(&self, device_id: &str) -> bool {
-        self.rate.check(device_id)
+    /// Whether this device may make another transfer request now; a refusal
+    /// is a `429` whose `Retry-After` says when the budget has room again.
+    pub fn admit(&self, device_id: &str) -> Result<(), Box<Response<Body>>> {
+        self.rate
+            .admit_at(device_id, Instant::now())
+            .map_err(|wait| Box::new(too_busy(wait)))
     }
+}
+
+/// `429` with `Retry-After` in whole seconds, rounded up, at least 1.
+pub(crate) fn too_busy(wait: Duration) -> Response<Body> {
+    let seconds = wait.as_millis().div_ceil(1000).max(1);
+    let mut response = secure(text(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many transfer requests; slow down.",
+    ));
+    if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+        response.headers_mut().insert(RETRY_AFTER, value);
+    }
+    response
 }
 
 /// Every minute: drop uploads idle past the timeout, and abort the uploads of
@@ -73,4 +93,18 @@ pub fn spawn_sweeper(
         }
         transfers.uploads.clear_all();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_busy_rounds_retry_after_up_to_whole_seconds() {
+        let header = |wait| too_busy(wait).headers()[RETRY_AFTER].to_str().unwrap().to_owned();
+        assert_eq!(too_busy(Duration::ZERO).status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(header(Duration::ZERO), "1");
+        assert_eq!(header(Duration::from_millis(1200)), "2");
+        assert_eq!(header(Duration::from_secs(10)), "10");
+    }
 }

@@ -18,7 +18,7 @@ describe("PTY stream wire format", () => {
     ]);
     const acks = [
       { id: 1, bytes: 0 },
-      { id: 0xffff_ffff, bytes: 2 ** 40 + 12345 },
+      { id: 0x7fff_ffff, bytes: 2 ** 40 + 12345, resume: true },
       { id: 7, bytes: Number.MAX_SAFE_INTEGER },
     ];
     const body = encodeRequestWithEpoch(
@@ -34,6 +34,12 @@ describe("PTY stream wire format", () => {
       epoch: 0xffff_ffff_ffff_ffffn,
       acks,
     });
+  });
+
+  it("refuses a pty id that would collide with the resume flag", () => {
+    expect(() =>
+      encodeRequestWithEpoch(token, "0", [{ id: 0x8000_0000, bytes: 0 }]),
+    ).toThrow("pty id out of range");
   });
 
   it("defaults the lease epoch to zero for the current stream API", () => {

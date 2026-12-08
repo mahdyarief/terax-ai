@@ -85,10 +85,6 @@ pub struct Session {
     /// Bumped after every replay change and once more at exit, so a remote
     /// viewer waits on a notification instead of polling the log.
     pub(super) replay_watch: watch::Sender<u64>,
-    /// The size the app's own view (a window, or `/app`) last gave this shell:
-    /// at spawn and on every leased `pty_resize`, never a monitor's resize.
-    /// The monitor's "Desktop" puts a phone-sized shell back to it.
-    pub(super) view_size: Mutex<(u16, u16)>,
     /// Set by the waiter thread once the child exited; `None` while it runs.
     pub(super) exit_code: Arc<Mutex<Option<i32>>>,
     pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -185,6 +181,11 @@ impl Session {
 
     pub(super) fn resize(&self, size: PtySize) -> Result<(), String> {
         let master = self.master.lock().unwrap();
+        // A view re-asserting the size the shell already has (a focused
+        // desktop pane) changes nothing, so it adds nothing to the replay.
+        if master.is_some() && self.replay.lock().unwrap().size() == (size.cols, size.rows) {
+            return Ok(());
+        }
         let result = master
             .as_ref()
             .ok_or("PTY has exited")?
@@ -256,11 +257,6 @@ impl Session {
             pixel_width: 0,
             pixel_height: 0,
         })
-    }
-
-    /// The size the app's own view last gave this shell.
-    pub(crate) fn view_size(&self) -> (u16, u16) {
-        *self.view_size.lock().unwrap()
     }
 
     /// Remote input shares the ordered writer queue with the desktop's own
@@ -601,7 +597,6 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
         attachment: RwLock::new(Attachment::new(owner.clone(), token)),
         replay: Arc::new(Mutex::new(ReplayLog::new(size.cols, size.rows))),
         replay_watch: replay_watch.clone(),
-        view_size: Mutex::new((size.cols, size.rows)),
         exit_code: exit_code.clone(),
         killer: Mutex::new(killer),
         input: input.clone(),
@@ -877,6 +872,7 @@ pub(super) mod testing {
                     token: self.token,
                     epoch: 0,
                     acks,
+                    resumes: Vec::new(),
                 },
                 reply: Box::new(ChannelReply(tx)),
             });
@@ -1216,6 +1212,21 @@ mod tests {
             "two",
             "exactly the events after the checkpoint"
         );
+        session.close_output();
+        let _ = session.killer.lock().unwrap().kill();
+        reaped.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn a_resize_to_the_shell_s_own_size_adds_nothing_to_the_replay() {
+        let (_hub, session, _frontend, reaped) = start("sleep 30");
+        let snapshot = session.replay_snapshot();
+        let (cols, rows) = (snapshot.cols, snapshot.rows);
+        let before = session.replay_sequence();
+        session.resize_remote(cols, rows).unwrap();
+        assert_eq!(session.replay_sequence(), before, "a repeat is not logged");
+        session.resize_remote(cols + 1, rows).unwrap();
+        assert!(session.replay_sequence() > before, "a real change is");
         session.close_output();
         let _ = session.killer.lock().unwrap().kill();
         reaped.recv_timeout(Duration::from_secs(10)).unwrap();
