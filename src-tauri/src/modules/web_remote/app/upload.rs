@@ -22,6 +22,9 @@ use crate::modules::workspace::{backend_for, WorkspaceEnv, WorkspaceRegistry};
 pub const MAX_UPLOAD_TOTAL_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const MAX_UPLOAD_FILES: usize = 50_000;
 pub const UPLOAD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+
+/// A batch (several files in one request) has at most this many files.
+pub const MAX_BATCH_FILES: usize = 512;
 pub const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Staging must keep this much room free beyond the upload itself.
 pub const STAGING_FREE_MARGIN: u64 = 64 * 1024 * 1024;
@@ -99,6 +102,8 @@ pub struct Begun {
     pub upload_id: String,
     #[serde(rename = "chunkSize")]
     pub chunk_size: usize,
+    #[serde(rename = "batchMaxFiles")]
+    pub batch_max_files: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -113,9 +118,39 @@ pub enum UploadError {
     Forbidden(String),
     NotFound,
     Conflict { received: u64 },
+    /// A batch names a file that is mid-write or partially received.
+    BatchConflict { files: Vec<BatchFileResult> },
     TooLarge(String),
     NoSpace,
     Internal(String),
+}
+
+/// One file of a batch result: its index and the received byte count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BatchFileResult {
+    pub index: usize,
+    pub received: u64,
+}
+
+/// The outcome of `write_batch`: the per-file results, and whether every
+/// listed file reached its declared size.
+#[derive(Debug)]
+pub enum BatchOutcome {
+    /// Every listed file is complete.
+    Complete(Vec<BatchFileResult>),
+    /// A write failed partway; `files` records which completed.
+    Partial(Vec<BatchFileResult>),
+}
+
+/// One file of a batch plan: where its bytes sit in the request body,
+/// and whether the file still needs them written (already complete
+/// files are skipped, so a retried batch rewrites nothing).
+struct BatchFilePlan {
+    index: usize,
+    path: PathBuf,
+    start: usize,
+    len: usize,
+    write: bool,
 }
 
 struct Staged {
@@ -280,6 +315,7 @@ impl UploadState {
         Ok(Begun {
             upload_id,
             chunk_size: UPLOAD_CHUNK_BYTES,
+            batch_max_files: MAX_BATCH_FILES,
         })
     }
 
@@ -351,6 +387,176 @@ impl UploadState {
         }
         file.received = end;
         Ok(end)
+    }
+
+    /// Writes the files named by `indices` in one request: the body is
+    /// their bytes concatenated in the listed order. Already complete
+    /// files are skipped, so a retried batch rewrites nothing.
+    ///
+    /// A file is written whole outside the lock (cut back to offset 0,
+    /// seek there, write). No fsync is done here: `finish` imports the
+    /// staging files by copying them out (`import_item` ->
+    /// `copy_recursive`), so syncing the staging files would not protect
+    /// the imported files, and a host crash loses the upload anyway.
+    pub fn write_batch(
+        &self,
+        upload_id: &str,
+        device: &str,
+        indices: &[usize],
+        bytes: &[u8],
+        now: Instant,
+    ) -> Result<BatchOutcome, UploadError> {
+        // Check the manifest and claim the files under the lock; the
+        // writes happen outside it.
+        let plan = {
+            let mut guard = self.uploads.lock().unwrap();
+            let upload = guard
+                .get_mut(upload_id)
+                .filter(|upload| upload.device == device)
+                .ok_or(UploadError::NotFound)?;
+            upload.last_seen = now;
+            if indices.is_empty() {
+                return Err(UploadError::BadRequest(
+                    "a batch needs at least one file index".into(),
+                ));
+            }
+            if indices.len() > MAX_BATCH_FILES {
+                return Err(UploadError::TooLarge(format!(
+                    "a batch has at most {MAX_BATCH_FILES} files"
+                )));
+            }
+            for pair in indices.windows(2) {
+                if pair[1] <= pair[0] {
+                    return Err(UploadError::BadRequest(
+                        "batch indices must be strictly ascending".into(),
+                    ));
+                }
+            }
+            for &index in indices {
+                if index >= upload.files.len() {
+                    return Err(UploadError::BadRequest(format!(
+                        "no such file in this upload: {index}"
+                    )));
+                }
+            }
+            // The body is the concatenation of the listed files' bytes,
+            // so its length is the sum of their declared sizes.
+            let mut total: u64 = 0;
+            for &index in indices {
+                total = total
+                    .checked_add(upload.files[index].size)
+                    .ok_or_else(|| UploadError::TooLarge("batch is too large".into()))?;
+            }
+            if total > UPLOAD_CHUNK_BYTES as u64 {
+                return Err(UploadError::TooLarge(format!(
+                    "a batch is at most {UPLOAD_CHUNK_BYTES} bytes"
+                )));
+            }
+            if total != bytes.len() as u64 {
+                return Err(UploadError::BadRequest(format!(
+                    "batch body is {} bytes but the files declare {total}",
+                    bytes.len()
+                )));
+            }
+            // Every listed file is untouched or complete, and none is
+            // being written: a batch is refused as a whole, before any
+            // write.
+            let mut conflicts: Vec<BatchFileResult> = Vec::new();
+            for &index in indices {
+                let file = &upload.files[index];
+                if file.writing || (file.received != 0 && file.received != file.size) {
+                    conflicts.push(BatchFileResult {
+                        index,
+                        received: file.received,
+                    });
+                }
+            }
+            if !conflicts.is_empty() {
+                return Err(UploadError::BatchConflict { files: conflicts });
+            }
+            // Byte ranges from the declared sizes; a complete file is
+            // skipped, its bytes in the body are ignored.
+            let staging_root = upload.staging_root.clone();
+            let mut plan = Vec::with_capacity(indices.len());
+            let mut cursor: usize = 0;
+            for &index in indices {
+                let file = &upload.files[index];
+                let len = file.size as usize;
+                let write = file.received == 0 && len > 0;
+                plan.push(BatchFilePlan {
+                    index,
+                    path: staging_join(&staging_root, &file.segments),
+                    start: cursor,
+                    len,
+                    write,
+                });
+                cursor += len;
+            }
+            // Claim the files that still need their bytes.
+            for file in plan.iter().filter(|file| file.write) {
+                upload.files[file.index].writing = true;
+            }
+            plan
+        };
+        // Write the claimed files outside the lock, each whole: cut the
+        // file back to offset 0, seek there, then write the slice.
+        let mut written: Vec<bool> = Vec::with_capacity(plan.len());
+        for file in &plan {
+            if !file.write {
+                // Already complete; nothing to write.
+                written.push(true);
+                continue;
+            }
+            let slice = &bytes[file.start..file.start + file.len];
+            let write = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file.path)
+                .and_then(|mut target| {
+                    target.set_len(0)?;
+                    target.seek(std::io::SeekFrom::Start(0))?;
+                    target.write_all(slice)?;
+                    Ok(())
+                });
+            written.push(write.is_ok());
+        }
+        // Record the writes under the lock: a failed write clears the
+        // claim and leaves the file at offset 0.
+        {
+            let mut guard = self.uploads.lock().unwrap();
+            // An abort or sweep while writing removed the upload.
+            let upload = guard
+                .get_mut(upload_id)
+                .ok_or(UploadError::NotFound)?;
+            for (file, ok) in plan.iter().zip(written.iter()) {
+                if let Some(target) = upload.files.get_mut(file.index) {
+                    target.writing = false;
+                    if *ok {
+                        target.received = target.size;
+                    }
+                }
+            }
+        }
+        let files: Vec<BatchFileResult> = plan
+            .iter()
+            .zip(written.iter())
+            .map(|(file, ok)| BatchFileResult {
+                index: file.index,
+                received: if !file.write || *ok {
+                    file.len as u64
+                } else {
+                    0
+                },
+            })
+            .collect();
+        let complete = files
+            .iter()
+            .zip(&plan)
+            .all(|(result, file)| result.received == file.len as u64);
+        Ok(if complete {
+            BatchOutcome::Complete(files)
+        } else {
+            BatchOutcome::Partial(files)
+        })
     }
 
     /// Imports every top-level staged entry into the destination, then removes
@@ -535,7 +741,8 @@ use crate::modules::web_remote::server::{full, json, same_client, secure, text, 
 const MAX_BEGIN_BYTES: usize = 1024 * 1024;
 
 /// `POST /api/app/upload`, `PUT /api/app/upload/<id>?file=&offset=`,
-/// `POST /api/app/upload/<id>/finish`, `DELETE /api/app/upload/<id>`.
+/// `PUT /api/app/upload/<id>/batch?files=…`, `POST /api/app/upload/<id>/finish`,
+/// `DELETE /api/app/upload/<id>`.
 pub(crate) async fn handle(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     if let Some(refusal) = same_client(request.headers()) {
         return refusal;
@@ -557,9 +764,12 @@ pub(crate) async fn handle(deps: &Deps, request: Request<ReqBody>) -> Response<B
     let method = request.method().clone();
     let route = match (method.clone(), path.as_str()) {
         (Method::POST, "/api/app/upload") => Route::Begin,
-        (Method::PUT, _) => match upload_id_from(&path) {
-            Some(id) => Route::Chunk(id.to_string()),
-            None => return secure(text(StatusCode::NOT_FOUND, "Not found.")),
+        (Method::PUT, _) => match upload_batch_id_from(&path) {
+            Some(id) => Route::Batch(id.to_string()),
+            None => match upload_id_from(&path) {
+                Some(id) => Route::Chunk(id.to_string()),
+                None => return secure(text(StatusCode::NOT_FOUND, "Not found.")),
+            },
         },
         (Method::POST, _) => match upload_id_from(&path) {
             Some(id) if path.ends_with("/finish") => Route::Finish(id.to_string()),
@@ -580,6 +790,7 @@ pub(crate) async fn handle(deps: &Deps, request: Request<ReqBody>) -> Response<B
     match route {
         Route::Begin => begin(deps, transfers, request, &caller.id).await,
         Route::Chunk(id) => chunk(transfers, request, &caller.id, &id).await,
+        Route::Batch(id) => batch(transfers, request, &caller.id, &id).await,
         Route::Finish(id) => {
             // The import copies the whole tree (over SSH for a server
             // workspace): never on the server's async threads.
@@ -612,6 +823,7 @@ pub(crate) async fn handle(deps: &Deps, request: Request<ReqBody>) -> Response<B
 enum Route {
     Begin,
     Chunk(String),
+    Batch(String),
     Finish(String),
     Abort(String),
 }
@@ -621,6 +833,16 @@ fn upload_id_from(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("/api/app/upload/")?;
     let id = rest.split('/').next()?;
     if id.is_empty() {
+        return None;
+    }
+    Some(id)
+}
+
+/// `/api/app/upload/<id>/batch` names an id; the indices are in the query.
+fn upload_batch_id_from(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/app/upload/")?;
+    let (id, tail) = rest.split_once('/')?;
+    if tail != "batch" || id.is_empty() {
         return None;
     }
     Some(id)
@@ -691,6 +913,60 @@ async fn chunk(
     }
 }
 
+async fn batch(
+    transfers: &super::transfers::Transfers,
+    request: Request<ReqBody>,
+    device: &str,
+    upload_id: &str,
+) -> Response<Body> {
+    let query = request.uri().query().unwrap_or_default();
+    let Some(files) = query_param(query, "files") else {
+        return secure(text(
+            StatusCode::BAD_REQUEST,
+            "Missing batch file indices.",
+        ));
+    };
+    let Some(indices) = parse_index_list(files) else {
+        return secure(text(
+            StatusCode::BAD_REQUEST,
+            "Invalid batch file indices.",
+        ));
+    };
+    let bytes = match read_limited(request.into_body(), UPLOAD_CHUNK_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(response) => return *response,
+    };
+    let uploads = Arc::clone(&transfers.uploads);
+    let (upload_id, device) = (upload_id.to_string(), device.to_string());
+    match on_worker(move || {
+        uploads.write_batch(&upload_id, &device, &indices, &bytes, Instant::now())
+    })
+    .await
+    {
+        Ok(BatchOutcome::Complete(files)) => secure(json(
+            StatusCode::OK,
+            &serde_json::json!({ "files": files }),
+        )),
+        Ok(BatchOutcome::Partial(files)) => secure(json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &serde_json::json!({ "files": files }),
+        )),
+        Err(error) => refuse(error),
+    }
+}
+
+/// `files=0,1,2` → `[0, 1, 2]`; any empty or non-numeric part is refused.
+fn parse_index_list(value: &str) -> Option<Vec<usize>> {
+    if value.is_empty() {
+        return None;
+    }
+    let mut indices = Vec::new();
+    for part in value.split(',') {
+        indices.push(part.parse::<usize>().ok()?);
+    }
+    Some(indices)
+}
+
 /// Runs upload work (file writes, fsync, the import) on a blocking worker:
 /// on the server's async threads it would stall every other request,
 /// terminal output included.
@@ -736,6 +1012,10 @@ fn refuse(error: UploadError) -> Response<Body> {
         UploadError::Conflict { received } => secure(json(
             StatusCode::CONFLICT,
             &serde_json::json!({ "received": received }),
+        )),
+        UploadError::BatchConflict { files } => secure(json(
+            StatusCode::CONFLICT,
+            &serde_json::json!({ "files": files }),
         )),
         UploadError::TooLarge(message) => {
             secure(text(StatusCode::PAYLOAD_TOO_LARGE, &message))
@@ -901,6 +1181,7 @@ mod http_tests {
         state: Arc<UploadState>,
         devices: Arc<DeviceStore>,
         rate_limit: Arc<RateLimiter>,
+        transfers: Arc<Transfers>,
         _host: Arc<TestHost>,
     }
 
@@ -935,6 +1216,10 @@ mod http_tests {
             host.clone(),
         ));
         let rate_limit = Arc::new(RateLimiter::default());
+        let transfers = Arc::new(Transfers::new(
+            uploads.clone(),
+            Arc::new(super::super::download::DownloadGrants::default()),
+        ));
         let deps = Deps {
             assets: Arc::new(NoAssets),
             tabs: Arc::new(TabRegistry::new()),
@@ -951,10 +1236,7 @@ mod http_tests {
             ports: None,
             audit: None,
             rate_limit: Some(rate_limit.clone()),
-            transfers: Some(Arc::new(Transfers::new(
-                uploads.clone(),
-                Arc::new(super::super::download::DownloadGrants::default()),
-            ))),
+            transfers: Some(Arc::clone(&transfers)),
         };
         let (stop, stopped) = watch::channel(false);
         tokio::spawn(accept_loop(listener, deps, stopped));
@@ -968,6 +1250,7 @@ mod http_tests {
             state: uploads,
             devices,
             rate_limit,
+            transfers,
             _host: host,
         }
     }
@@ -1163,6 +1446,11 @@ mod http_tests {
                 b"x".to_vec(),
             ),
             (
+                "PUT",
+                format!("/api/app/upload/{id}/batch?files=0"),
+                b"x".to_vec(),
+            ),
+            (
                 "POST",
                 format!("/api/app/upload/{id}/finish"),
                 Vec::new(),
@@ -1183,13 +1471,13 @@ mod http_tests {
             vec![("X-Terax-Remote", "")],
             vec![("Origin", "http://evil.example")],
         ] {
-            let (status, _) = h.call(
-                "PUT",
-                &format!("/api/app/upload/{id}?file=0&offset=0"),
-                &extra,
-                b"x",
-            ).await;
-            assert_eq!(status, 403, "{extra:?}");
+            for path in [
+                format!("/api/app/upload/{id}?file=0&offset=0"),
+                format!("/api/app/upload/{id}/batch?files=0"),
+            ] {
+                let (status, _) = h.call("PUT", &path, &extra, b"x").await;
+                assert_eq!(status, 403, "{extra:?} {path}");
+            }
         }
     }
 
@@ -1219,6 +1507,14 @@ mod http_tests {
         ).await;
         assert_eq!(status, 404);
         let (status, _) = h.call_with(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0"),
+            &other_token,
+            &[],
+            b"x",
+        ).await;
+        assert_eq!(status, 404);
+        let (status, _) = h.call_with(
             "DELETE",
             &format!("/api/app/upload/{id}"),
             &other_token,
@@ -1241,7 +1537,7 @@ mod http_tests {
             assert!(h.rate_limit.check(&device.id));
         }
         // Uploads still work: they have their own budget.
-        let (status, begun) = h.begin(&[("a.txt", 2)], &[]).await;
+        let (status, begun) = h.begin(&[("a.txt", 2), ("b.txt", 2)], &[]).await;
         assert_eq!(status, 200, "{begun}");
         let id = begun["uploadId"].as_str().unwrap();
         let (status, _) = h.call(
@@ -1249,6 +1545,13 @@ mod http_tests {
             &format!("/api/app/upload/{id}?file=0&offset=0"),
             &[],
             b"ab",
+        ).await;
+        assert_eq!(status, 200);
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=1"),
+            &[],
+            b"cd",
         ).await;
         assert_eq!(status, 200);
 
@@ -1261,6 +1564,160 @@ mod http_tests {
             serde_json::to_vec(&invoke).unwrap().as_slice(),
         ).await;
         assert_eq!(status, 429);
+    }
+
+    #[tokio::test]
+    async fn a_batch_writes_several_files_and_finish_imports_them() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 5), ("b.txt", 3)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        assert_eq!(begun["batchMaxFiles"], serde_json::json!(MAX_BATCH_FILES));
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0,1"),
+            &[],
+            b"helloend",
+        ).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value["files"],
+            serde_json::json!([
+                { "index": 0, "received": 5 },
+                { "index": 1, "received": 3 }
+            ])
+        );
+        let (status, body) = h.call("POST", &format!("/api/app/upload/{id}/finish"), &[], b"").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(std::fs::read(h.dest.path().join("a.txt")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(h.dest.path().join("b.txt")).unwrap(), b"end");
+    }
+
+    #[tokio::test]
+    async fn a_batch_with_a_wrong_body_length_is_refused_and_writes_nothing() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 5), ("b.txt", 3)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0,1"),
+            &[],
+            b"hello",
+        ).await;
+        assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+        let staged = h.staging.path().join("web-uploads").join(&id);
+        assert_eq!(std::fs::metadata(staged.join("a.txt")).unwrap().len(), 0);
+        assert_eq!(std::fs::metadata(staged.join("b.txt")).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_batch_with_bad_indices_is_refused() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 5), ("b.txt", 3)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        for files in ["1,0", "0,0", "5", "x", ""] {
+            let (status, body) = h.call(
+                "PUT",
+                &format!("/api/app/upload/{id}/batch?files={files}"),
+                &[],
+                b"helloend",
+            ).await;
+            assert_eq!(status, 400, "{files}: {}", String::from_utf8_lossy(&body));
+        }
+        let too_many: Vec<String> = (0..=MAX_BATCH_FILES).map(|i| i.to_string()).collect();
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files={}", too_many.join(",")),
+            &[],
+            &[],
+        ).await;
+        assert_eq!(status, 413, "{}", String::from_utf8_lossy(&body));
+    }
+
+    #[tokio::test]
+    async fn a_batch_with_a_partial_file_returns_409_with_the_file_list() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 4), ("b.txt", 4)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &[],
+            b"ab",
+        ).await;
+        assert_eq!(status, 200);
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0,1"),
+            &[],
+            b"abcdefgh",
+        ).await;
+        assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value["files"],
+            serde_json::json!([{ "index": 0, "received": 2 }])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retried_batch_after_success_rewrites_nothing() {
+        let h = harness().await;
+        let (status, begun) = h.begin(&[("a.txt", 5), ("b.txt", 3)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0,1"),
+            &[],
+            b"helloend",
+        ).await;
+        assert_eq!(status, 200);
+        let staged = h.staging.path().join("web-uploads").join(&id);
+        let before = std::fs::read(staged.join("a.txt")).unwrap();
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0,1"),
+            &[],
+            b"helloend",
+        ).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["files"][0]["received"], serde_json::json!(5));
+        assert_eq!(std::fs::read(staged.join("a.txt")).unwrap(), before);
+        assert_eq!(std::fs::read(staged.join("b.txt")).unwrap(), b"end");
+    }
+
+    #[tokio::test]
+    async fn a_batch_counts_as_one_request_on_the_transfer_limiter() {
+        let h = harness().await;
+        // Two transfer slots: begin uses one, the batch the other.
+        let device = h.devices.list().into_iter().next().unwrap();
+        for _ in 0..(super::super::transfers::TRANSFER_RATE_MAX_CALLS - 2) {
+            assert!(h.transfers.rate.check(&device.id));
+        }
+        let (status, begun) = h.begin(&[("a.txt", 2)], &[]).await;
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap().to_string();
+        let (status, _) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}/batch?files=0"),
+            &[],
+            b"ab",
+        ).await;
+        assert_eq!(status, 200);
+        // The next transfer request is too busy.
+        let (status, body) = h.call(
+            "PUT",
+            &format!("/api/app/upload/{id}?file=0&offset=0"),
+            &[],
+            b"a",
+        ).await;
+        assert_eq!(status, 429, "{}", String::from_utf8_lossy(&body));
     }
 
     #[tokio::test]
@@ -1775,4 +2232,281 @@ mod tests {
         assert!(!stored_path_exists(&fixture, &begun.upload_id));
         assert!(!leftover.exists());
     }
+    fn batch_file(index: usize, received: u64) -> BatchFileResult {
+        BatchFileResult { index, received }
+    }
+
+    fn assert_batch_complete(outcome: BatchOutcome, expected: &[BatchFileResult]) {
+        match outcome {
+            BatchOutcome::Complete(files) => assert_eq!(files, expected),
+            BatchOutcome::Partial(files) => panic!("batch reported partial: {files:?}"),
+        }
+    }
+
+    #[test]
+    fn a_batch_writes_several_files_byte_exact_and_finish_imports_them() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(
+                    fixture.dest.path(),
+                    &[("a.txt", 5), ("b.txt", 3)],
+                    &[],
+                ),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        assert_eq!(begun.batch_max_files, MAX_BATCH_FILES);
+        let expected = [
+            batch_file(0, 5),
+            batch_file(1, 3),
+        ];
+        let outcome = fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 1], b"helloend", now)
+            .unwrap();
+        assert_batch_complete(outcome, &expected);
+        let staged_root = fixture._staging.path().join("web-uploads").join(id);
+        assert_eq!(
+            std::fs::read(staged_root.join("a.txt")).unwrap(),
+            b"hello"
+        );
+        assert_eq!(
+            std::fs::read(staged_root.join("b.txt")).unwrap(),
+            b"end"
+        );
+        // A retried batch is idempotent: it rewrites nothing.
+        let before_a = std::fs::read(staged_root.join("a.txt")).unwrap();
+        let before_b = std::fs::read(staged_root.join("b.txt")).unwrap();
+        let outcome = fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 1], b"helloend", now)
+            .unwrap();
+        assert_batch_complete(outcome, &expected);
+        assert_eq!(std::fs::read(staged_root.join("a.txt")).unwrap(), before_a);
+        assert_eq!(std::fs::read(staged_root.join("b.txt")).unwrap(), before_b);
+        // finish imports the files.
+        let entries = fixture.state.finish(id, "dev-1").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            std::fs::read(fixture.dest.path().join("a.txt")).unwrap(),
+            b"hello"
+        );
+        assert_eq!(
+            std::fs::read(fixture.dest.path().join("b.txt")).unwrap(),
+            b"end"
+        );
+    }
+
+    #[test]
+    fn a_batch_with_a_wrong_body_length_is_refused_and_writes_nothing() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(
+                    fixture.dest.path(),
+                    &[("a.txt", 5), ("b.txt", 3)],
+                    &[],
+                ),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 1], b"hello", now)
+        {
+            Err(UploadError::BadRequest(_)) => {}
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+        let staged_root = fixture._staging.path().join("web-uploads").join(id);
+        assert_eq!(
+            std::fs::metadata(staged_root.join("a.txt")).unwrap().len(),
+            0
+        );
+        assert_eq!(
+            std::fs::metadata(staged_root.join("b.txt")).unwrap().len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_batch_with_bad_indices_is_refused() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(
+                    fixture.dest.path(),
+                    &[("a.txt", 5), ("b.txt", 3)],
+                    &[],
+                ),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[1, 0], b"helloend", now)
+        {
+            Err(UploadError::BadRequest(_)) => {}
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 0], b"helloend", now)
+        {
+            Err(UploadError::BadRequest(_)) => {}
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[5], b"hello", now)
+        {
+            Err(UploadError::BadRequest(_)) => {}
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+        let too_many: Vec<usize> = (0..=MAX_BATCH_FILES).collect();
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &too_many, &[], now)
+        {
+            Err(UploadError::TooLarge(_)) => {}
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_batch_over_the_chunk_cap_is_refused() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(
+                    fixture.dest.path(),
+                    &[("a.bin", 5 * 1024 * 1024), ("b.bin", 5 * 1024 * 1024)],
+                    &[],
+                ),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        let bytes = vec![0u8; 10 * 1024 * 1024];
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 1], &bytes, now)
+        {
+            Err(UploadError::TooLarge(_)) => {}
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        // The cap is checked before the body length: a wrong-length
+        // body is still TooLarge when the declared sum exceeds the cap.
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 1], &[], now)
+        {
+            Err(UploadError::TooLarge(_)) => {}
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_batch_with_a_partial_file_or_a_writing_file_is_refused_with_the_file_list() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(
+                    fixture.dest.path(),
+                    &[("a.txt", 4), ("b.txt", 4)],
+                    &[],
+                ),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        fixture
+            .state
+            .write_chunk(id, "dev-1", 0, 0, b"ab", now)
+            .unwrap();
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[0, 1], b"abcdefgh", now)
+        {
+            Err(UploadError::BatchConflict { files }) => {
+                assert_eq!(files, vec![batch_file(0, 2)]);
+            }
+            other => panic!("expected BatchConflict, got {other:?}"),
+        }
+        {
+            let mut guard = fixture.state.uploads.lock().unwrap();
+            let upload = guard.get_mut(id).unwrap();
+            upload.files[1].writing = true;
+        }
+        match fixture
+            .state
+            .write_batch(id, "dev-1", &[1], b"abcd", now)
+        {
+            Err(UploadError::BatchConflict { files }) => {
+                assert_eq!(files, vec![batch_file(1, 0)]);
+            }
+            other => panic!("expected BatchConflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn another_device_may_not_write_a_batch() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(fixture.dest.path(), &[("a.txt", 1)], &[]),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        match fixture
+            .state
+            .write_batch(id, "dev-2", &[0], b"x", now)
+        {
+            Err(UploadError::NotFound) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_batch_of_zero_size_files_writes_nothing_and_is_complete() {
+        let fixture = fixture();
+        let now = Instant::now();
+        let begun = fixture
+            .state
+            .begin(
+                begin_request(fixture.dest.path(), &[("empty.txt", 0)], &[]),
+                owner(),
+                now,
+            )
+            .unwrap();
+        let id = &begun.upload_id;
+        let outcome = fixture
+            .state
+            .write_batch(id, "dev-1", &[0], b"", now)
+            .unwrap();
+        assert_batch_complete(outcome, &[batch_file(0, 0)]);
+    }
+
 }

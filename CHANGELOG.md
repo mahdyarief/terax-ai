@@ -65,6 +65,9 @@ code-signed; see the release notes for how to open them.
   over plain HTTP, 3 over HTTPS. A reload keeps the tab's spaces, a duplicated
   tab is a new one, and a revoke closes every tab of the device. A tab past
   the limit says so instead of staying blank.
+- A web upload of many small files sends them as one batch request (one PUT
+  to `/api/app/upload/<id>/batch?files=…`, at most 8 MiB and 512 files), so a
+  folder of hundreds of files no longer meets the 64-request transfer limit.
 
 ### Look
 

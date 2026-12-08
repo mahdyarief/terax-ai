@@ -1,5 +1,5 @@
 /**
- * The upload protocol: `begin`, one `PUT` per chunk, `finish`.
+ * The upload protocol: `begin`, chunk `PUT`s and batch `PUT`s, `finish`.
  *
  * Chunks are raw `application/octet-stream` bytes sliced from the blob, never
  * JSON or base64, so a large file costs one chunk of memory. The host must
@@ -7,6 +7,11 @@
  * host really is, and the upload resumes there instead of restarting. A
  * refused chunk (network error, 503) is retried with backoff; a 429 waits
  * the host's `Retry-After` and does not count as a failed attempt.
+ *
+ * Small whole files (0 < size <= chunkSize, at most chunkSize bytes and
+ * batchMaxFiles files per batch) are packed into one
+ * `PUT /api/app/upload/<id>/batch?files=…` request; the host skips files
+ * that are already complete, so a lost response is retried safely.
  */
 
 import { waitForRemoteSession } from "@/lib/remoteRuntime";
@@ -15,6 +20,9 @@ import type { UploadPlan } from "./uploadPlan";
 
 /** 250 ms … 3 s; six attempts in all. */
 export const RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 3000] as const;
+
+/** How many stalled batch 409s (no progress) are retried before giving up. */
+const MAX_BATCH_STALLED = RETRY_DELAYS_MS.length;
 
 /** Back-to-back `429`s one request may wait out: minutes, not forever. */
 const MAX_THROTTLED = 60;
@@ -110,8 +118,8 @@ export async function runUpload(
         });
         if (response.status === 429) {
           // The host's transfer budget is full, not failing: wait as long as
-          // it says, without spending an attempt. A folder of small files
-          // needs one request each and meets this budget routinely.
+          // it says, without spending an attempt. Batches keep a folder
+          // of small files under the budget.
           throttled += 1;
           await sleep(retryAfterMs(response));
           continue;
@@ -155,18 +163,32 @@ export async function runUpload(
     const begun = (await begin.json()) as {
       uploadId: string;
       chunkSize: number;
+      batchMaxFiles?: number;
     };
     uploadId = begun.uploadId;
+    const id = uploadId;
     const chunkSize = Math.max(1, begun.chunkSize);
+    // Batching is used only when the host declares it, so a page cached
+    // from an older host still works.
+    const batchMaxFiles =
+      typeof begun.batchMaxFiles === "number" ? begun.batchMaxFiles : null;
 
-    for (let index = 0; index < plan.files.length; index += 1) {
+    // A file is done once its acknowledged count reaches its size.
+    const acknowledge = (index: number, received: number) => {
+      done += received - acknowledged[index];
+      acknowledged[index] = received;
+      report();
+    };
+
+    // Sends the chunk PUTs of one file (size > chunkSize).
+    const sendFileChunks = async (index: number) => {
       const file = plan.files[index];
       let offset = 0;
       while (offset < file.size) {
         checkCancel();
         const chunk = file.blob.slice(offset, offset + chunkSize);
         const response = await withRetry(
-          `/api/app/upload/${encodeURIComponent(uploadId)}?file=${index}&offset=${offset}`,
+          `/api/app/upload/${encodeURIComponent(id)}?file=${index}&offset=${offset}`,
           {
             method: "PUT",
             headers: {
@@ -185,10 +207,8 @@ export async function runUpload(
           if (typeof received !== "number" || received < 0) {
             throw new Error("The host did not say where to resume.");
           }
+          acknowledge(index, received);
           offset = received;
-          done += received - acknowledged[index];
-          acknowledged[index] = received;
-          report();
           continue;
         }
         if (!response.ok) {
@@ -196,11 +216,127 @@ export async function runUpload(
         }
         const body = (await response.json()) as { received: number };
         const received = Math.min(body.received, file.size);
-        done += received - acknowledged[index];
-        acknowledged[index] = received;
+        acknowledge(index, received);
         offset = received;
-        report();
       }
+    };
+
+    // Sends the batch PUT for the given file indices (strictly ascending,
+    // the files still at offset 0). A 409 or a lost response lists what
+    // the host already has; only the files still at 0 are resent.
+    const sendBatch = async (indices: number[]) => {
+      let current = indices.filter((index) => acknowledged[index] === 0);
+      let stalled = 0;
+      while (current.length > 0) {
+        const url = `/api/app/upload/${encodeURIComponent(id)}/batch?files=${current.join(",")}`;
+        const body = new Blob(current.map((index) => plan.files[index].blob));
+        const response = await withRetry(
+          url,
+          {
+            method: "PUT",
+            headers: {
+              ...baseHeaders,
+              "Content-Type": "application/octet-stream",
+            },
+            body,
+          },
+        );
+        if (response.status === 409) {
+          // The host is at a different offset; resume from its list.
+          const result = (await response.json().catch(() => null)) as {
+            files?: { index: number; received: number }[];
+          } | null;
+          for (const file of result?.files ?? []) {
+            if (typeof file.index === "number" && typeof file.received === "number") {
+              acknowledge(file.index, file.received);
+            }
+          }
+          const stillPending = current.filter((index) => acknowledged[index] === 0);
+          if (stillPending.length === current.length) {
+            // The host made no progress on this batch: it may still be
+            // writing these files from an earlier request. Back off
+            // before resending, and give up after a bounded number of
+            // stalled tries.
+            stalled += 1;
+            if (stalled > MAX_BATCH_STALLED) {
+              throw new Error("The host kept refusing the batch without progress.");
+            }
+            await sleep(
+              RETRY_DELAYS_MS[Math.min(stalled - 1, RETRY_DELAYS_MS.length - 1)],
+            );
+          }
+          current = stillPending;
+          continue;
+        }
+        if (!response.ok) {
+          // A partial batch (500) lists the files that completed;
+          // acknowledge them, then fail with a readable message.
+          // The body is read once (text, then JSON.parse) so a
+          // plain-text error (413) keeps its message.
+          const text = await response.text().catch(() => "");
+          let result: { files?: { index: number; received: number }[] } | null = null;
+          if (text.trim().startsWith("{")) {
+            try {
+              result = JSON.parse(text) as { files?: { index: number; received: number }[] };
+            } catch {
+              result = null;
+            }
+          }
+          if (result && Array.isArray(result.files)) {
+            for (const file of result.files) {
+              if (typeof file.index === "number" && typeof file.received === "number") {
+                acknowledge(file.index, file.received);
+              }
+            }
+            throw new Error("The batch failed partway (500).");
+          }
+          throw new Error(text.trim() || `The upload failed. (${response.status})`);
+        }
+        const result = (await response.json()) as {
+          files: { index: number; received: number }[];
+        };
+        for (const file of result.files) {
+          acknowledge(file.index, file.received);
+        }
+        current = current.filter((index) => acknowledged[index] === 0);
+      }
+    };
+
+    if (batchMaxFiles === null) {
+      // An older host: one PUT per file, as before.
+      for (let index = 0; index < plan.files.length; index += 1) {
+        const file = plan.files[index];
+        if (file.size === 0) continue;
+        await sendFileChunks(index);
+      }
+    } else {
+      // Pack the small files (0 < size <= chunkSize) into batches of at
+      // most chunkSize bytes and batchMaxFiles files.
+      const pending: number[] = [];
+      let pendingBytes = 0;
+      const flushPending = async () => {
+        if (pending.length > 0) {
+          await sendBatch(pending);
+          pending.length = 0;
+          pendingBytes = 0;
+        }
+      };
+      for (let index = 0; index < plan.files.length; index += 1) {
+        const file = plan.files[index];
+        if (file.size === 0) continue;
+        if (file.size > chunkSize) {
+          // A large file flushes the current batch, then is chunked.
+          await flushPending();
+          await sendFileChunks(index);
+          continue;
+        }
+        if (pending.length >= batchMaxFiles || pendingBytes + file.size > chunkSize) {
+          await flushPending();
+        }
+        pending.push(index);
+        pendingBytes += file.size;
+      }
+      await flushPending();
     }
 
     const finish = await withRetry(
