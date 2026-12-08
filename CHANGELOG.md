@@ -76,6 +76,9 @@ code-signed; see the release notes for how to open them.
 - Live Server serves a folder on a predictable port: the base port from
   Settings → General → Live Server (5500 by default), or the next free one
   after it, instead of a random port.
+- The file explorer's context menu has **Duplicate**: it copies a file or
+  folder beside itself as `name copy.ext` (then `name copy 2.ext`), on the
+  desktop and in `/app`.
 
 ### Look
 

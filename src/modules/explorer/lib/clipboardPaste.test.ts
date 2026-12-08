@@ -152,6 +152,22 @@ describe("pasteClipboardFiles", () => {
     expect(toast.error).toHaveBeenCalledOnce();
   });
 
+  it("duplicates the given paths without reading the clipboard", async () => {
+    invoke.mockResolvedValueOnce({ created: ["/repo/a copy.txt"], failed: [] });
+    const opts = options();
+    expect(await pasteClipboardFiles("/repo", opts, ["/repo/a.txt"])).toEqual([
+      "/repo/a copy.txt",
+    ]);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith("fs_copy", {
+      sources: ["/repo/a.txt"],
+      destDir: "/repo",
+      root: "/repo",
+      workspace: { kind: "wsl", distro: "Ubuntu" },
+      renameOnConflict: true,
+    });
+  });
+
   it("distinguishes a busy clipboard from an empty clipboard", async () => {
     invoke.mockRejectedValueOnce("clipboard is busy");
     const opts = options();

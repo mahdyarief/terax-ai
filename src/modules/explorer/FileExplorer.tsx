@@ -560,18 +560,22 @@ export const FileExplorer = memo(
     }, [dropTargetDir, rootPath, tree.expanded, tree.expand]);
 
     const pasteInto = useCallback(
-      async (destDir: string) => {
+      async (destDir: string, sources?: string[]) => {
         if (!rootPath || pasteBusyRef.current) return;
         pasteBusyRef.current = true;
         const scope = pasteScopeRef.current;
         const isCurrent = () => pasteScopeRef.current === scope;
         try {
-          const paths = await pasteClipboardFiles(destDir, {
-            root: rootPath,
-            workspace,
-            isCurrent,
-            refresh: (path) => tree.refresh(path, true),
-          });
+          const paths = await pasteClipboardFiles(
+            destDir,
+            {
+              root: rootPath,
+              workspace,
+              isCurrent,
+              refresh: (path) => tree.refresh(path, true),
+            },
+            sources,
+          );
           if (isCurrent() && paths.length > 0)
             setPastedSelection({ scope, paths });
         } finally {
@@ -1345,6 +1349,16 @@ export const FileExplorer = memo(
                   >
                     Rename
                     <ContextMenuShortcut>{RENAME_KEY}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    className={COMPACT_ITEM}
+                    onSelect={() =>
+                      void pasteInto(parentOf(menuTarget.path, rootPath), [
+                        menuTarget.path,
+                      ])
+                    }
+                  >
+                    Duplicate
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}

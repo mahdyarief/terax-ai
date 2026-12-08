@@ -45,13 +45,15 @@ export function reportCopyFailures(result: CopyResult): void {
   });
 }
 
+// Given `given`, copies those paths (Duplicate) instead of the OS clipboard's.
 export async function pasteClipboardFiles(
   destDir: string,
   { root, workspace, isCurrent, refresh }: PasteOptions,
+  given?: string[],
 ): Promise<string[]> {
   let copyStarted = false;
   try {
-    const sources = await invoke<string[]>("fs_clipboard_paths");
+    const sources = given ?? (await invoke<string[]>("fs_clipboard_paths"));
     if (!isCurrent()) return [];
     if (sources.length === 0) {
       toast.message("No files on the clipboard");
@@ -70,7 +72,7 @@ export async function pasteClipboardFiles(
     const refreshed = await refresh(destDir);
     return refreshed && isCurrent() ? result.created : [];
   } catch (err) {
-    toast.error(`Paste failed: ${String(err)}`);
+    toast.error(`${given ? "Duplicate" : "Paste"} failed: ${String(err)}`);
     if (copyStarted && isCurrent()) await refresh(destDir);
     return [];
   }
