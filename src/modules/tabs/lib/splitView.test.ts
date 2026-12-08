@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   clampSplitRatio,
   planSplitRight,
+  recentTabIn,
   reconcileSecondary,
   SPLIT_DEFAULT,
   SPLIT_MAX,
   SPLIT_MIN,
   slotOf,
   slotStyle,
+  withSecondary,
 } from "./splitView";
 import type { Tab } from "./useTabs";
 
@@ -94,5 +96,30 @@ describe("slots", () => {
     expect(clampSplitRatio(0.95)).toBe(SPLIT_MAX);
     expect(clampSplitRatio(0.4)).toBe(0.4);
     expect(clampSplitRatio(Number.NaN)).toBe(SPLIT_DEFAULT);
+  });
+});
+
+describe("split per space", () => {
+  it("keeps each space's right-hand tab apart", () => {
+    let map = withSecondary({}, "a", 2);
+    map = withSecondary(map, "b", 7);
+    expect(map).toEqual({ a: 2, b: 7 });
+    expect(withSecondary(map, "a", null)).toEqual({ b: 7 });
+    expect(withSecondary(map, "c", null)).toBe(map);
+  });
+
+  it("goes back to the space's most recently used tab", () => {
+    // The split's left tab (1) was used after its right tab (2).
+    expect(recentTabIn([1, 2, 3], [9, 1, 2])).toBe(1);
+    expect(recentTabIn([1, 2, 3], [9])).toBe(3);
+  });
+
+  it("shows the split again once the left tab is active again", () => {
+    const tabs = [term(1, "a"), term(2, "a"), term(5, "b")];
+    const map: Record<string, number> = { a: 2 };
+    expect(reconcileSecondary(tabs, 5, map.b ?? null)).toBeNull();
+    expect(
+      reconcileSecondary(tabs, recentTabIn([1, 2], [5, 1, 2]), map.a),
+    ).toBe(2);
   });
 });
