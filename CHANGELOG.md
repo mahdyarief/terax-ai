@@ -73,6 +73,9 @@ code-signed; see the release notes for how to open them.
   app such as Claude Code). The host keeps sent output until the page
   confirms it, and the page asks for it again after a lost response.
 - The agent launcher starts with 1 instance instead of 2.
+- Live Server serves a folder on a predictable port: the base port from
+  Settings → General → Live Server (5500 by default), or the next free one
+  after it, instead of a random port.
 
 ### Look
 

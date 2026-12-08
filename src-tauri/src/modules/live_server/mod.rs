@@ -45,6 +45,8 @@ const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const RELOAD_WAIT: Duration = Duration::from_secs(25);
 /// Changes closer together than this reload the page once.
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Ports tried from the user's base port before falling back to any free one.
+const PORT_TRIES: u16 = 20;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +111,19 @@ struct Site {
     version: watch::Receiver<u64>,
 }
 
+/// The first port from `base` (up to `PORT_TRIES` of them) that is free.
+async fn bind_from(address: IpAddr, base: u16) -> Option<tokio::net::TcpListener> {
+    for port in (base..=u16::MAX).take(PORT_TRIES as usize) {
+        if port == 0 {
+            continue;
+        }
+        if let Ok(listener) = tokio::net::TcpListener::bind(SocketAddr::new(address, port)).await {
+            return Some(listener);
+        }
+    }
+    None
+}
+
 /// Serves `path` (a folder, or the folder of a file) and returns the server.
 /// A folder already served in the same way is returned as it is.
 #[tauri::command]
@@ -117,6 +132,7 @@ pub async fn live_server_start(
     path: String,
     workspace: Option<WorkspaceEnv>,
     lan: Option<bool>,
+    base_port: Option<u16>,
 ) -> Result<LiveServerInfo, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let lan = lan.unwrap_or(false);
@@ -152,11 +168,16 @@ pub async fn live_server_start(
     } else {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     };
+    // The old port when sharing changes, else the first free one from the
+    // base port, so a served folder keeps a predictable address.
     let reused = match reuse_port {
         Some(port) => tokio::net::TcpListener::bind(SocketAddr::new(address, port))
             .await
             .ok(),
-        None => None,
+        None => match base_port {
+            Some(base) => bind_from(address, base).await,
+            None => None,
+        },
     };
     let listener = match reused {
         Some(listener) => listener,
@@ -602,6 +623,23 @@ mod tests {
         let mut out = String::new();
         stream.read_to_string(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn a_server_takes_the_first_free_port_from_the_base_port() {
+        tauri::async_runtime::block_on(async {
+            let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
+            // Any free port as the base, then hold it: the next one is used.
+            let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = held.local_addr().unwrap().port();
+            let free = bind_from(address, base).await.unwrap();
+            let port = free.local_addr().unwrap().port();
+            assert!(port > base && port < base + PORT_TRIES, "{base} -> {port}");
+            drop(free);
+            drop(held);
+            let first = bind_from(address, base).await.unwrap();
+            assert_eq!(first.local_addr().unwrap().port(), base);
+        });
     }
 
     #[test]

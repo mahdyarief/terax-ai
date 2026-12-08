@@ -165,6 +165,8 @@ export type Preferences = {
   vimMode: boolean;
   editorWordWrap: boolean;
   editorWordWrapColumn: number;
+  /** Live Server tries this port first, then the next ones. */
+  liveServerBasePort: number;
   showHidden: boolean;
   explorerGitDecorations: boolean;
   /** The status bar shows the repository's branch, sync counts and changes. */
@@ -269,6 +271,7 @@ const KEY_RECENT_MODELS = "recentModelIds";
 const KEY_VIM_MODE = "vimMode";
 const KEY_EDITOR_WORD_WRAP = "editorWordWrap";
 const KEY_EDITOR_WORD_WRAP_COLUMN = "editorWordWrapColumn";
+const KEY_LIVE_SERVER_BASE_PORT = "liveServerBasePort";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
@@ -325,6 +328,10 @@ export const EDITOR_WORD_WRAP_COLUMN_DEFAULT = 80;
 export const EDITOR_WORD_WRAP_COLUMN_MIN = 20;
 export const EDITOR_WORD_WRAP_COLUMN_MAX = 500;
 
+export const LIVE_SERVER_BASE_PORT_DEFAULT = 5500;
+export const LIVE_SERVER_BASE_PORT_MIN = 1024;
+export const LIVE_SERVER_BASE_PORT_MAX = 65535;
+
 const TERMINAL_SCROLLBACK_DEFAULT = 2000;
 const TERMINAL_SCROLLBACK_MIN = 200;
 const TERMINAL_SCROLLBACK_MAX = 50_000;
@@ -372,6 +379,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   vimMode: false,
   editorWordWrap: true,
   editorWordWrapColumn: EDITOR_WORD_WRAP_COLUMN_DEFAULT,
+  liveServerBasePort: LIVE_SERVER_BASE_PORT_DEFAULT,
   showHidden: false,
   explorerGitDecorations: true,
   statusBarGitBranch: true,
@@ -540,6 +548,10 @@ export async function loadPreferences(): Promise<Preferences> {
     editorWordWrapColumn: clampEditorWordWrapColumn(
       get<number>(KEY_EDITOR_WORD_WRAP_COLUMN) ??
         DEFAULT_PREFERENCES.editorWordWrapColumn,
+    ),
+    liveServerBasePort: clampLiveServerBasePort(
+      get<number>(KEY_LIVE_SERVER_BASE_PORT) ??
+        DEFAULT_PREFERENCES.liveServerBasePort,
     ),
     showHidden:
       get<boolean>(KEY_SHOW_HIDDEN) ??
@@ -849,6 +861,18 @@ export async function setEditorWordWrapColumn(value: number): Promise<void> {
   );
 }
 
+export function clampLiveServerBasePort(value: number): number {
+  if (!Number.isFinite(value)) return LIVE_SERVER_BASE_PORT_DEFAULT;
+  return Math.min(
+    LIVE_SERVER_BASE_PORT_MAX,
+    Math.max(LIVE_SERVER_BASE_PORT_MIN, Math.round(value)),
+  );
+}
+
+export async function setLiveServerBasePort(value: number): Promise<void> {
+  await writePref(KEY_LIVE_SERVER_BASE_PORT, clampLiveServerBasePort(value));
+}
+
 export async function setShowHidden(value: boolean): Promise<void> {
   await writePref(KEY_SHOW_HIDDEN, value);
 }
@@ -1080,6 +1104,7 @@ export async function onPreferencesChange(
     [KEY_VIM_MODE]: "vimMode",
     [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
     [KEY_EDITOR_WORD_WRAP_COLUMN]: "editorWordWrapColumn",
+    [KEY_LIVE_SERVER_BASE_PORT]: "liveServerBasePort",
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
     [KEY_STATUS_BAR_GIT_BRANCH]: "statusBarGitBranch",
