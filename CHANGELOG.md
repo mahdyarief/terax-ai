@@ -88,6 +88,10 @@ code-signed; see the release notes for how to open them.
 
 ### Fixes
 
+- Typing in `/app` no longer waits for the host's GTK main thread: each
+  command read the relay page's address through it, so any stall there held
+  every keystroke ("Typing is not reaching the terminal"). The address is now
+  read once when the relay loads.
 - An `/app` tab whose session another tab took over shows only that notice,
   without a "could not process output" toast for each of its terminals.
 - A terminal in a browser (`/app` and `/monitor`) no longer flashes black

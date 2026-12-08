@@ -3,7 +3,7 @@ title: A closing space window only drops its views in the Destroyed hook; its sp
 author: Mahdy
 date: 2026-12-04
 branch: dydev
-cost: { minutes: 416, tokens: 3125437 }
+cost: { minutes: 457, tokens: 3309528 }
 id: l-10e564d4
 scope: repo
 status: active
@@ -29,6 +29,8 @@ A 429 from the transfer limiter carries `Retry-After` (whole seconds until the o
 - The page asks for a resend with a "resume" entry in a poll or ack request: the pty id with bit 31 set (`RESUME_FLAG`) and the offset it has. It sends one after a poll that failed on the network (its answer may be lost), and when a data frame skips ahead of what it has.
 - Native accepts a resume only at the acknowledged offset or at a sent chunk's end, and then sends the chunks after it again.
 - Rebuilding from the replay log (`pty_resync`) is now only the fallback, for when native refused the resume. The page decides that a resume was refused only from a poll issued after native confirmed it (`resumedFrom` poll sequence), because an older response may still carry frames past the gap.
+- The `/app` invoke path read `webview.url()` of the relay on every command, keystrokes included. In tauri-runtime-wry 2.12 `url()` is a `webview_getter!` round trip through the event loop, so every browser command waited for the host's GTK main thread. On the headless host that thread also runs the main window under Xvfb with software rendering. The relay always loads `remote-relay.html`, so its URL is now read once when the first relay loads and reused.
+- Found while chasing "Typing is not reaching the terminal" with HTTPS through `tailscale serve`, where the six-connection limit does not apply and the host log was clean. Not proven to be the cause at the time of the fix: a main-thread sampler was idle while it ran.
 
 ## Tried and ruled out
 - Rescuing the closing window's shells into main: deleted, see the learning "A window only views shells: closing or reloading it drops the view, the shells run on, and the store says where each space shows".
@@ -46,3 +48,7 @@ In the code: `RateLimiter::admit_at` in `src-tauri/src/modules/web_remote/app/au
 - Resume entries are split from acks when the request is decoded (`StreamRequest.resumes`). A pty id at or above 2^31 cannot be encoded; `ptyWire.ts` refuses it.
 
 In the code: `OutputQueue::resume` (`pty/queue.rs`), `OutputCredit::rewind` (`pty/output.rs`), `RESUME_FLAG` and `decode_request` (`pty/wire.rs`), `apply_resumes` (`pty/hub.rs`), and `resume`/`gap`/`resumedFrom` in `PtyOutputHub.ts`. Tests: `a_response_lost_in_transit_is_sent_again_from_the_resume_offset`, `sent_bytes_stay_until_acknowledged_so_a_lost_response_is_sent_again`, and the "asks native to resend …" tests.
+- Other `Webview`/`Window` getters (`bounds`, `position`, `size`, `is_visible`…) round-trip the main thread the same way. Keep them off any per-request or per-keystroke path.
+- The cached URL feeds Tauri's local-URL capability check. That is only safe because nothing ever navigates a relay away from `remote-relay.html`.
+
+In the code: `RELAY_URL` and `AppRelayHost::{open_relay, invoke}` in `src-tauri/src/modules/web_remote/app/sessions.rs`.

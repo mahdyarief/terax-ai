@@ -17,7 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -132,6 +132,11 @@ pub trait RelayHost: Send + Sync {
 
 pub struct AppRelayHost(pub tauri::AppHandle);
 
+/// The page every relay loads, read once from the first relay that loaded it.
+/// `Webview::url` waits for the GTK main thread, so reading it on every invoke
+/// held each keystroke behind any main-thread stall.
+static RELAY_URL: OnceLock<tauri::Url> = OnceLock::new();
+
 impl RelayHost for AppRelayHost {
     fn open_relay<'a>(
         &'a self,
@@ -168,9 +173,11 @@ impl RelayHost for AppRelayHost {
             };
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                let url = wv.url().map(|u| u.to_string()).unwrap_or_default();
-                if url.contains("remote-relay.html") {
-                    break;
+                if let Ok(url) = wv.url() {
+                    if url.as_str().contains("remote-relay.html") {
+                        let _ = RELAY_URL.set(url);
+                        break;
+                    }
                 }
                 if Instant::now() >= deadline {
                     return Err(format!("timeout waiting for {label} to load remote-relay.html"));
@@ -221,7 +228,10 @@ impl RelayHost for AppRelayHost {
                 .get_webview_window(label)
                 .ok_or_else(|| format!("relay window {label} not found"))?;
             let webview = webview.as_ref().clone();
-            let url = webview.url().map_err(|e| e.to_string())?;
+            let url = match RELAY_URL.get() {
+                Some(url) => url.clone(),
+                None => webview.url().map_err(|e| e.to_string())?,
+            };
             let (tx, rx) = oneshot::channel();
             let tx = Mutex::new(Some(tx));
             let invoke_body = match body {
