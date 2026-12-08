@@ -6,6 +6,26 @@ describe("describeSpaceHost", () => {
 
   it("names a browser session after its paired device", () => {
     expect(describeSpaceHost("remote-e43a21f3952740c9", devices)).toBe("on Poco");
+    expect(
+      describeSpaceHost("remote-e43a21f3952740c9-0a1b2c3d", devices, "main"),
+    ).toBe("on Poco");
+  });
+
+  it("names another tab of this page's own browser as such", () => {
+    expect(
+      describeSpaceHost(
+        "remote-e43a21f3952740c9-0a1b2c3d",
+        devices,
+        "remote-e43a21f3952740c9-99999999",
+      ),
+    ).toBe("in another tab on this browser");
+    expect(
+      describeSpaceHost(
+        "remote-e43a21f3952740c9-0a1b2c3d",
+        devices,
+        "remote-ffff-99999999",
+      ),
+    ).toBe("on Poco");
   });
 
   it("falls back when the device is unknown or the list did not load", () => {

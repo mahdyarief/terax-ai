@@ -294,14 +294,19 @@ pub fn close_every_shell(state: &PtyState) -> usize {
     count
 }
 
-/// Ends every shell `label` holds: Terax quitting, or a revoked device on a
-/// headless host, where nobody at the machine could close them.
+/// Ends every shell `label` holds (Terax quitting).
 pub(crate) fn close_shells_of(state: &PtyState, label: &str) -> usize {
+    close_shells_where(state, |host| host == label)
+}
+
+/// Ends every shell whose window label matches: a revoked device on a
+/// headless host, where nobody at the machine could close them.
+pub(crate) fn close_shells_where(state: &PtyState, matches: impl Fn(&str) -> bool) -> usize {
     let owned: Vec<(u32, Arc<Session>)> = {
         let mut sessions = state.sessions.write().unwrap();
         let ids: Vec<u32> = sessions
             .iter()
-            .filter(|(_, session)| &*session.host() == label)
+            .filter(|(_, session)| matches(&session.host()))
             .map(|(id, _)| *id)
             .collect();
         ids.into_iter()
@@ -1072,6 +1077,22 @@ mod tests {
         });
         assert!(state.sessions.read().unwrap().contains_key(&2));
         let _ = cleanup_webview(&state, "main", CleanupReason::AppShutdown);
+    }
+
+    #[test]
+    fn closing_by_match_ends_every_tab_of_one_device_only() {
+        let state = Arc::new(PtyState::default());
+        let _a = open(&state, 1, "remote-aa-00000001");
+        let _b = open(&state, 2, "remote-aa-00000002");
+        let _other = open(&state, 3, "remote-aab-00000001");
+        let is_aa = |h: &str| h == "remote-aa" || h.starts_with("remote-aa-");
+        assert_eq!(close_shells_where(&state, is_aa), 2);
+        wait_for("both tabs' shells to go", || {
+            let sessions = state.sessions.read().unwrap();
+            !sessions.contains_key(&1) && !sessions.contains_key(&2)
+        });
+        assert!(state.sessions.read().unwrap().contains_key(&3));
+        let _ = cleanup_webview(&state, "remote-aab-00000001", CleanupReason::AppShutdown);
     }
 
 }

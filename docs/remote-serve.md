@@ -83,6 +83,13 @@ After pairing, two pages share the host:
 - `/app/` is the whole workspace in the browser: spaces, terminals, the file
   explorer, the editor, source control and AI. It needs the `app` grant, which
   lets the device run anything the signed-in user can.
+  Each `/app` tab of a browser is its own session with its own spaces: a
+  reload keeps the tab's spaces, and a new or duplicated tab is a new tab. A
+  browser may keep 2 `/app` tabs open over plain HTTP and 3 over HTTPS, and
+  the host serves 3 `/app` tabs in all; one more tab says which limit it hit
+  and offers **Reload**. A tab closed less than 60 s ago gives its place to a
+  new one. A space shows in one tab at a time: **Bring here** moves it, and
+  the tab that showed it lets it go.
 
 Settings -> Remote shows each paired device with a **Type**, **Tabs** and
 **App** switch and a **Revoke** button; a revoke ends that device's browser
@@ -94,14 +101,14 @@ back.
 
 Nothing. A page only views shells; they belong to the Terax process and run
 until you close their tab or quit Terax. The store records which window shows
-each space (`remote-<device>` for a browser), and every window renders what
-the store says and views those shells. A reload is a new view of the same
-spaces: the page gets each terminal's history and its live output with no
-gap. When a page is gone for good (a closed tab, or a sleeping laptop after
-the 60 s grace), its spaces go back to main with their shells still running,
-so the monitor lists them and any device can bring one over. The one
+each space (`remote-<device>-<tab>` for a browser tab), and every window
+renders what the store says and views those shells. A reload is a new view of
+the same spaces: the page gets each terminal's history and its live output
+with no gap. When a page is gone for good (a closed tab, or a sleeping laptop
+after the 60 s grace), its spaces go back to main with their shells still
+running, so the monitor lists them and any device can bring one over. The one
 exception is a revoked `app` grant on a headless host, where nobody at the
-machine could close them: that device's shells are closed.
+machine could close them: the shells of every tab of that device are closed.
 
 ## Quick start on a fresh VPS
 

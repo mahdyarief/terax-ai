@@ -114,6 +114,49 @@ describe("runUpload", () => {
     expect(sleeps).toEqual([250]);
   });
 
+  it("waits out a 429 for its Retry-After without spending an attempt", async () => {
+    const records: Recorded[] = [];
+    const host = acceptingHost(records);
+    let refusals = 0;
+    const busy = async (input: RequestInfo | URL, init?: RequestInit) => {
+      // More 429s than there are attempts: none may count as a failure.
+      if (init?.method === "PUT" && refusals < 8) {
+        refusals += 1;
+        return new Response("slow down", {
+          status: 429,
+          headers: { "Retry-After": "3" },
+        });
+      }
+      return host(input, init);
+    };
+    const sleeps: number[] = [];
+    await runUpload(planOf([MiB]), "/dest", {
+      fetch: busy as typeof fetch,
+      sessionId: "s1",
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(records.filter((record) => record.method === "PUT")).toHaveLength(1);
+    expect(sleeps).toEqual(Array(8).fill(3000));
+  });
+
+  it("gives up when the host never stops answering 429", async () => {
+    const records: Recorded[] = [];
+    const host = acceptingHost(records);
+    const busy = async (input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "PUT"
+        ? new Response("slow down", { status: 429 })
+        : host(input, init);
+    await expect(
+      runUpload(planOf([MiB]), "/dest", {
+        fetch: busy as typeof fetch,
+        sessionId: "s1",
+        sleep: async () => {},
+      }),
+    ).rejects.toThrow("The host stayed busy");
+  });
+
   it("resumes from the offset the host reports after a 409", async () => {
     const puts: string[] = [];
     const host = async (input: RequestInfo | URL, init?: RequestInit) => {

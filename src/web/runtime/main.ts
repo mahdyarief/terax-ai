@@ -6,9 +6,16 @@ import {
 } from "./internals";
 import { installSocketTransport } from "../transport/install";
 import { createSessionRecovery, watchSchemeFetch } from "./sessionRecovery";
+import {
+  answerClaims,
+  checkStoredTab,
+  TAB_CHANNEL,
+  TAB_STORAGE_KEY,
+  type TabChannel,
+} from "./tabIdentity";
 
 const BANNER_ID = "terax-remote-reconnect-banner";
-const SUPERSEDED_ID = "terax-remote-superseded";
+const NOTICE_ID = "terax-remote-notice";
 
 let currentSession: RemoteSessionState = { id: "", label: "remote-0" };
 let resolveSession!: (s: RemoteSessionState) => void;
@@ -96,13 +103,13 @@ function setReconnectBanner(visible: boolean): void {
   document.body.appendChild(banner);
 }
 
-/** Another tab of this device opened the app and took over its session. */
-function showSupersededNotice(): void {
+/** A blocking notice: this page cannot use Terax until it reloads. */
+function showNotice(text: string, action: string): void {
   if (typeof document === "undefined" || !document.body) return;
   setReconnectBanner(false);
-  if (document.getElementById(SUPERSEDED_ID)) return;
+  if (document.getElementById(NOTICE_ID)) return;
   const overlay = document.createElement("div");
-  overlay.id = SUPERSEDED_ID;
+  overlay.id = NOTICE_ID;
   Object.assign(overlay.style, {
     position: "fixed",
     inset: "0",
@@ -118,10 +125,11 @@ function showSupersededNotice(): void {
     fontSize: "14px",
   });
   const message = document.createElement("p");
-  message.textContent = "Terax was opened in another tab on this device.";
+  message.textContent = text;
+  Object.assign(message.style, { maxWidth: "32em", textAlign: "center" });
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Use it here";
+  button.textContent = action;
   Object.assign(button.style, {
     padding: "6px 14px",
     borderRadius: "6px",
@@ -133,7 +141,26 @@ function showSupersededNotice(): void {
   });
   button.addEventListener("click", () => window.location.reload());
   overlay.append(message, button);
+  // This page's terminal streams are gone too; their "could not process
+  // output" toasts would sit above the overlay and say nothing new.
+  const hideToasts = document.createElement("style");
+  hideToasts.textContent = "[data-sonner-toaster]{display:none!important}";
+  document.head.append(hideToasts);
   document.body.appendChild(overlay);
+}
+
+function openTabChannel(): TabChannel | null {
+  return typeof BroadcastChannel === "undefined"
+    ? null
+    : new BroadcastChannel(TAB_CHANNEL);
+}
+
+function readStoredTab(): string | null {
+  try {
+    return sessionStorage.getItem(TAB_STORAGE_KEY);
+  } catch {
+    return null;
+  }
 }
 
 async function bootstrap(): Promise<void> {
@@ -143,6 +170,13 @@ async function bootstrap(): Promise<void> {
   // once per earlier page (tabs doubled on each trip to the monitor and
   // back). The new session replaces the old relay, which closes with them.
   // Reconnects within this page keep the session (EventSource retries).
+  // The tab id carries over a reload, so the new session keeps this tab's
+  // relay label and the spaces it shows; a duplicated tab gets its own.
+  const tabs = openTabChannel();
+  const tab = await checkStoredTab(readStoredTab(), tabs);
+  // Hold the id from now on, so a duplicate made while this page boots
+  // asks and gets its own.
+  if (tab) answerClaims(tabs, tab);
   const res = await fetchRetryingRateLimit(
     globalThis.fetch.bind(globalThis),
     "/api/app/session",
@@ -152,13 +186,23 @@ async function bootstrap(): Promise<void> {
         "X-Terax-Remote": "1",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify(tab ? { tab } : {}),
     },
   );
   if (!res.ok) {
+    const reason = (await res.text().catch(() => "")).trim();
+    showNotice(reason || `Terax refused this tab (${res.status}).`, "Reload");
     throw new Error(`Failed to open remote session: ${res.status}`);
   }
   const session = (await res.json()) as RemoteSessionState;
+  if (session.tab) {
+    try {
+      sessionStorage.setItem(TAB_STORAGE_KEY, session.tab);
+    } catch {
+      // Without storage a reload opens a new tab id; nothing else changes.
+    }
+    if (session.tab !== tab) answerClaims(tabs, session.tab);
+  }
   currentSession = session;
   tauriInternals.metadata.currentWindow.label = session.label;
   tauriInternals.metadata.currentWebview.label = session.label;
@@ -194,10 +238,14 @@ async function bootstrap(): Promise<void> {
     });
     source.addEventListener("superseded", () => {
       // Stop here: reconnecting would open a session and take it back.
-      // "Use it here" reloads, which opens a new session and takes over.
       source.close();
       recovery.stop();
-      showSupersededNotice();
+      // Another page with this tab's id took the session; it answers that
+      // id now, so a reload here opens a tab id of its own.
+      showNotice(
+        "Another tab took over this tab's Terax session. Reload to open Terax here again.",
+        "Reload",
+      );
       if (!opened) {
         opened = true;
         resolve();

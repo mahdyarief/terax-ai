@@ -550,11 +550,8 @@ pub(crate) async fn handle(deps: &Deps, request: Request<ReqBody>) -> Response<B
         Ok(caller) => caller,
         Err(response) => return *response,
     };
-    if !transfers.allow_request(&caller.id) {
-        return secure(text(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many transfer requests; slow down.",
-        ));
+    if let Err(response) = transfers.admit(&caller.id) {
+        return *response;
     }
     let path = request.uri().path().to_string();
     let method = request.method().clone();
@@ -819,7 +816,7 @@ mod http_tests {
     use super::super::transfers::Transfers;
     use super::*;
     use crate::modules::web_remote::app::sessions::{
-        InvokeRequestBody, InvokeResult, RelayHost, SessionManager,
+        InvokeRequestBody, InvokeResult, RelayHost, SessionManager, MAX_APP_TABS_HTTP,
     };
     use crate::modules::web_remote::devices::{DeviceStore, Grant, Pairing};
     use crate::modules::web_remote::http_rules::HostPolicy;
@@ -922,7 +919,7 @@ mod http_tests {
         ));
         let relay = Arc::new(SessionManager::new(Arc::new(FakeRelay)));
         let session = relay
-            .create_or_reuse(&info.id, None)
+            .create_or_reuse(&info.id, None, None, MAX_APP_TABS_HTTP)
             .await
             .unwrap()
             .id;

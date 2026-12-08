@@ -158,7 +158,10 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::watch;
 
-    use super::super::sessions::{InvokeRequestBody, InvokeResult, RelayHost, SessionManager};
+    use super::super::sessions::{
+        InvokeRequestBody, InvokeResult, RelayHost, SessionManager, MAX_APP_TABS_HTTP,
+        MAX_APP_TABS_HTTPS,
+    };
     use crate::modules::web_remote::devices::{DeviceStore, Grant, Pairing};
     use crate::modules::web_remote::http_rules::HostPolicy;
     use crate::modules::web_remote::server::{accept_loop, Assets, Deps, TabEvents};
@@ -247,7 +250,10 @@ mod tests {
             }
         ));
         let relay = Arc::new(SessionManager::new(Arc::new(DummyHost)));
-        let first = relay.create_or_reuse(&info.id, None).await.unwrap();
+        let first = relay
+            .create_or_reuse(&info.id, None, None, MAX_APP_TABS_HTTP)
+            .await
+            .unwrap();
 
         let (_stop_tx, stop_rx) = watch::channel(false);
         let deps = Deps {
@@ -285,7 +291,21 @@ Cookie: terax_remote={token}
         let opened = read_for(&mut live, "200 OK").await;
         assert!(opened.contains("200 OK"), "{opened}");
 
-        relay.create_or_reuse(&info.id, None).await.unwrap();
+        // Another tab of the device runs beside this one.
+        relay
+            .create_or_reuse(&info.id, None, None, MAX_APP_TABS_HTTP)
+            .await
+            .unwrap();
+        relay.push_callback(&first.label, 10, serde_json::json!("still here"));
+        let still = read_for(&mut live, "still here").await;
+        assert!(still.contains("still here"), "{still}");
+        assert!(!still.contains("event: superseded"), "{still}");
+
+        // A second page with this tab's id takes its session over.
+        relay
+            .create_or_reuse(&info.id, Some(&first.tab), None, MAX_APP_TABS_HTTPS)
+            .await
+            .unwrap();
         let told = read_for(&mut live, "event: superseded").await;
         assert!(told.contains("event: superseded"), "{told}");
 
@@ -313,7 +333,10 @@ Cookie: terax_remote={token}
             }
         ));
         let relay = Arc::new(SessionManager::new(Arc::new(DummyHost)));
-        let sess = relay.create_or_reuse(&info.id, None).await.unwrap();
+        let sess = relay
+            .create_or_reuse(&info.id, None, None, MAX_APP_TABS_HTTP)
+            .await
+            .unwrap();
         relay.push_callback(&sess.label, 10, serde_json::json!({"n": 1}));
         relay.push_callback(&sess.label, 11, serde_json::json!({"n": 2}));
 

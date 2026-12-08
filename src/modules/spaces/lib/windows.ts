@@ -11,9 +11,16 @@ export function spaceIdFromWindowLabel(label: string): string | null {
   return id.length > 0 ? id : null;
 }
 
-/** Browser sessions of the full app use `remote-<device id>` windows. */
+/** Browser tabs of the full app use `remote-<device id>-<tab>` windows. */
 export function isRemoteWindowLabel(label: string): boolean {
   return label.startsWith("remote-");
+}
+
+/** The paired device a browser tab's window belongs to, or null. */
+export function relayDeviceId(label: string): string | null {
+  if (!isRemoteWindowLabel(label)) return null;
+  const device = label.slice("remote-".length).split("-")[0];
+  return device || null;
 }
 
 /**

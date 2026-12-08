@@ -42,6 +42,7 @@ import {
   isHomeWindow,
   isRemoteWindowLabel,
   isSpaceWindow,
+  relayDeviceId,
   visibleSpacesForWindow,
 } from "./lib/windows";
 import { accentFor } from "./lib/spaceColor";
@@ -143,14 +144,14 @@ export function SpaceSwitcher({
     setMoveAsk({
       id: space.id,
       name: space.name,
-      where: describeSpaceHost(host, []),
+      where: describeSpaceHost(host, [], windowLabel),
     });
     // The device's name, once known; the dialog shows a fallback meanwhile.
     void invoke<{ id: string; name: string }[]>("remote_devices_list")
       .then((devices) =>
         setMoveAsk((ask) =>
           ask?.id === space.id
-            ? { ...ask, where: describeSpaceHost(host, devices) }
+            ? { ...ask, where: describeSpaceHost(host, devices, windowLabel) }
             : ask,
         ),
       )
@@ -785,7 +786,9 @@ function SpaceRow({
                   ? "Bringing its tabs back…"
                   : !hostedHere
                     ? isRemoteWindowLabel(host)
-                      ? "Open on another device"
+                      ? relayDeviceId(host) === relayDeviceId(windowLabel)
+                        ? "Open in another tab"
+                        : "Open on another device"
                       : "Opened in a focus window"
                     : draggingTabFromOther
                       ? "Drop to move here"

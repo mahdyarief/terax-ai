@@ -5,7 +5,8 @@
  * JSON or base64, so a large file costs one chunk of memory. The host must
  * acknowledge each offset before the next chunk may go; a `409` says where the
  * host really is, and the upload resumes there instead of restarting. A
- * refused chunk (network error, 429, 503) is retried with backoff.
+ * refused chunk (network error, 503) is retried with backoff; a 429 waits
+ * the host's `Retry-After` and does not count as a failed attempt.
  */
 
 import { waitForRemoteSession } from "@/lib/remoteRuntime";
@@ -14,6 +15,16 @@ import type { UploadPlan } from "./uploadPlan";
 
 /** 250 ms … 3 s; six attempts in all. */
 export const RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 3000] as const;
+
+/** Back-to-back `429`s one request may wait out: minutes, not forever. */
+const MAX_THROTTLED = 60;
+
+/** The host's `Retry-After` in ms, 1 s when absent, at most 10 s. */
+export function retryAfterMs(response: Response): number {
+  const seconds = Number(response.headers.get("Retry-After"));
+  if (!Number.isFinite(seconds) || seconds <= 0) return 1000;
+  return Math.min(seconds, 10) * 1000;
+}
 
 export type UploadProgress = { done: number; total: number };
 
@@ -83,25 +94,36 @@ export async function runUpload(
     init: RequestInit,
   ): Promise<Response> {
     let lastError: unknown = new Error("Upload failed");
-    for (let attempt = 0; attempt < RETRY_DELAYS_MS.length; attempt += 1) {
+    let throttled = 0;
+    let backoff = false;
+    for (let attempt = 0; attempt < RETRY_DELAYS_MS.length; ) {
       checkCancel();
-      if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1]);
+      if (throttled > MAX_THROTTLED) {
+        throw new Error("The host stayed busy; try the upload again.");
+      }
+      if (backoff) await sleep(RETRY_DELAYS_MS[attempt - 1]);
+      backoff = false;
       try {
         const response = await request(url, {
           ...init,
           signal: options.signal ?? init.signal,
         });
-        if (response.status === 429 || response.status === 503) {
-          lastError = new Error(
-            `The host is busy (${response.status}); retrying.`,
-          );
+        if (response.status === 429) {
+          // The host's transfer budget is full, not failing: wait as long as
+          // it says, without spending an attempt. A folder of small files
+          // needs one request each and meets this budget routinely.
+          throttled += 1;
+          await sleep(retryAfterMs(response));
           continue;
         }
-        return response;
+        if (response.status !== 503) return response;
+        lastError = new Error("The host is busy (503); retrying.");
       } catch (error) {
         if (cancelled()) throw abortError();
         lastError = error;
       }
+      attempt += 1;
+      backoff = true;
     }
     throw lastError instanceof Error ? lastError : new Error("Upload failed");
   }

@@ -376,7 +376,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::watch;
 
-    use super::super::sessions::{InvokeRequestBody, InvokeResult, RelayHost, SessionManager};
+    use super::super::sessions::{
+        InvokeRequestBody, InvokeResult, RelayHost, SessionManager, MAX_APP_TABS_HTTP,
+    };
     use super::*;
     use crate::modules::web_remote::devices::{DeviceStore, Grant, Pairing};
     use crate::modules::web_remote::http_rules::HostPolicy;
@@ -474,7 +476,10 @@ mod tests {
             }
         ));
         let relay = Arc::new(SessionManager::new(Arc::new(DummyHost)));
-        let sess = relay.create_or_reuse(&info.id, None).await.unwrap();
+        let sess = relay
+            .create_or_reuse(&info.id, None, None, MAX_APP_TABS_HTTP)
+            .await
+            .unwrap();
         let mock = Arc::new(MockScheme {
             seen: Mutex::new(Vec::new()),
         });

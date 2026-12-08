@@ -100,6 +100,21 @@ impl RateLimiter {
         self.check_cmd_at(device_id, "", self.max, now).is_ok()
     }
 
+    /// Like `check`, but a refusal says how long until the window has room.
+    pub fn admit_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
+        if self.check_at(key, now) {
+            return Ok(());
+        }
+        let guard = self.buckets.lock().unwrap();
+        let oldest = guard
+            .get(key)
+            .and_then(|bucket| bucket.calls.front())
+            .map(|(at, _)| *at);
+        Err(oldest.map_or(Duration::ZERO, |at| {
+            RATE_WINDOW.saturating_sub(now.saturating_duration_since(at))
+        }))
+    }
+
     /// Records `cmd` against `key` if fewer than `max` calls fall in the last
     /// window. A refusal carries a report of what filled the window, the first
     /// time in that window only.
@@ -263,6 +278,19 @@ mod tests {
         assert!(limiter.check_at("dev-2", t0 + Duration::from_secs(1)));
         // After RATE_WINDOW elapses, dev-1 can invoke again.
         assert!(limiter.check_at("dev-1", t0 + RATE_WINDOW));
+    }
+
+    #[test]
+    fn a_refusal_says_when_the_oldest_call_leaves_the_window() {
+        let limiter = RateLimiter::with_limit(2);
+        let t0 = Instant::now();
+        assert_eq!(limiter.admit_at("d", t0), Ok(()));
+        assert_eq!(limiter.admit_at("d", t0 + Duration::from_secs(3)), Ok(()));
+        assert_eq!(
+            limiter.admit_at("d", t0 + Duration::from_secs(4)),
+            Err(RATE_WINDOW - Duration::from_secs(4))
+        );
+        assert_eq!(limiter.admit_at("d", t0 + RATE_WINDOW), Ok(()));
     }
 
     #[test]

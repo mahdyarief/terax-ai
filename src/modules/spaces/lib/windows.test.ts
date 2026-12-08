@@ -6,10 +6,26 @@ import {
   planLastShellExit,
   pickFallbackSpace,
   planOpenInWindow,
+  relayDeviceId,
   spaceIdFromWindowLabel,
   spaceWindowLabel,
   visibleSpacesForWindow,
 } from "./windows";
+
+describe("relayDeviceId", () => {
+  it("reads the device from a browser tab's label, with or without a tab", () => {
+    expect(relayDeviceId("remote-e43a21f3952740c9-0a1b2c3d")).toBe(
+      "e43a21f3952740c9",
+    );
+    expect(relayDeviceId("remote-e43a21f3952740c9")).toBe("e43a21f3952740c9");
+  });
+
+  it("is null for other windows", () => {
+    expect(relayDeviceId("main")).toBeNull();
+    expect(relayDeviceId("space-abc")).toBeNull();
+    expect(relayDeviceId("remote-")).toBeNull();
+  });
+});
 
 describe("space window labels", () => {
   it("round-trips a space id through its window label", () => {

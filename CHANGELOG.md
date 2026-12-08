@@ -61,6 +61,10 @@ code-signed; see the release notes for how to open them.
   the connection refused keystrokes. Keystrokes also get their own budget.
 - `/app` installs as an app, one per host ("Terax · <machine>"), from its
   HTTPS address; Settings → Remote keeps a list of other hosts to open.
+- One browser can keep several `/app` tabs open, each with its own spaces: 2
+  over plain HTTP, 3 over HTTPS. A reload keeps the tab's spaces, a duplicated
+  tab is a new one, and a revoke closes every tab of the device. A tab past
+  the limit says so instead of staying blank.
 
 ### Look
 
@@ -70,9 +74,15 @@ code-signed; see the release notes for how to open them.
 
 ### Fixes
 
+- An `/app` tab whose session another tab took over shows only that notice,
+  without a "could not process output" toast for each of its terminals.
 - A terminal in a browser (`/app` and `/monitor`) no longer flashes black
   while output streams: its WebGL canvas is composited normally instead of
   being sent desynchronized to the display.
+- Uploading a folder of many small files from `/app` no longer fails with
+  "The host is busy (429)": the host's refusal says when its transfer budget
+  has room (`Retry-After`), and the upload waits that long instead of
+  spending one of its six retries.
 - A PDF opens from a phone's browser: where the browser has no inline PDF
   viewer, the editor shows the file with an Open PDF action instead of the
   browser's blocked-content page.
