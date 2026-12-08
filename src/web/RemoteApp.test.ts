@@ -1,9 +1,11 @@
+import { SPACE_COLORS } from "@/modules/spaces/lib/spaceColor";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   attentionCount,
   filterGroups,
+  groupAccent,
   groupBySpace,
   needsCloseConfirm,
   newlyWaiting,
@@ -36,6 +38,17 @@ describe("groupBySpace", () => {
       ["web", [1, 3], "desktop"],
     ]);
     expect(groups[1]?.spaceId).toBe("c");
+  });
+});
+
+describe("groupAccent", () => {
+  it("uses the space's own colour, else a stable one from its key", () => {
+    const [colored] = groupBySpace([tab({ spaceId: "a", spaceColor: 3 })]);
+    expect(colored?.color).toBe(3);
+    expect(groupAccent(colored!)).toBe(SPACE_COLORS[3]);
+    const fallback = groupAccent({ key: "b" });
+    expect(SPACE_COLORS).toContain(fallback);
+    expect(groupAccent({ key: "b" })).toBe(fallback);
   });
 });
 

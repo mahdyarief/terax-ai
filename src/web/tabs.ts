@@ -14,6 +14,8 @@ export type RemoteTab = {
   spaceId?: string;
   workspace?: { key: string; label: string };
   spaceName?: string;
+  /** Index into the app's space palette, when the space has a colour. */
+  spaceColor?: number;
   cwd?: string;
   mode?: "terminal" | "blocks";
   panes?: RemotePane[];

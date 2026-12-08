@@ -26,6 +26,10 @@ pub fn build(loaded: &LoadedSpaces, live: &[LivePane]) -> Vec<RemoteTabEntry> {
         };
         let window = crate::modules::spaces::view_field(space).unwrap_or("main");
         let space_name = space.get("name").and_then(Value::as_str).map(str::to_string);
+        let space_color = space
+            .get("color")
+            .and_then(Value::as_u64)
+            .and_then(|color| u8::try_from(color).ok());
         let workspace = workspace_of(space);
         let Some(state) = loaded.states.get(space_id) else {
             continue;
@@ -38,6 +42,7 @@ pub fn build(loaded: &LoadedSpaces, live: &[LivePane]) -> Vec<RemoteTabEntry> {
                 tab,
                 space_id,
                 &space_name,
+                space_color,
                 &workspace,
                 &by_pty,
             ) else {
@@ -89,6 +94,7 @@ fn tab_of(
     tab: &Value,
     space_id: &str,
     space_name: &Option<String>,
+    space_color: Option<u8>,
     workspace: &Option<RemoteWorkspace>,
     live: &HashMap<u32, &LivePane>,
 ) -> Option<RemoteTab> {
@@ -113,6 +119,7 @@ fn tab_of(
             space_id: Some(space_id.to_string()),
             workspace: workspace.clone(),
             space_name: space_name.clone(),
+            space_color,
             cwd: None,
             mode: None,
             panes: Vec::new(),
@@ -180,6 +187,7 @@ fn tab_of(
         space_id: Some(space_id.to_string()),
         workspace: workspace.clone(),
         space_name: space_name.clone(),
+        space_color,
         cwd: first_cwd,
         mode: Some(if tab.get("blocks").is_some() {
             "blocks".into()
@@ -229,6 +237,7 @@ mod tests {
             json!({
                 "id": "s1",
                 "name": "alpha",
+                "color": 2,
                 "env": { "kind": "local" },
                 "hostWindowLabel": "main",
             }),
@@ -322,6 +331,7 @@ mod tests {
         assert_eq!(first.panes[0].pty_id, Some(11));
         assert!(first.panes[0].active);
         assert_eq!(first.workspace.as_ref().unwrap().key, "local");
+        assert_eq!(first.space_color, Some(2));
         let agent = first.agent.as_ref().unwrap();
         assert_eq!(agent.kind.as_deref(), Some("claude"));
         assert_eq!(agent.state, "attention");
@@ -335,6 +345,7 @@ mod tests {
             .find(|entry| entry.tab.id == 9)
             .expect("the parked space's tab is listed");
         assert_eq!(parked.window, "space-s2");
+        assert_eq!(parked.tab.space_color, None);
         assert_eq!(parked.tab.cwd.as_deref(), Some("/home/me"));
         assert_eq!(parked.tab.title, "me");
         assert_eq!(

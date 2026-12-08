@@ -86,6 +86,14 @@ code-signed; see the release notes for how to open them.
   slim progress bar instead of a spinner; the words appear only when loading
   takes longer than a moment.
 
+### Monitor sidebar
+
+- Each space in the `/monitor` sidebar carries its colour and initial, and
+  its tabs a matching edge. A space with no colour gets a fixed one from the
+  same palette.
+- Tap a space's header to fold or unfold its tabs; folded spaces are
+  remembered across reloads and still show a waiting agent.
+
 ### Fixes
 
 - `/monitor` sends a terminal's input in order: text typed before Enter
