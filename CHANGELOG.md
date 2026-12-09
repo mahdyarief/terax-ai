@@ -94,6 +94,14 @@ code-signed; see the release notes for how to open them.
   fit and 100%, and a mouse drag pans. SVG and diagrams stay sharp at any
   size. Works the same in the browser `/app`.
 
+### Phone key row
+
+- Ctrl, Alt and Shift on the phone key row (`/monitor` typing and `/app`)
+  latch and combine on the next key: Shift then Tab, Ctrl then ←, Ctrl then
+  a typed c, Shift then Enter. Keys are encoded as the desktop's would be,
+  so arrows follow the program's cursor mode and Kitty-protocol programs get
+  their own sequences. ^C stays one tap; the separate S-Tab key is gone.
+
 ### Monitor sidebar
 
 - Each space in the `/monitor` sidebar carries its colour and initial, and

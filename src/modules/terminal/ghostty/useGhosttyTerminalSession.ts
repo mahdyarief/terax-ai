@@ -59,7 +59,12 @@ import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import { GhosttyInputController } from "./input/GhosttyInputController";
 import { DevServerUrlScanner, useDevServerStore } from "../lib/devServers";
 import { notifyPtyChange, subscribePtyChanges } from "../lib/ptyChanges";
-import { applyStickyCtrl } from "../lib/stickyCtrl";
+import { applyLatchedMods } from "../lib/stickyMods";
+import {
+  encodeRowKey,
+  type RowKeyCode,
+  type StickyMods,
+} from "./input/namedKey";
 import { useTerminalProgressStore } from "../lib/terminalProgress";
 import {
   encodeTerminalSubmission,
@@ -427,6 +432,17 @@ export function writeToGhosttySession(leafId: number, data: string): boolean {
   const session = sessions.get(leafId);
   if (!session || session.shellExited || session.disposed) return false;
   return enqueueTerminalInput(session, textEncoder.encode(data));
+}
+
+/** A phone key row press, encoded as the desktop's real key would be. */
+export function pressRowKeyInGhosttySession(
+  leafId: number,
+  code: RowKeyCode,
+  mods: StickyMods,
+): boolean {
+  const session = sessions.get(leafId);
+  if (!session?.model || session.shellExited || session.disposed) return false;
+  return enqueueTerminalInput(session, encodeRowKey(session.model, code, mods));
 }
 
 export function submitToGhosttySession(leafId: number, text: string): boolean {
@@ -1214,7 +1230,7 @@ function createGhosttyInput(
     scrollSpeed: () => usePreferencesStore.getState().terminalScrollSpeed,
     macOptionAsAlt: () => usePreferencesStore.getState().terminalMacOptionAsAlt,
     onData: (typed) => {
-      const bytes = applyStickyCtrl(typed);
+      const bytes = applyLatchedMods(typed);
       if (
         ghosttyBlocks(session.leafId)?.getMode() === "prompt" &&
         !(bytes.length === 1 && bytes[0] === 3)

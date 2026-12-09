@@ -10,10 +10,17 @@ import {
 } from "@/modules/terminal/ghostty/webgl/WebGlCellRenderer";
 import { GhosttyBlocks } from "@/modules/terminal/ghostty/GhosttyBlocks";
 import { fitTerminalViewport } from "@/modules/terminal/ghostty/gpu/TerminalFit";
+import {
+  applyStickyMods,
+  encodeRowKey,
+  NO_MODS,
+  type RowKeyCode,
+  type StickyMods,
+} from "@/modules/terminal/ghostty/input/namedKey";
 import { useEffect, useRef, useState } from "react";
 import { sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
-import { encodeCtrlLetter, encodeKeydown, encodePaste } from "./input";
+import { encodeKeydown, encodePaste } from "./input";
 import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
 import { TypingBar } from "./TypingBar";
 import {
@@ -67,7 +74,7 @@ export function RemoteTerminal({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const modelRef = useRef<AdaptedGhosttyTerminalModel | null>(null);
-  const [ctrl, setCtrl] = useState(false);
+  const [mods, setMods] = useState<StickyMods>(NO_MODS);
   const [blockSurface, setBlockSurface] = useState<{
     controller: GhosttyBlocks;
     model: AdaptedGhosttyTerminalModel;
@@ -355,11 +362,25 @@ export function RemoteTerminal({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const model = modelRef.current;
     if (!model || event.nativeEvent.isComposing) return;
-    const bytes = encodeKeydown(model, event.nativeEvent, { ctrl });
+    const bytes = encodeKeydown(model, event.nativeEvent, {
+      ctrl: mods.ctrl,
+      alt: mods.alt,
+    });
     if (!bytes) return;
     event.preventDefault();
-    setCtrl(false);
+    setMods(NO_MODS);
     sendBytes(bytes);
+  };
+
+  /** A key row press or typed character: modifiers apply once, then release. */
+  const sendKey = (code: RowKeyCode) => {
+    const model = modelRef.current;
+    if (model) sendBytes(encodeRowKey(model, code, mods));
+    setMods(NO_MODS);
+  };
+  const sendChar = (char: string) => {
+    sendBytes(applyStickyMods(new TextEncoder().encode(char), mods));
+    setMods(NO_MODS);
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -550,14 +571,18 @@ export function RemoteTerminal({
 
       {typing ? (
         <TypingBar
-          onBytes={sendBytes}
+          onKey={sendKey}
+          onChar={sendChar}
           onText={(text) => {
             const model = modelRef.current;
             if (model) sendBytes(encodePaste(model, text));
           }}
-          onCtrlLetter={(letter) => sendBytes(encodeCtrlLetter(letter))}
-          ctrl={ctrl}
-          onCtrl={setCtrl}
+          onInterrupt={() => {
+            sendBytes(Uint8Array.of(3));
+            setMods(NO_MODS);
+          }}
+          mods={mods}
+          onMods={setMods}
         />
       ) : null}
 

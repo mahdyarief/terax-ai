@@ -1,8 +1,14 @@
+import {
+  NO_MODS,
+  type RowKeyCode,
+  type StickyMods,
+} from "@/modules/terminal/ghostty/input/namedKey";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
   leafGridSelection,
   pasteIntoSession,
+  pressRowKey,
   writeToSession,
 } from "./lib/terminalSessionApi";
 import {
@@ -10,28 +16,35 @@ import {
   writeTerminalClipboard,
 } from "./lib/terminalClipboard";
 import {
-  isStickyCtrlArmed,
-  setStickyCtrl,
-  subscribeStickyCtrl,
-} from "./lib/stickyCtrl";
+  getStickyMods,
+  setStickyMods,
+  subscribeStickyMods,
+} from "./lib/stickyMods";
 
-/** Keys a phone keyboard lacks; Ctrl arms the next typed key. */
-export const TERMINAL_KEYS: readonly { label: string; data: string | null }[] =
-  [
-    { label: "Esc", data: "\x1b" },
-    { label: "Tab", data: "\t" },
-    { label: "⇧Tab", data: "\x1b[Z" },
-    { label: "Ctrl", data: null },
-    { label: "^C", data: "\x03" },
-    { label: "←", data: "\x1b[D" },
-    { label: "↑", data: "\x1b[A" },
-    { label: "↓", data: "\x1b[B" },
-    { label: "→", data: "\x1b[C" },
-    { label: "⏎", data: "\r" },
-    { label: "Space", data: " " },
-    { label: "⌫", data: "\x7f" },
-    { label: "Del", data: "\x1b[3~" },
-  ];
+/**
+ * Keys a phone keyboard lacks. Ctrl, Alt and Shift latch and combine on the
+ * next key, from this row or typed (Shift then Tab, Ctrl then c).
+ */
+export const TERMINAL_KEYS: readonly (
+  | { label: string; code: RowKeyCode }
+  | { label: string; mod: keyof StickyMods }
+  | { label: string; data: string }
+)[] = [
+  { label: "Esc", code: "Escape" },
+  { label: "Tab", code: "Tab" },
+  { label: "Ctrl", mod: "ctrl" },
+  { label: "Alt", mod: "alt" },
+  { label: "Shift", mod: "shift" },
+  { label: "^C", data: "\x03" },
+  { label: "←", code: "ArrowLeft" },
+  { label: "↑", code: "ArrowUp" },
+  { label: "↓", code: "ArrowDown" },
+  { label: "→", code: "ArrowRight" },
+  { label: "⏎", code: "Enter" },
+  { label: "Space", code: "Space" },
+  { label: "⌫", code: "Backspace" },
+  { label: "Del", code: "Delete" },
+];
 
 const KEY_CLASS =
   "h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs bg-background hover:bg-accent";
@@ -41,10 +54,10 @@ const KEY_CLASS =
  * terminal input keeps the soft keyboard open while they are tapped.
  */
 export function TerminalKeyBar({ leafId }: { leafId: number }) {
-  const ctrl = useSyncExternalStore(
-    subscribeStickyCtrl,
-    isStickyCtrlArmed,
-    () => false,
+  const mods = useSyncExternalStore(
+    subscribeStickyMods,
+    getStickyMods,
+    () => NO_MODS,
   );
   return (
     <div
@@ -52,30 +65,34 @@ export function TerminalKeyBar({ leafId }: { leafId: number }) {
       aria-label="Terminal keys"
       className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border bg-card px-1 py-1"
     >
-      {TERMINAL_KEYS.map(({ label, data }) => (
-        <button
-          key={label}
-          type="button"
-          onPointerDown={(event) => event.preventDefault()}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            if (data === null) {
-              setStickyCtrl(!ctrl);
-              return;
-            }
-            setStickyCtrl(false);
-            writeToSession(leafId, data);
-          }}
-          aria-pressed={data === null ? ctrl : undefined}
-          className={`h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${
-            data === null && ctrl
-              ? "bg-primary text-primary-foreground"
-              : "bg-background hover:bg-accent"
-          }`}
-        >
-          {label}
-        </button>
-      ))}
+      {TERMINAL_KEYS.map((key) => {
+        const on = "mod" in key && mods[key.mod];
+        return (
+          <button
+            key={key.label}
+            type="button"
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if ("mod" in key) {
+                setStickyMods({ ...mods, [key.mod]: !mods[key.mod] });
+                return;
+              }
+              setStickyMods(NO_MODS);
+              if ("code" in key) pressRowKey(leafId, key.code, mods);
+              else writeToSession(leafId, key.data);
+            }}
+            aria-pressed={"mod" in key ? on : undefined}
+            className={`h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${
+              on
+                ? "bg-primary text-primary-foreground"
+                : "bg-background hover:bg-accent"
+            }`}
+          >
+            {key.label}
+          </button>
+        );
+      })}
       {/* Ctrl+V in a shell is a literal-next key, not paste. */}
       <button
         type="button"

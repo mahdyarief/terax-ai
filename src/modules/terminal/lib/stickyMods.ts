@@ -1,39 +1,45 @@
+import {
+  applyStickyMods,
+  NO_MODS,
+  type StickyMods,
+} from "@/modules/terminal/ghostty/input/namedKey";
+
 /**
- * The phone key row's Ctrl: a phone keyboard has none, so Ctrl is armed by a
- * tap and turns the next typed key into its control code (Ctrl then c is ^C).
- * Any key disarms it, so a stray tap never sticks.
+ * The phone key row's Ctrl, Alt and Shift: a phone keyboard has none, so each
+ * is latched by a tap and they combine on the next key (Ctrl then c is ^C,
+ * Shift then Tab a back-tab). Any key releases them, so a stray tap never
+ * sticks.
  */
-let armed = false;
+let mods: StickyMods = NO_MODS;
 const listeners = new Set<() => void>();
 
-function notify(): void {
+export function getStickyMods(): StickyMods {
+  return mods;
+}
+
+export function setStickyMods(next: StickyMods): void {
+  if (
+    next.ctrl === mods.ctrl &&
+    next.alt === mods.alt &&
+    next.shift === mods.shift
+  ) {
+    return;
+  }
+  mods = next;
   for (const listener of listeners) listener();
 }
 
-export function isStickyCtrlArmed(): boolean {
-  return armed;
-}
-
-export function setStickyCtrl(next: boolean): void {
-  if (armed === next) return;
-  armed = next;
-  notify();
-}
-
-export function subscribeStickyCtrl(listener: () => void): () => void {
+export function subscribeStickyMods(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 }
 
-/** The bytes to send for a typed key while Ctrl may be armed. */
-export function applyStickyCtrl(bytes: Uint8Array): Uint8Array {
-  if (!armed) return bytes;
-  setStickyCtrl(false);
-  // `@`..`~` (letters included) map to 0x00..0x1f, as a real Ctrl does.
-  if (bytes.length === 1 && bytes[0] >= 0x40 && bytes[0] <= 0x7e) {
-    return Uint8Array.of(bytes[0] & 0x1f);
-  }
-  return bytes;
+/** The bytes to send for a typed key under the latched modifiers. */
+export function applyLatchedMods(bytes: Uint8Array): Uint8Array {
+  const latched = mods;
+  if (!latched.ctrl && !latched.alt && !latched.shift) return bytes;
+  setStickyMods(NO_MODS);
+  return applyStickyMods(bytes, latched);
 }

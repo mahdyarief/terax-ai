@@ -1,44 +1,57 @@
+import type {
+  RowKeyCode,
+  StickyMods,
+} from "@/modules/terminal/ghostty/input/namedKey";
 import { useEffect, useRef, useState } from "react";
 import { composerKeyAction } from "./composer";
-import { PHONE_KEYS, type PhoneKey } from "./input";
 
-const ROW: { key: PhoneKey | "ctrl"; label: string }[] = [
-  { key: "escape", label: "Esc" },
-  { key: "tab", label: "Tab" },
-  { key: "shiftTab", label: "⇧Tab" },
-  { key: "ctrl", label: "Ctrl" },
-  { key: "interrupt", label: "^C" },
-  { key: "left", label: "←" },
-  { key: "up", label: "↑" },
-  { key: "down", label: "↓" },
-  { key: "right", label: "→" },
-  { key: "enter", label: "Enter" },
-  { key: "space", label: "Space" },
-  { key: "backspace", label: "⌫" },
-  { key: "delete", label: "Del" },
+type RowButton =
+  | { kind: "key"; code: RowKeyCode; label: string }
+  | { kind: "mod"; mod: keyof StickyMods; label: string }
+  | { kind: "interrupt"; label: string };
+
+const ROW: RowButton[] = [
+  { kind: "key", code: "Escape", label: "Esc" },
+  { kind: "key", code: "Tab", label: "Tab" },
+  { kind: "mod", mod: "ctrl", label: "Ctrl" },
+  { kind: "mod", mod: "alt", label: "Alt" },
+  { kind: "mod", mod: "shift", label: "Shift" },
+  { kind: "interrupt", label: "^C" },
+  { kind: "key", code: "ArrowLeft", label: "←" },
+  { kind: "key", code: "ArrowUp", label: "↑" },
+  { kind: "key", code: "ArrowDown", label: "↓" },
+  { kind: "key", code: "ArrowRight", label: "→" },
+  { kind: "key", code: "Enter", label: "Enter" },
+  { kind: "key", code: "Space", label: "Space" },
+  { kind: "key", code: "Backspace", label: "⌫" },
+  { kind: "key", code: "Delete", label: "Del" },
 ];
 
 type Props = {
-  onBytes: (bytes: Uint8Array) => void;
+  /** Presses a key with the latched modifiers, then releases them. */
+  onKey: (code: RowKeyCode) => void;
+  /** Types a character with the latched modifiers, then releases them. */
+  onChar: (char: string) => void;
   /** Sends the text as one write (bracketed when the program asked). */
   onText: (text: string) => void;
-  onCtrlLetter: (letter: string) => void;
-  ctrl: boolean;
-  onCtrl: (next: boolean) => void;
+  onInterrupt: () => void;
+  mods: StickyMods;
+  onMods: (next: StickyMods) => void;
 };
 
 /**
  * Keys a phone keyboard does not have, and a typing area under them that is
  * always open while typing is on: Enter sends the line, Shift+Enter adds a
- * new one, and a paste lands in it like any text. Every key is an Escape
- * sequence from Ghostty's own table.
+ * new one, and a paste lands in it like any text. Ctrl, Alt and Shift latch
+ * and combine (Shift then Tab, Ctrl then ←, Ctrl then c) until the next key.
  */
 export function TypingBar({
-  onBytes,
+  onKey,
+  onChar,
   onText,
-  onCtrlLetter,
-  ctrl,
-  onCtrl,
+  onInterrupt,
+  mods,
+  onMods,
 }: Props) {
   const [text, setText] = useState("");
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -47,9 +60,11 @@ export function TypingBar({
     areaRef.current?.focus();
   }, []);
 
+  const latched = mods.ctrl || mods.alt || mods.shift;
+
   const submit = () => {
     if (text.length > 0) onText(text);
-    onBytes(PHONE_KEYS.enter);
+    onKey("Enter");
     setText("");
     areaRef.current?.focus();
   };
@@ -62,26 +77,32 @@ export function TypingBar({
         aria-label="Terminal keys"
         className="flex touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain px-1 py-1"
       >
-        {ROW.map(({ key, label }) => (
-          <button
-            key={key}
-            type="button"
-            // Keep the typing area focused so a phone keyboard stays open.
-            onPointerDown={(event) => event.preventDefault()}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() =>
-              key === "ctrl" ? onCtrl(!ctrl) : onBytes(PHONE_KEYS[key])
-            }
-            aria-pressed={key === "ctrl" ? ctrl : undefined}
-            className={`h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${
-              key === "ctrl" && ctrl
-                ? "bg-primary text-primary-foreground"
-                : "bg-background hover:bg-accent"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+        {ROW.map((button) => {
+          const on = button.kind === "mod" && mods[button.mod];
+          return (
+            <button
+              key={button.label}
+              type="button"
+              // Keep the typing area focused so a phone keyboard stays open.
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                if (button.kind === "mod") {
+                  onMods({ ...mods, [button.mod]: !mods[button.mod] });
+                } else if (button.kind === "key") onKey(button.code);
+                else onInterrupt();
+              }}
+              aria-pressed={button.kind === "mod" ? on : undefined}
+              className={`h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${
+                on
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-background hover:bg-accent"
+              }`}
+            >
+              {button.label}
+            </button>
+          );
+        })}
       </div>
       <div className="flex items-end gap-2 px-2 pb-2">
         <textarea
@@ -96,15 +117,13 @@ export function TypingBar({
                 composing: event.nativeEvent.isComposing,
               },
               text,
-              ctrl,
+              latched,
             );
             if (!action) return;
             event.preventDefault();
             if (action.kind === "submit") submit();
-            else if (action.kind === "ctrl") {
-              onCtrlLetter(action.letter);
-              onCtrl(false);
-            } else onBytes(action.bytes);
+            else if (action.kind === "char") onChar(action.char);
+            else onKey(action.code);
           }}
           rows={Math.min(6, Math.max(1, text.split("\n").length))}
           aria-label="Type a command"

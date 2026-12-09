@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./lib/terminalSessionApi", () => ({
   writeToSession: vi.fn(),
+  pressRowKey: vi.fn(),
   pasteIntoSession: vi.fn(),
   leafGridSelection: vi.fn(() => null),
 }));
@@ -18,22 +19,19 @@ describe("TerminalKeyBar", () => {
     expect(html).toContain(">Paste<");
   });
 
-  it("sends Escape, Tab and the cursor keys as their escape sequences", () => {
-    const data = Object.fromEntries(
-      TERMINAL_KEYS.map((k) => [k.label, k.data]),
-    );
-    expect(data).toMatchObject({
-      Esc: "\x1b",
-      Tab: "\t",
-      Ctrl: null,
-      "↑": "\x1b[A",
-      "←": "\x1b[D",
-      "⇧Tab": "\x1b[Z",
-      "^C": "\x03",
-      "⏎": "\r",
-      Space: " ",
-      "⌫": "\x7f",
-      Del: "\x1b[3~",
+  it("latches Ctrl, Alt and Shift and sends the rest as keys", () => {
+    const by = Object.fromEntries(TERMINAL_KEYS.map((k) => [k.label, k]));
+    expect(by).toMatchObject({
+      Esc: { code: "Escape" },
+      Tab: { code: "Tab" },
+      Ctrl: { mod: "ctrl" },
+      Alt: { mod: "alt" },
+      Shift: { mod: "shift" },
+      "^C": { data: "\x03" },
+      "←": { code: "ArrowLeft" },
+      "⏎": { code: "Enter" },
+      Del: { code: "Delete" },
     });
+    expect(by["S-Tab"]).toBeUndefined();
   });
 });
