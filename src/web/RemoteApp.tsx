@@ -200,6 +200,24 @@ function saveCollapsed(keys: Set<string>): void {
   }
 }
 
+const FIT_KEY = "terax.monitor.fit";
+
+function readFit(): boolean {
+  try {
+    return localStorage.getItem(FIT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveFit(on: boolean): void {
+  try {
+    localStorage.setItem(FIT_KEY, on ? "1" : "0");
+  } catch {
+    // A browser that refuses storage only forgets the choice on reload.
+  }
+}
+
 function saveSelection(key: string): void {
   try {
     localStorage.setItem(SELECTION_KEY, key);
@@ -559,6 +577,8 @@ export default function RemoteApp({ device }: { device: Device }) {
   const [leafByTab, setLeafByTab] = useState<Record<string, number>>({});
   const [drawer, setDrawer] = useState(false);
   const [typing, setTyping] = useState(false);
+  /** Off by default: a page must ask before it takes the shell's one size. */
+  const [fit, setFit] = useState(readFit);
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [notifyOn, setNotifyOn] = useState(false);
@@ -751,6 +771,24 @@ export default function RemoteApp({ device }: { device: Device }) {
         {device.grant.input ? (
           <button
             type="button"
+            title="Resize the terminal to this screen. Other views of it follow."
+            onClick={() =>
+              setFit((on) => {
+                saveFit(!on);
+                return !on;
+              })
+            }
+            aria-pressed={fit}
+            className={`shrink-0 rounded px-2 py-1 text-xs ${
+              fit ? "bg-primary text-primary-foreground" : "hover:bg-accent"
+            }`}
+          >
+            Fit
+          </button>
+        ) : null}
+        {device.grant.input ? (
+          <button
+            type="button"
             onClick={() => setTyping((on) => !on)}
             disabled={status !== "live"}
             aria-pressed={typing}
@@ -859,7 +897,7 @@ export default function RemoteApp({ device }: { device: Device }) {
               ptyId={ptyId}
               blocks={current.mode === "blocks"}
               typing={typing && device.grant.input}
-              canResize={device.grant.input}
+              canResize={fit && device.grant.input}
             />
           ) : (
             <p className="p-4 text-sm text-muted-foreground">

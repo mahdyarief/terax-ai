@@ -49,12 +49,12 @@ type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
 
 /**
  * One terminal as the browser sees it: the PTY's replay log in, Ghostty's WASM
- * core and the WebGL renderer out. A device that may type (the input grant,
- * typing on or off) fits the shell to this screen, as any Terax view does;
- * one shell has one size, so the view in use wins: this page when it is
- * shown or touched, a desktop pane when it takes the focus. A device that may
- * only watch cannot resize: its view is scaled down to readable text, and
- * wider grids scroll sideways and follow the cursor.
+ * core and the WebGL renderer out. By default the page never resizes the
+ * shell, typing or not: its view is scaled down to readable text, and wider
+ * grids scroll sideways and follow the cursor. With Fit on it fits the shell
+ * to this screen, as any Terax view does; one shell has one size, so the view
+ * in use wins: this page when it is shown or touched, a desktop pane when it
+ * takes the focus.
  */
 export function RemoteTerminal({
   ptyId,
@@ -66,8 +66,8 @@ export function RemoteTerminal({
   blocks?: boolean;
   /** Typing is on: show a keyboard target and the key row. */
   typing?: boolean;
-  /** The device holds the input grant: fit the shell to this screen,
-   * whether or not typing is on. */
+  /** Fit is on and the device holds the input grant: fit the shell to
+   * this screen. */
   canResize?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);

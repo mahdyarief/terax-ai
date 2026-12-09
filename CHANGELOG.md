@@ -47,12 +47,14 @@ code-signed; see the release notes for how to open them.
 - A page notices a dead connection within about 25 s (a phone that changed
   networks or slept) and opens a new one, instead of holding keystrokes until
   the browser gives up.
-- `/monitor` fits the terminal to the screen it is on, phone or desktop, for
-  any device that may type (typing on or off). One shell has one size, so the
-  view in use wins: the monitor when it is shown or touched, a desktop pane
-  when it takes the focus, which puts its own size back. A watch-only device
-  cannot resize: it shrinks text no smaller than about 11 px and scrolls
-  sideways, following the cursor, pinch zooms, and remembers the zoom.
+- `/monitor` no longer resizes a terminal on its own, typing or not, so
+  opening it on a phone does not shrink the terminal in `/app` or on the
+  desktop: it shrinks text no smaller than about 11 px and scrolls sideways,
+  following the cursor, pinch zooms, and remembers the zoom. The Fit button
+  (remembered per browser, off by default) fits the terminal to this screen
+  instead. One shell has one size, so with Fit on the view in use wins: the
+  monitor when it is shown or touched, a desktop pane when it takes the
+  focus, which puts its own size back.
 - `/monitor`'s terminal scrolls through its history with a swipe or the mouse
   wheel, after a zoomed view has scrolled to its edge; the jump-to-bottom
   button brings it back to the newest lines.
