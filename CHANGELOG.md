@@ -86,6 +86,14 @@ code-signed; see the release notes for how to open them.
   slim progress bar instead of a spinner; the words appear only when loading
   takes longer than a moment.
 
+### Zoom in previews
+
+- Images, SVG files and Mermaid diagram files zoom and pan: Ctrl/Cmd+scroll
+  or a trackpad pinch zooms at the pointer, two fingers pinch on a touch
+  screen, the − / % / + / Fit buttons step, a double-click switches between
+  fit and 100%, and a mouse drag pans. SVG and diagrams stay sharp at any
+  size. Works the same in the browser `/app`.
+
 ### Monitor sidebar
 
 - Each space in the `/monitor` sidebar carries its colour and initial, and
