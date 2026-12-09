@@ -94,6 +94,15 @@ code-signed; see the release notes for how to open them.
   fit and 100%, and a mouse drag pans. SVG and diagrams stay sharp at any
   size. Works the same in the browser `/app`.
 
+### Extract zip
+
+- Right-click a `.zip` in the explorer and pick Extract Here: it unpacks
+  into a new folder beside the archive (`site.zip` → `site`, or
+  `site copy` when that exists), never replacing anything. An archive with
+  one top folder unpacks as that folder. Works in local, WSL and SSH
+  workspaces and in the browser `/app`. Paths that would leave the folder
+  are refused, symbolic links are skipped, and unpacking stops past 16 GiB.
+
 ### Phone key row
 
 - Ctrl, Alt and Shift on the phone key row (`/monitor` typing and `/app`)

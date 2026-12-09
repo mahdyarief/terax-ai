@@ -593,6 +593,7 @@ pub fn run() {
             fs::mutate::fs_upload_file,
             modules::web_remote::app::download::fs_download_grant,
             fs::copy::fs_copy,
+            fs::extract::fs_extract_zip,
             fs::clipboard::fs_clipboard_paths,
             pty::paste_image::pty_paste_image,
             fs::watch::fs_watch_add,

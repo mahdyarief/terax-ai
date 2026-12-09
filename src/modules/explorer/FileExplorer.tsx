@@ -54,6 +54,7 @@ import {
   pasteTargetDir,
   parentDir as parentOf,
 } from "./lib/clipboardPaste";
+import { extractZip, isZipPath } from "./lib/extractZip";
 import { useWorkspaceEnvStore } from "@/modules/workspace";
 import { isLiveServerPage } from "@/modules/live-server/liveServer";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
@@ -581,6 +582,18 @@ export const FileExplorer = memo(
         } finally {
           pasteBusyRef.current = false;
         }
+      },
+      [rootPath, workspace, tree.refresh],
+    );
+
+    const extractHere = useCallback(
+      async (archive: string) => {
+        if (!rootPath) return;
+        const scope = pasteScopeRef.current;
+        const folder = await extractZip(archive, rootPath, workspace);
+        if (!folder || pasteScopeRef.current !== scope) return;
+        await tree.refresh(parentOf(archive, rootPath), true);
+        setPastedSelection({ scope, paths: [folder] });
       },
       [rootPath, workspace, tree.refresh],
     );
@@ -1267,6 +1280,14 @@ export const FileExplorer = memo(
                       }
                     >
                       {menuTarget.isDir ? "Download as zip" : "Download"}
+                    </ContextMenuItem>
+                  ) : null}
+                  {!menuTarget.isDir && isZipPath(menuTarget.path) ? (
+                    <ContextMenuItem
+                      className={COMPACT_ITEM}
+                      onSelect={() => void extractHere(menuTarget.path)}
+                    >
+                      Extract Here
                     </ContextMenuItem>
                   ) : null}
                   {!isRemoteRuntime() ? (

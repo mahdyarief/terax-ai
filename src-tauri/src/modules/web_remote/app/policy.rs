@@ -113,7 +113,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "fs_delete"
         | "fs_delete_batch"
         | "fs_upload_file"
-        | "fs_copy" => Some(CommandClass::Control),
+        | "fs_copy"
+        | "fs_extract_zip" => Some(CommandClass::Control),
         "fs_clipboard_paths" => Some(CommandClass::Native),
 
         // Live server

@@ -68,6 +68,11 @@ const COMMANDS: &[(&str, &str, Ssh)] = &[
         Works("files_from_this_machine_are_uploaded_into_the_folder"),
     ),
     (
+        "fs/extract.rs",
+        "fs_extract_zip",
+        Works("a_zip_on_the_server_is_extracted_beside_it"),
+    ),
+    (
         "fs/file.rs",
         "fs_canonicalize",
         Works("previews_canonical_paths_and_project_memory_come_from_the_server"),

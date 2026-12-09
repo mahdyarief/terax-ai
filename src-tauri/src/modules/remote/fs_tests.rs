@@ -9,6 +9,7 @@ use terax_workspace_core::workspace::Workspace;
 
 use super::testing::connected;
 use crate::modules::fs::copy::copy_batch;
+use crate::modules::fs::extract::extract_zip;
 use crate::modules::fs::file::{read_file_sync, ReadResult};
 use crate::modules::fs::index::FileIndexState;
 use crate::modules::fs::mutate::{
@@ -341,4 +342,44 @@ fn a_pasted_image_is_uploaded_to_the_server() {
     assert_eq!(r.ws().metadata(&path).unwrap().len, 4);
     let again = save_on_server(&r.env, &r.root, b"next", 1_795_534_212_042).unwrap();
     assert_ne!(again, path);
+}
+
+#[test]
+fn a_zip_on_the_server_is_extracted_beside_it() {
+    use std::io::Write;
+    let r = remote("fs-extract");
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("docs/guide.md", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"# guide").unwrap();
+    zip.start_file("notes.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"hi").unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let ws = r.ws();
+    ws.write_atomic(&r.at("bundle.zip"), &bytes).unwrap();
+    let index = FileIndexState::default();
+    let created = extract_zip(&r.at("bundle.zip"), &r.root, &r.env, &r.registry, &index).unwrap();
+    assert_eq!(created, r.at("bundle"));
+    let read = ws
+        .read(
+            &r.at("bundle/docs/guide.md"),
+            terax_workspace_core::workspace::ReadRequest {
+                offset: 0,
+                limit: 64,
+            },
+        )
+        .unwrap();
+    assert_eq!(read.bytes, b"# guide");
+    assert!(ws.metadata(&r.at("bundle/notes.txt")).is_ok());
+    // Not an archive outside the authorized folder.
+    std::fs::write(format!("{}/x.zip", r.outside), &bytes).unwrap();
+    let refused = extract_zip(
+        &format!("{}/x.zip", r.outside),
+        &r.root,
+        &r.env,
+        &r.registry,
+        &index,
+    );
+    assert!(refused.is_err());
 }
