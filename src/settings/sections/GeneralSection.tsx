@@ -29,20 +29,20 @@ import {
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
   setLiveServerBasePort,
-  setStatusBarGitBranch,
-  setStatusBarResourceUsage,
   setRestoreWindowState,
   setShowHidden,
+  setStatusBarGitBranch,
+  setStatusBarResourceUsage,
   setTerminalCursorBlink,
-  setTerminalPasteWithoutPrompt,
   setTerminalCursorStyle,
   setTerminalFontFamily,
   setTerminalFontSize,
   setTerminalFontWeight,
+  setTerminalHost,
   setTerminalLetterSpacing,
   setTerminalMacOptionAsAlt,
+  setTerminalPasteWithoutPrompt,
   setTerminalRenderer,
-  setTerminalHost,
   setTerminalResumeAgents,
   setTerminalScreenReader,
   setTerminalScrollback,
@@ -53,7 +53,14 @@ import {
   TERMINAL_SCROLLBACK_PRESETS,
 } from "@/modules/settings/store";
 import { coerceMacOptionAsAlt } from "@/modules/terminal/ghostty/input/macOptionAsAlt";
-import { type HostStatus, hostStatus, hostStopAll, setHostEnabled } from "@/modules/terminal/lib/host";
+import {
+  type DetachedShell,
+  type HostStatus,
+  hostDetached,
+  hostStatus,
+  hostStopAll,
+  setHostEnabled,
+} from "@/modules/terminal/lib/host";
 import { listShells, type ShellInfo } from "@/modules/terminal/lib/shells";
 import { useTheme } from "@/modules/theme";
 import {
@@ -134,11 +141,18 @@ export function GeneralSection() {
   );
   const terminalHost = usePreferencesStore((s) => s.terminalHost);
   const [host, setHost] = useState<HostStatus | null>(null);
+  // Shells the host holds that no saved tab names (Task 5.2): shown here so
+  // they are never killed silently, and "Stop all" is the only thing that
+  // closes them.
+  const [detached, setDetached] = useState<DetachedShell[]>([]);
   const refreshHost = useCallback(async () => {
     try {
-      setHost(await hostStatus());
+      const status = await hostStatus();
+      setHost(status);
+      setDetached(status.running ? await hostDetached().catch(() => []) : []);
     } catch {
       setHost(null);
+      setDetached([]);
     }
   }, []);
   useEffect(() => {
@@ -158,7 +172,9 @@ export function GeneralSection() {
   const stopAllHosts = async () => {
     try {
       const closed = await hostStopAll();
-      toast.message(closed === 1 ? "Stopped 1 terminal" : `Stopped ${closed} terminals`);
+      toast.message(
+        closed === 1 ? "Stopped 1 terminal" : `Stopped ${closed} terminals`,
+      );
     } finally {
       await refreshHost();
     }
@@ -387,13 +403,44 @@ export function GeneralSection() {
                     }`}
             </span>
             {host?.running ? (
-              <Button size="sm" variant="outline" onClick={() => void stopAllHosts()}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void stopAllHosts()}
+              >
                 Stop all
               </Button>
             ) : null}
-            <Switch checked={terminalHost} onCheckedChange={(v) => void toggleHost(v)} />
+            <Switch
+              checked={terminalHost}
+              onCheckedChange={(v) => void toggleHost(v)}
+            />
           </div>
         </SettingRow>
+        {detached.length > 0 ? (
+          <div className="flex flex-col gap-1 rounded-md border border-border/60 p-3">
+            <span className="font-medium text-[12px]">
+              Detached terminals ({detached.length})
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              Shells the background host still runs that no tab of this window
+              shows. Open a new terminal to keep working; they are never closed
+              without you asking.
+            </span>
+            <ul className="flex flex-col gap-0.5 pt-1">
+              {detached.map((shell) => (
+                <li
+                  key={shell.id}
+                  className="truncate text-[11px] text-muted-foreground"
+                >
+                  {shell.title ?? `terminal ${shell.id}`}
+                  {shell.cwd ? ` · ${shell.cwd}` : ""}
+                  {shell.agent ? ` · ${shell.agent}` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <SettingRow
           title="Resume agents after a restart"
           description="A pane whose agent was running reopens that conversation (claude --resume, codex resume) when Terax starts again. The session id is kept on the tab, not sent anywhere."

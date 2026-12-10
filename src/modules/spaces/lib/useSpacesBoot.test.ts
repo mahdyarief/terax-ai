@@ -21,12 +21,22 @@ describe("restoreHostedTabs", () => {
     let next = 1;
     return () => next++;
   };
-  const shellTab = (ptyId: number, ptyInstance: string): SpaceState => ({
+  const shellTab = (
+    ptyId: number,
+    ptyInstance: string,
+    session?: { agent: "claude"; sessionId: string },
+  ): SpaceState => ({
     activeTabIndex: 0,
     tabs: [
       {
         kind: "terminal",
-        tree: { kind: "leaf", cwd: "/w", ptyId, ptyInstance },
+        tree: {
+          kind: "leaf",
+          cwd: "/w",
+          ptyId,
+          ptyInstance,
+          ...(session && { session }),
+        },
       } as SpaceState["tabs"][number],
     ],
   });
@@ -53,6 +63,41 @@ describe("restoreHostedTabs", () => {
     expect(restored).toHaveLength(1);
     // The leaf views shell 7 again instead of spawning a new one.
     expect(leafOf(restored[0]).ptyAttachment?.ptyId).toBe(7);
+  });
+
+  it("a_re_attached_leaf_resumes_nothing_because_its_shell_never_stopped", () => {
+    setLivePtyInstance("host-run-1");
+    const session = { agent: "claude" as const, sessionId: "abc-123" };
+    const states = new Map([["a", shellTab(7, "host-run-1", session)]]);
+    const { restored } = restoreHostedTabs(
+      [{ id: "a", view: "main" }] as SpaceMeta[],
+      states,
+      "main",
+      alloc(),
+    );
+    const leaf = leafOf(restored[0]) as {
+      ptyAttachment?: { ptyId: number };
+      resume?: unknown;
+    };
+    // The host still owns shell 7: the leaf views it, and no resume line is
+    // typed into a conversation that never ended.
+    expect(leaf.ptyAttachment?.ptyId).toBe(7);
+    expect(leaf.resume).toBeUndefined();
+
+    // A shell of an earlier host run is gone, so that leaf resumes instead.
+    const gone = new Map([["a", shellTab(7, "older-host-run", session)]]);
+    const respawned = restoreHostedTabs(
+      [{ id: "a", view: "main" }] as SpaceMeta[],
+      gone,
+      "main",
+      alloc(),
+    ).restored[0];
+    const fresh = leafOf(respawned) as {
+      ptyAttachment?: { ptyId: number };
+      resume?: unknown;
+    };
+    expect(fresh.ptyAttachment).toBeUndefined();
+    expect(fresh.resume).toEqual(session);
   });
 
   it("a_space_is_rendered_once_from_the_store", () => {

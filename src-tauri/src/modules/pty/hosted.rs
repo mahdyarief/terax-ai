@@ -483,4 +483,36 @@ mod tests {
         assert!(first_failure(), "the first failure is reported");
         assert!(!first_failure(), "the second is not");
     }
+
+    /// Task 5.4: a host that cannot be started must not take the terminals
+    /// with it. The switch refuses, `enabled()` stays false, and every pane
+    /// therefore opens in-process -- the permanent fallback.
+    #[test]
+    fn a_host_that_cannot_start_keeps_terminals_in_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = StartSpec {
+            program: dir.path().join("no-such-agent"),
+            log: None,
+            socket: dir.path().join("host.sock"),
+            idle_exit: Duration::from_secs(30),
+            app: None,
+        };
+        let _ = CONFIG.set(Some(Config {
+            spec,
+            version: "test".into(),
+            sha256: "0".repeat(64),
+        }));
+
+        let state = PtyState::default();
+        let refused = set_enabled(&state, true);
+        assert!(
+            refused.is_err(),
+            "the switch refuses a host that cannot start"
+        );
+        assert!(
+            !enabled(),
+            "a failed start leaves pty_open on the in-process path"
+        );
+        assert!(!status().running);
+    }
 }
