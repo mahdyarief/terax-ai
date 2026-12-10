@@ -9,7 +9,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 #[derive(Default)]
-pub(super) struct Wake {
+pub struct Wake {
     dirty: AtomicBool,
     lock: Mutex<()>,
     changed: Condvar,

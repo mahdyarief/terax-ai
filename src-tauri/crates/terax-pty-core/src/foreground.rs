@@ -6,7 +6,7 @@
 //! `CONFIG_PROC_CHILDREN`), and the existing ToolHelp snapshot on Windows.
 
 #[cfg(target_os = "macos")]
-pub(super) fn shell_has_children(shell_pid: u32) -> bool {
+pub fn shell_has_children(shell_pid: u32) -> bool {
     // One slot is enough: only existence matters, and the kernel fills what
     // fits and reports the count it wrote.
     let mut child: libc::pid_t = 0;
@@ -21,7 +21,7 @@ pub(super) fn shell_has_children(shell_pid: u32) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn shell_has_children(shell_pid: u32) -> bool {
+pub fn shell_has_children(shell_pid: u32) -> bool {
     use std::fs;
     let tasks = format!("/proc/{shell_pid}/task");
     let mut readable = false;
@@ -70,7 +70,7 @@ fn stat_parent(stat: &str) -> Option<u32> {
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-pub(super) fn shell_has_children(shell_pid: u32) -> bool {
+pub fn shell_has_children(shell_pid: u32) -> bool {
     // pgrep -P exits 0 when shell_pid has at least one child, 1 when none.
     std::process::Command::new("pgrep")
         .args(["-P", &shell_pid.to_string()])
@@ -80,7 +80,7 @@ pub(super) fn shell_has_children(shell_pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn shell_has_children(shell_pid: u32) -> bool {
+pub fn shell_has_children(shell_pid: u32) -> bool {
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{

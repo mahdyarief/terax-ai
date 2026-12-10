@@ -4,18 +4,18 @@
 
 use std::sync::Arc;
 
-pub(super) type LeaseEpoch = u64;
-pub(super) type AttachToken = u64;
+pub type LeaseEpoch = u64;
+pub type AttachToken = u64;
 
 #[derive(Clone, Debug)]
-pub(super) struct Attachment {
+pub struct Attachment {
     host: Arc<str>,
     token: AttachToken,
     epoch: LeaseEpoch,
 }
 
 impl Attachment {
-    pub(super) fn new(host: Arc<str>, token: AttachToken) -> Self {
+    pub fn new(host: Arc<str>, token: AttachToken) -> Self {
         Self {
             host,
             token,
@@ -26,7 +26,7 @@ impl Attachment {
     /// A window starts showing this terminal: it takes the lease (a fresh
     /// token, the next epoch), so the previous view's writes and resizes are
     /// refused from now on.
-    pub(super) fn view(&self, to: Arc<str>, token: AttachToken) -> Attachment {
+    pub fn view(&self, to: Arc<str>, token: AttachToken) -> Attachment {
         Attachment {
             host: to,
             token,
@@ -34,15 +34,15 @@ impl Attachment {
         }
     }
 
-    pub(super) fn host(&self) -> Arc<str> {
+    pub fn host(&self) -> Arc<str> {
         self.host.clone()
     }
 
-    pub(super) fn token(&self) -> AttachToken {
+    pub fn token(&self) -> AttachToken {
         self.token
     }
 
-    pub(super) fn epoch(&self) -> LeaseEpoch {
+    pub fn epoch(&self) -> LeaseEpoch {
         self.epoch
     }
 
@@ -50,12 +50,12 @@ impl Attachment {
     /// (`None` for the monitor, which closes tabs from outside any window): a
     /// window that no longer holds the terminal must not end the shell
     /// another view shows.
-    pub(super) fn closable_by(&self, label: Option<&str>) -> bool {
+    pub fn closable_by(&self, label: Option<&str>) -> bool {
         label.is_none_or(|label| &*self.host == label)
     }
 
     /// True only for the one host holding the current token and epoch.
-    pub(super) fn authorizes(&self, host: &str, token: AttachToken, epoch: LeaseEpoch) -> bool {
+    pub fn authorizes(&self, host: &str, token: AttachToken, epoch: LeaseEpoch) -> bool {
         &*self.host == host && self.token == token && self.epoch == epoch
     }
 }

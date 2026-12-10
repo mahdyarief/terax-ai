@@ -10,20 +10,20 @@ use std::time::Duration;
 use serde::Deserialize;
 
 /// Sparse output keeps low interactive latency.
-pub(super) const INTERACTIVE_COALESCE: Duration = Duration::from_millis(4);
+pub const INTERACTIVE_COALESCE: Duration = Duration::from_millis(4);
 /// Sustained focused output is aligned to the display cadence.
-pub(super) const SUSTAINED_COALESCE: Duration = Duration::from_millis(16);
-pub(super) const SUSTAINED_WINDOW: Duration = Duration::from_millis(40);
-pub(super) const VISIBLE_COALESCE: Duration = Duration::from_millis(16);
-pub(super) const HIDDEN_COALESCE: Duration = Duration::from_millis(100);
-pub(super) const OCCLUDED_COALESCE: Duration = Duration::from_millis(250);
+pub const SUSTAINED_COALESCE: Duration = Duration::from_millis(16);
+pub const SUSTAINED_WINDOW: Duration = Duration::from_millis(40);
+pub const VISIBLE_COALESCE: Duration = Duration::from_millis(16);
+pub const HIDDEN_COALESCE: Duration = Duration::from_millis(100);
+pub const OCCLUDED_COALESCE: Duration = Duration::from_millis(250);
 /// A queue this large is always due immediately, whatever the class. A flood
 /// otherwise runs in lockstep with the poll round trip; at 256 KiB a 16 MiB
 /// `cat` makes about 65 responses instead of about 250 at equal throughput.
-pub(super) const IMMEDIATE_BYTES: usize = 256 * 1024;
+pub const IMMEDIATE_BYTES: usize = 256 * 1024;
 /// When a response goes out, PTYs due within this window ride along so
 /// wakeups across terminals line up instead of fanning out.
-pub(super) const ALIGN_WINDOW: Duration = INTERACTIVE_COALESCE;
+pub const ALIGN_WINDOW: Duration = INTERACTIVE_COALESCE;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -41,7 +41,7 @@ pub enum PresentationClass {
 
 impl PresentationClass {
     /// Lower is served first when a response runs out of room.
-    pub(super) fn priority(self) -> u8 {
+    pub fn priority(self) -> u8 {
         match self {
             Self::Focused => 0,
             Self::Visible => 1,
@@ -52,7 +52,7 @@ impl PresentationClass {
 }
 
 /// How long the oldest pending byte may wait before the PTY is due.
-pub(super) fn coalesce_delay(
+pub fn coalesce_delay(
     class: PresentationClass,
     since_last_send: Option<Duration>,
     pending_bytes: usize,

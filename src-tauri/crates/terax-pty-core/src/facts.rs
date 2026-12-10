@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use super::agent_detect::Transition;
+use crate::agent_detect::Transition;
 
 /// The agent a shell runs, and where it is: `working`, `attention`,
 /// `finished` or `idle`.

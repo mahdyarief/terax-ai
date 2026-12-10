@@ -2,18 +2,18 @@
 
 use std::collections::VecDeque;
 
-pub(super) const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
-pub(super) const MAX_REPLAY_EVENTS: usize = 65_536;
+pub const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_REPLAY_EVENTS: usize = 65_536;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReplayEvent {
+pub enum ReplayEvent {
     Output { bytes: Vec<u8> },
     Resize { cols: u16, rows: u16 },
 }
 
 impl ReplayEvent {
     /// Sequences this event occupies: one per output byte, one per resize.
-    pub(crate) fn sequence_len(&self) -> u64 {
+    pub fn sequence_len(&self) -> u64 {
         match self {
             Self::Output { bytes } => bytes.len() as u64,
             Self::Resize { .. } => 1,
@@ -24,7 +24,7 @@ impl ReplayEvent {
 // Only `replay_after` (kept for tests) builds these now: the rolling log never
 // refuses a push, and handoffs replay the whole retained history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReplayError {
+pub enum ReplayError {
     /// The requested checkpoint is older than the oldest retained output.
     Truncated,
     InvalidCheckpoint,
@@ -39,7 +39,7 @@ pub(crate) enum ReplayError {
 /// It used to stop recording for good once full, which made every long-lived
 /// terminal unmovable ("terminal history is incomplete").
 #[derive(Debug)]
-pub(super) struct ReplayLog {
+pub struct ReplayLog {
     events: VecDeque<ReplayEvent>,
     bytes: usize,
     /// Sequence of the first retained event.
@@ -54,7 +54,7 @@ pub(super) struct ReplayLog {
 }
 
 impl ReplayLog {
-    pub(super) fn new(cols: u16, rows: u16) -> Self {
+    pub fn new(cols: u16, rows: u16) -> Self {
         Self {
             events: VecDeque::new(),
             bytes: 0,
@@ -65,7 +65,7 @@ impl ReplayLog {
         }
     }
 
-    pub(super) fn push_output(&mut self, bytes: &[u8]) -> Result<u64, ReplayError> {
+    pub fn push_output(&mut self, bytes: &[u8]) -> Result<u64, ReplayError> {
         if bytes.is_empty() {
             return Ok(self.end);
         }
@@ -89,7 +89,7 @@ impl ReplayLog {
         Ok(self.end)
     }
 
-    pub(super) fn push_resize(&mut self, cols: u16, rows: u16) -> Result<u64, ReplayError> {
+    pub fn push_resize(&mut self, cols: u16, rows: u16) -> Result<u64, ReplayError> {
         self.make_room(0);
         self.events.push_back(ReplayEvent::Resize { cols, rows });
         self.end += 1;
@@ -97,15 +97,15 @@ impl ReplayLog {
     }
 
     /// Stream offset that follows everything [`Self::replay_all`] returns.
-    pub(super) fn output_bytes(&self) -> u64 {
+    pub fn output_bytes(&self) -> u64 {
         self.output_total
     }
 
-    pub(crate) fn sequence(&self) -> u64 {
+    pub fn sequence(&self) -> u64 {
         self.end
     }
 
-    pub(crate) fn size(&self) -> (u16, u16) {
+    pub fn size(&self) -> (u16, u16) {
         self.events
             .iter()
             .rev()
@@ -117,13 +117,13 @@ impl ReplayLog {
     }
 
     /// True while nothing has been evicted since the PTY opened.
-    pub(crate) fn is_complete(&self) -> bool {
+    pub fn is_complete(&self) -> bool {
         self.base == 0
     }
 
     /// Everything retained, led by the size in force at the oldest event once
     /// older output (and the resize that set that size) has been evicted.
-    pub(crate) fn replay_all(&self) -> Result<Vec<ReplayEvent>, ReplayError> {
+    pub fn replay_all(&self) -> Result<Vec<ReplayEvent>, ReplayError> {
         let mut replay = Vec::with_capacity(self.events.len() + 1);
         if self.base > 0 {
             let (cols, rows) = self.base_size;
@@ -133,7 +133,7 @@ impl ReplayLog {
         Ok(replay)
     }
 
-    pub(crate) fn replay_after(
+    pub fn replay_after(
         &self,
         checkpoint: u64,
     ) -> Result<Vec<ReplayEvent>, ReplayError> {

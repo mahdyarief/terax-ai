@@ -317,7 +317,7 @@ pub(crate) mod probe {
 
     use super::*;
     use crate::modules::pty::hub::Hub;
-    use crate::modules::pty::session::testing::{host, Frontend};
+    use crate::modules::pty::session_tests::testing::{host, Frontend};
     use crate::modules::pty::wire::Ack;
 
     pub(crate) struct Probe {

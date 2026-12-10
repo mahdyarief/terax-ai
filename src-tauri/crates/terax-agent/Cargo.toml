@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 terax-remote-protocol = { path = "../terax-remote-protocol" }
+terax-pty-core = { path = "../terax-pty-core" }
 terax-workspace-core = { path = "../terax-workspace-core" }
 log = "0.4"
 portable-pty = "0.9"

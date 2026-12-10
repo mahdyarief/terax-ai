@@ -94,14 +94,8 @@ impl Default for ControlState {
     }
 }
 
-#[derive(Clone)]
-pub struct ShellControlEnv {
-    pub address: String,
-    pub token: String,
-    pub pane_id: u32,
-    pub cli_path: Option<String>,
-    pub cli_bin_dir: Option<PathBuf>,
-}
+// Built where the shell command is, in `terax-pty-core`.
+pub use terax_pty_core::shell_init::ShellControlEnv;
 
 pub struct PendingShell {
     state: ControlState,

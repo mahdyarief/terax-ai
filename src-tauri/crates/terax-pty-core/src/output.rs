@@ -8,18 +8,18 @@
 use std::collections::VecDeque;
 
 /// Bytes the webview may hold unparsed for one PTY.
-pub(super) const MAX_IN_FLIGHT_BYTES: usize = 1024 * 1024;
+pub const MAX_IN_FLIGHT_BYTES: usize = 1024 * 1024;
 /// Pending (not yet delivered) plus in-flight bytes the reader may retain.
-pub(super) const MAX_BUFFERED_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_BUFFERED_BYTES: usize = 2 * 1024 * 1024;
 /// Bounds the boundary list when the output is a stream of tiny chunks. The
 /// frontend receiver enforces the same number (`MAX_PENDING_CHUNKS`).
-pub(super) const MAX_IN_FLIGHT_CHUNKS: usize = 128;
+pub const MAX_IN_FLIGHT_CHUNKS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct InvalidBoundary;
+pub struct InvalidBoundary;
 
 #[derive(Default)]
-pub(super) struct OutputCredit {
+pub struct OutputCredit {
     sent: u64,
     acknowledged: u64,
     boundaries: VecDeque<u64>,

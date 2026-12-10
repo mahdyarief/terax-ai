@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::output::{InvalidBoundary, OutputCredit, MAX_BUFFERED_BYTES};
-use super::presentation::IMMEDIATE_BYTES;
-use super::wake::Wake;
+use crate::output::{InvalidBoundary, OutputCredit, MAX_BUFFERED_BYTES};
+use crate::presentation::IMMEDIATE_BYTES;
+use crate::wake::Wake;
 
 /// Capacity above which an emptied pending buffer is released instead of kept.
 const RETAINED_CAPACITY: usize = 64 * 1024;
@@ -76,7 +76,7 @@ impl QueueState {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Summary {
+pub struct Summary {
     pub pending_len: usize,
     pub pending_since: Option<Instant>,
     pub last_sent_at: Option<Instant>,
@@ -121,14 +121,14 @@ impl Summary {
     }
 }
 
-pub(super) enum Deadline {
+pub enum Deadline {
     /// No exit drain is pending.
     None,
     Armed(Instant),
     Expired,
 }
 
-pub(super) struct OutputQueue {
+pub struct OutputQueue {
     state: Mutex<QueueState>,
     changed: Condvar,
     /// Reader-visible fast path: set when output is discarded for any reason.
@@ -260,7 +260,6 @@ impl OutputQueue {
     /// frontend has not caught up on: the reader must be able to take what the
     /// pseudoconsole still holds so that closing it cannot wait on the
     /// frontend. Memory stays bounded by `bytes` on top of the usual bound.
-    #[cfg(any(windows, test))]
     pub fn allow_overdraft(&self, bytes: usize) {
         self.lock().overdraft = bytes;
         self.changed.notify_all();
@@ -478,19 +477,19 @@ impl OutputQueue {
     }
 
     #[cfg(test)]
-    pub(super) fn arm_exit_deadline_at(&self, deadline: Instant, timeout: Duration) {
+    pub fn arm_exit_deadline_at(&self, deadline: Instant, timeout: Duration) {
         self.lock().exit_ack_deadline = Some((deadline, timeout));
     }
 
     #[cfg(test)]
-    pub(super) fn exit_deadline(&self) -> Option<Instant> {
+    pub fn exit_deadline(&self) -> Option<Instant> {
         self.lock().exit_ack_deadline.map(|(deadline, _)| deadline)
     }
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct QueueDiagnostics {
+pub struct QueueDiagnostics {
     pub sent_bytes: u64,
     pub acknowledged_bytes: u64,
     pub pending_bytes: usize,
@@ -505,7 +504,7 @@ pub(super) struct QueueDiagnostics {
 
 #[cfg(test)]
 mod tests {
-    use super::super::output::{MAX_IN_FLIGHT_BYTES, MAX_IN_FLIGHT_CHUNKS};
+    use crate::output::{MAX_IN_FLIGHT_BYTES, MAX_IN_FLIGHT_CHUNKS};
     use super::*;
     use std::sync::mpsc;
     use std::thread;

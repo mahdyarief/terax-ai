@@ -1,24 +1,17 @@
-pub(crate) mod agent_detect;
-mod attachment;
-mod da_filter;
-pub(crate) mod facts;
-mod foreground;
+// The engine lives in `terax-pty-core`; the names it had here still resolve.
+pub(crate) use terax_pty_core::{
+    agent_detect, attachment, facts, foreground, output, presentation, queue, replay, session,
+    shell_init, sink, terminal_colors, wake,
+};
+
 mod gate;
 mod view;
 pub(crate) mod hub;
-mod output;
 pub mod paste_image;
-mod presentation;
 pub(crate) mod protocol;
-mod queue;
 pub(crate) mod remote;
-mod replay;
-mod session;
-pub(crate) mod shell_init;
-mod terminal_colors;
-#[cfg(unix)]
-mod unix_reader;
-mod wake;
+#[cfg(test)]
+mod session_tests;
 mod wire;
 
 use std::collections::HashMap;
@@ -450,7 +443,7 @@ pub async fn pty_open(
     let control_app = app.clone();
     let events: Arc<dyn session::PtyEvents> = Arc::new(AppEvents(app.clone()));
     let owner: Arc<str> = Arc::from(webview.label());
-    let hub = state.hub.clone();
+    let sink: Arc<dyn sink::PtySink> = Arc::new(state.hub.clone());
     let class = presentation.unwrap_or_default();
     let session = tauri::async_runtime::spawn_blocking(move || {
         // Authorizing the directory canonicalizes it, which touches the disk
@@ -465,12 +458,22 @@ pub async fn pty_open(
         } else {
             user_spawn_cwd_or_home(&registry, cwd.as_deref(), &workspace)
         };
+        if let WorkspaceEnv::Ssh { host: server } = &workspace {
+            let size = PtySize {
+                cols,
+                rows,
+                pixel_width: 0,
+                pixel_height: 0,
+            };
+            let host = session::Host::new(id, token, events, owner, sink, class, pane_id, colors);
+            return remote::spawn(host, size, server, cwd, blocks);
+        }
         session::spawn(
             id,
             token,
             events,
             owner,
-            hub,
+            sink,
             class,
             cols,
             rows,
@@ -1023,7 +1026,7 @@ mod tests {
                 id,
                 token: id as u64,
                 owner: Arc::from(owner),
-                hub: state.hub.clone(),
+                sink: Arc::new(state.hub.clone()),
                 class: PresentationClass::Hidden,
                 events: Arc::new(StateEvents(state.clone())),
                 pane_id,

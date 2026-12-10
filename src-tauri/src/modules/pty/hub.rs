@@ -679,6 +679,31 @@ impl Default for Hub {
     }
 }
 
+impl super::sink::PtySink for Hub {
+    fn register(
+        &self,
+        id: u32,
+        label: Arc<str>,
+        queue: Arc<super::queue::OutputQueue>,
+        class: PresentationClass,
+    ) {
+        self.submit(Command::Register {
+            id,
+            label,
+            queue,
+            class,
+        });
+    }
+
+    fn unregister(&self, id: u32) {
+        self.submit(Command::Unregister { id });
+    }
+
+    fn wake(&self) -> Arc<Wake> {
+        Hub::wake(self)
+    }
+}
+
 impl Hub {
     pub fn new() -> Self {
         Self {

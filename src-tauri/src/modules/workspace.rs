@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -539,27 +538,10 @@ pub async fn workspace_pick_folder(
     .await
 }
 
-// Snapshotted once at app startup so the live `current_dir()` drifting later
-// (file dialogs, plugin chdir) can't shift the value seen by IPC or spawn.
-static LAUNCH_CWD: OnceLock<Option<PathBuf>> = OnceLock::new();
-
-pub fn init_launch_cwd(cli_dir: Option<&str>) {
-    LAUNCH_CWD.get_or_init(|| resolve_launch_cwd(cli_dir, std::env::current_dir().ok()));
-}
-
-fn resolve_launch_cwd(cli_dir: Option<&str>, env_cwd: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(dir) = cli_dir {
-        let p = PathBuf::from(dir);
-        if p.is_dir() {
-            return Some(p);
-        }
-    }
-    env_cwd.filter(|p| is_usable_launch_dir(p))
-}
-
-pub fn launch_cwd_snapshot() -> Option<PathBuf> {
-    LAUNCH_CWD.get().and_then(|o| o.clone())
-}
+// The launch directory lives in the Tauri-free core, where a spawn reads it.
+pub use terax_pty_core::cwd::{
+    init_launch_cwd, is_usable_launch_dir, launch_cwd_snapshot, resolve_launch_cwd,
+};
 
 fn resolve_launch_dir() -> PathBuf {
     if let Some(cwd) = launch_cwd_snapshot() {
@@ -574,118 +556,8 @@ fn resolve_launch_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
-fn is_usable_launch_dir(path: &Path) -> bool {
-    if !path.is_dir() || path == Path::new("/") {
-        return false;
-    }
-    if is_executable_dir(path) {
-        return false;
-    }
-    let s = path.to_string_lossy();
-    if s.contains(".app/Contents/") {
-        return false;
-    }
-    // The AppImage mount (/tmp/.mount_*) is not a real working directory.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("APPDIR").is_some_and(|appdir| path.starts_with(&appdir)) {
-        return false;
-    }
-    if cfg!(debug_assertions) && path.file_name().and_then(|s| s.to_str()) == Some("src-tauri") {
-        return false;
-    }
-    true
-}
-
-fn is_executable_dir(path: &Path) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(exe_dir) = exe.parent() else {
-        return false;
-    };
-    match (std::fs::canonicalize(path), std::fs::canonicalize(exe_dir)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
-#[cfg(target_os = "linux")]
-const APPIMAGE_PATH_VARS: &[&str] = &[
-    "LD_LIBRARY_PATH",
-    "PATH",
-    "XDG_DATA_DIRS",
-    "GST_PLUGIN_SYSTEM_PATH",
-    "GST_PLUGIN_SYSTEM_PATH_1_0",
-    "GST_PLUGIN_PATH",
-    "GI_TYPELIB_PATH",
-    "GDK_PIXBUF_MODULEDIR",
-    "GIO_MODULE_DIR",
-    "GSETTINGS_SCHEMA_DIR",
-];
-
-#[cfg(target_os = "linux")]
-const APPIMAGE_VALUE_VARS: &[&str] = &[
-    "GDK_PIXBUF_MODULE_FILE",
-    "LD_PRELOAD",
-    "FONTCONFIG_FILE",
-    "FONTCONFIG_PATH",
-];
-
-#[cfg(target_os = "linux")]
-const APPIMAGE_MARKER_VARS: &[&str] = &["APPDIR", "APPIMAGE", "ARGV0"];
-
-pub fn appimage_env_overrides() -> Vec<(&'static str, Option<OsString>)> {
-    #[cfg(target_os = "linux")]
-    {
-        let Some(appdir) = std::env::var_os("APPDIR") else {
-            return Vec::new();
-        };
-        compute_appimage_env_overrides(Path::new(&appdir), |k| std::env::var_os(k))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn compute_appimage_env_overrides(
-    appdir: &Path,
-    read: impl Fn(&str) -> Option<OsString>,
-) -> Vec<(&'static str, Option<OsString>)> {
-    let mut out = Vec::new();
-
-    for &key in APPIMAGE_PATH_VARS {
-        let Some(val) = read(key) else { continue };
-        let original: Vec<PathBuf> = std::env::split_paths(&val).collect();
-        let kept: Vec<PathBuf> = original
-            .iter()
-            .filter(|p| !p.as_os_str().is_empty() && !p.starts_with(appdir))
-            .cloned()
-            .collect();
-        if kept.len() == original.len() {
-            continue; // nothing AppImage-injected; leave as-is
-        }
-        match std::env::join_paths(&kept) {
-            Ok(joined) if !kept.is_empty() => out.push((key, Some(joined))),
-            _ => out.push((key, None)),
-        }
-    }
-
-    for &key in APPIMAGE_VALUE_VARS {
-        if read(key).is_some_and(|v| Path::new(&v).starts_with(appdir)) {
-            out.push((key, None));
-        }
-    }
-
-    for &key in APPIMAGE_MARKER_VARS {
-        if read(key).is_some() {
-            out.push((key, None));
-        }
-    }
-
-    out
-}
+// The AppImage environment is undone where the shell command is built.
+pub use terax_pty_core::appimage::{appimage_env_overrides, compute_appimage_env_overrides};
 
 // The environment model and its path mapping live in the Tauri-free core so
 // the remote agent can share them.
@@ -723,95 +595,17 @@ pub struct WslDistro {
     pub running: bool,
 }
 
+// Reading `wsl.exe`'s output and probing a distro live in the core, where the
+// shell command builder needs them too.
 #[cfg(windows)]
-pub fn decode_command_output(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xff, 0xfe]) || looks_utf16le(bytes) {
-        let start = if bytes.starts_with(&[0xff, 0xfe]) {
-            2
-        } else {
-            0
-        };
-        let units: Vec<u16> = bytes[start..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    }
-}
-
-#[cfg(windows)]
-fn looks_utf16le(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 || !bytes.len().is_multiple_of(2) {
-        return false;
-    }
-    let nul_odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-    nul_odd * 2 >= bytes.len() / 2
-}
-
-#[cfg(windows)]
-fn run_wsl(args: &[&str]) -> Result<String, String> {
-    let mut cmd = std::process::Command::new("wsl.exe");
-    cmd.args(args);
-    crate::modules::proc::hide_console(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let stderr = decode_command_output(&out.stderr);
-        return Err(stderr.trim().to_string());
-    }
-    Ok(decode_command_output(&out.stdout))
-}
-
-#[cfg(windows)]
-pub(crate) fn wsl_exec_capture(
-    distro: &str,
-    program: &str,
-    args: &[&str],
-) -> Result<String, String> {
-    validate_wsl_distro_name(distro)?;
-    let mut cmd = std::process::Command::new("wsl.exe");
-    cmd.arg("-d")
-        .arg(distro)
-        .arg("--exec")
-        .arg(program)
-        .args(args);
-    crate::modules::proc::hide_console(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let stderr = decode_command_output(&out.stderr);
-        return Err(stderr.trim().to_string());
-    }
-    Ok(decode_command_output(&out.stdout))
-}
-
-#[cfg(windows)]
-fn run_wsl_sh(distro: &str, script: &str) -> Result<String, String> {
-    // Probe helpers must avoid login-shell startup files. User `.profile`
-    // output on stdout would corrupt the parsed value (`$HOME`, login shell).
-    wsl_exec_capture(distro, "sh", &["-c", script])
-}
-
-#[cfg(windows)]
-pub(crate) fn normalize_wsl_value(output: String, fallback: &str) -> String {
-    let value = output
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    if value.is_empty() {
-        fallback.to_string()
-    } else {
-        value.to_string()
-    }
-}
+pub use terax_workspace_core::wsl::{
+    decode_command_output, normalize_wsl_value, wsl_exec_capture, wsl_login_shell,
+};
+pub use terax_workspace_core::wsl::wsl_home;
 
 #[cfg(windows)]
 fn list_distros_blocking() -> Result<Vec<WslDistro>, String> {
-    let out = run_wsl(&["--list", "--verbose"])?;
+    let out = terax_workspace_core::wsl::wsl_run(&["--list", "--verbose"])?;
     let mut distros = Vec::new();
     for raw in out.lines().skip(1) {
         let line = raw.trim();
@@ -871,26 +665,6 @@ pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     }
 }
 
-/// Spawns `wsl.exe` on Windows, so the command wrapper keeps it off the main
-/// thread; internal callers are already on the blocking pool.
-pub fn wsl_home(distro: String) -> Result<String, String> {
-    #[cfg(not(windows))]
-    {
-        let _ = distro;
-        Err("WSL is only available on Windows".into())
-    }
-    #[cfg(windows)]
-    {
-        let out = run_wsl_sh(&distro, "printf %s \"$HOME\"")?;
-        let home = normalize_wsl_value(out, "");
-        if home.is_empty() {
-            Err(format!("could not resolve WSL home for {distro}"))
-        } else {
-            Ok(home)
-        }
-    }
-}
-
 /// IPC entry points whose names are fixed by the frontend but whose blocking
 /// counterparts are also called synchronously from the PTY spawn path.
 pub mod ipc {
@@ -900,34 +674,9 @@ pub mod ipc {
     }
 }
 
-#[cfg(windows)]
-pub fn wsl_login_shell(distro: String) -> Result<String, String> {
-    const SCRIPT: &str = r#"uid="$(id -u 2>/dev/null || printf '')"
-entry=''
-if [ -n "$uid" ] && command -v getent >/dev/null 2>&1; then
-  entry="$(getent passwd "$uid" 2>/dev/null || true)"
-fi
-if [ -z "$entry" ] && [ -n "$uid" ] && [ -r /etc/passwd ]; then
-  entry="$(awk -F: -v u="$uid" '$3 == u { print; exit }' /etc/passwd 2>/dev/null)"
-fi
-shell=''
-if [ -n "$entry" ]; then
-  shell="${entry##*:}"
-fi
-if [ -z "$shell" ] && [ -n "$SHELL" ]; then
-  shell="$SHELL"
-fi
-if [ -z "$shell" ]; then
-  shell=/bin/sh
-fi
-printf %s "$shell""#;
-
-    let out = run_wsl_sh(&distro, SCRIPT)?;
-    Ok(normalize_wsl_value(out, "/bin/sh"))
-}
-
 #[cfg(all(test, windows))]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -1572,6 +1321,8 @@ mod auth_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod appimage_tests {
+    use std::ffi::OsString;
+
     use super::*;
     use std::collections::HashMap;
 

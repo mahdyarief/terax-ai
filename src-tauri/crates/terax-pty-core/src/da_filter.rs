@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use memchr::{memchr, memchr2};
 
-use super::terminal_colors::{diverged, push_color_reply, ColorState, Terminator};
+use crate::terminal_colors::{diverged, push_color_reply, ColorState, Terminator};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -82,6 +82,7 @@ pub struct DaFilter {
 
 impl DaFilter {
     #[cfg(test)]
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::with_colors(Arc::new(ColorState::default()))
     }
@@ -544,7 +545,7 @@ fn answer_palette(
 
 #[cfg(test)]
 mod tests {
-    use super::super::terminal_colors::{ColorScheme, TerminalColors};
+    use crate::terminal_colors::{ColorScheme, TerminalColors};
     use super::*;
 
     fn run(filter: &mut DaFilter, input: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {

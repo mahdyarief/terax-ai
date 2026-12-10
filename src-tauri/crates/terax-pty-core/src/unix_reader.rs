@@ -19,24 +19,24 @@ const CANCELLED: u8 = 2;
 const MAX_EXIT_DRAIN_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EXIT_DRAIN_TIME: Duration = Duration::from_secs(30);
 
-pub(super) struct ReaderControl {
+pub struct ReaderControl {
     state: AtomicU8,
     wake: UnixStream,
 }
 
 impl ReaderControl {
-    pub(super) fn finish(&self) {
+    pub fn finish(&self) {
         self.state.fetch_max(DRAINING, Ordering::Release);
         let _ = self.wake.shutdown(Shutdown::Write);
     }
 
-    pub(super) fn cancel(&self) {
+    pub fn cancel(&self) {
         self.state.store(CANCELLED, Ordering::Release);
         let _ = self.wake.shutdown(Shutdown::Write);
     }
 }
 
-pub(super) struct UnixPtyReader {
+pub struct UnixPtyReader {
     file: File,
     wake: UnixStream,
     control: Arc<ReaderControl>,
@@ -45,7 +45,7 @@ pub(super) struct UnixPtyReader {
 }
 
 impl UnixPtyReader {
-    pub(super) fn new(master: &dyn MasterPty) -> io::Result<(Self, Arc<ReaderControl>)> {
+    pub fn new(master: &dyn MasterPty) -> io::Result<(Self, Arc<ReaderControl>)> {
         let fd = master
             .as_raw_fd()
             .ok_or_else(|| io::Error::other("Unix PTY has no pollable descriptor"))?;

@@ -271,12 +271,13 @@ pub struct AgentDetector {
     kitty: KittyPending,
     clock: fn() -> Instant,
     /// Title and cwd, and a nudge to rebuild the monitor's view when they change.
-    facts: Option<Arc<super::facts::TerminalFacts>>,
+    facts: Option<Arc<crate::facts::TerminalFacts>>,
     facts_changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl AgentDetector {
     #[cfg(test)]
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::with_link(AgentLink::new())
     }
@@ -309,7 +310,7 @@ impl AgentDetector {
     /// either moves.
     pub fn with_facts(
         mut self,
-        facts: Arc<super::facts::TerminalFacts>,
+        facts: Arc<crate::facts::TerminalFacts>,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         self.facts = Some(facts);
@@ -441,7 +442,7 @@ impl AgentDetector {
             }
             b"7" => {
                 if let Some(facts) = &self.facts {
-                    if let Some(cwd) = crate::modules::pty::facts::osc7_path(pt) {
+                    if let Some(cwd) = crate::facts::osc7_path(pt) {
                         if facts.set_cwd(cwd) {
                             self.note_facts_changed();
                         }

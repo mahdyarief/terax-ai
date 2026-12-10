@@ -2,8 +2,21 @@ use std::path::PathBuf;
 
 use portable_pty::CommandBuilder;
 
-use crate::modules::control::ShellControlEnv;
-use crate::modules::workspace::{self, WorkspaceEnv};
+use terax_workspace_core::env::WorkspaceEnv;
+
+use crate::appimage;
+use crate::cwd;
+
+/// The control endpoint a shell's agent hooks call, and the token that names
+/// this pane to it. Baked into the shell's environment at spawn.
+#[derive(Clone)]
+pub struct ShellControlEnv {
+    pub address: String,
+    pub token: String,
+    pub pane_id: u32,
+    pub cli_path: Option<String>,
+    pub cli_bin_dir: Option<PathBuf>,
+}
 
 #[cfg(windows)]
 const BASHRC_SCRIPT: &str = include_str!("scripts/bashrc.bash");
@@ -201,7 +214,7 @@ fn apply_common(
     if blocks {
         cmd.env("TERAX_BLOCKS", "1");
     }
-    let appimage_overrides = workspace::appimage_env_overrides();
+    let appimage_overrides = appimage::appimage_env_overrides();
     let clean_path = match appimage_overrides.iter().find(|(key, _)| *key == "PATH") {
         Some((_, value)) => value.clone(),
         None => std::env::var_os("PATH"),
@@ -240,7 +253,7 @@ fn apply_common(
     let resolved_cwd = cwd
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
-        .or_else(|| workspace::launch_cwd_snapshot().filter(|p| p.is_dir()))
+        .or_else(|| cwd::launch_cwd_snapshot().filter(|p| p.is_dir()))
         .or_else(|| dirs::home_dir().filter(|p| p.is_dir()));
     if let Some(cwd) = resolved_cwd {
         #[cfg(windows)]
@@ -254,6 +267,7 @@ fn apply_common(
 
 #[cfg(unix)]
 mod unix {
+    use super::{ShellControlEnv, ShellInfo, FISH_REINSTALL_PROMPT};
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -324,7 +338,7 @@ mod unix {
         }
     }
 
-    pub fn list_shells() -> Vec<super::ShellInfo> {
+    pub fn list_shells() -> Vec<ShellInfo> {
         use std::collections::HashSet;
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -345,7 +359,7 @@ mod unix {
             }
             let integrated = !matches!(Shell::classify(&path), Shell::Other);
             let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            out.push(super::ShellInfo {
+            out.push(ShellInfo {
                 name,
                 path,
                 integrated,
@@ -358,7 +372,7 @@ mod unix {
         cwd: Option<String>,
         blocks: bool,
         shell_override: Option<String>,
-        control: Option<super::ShellControlEnv>,
+        control: Option<ShellControlEnv>,
     ) -> Result<CommandBuilder, String> {
         let (shell, shell_path) = Shell::resolve(shell_override);
         let mut cmd = CommandBuilder::new(&shell_path);
@@ -438,7 +452,7 @@ mod unix {
                 // framework prompt (starship etc.) loaded there can't override
                 // the markers and break cwd tracking.
                 cmd.arg("-C");
-                cmd.arg(super::FISH_REINSTALL_PROMPT);
+                cmd.arg(FISH_REINSTALL_PROMPT);
             }
             Shell::Other => {
                 log::info!(
@@ -591,7 +605,7 @@ mod unix {
                     "/usr/bin/fish".to_string(),
                     "-i".to_string(),
                     "-C".to_string(),
-                    super::super::FISH_REINSTALL_PROMPT.to_string(),
+                    FISH_REINSTALL_PROMPT.to_string(),
                 ]
             );
         }
@@ -600,11 +614,11 @@ mod unix {
 
 #[cfg(windows)]
 mod windows {
+    use super::{ShellControlEnv, ShellInfo, FISH_REINSTALL_PROMPT};
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use crate::modules::workspace::WorkspaceEnv;
     use portable_pty::CommandBuilder;
 
     const PROFILE_PS1: &str = include_str!("scripts/profile.ps1");
@@ -651,7 +665,7 @@ mod windows {
         workspace: WorkspaceEnv,
         blocks: bool,
         shell: Option<String>,
-        control: Option<super::ShellControlEnv>,
+        control: Option<ShellControlEnv>,
     ) -> Result<CommandBuilder, String> {
         if let WorkspaceEnv::Wsl { distro } = workspace {
             let _ = (blocks, shell, control);
@@ -662,7 +676,7 @@ mod windows {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_file())
-            .unwrap_or_else(super::windows_shell_path);
+            .unwrap_or_else(crate::windows_shell_path);
         let shell_name = shell_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -678,7 +692,7 @@ mod windows {
         if is_cmd {
             let host = std::env::var("COMPUTERNAME").unwrap_or_default();
             let existing = std::env::var("PROMPT").ok();
-            cmd.env("PROMPT", super::cmd_prompt(&host, existing.as_deref()));
+            cmd.env("PROMPT", crate::cmd_prompt(&host, existing.as_deref()));
         }
 
         if is_powershell {
@@ -723,8 +737,8 @@ mod windows {
     }
 
     fn build_wsl(cwd: Option<String>, distro: String) -> Result<CommandBuilder, String> {
-        crate::modules::workspace::validate_wsl_distro_name(&distro)?;
-        let shell_path = crate::modules::workspace::wsl_login_shell(distro.clone())?;
+        terax_workspace_core::env::validate_wsl_distro_name(&distro)?;
+        let shell_path = terax_workspace_core::wsl::wsl_login_shell(distro.clone())?;
         let shell_kind = ShellKind::from_path(&shell_path);
         let integration = match shell_kind {
             ShellKind::Zsh => match prepare_wsl_zdotdir(&distro) {
@@ -784,7 +798,7 @@ mod windows {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERAX_TERMINAL", "1");
-        super::ensure_utf8_locale(&mut cmd);
+        crate::ensure_utf8_locale(&mut cmd);
         log::info!("spawning WSL shell: {distro} ({shell_path})");
         Ok(cmd)
     }
@@ -831,7 +845,7 @@ mod windows {
                 args.push(shell_path.to_string());
                 args.push("-i".to_string());
                 args.push("-C".to_string());
-                args.push(super::FISH_REINSTALL_PROMPT.to_string());
+                args.push(FISH_REINSTALL_PROMPT.to_string());
             }
             (ShellKind::Zsh, WslShellIntegration::None) => {
                 args.push(shell_path.to_string());
@@ -851,21 +865,21 @@ mod windows {
     }
 
     fn probe_wsl_zdotdir(distro: &str, shell_path: &str) -> Result<String, String> {
-        let out = crate::modules::workspace::wsl_exec_capture(
+        let out = terax_workspace_core::wsl::wsl_exec_capture(
             distro,
             shell_path,
             &["-c", r#"printf %s "${ZDOTDIR:-$HOME}""#],
         )?;
-        Ok(crate::modules::workspace::normalize_wsl_value(out, ""))
+        Ok(terax_workspace_core::wsl::normalize_wsl_value(out, ""))
     }
 
     fn prepare_wsl_integration_dir(distro: &str, shell: &str) -> Result<(String, PathBuf), String> {
-        let home = crate::modules::workspace::wsl_home(distro.to_string())?;
+        let home = terax_workspace_core::wsl::wsl_home(distro.to_string())?;
         let linux_dir = format!(
             "{}/.cache/terax/shell-integration/{shell}",
             home.trim_end_matches('/')
         );
-        let unc_dir = crate::modules::workspace::wsl_path_to_unc(distro, &linux_dir);
+        let unc_dir = terax_workspace_core::env::wsl_path_to_unc(distro, &linux_dir);
         fs::create_dir_all(&unc_dir).map_err(|e| format!("create {}: {e}", unc_dir.display()))?;
         Ok((linux_dir, unc_dir))
     }
@@ -878,19 +892,19 @@ mod windows {
         let (linux_dir, unc_dir) = prepare_wsl_integration_dir(distro, "zsh")?;
         write_if_changed(
             &unc_dir.join(".zshenv"),
-            &normalize_script(super::zshenv_script()),
+            &normalize_script(crate::zshenv_script()),
         )?;
         write_if_changed(
             &unc_dir.join(".zprofile"),
-            &normalize_script(super::zprofile_script()),
+            &normalize_script(crate::zprofile_script()),
         )?;
         write_if_changed(
             &unc_dir.join(".zshrc"),
-            &normalize_script(super::zshrc_script()),
+            &normalize_script(crate::zshrc_script()),
         )?;
         write_if_changed(
             &unc_dir.join(".zlogin"),
-            &normalize_script(super::zlogin_script()),
+            &normalize_script(crate::zlogin_script()),
         )?;
         Ok(linux_dir)
     }
@@ -898,19 +912,19 @@ mod windows {
     fn prepare_wsl_bash_rcfile(distro: &str) -> Result<String, String> {
         let (linux_dir, _unc_dir) = prepare_wsl_integration_dir(distro, "bash")?;
         let linux_rc = format!("{linux_dir}/bashrc");
-        let unc_file = crate::modules::workspace::wsl_path_to_unc(distro, &linux_rc);
-        let content = normalize_script(super::bashrc_script());
+        let unc_file = terax_workspace_core::env::wsl_path_to_unc(distro, &linux_rc);
+        let content = normalize_script(crate::bashrc_script());
         write_if_changed(&unc_file, &content)?;
         Ok(linux_rc)
     }
 
     fn prepare_wsl_fish_conf_d(distro: &str) -> Result<(), String> {
-        let home = crate::modules::workspace::wsl_home(distro.to_string())?;
+        let home = terax_workspace_core::wsl::wsl_home(distro.to_string())?;
         let linux_dir = format!("{}/.config/fish/conf.d", home.trim_end_matches('/'));
-        let unc_dir = crate::modules::workspace::wsl_path_to_unc(distro, &linux_dir);
+        let unc_dir = terax_workspace_core::env::wsl_path_to_unc(distro, &linux_dir);
         fs::create_dir_all(&unc_dir).map_err(|e| format!("create {}: {e}", unc_dir.display()))?;
         let unc_file = unc_dir.join("terax.fish");
-        let content = normalize_script(super::fish_init_script());
+        let content = normalize_script(crate::fish_init_script());
         write_if_changed(&unc_file, &content)?;
         Ok(())
     }
@@ -934,14 +948,14 @@ mod windows {
         let dir = integration_root()?.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
-        write_if_changed(&rc, &normalize_script(super::bashrc_script()))?;
+        write_if_changed(&rc, &normalize_script(crate::bashrc_script()))?;
         Ok(rc)
     }
 
-    pub fn list_shells() -> Vec<super::ShellInfo> {
-        fn add(out: &mut Vec<super::ShellInfo>, name: &str, path: PathBuf, integrated: bool) {
+    pub fn list_shells() -> Vec<ShellInfo> {
+        fn add(out: &mut Vec<ShellInfo>, name: &str, path: PathBuf, integrated: bool) {
             if path.is_file() {
-                out.push(super::ShellInfo {
+                out.push(ShellInfo {
                     name: name.to_string(),
                     path: path.to_string_lossy().into_owned(),
                     integrated,
@@ -950,7 +964,7 @@ mod windows {
         }
 
         let mut out = Vec::new();
-        if let Some(p) = super::which_in_path("pwsh.exe") {
+        if let Some(p) = crate::which_in_path("pwsh.exe") {
             add(&mut out, "PowerShell", p, true);
         } else if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
             add(
@@ -988,7 +1002,7 @@ mod windows {
         for root in cygwin_roots() {
             add(&mut out, "Cygwin", root.join("bin").join("bash.exe"), true);
         }
-        if let Some(p) = super::which_in_path("nu.exe") {
+        if let Some(p) = crate::which_in_path("nu.exe") {
             add(&mut out, "Nushell", p, false);
         }
         dedupe_shells(out)
@@ -996,7 +1010,7 @@ mod windows {
 
     /// One row per shell: a Git found both where it installs and through
     /// PATH is the same file.
-    fn dedupe_shells(shells: Vec<super::ShellInfo>) -> Vec<super::ShellInfo> {
+    fn dedupe_shells(shells: Vec<ShellInfo>) -> Vec<ShellInfo> {
         let mut seen = Vec::new();
         shells
             .into_iter()
@@ -1094,7 +1108,7 @@ mod windows {
                 return Some(bash);
             }
         }
-        if let Some(root) = super::which_in_path("git.exe").and_then(|git| git_root_of(&git)) {
+        if let Some(root) = crate::which_in_path("git.exe").and_then(|git| git_root_of(&git)) {
             return Some(root.join("bin").join("bash.exe"));
         }
         for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
@@ -1195,7 +1209,7 @@ mod windows {
             let dir = tempfile::tempdir().unwrap();
             let bash = dir.path().join("bash.exe");
             touch(&bash);
-            let row = |name: &str| super::super::ShellInfo {
+            let row = |name: &str| ShellInfo {
                 name: name.into(),
                 path: bash.to_string_lossy().into_owned(),
                 integrated: true,
@@ -1334,7 +1348,7 @@ mod windows {
                     "/usr/bin/fish".to_string(),
                     "-i".to_string(),
                     "-C".to_string(),
-                    super::super::FISH_REINSTALL_PROMPT.to_string(),
+                    FISH_REINSTALL_PROMPT.to_string(),
                 ]
             );
         }
