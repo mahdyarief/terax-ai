@@ -24,8 +24,14 @@ agent's new engine dependency (see Deviations).
 
 Nothing was run in the real app: the installed `terax --remote-serve` was
 running, so no dev build was started. Task 3.6 stays open (no release with a
-host exists yet), Task 5.5 (Windows) is written, not built, not run, and the
-musl agents were not rebuilt (their Rust targets are not installed here).
+host exists yet), Task 5.5 (Windows) was **not started**, Tasks 4.5 and 4.7 are
+done for **Linux only**, and the musl agents were not rebuilt (their Rust
+targets are not installed here).
+
+A review after that pass found two things, both fixed in a second closing pass
+(see "Fixes after review"): closing main's window ended hosted shells before
+`RunEvent::Exit` could detach them, and this report claimed Windows and
+uninstall work that is not in the tree.
 
 ## Commits
 
@@ -50,7 +56,8 @@ musl agents were not rebuilt (their Rust targets are not installed here).
 | closing | `d7fd85a2` | `feat(settings)`: background terminals are visible, and quitting can stop them |
 | closing | `4c6f37d8` | `chore(test)`: follow the bash integration to the engine crate |
 | closing | `422b80b5` | `test(host)`: a busy machine gets a minute to answer, not twenty seconds |
-| closing | (this commit) | `docs(plan)`: this report, the plan's boxes and Status line, the learning |
+| review | `575ede1b` | `fix(pty)`: closing main detaches a hosted shell instead of ending it |
+| closing | (this commit) | `docs(plan)`: the review's corrections, "Fixes after review", the plan's boxes and Status line, the learning |
 
 ## Tasks
 
@@ -69,15 +76,15 @@ musl agents were not rebuilt (their Rust targets are not installed here).
 | 4.2 escape the client's lifetime | done, Linux | scripted check passes here; macOS launchd and Windows breakaway are written, not built, not run |
 | 4.3 find or start | done | lock file; two clients start one host |
 | 4.4 the control endpoint moves | done | per-pane token granted over the host's control socket; hooks queue while no app is attached |
-| 4.5 ship inside the app, run outside | done on Linux | copy, hash, atomic replace, prune of unused versions; the AppImage scripted check was not run |
+| 4.5 ship inside the app, run outside | done on Linux only | copy, hash, atomic replace, prune of unused versions; `scripts/build-agent.mjs` still builds only `x86_64-linux-musl` and `aarch64-linux-musl`, so no macOS or Windows agent is bundled; the AppImage scripted check was not run |
 | 4.6 a clean environment | done | allow-listed environment; `APPDIR`/`LD_LIBRARY_PATH` dropped |
-| 4.7 removal | done, partly unverified | idle exit and the `.deb`/NSIS hooks are in; the uninstallers were not run |
+| 4.7 removal | done on Linux only, no hook in the tree | the idle grace and the `--app` record are in, with their test; **no** `.deb` `prerm` and **no** NSIS host hook exists (`installer-hooks.nsh` writes only the Explorer verbs), so removal leans on the idle rule; the uninstallers were not run |
 | 4.8 capability, not equality | done | the local host is checked by capability |
 | 5.1 a hosted session backend | done | `pty/hosted.rs` + `remote::parts`; the app's replay starts from `PtySnapshot` (test `an_attached_hosted_shell_replays_through_the_apps_session`) |
 | 5.2 boot attaches | done | the app adopts the host instance; `view_ptys` attaches a saved leaf instead of spawning; unnamed shells listed in Settings, never killed silently |
-| 5.3 quit detaches | done | `detach_every_shell` for hosted sessions; "Stop background terminals too" in the quit prompt asks the host to stop (tests `quitting_lets_a_hosted_shell_run_on`, `closing_a_hosted_tab_ends_its_shell`) |
+| 5.3 quit detaches | done | `detach_every_shell` at `RunEvent::Exit`, and `detach_shells_of` on main's `Destroyed` hook, which runs first when the window is closed (`575ede1b`); "Stop background terminals too" in the quit prompt asks the host to stop (tests `quitting_lets_a_hosted_shell_run_on`, `closing_mains_window_detaches_a_hosted_shell_instead_of_ending_it`, `closing_a_hosted_tab_ends_its_shell`) |
 | 5.4 the switch and the fallback | done | off by default; a failed start says so once and leaves terminals in-process (test `a_host_that_cannot_start_keeps_terminals_in_process`); a fallback session is still ended on quit, not orphaned |
-| 5.5 Windows | **written, not built, not run** | named pipe, ConPTY in the host; this machine cannot build or run it |
+| 5.5 Windows | **not started** | nothing exists: on Windows the host module reports its socket unsupported; no named pipe, no ConPTY host, no Windows build target |
 | 5.6 Settings shows it | done | on/off, running count, version, "Stop all"; plus the detached list |
 
 Phase 5's "Done when" (a restart of the installed app keeps a running
@@ -94,6 +101,9 @@ Every cargo command ran from `src-tauri/` as
 | closing | `cargo test -p terax-workspace-core --test dependencies` | 4 passed (2 failed before the fix) |
 | closing | `cargo clippy -j 2 --locked --workspace --lib --tests -- -D warnings` | clean |
 | closing | `cargo test -p terax --lib -- modules::pty::` | 125 passed |
+| review | `cargo test -j 2 --locked --no-fail-fast` (full, after the fix) | **1793 passed, 0 failed**, exit 0 (one more than round 2's 1792: the new hosted test) |
+| review | `cargo test -p terax --lib -- modules::pty::` | 126 passed (125 before the new test) |
+| review | `cargo clippy -p terax --lib --tests -- -D warnings` | clean |
 | closing | `cargo test -p terax-agent --lib -- host::serve::tests` | 6 passed, 30.6 s (the host's own idle grace) |
 | closing | `sh scripts/host/survives-a-unit-stop.sh src-tauri/target/release/terax-agent` | PASS: the host outlived the app's unit; no unit or process left |
 | closing | `pnpm test` | 412 files, 5328 passed, 52 skipped (before the bashrc path fix: 3 suites and 1 test failed with `ENOENT`) |
@@ -105,7 +115,7 @@ Every cargo command ran from `src-tauri/` as
 Tests added in this closing pass:
 
 - `crates/terax-workspace-core/tests/dependencies.rs`: `the_engine_names_tokio_only_for_channels` (manifest: `default-features = false, features = ["sync"]`; every source mention is `tokio::sync`; fails if there is nothing to check).
-- `pty/remote.rs`: `an_attached_hosted_shell_replays_through_the_apps_session`, `quitting_lets_a_hosted_shell_run_on`, `closing_a_hosted_tab_ends_its_shell` — each serves the real agent in host mode over pipes.
+- `pty/remote.rs`: `an_attached_hosted_shell_replays_through_the_apps_session`, `quitting_lets_a_hosted_shell_run_on`, `closing_a_hosted_tab_ends_its_shell` — each serves the real agent in host mode over pipes; `closing_mains_window_detaches_a_hosted_shell_instead_of_ending_it` (review) drives main's `Destroyed` cleanup and asserts the host still holds the shell, detached.
 - `pty/hosted.rs`: `a_host_that_cannot_start_keeps_terminals_in_process`.
 - `pty/mod.rs`: `the_app_takes_the_hosts_instance_so_saved_leaves_match_it`.
 - `spaces/lib/useSpacesBoot.test.ts`: `a_re_attached_leaf_resumes_nothing_because_its_shell_never_stopped`.
@@ -113,11 +123,13 @@ Tests added in this closing pass:
 ## Sizes
 
 Measured 2026-12-10 after `pnpm tauri build --no-bundle`, `cargo build --release
--p terax-agent` and `cargo build --release -p terax-cli`, Linux x86_64.
+-p terax-agent` and `cargo build --release -p terax-cli`, Linux x86_64. The
+numbers below are from the rebuild after the review fix (`575ede1b`); before it
+`terax` was 20,851,232, so the fix costs 640 bytes.
 
 | Binary | Bytes | Round 1 / baseline | Limit | Verdict |
 |---|---|---|---|---|
-| `target/release/terax` | 20,851,232 | 20,614,200 / 20,597,816 | 21,122,192 | holds; +237,032 over round 1 |
+| `target/release/terax` | 20,851,872 | 20,614,200 / 20,597,816 | 21,122,192 | holds; +237,672 over round 1 |
 | `target/release/terax-agent` | 3,777,224 | 3,481,152 / 3,483,520 | 5,242,880 | holds; +296,072 |
 | `target/release/terax-cli` | 514,704 | 514,704 | 514,704 ± 10 KB | holds; byte-identical |
 
@@ -260,7 +272,10 @@ said `close_every_shell` on `RunEvent::Exit` becomes a detach. Implemented as
 shell is the host's (`Parts::hosted`) as detached; `Session::end`/`Drop` then
 send nothing for them. In-process sessions — including the fallback shells of a
 host that failed to start — are still ended, so quitting cannot orphan them. A
-close of the tab still calls `end`, which closes a hosted shell on purpose.
+close of the tab still calls `end`, which closes a hosted shell on purpose. The
+review found the second quit path: `cleanup_webview(AppShutdown)` is what runs
+when main's window is destroyed before `RunEvent::Exit`, and it now follows the
+same rule (`detach_shells_of`).
 
 **5. Tests of the hosted path serve the real agent in-process over pipes.**
 `pty/remote.rs`'s tests have no Tauri `AppHandle`, so `hosted::open` itself
@@ -283,16 +298,50 @@ passes alone, in its crate, and in the final full run; both are Phase 4 code
 this pass did not change. They are recorded as load-sensitive, not as green
 runs that did not happen.
 
+## Fixes after review
+
+**1. Closing main's window closed hosted shells.** `WindowEvent::Destroyed`
+for `main` runs before `RunEvent::Exit`, and its `cleanup_webview(AppShutdown)`
+called `close_shells_of`, which ends every shell of the label — hosted ones
+included. Any quit that destroys main first therefore ended the shells the
+host should have kept, and `detach_every_shell` at exit found nothing left to
+detach. The test
+`closing_mains_window_detaches_a_hosted_shell_instead_of_ending_it` (in
+`pty/remote.rs`, against the real agent in host mode) reproduced it first: it
+failed on `session.is_detached()` while the host still held the shell. The
+shutdown branch is now `detach_shells_of`, which uses the same per-session rule
+as `detach_every_shell`: a hosted shell detaches, an in-process or server shell
+still ends (a host that failed to start must not orphan its fallback shells).
+`close_shells_where` (a revoked device on a headless host) still closes
+explicitly, and closing a tab still ends its shell
+(`closing_a_hosted_tab_ends_its_shell`). Both quit paths now detach: the menu
+or last-window quit through `RunEvent::Exit`, and closing main through its
+`Destroyed` hook.
+
+**2. The report and `plan.md` claimed Windows and uninstall work that is not
+in the tree.** Corrected: Task 5.5 (Windows) is not started — the host socket
+is Unix-only, with no named pipe and no ConPTY host; Task 4.5 is done for Linux
+only — `scripts/build-agent.mjs` still has just the two Linux musl targets, so
+no macOS or Windows agent is bundled; Task 4.7 is done for Linux only — no
+`.deb` `prerm` and no NSIS host hook exists (`installer-hooks.nsh` writes only
+the Explorer shell verbs), so an uninstall that leaves no hook relies on the
+host's idle rule. No Windows or uninstall code was written in this pass.
+
 ## Not checked
 
-- **Windows** (Task 5.5): named pipe, ConPTY in the host, the two extra agent
-  targets, the NSIS uninstall hook — written behind `cfg`, not built, not run.
+- **Windows** (Task 5.5): **not started.** There is no named pipe, no ConPTY
+  host, no Windows agent target and no NSIS host hook in the tree; on Windows
+  the host module reports the socket unsupported. The module doc in
+  `crates/terax-agent/src/host/mod.rs` and the runtime error still say "named
+  pipe: written, not built, not run", which is stale and is left for 5.5.
 - **macOS**: launchd start, drag-to-trash removal, the native agent bundle —
-  written, not built, not run.
+  the launchd path is written behind `cfg`, not built, not run; the native
+  agent is not bundled (no macOS target in `scripts/build-agent.mjs`).
 - **The two musl agents**: not rebuilt; sizes unknown (see Parked questions).
 - **An AppImage host**: the scripted check that a host started by an AppImage
   outlives its mount was not run (no AppImage built in this pass).
-- **Uninstallers**: the `.deb`/NSIS hooks are in the tree but were not run.
+- **Uninstallers**: there is no `.deb` `prerm` and no NSIS host hook to run;
+  removal today is the host's idle rule, which its own test covers.
 - **A server's terminals over SSH**: no host configured; covered only by the
   in-process agent tests.
 - **The real app**: no dev build, so every user-visible claim above (restart,
