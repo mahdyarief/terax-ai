@@ -19,8 +19,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use terax_remote_protocol::client::{Options, RemoteWorkspace};
-use terax_remote_protocol::handshake::{CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY};
+use crate::client::{Options, RemoteWorkspace};
+use crate::handshake::{CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY};
 use terax_workspace_core::env::WorkspaceEnv;
 
 use crate::host::start::{self, Launched, StartSpec};
@@ -164,6 +164,31 @@ mod tests {
         assert_eq!(
             lock_path(Path::new("/run/user/1000/terax/host.sock")),
             PathBuf::from("/run/user/1000/terax/host.lock")
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_run_is_an_error_not_a_hang() {
+        use crate::host::start::StartSpec;
+        let dir = tempfile::tempdir().unwrap();
+        let spec = StartSpec {
+            program: PathBuf::from("/nonexistent/terax-agent"),
+            socket: dir.path().join("host.sock"),
+            log: None,
+            idle_exit: Duration::from_secs(30),
+            app: None,
+        };
+        // The wait is what a caller bounds: the app reports the reason and
+        // opens the terminal in-process (Task 5.4).
+        let error = match find_or_start(&spec, Duration::from_millis(300)) {
+            Ok(_) => panic!("a host that cannot run must not appear"),
+            Err(error) => error,
+        };
+        // `setsid` fails at once with NotFound; a user manager that accepts
+        // the unit and then cannot exec it shows up as the bounded wait.
+        assert!(
+            matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::TimedOut),
+            "{error}"
         );
     }
 

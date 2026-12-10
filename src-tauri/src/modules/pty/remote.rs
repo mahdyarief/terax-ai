@@ -62,34 +62,72 @@ pub(super) fn spawn_on(
             blocks,
         })
         .map_err(|e| e.to_string())?;
-    let exit = Arc::new(Exit::default());
-    let terminal = Terminal { ws: ws.clone(), id };
     session::run(
         host,
         size,
         None,
-        Parts {
-            master: Box::new(Master {
-                terminal: terminal.clone(),
-                size: Mutex::new(size),
-            }),
-            child: Box::new(RemoteChild {
-                terminal: terminal.clone(),
-                exit: exit.clone(),
-            }),
-            reader: Box::new(Reader {
-                terminal: terminal.clone(),
-                events,
-                pending: Vec::new(),
-                at: 0,
-                exit,
-                server: server.as_str().to_string(),
-            }),
-            writer: Box::new(Writer(terminal)),
-            shell_program: program,
-            native: None,
-        },
+        parts(ws, id, events, Vec::new(), size, server.as_str(), program, false),
     )
+}
+
+/// A session over a terminal on the local host: a shell the host already
+/// owns, joined from `after_seq` with `first` as the bytes before the live
+/// stream. Dropping it detaches (`PtyDetach`), never closes the shell.
+pub(crate) fn attach_host(
+    host: Host,
+    size: PtySize,
+    ws: Arc<RemoteWorkspace>,
+    id: PtyId,
+    events: Receiver<PtyEvent>,
+    first: Vec<u8>,
+) -> Result<Arc<Session>, String> {
+    session::run(
+        host,
+        size,
+        None,
+        parts(ws, id, events, first, size, "the terminal host", "a shell on the host".into(), true),
+    )
+}
+
+/// What a server-side terminal's session is made of: the same pieces for a
+/// server over SSH and for the local host. `detach` says what dropping the
+/// session does: close the terminal (a server's) or leave it running (the
+/// host's).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parts(
+    ws: Arc<RemoteWorkspace>,
+    id: PtyId,
+    events: Receiver<PtyEvent>,
+    first: Vec<u8>,
+    size: PtySize,
+    label: &str,
+    program: String,
+    detach: bool,
+) -> Parts {
+    let exit = Arc::new(Exit::default());
+    let terminal = Terminal { ws, id };
+    Parts {
+        master: Box::new(Master {
+            terminal: terminal.clone(),
+            size: Mutex::new(size),
+        }),
+        child: Box::new(RemoteChild {
+            terminal: terminal.clone(),
+            exit: exit.clone(),
+            detach,
+        }),
+        reader: Box::new(Reader {
+            terminal: terminal.clone(),
+            events,
+            pending: first,
+            at: 0,
+            exit,
+            server: label.to_string(),
+        }),
+        writer: Box::new(Writer(terminal)),
+        shell_program: program,
+        native: None,
+    }
 }
 
 /// One terminal on one connection.
@@ -246,7 +284,7 @@ impl MasterPty for Master {
 }
 
 #[derive(Debug)]
-struct Killer(Terminal);
+struct Killer(Terminal, bool);
 
 impl ChildKiller for Killer {
     fn kill(&mut self) -> io::Result<()> {
@@ -254,13 +292,15 @@ impl ChildKiller for Killer {
     }
 
     fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-        Box::new(Killer(self.0.clone()))
+        Box::new(Killer(self.0.clone(), self.1))
     }
 }
 
 struct RemoteChild {
     terminal: Terminal,
     exit: Arc<Exit>,
+    /// Leave the terminal running when this session goes away (the host's).
+    detach: bool,
 }
 
 impl fmt::Debug for RemoteChild {
@@ -275,7 +315,7 @@ impl ChildKiller for RemoteChild {
     }
 
     fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-        Box::new(Killer(self.terminal.clone()))
+        Box::new(Killer(self.terminal.clone(), self.detach))
     }
 }
 
@@ -302,7 +342,14 @@ impl Drop for RemoteChild {
     /// A session that never started its waiter must not leave the terminal
     /// running on the server.
     fn drop(&mut self) {
-        if self.exit.get().is_none() {
+        if self.exit.get().is_some() {
+            return;
+        }
+        if self.detach {
+            // The shell belongs to the host now: closing the app window, or
+            // the app, is a detach. Only closing the tab kills the shell.
+            let _ = self.terminal.ws.pty_detach(self.terminal.id);
+        } else {
             let _ = self.terminal.ws.pty_close(self.terminal.id);
         }
     }

@@ -93,20 +93,7 @@ impl HostOptions {
     pub fn descriptor_path(&self) -> PathBuf { self.runtime_dir().join("control.json") }
 }
 
-/// `$XDG_RUNTIME_DIR/terax`, or `$TMPDIR/terax-<uid>` when unset.
-/// The host creates it 0700 and owner-checks it before use.
-pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() { return PathBuf::from(dir).join("terax"); }
-    }
-    let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(tmp).join(format!("terax-{}", current_uid()))
-}
-
-#[cfg(unix)]
-pub fn current_uid() -> u32 { unsafe { libc::geteuid() } }
-#[cfg(not(unix))]
-pub fn current_uid() -> u32 { 0 }
+pub use terax_remote_protocol::host::current_uid;
 
 pub(crate) fn note(message: &str) { eprintln!("terax-agent host: {message}"); }
 
@@ -145,14 +132,12 @@ pub fn run(_opts: HostOptions) -> std::io::Result<()> {
 }
 
 pub mod control;
-pub mod env;
 #[cfg(unix)]
-pub mod find;
+pub use terax_remote_protocol::host::{env, find, runtime_dir, start};
 #[cfg(unix)]
 pub(crate) mod peer;
 #[cfg(unix)]
 pub(crate) mod serve;
-pub mod start;
 
 #[cfg(test)]
 mod tests {

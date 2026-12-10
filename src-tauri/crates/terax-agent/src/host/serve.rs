@@ -75,6 +75,7 @@ pub fn run_unix(opts: HostOptions) -> io::Result<()> {
     // The control endpoint belongs to the host now: a shell that outlives
     // the app must not call a port the app used to own. Its socket is
     // removed with the host's; the descriptor names it for `terax-cli`.
+    let ptys = Ptys::host();
     let control = control::Control::new();
     let control_socket = opts.control_socket_path();
     let descriptor = opts.descriptor_path();
@@ -82,11 +83,15 @@ pub fn run_unix(opts: HostOptions) -> io::Result<()> {
     let control_listener = control::listen(&control_socket, control.clone()).map_err(|e| {
         io::Error::new(e.kind(), format!("bind control {}: {e}", control_socket.display()))
     })?;
-    if let Err(error) = control::write_descriptor(&descriptor, &control_socket, control.token()) {
+    if let Err(error) = control::write_descriptor_with(
+        &descriptor,
+        &control_socket,
+        control.token(),
+        ptys.instance_id(),
+    ) {
         write_log(&format!("cannot write {}: {error}", descriptor.display()));
     }
 
-    let ptys = Ptys::host();
     let ws = Arc::new(HostWorkspace::new(WorkspaceEnv::Local));
     let stop = Arc::new(AtomicBool::new(false));
     let (done_tx, done_rx) = mpsc::channel::<()>();

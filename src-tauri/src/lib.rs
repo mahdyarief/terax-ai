@@ -416,6 +416,9 @@ pub fn run() {
                     }
                 });
             }
+            // The host's copy, socket and record; nothing starts until the
+            // setting is on (Task 5.4).
+            pty::hosted::remember(_app.handle());
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Some(remote) = _app.try_state::<modules::web_remote::WebRemoteState>() {
@@ -574,6 +577,10 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_close,
             pty::pty_close_all,
+            pty::hosted::host_status,
+            pty::hosted::host_set_enabled,
+            pty::hosted::host_stop_all,
+            pty::hosted::host_detached,
             pty::pty_has_foreground_process,
             pty::pty_has_foreground_job,
             pty::pty_shell_name,
@@ -791,9 +798,14 @@ pub fn run() {
                     if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
                         store.flush_now();
                     }
-                    // Quitting is the one time every shell ends.
+                    // Quitting ends a shell in this process; a hosted shell
+                    // belongs to the host, so quitting only detaches it.
                     if let Some(state) = app.try_state::<pty::PtyState>() {
-                        pty::close_every_shell(&state);
+                        if pty::hosted::enabled() {
+                            pty::detach_every_shell(&state);
+                        } else {
+                            pty::close_every_shell(&state);
+                        }
                     }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();

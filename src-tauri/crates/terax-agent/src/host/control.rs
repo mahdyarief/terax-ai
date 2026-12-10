@@ -150,6 +150,16 @@ fn random_token() -> String {
 
 /// Writes `control.json` (0600) where the app and `terax-cli` look.
 pub fn write_descriptor(path: &Path, address: &Path, token: &str) -> io::Result<()> {
+    write_descriptor_with(path, address, token, "")
+}
+
+/// The same, with the pty instance id a saved layout matches on.
+pub fn write_descriptor_with(
+    path: &Path,
+    address: &Path,
+    token: &str,
+    instance: &str,
+) -> io::Result<()> {
     let body = json!({
         "protocol": PROTOCOL,
         "address": address.to_string_lossy(),
@@ -157,6 +167,7 @@ pub fn write_descriptor(path: &Path, address: &Path, token: &str) -> io::Result<
         "pid": std::process::id(),
         "app_version": env!("CARGO_PKG_VERSION"),
         "host": true,
+        "instance": instance,
     });
     let temp = path.with_extension("json.tmp");
     fs::write(&temp, serde_json::to_vec(&body).map_err(io::Error::other)?)?;

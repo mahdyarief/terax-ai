@@ -69,6 +69,23 @@ pub fn binary_name() -> &'static str {
     }
 }
 
+/// The agent the app carries for this machine: the static musl agent on
+/// Linux (no new installer file), the bundled native agent elsewhere.
+pub fn source(resource_dir: Option<&Path>, dev_root: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let platform = format!("{}-linux-musl", std::env::consts::ARCH);
+        remote_agent::find(&platform, resource_dir, dev_root)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dev_root;
+        resource_dir
+            .map(|dir| dir.join(binary_name()))
+            .filter(|path| path.is_file())
+    }
+}
+
 fn sha256(path: &Path) -> io::Result<(u64, String)> {
     remote_agent::sha256_file(path)
 }

@@ -65,6 +65,12 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "pty_list_shells"
         | "pty_instance_id" => Some(CommandClass::Read),
 
+        // The terminal host belongs to the desktop app: a browser page never
+        // starts, stops or lists the shells it holds.
+        "host_status" | "host_detached" | "host_set_enabled" | "host_stop_all" => {
+            Some(CommandClass::Native)
+        }
+
         // Host resource usage for the status bar.
         "sys_resource_usage" | "sys_folder_size" => Some(CommandClass::Read),
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => {
