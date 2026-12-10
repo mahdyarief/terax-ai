@@ -105,6 +105,12 @@ pub struct Session {
     /// Set by the waiter thread once the child exited; `None` while it runs.
     pub exit_code: Arc<Mutex<Option<i32>>>,
     pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// The shell belongs to the terminal host: letting go of this view (the
+    /// app quitting) detaches instead of ending it. Closing its tab still
+    /// ends it, through `end`.
+    hosted: bool,
+    /// Set once the app lets go of a hosted shell on purpose.
+    detached: AtomicBool,
     /// Feeds the per-session writer thread, which keeps input ordered and off
     /// every async worker.
     input: mpsc::Sender<InputMessage>,
@@ -152,10 +158,9 @@ impl Drop for Session {
         // If the session Arc is dropped without an explicit pty_close (e.g.
         // frontend disconnected, window crashed, dev HMR), the reader/waiter
         // threads would otherwise stay alive forever holding the child. Kill
-        // the child here so the reader hits EOF and the threads unwind.
-        if let Ok(mut k) = self.killer.lock() {
-            let _ = k.kill();
-        }
+        // the child here so the reader hits EOF and the threads unwind --
+        // unless this view was detached, where the shell is not ours to end.
+        let _ = self.end();
     }
 }
 
@@ -165,6 +170,30 @@ impl Session {
             shell_pid: self.shell_pid,
             queue: self.output.diagnostics(),
         }
+    }
+
+    /// Lets go of the shell without ending it (the app is quitting, and the
+    /// shell belongs to the terminal host). Closing the tab ends it as before.
+    pub fn detach(&self) {
+        self.detached.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.detached.load(Ordering::SeqCst)
+    }
+
+    /// Whether this shell outlives the app (one the host owns).
+    pub fn is_hosted(&self) -> bool {
+        self.hosted
+    }
+
+    /// Ends the terminal's process, or does nothing for a session that was
+    /// detached (the shell outlives this view).
+    pub fn end(&self) -> Result<(), String> {
+        if self.is_detached() {
+            return Ok(());
+        }
+        self.killer.lock().unwrap().kill().map_err(|e| e.to_string())
     }
 
     pub fn queue_closed(&self) -> bool {
@@ -485,6 +514,10 @@ pub struct Parts {
     pub shell_program: String,
     /// What only this machine's PTY has; `None` for a server's.
     pub native: Option<Native>,
+    /// The shell outlives this view: it belongs to the terminal host, so
+    /// letting go detaches instead of ending it. A server's terminal and a
+    /// local one are ours to end.
+    pub hosted: bool,
 }
 
 pub struct Native {
@@ -547,6 +580,7 @@ pub fn spawn_with_resume(
                 #[cfg(unix)]
                 reader_control,
             }),
+            hosted: false,
         },
     )
 }
@@ -578,6 +612,7 @@ pub fn run(
         mut writer,
         shell_program,
         native,
+        hosted,
     } = parts;
     let killer = child.clone_killer();
     #[cfg(unix)]
@@ -628,6 +663,8 @@ pub fn run(
         replay_watch: replay_watch.clone(),
         exit_code: exit_code.clone(),
         killer: Mutex::new(killer),
+        hosted,
+        detached: AtomicBool::new(false),
         input: input.clone(),
         master: Arc::new(Mutex::new(Some(master))),
         output: output.clone(),

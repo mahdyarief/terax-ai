@@ -297,7 +297,12 @@ pub fn detach_every_shell(state: &PtyState) -> usize {
     let count = drained.len();
     for (id, session) in drained {
         state.hub.submit(Command::Unregister { id });
-        // Dropping the session detaches its host terminal (`PtyDetach`).
+        // A host's shell outlives this app, so dropping its view detaches.
+        // An in-process or server terminal is still ours to end: a host that
+        // failed to start leaves those, and quitting must not orphan them.
+        if session.is_hosted() {
+            session.detach();
+        }
         reap(id, session, "app exit (detached)");
     }
     count
@@ -354,7 +359,7 @@ fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
 /// thread (`ClosePseudoConsole` can block until conhost drains).
 fn reap(id: u32, session: Arc<Session>, reason: &str) {
     session.close_output();
-    if let Err(e) = session.killer.lock().unwrap().kill() {
+    if let Err(e) = session.end() {
         // Non-fatal: the child may already have exited on its own (e.g. the
         // user ran `exit`). Log so this isn't invisible during debugging.
         log::debug!("pty {reason}: kill id={id} returned {e}");
@@ -1134,6 +1139,17 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Task 5.2: with hosted terminals on, layouts record the host's id space,
+    /// so a leaf saved before the app restarted still names its shell.
+    #[test]
+    fn the_app_takes_the_hosts_instance_so_saved_leaves_match_it() {
+        let state = PtyState::default();
+        let own = state.instance();
+        state.adopt_host_instance("host-run-7".into());
+        assert_eq!(state.instance(), "host-run-7");
+        assert_ne!(own, "host-run-7", "a run of this process was not the host's");
     }
 
     #[test]

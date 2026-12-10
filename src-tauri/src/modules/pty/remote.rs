@@ -127,6 +127,9 @@ pub(crate) fn parts(
         writer: Box::new(Writer(terminal)),
         shell_program: program,
         native: None,
+        // The two callers: a server's terminal (ours to close) and a host's
+        // (a shell that outlives this app, so letting go detaches).
+        hosted: detach,
     }
 }
 
@@ -478,8 +481,14 @@ pub(crate) mod probe {
 mod tests {
     use super::probe::Probe;
     use super::*;
+    use crate::modules::pty::hub::Hub;
+    use crate::modules::pty::replay::ReplayEvent;
+    use crate::modules::pty::session_tests::testing::host;
     use crate::modules::remote::testing::{connected, global_connector};
     use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+    use std::time::{Duration, Instant};
+    use terax_remote_protocol::message::{PtyEvent as WireEvent, PtySpec};
+    use terax_workspace_core::host::HostWorkspace;
     use terax_workspace_core::workspace::Workspace;
 
     #[cfg(windows)]
@@ -578,5 +587,198 @@ mod tests {
         );
         // The connection is untouched.
         assert!(server.ws.metadata(&server.root).is_ok());
+    }
+
+    /// The real agent in host mode, served in-process over pipes: the same
+    /// code `terax-agent host` runs, with no socket and no second process.
+    fn hosted() -> Arc<RemoteWorkspace> {
+        let (client_read, agent_write) = std::io::pipe().unwrap();
+        let (agent_read, client_write) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let workspace: Arc<dyn Workspace> = Arc::new(HostWorkspace::new(WorkspaceEnv::Local));
+            let _ = terax_agent::serve::serve(
+                agent_read,
+                agent_write,
+                workspace,
+                terax_agent::serve::Options {
+                    version: "test".into(),
+                    workers: 2,
+                    home: None,
+                    host_mode: true,
+                },
+            );
+        });
+        Arc::new(
+            RemoteWorkspace::connect(
+                client_read,
+                client_write,
+                WorkspaceEnv::Local,
+                vec!["/".into()],
+                terax_remote_protocol::client::Options::default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn open_in_host(ws: &Arc<RemoteWorkspace>, command: &str) -> PtyId {
+        let (id, _program, _events) = ws
+            .pty_open(PtySpec {
+                cwd: Some("/".into()),
+                cols: 80,
+                rows: 24,
+                command: Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    command.into(),
+                ]),
+                env: Vec::new(),
+                blocks: false,
+            })
+            .unwrap();
+        id
+    }
+
+    /// The bytes the host retains for `id`, once it has any (the reader and
+    /// the open are not ordered with each other).
+    fn wait_for_snapshot(ws: &Arc<RemoteWorkspace>, id: PtyId) -> Vec<u8> {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let snapshot = ws.pty_attach(id, 0).unwrap();
+            let bytes: Vec<u8> = snapshot
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    WireEvent::Output { bytes } => Some(bytes.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<Vec<u8>>>()
+                .concat();
+            if !bytes.is_empty() {
+                return bytes;
+            }
+            assert!(
+                Instant::now() < until,
+                "the host never recorded the shell's output"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Joins a shell the host holds, the way `hosted::attach` does at boot:
+    /// its replay first, then the live stream. No resume line: the shell is
+    /// the same process it always was.
+    fn attach(ws: &Arc<RemoteWorkspace>, id: PtyId, hub: &Hub) -> Arc<Session> {
+        let (host, _reaped) = host(u32::try_from(id).unwrap(), hub);
+        let events = ws.pty_attach_events(id).unwrap();
+        let snapshot = ws.pty_attach(id, 0).unwrap();
+        let first: Vec<u8> = snapshot
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                WireEvent::Output { bytes } => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect::<Vec<Vec<u8>>>()
+            .concat();
+        let _ = ws.pty_credit(id, first.len() as u64);
+        let size = PtySize {
+            cols: snapshot.cols,
+            rows: snapshot.rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        attach_host(host, size, ws.clone(), id, events, first).unwrap()
+    }
+
+    fn wait_for_exit(ws: &Arc<RemoteWorkspace>, id: PtyId) {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let exited = ws
+                .host_list()
+                .unwrap()
+                .iter()
+                .find(|shell| shell.id == id)
+                .is_none_or(|shell| shell.exit.is_some());
+            if exited {
+                return;
+            }
+            assert!(Instant::now() < until, "terminal {id} never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn an_attached_hosted_shell_replays_through_the_apps_session() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "printf 'hello-from-host\\n'; sleep 30");
+        let first = wait_for_snapshot(&ws, id);
+        assert!(String::from_utf8_lossy(&first).contains("hello-from-host"));
+
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+        assert!(!session.is_detached());
+        // The reader thread (not this one) moves the replay into the app's log.
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut text = String::new();
+        while !text.contains("hello-from-host") {
+            text = session
+                .replay_snapshot()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    ReplayEvent::Output { bytes } => {
+                        Some(String::from_utf8_lossy(bytes).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                Instant::now() < until,
+                "the app's log begins with the host's replay: {text:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.end().unwrap();
+        session::drop_session(session);
+        wait_for_exit(&ws, id);
+    }
+
+    #[test]
+    fn quitting_lets_a_hosted_shell_run_on() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "sleep 30");
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+        assert!(session.is_hosted(), "a host's shell outlives the app");
+
+        // What `detach_every_shell` does on `RunEvent::Exit`.
+        session.detach();
+        session.end().unwrap();
+        session::drop_session(session);
+
+        let shells = ws.host_list().unwrap();
+        let shell = shells
+            .iter()
+            .find(|shell| shell.id == id)
+            .expect("the host still holds the shell after the app quit");
+        assert!(
+            shell.exit.is_none(),
+            "quitting must not end a shell the host owns"
+        );
+        ws.pty_close(id).unwrap();
+        wait_for_exit(&ws, id);
+    }
+
+    #[test]
+    fn closing_a_hosted_tab_ends_its_shell() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "sleep 30");
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+
+        // What `close_session` does for a closed tab: end it, do not detach.
+        session.end().unwrap();
+        session::drop_session(session);
+        wait_for_exit(&ws, id);
     }
 }
