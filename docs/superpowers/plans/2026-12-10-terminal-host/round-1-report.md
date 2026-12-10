@@ -16,6 +16,10 @@ Phases 3 and 4 are written from the code and from upstream's stale
 `migration-v0.10` ref. No app check was run: the installed Terax was running and
 the rules forbid starting a dev build beside it.
 
+A review followed (`round-1-fixes.md`) and is answered in "Fixes after review"
+at the end: six fixes, in, with the full suite green and the size gate still
+holding.
+
 ## Commits
 
 | Commit | Step | What |
@@ -133,6 +137,12 @@ Close the installed Terax first, then:
 6. Phase 2 spot check (no behaviour should have changed): open, type, resize,
    split, close a pane, reload `/app`, and one server terminal over SSH if a
    host is configured.
+7. Quit Terax Dev while an agent is running, start it again.
+   **Expected:** the pane comes back in that conversation (this is the
+   shutdown guard: the agent's hangup must not have cleared the id).
+8. Quit an agent by hand (`/exit`, or Ctrl-D) in a pane, then quit and restart
+   Terax Dev. **Expected:** that pane opens a plain shell in its saved folder —
+   no resume line — while the panes from step 7 still resume.
 
 ## Parked questions
 
@@ -209,3 +219,83 @@ blocks; say if a store test is wanted in round 2.
 - **Upstream `migration-v0.10`:** the fetch failed ("couldn't find remote ref"),
   so the note reads the stale ref (`2e1a7f79`). It contains no PTY-lifetime work
   yet, which is recorded in `phase-3-design.md` rather than assumed away.
+
+## Fixes after review
+
+Responds to `round-1-fixes.md`. One commit per fix, in the order F0 → F5, and
+every check below was rerun on the final tree.
+
+| Fix | Commit | State | Check that proves it |
+|---|---|---|---|
+| F0 — the workspace guard test | `52cb0474` | done | `cargo test -p terax --lib -- workspace_guard`: 3 passed |
+| F1 — a repeated session must not write | `8e0344f8` | done | `the_same_session_is_not_written_twice` (same id and a clear answer "already there"; a different id, a set leaf being cleared, and an unknown agent do not); `modules::spaces::` 46 passed |
+| F2 — a session ends with its agent | `cd20a32f` | done | `an_agent_seen_to_exit_forgets_its_session` (live `133;D` while armed clears, once), `a_shell_that_ends_is_not_an_agent_exit` (the reader's end does not), `a_clear_after_shutdown_began_is_dropped` |
+| F3 — a dropped resume line keeps the session | `776cc8bc` | done | `a_resume_line_that_never_reached_the_shell_keeps_its_session` over `forget_after_send`; the resume test still types exactly once |
+| F4 — server terminals | `640ca3f4` | done (docs) | `docs/restart.md` says agents in server terminals are not resumed yet, and the Deviations below repeat it |
+| F5 — the setting's store test | `5f4bc8f3` | done | `src/modules/settings/terminalResumeAgents.test.ts`: default on, key written, read back, change event mapped (4 passed) |
+
+### What F2 asked about, per agent
+
+The question: does a CLI send `SessionEnd` when the user quits it normally, and
+does it send one when its terminal is hung up? Answered from
+`modules::agent.rs` (which hooks Terax installs) and the adapters in
+`terax-control-protocol/src/hook/adapt.rs`; nothing was driven by hand.
+
+| Agent | `SessionEnd` hook installed | Normal quit | Terminal hung up |
+|---|---|---|---|
+| Claude Code | yes (`SessionEnd`, 5 s) | **not checked** | **not checked** |
+| Codex | **no** — its spec has no `SessionEnd` | — (nothing can arrive) | — |
+| Gemini CLI | yes (`SessionEnd`) | **not checked** | **not checked** |
+| Pi | yes (`session_shutdown` → `SessionEnd`) | **not checked** | **not checked** |
+| OpenCode | no installer in `agent.rs` | — | — |
+| Grok | no installer in `agent.rs` | — | — |
+
+Not checked means: observing it needs an agent quitting inside a real PTY with
+the control server answering the hook, which this round did not set up. The
+fix does not depend on the answer — the clear now comes from live detection,
+and a `SessionEnd` that arrives after shutdown began is dropped — but the row
+is a gap, not a pass.
+
+The codex row is what makes the "too late" half of the bug real: a codex pane
+whose agent the user closed kept its id and would have been relaunched on the
+next start.
+
+### Corrections to this report
+
+- **The guard test failure was the zip extractor's.**
+  `workspace_commands_reach_files_through_the_backend` failed because
+  `fs/extract.rs` (from `1979d9c0`) was not in `HOST_ONLY`; the entry and its
+  reason are now committed. The earlier text named the test but not the cause.
+- **The worktree test failure is this machine's umask, not the code.**
+  `archive_restore_preserves_complete_working_tree_and_committed_history`
+  compares file modes and fails under `umask 0077`; under `umask 022` it passes.
+  The full suite was rerun as `(umask 022; systemd-run … cargo test -j 2
+  --locked)` and nothing fails. The test itself was not changed.
+- **`SpacesStore`'s rev behaviour is tested through a pure predicate, not the
+  store.** The review asked for a `rev_of` assertion in `spaces/mod.rs`; a
+  `SpacesStore` needs a `tauri::AppHandle`, and building one in a unit test
+  means enabling tauri's `test` feature (`mock_app`), which is a dependency
+  change this round was not authorised to make and would ship mock-app code in
+  release builds. The decision itself (`ops::session_is_already`, called under
+  the documenting lock before `apply`) is tested, and `apply` is unreachable
+  when it answers true. Parked as the one place this section is weaker than
+  asked.
+
+### Checks after the fixes
+
+| Command | Result |
+|---|---|
+| `(umask 022; cargo test -j 2 --locked)` (whole workspace) | exit 0, no failing test |
+| `cargo test -j 2 --locked -p terax --lib` | 1383 passed, 0 failed, 6 ignored |
+| `pnpm test` | 412 files, 5327 passed, 52 skipped |
+| `pnpm lint` | exit 0, 147 warnings (baseline) |
+| `pnpm check-types` | exit 0 |
+| `cargo clippy -p terax --lib --tests -- -D warnings` | clean |
+
+### Sizes after the fixes
+
+| Binary | Bytes | Round 1 | Limit | Verdict |
+|---|---|---|---|---|
+| `terax` | 20,615,224 | 20,614,200 | 21,122,192 | holds (+1,024) |
+| `terax-agent` | 3,481,152 | 3,481,152 | 5,242,880 | holds (unchanged; no `terax-agent` source changed) |
+| `terax-cli` | 514,704 | 514,704 | 514,704 ± 10 KB | holds (unchanged) |
