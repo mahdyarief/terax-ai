@@ -14,13 +14,18 @@ Read these three files in full before anything else, in this order:
 
 The goal of the whole plan: a shell lives as long as its own process, so updating, restarting or crashing the app or `terax-remote` never stops it. A small per-user host process (a mode of `terax-agent`, shipped inside the app's installer) will own the PTYs; the app becomes its client.
 
-**Your run covers steps S0 to S4 of `execution.md` and nothing after:**
+**Your run is round 1 of `execution.md`: steps S1 to S4, then a written report, then a full stop.**
 
 - **S0** commit the plan folder: already done; push it with your first step.
 - **S1** the release workflow fails when the tag and the versions disagree.
-- **S2** Phase 1: an agent's session id is stored on its pane and the agent is relaunched with it after a restart. Stop for the user's check.
-- **S3** Phase 2: the PTY engine moves to a new crate `terax-pty-core` with no Tauri types, and the SSH agent uses it. No behaviour change. Stop for the user's check.
-- **S4** read upstream's 0.10 direction, write `phase-3-design.md` and `phase-4-design.md`, and stop. Do not start Phase 3.
+- **S2** Phase 1: an agent's session id is stored on its pane and the agent is relaunched with it after a restart.
+- **S3** Phase 2: the PTY engine moves to a new crate `terax-pty-core` with no Tauri types, and the SSH agent uses it. No behaviour change.
+- **S4** read upstream's 0.10 direction and write `phase-3-design.md` and `phase-4-design.md`.
+- **End** write `round-1-report.md`, commit, push, and stop.
+
+**Keep going between steps.** Do not wait for the user after S1, S2 or S3: finish a step, push it, start the next. Automated checks run at every task and must be green before you move on. Checks that need the real app, and questions only the user can answer, do not stop the round: they are written into the report and you continue with whatever does not depend on them (see "What does not wait for a person in round 1" in `execution.md`).
+
+**Stop after the report.** Round 2 (Phases 3 to 5) starts only after a reviewer has checked your report against the code and the user has approved. Do not start Phase 3 under any circumstances, even with everything green.
 
 The four decisions in Phase 0 are already taken. Do not reopen them. If the code contradicts the plan, stop and say so.
 
@@ -34,9 +39,9 @@ The four decisions in Phase 0 are already taken. Do not reopen them. If the code
 - adding a dependency;
 - changing the on-disk format beyond the one optional leaf field Phase 1 states;
 - changing a security rule of the web remote (pairing, grants, Host/Origin checks, CSP, the command policy in `web_remote/app/policy.rs`);
-- anything in "Stop and ask" in `execution.md`.
+- anything in "Park and ask" in `execution.md`.
 
-Ask one focused question with two to four options, and keep working on what does not depend on the answer.
+Do not wait for the answer: park the task, write the question into the report with two to four options and your recommendation, and keep working on what does not depend on it.
 
 ## How to work
 
@@ -56,8 +61,8 @@ Use the commands in the "Checks" table of `execution.md` exactly: every cargo, v
 - Never run cargo and vitest at the same time.
 - At most one dev app and one headless browser at a time.
 - The PTY tests are `#[cfg(all(test, unix))]`; say plainly what was not checked on Windows.
-- End to end: `pnpm dev:app` (Terax Dev, its own identifier and data). **Do not start it while the installed Terax is open unless the user says yes**; if you cannot run it, hand the "Done when" check to the user with exact steps, and do not call the step verified.
-- A step is done when its "Done when" line was seen in the real app and the size gate holds. Report what you ran, what you saw, and what you could not check.
+- End to end: `pnpm dev:app` (Terax Dev, its own identifier and data). **Do not start it while the installed Terax is open** (`pgrep -x terax` prints a PID; the `terax-remote` service counts). In that case do not wait and do not close anything: write the step's "Done when" as numbered steps under "For the user to check" in the report, and continue.
+- A step is done when its "Done when" line was seen in the real app and the size gate holds. Write what you ran, what you saw, and what you could not check into the report.
 
 ## Hard rules
 
@@ -84,6 +89,8 @@ Use the commands in the "Checks" table of `execution.md` exactly: every cargo, v
 - **Release (S1):** `.github/workflows/release-dy.yml`, `src-tauri/tauri.conf.json`, `tauri.windows.conf.json`, `tauri.nosign.conf.json`.
 - **Earlier plans:** `docs/superpowers/plans/2026-12-03-independent-terminals/` (what "a window only views shells" means, and the design-note format) and `2026-11-30-follow-upstream-solid-migration/plan.md`.
 
-## What to send back at each stop
+## What you hand over at the end
 
-In Indonesian, short: the commits (hashes and one line each), the checks that passed with their commands, the three binary sizes against their limits, what you checked in the real app and what you could not, and the one decision you need, if any.
+The reviewer sees only the repository, not this conversation. Write `docs/superpowers/plans/2026-12-10-terminal-host/round-1-report.md` with the sections listed under "The round report" in `execution.md`, commit and push it as your last commit, and update the **Status** line of `plan.md` in the same commit. Then tell the user in Indonesian, in a few lines, that round 1 is finished and where the report is.
+
+Be exact in the report. "Done" means the task's test exists and passes and its box is ticked. "Verified in the app" means you ran it and saw it. Anything else is "parked", "skipped" or "not checked", with the reason.
