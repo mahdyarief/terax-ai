@@ -113,7 +113,11 @@ pub fn start(spec: &StartSpec) -> io::Result<Launched> {
     {
         if systemd_available() {
             let (program, args) = systemd_command(spec);
-            let status = Command::new(program).args(args).status()?;
+            // The unit inherits this command's environment, so the scrub
+            // happens here: no APPDIR or LD_LIBRARY_PATH reaches a shell.
+            let mut command = Command::new(program);
+            command.args(args).env_clear().envs(crate::host::env::scrub_current());
+            let status = command.status()?;
             if status.success() {
                 return Ok(Launched::Systemd { unit: spec.unit_name() });
             }
@@ -144,6 +148,7 @@ fn setsid(spec: &StartSpec) -> io::Result<Launched> {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(&spec.program);
     command.args(spec.args());
+    command.env_clear().envs(crate::host::env::scrub_current());
     command.stdin(std::process::Stdio::null());
     command.stdout(std::process::Stdio::null());
     command.stderr(std::process::Stdio::null());

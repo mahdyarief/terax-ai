@@ -134,6 +134,7 @@ pub fn run(_opts: HostOptions) -> std::io::Result<()> {
         "the host socket is Unix-only in this build (Windows named pipe: written, not built, not run)"))
 }
 
+pub mod env;
 #[cfg(unix)]
 pub mod find;
 #[cfg(unix)]

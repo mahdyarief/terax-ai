@@ -123,6 +123,7 @@ fn absent(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn the_lock_lives_next_to_the_socket() {
