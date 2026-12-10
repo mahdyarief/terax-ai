@@ -42,6 +42,7 @@ import {
   setTerminalLetterSpacing,
   setTerminalMacOptionAsAlt,
   setTerminalRenderer,
+  setTerminalResumeAgents,
   setTerminalScreenReader,
   setTerminalScrollback,
   setTerminalScrollSpeed,
@@ -124,6 +125,9 @@ export function GeneralSection() {
   const terminalRenderer = usePreferencesStore((s) => s.terminalRenderer);
   const terminalScreenReader = usePreferencesStore(
     (s) => s.terminalScreenReader,
+  );
+  const terminalResumeAgents = usePreferencesStore(
+    (s) => s.terminalResumeAgents,
   );
   const terminalCursorBlink = usePreferencesStore((s) => s.terminalCursorBlink);
   const terminalPasteWithoutPrompt = usePreferencesStore(
@@ -332,6 +336,15 @@ export function GeneralSection() {
           <Switch
             checked={terminalScreenReader}
             onCheckedChange={(value) => void setTerminalScreenReader(value)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Resume agents after a restart"
+          description="A pane whose agent was running reopens that conversation (claude --resume, codex resume) when Terax starts again. The session id is kept on the tab, not sent anywhere."
+        >
+          <Switch
+            checked={terminalResumeAgents}
+            onCheckedChange={(value) => void setTerminalResumeAgents(value)}
           />
         </SettingRow>
         <SettingRow

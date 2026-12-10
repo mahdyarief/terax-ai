@@ -109,7 +109,7 @@ Shells still die on restart after this phase; their agents come back.
   - Test (Rust, `spaces/ops.rs` tests): a hook event for pane P stores the id on P's leaf and nowhere else; a session-end clears it.
 - [x] **Task 1.2: a resume command per agent.** A pure Rust table `agent → argv` (`claude --resume <id>`, `codex resume <id>`, …) with the id validated (no shell metacharacters, bounded length), the way herdr's `agent_resume.rs` does.
   - Test (Rust): known agents give the expected argv; an id with a quote or a newline is refused.
-- [ ] **Task 1.3: relaunch on restore.** When a leaf with a stored session spawns a fresh shell at boot (its `ptyInstance` no longer matches), type the resume command into the new shell once it reports a prompt. Setting `terminal.resumeAgents`, default on.
+- [x] **Task 1.3: relaunch on restore.** When a leaf with a stored session spawns a fresh shell at boot (its `ptyInstance` no longer matches), type the resume command into the new shell once it reports a prompt. Setting `terminal.resumeAgents`, default on.
   - Test (Rust, `pty` tests on Unix): a restored leaf with a session writes exactly one resume line; with the setting off it writes none.
 - [ ] **Task 1.4: docs and learning.** `docs/` on restart behaviour; CHANGELOG; a trail learning.
 

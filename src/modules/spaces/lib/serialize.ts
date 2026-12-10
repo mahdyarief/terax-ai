@@ -1,4 +1,5 @@
 import {
+  type AgentSessionRef,
   isLeaf,
   type PaneNode,
   type SplitDir,
@@ -26,6 +27,11 @@ export type SerializedNode =
        */
       ptyId?: number;
       ptyInstance?: string;
+      /**
+       * The agent conversation this pane ran. Written by the process when a
+       * hook reports it; a leaf whose shell is gone resumes it at boot.
+       */
+      session?: AgentSessionRef;
     }
   | {
       kind: "split";
@@ -299,6 +305,8 @@ function hydrateNode(
       kind: "leaf",
       id,
       ...(node.cwd !== undefined && { cwd: node.cwd }),
+      // A shell of this run is viewed; anything else resumes its conversation.
+      ...(!attachment && node.session !== undefined && { resume: node.session }),
       ...(attachment && { ptyAttachment: attachment }),
     };
   }

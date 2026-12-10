@@ -358,6 +358,15 @@ pub struct PtyOpenResult {
     pub token: String,
 }
 
+/// The agent conversation a restored pane resumes: its agent, and the session
+/// id that agent's CLI reopens.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRequest {
+    agent: String,
+    session_id: String,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn pty_open(
@@ -374,6 +383,7 @@ pub async fn pty_open(
     pane_id: Option<u32>,
     presentation: Option<PresentationClass>,
     colors: Option<TerminalColors>,
+    resume: Option<ResumeRequest>,
 ) -> Result<PtyOpenResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
@@ -385,6 +395,22 @@ pub async fn pty_open(
         pane_id.and_then(|pane_id| control.shell_env(pane_id))
     };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    // A restored pane types its resume line after the shell's first prompt,
+    // and the store forgets the session once that line is in.
+    let resume = resume.and_then(|resume| {
+        let agent = terax_control_protocol::hook::AgentName::parse(&resume.agent)?;
+        let line = crate::modules::agent_resume::resume_line(agent, &resume.session_id)?;
+        let instance = state.instance();
+        let clear_app = app.clone();
+        Some(session::ResumeLine {
+            line,
+            written: std::sync::Arc::new(move || {
+                if let Some(store) = clear_app.try_state::<crate::modules::spaces::SpacesStore>() {
+                    store.set_leaf_session(id, &instance, None);
+                }
+            }),
+        })
+    });
     let token = state.next_token.fetch_add(1, Ordering::Relaxed);
     let credential = control_env.clone();
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
@@ -421,6 +447,7 @@ pub async fn pty_open(
             control_env,
             colors,
             pane_id,
+            resume,
         )
     })
     .await

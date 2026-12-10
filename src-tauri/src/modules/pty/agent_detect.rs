@@ -122,6 +122,8 @@ impl TerminalNotification {
 pub enum Signal {
     Transition(Transition),
     Notification(TerminalNotification),
+    /// The shell drew its prompt (OSC 133;A), so it is ready for input.
+    Prompt,
 }
 
 /// What a structured agent hook means for the legacy state machine.
@@ -513,6 +515,9 @@ impl AgentDetector {
 
     fn handle_osc133<F: FnMut(Signal)>(&mut self, pt: &[u8], emit: &mut F) {
         match pt.first() {
+            // The shell is ready for input. A restored pane types its resume
+            // command here, never on a timer.
+            Some(b'A') => emit(Signal::Prompt),
             Some(b'C') => {
                 if self.link.is_armed() {
                     return;
@@ -740,7 +745,7 @@ mod tests {
             .into_iter()
             .filter_map(|signal| match signal {
                 Signal::Transition(transition) => Some(transition),
-                Signal::Notification(_) => None,
+                Signal::Notification(_) | Signal::Prompt => None,
             })
             .collect()
     }
@@ -750,7 +755,7 @@ mod tests {
             .into_iter()
             .filter_map(|signal| match signal {
                 Signal::Notification(notification) => Some(notification),
-                Signal::Transition(_) => None,
+                Signal::Transition(_) | Signal::Prompt => None,
             })
             .collect()
     }
@@ -764,6 +769,14 @@ mod tests {
 
     fn started(agent: &str) -> Transition {
         Transition::Started { agent: agent.into() }
+    }
+
+    #[test]
+    fn a_prompt_mark_tells_a_restore_the_shell_can_take_input() {
+        let mut d = AgentDetector::new();
+        assert_eq!(run_all(&mut d, &osc("133;A")), vec![Signal::Prompt]);
+        // Every later prompt is a prompt too; the pane types its line once.
+        assert_eq!(run_all(&mut d, &osc("133;A")), vec![Signal::Prompt]);
     }
 
     #[test]

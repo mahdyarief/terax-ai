@@ -67,6 +67,7 @@ pub(super) fn spawn_on(
     session::run(
         host,
         size,
+        None,
         Parts {
             master: Box::new(Master {
                 terminal: terminal.clone(),

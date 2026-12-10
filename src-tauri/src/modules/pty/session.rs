@@ -388,6 +388,15 @@ pub(super) struct Host {
     pub colors: Option<TerminalColors>,
 }
 
+/// A command typed into a fresh shell once it draws its first prompt (a
+/// restored pane's agent resume), and what to do once it was typed.
+pub struct ResumeLine {
+    pub line: String,
+    /// Runs after the line is written: the store forgets the session, so a
+    /// crash loop cannot type it twice.
+    pub written: Arc<dyn Fn() + Send + Sync>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     id: u32,
@@ -405,6 +414,7 @@ pub fn spawn(
     control: Option<crate::modules::control::ShellControlEnv>,
     colors: Option<TerminalColors>,
     pane_id: Option<u32>,
+    resume: Option<ResumeLine>,
 ) -> Result<Arc<Session>, String> {
     let emitter = app.clone();
     let notifier = app.clone();
@@ -451,9 +461,9 @@ pub fn spawn(
     if let WorkspaceEnv::Ssh { host: server } = &workspace {
         return super::remote::spawn(host, size, server, cwd, blocks);
     }
-    spawn_with(host, size, move || {
+    spawn_with_resume(host, size, move || {
         shell_init::build_command(cwd, workspace, blocks, shell, control)
-    })
+    }, resume)
 }
 
 /// A terminal's pieces, from this machine's PTY or a server's
@@ -473,10 +483,22 @@ pub(super) struct Native {
     reader_control: Arc<super::unix_reader::ReaderControl>,
 }
 
+/// A terminal with no resume line: what the tests and every pane that starts
+/// a fresh shell use.
+#[cfg(test)]
 pub(super) fn spawn_with(
     host: Host,
     size: PtySize,
     build_command: impl FnOnce() -> Result<CommandBuilder, String>,
+) -> Result<Arc<Session>, String> {
+    spawn_with_resume(host, size, build_command, None)
+}
+
+pub(super) fn spawn_with_resume(
+    host: Host,
+    size: PtySize,
+    build_command: impl FnOnce() -> Result<CommandBuilder, String>,
+    resume: Option<ResumeLine>,
 ) -> Result<Arc<Session>, String> {
     #[cfg(windows)]
     let _spawn_guard = lock_lifecycle(&CONPTY_LIFECYCLE_LOCK);
@@ -503,6 +525,7 @@ pub(super) fn spawn_with(
     run(
         host,
         size,
+        resume,
         Parts {
             master: pair.master,
             child,
@@ -522,7 +545,12 @@ pub(super) fn spawn_with(
 
 /// Runs a terminal's pieces: the output queue and replay, and the writer,
 /// reader and waiter threads.
-pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session>, String> {
+pub(super) fn run(
+    host: Host,
+    size: PtySize,
+    resume: Option<ResumeLine>,
+    parts: Parts,
+) -> Result<Arc<Session>, String> {
     let Host {
         id,
         token,
@@ -566,6 +594,7 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
     let finished = Arc::new(AtomicBool::new(false));
     let output = Arc::new(OutputQueue::new(Some(hub.wake())));
     let (input, mut input_rx) = mpsc::channel::<InputMessage>(INPUT_QUEUE);
+    let mut resume = resume;
     let color_state = Arc::new(ColorState::new(colors));
 
     hub.submit(Command::Register {
@@ -671,6 +700,24 @@ pub(super) fn run(host: Host, size: PtySize, parts: Parts) -> Result<Arc<Session
                                 signal(t.into_signal(id));
                             }
                             Signal::Notification(n) => notify(n.into_event(id)),
+                            Signal::Prompt => {
+                                // The shell can take input now, so a restored
+                                // pane's resume command goes in exactly once.
+                                if let Some(resume) = resume.take() {
+                                    let mut bytes = resume.line.into_bytes();
+                                    bytes.push(b'\n');
+                                    if input
+                                        .try_send(InputMessage {
+                                            bytes,
+                                            done: None,
+                                        })
+                                        .is_err()
+                                    {
+                                        log::debug!("resume line dropped: input queue is full");
+                                    }
+                                    (resume.written)();
+                                }
+                            }
                         });
                         let chunk: &[u8] = if da_filter.passes_through(read) {
                             read
@@ -966,6 +1013,61 @@ mod tests {
         let (host, reaped) = host(1, &hub);
         let session = spawn_with(host, PtySize::default(), || Ok(sh(script))).unwrap();
         (hub, session, frontend, reaped)
+    }
+
+    /// The session's replay, read from the start, once it holds `needle`.
+    fn replay_holds(session: &Arc<Session>, needle: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let events = session.replay_after(0).unwrap_or_default();
+            if String::from_utf8_lossy(&joined(&events)).contains(needle) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_restored_pane_types_its_resume_line_once_the_shell_draws_a_prompt() {
+        let hub = Hub::new();
+        let (host, _reaped) = host(2, &hub);
+        let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flag = written.clone();
+        let resume = ResumeLine {
+            line: "echo resumed-ok".into(),
+            written: Arc::new(move || {
+                flag.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        // Two prompt marks, then the shell answers every line it is given:
+        // the resume line is typed after the first prompt and never again.
+        let session = spawn_with_resume(
+            host,
+            PtySize::default(),
+            || {
+                Ok(sh(
+                    "printf '\\033]133;A\\007'; printf '\\033]133;A\\007'; while read line; do echo \"GOT:$line\"; done",
+                ))
+            },
+            Some(resume),
+        )
+        .unwrap();
+        assert!(
+            replay_holds(&session, "GOT:echo resumed-ok"),
+            "the resume line reached the shell"
+        );
+        thread::sleep(Duration::from_millis(300));
+        let events = session.replay_after(0).unwrap();
+        let output = String::from_utf8_lossy(&joined(&events)).into_owned();
+        assert_eq!(
+            output.matches("GOT:echo resumed-ok").count(),
+            1,
+            "typed exactly once, after the first prompt"
+        );
+        assert_eq!(written.load(Ordering::SeqCst), 1, "the store cleared once");
+        session.close_output();
+        let _ = session.killer.lock().unwrap().kill();
     }
 
     #[test]
