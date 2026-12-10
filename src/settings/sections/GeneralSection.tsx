@@ -42,6 +42,7 @@ import {
   setTerminalLetterSpacing,
   setTerminalMacOptionAsAlt,
   setTerminalRenderer,
+  setTerminalHost,
   setTerminalResumeAgents,
   setTerminalScreenReader,
   setTerminalScrollback,
@@ -52,6 +53,7 @@ import {
   TERMINAL_SCROLLBACK_PRESETS,
 } from "@/modules/settings/store";
 import { coerceMacOptionAsAlt } from "@/modules/terminal/ghostty/input/macOptionAsAlt";
+import { type HostStatus, hostStatus, hostStopAll, setHostEnabled } from "@/modules/terminal/lib/host";
 import { listShells, type ShellInfo } from "@/modules/terminal/lib/shells";
 import { useTheme } from "@/modules/theme";
 import {
@@ -62,7 +64,8 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 
@@ -129,6 +132,37 @@ export function GeneralSection() {
   const terminalResumeAgents = usePreferencesStore(
     (s) => s.terminalResumeAgents,
   );
+  const terminalHost = usePreferencesStore((s) => s.terminalHost);
+  const [host, setHost] = useState<HostStatus | null>(null);
+  const refreshHost = useCallback(async () => {
+    try {
+      setHost(await hostStatus());
+    } catch {
+      setHost(null);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshHost();
+  }, [refreshHost]);
+  const toggleHost = async (value: boolean) => {
+    await setTerminalHost(value);
+    try {
+      setHost(await setHostEnabled(value));
+    } catch (error) {
+      toast.error("Background terminals could not start", {
+        description: `${String(error)} Terminals keep running inside Terax.`,
+      });
+      await refreshHost();
+    }
+  };
+  const stopAllHosts = async () => {
+    try {
+      const closed = await hostStopAll();
+      toast.message(closed === 1 ? "Stopped 1 terminal" : `Stopped ${closed} terminals`);
+    } finally {
+      await refreshHost();
+    }
+  };
   const terminalCursorBlink = usePreferencesStore((s) => s.terminalCursorBlink);
   const terminalPasteWithoutPrompt = usePreferencesStore(
     (s) => s.terminalPasteWithoutPrompt,
@@ -337,6 +371,28 @@ export function GeneralSection() {
             checked={terminalScreenReader}
             onCheckedChange={(value) => void setTerminalScreenReader(value)}
           />
+        </SettingRow>
+        <SettingRow
+          title="Background terminals"
+          description="Shells belong to a small background host, so they keep running when Terax restarts or updates. The host starts with Terax; turn this off and terminals run inside the app as before."
+        >
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-muted-foreground">
+              {host === null
+                ? "not available in this build"
+                : !host.running
+                  ? "not running"
+                  : `${host.shells} running${
+                      host.version ? ` · v${host.version}` : ""
+                    }`}
+            </span>
+            {host?.running ? (
+              <Button size="sm" variant="outline" onClick={() => void stopAllHosts()}>
+                Stop all
+              </Button>
+            ) : null}
+            <Switch checked={terminalHost} onCheckedChange={(v) => void toggleHost(v)} />
+          </div>
         </SettingRow>
         <SettingRow
           title="Resume agents after a restart"
