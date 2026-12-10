@@ -517,7 +517,7 @@ fn read_loop(mut reader: impl Read, shared: &Shared, hello: mpsc::Sender<io::Res
                     callback(paths);
                 }
             }
-            Ok(Some(Envelope::PtyData { id, bytes })) => {
+            Ok(Some(Envelope::PtyData { id, bytes, .. })) => {
                 if let Some(pty) = shared.ptys.lock().unwrap().get(&id) {
                     let _ = pty.send(PtyEvent::Data(bytes));
                 }

@@ -73,8 +73,12 @@ pub enum Envelope {
         bytes: u64,
     },
     /// From the agent: the terminal's output, at most `PTY_CHUNK` bytes.
+    /// `seq` is the replay log's sequence after this chunk, so an attach can
+    /// resume exactly where a snapshot stopped.
     PtyData {
         id: PtyId,
+        #[serde(default)]
+        seq: u64,
         #[serde(with = "serde_bytes")]
         bytes: Vec<u8>,
     },
@@ -85,6 +89,17 @@ pub enum Envelope {
         id: PtyId,
         code: Option<u32>,
         reason: Option<String>,
+    },
+    /// To the host, unanswered: this client stops expecting frames for the
+    /// terminal. The shell keeps running with nobody attached.
+    PtyDetach {
+        id: PtyId,
+    },
+    /// From the host: the terminal's title, cwd or agent changed. Sent only
+    /// when one of them did, at most once per coalescing window.
+    PtyFacts {
+        id: PtyId,
+        facts: PtyFacts,
     },
 }
 
@@ -102,6 +117,78 @@ pub struct PtySpec {
     pub env: Vec<(String, String)>,
     /// Command blocks (`TERAX_BLOCKS`), as the app sets them locally.
     pub blocks: bool,
+}
+
+/// One retained event of a terminal's replay log, as `PtyAttach` returns it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PtyEvent {
+    Output {
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+    },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+}
+
+/// A terminal as the host lists it. `clients` is 0 while its output fills the
+/// replay log with nobody watching.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyInfo {
+    pub id: PtyId,
+    pub cols: u16,
+    pub rows: u16,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    /// `claude`, `codex`, … as the hook protocol spells it.
+    pub agent: Option<String>,
+    /// Present when the shell ended; `code` is `None` when the host cannot
+    /// know it (a child handed over in Phase 7, or a killed terminal).
+    pub exit: Option<PtyExitInfo>,
+    pub clients: u32,
+    pub started_ms: u64,
+}
+
+/// What a client applies to a fresh model on attach: the retained events, the
+/// sequence live data continues at, and the terminal's state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtySnapshot {
+    pub id: PtyId,
+    /// Sequence after the last retained event; live `PtyData` continues there.
+    pub sequence: u64,
+    pub cols: u16,
+    pub rows: u16,
+    /// Older output was evicted; this is the newest window only.
+    pub truncated: bool,
+    pub events: Vec<PtyEvent>,
+    pub facts: PtyFacts,
+    /// An exited shell: the stream is over, no `PtyExit` will follow.
+    pub exit: Option<PtyExitInfo>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyFacts {
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub agent: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyExitInfo {
+    /// `None` when the host cannot know it.
+    pub code: Option<i32>,
+    pub at_ms: u64,
+    pub reason: Option<String>,
+}
+
+/// The answer to `PtyClaimSize` and to a resize: the size in effect, and
+/// whether this client's request was the one applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtySizeReply {
+    pub cols: u16,
+    pub rows: u16,
+    pub applied: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -156,6 +243,23 @@ pub enum Call {
         id: PtyId,
         spec: PtySpec,
     },
+    /// The host's terminals, running and exited, for a client starting up or
+    /// offering the user a detached shell.
+    HostList,
+    /// Starts the live stream for a terminal from `after_seq` (0: everything
+    /// the host still holds), answered with `Reply::PtySnapshot` before any
+    /// `PtyData` for it.
+    PtyAttach {
+        id: PtyId,
+        #[serde(default)]
+        after_seq: u64,
+    },
+    /// Shows this size, and makes this client the terminal's size controller.
+    PtyClaimSize {
+        id: PtyId,
+        cols: u16,
+        rows: u16,
+    },
 }
 
 /// What `BrowseDirs` returns.
@@ -186,6 +290,9 @@ pub enum Reply {
     PtyOpened {
         program: String,
     },
+    HostPtys(Vec<PtyInfo>),
+    PtySnapshot(PtySnapshot),
+    PtySize(PtySizeReply),
 }
 
 /// An error from the agent, rebuilt on the client as the same kind of error
@@ -559,6 +666,16 @@ mod tests {
                     blocks: true,
                 },
             },
+            Call::HostList,
+            Call::PtyAttach {
+                id: 3,
+                after_seq: 128,
+            },
+            Call::PtyClaimSize {
+                id: 3,
+                cols: 100,
+                rows: 30,
+            },
         ];
         for call in &calls {
             match call {
@@ -585,7 +702,10 @@ mod tests {
                 | Call::Home
                 | Call::BrowseDirs { .. }
                 | Call::SetWatch { .. }
-                | Call::PtyOpen { .. } => {}
+                | Call::PtyOpen { .. }
+                | Call::HostList
+                | Call::PtyAttach { .. }
+                | Call::PtyClaimSize { .. } => {}
             }
         }
         calls
@@ -594,7 +714,7 @@ mod tests {
     #[test]
     fn every_call_round_trips() {
         let calls = every_call();
-        assert_eq!(calls.len(), 24);
+        assert_eq!(calls.len(), 27);
         for (id, call) in calls.into_iter().enumerate() {
             round_trip(Envelope::Request {
                 id: id as u64,
@@ -666,6 +786,48 @@ mod tests {
             Reply::PtyOpened {
                 program: "/bin/bash".into(),
             },
+            Reply::HostPtys(vec![PtyInfo {
+                id: 3,
+                cols: 120,
+                rows: 30,
+                cwd: Some("/home/me".into()),
+                title: Some("me@host: ~".into()),
+                agent: Some("claude".into()),
+                exit: None,
+                clients: 1,
+                started_ms: 1_760_000_000_000,
+            }]),
+            Reply::PtySnapshot(PtySnapshot {
+                id: 3,
+                sequence: 128,
+                cols: 120,
+                rows: 30,
+                truncated: false,
+                events: vec![
+                    PtyEvent::Output {
+                        bytes: b"$ ls\r\n".to_vec(),
+                    },
+                    PtyEvent::Resize {
+                        cols: 100,
+                        rows: 30,
+                    },
+                ],
+                facts: PtyFacts {
+                    cwd: Some("/home/me".into()),
+                    title: Some("me@host: ~".into()),
+                    agent: None,
+                },
+                exit: Some(PtyExitInfo {
+                    code: Some(0),
+                    at_ms: 1_760_000_001_000,
+                    reason: None,
+                }),
+            }),
+            Reply::PtySize(PtySizeReply {
+                cols: 100,
+                rows: 30,
+                applied: false,
+            }),
         ];
         for (id, reply) in replies.into_iter().enumerate() {
             round_trip(Envelope::Response {
@@ -712,6 +874,7 @@ mod tests {
             Envelope::PtyCredit { id: 3, bytes: 4096 },
             Envelope::PtyData {
                 id: 3,
+                seq: 128,
                 bytes: vec![0x1b, b'[', b'm'],
             },
             Envelope::PtyExit {
@@ -723,6 +886,15 @@ mod tests {
                 id: 4,
                 code: None,
                 reason: Some("the connection ended".into()),
+            },
+            Envelope::PtyDetach { id: 3 },
+            Envelope::PtyFacts {
+                id: 3,
+                facts: PtyFacts {
+                    cwd: Some("/home/me/repo".into()),
+                    title: Some("me@host: repo".into()),
+                    agent: Some("codex".into()),
+                },
             },
         ] {
             round_trip(envelope);
