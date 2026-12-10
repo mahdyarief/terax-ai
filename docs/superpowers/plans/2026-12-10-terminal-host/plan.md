@@ -147,8 +147,8 @@ No behaviour change. This is the foundation every later phase stands on, and it 
 
 ## Phase 4: the host process (design note first)
 
-- [ ] **Task 4.1: `terax-agent host`.** Listens on the socket or pipe, checks the peer, serves many clients at once. Rotating file log.
-- [ ] **Task 4.2: it must escape the client's lifetime.** A host started by a systemd unit is in that unit's control group and dies with `systemctl restart`. Linux: start it as its own transient user unit (`systemd-run --user`) when systemd is present, else `setsid` with stdio on `/dev/null`. macOS: a one-shot launchd job that forks the host, as herdr does, so it survives the app quitting. Windows: a detached process outside the app's Job object.
+- [x] **Task 4.1: `terax-agent host`.** Listens on the socket or pipe, checks the peer, serves many clients at once. Rotating file log.
+- [x] **Task 4.2: it must escape the client's lifetime.** A host started by a systemd unit is in that unit's control group and dies with `systemctl restart`. Linux: start it as its own transient user unit (`systemd-run --user`) when systemd is present, else `setsid` with stdio on `/dev/null`. macOS: a one-shot launchd job that forks the host, as herdr does, so it survives the app quitting. Windows: a detached process outside the app's Job object.
   - Test (Linux, scripted): start a host from a transient unit, stop that unit, the host and its shell are still alive.
 - [ ] **Task 4.3: find or start.** A client connects to the socket; with none it starts the host and waits (bounded). Two clients racing start exactly one host (lock file).
 - [ ] **Task 4.4: the control endpoint moves to the host.** Shells get the host's address and a per-pane token; hook events reach whichever app is attached and queue (bounded) while none is. `terax-cli` talks to the host.

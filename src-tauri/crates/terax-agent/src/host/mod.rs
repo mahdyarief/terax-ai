@@ -138,6 +138,7 @@ pub fn run(_opts: HostOptions) -> std::io::Result<()> {
 pub(crate) mod peer;
 #[cfg(unix)]
 pub(crate) mod serve;
+pub mod start;
 
 #[cfg(test)]
 mod tests {
