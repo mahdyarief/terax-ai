@@ -18,7 +18,9 @@ use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 
 use terax_remote_protocol::frame::{read_frame, write_frame, FrameError, MAX_FRAME};
-use terax_remote_protocol::handshake::{negotiate, Hello, CAP_PTY, CAP_WORKSPACE};
+use terax_remote_protocol::handshake::{
+    negotiate, Hello, CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY, CAP_WORKSPACE,
+};
 use terax_remote_protocol::message::{
     decode, encode, Browse, Call, CallId, Envelope, Reply, WireError,
 };
@@ -26,7 +28,7 @@ use terax_workspace_core::confined::ConfinedRead;
 use terax_workspace_core::exec::ExecSpec;
 use terax_workspace_core::workspace::{EntryKind, Workspace};
 
-use crate::pty::{Emit, Ptys};
+use crate::pty::{ClientId, Emit, Ptys};
 use crate::roots::{Refusal, Roots};
 use crate::watch::Watches;
 
@@ -38,6 +40,8 @@ pub struct Options {
     pub workers: usize,
     /// The user's home directory, for `Home` (`$HOME` by default).
     pub home: Option<String>,
+    /// Host mode: terminals outlive this connection and the host mints ids.
+    pub host_mode: bool,
 }
 
 impl Default for Options {
@@ -47,6 +51,7 @@ impl Default for Options {
             version: env!("CARGO_PKG_VERSION").to_string(),
             workers: cores.clamp(2, 8),
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
+            host_mode: false,
         }
     }
 }
@@ -63,13 +68,41 @@ struct Job {
 /// Serves `ws` until `input` ends. `Ok` on a clean end of input; an error
 /// for a protocol mismatch, a malformed frame or a message it cannot decode.
 pub fn serve(
-    mut input: impl Read,
+    input: impl Read,
     output: impl Write + Send + 'static,
     ws: Arc<dyn Workspace>,
     options: Options,
 ) -> io::Result<()> {
+    let ptys = if options.host_mode {
+        Ptys::host()
+    } else {
+        Ptys::connection_scoped()
+    };
+    serve_with_ptys(input, output, ws, options, ptys)
+}
+
+/// `serve` over a terminal set the caller owns (the host process, R2, shares
+/// one set across connections; tests share one across two connections).
+pub fn serve_with_ptys(
+    mut input: impl Read,
+    output: impl Write + Send + 'static,
+    ws: Arc<dyn Workspace>,
+    options: Options,
+    ptys: Ptys,
+) -> io::Result<()> {
     let output: Output = Arc::new(Mutex::new(Box::new(output)));
-    let ours = Hello::local(PROGRAM, &options.version, &[CAP_WORKSPACE, CAP_PTY]);
+    let caps: &[&str] = if options.host_mode {
+        &[
+            CAP_WORKSPACE,
+            CAP_PTY,
+            CAP_HOST,
+            CAP_HOST_REPLAY,
+            CAP_HOST_EXIT_MEMORY,
+        ]
+    } else {
+        &[CAP_WORKSPACE, CAP_PTY]
+    };
+    let ours = Hello::local(PROGRAM, &options.version, caps);
     send(&output, &Envelope::Hello(ours.clone()))?;
     match read_envelope(&mut input)? {
         Some(Envelope::Hello(theirs)) => {
@@ -115,7 +148,6 @@ pub fn serve(
         })
         .collect();
 
-    let ptys = Ptys::default();
     let emit: Emit = {
         let output = output.clone();
         Arc::new(move |envelope| {
@@ -123,6 +155,8 @@ pub fn serve(
             let _ = send(&output, &envelope);
         })
     };
+    static NEXT_CLIENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let client_id: ClientId = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let outcome = read_loop(
         &mut input,
         &Session {
@@ -135,10 +169,16 @@ pub fn serve(
             ptys: &ptys,
             home: home.as_deref(),
             emit: &emit,
+            client_id,
+            host_mode: options.host_mode,
         },
     );
     drop(watches);
-    ptys.close_all("the session ended");
+    if options.host_mode {
+        ptys.detach_all(client_id);
+    } else {
+        ptys.close_all("the session ended");
+    }
 
     for cancel in in_flight.lock().unwrap().values() {
         cancel.store(true, Ordering::Relaxed);
@@ -161,6 +201,8 @@ struct Session<'a> {
     ptys: &'a Ptys,
     home: Option<&'a str>,
     emit: &'a Emit,
+    client_id: ClientId,
+    host_mode: bool,
 }
 
 fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
@@ -174,6 +216,8 @@ fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
         ptys,
         home,
         emit,
+        client_id,
+        host_mode,
     } = *session;
     while let Some(envelope) = read_envelope(input)? {
         match envelope {
@@ -207,12 +251,56 @@ fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
                 call: Call::PtyOpen { id: pty, spec },
             } => {
                 let roots = roots.read().unwrap().clone();
+                let (want, given) = if host_mode {
+                    let minted = ptys.mint();
+                    (minted, Some(minted))
+                } else {
+                    (pty, None)
+                };
                 let result = pty_cwd(ws, &roots, spec.cwd.as_deref()).and_then(|cwd| {
-                    ptys.open(pty, &spec, &cwd, home, emit.clone())
-                        .map(|program| Reply::PtyOpened { program })
+                    ptys.open(want, &spec, &cwd, home, client_id, emit.clone())
+                        .map(|program| Reply::PtyOpened { program, id: given })
                         .map_err(|e| WireError::from_io(&e))
                 });
                 respond(output, id, result)?;
+            }
+            Envelope::Request {
+                id,
+                call: Call::HostList,
+            } => {
+                if !host_mode {
+                    respond(output, id, Err(WireError::Protocol("this peer has no host mode (host.v1)".into())))?;
+                } else {
+                    respond(output, id, Ok(Reply::HostPtys(ptys.list())))?;
+                }
+            }
+            Envelope::Request {
+                id,
+                call: Call::PtyAttach { id: pty, after_seq },
+            } => {
+                if !host_mode {
+                    respond(output, id, Err(WireError::Protocol("this peer has no host mode (host.v1)".into())))?;
+                } else {
+                    let result = ptys
+                        .attach_at(pty, client_id, emit.clone(), after_seq)
+                        .map(Reply::PtySnapshot)
+                        .ok_or_else(|| WireError::Protocol(format!("terminal {pty} is not open")));
+                    respond(output, id, result)?;
+                }
+            }
+            Envelope::Request {
+                id,
+                call: Call::PtyClaimSize { id: pty, cols, rows },
+            } => {
+                if !host_mode {
+                    respond(output, id, Err(WireError::Protocol("this peer has no host mode (host.v1)".into())))?;
+                } else {
+                    let result = ptys
+                        .claim_size(pty, client_id, cols, rows)
+                        .map(Reply::PtySize)
+                        .ok_or_else(|| WireError::Protocol(format!("terminal {pty} is not open")));
+                    respond(output, id, result)?;
+                }
             }
             Envelope::Request { id, call } => {
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -237,15 +325,19 @@ fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
             }
             Envelope::Ping { nonce } => send(output, &Envelope::Pong { nonce })?,
             Envelope::Pong { .. } => {}
-            Envelope::PtyWrite { id, bytes } => ptys.write(id, bytes),
-            Envelope::PtyResize { id, cols, rows } => ptys.resize(id, cols, rows),
+            Envelope::PtyWrite { id, bytes } => ptys.write(id, client_id, bytes),
+            Envelope::PtyResize { id, cols, rows } => {
+                let _ = ptys.resize(id, client_id, cols, rows);
+            }
+            Envelope::PtyDetach { id } => ptys.detach(id, client_id),
             Envelope::PtyClose { id } => ptys.close(id),
             Envelope::PtyCredit { id, bytes } => ptys.credit(id, bytes),
             other @ (Envelope::Hello(_)
             | Envelope::Response { .. }
             | Envelope::Changed { .. }
             | Envelope::PtyData { .. }
-            | Envelope::PtyExit { .. }) => {
+            | Envelope::PtyExit { .. }
+            | Envelope::PtyFacts { .. }) => {
                 return Err(invalid(format!(
                     "unexpected message from the client: {other:?}"
                 )));
@@ -274,6 +366,9 @@ fn handle(
         Call::SetRoots { .. } => Err(WireError::Protocol("SetRoots runs in order".into())),
         Call::SetWatch { .. } => Err(WireError::Protocol("SetWatch runs in order".into())),
         Call::PtyOpen { .. } => Err(WireError::Protocol("PtyOpen runs in order".into())),
+        Call::HostList => Err(WireError::Protocol("HostList runs in order".into())),
+        Call::PtyAttach { .. } => Err(WireError::Protocol("PtyAttach runs in order".into())),
+        Call::PtyClaimSize { .. } => Err(WireError::Protocol("PtyClaimSize runs in order".into())),
         Call::Home => match home {
             Some(home) => ws.canonicalize(home).map(Reply::Path).map_err(io),
             None => Err(io(io::Error::new(
@@ -564,6 +659,8 @@ mod tests {
                 ptys: &Ptys::default(),
                 home: None,
                 emit: &emit,
+                client_id: 1,
+                host_mode: false,
             },
         )
         .unwrap();

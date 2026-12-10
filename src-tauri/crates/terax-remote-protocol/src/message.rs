@@ -286,9 +286,13 @@ pub enum Reply {
     Files(Option<FileIndex>),
     Exec(Captured),
     Browse(Browse),
-    /// The program a terminal runs (the shell's path for a login shell).
+    /// The program a terminal runs (the shell's path for a login shell), and
+    /// the id the host gave it (`None` from a peer whose clients pick ids
+    /// themselves, protocol 4 and earlier).
     PtyOpened {
         program: String,
+        #[serde(default)]
+        id: Option<PtyId>,
     },
     HostPtys(Vec<PtyInfo>),
     PtySnapshot(PtySnapshot),
@@ -785,6 +789,7 @@ mod tests {
             }),
             Reply::PtyOpened {
                 program: "/bin/bash".into(),
+                id: Some(3),
             },
             Reply::HostPtys(vec![PtyInfo {
                 id: 3,

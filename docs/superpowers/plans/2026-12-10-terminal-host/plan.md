@@ -134,12 +134,12 @@ No behaviour change. This is the foundation every later phase stands on, and it 
 
 ## Phase 3: host protocol v5 (design note first)
 
-- [ ] **Task 3.1: sessions outlive a connection.** `Ptys` in `terax-agent` becomes process-wide in host mode; the end of a connection detaches instead of `close_all` (`serve.rs:141`). Stdio mode (ssh) keeps today's behaviour until Phase 8.
-- [ ] **Task 3.2: the host keeps the replay log** (`ReplayLog`, 8 MiB / 65 536 events per PTY) and the exit code of a shell that ended while detached.
+- [x] **Task 3.1: sessions outlive a connection.** `Ptys` in `terax-agent` becomes process-wide in host mode; the end of a connection detaches instead of `close_all` (`serve.rs:141`). Stdio mode (ssh) keeps today's behaviour until Phase 8.
+- [x] **Task 3.2: the host keeps the replay log** (`ReplayLog`, 8 MiB / 65 536 events per PTY) and the exit code of a shell that ended while detached.
 - [x] **Task 3.3: new messages,** each behind a capability (`host.v1`): `PtyList` (id, size, cwd, title, agent, exited), `PtyAttach{id, after_seq}` → `PtySnapshot` then the live stream with the existing credit window, `PtyDetach`, `PtyFacts` (pushed on change), `PtyClaimSize`.
   - Test (Rust, `terax-remote-protocol`): frozen fixtures for every v5 message; a v4 peer is refused with a clear message, a v5 peer with unknown optional fields is accepted.
-- [ ] **Task 3.4: ids belong to the host.** The host mints PTY ids and one `instance_id` that lasts as long as the host. Saved leaves keep working because `ptyInstance` now names the host's run.
-- [ ] **Task 3.5: one size controller per PTY.** A resize from a client that is not the controller is ignored unless it carries a claim; input or focus claims. Port of herdr's `client_views.rs:647-734` rule.
+- [x] **Task 3.4: ids belong to the host.** The host mints PTY ids and one `instance_id` that lasts as long as the host. Saved leaves keep working because `ptyInstance` now names the host's run.
+- [x] **Task 3.5: one size controller per PTY.** A resize from a client that is not the controller is ignored unless it carries a claim; input or focus claims. Port of herdr's `client_views.rs:647-734` rule.
   - Test (Rust): two clients of different sizes; the second's resize changes nothing until it types.
 - [ ] **Task 3.6: compatibility test.** CI runs the previous release's host against the current app's client tests once a previous release exists.
 
