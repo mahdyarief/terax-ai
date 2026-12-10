@@ -5,7 +5,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::agent_detect::{
@@ -21,8 +20,8 @@ use super::shell_init;
 use super::terminal_colors::{ColorState, TerminalColors};
 use crate::modules::workspace::WorkspaceEnv;
 
-const AGENT_EVENT: &str = "terax:agent-signal";
-const NOTIFICATION_EVENT: &str = "terax:terminal-notification";
+pub(super) const AGENT_EVENT: &str = "terax:agent-signal";
+pub(super) const NOTIFICATION_EVENT: &str = "terax:terminal-notification";
 
 const READ_BUF: usize = 16 * 1024;
 const EXIT_ACK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -34,6 +33,19 @@ const INPUT_QUEUE: usize = 64;
 const READER_STACK: usize = 256 * 1024;
 const WRITER_STACK: usize = 128 * 1024;
 const WAITER_STACK: usize = 256 * 1024;
+
+/// What the running app hears from a terminal. The engine reports through
+/// this and never touches Tauri, so it can move to a crate of its own.
+pub trait PtyEvents: Send + Sync {
+    /// An agent detector transition, in the legacy signal form.
+    fn signal(&self, signal: AgentSignal);
+    /// A bell or OSC notification from a program that is not a known agent.
+    fn notify(&self, event: TerminalNotificationEvent);
+    /// The terminal's title, cwd or agent changed.
+    fn facts_changed(&self);
+    /// The session ended and its frame was delivered.
+    fn reaped(&self, id: u32);
+}
 
 struct InputMessage {
     bytes: Vec<u8>,
@@ -372,18 +384,13 @@ pub(super) struct Host {
     pub owner: Arc<str>,
     pub hub: Hub,
     pub class: PresentationClass,
-    /// Agent detector transitions (an app event in production).
-    pub signal: Arc<dyn Fn(AgentSignal) + Send + Sync>,
-    /// Bell and OSC notifications from programs that are not known agents.
-    pub notify: Arc<dyn Fn(TerminalNotificationEvent) + Send + Sync>,
+    /// Everything the app hears from this terminal (an app event in
+    /// production, a recorder in tests).
+    pub events: Arc<dyn PtyEvents>,
     pub pane_id: Option<u32>,
     pub link: Arc<AgentLink>,
     /// The terminal's title, cwd and agent, for the monitor's tab list.
     pub facts: Arc<super::facts::TerminalFacts>,
-    /// Nudges the monitor's view when a title or cwd changes.
-    pub facts_changed: Arc<dyn Fn() + Send + Sync>,
-    /// Runs on the waiter thread once the exit frame was delivered.
-    pub reap: Box<dyn FnOnce() + Send>,
     /// The theme colour queries are answered from; unknown until pushed.
     pub colors: Option<TerminalColors>,
 }
@@ -401,7 +408,7 @@ pub struct ResumeLine {
 pub fn spawn(
     id: u32,
     token: AttachToken,
-    app: AppHandle,
+    events: Arc<dyn PtyEvents>,
     owner: Arc<str>,
     hub: Hub,
     class: PresentationClass,
@@ -416,38 +423,16 @@ pub fn spawn(
     pane_id: Option<u32>,
     resume: Option<ResumeLine>,
 ) -> Result<Arc<Session>, String> {
-    let emitter = app.clone();
-    let notifier = app.clone();
     let host = Host {
         id,
         token,
         owner,
         hub,
         class,
-        signal: Arc::new(move |signal| {
-            let _ = emitter.emit(AGENT_EVENT, signal);
-        }),
-        notify: Arc::new(move |notification| {
-            let _ = notifier.emit(NOTIFICATION_EVENT, notification);
-        }),
+        events,
         pane_id,
         link: AgentLink::new(),
         facts: Arc::new(super::facts::TerminalFacts::default()),
-        facts_changed: {
-            let app = app.clone();
-            Arc::new(move || {
-                if let Some(state) = app.try_state::<super::PtyState>() {
-                    state.note_facts_changed();
-                }
-            })
-        },
-        reap: Box::new(move || {
-            if let Some(state) = app.try_state::<super::PtyState>() {
-                if let Some(s) = state.take(id) {
-                    drop_session(s);
-                }
-            }
-        }),
         colors,
     };
     let size = PtySize {
@@ -557,13 +542,10 @@ pub(super) fn run(
         owner,
         hub,
         class,
-        signal,
-        notify,
+        events,
         pane_id,
         link,
         facts,
-        facts_changed,
-        reap,
         colors,
     } = host;
     let Parts {
@@ -660,7 +642,7 @@ pub(super) fn run(
     let replay_r = session.replay.clone();
     let replay_watch_r = replay_watch.clone();
     let facts_r = facts.clone();
-    let facts_changed_r = facts_changed.clone();
+    let events_r = events.clone();
     let reader_thread = thread::Builder::new()
         .name("terax-pty-reader".into())
         .stack_size(READER_STACK)
@@ -671,7 +653,10 @@ pub(super) fn run(
             let mut da_filter = DaFilter::with_colors(color_state);
             let mut agent_detect = AgentDetector::with_link(link).with_facts(
                 facts_r.clone(),
-                facts_changed_r.clone(),
+                {
+                    let events = events_r.clone();
+                    Arc::new(move || events.facts_changed())
+                },
             );
             let mut first_byte = false;
             loop {
@@ -695,11 +680,11 @@ pub(super) fn run(
                         agent_detect.process(read, |event| match event {
                             Signal::Transition(t) => {
                                 if facts_r.apply_transition(&t) {
-                                    facts_changed_r();
+                                    events_r.facts_changed();
                                 }
-                                signal(t.into_signal(id));
+                                events_r.signal(t.into_signal(id));
                             }
-                            Signal::Notification(n) => notify(n.into_event(id)),
+                            Signal::Notification(n) => events_r.notify(n.into_event(id)),
                             Signal::Prompt => {
                                 // The shell can take input now, so a restored
                                 // pane's resume command goes in exactly once.
@@ -767,9 +752,9 @@ pub(super) fn run(
             agent_detect.finish(|event| {
                 if let Signal::Transition(t) = event {
                     if facts_r.apply_transition(&t) {
-                        facts_changed_r();
+                        events_r.facts_changed();
                     }
-                    signal(t.into_signal(id));
+                    events_r.signal(t.into_signal(id));
                 }
             });
             output_r.finish_reading();
@@ -778,6 +763,7 @@ pub(super) fn run(
 
     let output_e = output;
     let finished_w = finished;
+    let events_w = events.clone();
     let replay_e = session.replay.clone();
     let replay_watch_e = replay_watch.clone();
     let exit_code_e = exit_code.clone();
@@ -824,7 +810,7 @@ pub(super) fn run(
             // The final value is a wake-up even when the sequence is unchanged.
             let seq = replay_e.lock().unwrap().sequence();
             let _ = replay_watch_e.send(seq);
-            reap();
+            events_w.reaped(id);
         })
         .map_err(|e| spawn_error("waiter", e))?;
 
@@ -968,6 +954,23 @@ pub(super) mod testing {
         }
     }
 
+    /// Records what the app would hear; only the end of a session is awaited.
+    pub(super) struct TestEvents {
+        reaped: std_mpsc::Sender<()>,
+    }
+
+    impl PtyEvents for TestEvents {
+        fn signal(&self, _: AgentSignal) {}
+
+        fn notify(&self, _: TerminalNotificationEvent) {}
+
+        fn facts_changed(&self) {}
+
+        fn reaped(&self, _: u32) {
+            let _ = self.reaped.send(());
+        }
+    }
+
     pub fn host(id: u32, hub: &Hub) -> (Host, std_mpsc::Receiver<()>) {
         let (reaped, reaped_rx) = std_mpsc::channel();
         (
@@ -977,15 +980,10 @@ pub(super) mod testing {
                 owner: Arc::from("main"),
                 hub: hub.clone(),
                 class: PresentationClass::Focused,
-                signal: Arc::new(|_| {}),
-                notify: Arc::new(|_| {}),
+                events: Arc::new(TestEvents { reaped }),
                 pane_id: None,
                 link: AgentLink::new(),
                 facts: Arc::new(crate::modules::pty::facts::TerminalFacts::default()),
-                facts_changed: Arc::new(|| {}),
-                reap: Box::new(move || {
-                    let _ = reaped.send(());
-                }),
                 colors: None,
             },
             reaped_rx,

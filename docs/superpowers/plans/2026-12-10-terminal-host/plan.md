@@ -120,7 +120,7 @@ Shells still die on restart after this phase; their agents come back.
 
 No behaviour change. This is the foundation every later phase stands on, and it matches upstream's direction.
 
-- [ ] **Task 2.1: an events trait instead of `AppHandle`.** `session::spawn` and the reader thread emit agent signals, notifications and fact changes through `trait PtyEvents: Send + Sync` (`session.rs:395-440`). The Tauri app implements it with `AppHandle::emit`.
+- [x] **Task 2.1: an events trait instead of `AppHandle`.** `session::spawn` and the reader thread emit agent signals, notifications and fact changes through `trait PtyEvents: Send + Sync` (`session.rs:395-440`). The Tauri app implements it with `AppHandle::emit`.
   - Test (Rust): the existing `pty` tests pass with a recording `PtyEvents`.
 - [ ] **Task 2.2: move the engine.** `session.rs`, `queue.rs`, `replay.rs`, `output.rs`, `unix_reader.rs`, `da_filter.rs`, `agent_detect.rs`, `facts.rs`, `shell_init.rs`, `foreground.rs`, `terminal_colors.rs`, `wake.rs` go to `src-tauri/crates/terax-pty-core`. The Windows ConPTY lock and the Job object go with them. `hub.rs`, `gate.rs`, `wire.rs`, `protocol.rs`, `view.rs`, `attachment.rs`, `presentation.rs` and the commands stay in the app: they are the webview-facing half.
   - Test: `cargo test -p terax-pty-core` on Linux; the crate has no `tauri` in its tree (`cargo tree -p terax-pty-core | grep tauri` is empty, asserted in a test or CI step).

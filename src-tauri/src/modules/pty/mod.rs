@@ -30,7 +30,7 @@ use serde::Serialize;
 use std::thread;
 
 use portable_pty::PtySize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::modules::control::ControlState;
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
@@ -358,6 +358,34 @@ pub struct PtyOpenResult {
     pub token: String,
 }
 
+/// The app's side of a terminal: the engine's reports become window events,
+/// and a session that ended is handed back to `PtyState`.
+struct AppEvents(tauri::AppHandle);
+
+impl session::PtyEvents for AppEvents {
+    fn signal(&self, signal: agent_detect::AgentSignal) {
+        let _ = self.0.emit(session::AGENT_EVENT, signal);
+    }
+
+    fn notify(&self, event: agent_detect::TerminalNotificationEvent) {
+        let _ = self.0.emit(session::NOTIFICATION_EVENT, event);
+    }
+
+    fn facts_changed(&self) {
+        if let Some(state) = self.0.try_state::<PtyState>() {
+            state.note_facts_changed();
+        }
+    }
+
+    fn reaped(&self, id: u32) {
+        if let Some(state) = self.0.try_state::<PtyState>() {
+            if let Some(session) = state.take(id) {
+                session::drop_session(session);
+            }
+        }
+    }
+}
+
 /// The agent conversation a restored pane resumes: its agent, and the session
 /// id that agent's CLI reopens.
 #[derive(serde::Deserialize)]
@@ -415,6 +443,7 @@ pub async fn pty_open(
     let credential = control_env.clone();
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
     let control_app = app.clone();
+    let events: Arc<dyn session::PtyEvents> = Arc::new(AppEvents(app.clone()));
     let owner: Arc<str> = Arc::from(webview.label());
     let hub = state.hub.clone();
     let class = presentation.unwrap_or_default();
@@ -434,7 +463,7 @@ pub async fn pty_open(
         session::spawn(
             id,
             token,
-            app,
+            events,
             owner,
             hub,
             class,
@@ -959,13 +988,31 @@ mod tests {
         open_in_pane(state, id, owner, None)
     }
 
+    /// What the app's own events would do, without a Tauri handle.
+    struct StateEvents(Arc<PtyState>);
+
+    impl session::PtyEvents for StateEvents {
+        fn signal(&self, _: agent_detect::AgentSignal) {}
+
+        fn notify(&self, _: agent_detect::TerminalNotificationEvent) {}
+
+        fn facts_changed(&self) {
+            self.0.note_facts_changed();
+        }
+
+        fn reaped(&self, id: u32) {
+            if let Some(session) = self.0.take(id) {
+                session::drop_session(session);
+            }
+        }
+    }
+
     fn open_in_pane(
         state: &Arc<PtyState>,
         id: u32,
         owner: &str,
         pane_id: Option<u32>,
     ) -> Arc<Session> {
-        let reaper = state.clone();
         let session = spawn_with(
             Host {
                 id,
@@ -973,20 +1020,10 @@ mod tests {
                 owner: Arc::from(owner),
                 hub: state.hub.clone(),
                 class: PresentationClass::Hidden,
-                signal: Arc::new(|_| {}),
-                notify: Arc::new(|_| {}),
+                events: Arc::new(StateEvents(state.clone())),
                 pane_id,
                 link: agent_detect::AgentLink::new(),
                 facts: std::sync::Arc::new(super::facts::TerminalFacts::default()),
-                facts_changed: {
-                    let state = state.clone();
-                    std::sync::Arc::new(move || state.note_facts_changed())
-                },
-                reap: Box::new(move || {
-                    if let Some(session) = reaper.take(id) {
-                        session::drop_session(session);
-                    }
-                }),
                 colors: None,
             },
             PtySize::default(),
