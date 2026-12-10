@@ -760,7 +760,9 @@ pub fn run() {
                         }
                         // A window only views its shells: closing it drops its
                         // views and the shells keep running for main to show.
-                        // Closing main ends the session, and with it every shell.
+                        // Closing main ends the session's own shells; a hosted
+                        // shell is detached instead (main's window is destroyed
+                        // before `RunEvent::Exit` gets to detach).
                         let ending = label == "main"
                             || SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire);
                         if let Some(state) = app.try_state::<pty::PtyState>() {

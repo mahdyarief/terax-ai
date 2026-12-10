@@ -284,7 +284,9 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
                 label: Arc::from(label),
                 keep: Vec::new(),
             });
-            close_shells_of(state, label)
+            // Closing main destroys its window before `RunEvent::Exit` runs,
+            // so this is the quit path too: a hosted shell is let go here.
+            detach_shells_of(state, label)
         }
     }
 }
@@ -293,9 +295,20 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
 /// shells belong to the terminal host). Closing the tab still ends a shell;
 /// quitting detaches.
 pub fn detach_every_shell(state: &PtyState) -> usize {
-    let drained: Vec<(u32, Arc<Session>)> = state.sessions.write().unwrap().drain().collect();
-    let count = drained.len();
-    for (id, session) in drained {
+    detach_shells_where(state, |_| true)
+}
+
+/// The quit path of one window: every shell it holds is let go. `main`'s
+/// window is destroyed (and its shells reaped) before `RunEvent::Exit`, so
+/// this runs on both quit paths and must match `detach_every_shell`.
+fn detach_shells_of(state: &PtyState, label: &str) -> usize {
+    detach_shells_where(state, |host| host == label)
+}
+
+fn detach_shells_where(state: &PtyState, matches: impl Fn(&str) -> bool) -> usize {
+    let owned = take_shells_where(state, matches);
+    let count = owned.len();
+    for (id, session) in owned {
         state.hub.submit(Command::Unregister { id });
         // A host's shell outlives this app, so dropping its view detaches.
         // An in-process or server terminal is still ours to end: a host that
@@ -319,31 +332,32 @@ pub fn close_every_shell(state: &PtyState) -> usize {
     count
 }
 
-/// Ends every shell `label` holds (Terax quitting).
-pub(crate) fn close_shells_of(state: &PtyState, label: &str) -> usize {
-    close_shells_where(state, |host| host == label)
-}
-
 /// Ends every shell whose window label matches: a revoked device on a
 /// headless host, where nobody at the machine could close them.
 pub(crate) fn close_shells_where(state: &PtyState, matches: impl Fn(&str) -> bool) -> usize {
-    let owned: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = state.sessions.write().unwrap();
-        let ids: Vec<u32> = sessions
-            .iter()
-            .filter(|(_, session)| matches(&session.host()))
-            .map(|(id, _)| *id)
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
-            .collect()
-    };
+    let owned = take_shells_where(state, matches);
     let count = owned.len();
     for (id, session) in owned {
         state.hub.submit(Command::Unregister { id });
         reap(id, session, "close shells of a label");
     }
     count
+}
+
+/// Removes every session whose window label matches, for its caller to reap.
+fn take_shells_where(
+    state: &PtyState,
+    matches: impl Fn(&str) -> bool,
+) -> Vec<(u32, Arc<Session>)> {
+    let mut sessions = state.sessions.write().unwrap();
+    let ids: Vec<u32> = sessions
+        .iter()
+        .filter(|(_, session)| matches(&session.host()))
+        .map(|(id, _)| *id)
+        .collect();
+    ids.into_iter()
+        .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
+        .collect()
 }
 
 fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
@@ -1236,7 +1250,11 @@ mod tests {
         let state = Arc::new(PtyState::default());
         let _relay = open(&state, 1, "remote-dev-a");
         let _other = open(&state, 2, "main");
-        assert_eq!(close_shells_of(&state, "remote-dev-a"), 1);
+        // What a headless revoke does (`web_remote/app/sessions.rs`).
+        assert_eq!(
+            close_shells_where(&state, |host| host == "remote-dev-a"),
+            1
+        );
         wait_for("the relay's shell to go", || {
             !state.sessions.read().unwrap().contains_key(&1)
         });

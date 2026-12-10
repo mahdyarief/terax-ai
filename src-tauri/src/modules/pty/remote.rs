@@ -769,6 +769,54 @@ mod tests {
         wait_for_exit(&ws, id);
     }
 
+    /// Closing main's window runs its `Destroyed` hook before `RunEvent::Exit`
+    /// gets a turn: the hook reaps the label's shells as an app shutdown. That
+    /// must let go of a hosted shell, not end it, or quitting never reaches
+    /// `detach_every_shell` with a shell left to detach.
+    #[test]
+    fn closing_mains_window_detaches_a_hosted_shell_instead_of_ending_it() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "sleep 30");
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+        let state = crate::modules::pty::PtyState::default();
+        let pty_id = u32::try_from(id).unwrap();
+        state
+            .sessions
+            .write()
+            .unwrap()
+            .insert(pty_id, session.clone());
+
+        // What `lib.rs` does on `WindowEvent::Destroyed` for "main".
+        crate::modules::pty::cleanup_webview(
+            &state,
+            "main",
+            crate::modules::pty::CleanupReason::AppShutdown,
+        );
+
+        assert!(
+            state.sessions.read().unwrap().is_empty(),
+            "the app let go of the shell"
+        );
+        assert!(
+            session.is_detached(),
+            "quitting lets go; it does not end the host's shell"
+        );
+        let shell = ws
+            .host_list()
+            .unwrap()
+            .into_iter()
+            .find(|shell| shell.id == id)
+            .expect("the host still holds the shell after main closed");
+        assert!(
+            shell.exit.is_none(),
+            "closing main must not end a shell the host owns"
+        );
+
+        ws.pty_close(id).unwrap();
+        wait_for_exit(&ws, id);
+    }
+
     #[test]
     fn closing_a_hosted_tab_ends_its_shell() {
         let ws = hosted();
