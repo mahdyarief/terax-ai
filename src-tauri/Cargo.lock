@@ -5202,6 +5202,7 @@ dependencies = [
 name = "terax-agent"
 version = "0.9.9-dy"
 dependencies = [
+ "libc",
  "log",
  "portable-pty",
  "sha2",
