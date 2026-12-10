@@ -117,7 +117,7 @@ Measured 2026-12-10 after `pnpm tauri build --no-bundle`, `cargo build --release
 
 | Binary | Bytes | Round 1 / baseline | Limit | Verdict |
 |---|---|---|---|---|
-| `target/release/terax` | 20,851,104 | 20,614,200 / 20,597,816 | 21,122,192 | holds; +236,904 over round 1 |
+| `target/release/terax` | 20,851,232 | 20,614,200 / 20,597,816 | 21,122,192 | holds; +237,032 over round 1 |
 | `target/release/terax-agent` | 3,777,224 | 3,481,152 / 3,483,520 | 5,242,880 | holds; +296,072 |
 | `target/release/terax-cli` | 514,704 | 514,704 | 514,704 ± 10 KB | holds; byte-identical |
 
