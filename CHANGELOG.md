@@ -27,6 +27,23 @@ code-signed; see the release notes for how to open them.
   `package.json`, the Tauri config, either `Cargo.toml` or the wix version
   (`scripts/check-release-version.mjs`).
 
+### Background terminals (off by default)
+
+- Settings → General → Terminal → **Background terminals**
+  (`terminalHost`) moves this machine's shells into a small background host, so
+  they keep running when Terax restarts or updates. Off, terminals run inside
+  the app exactly as before.
+- A hosted shell is attached from its replay log at start, so a saved pane
+  comes back with the output it already had; quitting detaches instead of
+  ending it, and the quit prompt can stop the host's shells instead
+  ("Stop background terminals too").
+- The host is part of Terax: no separate install, enable or update step. It
+  runs from a copy in Terax's data dir, starts detached, is checked by
+  capability (`host.v1`), and exits by itself when nothing needs it.
+- If the host cannot be copied, started or reached, Terax says so once and
+  keeps opening terminals inside the app. Settings shows the host's state, its
+  version, a "Stop all" action, and any shell no tab names.
+
 ## 0.9.9-dy — 2026-12-04
 
 ### Terminals outlive every window and page
