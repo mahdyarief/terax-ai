@@ -399,6 +399,15 @@ pub(super) struct Host {
     pub colors: Option<TerminalColors>,
 }
 
+/// Forgets the stored session only when the resume line reached the shell. A
+/// line dropped by a full input queue leaves the session stored, so the next
+/// start tries again instead of opening a plain shell for a live conversation.
+fn forget_after_send(sent: bool, forget: &(dyn Fn() + Send + Sync)) {
+    if sent {
+        forget();
+    }
+}
+
 /// A command typed into a fresh shell once it draws its first prompt (a
 /// restored pane's agent resume), and what to do once it was typed.
 pub struct ResumeLine {
@@ -698,16 +707,16 @@ pub(super) fn run(
                                 if let Some(resume) = resume.take() {
                                     let mut bytes = resume.line.into_bytes();
                                     bytes.push(b'\n');
-                                    if input
+                                    let sent = input
                                         .try_send(InputMessage {
                                             bytes,
                                             done: None,
                                         })
-                                        .is_err()
-                                    {
+                                        .is_ok();
+                                    if !sent {
                                         log::debug!("resume line dropped: input queue is full");
                                     }
-                                    (resume.written)();
+                                    forget_after_send(sent, &*resume.written);
                                 }
                             }
                         });
@@ -1098,6 +1107,20 @@ mod tests {
         let _ = session.killer.lock().unwrap().kill();
     }
 
+    #[test]
+    fn a_resume_line_that_never_reached_the_shell_keeps_its_session() {
+        // The input queue can be full; the store must not forget a session
+        // nobody resumed.
+        let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flag = written.clone();
+        let forget = Arc::new(move || {
+            flag.fetch_add(1, Ordering::SeqCst);
+        });
+        forget_after_send(false, &*forget);
+        assert_eq!(written.load(Ordering::SeqCst), 0, "a dropped line forgets nothing");
+        forget_after_send(true, &*forget);
+        assert_eq!(written.load(Ordering::SeqCst), 1, "a sent line forgets once");
+    }
 
     #[test]
     fn an_agent_seen_to_exit_forgets_its_session() {
