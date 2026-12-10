@@ -19,6 +19,10 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use terax_remote_protocol::client::{Options, RemoteWorkspace};
+use terax_remote_protocol::handshake::{CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY};
+use terax_workspace_core::env::WorkspaceEnv;
+
 use crate::host::start::{self, Launched, StartSpec};
 
 /// How long a client waits for a just-started host's socket.
@@ -109,6 +113,35 @@ pub fn find_or_start(spec: &StartSpec, wait: Duration) -> io::Result<Connected> 
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// Connects to the host as a workspace client, starting it if needed.
+///
+/// The check is by capability, not by version (Task 4.8): this side requires
+/// `host.v1`, the replay sequence (`host.replay`), exit memory and terminals,
+/// so a host from the previous release keeps serving after an app update,
+/// while a host too old to attach is refused with its missing capability
+/// named. `workspace.v1` comes with the protocol itself.
+pub fn connect_workspace(
+    spec: &StartSpec,
+    wait: Duration,
+    roots: Vec<String>,
+) -> io::Result<(RemoteWorkspace, Option<Launched>)> {
+    let Connected { stream, launched } = find_or_start(spec, wait)?;
+    let reader = stream.try_clone()?;
+    let options = Options {
+        program: "terax".into(),
+        version: String::new(),
+        required: vec![
+            CAP_PTY.into(),
+            CAP_HOST.into(),
+            CAP_HOST_REPLAY.into(),
+            CAP_HOST_EXIT_MEMORY.into(),
+        ],
+        ..Options::default()
+    };
+    let workspace = RemoteWorkspace::connect(reader, stream, WorkspaceEnv::Local, roots, options)?;
+    Ok((workspace, launched))
 }
 
 /// Whether the error means "nothing is listening here", the two cases where

@@ -80,6 +80,23 @@ fn two_clients_racing_start_exactly_one_host() {
 }
 
 #[test]
+fn a_host_connection_is_checked_by_capability_not_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("host.sock");
+    let spec = spec(&socket);
+    let (workspace, launched) =
+        find::connect_workspace(&spec, Duration::from_secs(10), vec!["/".into()]).expect("connect");
+    assert!(launched.is_some());
+    use terax_remote_protocol::handshake::{CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY};
+    for cap in [CAP_PTY, CAP_HOST, CAP_HOST_REPLAY, CAP_HOST_EXIT_MEMORY] {
+        assert!(workspace.session().has(cap), "the host offers {cap}");
+    }
+    let pids = hosts_for(&socket);
+    drop(workspace);
+    stop(&pids);
+}
+
+#[test]
 fn a_socket_that_refuses_is_replaced_by_a_fresh_host() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("host.sock");

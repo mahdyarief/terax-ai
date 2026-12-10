@@ -160,7 +160,7 @@ No behaviour change. This is the foundation every later phase stands on, and it 
   - Test (Rust): a host started with `LD_LIBRARY_PATH` and `APPDIR` set spawns a shell that has neither.
 - [ ] **Task 4.7: removal.** Uninstall stops the host and deletes `<data dir>/host/`: an NSIS uninstall hook on Windows, a `prerm` script in the `.deb`. macOS (drag to trash) and AppImage (delete the file) have no hook, so a host whose app binary is gone exits once it has no shells and no client for 10 minutes.
   - Test (Rust): a host that cannot find the app that started it, with no shells and no clients, exits after the grace period; with a shell it stays.
-- [ ] **Task 4.8: capability, not equality.** On this machine the app checks the host by capability (`host.v1`, …) instead of requiring the agent's version to equal the app's, which is what lets a host from the previous version keep serving after an update. Servers over SSH keep the equality check until Phase 8.
+- [x] **Task 4.8: capability, not equality.** On this machine the app checks the host by capability (`host.v1`, …) instead of requiring the agent's version to equal the app's, which is what lets a host from the previous version keep serving after an update. Servers over SSH keep the equality check until Phase 8.
 
 **Done when:** `terax-agent host` runs alone, and a scripted client can open, detach from and reattach to a shell.
 

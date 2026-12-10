@@ -55,6 +55,11 @@ pub struct Options {
     pub walk_timeout: Duration,
     /// How often a waiting walk checks whether its caller cancelled it.
     pub poll: Duration,
+    /// Capabilities this client needs from the peer beyond
+    /// `workspace.v1`. The version is never compared: a host one release
+    /// older keeps serving as long as it offers what is required
+    /// (`host.v1`, ...), which is what Task 4.8 buys.
+    pub required: Vec<String>,
 }
 
 impl Default for Options {
@@ -66,6 +71,7 @@ impl Default for Options {
             call_timeout: Duration::from_secs(60),
             walk_timeout: Duration::from_secs(600),
             poll: Duration::from_millis(50),
+            required: Vec::new(),
         }
     }
 }
@@ -149,11 +155,9 @@ impl RemoteWorkspace {
         roots: Vec<String>,
         options: Options,
     ) -> io::Result<Self> {
-        let ours = Hello::local(
-            &options.program,
-            &options.version,
-            &[CAP_WORKSPACE, CAP_PTY],
-        );
+        let mut offered: Vec<&str> = vec![CAP_WORKSPACE, CAP_PTY];
+        offered.extend(options.required.iter().map(String::as_str));
+        let ours = Hello::local(&options.program, &options.version, &offered);
         let mut writer: Box<dyn Write + Send> = Box::new(writer);
         send_on(&mut writer, &Envelope::Hello(ours.clone()))?;
 
@@ -176,7 +180,9 @@ impl RemoteWorkspace {
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(shared.aborted()),
         };
-        let session = negotiate(&ours, &theirs, &[CAP_WORKSPACE])
+        let mut required: Vec<&str> = vec![CAP_WORKSPACE];
+        required.extend(options.required.iter().map(String::as_str));
+        let session = negotiate(&ours, &theirs, &required)
             .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.to_string()))?;
 
         let workspace = Self {
@@ -880,14 +886,20 @@ mod tests {
             };
             fake.send(&Envelope::Hello(agent_hello(&caps)));
             if caps.contains(&CAP_WORKSPACE) {
-                let (id, call) = fake.request();
-                assert_eq!(
-                    call,
-                    Call::SetRoots {
-                        roots: vec!["/srv/repo".into()]
+                // A refused handshake sends no SetRoots at all.
+                match fake.recv() {
+                    Some(Envelope::Request { id, call }) => {
+                        assert_eq!(
+                            call,
+                            Call::SetRoots {
+                                roots: vec!["/srv/repo".into()]
+                            }
+                        );
+                        fake.reply(id, Ok(Reply::Unit));
                     }
-                );
-                fake.reply(id, Ok(Reply::Unit));
+                    None => {}
+                    other => panic!("expected SetRoots, got {other:?}"),
+                }
             }
             fake
         });
@@ -929,6 +941,28 @@ mod tests {
         let error = ws.err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert!(error.to_string().contains(CAP_WORKSPACE), "{error}");
+    }
+
+    #[test]
+    fn a_host_of_another_version_serves_when_it_offers_what_is_required() {
+        use crate::handshake::CAP_HOST;
+        let mut opts = options();
+        opts.required = vec![CAP_HOST.into()];
+        // The fake says 0.0.0-fake; the app's version is never compared.
+        let (ws, _fake) = connect_with(opts, &[CAP_WORKSPACE, CAP_HOST]);
+        let ws = ws.expect("a different version with host.v1 is accepted");
+        assert!(ws.session().has(CAP_HOST));
+    }
+
+    #[test]
+    fn a_host_without_the_required_capability_is_refused() {
+        use crate::handshake::CAP_HOST;
+        let mut opts = options();
+        opts.required = vec![CAP_HOST.into()];
+        let (ws, _fake) = connect_with(opts, &[CAP_WORKSPACE]);
+        let error = ws.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains(CAP_HOST), "{error}");
     }
 
     #[test]
