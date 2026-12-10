@@ -1,7 +1,15 @@
-//! The workspace core, the remote protocol and the agent build a small
-//! binary that runs on a server, with no UI and no async runtime, so none of
-//! them may depend on the app, Tauri or Tokio. They may depend on each other
-//! (the agent on the protocol, both on the core).
+//! The workspace core, the remote protocol, the PTY engine and the agent
+//! build a small binary that runs on a server, with no UI and no async
+//! runtime, so none of them may depend on the app, Tauri or Tokio's runtime.
+//! They may depend on each other (the agent on the engine and the protocol,
+//! all of them on the core).
+//!
+//! The engine does use `tokio::sync`: a bounded channel with async backpressure
+//! for the writer queue, a oneshot per write and a watch for the replay
+//! sequence. Those are channels, not a runtime (no reactor, no scheduler, no
+//! I/O thread). `the_engine_names_tokio_only_for_channels` is what keeps it
+//! that narrow, so allowing the agent on the engine cannot quietly link tokio's
+//! runtime into it.
 
 const FORBIDDEN: [&str; 3] = ["tauri", "tokio", "terax"];
 
@@ -42,7 +50,11 @@ fn forbidden(name: &str) -> bool {
 }
 
 /// The agent's own crates.
-const ALLOWED: [&str; 2] = ["terax-workspace-core", "terax-remote-protocol"];
+const ALLOWED: [&str; 3] = [
+    "terax-workspace-core",
+    "terax-remote-protocol",
+    "terax-pty-core",
+];
 
 fn check(crate_name: &str, manifest: &str, expected: &str) {
     let names = dependency_names(manifest);
@@ -96,5 +108,69 @@ tauri-plugin-fs = "2"
     let bad: Vec<_> = names.iter().filter(|n| forbidden(n)).cloned().collect();
     assert_eq!(bad, ["tauri", "tokio", "terax", "tauri-plugin-fs"]);
     assert!(!forbidden("serde") && !forbidden("tokenizers"));
-    assert!(!forbidden("terax-remote-protocol") && forbidden("terax-control-protocol"));
+    assert!(
+        !forbidden("terax-remote-protocol")
+            && !forbidden("terax-pty-core")
+            && forbidden("terax-control-protocol")
+    );
+}
+
+/// Every `.rs` file under `dir`, so the source check cannot miss a module.
+fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The engine is a thread-based crate: it may name Tokio's channels and
+/// nothing else. A runtime, a timer, a socket or a task there would follow the
+/// engine into `terax-agent`, which ships in the app's installers.
+#[test]
+fn the_engine_names_tokio_only_for_channels() {
+    let manifest = include_str!("../../terax-pty-core/Cargo.toml");
+    let tokio = manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("tokio"))
+        .expect("the engine's tokio dependency");
+    assert!(
+        tokio.contains("default-features = false"),
+        "tokio must not bring its default features: {tokio}"
+    );
+    assert!(
+        tokio.contains(r#"features = ["sync"]"#),
+        "tokio is the engine's channels and nothing more: {tokio}"
+    );
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../terax-pty-core/src");
+    let mut files = Vec::new();
+    rust_files(&dir, &mut files);
+    assert!(!files.is_empty(), "{} holds no source", dir.display());
+
+    let mut mentions = 0;
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        for (index, line) in source.lines().enumerate() {
+            let Some(at) = line.find("tokio") else {
+                continue;
+            };
+            mentions += 1;
+            assert!(
+                line[at..].starts_with("tokio::sync"),
+                "{}:{}: the engine may name tokio only for its channels: {}",
+                file.display(),
+                index + 1,
+                line.trim()
+            );
+        }
+    }
+    assert!(
+        mentions > 0,
+        "nothing in the engine names tokio: the check would pass vacuously"
+    );
 }
