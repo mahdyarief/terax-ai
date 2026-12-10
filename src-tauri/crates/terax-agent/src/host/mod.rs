@@ -86,6 +86,11 @@ impl HostOptions {
     }
     /// The lock file next to the socket (Task 4.3's find-or-start lock).
     pub fn lock_path(&self) -> PathBuf { self.runtime_dir().join("host.lock") }
+    /// The control endpoint next to the socket (Task 4.4): shells and hooks
+    /// call this, not a port in the app.
+    pub fn control_socket_path(&self) -> PathBuf { self.runtime_dir().join("control.sock") }
+    /// What `terax-cli` and the app read to find the control endpoint.
+    pub fn descriptor_path(&self) -> PathBuf { self.runtime_dir().join("control.json") }
 }
 
 /// `$XDG_RUNTIME_DIR/terax`, or `$TMPDIR/terax-<uid>` when unset.
@@ -139,6 +144,7 @@ pub fn run(_opts: HostOptions) -> std::io::Result<()> {
         "the host socket is Unix-only in this build (Windows named pipe: written, not built, not run)"))
 }
 
+pub mod control;
 pub mod env;
 #[cfg(unix)]
 pub mod find;

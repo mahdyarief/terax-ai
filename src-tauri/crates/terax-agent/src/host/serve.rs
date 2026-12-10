@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use terax_workspace_core::env::WorkspaceEnv;
 use terax_workspace_core::host::HostWorkspace;
 
+use crate::host::control;
 use crate::host::peer;
 use crate::host::{current_uid, note, HostOptions};
 use crate::pty::Ptys;
@@ -71,6 +72,20 @@ pub fn run_unix(opts: HostOptions) -> io::Result<()> {
             if app.exists() { "present" } else { "not found" }
         ));
     }
+    // The control endpoint belongs to the host now: a shell that outlives
+    // the app must not call a port the app used to own. Its socket is
+    // removed with the host's; the descriptor names it for `terax-cli`.
+    let control = control::Control::new();
+    let control_socket = opts.control_socket_path();
+    let descriptor = opts.descriptor_path();
+    let _ = fs::remove_file(&control_socket);
+    let control_listener = control::listen(&control_socket, control.clone()).map_err(|e| {
+        io::Error::new(e.kind(), format!("bind control {}: {e}", control_socket.display()))
+    })?;
+    if let Err(error) = control::write_descriptor(&descriptor, &control_socket, control.token()) {
+        write_log(&format!("cannot write {}: {error}", descriptor.display()));
+    }
+
     let ptys = Ptys::host();
     let ws = Arc::new(HostWorkspace::new(WorkspaceEnv::Local));
     let stop = Arc::new(AtomicBool::new(false));
@@ -171,7 +186,10 @@ pub fn run_unix(opts: HostOptions) -> io::Result<()> {
     ptys.close_all("the host is exiting");
     drop(connections);
     drop(listener);
+    drop(control_listener);
     let _ = fs::remove_file(&socket);
+    let _ = fs::remove_file(&control_socket);
+    let _ = fs::remove_file(&descriptor);
     result
 }
 

@@ -5205,6 +5205,7 @@ dependencies = [
  "libc",
  "log",
  "portable-pty",
+ "serde_json",
  "sha2",
  "tempfile",
  "terax-pty-core",
