@@ -773,6 +773,9 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    // A quit from the menu never closed main first; the agents
+                    // hung up below must not clear the sessions a restart resumes.
+                    SESSION_ENDING.store(true, std::sync::atomic::Ordering::Release);
                     if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
                         store.flush_now();
                     }
