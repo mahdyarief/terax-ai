@@ -353,7 +353,9 @@ mod tests {
         events: &std::sync::mpsc::Receiver<terax_remote_protocol::client::PtyEvent>,
         needle: &str) -> String {
         use std::sync::mpsc::RecvTimeoutError;
-        let until = Instant::now() + Duration::from_secs(20);
+        // Long enough for a full-suite run on a busy machine (this test runs
+        // beside ~1800 others); a hung host still fails, just later.
+        let until = Instant::now() + Duration::from_secs(60);
         let mut out = Vec::new();
         loop {
             let left = until.saturating_duration_since(Instant::now());
