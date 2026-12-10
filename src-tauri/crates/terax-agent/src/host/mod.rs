@@ -135,6 +135,8 @@ pub fn run(_opts: HostOptions) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+pub mod find;
+#[cfg(unix)]
 pub(crate) mod peer;
 #[cfg(unix)]
 pub(crate) mod serve;
