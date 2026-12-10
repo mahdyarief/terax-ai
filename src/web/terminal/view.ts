@@ -41,6 +41,22 @@ export function fittedScale(
   return Math.min(1, box.width / natural.width, box.height / natural.height);
 }
 
+/**
+ * The grid's size in CSS pixels. The canvas itself may be larger: the
+ * renderer rounds its backing store up so nearby sizes reuse it.
+ */
+export function gridCssSize(
+  cols: number,
+  rows: number,
+  metrics: { deviceCellWidth: number; deviceCellHeight: number; scale: number },
+): { width: number; height: number } {
+  const scale = metrics.scale > 0 ? metrics.scale : 1;
+  return {
+    width: (cols * metrics.deviceCellWidth) / scale,
+    height: (rows * metrics.deviceCellHeight) / scale,
+  };
+}
+
 /** A zoom saved on this device, or 1 when there is none or it is not a number. */
 export function parseStoredZoom(raw: string | null): number {
   const zoom = raw === null ? Number.NaN : Number(raw);

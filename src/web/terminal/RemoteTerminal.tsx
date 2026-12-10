@@ -37,6 +37,7 @@ import {
   fittedScale,
   followCursorScrollLeft,
   type GridSize,
+  gridCssSize,
   parseStoredZoom,
   readingScale,
   resizeToSend,
@@ -105,6 +106,8 @@ export function RemoteTerminal({
   /** False once the user scrolls the cursor column out of view. */
   const followingRef = useRef(true);
   const lastSentRef = useRef<GridSize | null>(null);
+  /** The size this shell had before this page first fitted it. */
+  const beforeFitRef = useRef<{ ptyId: number; size: GridSize } | null>(null);
   const fits = canResize;
   const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
 
@@ -165,6 +168,12 @@ export function RemoteTerminal({
         model ? { cols: model.cols, rows: model.rows } : null,
       );
       if (!next) return;
+      if (model && beforeFitRef.current?.ptyId !== ptyId) {
+        beforeFitRef.current = {
+          ptyId,
+          size: { cols: model.cols, rows: model.rows },
+        };
+      }
       lastSentRef.current = next;
       void sendResize(ptyId, next).catch(() => {
         // Redone on the next viewport change or wake, never in a loop.
@@ -173,6 +182,18 @@ export function RemoteTerminal({
     }, 150);
     return () => clearTimeout(timer);
   }, [fits, metrics, box.width, box.height, ptyId, active]);
+
+  // Fit turned off: give the shell back the size it had, or it stays the
+  // phone's size until another view takes it (never, on a headless host).
+  // shortcut: the size is kept in memory only, so a reload with Fit on
+  // forgets it; store it per shell if that turns out to matter.
+  useEffect(() => {
+    if (fits) return;
+    const before = beforeFitRef.current;
+    beforeFitRef.current = null;
+    if (before?.ptyId !== ptyId) return;
+    void sendResize(ptyId, before.size).catch(() => undefined);
+  }, [fits, ptyId]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -202,11 +223,10 @@ export function RemoteTerminal({
         selection: null,
         searchMatchAt: () => 0,
       });
-      const width =
-        Number.parseFloat(renderer.canvas.style.width) || renderer.canvas.width;
-      const height =
-        Number.parseFloat(renderer.canvas.style.height) ||
-        renderer.canvas.height;
+      // The grid's own size, not the canvas's: the renderer keeps a canvas
+      // a little larger than the grid so nearby sizes reuse it.
+      if (!metrics) return;
+      const { width, height } = gridCssSize(model.cols, model.rows, metrics);
       setNatural((previous) =>
         previous.width === width && previous.height === height
           ? previous
@@ -514,7 +534,7 @@ export function RemoteTerminal({
                 transformOrigin: "top left",
               }}
             >
-              <div ref={hostRef} className="absolute inset-0" />
+              <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
               {blockSurface ? (
                 <RemoteBlockOverlay
                   controller={blockSurface.controller}

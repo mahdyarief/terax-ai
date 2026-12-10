@@ -4,6 +4,7 @@ import {
   parseStoredZoom,
   READING_SCALE_FLOOR,
   fittedScale,
+  gridCssSize,
   readingScale,
   resizeToSend,
   scrollbackStep,
@@ -154,5 +155,19 @@ describe("swipe scrollback", () => {
     expect(
       viewportCanScroll(10, { scrollTop: 200, clientHeight: 100, scrollHeight: 300 }),
     ).toBe(false);
+  });
+});
+
+describe("gridCssSize", () => {
+  it("is the grid, not the canvas the renderer rounds up around it", () => {
+    // 48 x 47 cells of 16 x 34 device px at 2x: 384 x 799, where the
+    // canvas would be 384 x 832.
+    expect(
+      gridCssSize(48, 47, {
+        deviceCellWidth: 16,
+        deviceCellHeight: 34,
+        scale: 2,
+      }),
+    ).toEqual({ width: 384, height: 799 });
   });
 });
