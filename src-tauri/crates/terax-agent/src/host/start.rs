@@ -31,6 +31,9 @@ pub struct StartSpec {
     pub log: Option<PathBuf>,
     /// Passed as `--idle-exit`.
     pub idle_exit: Duration,
+    /// The app binary that started the host, passed as `--app`, so a host
+    /// whose uninstall left no hook behind can say what it was (Task 4.7).
+    pub app: Option<PathBuf>,
 }
 
 impl StartSpec {
@@ -45,6 +48,10 @@ impl StartSpec {
         }
         args.push("--idle-exit".into());
         args.push(self.idle_exit.as_secs().to_string().into());
+        if let Some(app) = &self.app {
+            args.push("--app".into());
+            args.push(app.clone().into_os_string());
+        }
         args
     }
 
@@ -216,6 +223,7 @@ mod tests {
             socket: PathBuf::from(socket),
             log: Some(PathBuf::from("/data/terax/host/host.log")),
             idle_exit: Duration::from_secs(600),
+            app: None,
         }
     }
 
@@ -246,6 +254,15 @@ mod tests {
         spec.log = None;
         let args: Vec<String> = spec.args().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["host", "--socket", "/tmp/x/host.sock", "--idle-exit", "600"]);
+    }
+
+    #[test]
+    fn the_app_that_started_the_host_is_named_on_its_command_line() {
+        let mut spec = spec("/run/user/1000/terax/host.sock");
+        spec.app = Some(PathBuf::from("/opt/Terax.AppImage"));
+        let args: Vec<String> = spec.args().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = args.iter().position(|a| a == "--app").expect("--app");
+        assert_eq!(args[at + 1], "/opt/Terax.AppImage");
     }
 
     #[test]

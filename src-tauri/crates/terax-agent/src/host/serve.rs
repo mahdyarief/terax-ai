@@ -62,6 +62,15 @@ pub fn run_unix(opts: HostOptions) -> io::Result<()> {
         std::process::id()
     ));
 
+    if let Some(app) = &opts.app {
+        // Uninstalling leaves no hook behind on AppImage and macOS; the
+        // idle rule is what stops the host then. Say what started it.
+        write_log(&format!(
+            "started by {} ({})",
+            app.display(),
+            if app.exists() { "present" } else { "not found" }
+        ));
+    }
     let ptys = Ptys::host();
     let ws = Arc::new(HostWorkspace::new(WorkspaceEnv::Local));
     let stop = Arc::new(AtomicBool::new(false));
@@ -238,6 +247,7 @@ mod tests {
             socket: Some(dir.join("host.sock")),
             log: Some(dir.join("host.log")),
             idle_exit: Duration::from_millis(300),
+            app: None,
         }
     }
 
@@ -346,7 +356,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("terax");
         let sock = dir.join("host.sock");
-        let opts = HostOptions { socket: Some(sock.clone()), log: None, idle_exit: Duration::from_secs(30) };
+        let opts = HostOptions { socket: Some(sock.clone()), log: None, idle_exit: Duration::from_secs(30), app: None };
         let handle = std::thread::spawn(move || run_unix(opts));
 
         let root = std::env::temp_dir().to_string_lossy().into_owned();
@@ -387,11 +397,56 @@ mod tests {
     }
 
     #[test]
+    fn a_host_whose_app_is_gone_exits_on_the_grace_unless_a_shell_is_live() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("terax");
+        let sock = dir.join("host.sock");
+        let opts = HostOptions {
+            socket: Some(sock.clone()),
+            log: None,
+            idle_exit: Duration::from_millis(300),
+            app: Some(std::path::PathBuf::from("/nonexistent/terax-installed-app")),
+        };
+        let handle = std::thread::spawn(move || run_unix(opts));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !handle.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "an idle host with no app must exit");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        handle.join().unwrap().unwrap();
+
+        // The same host, with one shell: it stays past the grace.
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("terax");
+        let sock = dir.join("host.sock");
+        let opts = HostOptions {
+            socket: Some(sock.clone()),
+            log: None,
+            idle_exit: Duration::from_millis(300),
+            app: Some(std::path::PathBuf::from("/nonexistent/terax-installed-app")),
+        };
+        let handle = std::thread::spawn(move || run_unix(opts));
+        let root = std::env::temp_dir().to_string_lossy().into_owned();
+        let c = connect(&sock, &root);
+        let spec = terax_remote_protocol::message::PtySpec {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "sleep 3".into()]),
+            cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            cols: 80, rows: 24, env: vec![], blocks: false,
+        };
+        let (id, _, _events) = c.pty_open(spec).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(sock.exists(), "a shell keeps the host alive even with its app gone");
+        c.pty_close(id).unwrap();
+        drop(c);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn a_live_shell_keeps_the_host_alive_past_the_idle_grace() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("terax");
         let sock = dir.join("host.sock");
-        let opts = HostOptions { socket: Some(sock.clone()), log: None, idle_exit: Duration::from_millis(300) };
+        let opts = HostOptions { socket: Some(sock.clone()), log: None, idle_exit: Duration::from_millis(300), app: None };
         let handle = std::thread::spawn(move || run_unix(opts));
         let root = std::env::temp_dir().to_string_lossy().into_owned();
         let c = connect(&sock, &root);

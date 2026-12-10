@@ -20,6 +20,7 @@ fn spec(socket: &Path) -> StartSpec {
         socket: socket.to_path_buf(),
         log: None,
         idle_exit: Duration::from_secs(30),
+        app: None,
     }
 }
 

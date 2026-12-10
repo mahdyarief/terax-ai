@@ -37,11 +37,15 @@ pub struct HostOptions {
     pub socket: Option<PathBuf>,
     pub log: Option<PathBuf>,
     pub idle_exit: Duration,
+    /// The app that started this host, when the starter names it (Task 4.7).
+    /// An uninstall that leaves no hook behind (AppImage, macOS) is covered
+    /// by the idle rule; this is what the log and `started` say it was.
+    pub app: Option<PathBuf>,
 }
 
 impl Default for HostOptions {
     fn default() -> Self {
-        Self { socket: None, log: None, idle_exit: IDLE_EXIT_GRACE }
+        Self { socket: None, log: None, idle_exit: IDLE_EXIT_GRACE, app: None }
     }
 }
 
@@ -61,6 +65,7 @@ pub fn parse_args(args: &[String]) -> Result<HostOptions, String> {
                     .map_err(|_| format!("--idle-exit {value:?} is not a number of seconds"))?;
                 opts.idle_exit = Duration::from_secs(secs); i += 2;
             }
+            "--app" => { opts.app = Some(PathBuf::from(take(args, i, "--app")?)); i += 2; }
             "--import" => return Err("--import is a Phase 7 handoff and is refused today".to_string()),
             other => return Err(format!("unknown host argument {other:?}")),
         }
@@ -152,6 +157,7 @@ mod tests {
             "--log".into(), "/run/user/1000/terax/host.log".into(), "--idle-exit".into(), "5".into()]).unwrap();
         assert_eq!(opts.idle_exit, Duration::from_secs(5));
         assert_eq!(opts.socket_path(), PathBuf::from("/run/user/1000/terax/host.sock"));
+        assert_eq!(opts.app, None);
         assert_eq!(opts.lock_path(), PathBuf::from("/run/user/1000/terax/host.lock"));
     }
     #[test]
@@ -160,6 +166,13 @@ mod tests {
         assert_eq!(opts.idle_exit, IDLE_EXIT_GRACE);
         assert!(opts.socket_path().ends_with("host.sock"));
     }
+    #[test]
+    fn host_args_record_the_app_that_started_it() {
+        let opts = parse_args(&["--app".into(), "/opt/Terax/terax".into()]).unwrap();
+        assert_eq!(opts.app, Some(PathBuf::from("/opt/Terax/terax")));
+        assert!(parse_args(&["--app".into()]).is_err());
+    }
+
     #[test]
     fn host_args_refuse_import_and_unknown_arguments() {
         assert!(parse_args(&["--import".into(), "x".into(), "y".into()]).is_err());
