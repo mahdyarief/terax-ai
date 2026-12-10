@@ -126,6 +126,13 @@ const REMOTE_WINDOW_PREFIX: &str = "remote-";
 /// destroyed after that point ends its shells instead of leaving them to main.
 static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// True once the app started quitting. A hook that arrives now must not clear
+/// a stored agent session: quitting hangs every agent up, and those are the
+/// sessions a restart resumes.
+pub(crate) fn session_ending() -> bool {
+    SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn is_remote_relay_label(label: &str) -> bool {
     label.starts_with(REMOTE_WINDOW_PREFIX)
 }

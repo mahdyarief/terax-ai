@@ -384,6 +384,11 @@ impl session::PtyEvents for AppEvents {
             }
         }
     }
+
+    fn agent_exited(&self, id: u32) {
+        use crate::modules::agent_events::AgentHost;
+        crate::modules::agent_events::TauriAgentHost(&self.0).forget_session(id);
+    }
 }
 
 /// The agent conversation a restored pane resumes: its agent, and the session

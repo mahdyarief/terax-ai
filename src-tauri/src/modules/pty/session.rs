@@ -8,7 +8,7 @@ use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, Master
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::agent_detect::{
-    AgentDetector, AgentLink, AgentSignal, Signal, TerminalNotificationEvent,
+    AgentDetector, AgentLink, AgentSignal, Signal, TerminalNotificationEvent, Transition,
 };
 use super::attachment::{AttachToken, Attachment, LeaseEpoch};
 use super::da_filter::DaFilter;
@@ -45,6 +45,10 @@ pub trait PtyEvents: Send + Sync {
     fn facts_changed(&self);
     /// The session ended and its frame was delivered.
     fn reaped(&self, id: u32);
+    /// The agent that armed this shell ran to its end in live output (the
+    /// shell's own `133;D`), so its conversation is over. Never called when
+    /// the shell itself ends: an app quit looks exactly like that.
+    fn agent_exited(&self, _id: u32) {}
 }
 
 struct InputMessage {
@@ -679,6 +683,9 @@ pub(super) fn run(
                         let read = &buf[..n];
                         agent_detect.process(read, |event| match event {
                             Signal::Transition(t) => {
+                                if matches!(t, Transition::Exited) {
+                                    events_r.agent_exited(id);
+                                }
                                 if facts_r.apply_transition(&t) {
                                     events_r.facts_changed();
                                 }
@@ -957,6 +964,8 @@ pub(super) mod testing {
     /// Records what the app would hear; only the end of a session is awaited.
     pub(super) struct TestEvents {
         reaped: std_mpsc::Sender<()>,
+        /// Set by a test that watches for a live agent exit.
+        exited: Option<std_mpsc::Sender<u32>>,
     }
 
     impl PtyEvents for TestEvents {
@@ -969,10 +978,27 @@ pub(super) mod testing {
         fn reaped(&self, _: u32) {
             let _ = self.reaped.send(());
         }
+
+        fn agent_exited(&self, id: u32) {
+            if let Some(exited) = &self.exited {
+                let _ = exited.send(id);
+            }
+        }
     }
 
     pub fn host(id: u32, hub: &Hub) -> (Host, std_mpsc::Receiver<()>) {
+        let (host, reaped, _exited) = host_that_reports_exits(id, hub, false);
+        (host, reaped)
+    }
+
+    /// A host whose events also say when an agent was seen to exit.
+    pub fn host_that_reports_exits(
+        id: u32,
+        hub: &Hub,
+        record_exits: bool,
+    ) -> (Host, std_mpsc::Receiver<()>, std_mpsc::Receiver<u32>) {
         let (reaped, reaped_rx) = std_mpsc::channel();
+        let (exited, exited_rx) = std_mpsc::channel();
         (
             Host {
                 id,
@@ -980,20 +1006,24 @@ pub(super) mod testing {
                 owner: Arc::from("main"),
                 hub: hub.clone(),
                 class: PresentationClass::Focused,
-                events: Arc::new(TestEvents { reaped }),
+                events: Arc::new(TestEvents {
+                    reaped,
+                    exited: record_exits.then_some(exited),
+                }),
                 pane_id: None,
                 link: AgentLink::new(),
                 facts: Arc::new(crate::modules::pty::facts::TerminalFacts::default()),
                 colors: None,
             },
             reaped_rx,
+            exited_rx,
         )
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::testing::{host, Frontend};
+    use super::testing::{host, host_that_reports_exits, Frontend};
     use super::*;
     use crate::modules::pty::wire::Ack;
     use std::sync::mpsc as std_mpsc;
@@ -1066,6 +1096,52 @@ mod tests {
         assert_eq!(written.load(Ordering::SeqCst), 1, "the store cleared once");
         session.close_output();
         let _ = session.killer.lock().unwrap().kill();
+    }
+
+
+    #[test]
+    fn an_agent_seen_to_exit_forgets_its_session() {
+        let hub = Hub::new();
+        let (host, _reaped, exited) = host_that_reports_exits(3, &hub, true);
+        // The shell integration says `claude` started, then that the command
+        // ended: the agent's conversation is over, so its session is cleared.
+        let session = spawn_with(host, PtySize::default(), || {
+            Ok(sh(
+                "printf '\\033]133;C;claude\\007'; sleep 0.1; printf '\\033]133;D;0\\007'; sleep 5",
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            exited.recv_timeout(Duration::from_secs(5)).unwrap(),
+            3,
+            "the pane's shell said the agent exited"
+        );
+        assert!(
+            exited.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a session is forgotten once"
+        );
+        session.close_output();
+        let _ = session.killer.lock().unwrap().kill();
+    }
+
+    #[test]
+    fn a_shell_that_ends_is_not_an_agent_exit() {
+        let hub = Hub::new();
+        let mut frontend = Frontend::open(&hub, "main");
+        let (host, reaped, exited) = host_that_reports_exits(4, &hub, true);
+        // An app quit hangs every agent up, so the end of the shell must not
+        // count: those are the sessions a restart resumes.
+        let session = spawn_with(host, PtySize::default(), || {
+            Ok(sh("printf '\\033]133;C;claude\\007'; exit 0"))
+        })
+        .unwrap();
+        frontend.run_until_exit(4, &session);
+        reaped.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            exited.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the shell ending is not the agent ending"
+        );
+        session.close_output();
     }
 
     #[test]

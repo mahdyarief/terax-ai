@@ -39,6 +39,15 @@ pub trait AgentHost: Send + Sync {
     /// resume it; `session_id` None means that session ended. The store finds
     /// the pane's leaf by the shell's id.
     fn remember_session(&self, _pty_id: u32, _agent: AgentName, _session_id: Option<&str>) {}
+    /// Forgets the pane's conversation because the agent was seen to exit.
+    fn forget_session(&self, _pty_id: u32) {}
+}
+
+/// Whether a hook may change a stored session. Recording one always is; a
+/// clear is dropped once the app started quitting, because a quit hangs every
+/// agent up and those are exactly the sessions a restart resumes.
+fn clear_is_kept(session_id: Option<&str>, ending: bool) -> bool {
+    session_id.is_some() || !ending
 }
 
 pub struct TauriAgentHost<'a>(pub &'a tauri::AppHandle);
@@ -59,6 +68,26 @@ impl AgentHost for TauriAgentHost<'_> {
     }
 
     fn remember_session(&self, pty_id: u32, agent: AgentName, session_id: Option<&str>) {
+        if !clear_is_kept(session_id, crate::session_ending()) {
+            return;
+        }
+        let session = session_id.map(|session_id| crate::modules::spaces::ops::LeafSession {
+            agent: agent.as_str().to_string(),
+            session_id: session_id.to_string(),
+        });
+        self.record(pty_id, session);
+    }
+
+    fn forget_session(&self, pty_id: u32) {
+        if !clear_is_kept(None, crate::session_ending()) {
+            return;
+        }
+        self.record(pty_id, None);
+    }
+}
+
+impl TauriAgentHost<'_> {
+    fn record(&self, pty_id: u32, session: Option<crate::modules::spaces::ops::LeafSession>) {
         let Some(store) = self.0.try_state::<crate::modules::spaces::SpacesStore>() else {
             return;
         };
@@ -69,10 +98,6 @@ impl AgentHost for TauriAgentHost<'_> {
         else {
             return;
         };
-        let session = session_id.map(|session_id| crate::modules::spaces::ops::LeafSession {
-            agent: agent.as_str().to_string(),
-            session_id: session_id.to_string(),
-        });
         store.set_leaf_session(pty_id, &instance, session);
     }
 }
@@ -767,6 +792,18 @@ mod tests {
                 (9, AgentName::Claude, Some("abc-123".to_string())),
                 (9, AgentName::Claude, None),
             ]
+        );
+    }
+
+    #[test]
+    fn a_clear_after_shutdown_began_is_dropped() {
+        // Quitting hangs every agent up; the SessionEnd that follows must not
+        // delete the sessions the next start resumes.
+        assert!(!clear_is_kept(None, true));
+        assert!(clear_is_kept(None, false), "a running app records a clear");
+        assert!(
+            clear_is_kept(Some("abc-123"), true),
+            "recording a session is never dropped"
         );
     }
 
