@@ -8,6 +8,25 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
+## Unreleased
+
+### Agents resume after a restart
+
+- A pane remembers the agent conversation it was running: the session id a
+  hook reports is kept on the pane in `terax-spaces.json` (an optional leaf
+  field; an older file loads unchanged) and removed when the session ends.
+- After a restart, a pane whose shell is gone starts a fresh shell in its
+  saved folder and resumes that conversation once the shell draws its first
+  prompt (`claude --resume <id>`, `codex resume <id>`, `gemini --resume`, `pi
+  --session`, `opencode --session`, `grok --resume`). The stored id is cleared
+  as the line is typed, so it is never replayed.
+- Settings → General → Terminal → **Resume agents after a restart**
+  (`terminalResumeAgents`, on by default) turns it off.
+- New page: [docs/restart.md](docs/restart.md), what survives a restart.
+- The dy release workflow now fails when the tag disagrees with the version in
+  `package.json`, the Tauri config, either `Cargo.toml` or the wix version
+  (`scripts/check-release-version.mjs`).
+
 ## 0.9.9-dy — 2026-12-04
 
 ### Terminals outlive every window and page

@@ -13,6 +13,10 @@ If a guide conflicts with `TERAX.md`, `TERAX.md` wins.
 
 - [Running Terax without a desktop session](remote-serve.md) - pairing, per-device grants, the monitor and the full app in a browser, what happens to `/app` terminals when the page goes away, a quick start on a fresh VPS, and a systemd user unit on a headless Linux host.
 
+## Sessions and restarts
+
+- [What survives a Terax restart](restart.md) - which shells, layouts and agent conversations come back after quitting or restarting, how the resume line is typed, and the setting that turns it off.
+
 ## Architecture guides
 
 - [Two-process model and IPC command reference](architecture/two-process-model.md) - Rust owns all OS access; the webview talks through `invoke()`. Command catalog and how to add a new command.

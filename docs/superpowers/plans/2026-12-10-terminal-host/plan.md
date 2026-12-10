@@ -111,7 +111,7 @@ Shells still die on restart after this phase; their agents come back.
   - Test (Rust): known agents give the expected argv; an id with a quote or a newline is refused.
 - [x] **Task 1.3: relaunch on restore.** When a leaf with a stored session spawns a fresh shell at boot (its `ptyInstance` no longer matches), type the resume command into the new shell once it reports a prompt. Setting `terminal.resumeAgents`, default on.
   - Test (Rust, `pty` tests on Unix): a restored leaf with a session writes exactly one resume line; with the setting off it writes none.
-- [ ] **Task 1.4: docs and learning.** `docs/` on restart behaviour; CHANGELOG; a trail learning.
+- [x] **Task 1.4: docs and learning.** `docs/` on restart behaviour; CHANGELOG; a trail learning.
 
 **Done when:** quit Terax with Claude Code running in two panes, start it again, and both panes are back in their conversations.
 **Verified in the app:** desktop, and `/app` after a `terax-remote` restart.
