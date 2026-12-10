@@ -59,9 +59,11 @@ off (`terminalResumeAgents`, on by default). The id is kept on this machine's
 - A command that was running in a shell: the shell is new, so only the agent
   conversation is resumed.
 - Scrollback: the replay log belongs to the shell's process.
-- A shell on a server (`--remote-serve` or SSH): the server's agent owns that
-  terminal, so its resume line is the server's to type. Phase 2 of the
-  terminal-host plan moves this to a server-side process.
+- A shell on a server (`--remote-serve` or SSH): **agents in server terminals
+  are not resumed yet.** The server's shell is spawned by the server, so the
+  resume line is the server's to type, and no session id is stored or cleared
+  for a server pane. The terminal-host plan gives the server its own host
+  process (Phase 8); until then this is a known gap, not a check that failed.
 
 ## Why not keep the shells themselves
 
