@@ -124,7 +124,7 @@ pub fn start(spec: &StartSpec) -> io::Result<Launched> {
             // Fall through to setsid: a user manager that refuses is not a
             // reason to leave the user without a host.
         }
-        return setsid(spec);
+        setsid(spec)
     }
     #[cfg(target_os = "macos")]
     {

@@ -383,6 +383,18 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            // Copies of the host no running host uses are removed at start
+            // (Phase 4, Task 4.5). The version this build runs is kept, and
+            // prune never touches a copy whose host still answers.
+            if let Ok(data) = _app.path().app_data_dir() {
+                match pty::host_install::prune(&data, env!("CARGO_PKG_VERSION")) {
+                    Ok(removed) if !removed.is_empty() => {
+                        log::info!("removed {} unused host copies", removed.len());
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("host copies were not pruned: {error}"),
+                }
+            }
             // One writer for every space and tab layout in every window.
             if let Some(path) = modules::spaces::store_path(_app.handle()) {
                 let store = modules::spaces::SpacesStore::load(_app.handle(), path);

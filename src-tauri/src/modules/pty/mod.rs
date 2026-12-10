@@ -5,6 +5,7 @@ pub(crate) use terax_pty_core::{
 };
 
 mod gate;
+pub mod host_install;
 mod view;
 pub(crate) mod hub;
 pub mod paste_image;

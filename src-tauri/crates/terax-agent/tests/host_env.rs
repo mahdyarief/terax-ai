@@ -88,15 +88,10 @@ fn environment_of(ws: &RemoteWorkspace) -> String {
         })
         .expect("the shell runs");
     let mut out = Vec::new();
-    loop {
-        match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(PtyEvent::Data(bytes)) => {
-                let len = bytes.len() as u64;
-                out.extend_from_slice(&bytes);
-                ws.pty_credit(id, len).unwrap();
-            }
-            Ok(PtyEvent::Exit { .. }) | Err(_) => break,
-        }
+    while let Ok(PtyEvent::Data(bytes)) = rx.recv_timeout(Duration::from_secs(10)) {
+        let len = bytes.len() as u64;
+        out.extend_from_slice(&bytes);
+        ws.pty_credit(id, len).unwrap();
     }
     String::from_utf8_lossy(&out).into_owned()
 }
