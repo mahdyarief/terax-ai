@@ -13,10 +13,9 @@
 //! the listener, the peer check, an idle watcher, and the log.
 //!
 //! Platform scope: the socket server is Unix here. Windows (named pipe
-//! with a current-user security descriptor) is written in a later task of
-//! this phase and marked "written, not built, not run" until it is compiled
-//! on Windows; on Windows this module reports the socket unsupported
-//! instead of silently listening on something else.
+//! with a current-user security descriptor) is not written yet (plan Task
+//! 5.5); on Windows this module reports the socket unsupported instead of
+//! silently listening on something else.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -128,7 +127,7 @@ pub use serve::run_unix as run;
 #[cfg(not(unix))]
 pub fn run(_opts: HostOptions) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
-        "the host socket is Unix-only in this build (Windows named pipe: written, not built, not run)"))
+        "the host socket is Unix-only in this build (no Windows named pipe yet)"))
 }
 
 pub mod control;
