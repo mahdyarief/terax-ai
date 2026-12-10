@@ -637,9 +637,21 @@ impl SpacesStore {
         instance: &str,
         session: Option<ops::LeafSession>,
     ) -> bool {
-        let located = self.inner.doc.lock().unwrap().locate_pty(pty_id, instance);
-        let Some((space_id, tab_id, leaf)) = located else {
-            return false;
+        let (space_id, tab_id, leaf) = {
+            let doc = self.inner.doc.lock().unwrap();
+            let Some(located) = doc.locate_pty(pty_id, instance) else {
+                return false;
+            };
+            let (space_id, tab_id, leaf) = located;
+            // A hook repeats its session on every tool call; writing the same
+            // one would bump the version and make every window reload.
+            let already = doc.state_cloned(&space_id).is_some_and(|state| {
+                ops::session_is_already(&state, tab_id, leaf, session.clone())
+            });
+            if already {
+                return true;
+            }
+            (space_id, tab_id, leaf)
         };
         self.apply(
             &space_id,
