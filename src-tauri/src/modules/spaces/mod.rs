@@ -198,6 +198,16 @@ impl Document {
         })
     }
 
+    /// Where a shell of run `instance` sits: the space, its tab and the leaf's
+    /// depth-first position. The hook path knows the shell, not where its leaf
+    /// is, so the store finds it.
+    pub(crate) fn locate_pty(&self, pty_id: u32, instance: &str) -> Option<(String, u32, usize)> {
+        self.states().into_iter().find_map(|(id, state)| {
+            let (tab_id, leaf) = ops::find_leaf_of_pty(&state, pty_id, instance)?;
+            Some((id, tab_id, leaf))
+        })
+    }
+
     pub(crate) fn has_space(&self, space_id: &str) -> bool {
         self.spaces()
             .iter()
@@ -617,6 +627,30 @@ impl SpacesStore {
         self.inner.bump_rev(&removed.space_id);
         self.touch(BTreeSet::from([removed.space_id.clone()]));
         Some(removed)
+    }
+
+    /// Records (or clears) the agent conversation of a shell's pane, found by
+    /// the shell's id. False when no space of this run holds the shell.
+    pub fn set_leaf_session(
+        &self,
+        pty_id: u32,
+        instance: &str,
+        session: Option<ops::LeafSession>,
+    ) -> bool {
+        let located = self.inner.doc.lock().unwrap().locate_pty(pty_id, instance);
+        let Some((space_id, tab_id, leaf)) = located else {
+            return false;
+        };
+        self.apply(
+            &space_id,
+            None,
+            TabOp::SetLeafSession {
+                tab_id,
+                leaf,
+                session,
+            },
+        )
+        .is_ok()
     }
 
     /// Adds a tab an outside view asked for; `false` when the space is gone.
@@ -1043,6 +1077,24 @@ mod tests {
         assert!(moved.is_none());
         assert_eq!(doc.loaded().spaces.len(), 0);
         assert!(doc.loaded().states.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_from_before_agent_sessions_loads_and_writes_back_unchanged() {
+        let dir = temp_dir();
+        let path = dir.join(STORE_FILE);
+        let older = br#"{"spaces":[{"id":"sp-1","name":"alpha","root":"/tmp/alpha","hostWindowLabel":"main"}],"state:sp-1":{"activeTabIndex":0,"tabs":[{"id":41,"kind":"terminal","tree":{"kind":"leaf","active":true,"ptyId":7,"ptyInstance":"run-1","cwd":"/tmp"}}]}}"#;
+        let document = Document::parse(older).unwrap();
+        document.write_atomic(&path).unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, serde_json::from_slice::<Value>(older).unwrap());
+        assert!(
+            written["state:sp-1"]["tabs"][0]["tree"]
+                .get("session")
+                .is_none(),
+            "a leaf keeps no session until a hook reports one"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

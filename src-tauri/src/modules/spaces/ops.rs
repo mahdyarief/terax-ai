@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use terax_control_protocol::hook::AgentName;
 
 use super::Document;
 
@@ -106,6 +107,15 @@ pub enum TabOp {
         #[serde(default)]
         cwd: Option<String>,
     },
+    /// The agent conversation the pane runs, so a restart can resume it.
+    /// Written when a hook reports a session id; `None` clears it when that
+    /// session ended.
+    SetLeafSession {
+        tab_id: u32,
+        leaf: usize,
+        #[serde(default)]
+        session: Option<LeafSession>,
+    },
     /// The few fields of a tab a window changes in place: `path` (a file was
     /// renamed), `preview` (a preview tab was pinned), `kind` between `editor`
     /// and `markdown`, and `local` (an editor became dirty or clean).
@@ -113,6 +123,16 @@ pub enum TabOp {
         tab_id: u32,
         fields: Map<String, Value>,
     },
+}
+
+/// The agent conversation a pane runs: which agent, and the id its own CLI
+/// resumes by. Stored on the leaf so a restart can type the resume command.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeafSession {
+    /// The agent as the hook protocol names it (`claude`, `codex`, …).
+    pub agent: String,
+    pub session_id: String,
 }
 
 /// The new state after an op. `state` is the same `state:<space>` object the
@@ -333,6 +353,14 @@ pub fn apply(
         } => {
             let state = doc.state_mut(space_id).expect("created above");
             set_leaf(state, tab_id, leaf, pty_id, pty_instance, cwd)?;
+        }
+        TabOp::SetLeafSession {
+            tab_id,
+            leaf,
+            session,
+        } => {
+            let state = doc.state_mut(space_id).expect("created above");
+            set_leaf_session(state, tab_id, leaf, session)?;
         }
         TabOp::Patch { tab_id, fields } => {
             let state = doc.state_mut(space_id).expect("created above");
@@ -592,6 +620,80 @@ fn set_leaf(
         node["cwd"] = Value::from(cwd);
     }
     Ok(())
+}
+
+/// Records the agent conversation of one pane, or clears it. The agent and the
+/// id are validated before anything is written, so the file never holds a
+/// session a restart could not resume.
+fn set_leaf_session(
+    state: &mut Value,
+    tab_id: u32,
+    leaf: usize,
+    session: Option<LeafSession>,
+) -> Result<(), ApplyError> {
+    let session = match session {
+        Some(session) => {
+            let agent = AgentName::parse(&session.agent)
+                .ok_or_else(|| refused(format!("unknown agent {}", session.agent)))?;
+            if !crate::modules::agent_resume::valid_session_id(&session.session_id) {
+                return Err(refused("the session id is not one an agent gives"));
+            }
+            Some(json!({ "agent": agent.as_str(), "sessionId": session.session_id }))
+        }
+        None => None,
+    };
+    let tab = with_tab(state, tab_id, "recording an agent session in")?;
+    let tree = tab
+        .get_mut("tree")
+        .ok_or_else(|| refused("a terminal tab needs a pane"))?;
+    let leaves = leaf_count(tree);
+    let node = leaf_at_mut(tree, leaf, &mut 0).ok_or_else(|| {
+        refused(format!("the tab has {leaves} pane(s), not {}", leaf + 1))
+    })?;
+    match session {
+        Some(session) => node["session"] = session,
+        None => {
+            if let Some(object) = node.as_object_mut() {
+                object.remove("session");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The tab and leaf (depth-first position) that show shell `pty_id` of run
+/// `instance`, in a space's state. A shell of an earlier run is skipped: its id
+/// may name another one now.
+pub fn find_leaf_of_pty(
+    state: &Value,
+    pty_id: u32,
+    instance: &str,
+) -> Option<(u32, usize)> {
+    fn walk(tree: &Value, pty_id: u32, instance: &str, at: &mut usize) -> Option<usize> {
+        match tree.get("kind").and_then(Value::as_str) {
+            Some("leaf") => {
+                let position = *at;
+                *at += 1;
+                let live = tree.get("ptyInstance").and_then(Value::as_str) == Some(instance);
+                (live && tree.get("ptyId").and_then(Value::as_u64) == Some(u64::from(pty_id)))
+                    .then_some(position)
+            }
+            Some("split") => tree
+                .get("children")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find_map(|child| walk(child, pty_id, instance, at)),
+            _ => None,
+        }
+    }
+    tabs_of(state).iter().find_map(|tab| {
+        let tab_id = tab.get("id").and_then(Value::as_u64)?;
+        let tab_id = u32::try_from(tab_id).ok()?;
+        let mut at = 0;
+        let leaf = walk(tab.get("tree")?, pty_id, instance, &mut at)?;
+        Some((tab_id, leaf))
+    })
 }
 
 /// Checks every field before writing any, so a refused patch changes nothing.
@@ -1469,6 +1571,99 @@ mod tests {
             assert!(matches!(error, ApplyError::Refused { .. }), "{op:?}");
         }
         assert_eq!(state(&document, "s1"), before);
+    }
+
+    #[test]
+    fn a_leaf_keeps_the_agent_session_a_hook_reported() {
+        let mut document = doc();
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeafSession {
+                tab_id: 7,
+                leaf: 1,
+                session: Some(LeafSession {
+                    agent: "claude".into(),
+                    session_id: "0b98c1a4-7e0e".into(),
+                }),
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert_eq!(tree["children"][1]["session"]["agent"], "claude");
+        assert_eq!(tree["children"][1]["session"]["sessionId"], "0b98c1a4-7e0e");
+        assert!(
+            tree["children"][0].get("session").is_none(),
+            "the session is recorded on one pane only"
+        );
+
+        // Clearing removes the field instead of leaving a null behind.
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeafSession {
+                tab_id: 7,
+                leaf: 1,
+                session: None,
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert!(tree["children"][1].get("session").is_none());
+    }
+
+    #[test]
+    fn an_unknown_agent_or_a_session_id_a_shell_would_quote_is_refused() {
+        let mut document = doc();
+        let before = state(&document, "s1");
+        for session in [
+            LeafSession {
+                agent: "not-an-agent".into(),
+                session_id: "abc".into(),
+            },
+            LeafSession {
+                agent: "claude".into(),
+                session_id: "id; rm -rf ~".into(),
+            },
+        ] {
+            let error = apply(
+                &mut document,
+                "s1",
+                TabOp::SetLeafSession {
+                    tab_id: 7,
+                    leaf: 1,
+                    session: Some(session),
+                },
+                &mut minting(1),
+            )
+            .unwrap_err();
+            assert!(matches!(error, ApplyError::Refused { .. }));
+        }
+        assert_eq!(state(&document, "s1"), before);
+    }
+
+    #[test]
+    fn a_shell_is_found_by_its_id_only_in_its_own_run() {
+        let mut document = doc();
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeaf {
+                tab_id: 7,
+                leaf: 1,
+                pty_id: Some(42),
+                pty_instance: Some("inst-1".into()),
+                cwd: None,
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let s1 = state(&document, "s1");
+        assert_eq!(find_leaf_of_pty(&s1, 42, "inst-1"), Some((7, 1)));
+        assert_eq!(find_leaf_of_pty(&s1, 42, "inst-2"), None);
+        assert_eq!(find_leaf_of_pty(&s1, 43, "inst-1"), None);
     }
 
     #[test]

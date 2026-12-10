@@ -105,7 +105,7 @@ Rules that keep it that way:
 
 Shells still die on restart after this phase; their agents come back.
 
-- [ ] **Task 1.1: keep the session id.** When a hook reports `HookFacts.session_id` for a pane (`terax-control-protocol/src/hook/mod.rs:134`), write `{agent, sessionId}` on that pane's leaf through `spaces_apply` (`SetLeaf`/`Patch`). Clear it when the agent's session ends.
+- [x] **Task 1.1: keep the session id.** When a hook reports `HookFacts.session_id` for a pane (`terax-control-protocol/src/hook/mod.rs:134`), write `{agent, sessionId}` on that pane's leaf through `spaces_apply` (`SetLeaf`/`Patch`). Clear it when the agent's session ends.
   - Test (Rust, `spaces/ops.rs` tests): a hook event for pane P stores the id on P's leaf and nowhere else; a session-end clears it.
 - [x] **Task 1.2: a resume command per agent.** A pure Rust table `agent → argv` (`claude --resume <id>`, `codex resume <id>`, …) with the id validated (no shell metacharacters, bounded length), the way herdr's `agent_resume.rs` does.
   - Test (Rust): known agents give the expected argv; an id with a quote or a newline is refused.
