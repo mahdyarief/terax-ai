@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 const bash = "/bin/bash";
 const integration = readFileSync(
   new URL(
-    "../../../../src-tauri/src/modules/pty/scripts/bashrc.bash",
+    "../../../../src-tauri/crates/terax-pty-core/src/scripts/bashrc.bash",
     import.meta.url,
   ),
   "utf8",

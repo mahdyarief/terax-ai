@@ -35,6 +35,19 @@ pub trait AgentHost: Send + Sync {
     fn pane(&self, pane_id: u32) -> Option<PaneTarget>;
     fn emit_event(&self, owner: &str, event: &AgentEvent);
     fn emit_signal(&self, signal: AgentSignal);
+    /// Records the agent conversation a shell's pane runs, so a restart can
+    /// resume it; `session_id` None means that session ended. The store finds
+    /// the pane's leaf by the shell's id.
+    fn remember_session(&self, _pty_id: u32, _agent: AgentName, _session_id: Option<&str>) {}
+    /// Forgets the pane's conversation because the agent was seen to exit.
+    fn forget_session(&self, _pty_id: u32) {}
+}
+
+/// Whether a hook may change a stored session. Recording one always is; a
+/// clear is dropped once the app started quitting, because a quit hangs every
+/// agent up and those are exactly the sessions a restart resumes.
+fn clear_is_kept(session_id: Option<&str>, ending: bool) -> bool {
+    session_id.is_some() || !ending
 }
 
 pub struct TauriAgentHost<'a>(pub &'a tauri::AppHandle);
@@ -52,6 +65,40 @@ impl AgentHost for TauriAgentHost<'_> {
 
     fn emit_signal(&self, signal: AgentSignal) {
         let _ = self.0.emit(SIGNAL_EVENT, signal);
+    }
+
+    fn remember_session(&self, pty_id: u32, agent: AgentName, session_id: Option<&str>) {
+        if !clear_is_kept(session_id, crate::session_ending()) {
+            return;
+        }
+        let session = session_id.map(|session_id| crate::modules::spaces::ops::LeafSession {
+            agent: agent.as_str().to_string(),
+            session_id: session_id.to_string(),
+        });
+        self.record(pty_id, session);
+    }
+
+    fn forget_session(&self, pty_id: u32) {
+        if !clear_is_kept(None, crate::session_ending()) {
+            return;
+        }
+        self.record(pty_id, None);
+    }
+}
+
+impl TauriAgentHost<'_> {
+    fn record(&self, pty_id: u32, session: Option<crate::modules::spaces::ops::LeafSession>) {
+        let Some(store) = self.0.try_state::<crate::modules::spaces::SpacesStore>() else {
+            return;
+        };
+        let Some(instance) = self
+            .0
+            .try_state::<crate::modules::pty::PtyState>()
+            .map(|state| state.instance())
+        else {
+            return;
+        };
+        store.set_leaf_session(pty_id, &instance, session);
     }
 }
 
@@ -465,6 +512,11 @@ fn handle_impl(
     }
 
     let intent = intent_for(&facts);
+    if facts.kind == HookKind::SessionEnd {
+        host.remember_session(target.pty_id, agent, None);
+    } else if let Some(session_id) = facts.session_id.as_deref() {
+        host.remember_session(target.pty_id, agent, Some(session_id));
+    }
     let transitions = target.link.apply_hook(agent.as_str(), intent);
 
     let wait = params
@@ -571,6 +623,7 @@ pub(crate) mod test_host {
         pub(crate) live: Mutex<Option<PaneTarget>>,
         pub(crate) events: Mutex<Vec<AgentEvent>>,
         pub(crate) signals: Mutex<Vec<String>>,
+        pub(crate) sessions: Mutex<Vec<(u32, AgentName, Option<String>)>>,
     }
 
     impl FakeHost {
@@ -583,6 +636,7 @@ pub(crate) mod test_host {
                 })),
                 events: Mutex::new(Vec::new()),
                 signals: Mutex::new(Vec::new()),
+                sessions: Mutex::new(Vec::new()),
             })
         }
 
@@ -613,6 +667,13 @@ pub(crate) mod test_host {
                 signal.kind,
                 signal.agent.unwrap_or_default()
             ));
+        }
+
+        fn remember_session(&self, pty_id: u32, agent: AgentName, session_id: Option<&str>) {
+            self.sessions
+                .lock()
+                .unwrap()
+                .push((pty_id, agent, session_id.map(str::to_string)));
         }
     }
 }
@@ -700,6 +761,49 @@ mod tests {
         assert_eq!(
             *host.signals.lock().unwrap(),
             vec!["started:claude", "finished:"]
+        );
+    }
+
+    #[test]
+    fn a_hook_records_the_agent_session_and_a_session_end_clears_it() {
+        let host = FakeHost::new(true);
+        let state = HookState::default();
+        let (server, _client) = socket_pair();
+        let start = request(
+            "claude",
+            "SessionStart",
+            json!({ "session_id": "abc-123" }),
+            None,
+            Some(3),
+        );
+        handle(&server, &start, &state, host.as_ref());
+        let end = request(
+            "claude",
+            "SessionEnd",
+            json!({ "session_id": "abc-123" }),
+            None,
+            Some(3),
+        );
+        handle(&server, &end, &state, host.as_ref());
+
+        assert_eq!(
+            *host.sessions.lock().unwrap(),
+            vec![
+                (9, AgentName::Claude, Some("abc-123".to_string())),
+                (9, AgentName::Claude, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clear_after_shutdown_began_is_dropped() {
+        // Quitting hangs every agent up; the SessionEnd that follows must not
+        // delete the sessions the next start resumes.
+        assert!(!clear_is_kept(None, true));
+        assert!(clear_is_kept(None, false), "a running app records a clear");
+        assert!(
+            clear_is_kept(Some("abc-123"), true),
+            "recording a session is never dropped"
         );
     }
 

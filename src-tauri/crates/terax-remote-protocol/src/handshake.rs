@@ -9,13 +9,24 @@
 use serde::{Deserialize, Serialize};
 
 /// Raised whenever a message changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The `Workspace` operations as `Call` carries them in this protocol.
 pub const CAP_WORKSPACE: &str = "workspace.v1";
 
 /// Terminals on the server (`Call::PtyOpen` and the `Pty*` envelopes).
 pub const CAP_PTY: &str = "pty.v1";
+
+/// A process-wide set of terminals a client attaches to and detaches from:
+/// `HostList`, `PtyAttach`, `PtyDetach`, `PtyFacts`, `PtyClaimSize`.
+pub const CAP_HOST: &str = "host.v1";
+
+/// `PtyData` carries the replay sequence, so `PtyAttach { after_seq }` means
+/// something.
+pub const CAP_HOST_REPLAY: &str = "host.replay";
+
+/// An exited terminal stays listable with its code and the tail of its log.
+pub const CAP_HOST_EXIT_MEMORY: &str = "host.exit-memory";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {

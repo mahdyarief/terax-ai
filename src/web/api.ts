@@ -62,21 +62,30 @@ async function post(path: string, body: BodyInit): Promise<void> {
   if (!response.ok) throw await failure(response);
 }
 
+// Each terminal's writes, chained so text sent before Enter arrives before it.
+const inputQueues = new Map<number, Promise<void>>();
+
 /**
- * Types raw bytes into a terminal. A paste larger than 64 KiB is split so no
- * single request is refused.
+ * Types raw bytes into a terminal, after any earlier input to it has landed.
+ * A paste larger than 64 KiB is split so no single request is refused.
  */
-export async function sendInput(
-  ptyId: number,
-  bytes: Uint8Array,
-): Promise<void> {
-  const limit = 64 * 1024;
-  for (let at = 0; at < bytes.length; at += limit) {
-    await post(
-      `/api/pty/${ptyId}/input`,
-      bytes.slice(at, Math.min(at + limit, bytes.length)),
-    );
-  }
+export function sendInput(ptyId: number, bytes: Uint8Array): Promise<void> {
+  const send = async () => {
+    const limit = 64 * 1024;
+    for (let at = 0; at < bytes.length; at += limit) {
+      await post(
+        `/api/pty/${ptyId}/input`,
+        bytes.slice(at, Math.min(at + limit, bytes.length)),
+      );
+    }
+  };
+  const sent = (inputQueues.get(ptyId) ?? Promise.resolve()).then(send, send);
+  const settled = sent.catch(() => undefined);
+  inputQueues.set(ptyId, settled);
+  void settled.then(() => {
+    if (inputQueues.get(ptyId) === settled) inputQueues.delete(ptyId);
+  });
+  return sent;
 }
 
 /** Fits a terminal to the monitor's screen. Needs the input grant. */

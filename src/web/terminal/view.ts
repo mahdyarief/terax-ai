@@ -29,6 +29,34 @@ export function readingScale(
   );
 }
 
+/**
+ * A fitted view draws the shell at its own size; a grid another view sized
+ * larger (a desktop pane) shrinks to stay whole instead of being cut off.
+ */
+export function fittedScale(
+  box: { width: number; height: number },
+  natural: { width: number; height: number },
+): number {
+  if (!box.width || !box.height || !natural.width || !natural.height) return 1;
+  return Math.min(1, box.width / natural.width, box.height / natural.height);
+}
+
+/**
+ * The grid's size in CSS pixels. The canvas itself may be larger: the
+ * renderer rounds its backing store up so nearby sizes reuse it.
+ */
+export function gridCssSize(
+  cols: number,
+  rows: number,
+  metrics: { deviceCellWidth: number; deviceCellHeight: number; scale: number },
+): { width: number; height: number } {
+  const scale = metrics.scale > 0 ? metrics.scale : 1;
+  return {
+    width: (cols * metrics.deviceCellWidth) / scale,
+    height: (rows * metrics.deviceCellHeight) / scale,
+  };
+}
+
 /** A zoom saved on this device, or 1 when there is none or it is not a number. */
 export function parseStoredZoom(raw: string | null): number {
   const zoom = raw === null ? Number.NaN : Number(raw);

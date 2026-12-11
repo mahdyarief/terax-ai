@@ -8,8 +8,8 @@ edition = "2021"
 default-run = "terax"
 
 [workspace]
-members = ["crates/terax-agent", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-remote-protocol", "crates/terax-workspace-core"]
-default-members = [".", "crates/terax-agent", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-remote-protocol", "crates/terax-workspace-core"]
+members = ["crates/terax-agent", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-pty-core", "crates/terax-remote-protocol", "crates/terax-workspace-core"]
+default-members = [".", "crates/terax-agent", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-pty-core", "crates/terax-remote-protocol", "crates/terax-workspace-core"]
 resolver = "2"
 
 [workspace.package]
@@ -48,6 +48,7 @@ percent-encoding = "2"
 http-range = "0.1"
 memchr = "2"
 terax-control-protocol = { path = "crates/terax-control-protocol" }
+terax-pty-core = { path = "crates/terax-pty-core" }
 terax-remote-protocol = { path = "crates/terax-remote-protocol" }
 terax-workspace-core = { path = "crates/terax-workspace-core" }
 sha2 = "0.10"

@@ -10,7 +10,7 @@
 //! a background process still holds the terminal) before it reports the
 //! end. Output waiting only for the client's credit is not given up on.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -19,7 +19,13 @@ use std::thread;
 use std::time::Duration;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use terax_remote_protocol::message::{Envelope, PtyId, PtySpec, PTY_CHUNK, PTY_WINDOW};
+#[cfg(unix)]
+use terax_pty_core::integration;
+use terax_pty_core::replay::{ReplayEvent as CoreEvent, ReplayLog};
+use terax_remote_protocol::message::{
+    Envelope, PtyEvent, PtyExitInfo, PtyFacts, PtyId, PtyInfo, PtySizeReply, PtySnapshot, PtySpec,
+    PTY_CHUNK, PTY_WINDOW,
+};
 
 /// Sends an envelope to the client; it may be gone, which the read loop
 /// notices on its own.
@@ -74,6 +80,7 @@ impl Window {
 }
 
 struct Pty {
+    id: PtyId,
     input: mpsc::Sender<Vec<u8>>,
     /// Dropped when the process ends (on Windows that is what ends the
     /// reader); `None` from then on.
@@ -85,6 +92,29 @@ struct Pty {
     ended: Mutex<bool>,
     /// Why it ended, when it did not end by itself.
     reason: Mutex<Option<String>>,
+    /// The bounded record a client attaches with (`PtyAttach`, protocol 5).
+    replay: Mutex<ReplayLog>,
+    /// What `HostList` shows, and what changes while the shell runs.
+    info: Mutex<PtyState>,
+    /// Clients attached right now: an envelope goes to every one of them.
+    /// A client that leaves takes away only its own entry.
+    clients: Mutex<BTreeMap<ClientId, Emit>>,
+}
+
+/// Who is attached; a connection gets one, the process keeps counting.
+pub type ClientId = u64;
+
+struct PtyState {
+    cols: u16,
+    rows: u16,
+    cwd: Option<String>,
+    title: Option<String>,
+    agent: Option<String>,
+    exit: Option<PtyExitInfo>,
+    /// The client that last typed or claimed: only it resizes, and a client
+    /// that detaches leaves no controller behind.
+    controller: Option<ClientId>,
+    started_ms: u64,
 }
 
 impl Pty {
@@ -95,24 +125,172 @@ impl Pty {
             .get_or_insert_with(|| reason.to_string());
         let _ = self.killer.lock().unwrap().kill();
     }
+
+    /// One envelope to every client attached right now.
+    fn send(&self, envelope: &Envelope) {
+        self.send_locked(envelope);
+    }
+
+    /// Records the output and streams it. The replay lock is held across
+    /// both, so an attach either sees the chunk in its snapshot or receives
+    /// it live, never neither and never both.
+    fn push_output(&self, bytes: &[u8]) -> u64 {
+        let mut log = self.replay.lock().unwrap();
+        let seq = log.push_output(bytes).unwrap_or_else(|_| log.sequence());
+        self.send_locked(&Envelope::PtyData {
+            id: self.id,
+            seq,
+            bytes: bytes.to_vec(),
+        });
+        seq
+    }
+
+    /// Sends without taking any pty lock except the client map (caller may
+    /// already hold the replay lock).
+    fn send_locked(&self, envelope: &Envelope) {
+        let clients: Vec<Emit> = self.clients.lock().unwrap().values().cloned().collect();
+        for emit in clients {
+            emit(envelope.clone());
+        }
+    }
+
+    fn facts(&self) -> PtyFacts {
+        let info = self.info.lock().unwrap();
+        PtyFacts {
+            cwd: info.cwd.clone(),
+            title: info.title.clone(),
+            agent: info.agent.clone(),
+        }
+    }
+
+    fn listable(&self) -> PtyInfo {
+        let info = self.info.lock().unwrap();
+        PtyInfo {
+            id: self.id,
+            cols: info.cols,
+            rows: info.rows,
+            cwd: info.cwd.clone(),
+            title: info.title.clone(),
+            agent: info.agent.clone(),
+            exit: info.exit.clone(),
+            clients: self.clients.lock().unwrap().len() as u32,
+            started_ms: info.started_ms,
+        }
+    }
+
+    /// The events after `after_seq` (0: everything still retained), with the
+    /// sequence live data continues at. Caller must hold `replay`.
+    fn snapshot_locked(&self, log: &ReplayLog, after_seq: u64) -> PtySnapshot {
+        let events = if after_seq == 0 {
+            log.replay_all().unwrap_or_default()
+        } else {
+            log.replay_after(after_seq).unwrap_or_default()
+        };
+        let mut events: Vec<PtyEvent> = events
+            .into_iter()
+            .map(|event| match event {
+                CoreEvent::Output { bytes } => PtyEvent::Output { bytes },
+                CoreEvent::Resize { cols, rows } => PtyEvent::Resize { cols, rows },
+            })
+            .collect();
+        let mut truncated = after_seq == 0 && !log.is_complete();
+        if after_seq > 0 && events.is_empty() && log.sequence() > after_seq {
+            truncated = true;
+            events = log
+                .replay_all()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|event| match event {
+                    CoreEvent::Output { bytes } => PtyEvent::Output { bytes },
+                    CoreEvent::Resize { cols, rows } => PtyEvent::Resize { cols, rows },
+                })
+                .collect();
+        }
+        let (cols, rows) = self.info.lock().unwrap().cols_rows();
+        PtySnapshot {
+            id: self.id,
+            sequence: log.sequence(),
+            cols,
+            rows,
+            truncated,
+            events,
+            facts: self.facts(),
+            exit: self.info.lock().unwrap().exit.clone(),
+        }
+    }
 }
 
-/// A session's terminals by id.
-#[derive(Clone, Default)]
-pub struct Ptys(Arc<Mutex<HashMap<PtyId, Arc<Pty>>>>);
+impl PtyState {
+    fn cols_rows(&self) -> (u16, u16) {
+        (self.cols, self.rows)
+    }
+}
+
+/// The process's terminals by id: in host mode the set outlives every
+/// connection, in stdio mode it belongs to the one session.
+#[derive(Clone)]
+pub struct Ptys {
+    inner: Arc<Mutex<BTreeMap<PtyId, Arc<Pty>>>>,
+    keep_exited: bool,
+    next_id: Arc<AtomicU64>,
+    instance_id: Arc<String>,
+}
+
+impl Default for Ptys {
+    fn default() -> Self {
+        Self::connection_scoped()
+    }
+}
 
 impl Ptys {
+    /// A set that forgets a terminal when it ends (the one stdio session).
+    pub fn connection_scoped() -> Self {
+        Self {
+            inner: Arc::default(),
+            keep_exited: false,
+            next_id: Arc::new(AtomicU64::new(1)),
+            instance_id: Arc::new(mint_instance_id()),
+        }
+    }
+
+    /// The process-wide set: terminals outlive connections, ended ones stay
+    /// listable, and the host mints ids (`open_minted`).
+    pub fn host() -> Self {
+        Self {
+            keep_exited: true,
+            ..Self::connection_scoped()
+        }
+    }
+
+    /// Whether this set keeps ended terminals (`host.mode`).
+    pub fn keeps_exited(&self) -> bool {
+        self.keep_exited
+    }
+
+    /// The run id that lives as long as the set (Task 3.4).
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    /// The next host-minted id (host mode only).
+    pub fn mint(&self) -> PtyId {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Starts a terminal in `cwd` (already checked against the roots);
-    /// returns the program it runs.
+    /// returns the program it runs. `client` is attached to it from the
+    /// first byte.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &self,
         id: PtyId,
         spec: &PtySpec,
         cwd: &str,
         home: Option<&str>,
+        client: ClientId,
         emit: Emit,
     ) -> io::Result<String> {
-        if self.0.lock().unwrap().contains_key(&id) {
+        if self.inner.lock().unwrap().contains_key(&id) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("terminal {id} is already open"),
@@ -143,14 +321,27 @@ impl Ptys {
 
         let (input, keys) = mpsc::channel::<Vec<u8>>();
         let pty = Arc::new(Pty {
+            id,
             input,
             master: Mutex::new(Some(pair.master)),
             killer: Mutex::new(killer),
             window: Window::default(),
             ended: Mutex::new(false),
             reason: Mutex::new(None),
+            replay: Mutex::new(ReplayLog::new(size.cols, size.rows)),
+            info: Mutex::new(PtyState {
+                cols: size.cols,
+                rows: size.rows,
+                cwd: Some(cwd.to_string()),
+                title: None,
+                agent: None,
+                exit: None,
+                controller: Some(client),
+                started_ms: now_ms(),
+            }),
+            clients: Mutex::new(BTreeMap::from([(client, emit)])),
         });
-        self.0.lock().unwrap().insert(id, pty.clone());
+        self.inner.lock().unwrap().insert(id, pty.clone());
 
         thread::spawn(move || {
             for bytes in keys {
@@ -166,9 +357,9 @@ impl Ptys {
 
         let (drained, reader_done) = mpsc::channel::<()>();
         {
-            let (pty, emit) = (pty.clone(), emit.clone());
+            let pty = pty.clone();
             thread::spawn(move || {
-                pump(reader, &pty.window, &pty.ended, id, &emit);
+                pump(reader, &pty);
                 let _ = drained.send(());
             });
         }
@@ -180,34 +371,153 @@ impl Ptys {
             // reader holds its own descriptor and reads what is left.
             pty.master.lock().unwrap().take();
             wait_for_the_last_output(&reader_done, &pty.window);
-            ptys.0.lock().unwrap().remove(&id);
+            {
+                let mut info = pty.info.lock().unwrap();
+                info.exit = Some(PtyExitInfo {
+                    code: code.map(|code| code as i32),
+                    at_ms: now_ms(),
+                    reason: pty.reason.lock().unwrap().clone(),
+                });
+            }
             let mut ended = pty.ended.lock().unwrap();
             *ended = true;
             pty.window.end();
-            let reason = pty.reason.lock().unwrap().take();
-            emit(Envelope::PtyExit { id, code, reason });
+            pty.send(&Envelope::PtyExit {
+                id,
+                code,
+                reason: pty.reason.lock().unwrap().clone(),
+            });
+            drop(ended);
+            // In host mode the terminal stays listable with its exit; a
+            // connection-scoped set forgets it, as it always did.
+            if ptys.keep_exited {
+                return;
+            }
+            ptys.inner.lock().unwrap().remove(&id);
         });
         Ok(program)
     }
 
-    /// Keystrokes for a terminal; an unknown id has just ended.
-    pub fn write(&self, id: PtyId, bytes: Vec<u8>) {
+    /// Starts a terminal without attaching a client (only the tests and a
+    /// future `PtyAttach`-first client need it).
+    #[cfg(test)]
+    pub fn open_for_test(
+        &self,
+        id: PtyId,
+        spec: &PtySpec,
+        cwd: &str,
+        home: Option<&str>,
+        client: ClientId,
+        emit: Emit,
+    ) -> io::Result<String> {
+        self.open(id, spec, cwd, home, client, emit)
+    }
+
+    /// Keystrokes for a terminal; typing makes this client the size
+    /// controller. An unknown id has just ended.
+    pub fn write(&self, id: PtyId, client: ClientId, bytes: Vec<u8>) {
         if let Some(pty) = self.get(id) {
+            pty.info.lock().unwrap().controller = Some(client);
             let _ = pty.input.send(bytes);
         }
     }
 
-    pub fn resize(&self, id: PtyId, cols: u16, rows: u16) {
-        let Some(pty) = self.get(id) else { return };
-        let master = pty.master.lock().unwrap();
-        if let Some(master) = master.as_ref() {
-            let _ = master.resize(PtySize {
-                rows: rows.max(1),
-                cols: cols.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+    /// A resize from the controller (or from anyone while nobody controls
+    /// it); another client's is refused with the size in effect.
+    pub fn resize(&self, id: PtyId, client: ClientId, cols: u16, rows: u16) -> Option<PtySizeReply> {
+        let pty = self.get(id)?;
+        let mut info = pty.info.lock().unwrap();
+        let allowed = info.controller.is_none() || info.controller == Some(client);
+        if allowed {
+            info.controller = Some(client);
+            info.cols = cols.max(1);
+            info.rows = rows.max(1);
         }
+        let reply = PtySizeReply {
+            cols: info.cols,
+            rows: info.rows,
+            applied: allowed,
+        };
+        drop(info);
+        if allowed {
+            apply_size(&pty, reply.cols, reply.rows);
+        }
+        Some(reply)
+    }
+
+    /// Takes the size explicitly: the client showing this terminal claims it.
+    pub fn claim_size(
+        &self,
+        id: PtyId,
+        client: ClientId,
+        cols: u16,
+        rows: u16,
+    ) -> Option<PtySizeReply> {
+        let pty = self.get(id)?;
+        {
+            let mut info = pty.info.lock().unwrap();
+            info.controller = Some(client);
+            info.cols = cols.max(1);
+            info.rows = rows.max(1);
+        }
+        apply_size(&pty, cols.max(1), rows.max(1));
+        Some(PtySizeReply {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            applied: true,
+        })
+    }
+
+    /// Starts streaming a terminal to `client`: the snapshot first, then the
+    /// live stream. The client is registered under the replay lock, so the
+    /// boundary has no gap and no repeat.
+    pub fn attach(&self, id: PtyId, client: ClientId, emit: Emit) -> Option<PtySnapshot> {
+        self.attach_at(id, client, emit, 0)
+    }
+
+    /// `attach` from `after_seq` (0: everything still retained).
+    pub fn attach_at(
+        &self,
+        id: PtyId,
+        client: ClientId,
+        emit: Emit,
+        after_seq: u64,
+    ) -> Option<PtySnapshot> {
+        let pty = self.get(id)?;
+        let log = pty.replay.lock().unwrap();
+        let snapshot = pty.snapshot_locked(&log, after_seq);
+        pty.clients.lock().unwrap().insert(client, emit);
+        Some(snapshot)
+    }
+
+    /// Stops sending a terminal to `client`. The shell keeps running.
+    pub fn detach(&self, id: PtyId, client: ClientId) {
+        let Some(pty) = self.get(id) else { return };
+        pty.clients.lock().unwrap().remove(&client);
+        let mut info = pty.info.lock().unwrap();
+        if info.controller == Some(client) {
+            info.controller = None;
+        }
+    }
+
+    /// Every terminal, running and exited, as `HostList` shows them.
+    pub fn list(&self) -> Vec<PtyInfo> {
+        self.inner
+            .lock()
+            .unwrap()
+            .values()
+            .map(|pty| pty.listable())
+            .collect()
+    }
+
+    pub fn snapshot(&self, id: PtyId, after_seq: u64) -> Option<PtySnapshot> {
+        let pty = self.get(id)?;
+        let log = pty.replay.lock().unwrap();
+        Some(pty.snapshot_locked(&log, after_seq))
+    }
+
+    pub fn facts(&self, id: PtyId) -> Option<PtyFacts> {
+        self.get(id).map(|pty| pty.facts())
     }
 
     pub fn credit(&self, id: PtyId, bytes: u64) {
@@ -216,27 +526,78 @@ impl Ptys {
         }
     }
 
-    /// Kills the terminal's process; its `PtyExit` follows.
+    /// Kills the terminal's process; its `PtyExit` follows. In host mode
+    /// the kept record is forgotten (PtyClose means "gone", not "exited").
     pub fn close(&self, id: PtyId) {
         if let Some(pty) = self.get(id) {
             // Output not yet read is dropped with the terminal.
             pty.window.end();
+            if self.keep_exited {
+                self.inner.lock().unwrap().remove(&id);
+            }
             pty.kill("the terminal was closed");
         }
     }
 
-    /// Kills every terminal (the session is over).
+    /// Kills every terminal (a session that owns its terminals is over).
     pub fn close_all(&self, reason: &str) {
-        let open: Vec<Arc<Pty>> = self.0.lock().unwrap().values().cloned().collect();
+        let open: Vec<Arc<Pty>> = self.inner.lock().unwrap().values().cloned().collect();
         for pty in open {
             pty.window.end();
             pty.kill(reason);
         }
     }
 
-    fn get(&self, id: PtyId) -> Option<Arc<Pty>> {
-        self.0.lock().unwrap().get(&id).cloned()
+    /// Detaches `client` from every terminal it is attached to (a
+    /// connection ended in host mode); the shells keep running.
+    pub fn detach_all(&self, client: ClientId) {
+        for pty in self.inner.lock().unwrap().values().cloned().collect::<Vec<_>>() {
+            pty.clients.lock().unwrap().remove(&client);
+            let mut info = pty.info.lock().unwrap();
+            if info.controller == Some(client) {
+                info.controller = None;
+            }
+        }
     }
+
+    fn get(&self, id: PtyId) -> Option<Arc<Pty>> {
+        self.inner.lock().unwrap().get(&id).cloned()
+    }
+}
+
+fn mint_instance_id() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::process::id().hash(&mut hasher);
+    now_ms().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn apply_size(pty: &Pty, cols: u16, rows: u16) {
+    let master = pty.master.lock().unwrap();
+    // Record the resize so a replay starts at the right size.
+    let is_live = {
+        let info = pty.info.lock().unwrap();
+        info.exit.is_none()
+    };
+    if is_live {
+        let _ = pty.replay.lock().unwrap().push_resize(cols, rows);
+    }
+    if let Some(master) = master.as_ref() {
+        let _ = master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Waits for the reader to finish after the process ended: as long as output
@@ -256,26 +617,25 @@ fn wait_for_the_last_output(reader_done: &mpsc::Receiver<()>, window: &Window) {
 }
 
 /// Reads output in chunks while the window has room, until the terminal
-/// ends or the reader does.
-fn pump(mut reader: impl Read, window: &Window, ended: &Mutex<bool>, id: PtyId, emit: &Emit) {
+/// ends or the reader does. Each chunk is recorded in the replay log and
+/// streamed to whoever is attached (nobody watches; it is still recorded).
+fn pump(mut reader: impl Read, pty: &Pty) {
     let mut buffer = vec![0u8; PTY_CHUNK];
-    while let Some(room) = window.wait_for_room() {
+    while let Some(room) = pty.window.wait_for_room() {
         let room = (room as usize).min(PTY_CHUNK);
         let read = match reader.read(&mut buffer[..room]) {
             Ok(0) | Err(_) => return,
             Ok(read) => read,
         };
-        let ended = ended.lock().unwrap();
+        let ended = pty.ended.lock().unwrap();
         if *ended {
             return;
         }
-        window.state.lock().unwrap().0 += read as u64;
-        window.sent.fetch_add(read as u64, Ordering::SeqCst);
-        emit(Envelope::PtyData {
-            id,
-            bytes: buffer[..read].to_vec(),
-        });
+        pty.window.state.lock().unwrap().0 += read as u64;
+        pty.window.sent.fetch_add(read as u64, Ordering::SeqCst);
+        let chunk = buffer[..read].to_vec();
         drop(ended);
+        pty.push_output(&chunk);
     }
 }
 
@@ -436,10 +796,46 @@ mod tests {
         }
     }
 
+    /// A bare `Pty` for pumping, with one client recording what it gets.
+    fn fake_pty(id: PtyId, emit: Emit) -> Arc<Pty> {
+        Arc::new(Pty {
+            id,
+            input: mpsc::channel().0,
+            master: Mutex::new(None),
+            killer: Mutex::new(Box::new(NoKill)),
+            window: Window::default(),
+            ended: Mutex::new(false),
+            reason: Mutex::new(None),
+            replay: Mutex::new(ReplayLog::new(80, 24)),
+            info: Mutex::new(PtyState {
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                title: None,
+                agent: None,
+                exit: None,
+                controller: None,
+                started_ms: 0,
+            }),
+            clients: Mutex::new(BTreeMap::from([(1, emit)])),
+        })
+    }
+
+    #[derive(Debug)]
+    struct NoKill;
+
+    impl ChildKiller for NoKill {
+        fn kill(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(NoKill)
+        }
+    }
+
     #[test]
     fn reads_of_any_size_never_go_past_the_window() {
-        let window = Arc::new(Window::default());
-        let ended = Arc::new(Mutex::new(false));
         let sent = Arc::new(AtomicU64::new(0));
         let emit: Emit = {
             let sent = sent.clone();
@@ -450,31 +846,26 @@ mod tests {
                 sent.fetch_add(bytes.len() as u64, Ordering::SeqCst);
             })
         };
+        let pty = fake_pty(7, emit);
         let pumping = {
-            let (window, ended) = (window.clone(), ended.clone());
-            thread::spawn(move || pump(OddFlood, &window, &ended, 7, &emit))
+            let pty = pty.clone();
+            thread::spawn(move || pump(OddFlood, &pty))
         };
-        assert_eq!(
-            settle(&sent),
-            PTY_WINDOW,
-            "exactly the window, never past it"
-        );
-        window.credit(10_000);
+        assert_eq!(settle(&sent), PTY_WINDOW, "exactly the window, never past it");
+        pty.window.credit(10_000);
         assert_eq!(settle(&sent), PTY_WINDOW + 10_000);
-        window.end();
+        pty.window.end();
         pumping.join().unwrap();
     }
 
     #[test]
     fn a_flood_stops_at_the_window_and_moves_on_with_credit() {
-        let window = Arc::new(Window::default());
-        let ended = Arc::new(Mutex::new(false));
         let sent = Arc::new(AtomicU64::new(0));
         let frames = Arc::new(AtomicU64::new(0));
         let emit: Emit = {
             let (sent, frames) = (sent.clone(), frames.clone());
             Arc::new(move |envelope| {
-                let Envelope::PtyData { id: 7, bytes } = envelope else {
+                let Envelope::PtyData { id: 7, bytes, .. } = envelope else {
                     panic!("only data, for its own id");
                 };
                 assert!(bytes.len() <= PTY_CHUNK);
@@ -482,195 +873,25 @@ mod tests {
                 frames.fetch_add(1, Ordering::SeqCst);
             })
         };
+        let pty = fake_pty(7, emit);
         let pumping = {
-            let (window, ended) = (window.clone(), ended.clone());
-            thread::spawn(move || pump(Flood, &window, &ended, 7, &emit))
+            let pty = pty.clone();
+            thread::spawn(move || pump(Flood, &pty))
         };
         assert_eq!(settle(&sent), PTY_WINDOW, "stops with a full window");
         assert_eq!(frames.load(Ordering::SeqCst), PTY_WINDOW / PTY_CHUNK as u64);
-        window.credit(3 * PTY_CHUNK as u64);
+        pty.window.credit(3 * PTY_CHUNK as u64);
         assert_eq!(settle(&sent), PTY_WINDOW + 3 * PTY_CHUNK as u64);
-        // Ending wakes a reader waiting for room, and it sends no more.
-        window.end();
+        pty.window.end();
         pumping.join().unwrap();
-        assert_eq!(
-            sent.load(Ordering::SeqCst),
-            PTY_WINDOW + 3 * PTY_CHUNK as u64
-        );
+        assert_eq!(sent.load(Ordering::SeqCst), PTY_WINDOW + 3 * PTY_CHUNK as u64);
     }
 
     #[test]
     fn nothing_is_sent_after_the_exit() {
-        let window = Window::default();
-        let ended = Mutex::new(true);
         let emit: Emit = Arc::new(|envelope| panic!("sent {envelope:?} after the exit"));
-        pump(Flood, &window, &ended, 1, &emit);
-    }
-}
-
-/// The app's shell integration (`src/modules/pty/scripts`), set up on the
-/// server as the app sets it up locally on Unix (`shell_init.rs`).
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) mod integration {
-    use std::io;
-    use std::path::Path;
-
-    use portable_pty::CommandBuilder;
-
-    const ZSHENV: &str = include_str!("../../../src/modules/pty/scripts/zshenv.zsh");
-    const ZPROFILE: &str = include_str!("../../../src/modules/pty/scripts/zprofile.zsh");
-    const ZLOGIN: &str = include_str!("../../../src/modules/pty/scripts/zlogin.zsh");
-    const ZSHRC: &str = include_str!("../../../src/modules/pty/scripts/zshrc.zsh");
-    const BASHRC: &str = include_str!("../../../src/modules/pty/scripts/bashrc.bash");
-    const FISH_INIT: &str = include_str!("../../../src/modules/pty/scripts/init.fish");
-    const FISH_REINSTALL_PROMPT: &str =
-        "functions -q __terax_install_prompt; and __terax_install_prompt";
-
-    /// What a shell is started with, and the files it reads.
-    #[derive(Debug, Default, PartialEq, Eq)]
-    pub struct Setup {
-        pub args: Vec<String>,
-        pub env: Vec<(String, String)>,
-        pub env_remove: Vec<String>,
-        pub files: Vec<(String, &'static str)>,
-    }
-
-    impl Setup {
-        pub fn apply(&self, cmd: &mut CommandBuilder) {
-            cmd.args(&self.args);
-            for (key, value) in &self.env {
-                cmd.env(key, value);
-            }
-            for key in &self.env_remove {
-                cmd.env_remove(key);
-            }
-        }
-    }
-
-    /// The setup for the shell at `shell_path`, with files under `home`.
-    /// `zdotdir` is the agent's own `ZDOTDIR` (the user's, on a server).
-    pub fn setup(shell_path: &str, home: &str, zdotdir: Option<&str>) -> Setup {
-        let home = home.trim_end_matches('/');
-        let root = format!("{home}/.cache/terax/shell-integration");
-        let mut setup = Setup::default();
-        match shell_path.rsplit('/').next().unwrap_or("") {
-            "zsh" => {
-                let dir = format!("{root}/zsh");
-                setup.files = vec![
-                    (format!("{dir}/.zshenv"), ZSHENV),
-                    (format!("{dir}/.zprofile"), ZPROFILE),
-                    (format!("{dir}/.zlogin"), ZLOGIN),
-                    (format!("{dir}/.zshrc"), ZSHRC),
-                ];
-                match zdotdir.filter(|user| !user.is_empty() && *user != dir) {
-                    Some(user) => setup
-                        .env
-                        .push(("TERAX_USER_ZDOTDIR".into(), user.to_string())),
-                    None => setup.env_remove.push("TERAX_USER_ZDOTDIR".into()),
-                }
-                setup.env.push(("ZDOTDIR".into(), dir));
-                setup.args.push("-l".into());
-            }
-            "bash" => {
-                let rc = format!("{root}/bash/bashrc");
-                setup.files = vec![(rc.clone(), BASHRC)];
-                // bash ignores --rcfile under -l; the rcfile sources the
-                // login files itself.
-                setup.args = vec!["--rcfile".into(), rc, "-i".into()];
-            }
-            "fish" => {
-                setup.files = vec![(format!("{home}/.config/fish/conf.d/terax.fish"), FISH_INIT)];
-                // fish 4 writes its own prompt marks; ours would double them.
-                setup
-                    .env
-                    .push(("fish_features".into(), "no-mark-prompt".into()));
-                setup.args = vec!["-i".into(), "-C".into(), FISH_REINSTALL_PROMPT.into()];
-            }
-            _ => {}
-        }
-        setup
-    }
-
-    /// Writes the setup's files, each replaced atomically (a shell starting
-    /// at the same time must never read half of one). Line ends are made
-    /// Unix ones: an agent built from a Windows checkout carries the scripts
-    /// with CRLF, which bash on the server refuses.
-    pub fn write(setup: &Setup) -> io::Result<()> {
-        for (path, content) in &setup.files {
-            let content = content.replace("\r\n", "\n");
-            let path = Path::new(path);
-            if std::fs::read_to_string(path).is_ok_and(|existing| existing == content) {
-                continue;
-            }
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp = path.with_extension("__terax_tmp__");
-            std::fs::write(&tmp, &content)?;
-            if let Err(error) = std::fs::rename(&tmp, path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn each_shell_gets_the_apps_integration_under_the_servers_home() {
-            let zsh = setup("/usr/bin/zsh", "/home/me/", None);
-            let dir = "/home/me/.cache/terax/shell-integration/zsh";
-            assert_eq!(zsh.args, ["-l"]);
-            assert_eq!(zsh.env, [("ZDOTDIR".to_string(), dir.to_string())]);
-            assert_eq!(zsh.env_remove, ["TERAX_USER_ZDOTDIR"]);
-            assert_eq!(zsh.files.len(), 4);
-            assert!(zsh.files.iter().all(|(path, _)| path.starts_with(dir)));
-
-            let own = setup("/bin/zsh", "/home/me", Some("/home/me/.zsh"));
-            assert!(own
-                .env
-                .contains(&("TERAX_USER_ZDOTDIR".into(), "/home/me/.zsh".into())));
-            // A zsh inside a Terax terminal: ZDOTDIR is ours, not the user's.
-            let nested = setup("/bin/zsh", "/home/me", Some(dir));
-            assert_eq!(nested.env_remove, ["TERAX_USER_ZDOTDIR"]);
-
-            let bash = setup("/bin/bash", "/home/me", None);
-            assert_eq!(
-                bash.args,
-                [
-                    "--rcfile",
-                    "/home/me/.cache/terax/shell-integration/bash/bashrc",
-                    "-i"
-                ]
-            );
-            assert_eq!(bash.files[0].1, BASHRC);
-
-            let fish = setup("/usr/local/bin/fish", "/home/me", None);
-            assert_eq!(fish.files[0].0, "/home/me/.config/fish/conf.d/terax.fish");
-            assert_eq!(fish.args[..2], ["-i", "-C"]);
-
-            assert_eq!(setup("/bin/sh", "/home/me", None), Setup::default());
-        }
-
-        #[test]
-        fn files_are_written_once_and_left_when_unchanged() {
-            let dir = tempfile::tempdir().unwrap();
-            let home = dir.path().to_string_lossy().replace('\\', "/");
-            let bash = setup("/bin/bash", &home, None);
-            write(&bash).unwrap();
-            let rc = &bash.files[0].0;
-            let written = std::fs::read_to_string(rc).unwrap();
-            assert_eq!(written, BASHRC.replace("\r\n", "\n"));
-            assert!(
-                !written.contains('\r'),
-                "Unix line ends whatever the checkout"
-            );
-            let stamp = std::fs::metadata(rc).unwrap().modified().unwrap();
-            write(&bash).unwrap();
-            assert_eq!(std::fs::metadata(rc).unwrap().modified().unwrap(), stamp);
-        }
+        let pty = fake_pty(1, emit);
+        *pty.ended.lock().unwrap() = true;
+        pump(Flood, &pty);
     }
 }

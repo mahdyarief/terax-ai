@@ -6,7 +6,7 @@ const windowsBash = "C:/Program Files/Git/bin/bash.exe";
 const bash = process.platform === "win32" ? windowsBash : "/bin/bash";
 const integration = readFileSync(
   new URL(
-    "../../../../src-tauri/src/modules/pty/scripts/bashrc.bash",
+    "../../../../src-tauri/crates/terax-pty-core/src/scripts/bashrc.bash",
     import.meta.url,
   ),
   "utf8",

@@ -27,6 +27,11 @@ const HOST_ONLY: &[(&str, usize, &str)] = &[
         "ai_glob/ai_grep walk host paths; they move with the search engines",
     ),
     (
+        "fs/extract.rs",
+        7,
+        "unpacks into a staging folder on this machine; the archive is read and the result published through the workspace",
+    ),
+    (
         "fs/index.rs",
         1,
         "the file-list index runs on the host engine, keyed by host canonical paths",

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { composerKeyAction } from "./composer";
-import { PHONE_KEYS } from "./input";
 
 const key = (k: string, shiftKey = false, composing = false) => ({
   key: k,
@@ -21,21 +20,21 @@ describe("typing area keys", () => {
 
   it("passes editing keys to the terminal only while nothing is typed", () => {
     expect(composerKeyAction(key("ArrowUp"), "", false)).toEqual({
-      kind: "bytes",
-      bytes: PHONE_KEYS.up,
+      kind: "key",
+      code: "ArrowUp",
     });
     expect(composerKeyAction(key("Backspace"), "", false)).toEqual({
-      kind: "bytes",
-      bytes: new TextEncoder().encode("\x7f"),
+      kind: "key",
+      code: "Backspace",
     });
     expect(composerKeyAction(key("ArrowUp"), "git", false)).toBeNull();
     expect(composerKeyAction(key("Backspace"), "g", false)).toBeNull();
   });
 
-  it("turns a letter into Ctrl+letter when Ctrl is latched", () => {
+  it("hands a character to the latched modifiers", () => {
     expect(composerKeyAction(key("c"), "", true)).toEqual({
-      kind: "ctrl",
-      letter: "c",
+      kind: "char",
+      char: "c",
     });
     expect(composerKeyAction(key("c"), "", false)).toBeNull();
   });

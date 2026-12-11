@@ -54,6 +54,9 @@ pub struct RemoteTab {
     /// The space's name, so the monitor can group tabs by space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_name: Option<String>,
+    /// The space's accent colour, an index into the app's space palette.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_color: Option<u8>,
     /// The tab's working directory, as the window last saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -266,6 +269,7 @@ mod tests {
                 label: "Local".into(),
             }),
             space_name: None,
+            space_color: None,
             cwd: None,
             mode: Some("terminal".into()),
             panes: vec![RemotePane {

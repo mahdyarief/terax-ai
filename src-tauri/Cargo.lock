@@ -5185,6 +5185,7 @@ dependencies = [
  "terax-agent",
  "terax-cli",
  "terax-control-protocol",
+ "terax-pty-core",
  "terax-remote-protocol",
  "terax-workspace-core",
  "tokio",
@@ -5201,10 +5202,13 @@ dependencies = [
 name = "terax-agent"
 version = "0.9.9-dy"
 dependencies = [
+ "libc",
  "log",
  "portable-pty",
+ "serde_json",
  "sha2",
  "tempfile",
+ "terax-pty-core",
  "terax-remote-protocol",
  "terax-workspace-core",
  "windows-sys 0.61.2",
@@ -5231,9 +5235,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "terax-pty-core"
+version = "0.9.3"
+dependencies = [
+ "dirs 7.0.0",
+ "libc",
+ "log",
+ "memchr",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terax-control-protocol",
+ "terax-workspace-core",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "terax-remote-protocol"
 version = "0.9.3"
 dependencies = [
+ "libc",
  "proptest",
  "rmp-serde",
  "serde",

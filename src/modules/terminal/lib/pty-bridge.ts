@@ -2,6 +2,7 @@ import {
   clearAgentActivity,
   ensureAgentActivityListener,
 } from "@/modules/terminal/lib/agentActivity";
+import type { AgentSessionRef } from "@/modules/terminal/lib/panes";
 import {
   type PtyStreamTransport,
   PtyOutputHub,
@@ -152,6 +153,11 @@ export type PtySession = {
 
 export type PtyAttachOptions = {
   attach?: { ptyId: number; replay: PtyReplayPayload };
+  /**
+   * The agent conversation a fresh shell resumes: native types the command in
+   * once the shell draws its first prompt, never on a timer.
+   */
+  resume?: AgentSessionRef;
 };
 
 export async function openPty(
@@ -251,6 +257,7 @@ export async function openPty(
         paneId: paneId ?? null,
         presentation: presentation ?? null,
         colors: colors ?? null,
+        resume: attached === undefined ? (opts.resume ?? null) : null,
       });
       id = opened.id;
       attachToken = opened.token;

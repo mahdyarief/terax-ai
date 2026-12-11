@@ -1,3 +1,4 @@
+import { SPACE_COLORS, spaceInitial } from "@/modules/spaces/lib/spaceColor";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { requestTabAction, type Device, type Grant } from "./api";
 import {
@@ -32,8 +33,20 @@ export type Group = {
   /** The window hosting the space: the desktop, or a browser's /app. */
   host: "desktop" | "browser";
   spaceId?: string;
+  /** The space's palette colour, as the app shows it. */
+  color?: number;
   tabs: RemoteTab[];
 };
+
+/** The space's own colour, or one picked from its key so spaces still differ. */
+export function groupAccent(group: Pick<Group, "key" | "color">): string {
+  if (group.color != null && SPACE_COLORS[group.color]) {
+    return SPACE_COLORS[group.color];
+  }
+  let hash = 0;
+  for (const ch of group.key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return SPACE_COLORS[hash % SPACE_COLORS.length];
+}
 
 /** The tabs whose agent is waiting on a person. */
 export function waitingTabs(tabs: readonly RemoteTab[]): RemoteTab[] {
@@ -100,6 +113,7 @@ export function groupBySpace(tabs: readonly RemoteTab[]): Group[] {
       workspace,
       host: tab.window.startsWith("remote-") ? "browser" : "desktop",
       spaceId: tab.spaceId,
+      color: tab.spaceColor,
       tabs: [],
     };
     group.tabs.push(tab);
@@ -158,6 +172,49 @@ function readSelection(): string | null {
     return localStorage.getItem(SELECTION_KEY);
   } catch {
     return null;
+  }
+}
+
+const COLLAPSED_KEY = "terax.monitor.collapsed";
+
+function readCollapsed(): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(
+      localStorage.getItem(COLLAPSED_KEY) ?? "[]",
+    );
+    return new Set(
+      Array.isArray(stored)
+        ? stored.filter((key): key is string => typeof key === "string")
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsed(keys: Set<string>): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch {
+    // A browser that refuses storage only forgets folded spaces on reload.
+  }
+}
+
+const FIT_KEY = "terax.monitor.fit";
+
+function readFit(): boolean {
+  try {
+    return localStorage.getItem(FIT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveFit(on: boolean): void {
+  try {
+    localStorage.setItem(FIT_KEY, on ? "1" : "0");
+  } catch {
+    // A browser that refuses storage only forgets the choice on reload.
   }
 }
 
@@ -332,56 +389,101 @@ function TabList({
   onClose: ((tab: RemoteTab) => void) | null;
   onNew: ((group: Group) => void) | null;
 }) {
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const toggle = (key: string) =>
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(key)) next.add(key);
+      saveCollapsed(next);
+      return next;
+    });
   return (
     <div className="flex flex-col gap-3 p-2">
-      {groups.map((group) => (
-        <section key={group.key}>
-          <div className="flex items-start gap-1 px-2 pb-1">
-            <div className="min-w-0 flex-1">
-              <h2 className="flex items-center gap-1 text-xs font-semibold">
-                {attentionCount(group.tabs) > 0 ? (
-                  <span
-                    aria-hidden="true"
-                    className="terax-attention-pulse size-1.5 shrink-0 rounded-full bg-amber-500"
-                  />
-                ) : null}
-                <span className="truncate">{group.label}</span>
-              </h2>
-              <p className="truncate text-[10px] text-muted-foreground">
-                {[
-                  group.label === group.workspace ? null : group.workspace,
-                  group.host === "browser" ? "in a browser" : "on the desktop",
-                  `${group.tabs.length} ${group.tabs.length === 1 ? "tab" : "tabs"}`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            </div>
-            {onNew ? (
+      {groups.map((group) => {
+        const accent = groupAccent(group);
+        const open = !collapsed.has(group.key);
+        return (
+          <section key={group.key}>
+            <div className="flex items-start gap-1 px-1 pb-1">
               <button
                 type="button"
-                onClick={() => onNew(group)}
-                aria-label={`New terminal in ${group.label}`}
-                className="rounded px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => toggle(group.key)}
+                aria-expanded={open}
+                className="flex min-w-0 flex-1 items-start gap-1.5 rounded px-1 py-0.5 text-left hover:bg-accent"
               >
-                +
+                <span
+                  aria-hidden="true"
+                  className={`mt-1 w-2 shrink-0 text-[9px] text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
+                >
+                  ▶
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-semibold"
+                  style={{
+                    color: accent,
+                    backgroundColor: `color-mix(in oklch, ${accent} 16%, transparent)`,
+                    boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${accent} 35%, transparent)`,
+                  }}
+                >
+                  {spaceInitial(group.label)}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1 text-xs font-semibold">
+                    {attentionCount(group.tabs) > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        className="terax-attention-pulse size-1.5 shrink-0 rounded-full bg-amber-500"
+                      />
+                    ) : null}
+                    <span className="truncate">{group.label}</span>
+                  </span>
+                  <span className="block truncate text-[10px] text-muted-foreground">
+                    {[
+                      group.label === group.workspace ? null : group.workspace,
+                      group.host === "browser"
+                        ? "in a browser"
+                        : "on the desktop",
+                      `${group.tabs.length} ${group.tabs.length === 1 ? "tab" : "tabs"}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </span>
               </button>
+              {onNew ? (
+                <button
+                  type="button"
+                  onClick={() => onNew(group)}
+                  aria-label={`New terminal in ${group.label}`}
+                  className="rounded px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  +
+                </button>
+              ) : null}
+            </div>
+            {open ? (
+              <ul
+                className="ml-3 flex flex-col gap-0.5 border-l-2 pl-1"
+                style={{
+                  borderColor: `color-mix(in oklch, ${accent} 45%, transparent)`,
+                }}
+              >
+                {group.tabs.map((tab) => (
+                  <li key={`${tab.window}:${tab.id}`}>
+                    <TabButton
+                      tab={tab}
+                      active={tabKey(tab) === currentKey}
+                      onSelect={() => onSelect(tab)}
+                      onClose={onClose ? () => onClose(tab) : null}
+                    />
+                  </li>
+                ))}
+              </ul>
             ) : null}
-          </div>
-          <ul className="flex flex-col gap-0.5">
-            {group.tabs.map((tab) => (
-              <li key={`${tab.window}:${tab.id}`}>
-                <TabButton
-                  tab={tab}
-                  active={tabKey(tab) === currentKey}
-                  onSelect={() => onSelect(tab)}
-                  onClose={onClose ? () => onClose(tab) : null}
-                />
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -475,6 +577,8 @@ export default function RemoteApp({ device }: { device: Device }) {
   const [leafByTab, setLeafByTab] = useState<Record<string, number>>({});
   const [drawer, setDrawer] = useState(false);
   const [typing, setTyping] = useState(false);
+  /** Off by default: a page must ask before it takes the shell's one size. */
+  const [fit, setFit] = useState(readFit);
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [notifyOn, setNotifyOn] = useState(false);
@@ -640,9 +744,7 @@ export default function RemoteApp({ device }: { device: Device }) {
           aria-label={`Connection: ${status}`}
           title={`Connection: ${status}`}
           className={`size-1.5 shrink-0 rounded-full ${
-            status === "live"
-              ? "bg-emerald-500"
-              : "animate-pulse bg-amber-500"
+            status === "live" ? "bg-emerald-500" : "animate-pulse bg-amber-500"
           }`}
         />
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">
@@ -666,6 +768,24 @@ export default function RemoteApp({ device }: { device: Device }) {
           </button>
         ) : null}
         <MonitorAppSwitch grant={device.grant} />
+        {device.grant.input ? (
+          <button
+            type="button"
+            title="Resize the terminal to this screen. Other views of it follow."
+            onClick={() =>
+              setFit((on) => {
+                saveFit(!on);
+                return !on;
+              })
+            }
+            aria-pressed={fit}
+            className={`shrink-0 rounded px-2 py-1 text-xs ${
+              fit ? "bg-primary text-primary-foreground" : "hover:bg-accent"
+            }`}
+          >
+            Fit
+          </button>
+        ) : null}
         {device.grant.input ? (
           <button
             type="button"
@@ -740,7 +860,10 @@ export default function RemoteApp({ device }: { device: Device }) {
                 </p>
               )}
               {notifyBlocked ? (
-                <p role="status" className="px-3 py-1 text-[10px] text-amber-600">
+                <p
+                  role="status"
+                  className="px-3 py-1 text-[10px] text-amber-600"
+                >
                   The browser blocked notifications.
                 </p>
               ) : null}
@@ -774,7 +897,7 @@ export default function RemoteApp({ device }: { device: Device }) {
               ptyId={ptyId}
               blocks={current.mode === "blocks"}
               typing={typing && device.grant.input}
-              canResize={device.grant.input}
+              canResize={fit && device.grant.input}
             />
           ) : (
             <p className="p-4 text-sm text-muted-foreground">

@@ -43,24 +43,6 @@ export function encodeKeydown(
   return encoded.byteLength > 0 ? encoded : null;
 }
 
-/** The Escape sequence for a named key, for the phone's key row. */
-export const PHONE_KEYS = {
-  escape: encoder.encode("\x1b"),
-  tab: encoder.encode("\t"),
-  shiftTab: encoder.encode("\x1b[Z"),
-  interrupt: encoder.encode("\x03"),
-  enter: encoder.encode("\r"),
-  space: encoder.encode(" "),
-  backspace: encoder.encode("\x7f"),
-  delete: encoder.encode("\x1b[3~"),
-  up: encoder.encode("\x1b[A"),
-  down: encoder.encode("\x1b[B"),
-  right: encoder.encode("\x1b[C"),
-  left: encoder.encode("\x1b[D"),
-} as const;
-
-export type PhoneKey = keyof typeof PHONE_KEYS;
-
 /** A paste as the application expects it, bracketed when it asked for that. */
 export function encodePaste(
   model: AdaptedGhosttyTerminalModel,
@@ -68,11 +50,5 @@ export function encodePaste(
 ): Uint8Array {
   return encoder.encode(
     encodeTerminalPaste(text, model.mode(MODE_BRACKETED_PASTE)),
-  );
-}
-
-export function encodeCtrlLetter(letter: string): Uint8Array {
-  return encoder.encode(
-    String.fromCharCode(letter.toUpperCase().charCodeAt(0) & 0x1f),
   );
 }

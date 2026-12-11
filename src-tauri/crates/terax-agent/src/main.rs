@@ -1,10 +1,12 @@
 //! `terax-agent` serves on stdin and stdout until stdin ends; stdout carries
 //! only protocol frames, diagnostics go to stderr. `--version` prints the
 //! version, which the app compares with its own before it starts a session.
+//! `host` runs the per-user terminal host on its Unix socket (Phase 4).
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use terax_agent::host;
 use terax_agent::serve::{serve, Options, PROGRAM};
 use terax_workspace_core::env::WorkspaceEnv;
 use terax_workspace_core::host::HostWorkspace;
@@ -12,6 +14,25 @@ use terax_workspace_core::host::HostWorkspace;
 fn main() -> ExitCode {
     let options = Options::default();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("host") {
+        let opts = match host::parse_args(&args[1..]) {
+            Ok(opts) => opts,
+            Err(error) => {
+                eprintln!("{PROGRAM} host: {error}");
+                eprintln!("usage: {PROGRAM} host [--socket <path>] [--log <path>] [--idle-exit <secs>]");
+                return ExitCode::from(2);
+            }
+        };
+        keep_stdio_from_children();
+        terax_agent::log::install();
+        return match host::run(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{PROGRAM} host: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => {}
         ["--version"] => {

@@ -55,6 +55,11 @@ pub struct Options {
     pub walk_timeout: Duration,
     /// How often a waiting walk checks whether its caller cancelled it.
     pub poll: Duration,
+    /// Capabilities this client needs from the peer beyond
+    /// `workspace.v1`. The version is never compared: a host one release
+    /// older keeps serving as long as it offers what is required
+    /// (`host.v1`, ...), which is what Task 4.8 buys.
+    pub required: Vec<String>,
 }
 
 impl Default for Options {
@@ -66,6 +71,7 @@ impl Default for Options {
             call_timeout: Duration::from_secs(60),
             walk_timeout: Duration::from_secs(600),
             poll: Duration::from_millis(50),
+            required: Vec::new(),
         }
     }
 }
@@ -149,11 +155,9 @@ impl RemoteWorkspace {
         roots: Vec<String>,
         options: Options,
     ) -> io::Result<Self> {
-        let ours = Hello::local(
-            &options.program,
-            &options.version,
-            &[CAP_WORKSPACE, CAP_PTY],
-        );
+        let mut offered: Vec<&str> = vec![CAP_WORKSPACE, CAP_PTY];
+        offered.extend(options.required.iter().map(String::as_str));
+        let ours = Hello::local(&options.program, &options.version, &offered);
         let mut writer: Box<dyn Write + Send> = Box::new(writer);
         send_on(&mut writer, &Envelope::Hello(ours.clone()))?;
 
@@ -176,7 +180,9 @@ impl RemoteWorkspace {
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(shared.aborted()),
         };
-        let session = negotiate(&ours, &theirs, &[CAP_WORKSPACE])
+        let mut required: Vec<&str> = vec![CAP_WORKSPACE];
+        required.extend(options.required.iter().map(String::as_str));
+        let session = negotiate(&ours, &theirs, &required)
             .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.to_string()))?;
 
         let workspace = Self {
@@ -260,7 +266,21 @@ impl RemoteWorkspace {
         let (tx, rx) = mpsc::channel();
         self.register(|shared| shared.ptys.lock().unwrap().insert(id, tx))?;
         match self.op(Call::PtyOpen { id, spec }) {
-            Ok(Reply::PtyOpened { program }) => Ok((id, program, rx)),
+            Ok(Reply::PtyOpened {
+                program,
+                id: given,
+            }) => {
+                // A host mints the id; a connection-scoped agent echoes the
+                // one the client chose.
+                let host_id = given.unwrap_or(id);
+                if host_id != id {
+                    let mut ptys = self.shared.ptys.lock().unwrap();
+                    if let Some(events) = ptys.remove(&id) {
+                        ptys.insert(host_id, events);
+                    }
+                }
+                Ok((host_id, program, rx))
+            }
             Ok(other) => {
                 self.shared.ptys.lock().unwrap().remove(&id);
                 let _ = self.send(&Envelope::PtyClose { id });
@@ -296,6 +316,47 @@ impl RemoteWorkspace {
     /// Kills the terminal's process; its `Exit` still arrives.
     pub fn pty_close(&self, id: PtyId) -> io::Result<()> {
         self.send(&Envelope::PtyClose { id })
+    }
+
+    /// The host's terminals (protocol 5, `host.v1`).
+    pub fn host_list(&self) -> io::Result<Vec<crate::message::PtyInfo>> {
+        match self.op(Call::HostList)? {
+            Reply::HostPtys(ptys) => Ok(ptys),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Attaches to a host terminal from `after_seq` (0: everything retained);
+    /// returns the snapshot, and live events keep arriving on the channel
+    /// registered by `pty_attach_events`.
+    pub fn pty_attach(&self, id: PtyId, after_seq: u64) -> io::Result<crate::message::PtySnapshot> {
+        match self.op(Call::PtyAttach { id, after_seq })? {
+            Reply::PtySnapshot(snapshot) => Ok(snapshot),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Claims the size for this client (protocol 5).
+    pub fn pty_claim_size(&self, id: PtyId, cols: u16, rows: u16) -> io::Result<crate::message::PtySizeReply> {
+        match self.op(Call::PtyClaimSize { id, cols, rows })? {
+            Reply::PtySize(reply) => Ok(reply),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Stops expecting frames for a terminal; the shell keeps running.
+    pub fn pty_detach(&self, id: PtyId) -> io::Result<()> {
+        self.send(&Envelope::PtyDetach { id })
+    }
+
+    /// The channel live events for `id` arrive on; call before `pty_attach`
+    /// so no `PtyData` is missed between the snapshot and registration.
+    /// (The protocol client registers channels in `pty_open`; an attach to
+    /// an existing terminal registers here.)
+    pub fn pty_attach_events(&self, id: PtyId) -> io::Result<mpsc::Receiver<PtyEvent>> {
+        let (tx, rx) = mpsc::channel();
+        self.register(|shared| shared.ptys.lock().unwrap().insert(id, tx))?;
+        Ok(rx)
     }
 
     /// Whether the stream has ended; every call fails from then on.
@@ -517,7 +578,7 @@ fn read_loop(mut reader: impl Read, shared: &Shared, hello: mpsc::Sender<io::Res
                     callback(paths);
                 }
             }
-            Ok(Some(Envelope::PtyData { id, bytes })) => {
+            Ok(Some(Envelope::PtyData { id, bytes, .. })) => {
                 if let Some(pty) = shared.ptys.lock().unwrap().get(&id) {
                     let _ = pty.send(PtyEvent::Data(bytes));
                 }
@@ -825,14 +886,20 @@ mod tests {
             };
             fake.send(&Envelope::Hello(agent_hello(&caps)));
             if caps.contains(&CAP_WORKSPACE) {
-                let (id, call) = fake.request();
-                assert_eq!(
-                    call,
-                    Call::SetRoots {
-                        roots: vec!["/srv/repo".into()]
+                // A refused handshake sends no SetRoots at all.
+                match fake.recv() {
+                    Some(Envelope::Request { id, call }) => {
+                        assert_eq!(
+                            call,
+                            Call::SetRoots {
+                                roots: vec!["/srv/repo".into()]
+                            }
+                        );
+                        fake.reply(id, Ok(Reply::Unit));
                     }
-                );
-                fake.reply(id, Ok(Reply::Unit));
+                    None => {}
+                    other => panic!("expected SetRoots, got {other:?}"),
+                }
             }
             fake
         });
@@ -874,6 +941,28 @@ mod tests {
         let error = ws.err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert!(error.to_string().contains(CAP_WORKSPACE), "{error}");
+    }
+
+    #[test]
+    fn a_host_of_another_version_serves_when_it_offers_what_is_required() {
+        use crate::handshake::CAP_HOST;
+        let mut opts = options();
+        opts.required = vec![CAP_HOST.into()];
+        // The fake says 0.0.0-fake; the app's version is never compared.
+        let (ws, _fake) = connect_with(opts, &[CAP_WORKSPACE, CAP_HOST]);
+        let ws = ws.expect("a different version with host.v1 is accepted");
+        assert!(ws.session().has(CAP_HOST));
+    }
+
+    #[test]
+    fn a_host_without_the_required_capability_is_refused() {
+        use crate::handshake::CAP_HOST;
+        let mut opts = options();
+        opts.required = vec![CAP_HOST.into()];
+        let (ws, _fake) = connect_with(opts, &[CAP_WORKSPACE]);
+        let error = ws.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains(CAP_HOST), "{error}");
     }
 
     #[test]

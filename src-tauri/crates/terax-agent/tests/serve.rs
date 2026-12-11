@@ -42,6 +42,7 @@ impl Agent {
                     version: "9.9.9-test".into(),
                     workers: 4,
                     home,
+                    host_mode: false,
                 },
             )
         });

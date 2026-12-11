@@ -42,6 +42,11 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # A tag that disagrees with the versions the installers are built from
+      # would publish an ``0.9.9-dy`` release carrying 1.0.0 binaries.
+      - name: Check the tag matches the versions
+        run: node scripts/check-release-version.mjs "$RELEASE_TAG"
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |

@@ -12,12 +12,20 @@ export type PaneBounds = {
   bottom: number;
 };
 
+/**
+ * The agent conversation a restored pane resumes: the agent, and the session
+ * id its own CLI reopens (`claude --resume <id>` and friends).
+ */
+export type AgentSessionRef = { agent: string; sessionId: string };
+
 export type PaneNode =
   | {
       kind: "leaf";
       id: PaneId;
       slotId?: PaneId;
       cwd?: string;
+      /** Typed into the fresh shell once it draws its first prompt. */
+      resume?: AgentSessionRef;
       ptyAttachment?: PtyAttachmentRef;
     }
   | {

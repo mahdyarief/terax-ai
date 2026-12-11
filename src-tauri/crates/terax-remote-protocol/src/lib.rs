@@ -6,5 +6,6 @@ pub mod client;
 pub mod bootstrap;
 pub mod frame;
 pub mod handshake;
+pub mod host;
 pub mod transport;
 pub mod message;

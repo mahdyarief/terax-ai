@@ -14,6 +14,7 @@ pub mod paths;
 pub mod unavailable;
 pub mod watch;
 pub mod workspace;
+pub mod wsl;
 
 /// Behaviour checks shared by every backend's tests.
 #[doc(hidden)]

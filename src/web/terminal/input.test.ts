@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { beforeAll, describe, expect, it } from "vitest";
 import { AdaptedGhosttyTerminalModel } from "@/modules/terminal/ghostty/AdaptedGhosttyTerminalModel";
-import { PHONE_KEYS, encodeKeydown, encodePaste } from "./input";
+import { encodeKeydown, encodePaste } from "./input";
 
 let core: TeraxGhostty;
 let model: AdaptedGhosttyTerminalModel;
@@ -57,23 +57,10 @@ describe("browser key encoding", () => {
   it("uses the terminal's cursor-key mode for arrows", () => {
     expect([
       ...(encodeKeydown(model, key({ key: "ArrowUp", code: "ArrowUp" })) ?? []),
-    ]).toEqual([...PHONE_KEYS.up]);
+    ]).toEqual([...new TextEncoder().encode("\x1b[A")]);
     expect(
       text(encodeKeydown(model, key({ key: "Escape", code: "Escape" }))),
     ).toBe("\x1b");
-  });
-
-  it("matches Ghostty for the phone row's editing keys", () => {
-    for (const [name, code, shiftKey] of [
-      ["shiftTab", "Tab", true],
-      ["backspace", "Backspace", false],
-      ["delete", "Delete", false],
-    ] as const) {
-      expect([
-        ...(encodeKeydown(model, key({ key: code, code, shiftKey })) ?? []),
-      ]).toEqual([...PHONE_KEYS[name]]);
-    }
-    expect([...PHONE_KEYS.interrupt]).toEqual([3]);
   });
 
   it("encodes Ctrl+C as an interrupt", () => {

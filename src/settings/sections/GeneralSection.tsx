@@ -29,19 +29,21 @@ import {
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
   setLiveServerBasePort,
-  setStatusBarGitBranch,
-  setStatusBarResourceUsage,
   setRestoreWindowState,
   setShowHidden,
+  setStatusBarGitBranch,
+  setStatusBarResourceUsage,
   setTerminalCursorBlink,
-  setTerminalPasteWithoutPrompt,
   setTerminalCursorStyle,
   setTerminalFontFamily,
   setTerminalFontSize,
   setTerminalFontWeight,
+  setTerminalHost,
   setTerminalLetterSpacing,
   setTerminalMacOptionAsAlt,
+  setTerminalPasteWithoutPrompt,
   setTerminalRenderer,
+  setTerminalResumeAgents,
   setTerminalScreenReader,
   setTerminalScrollback,
   setTerminalScrollSpeed,
@@ -51,6 +53,15 @@ import {
   TERMINAL_SCROLLBACK_PRESETS,
 } from "@/modules/settings/store";
 import { coerceMacOptionAsAlt } from "@/modules/terminal/ghostty/input/macOptionAsAlt";
+import {
+  type DetachedShell,
+  type HostRowState,
+  hostDetached,
+  hostRowText,
+  hostStatus,
+  hostStopAll,
+  setHostEnabled,
+} from "@/modules/terminal/lib/host";
 import { listShells, type ShellInfo } from "@/modules/terminal/lib/shells";
 import { useTheme } from "@/modules/theme";
 import {
@@ -61,7 +72,8 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 
@@ -125,6 +137,49 @@ export function GeneralSection() {
   const terminalScreenReader = usePreferencesStore(
     (s) => s.terminalScreenReader,
   );
+  const terminalResumeAgents = usePreferencesStore(
+    (s) => s.terminalResumeAgents,
+  );
+  const terminalHost = usePreferencesStore((s) => s.terminalHost);
+  const [host, setHost] = useState<HostRowState>({ kind: "loading" });
+  // Shells the host holds that no saved tab names (Task 5.2): shown here so
+  // they are never killed silently, and "Stop all" is the only thing that
+  // closes them.
+  const [detached, setDetached] = useState<DetachedShell[]>([]);
+  const refreshHost = useCallback(async () => {
+    try {
+      const status = await hostStatus();
+      setHost({ kind: "ok", status });
+      setDetached(status.running ? await hostDetached().catch(() => []) : []);
+    } catch (error) {
+      setHost({ kind: "error", message: String(error) });
+      setDetached([]);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshHost();
+  }, [refreshHost]);
+  const toggleHost = async (value: boolean) => {
+    await setTerminalHost(value);
+    try {
+      setHost({ kind: "ok", status: await setHostEnabled(value) });
+    } catch (error) {
+      toast.error("Background terminals could not start", {
+        description: `${String(error)} Terminals keep running inside Terax.`,
+      });
+      await refreshHost();
+    }
+  };
+  const stopAllHosts = async () => {
+    try {
+      const closed = await hostStopAll();
+      toast.message(
+        closed === 1 ? "Stopped 1 terminal" : `Stopped ${closed} terminals`,
+      );
+    } finally {
+      await refreshHost();
+    }
+  };
   const terminalCursorBlink = usePreferencesStore((s) => s.terminalCursorBlink);
   const terminalPasteWithoutPrompt = usePreferencesStore(
     (s) => s.terminalPasteWithoutPrompt,
@@ -332,6 +387,62 @@ export function GeneralSection() {
           <Switch
             checked={terminalScreenReader}
             onCheckedChange={(value) => void setTerminalScreenReader(value)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Background terminals"
+          description="Shells belong to a small background host, so they keep running when Terax restarts or updates. The host starts with Terax; turn this off and terminals run inside the app as before."
+        >
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-muted-foreground">
+              {hostRowText(host)}
+            </span>
+            {host.kind === "ok" && host.status.running ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void stopAllHosts()}
+              >
+                Stop all
+              </Button>
+            ) : null}
+            <Switch
+              checked={terminalHost}
+              onCheckedChange={(v) => void toggleHost(v)}
+            />
+          </div>
+        </SettingRow>
+        {detached.length > 0 ? (
+          <div className="flex flex-col gap-1 rounded-md border border-border/60 p-3">
+            <span className="font-medium text-[12px]">
+              Detached terminals ({detached.length})
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              Shells the background host still runs that no tab of this window
+              shows. Open a new terminal to keep working; they are never closed
+              without you asking.
+            </span>
+            <ul className="flex flex-col gap-0.5 pt-1">
+              {detached.map((shell) => (
+                <li
+                  key={shell.id}
+                  className="truncate text-[11px] text-muted-foreground"
+                >
+                  {shell.title ?? `terminal ${shell.id}`}
+                  {shell.cwd ? ` · ${shell.cwd}` : ""}
+                  {shell.agent ? ` · ${shell.agent}` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <SettingRow
+          title="Resume agents after a restart"
+          description="A pane whose agent was running reopens that conversation (claude --resume, codex resume) when Terax starts again. The session id is kept on the tab, not sent anywhere."
+        >
+          <Switch
+            checked={terminalResumeAgents}
+            onCheckedChange={(value) => void setTerminalResumeAgents(value)}
           />
         </SettingRow>
         <SettingRow

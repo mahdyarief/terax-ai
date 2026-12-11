@@ -7,7 +7,7 @@ it.skipIf(process.platform === "win32")(
   () => {
     const script = fileURLToPath(
       new URL(
-        "../../../../src-tauri/src/modules/pty/scripts/bashrc.bash",
+        "../../../../src-tauri/crates/terax-pty-core/src/scripts/bashrc.bash",
         import.meta.url,
       ),
     );

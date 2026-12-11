@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use terax_control_protocol::hook::AgentName;
 
 use super::Document;
 
@@ -106,6 +107,15 @@ pub enum TabOp {
         #[serde(default)]
         cwd: Option<String>,
     },
+    /// The agent conversation the pane runs, so a restart can resume it.
+    /// Written when a hook reports a session id; `None` clears it when that
+    /// session ended.
+    SetLeafSession {
+        tab_id: u32,
+        leaf: usize,
+        #[serde(default)]
+        session: Option<LeafSession>,
+    },
     /// The few fields of a tab a window changes in place: `path` (a file was
     /// renamed), `preview` (a preview tab was pinned), `kind` between `editor`
     /// and `markdown`, and `local` (an editor became dirty or clean).
@@ -113,6 +123,16 @@ pub enum TabOp {
         tab_id: u32,
         fields: Map<String, Value>,
     },
+}
+
+/// The agent conversation a pane runs: which agent, and the id its own CLI
+/// resumes by. Stored on the leaf so a restart can type the resume command.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeafSession {
+    /// The agent as the hook protocol names it (`claude`, `codex`, …).
+    pub agent: String,
+    pub session_id: String,
 }
 
 /// The new state after an op. `state` is the same `state:<space>` object the
@@ -333,6 +353,14 @@ pub fn apply(
         } => {
             let state = doc.state_mut(space_id).expect("created above");
             set_leaf(state, tab_id, leaf, pty_id, pty_instance, cwd)?;
+        }
+        TabOp::SetLeafSession {
+            tab_id,
+            leaf,
+            session,
+        } => {
+            let state = doc.state_mut(space_id).expect("created above");
+            set_leaf_session(state, tab_id, leaf, session)?;
         }
         TabOp::Patch { tab_id, fields } => {
             let state = doc.state_mut(space_id).expect("created above");
@@ -594,6 +622,113 @@ fn set_leaf(
     Ok(())
 }
 
+/// Records the agent conversation of one pane, or clears it. The agent and the
+/// id are validated before anything is written, so the file never holds a
+/// session a restart could not resume.
+fn set_leaf_session(
+    state: &mut Value,
+    tab_id: u32,
+    leaf: usize,
+    session: Option<LeafSession>,
+) -> Result<(), ApplyError> {
+    let session = session_value(session)?;
+    let tab = with_tab(state, tab_id, "recording an agent session in")?;
+    let tree = tab
+        .get_mut("tree")
+        .ok_or_else(|| refused("a terminal tab needs a pane"))?;
+    let leaves = leaf_count(tree);
+    let node = leaf_at_mut(tree, leaf, &mut 0).ok_or_else(|| {
+        refused(format!("the tab has {leaves} pane(s), not {}", leaf + 1))
+    })?;
+    match session {
+        Some(session) => node["session"] = session,
+        None => {
+            if let Some(object) = node.as_object_mut() {
+                object.remove("session");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The value `set_leaf_session` stores for a session, once the agent and the id
+/// are checked. `None` is a pane that names no session.
+pub fn session_value(session: Option<LeafSession>) -> Result<Option<Value>, ApplyError> {
+    match session {
+        Some(session) => {
+            let agent = AgentName::parse(&session.agent)
+                .ok_or_else(|| refused(format!("unknown agent {}", session.agent)))?;
+            if !crate::modules::agent_resume::valid_session_id(&session.session_id) {
+                return Err(refused("the session id is not one an agent gives"));
+            }
+            Ok(Some(
+                json!({ "agent": agent.as_str(), "sessionId": session.session_id }),
+            ))
+        }
+        None => Ok(None),
+    }
+}
+
+/// The agent conversation a pane has recorded, as `session_value` stores it.
+pub fn stored_session(state: &Value, tab_id: u32, leaf: usize) -> Option<Value> {
+    let index = position(tabs_of(state), tab_id)?;
+    let mut seen = 0;
+    leaf_at(tabs_of(state)[index].get("tree")?, leaf, &mut seen)
+        .and_then(|node| node.get("session"))
+        .cloned()
+}
+
+/// Whether recording `session` would write nothing, because the pane already
+/// names it (or already names none, when clearing). A write bumps the space's
+/// version and makes every window reload, so a hook that repeats the same
+/// session must not reach `apply`.
+pub fn session_is_already(
+    state: &Value,
+    tab_id: u32,
+    leaf: usize,
+    session: Option<LeafSession>,
+) -> bool {
+    match session_value(session) {
+        Ok(wanted) => stored_session(state, tab_id, leaf) == wanted,
+        Err(_) => false,
+    }
+}
+
+/// The tab and leaf (depth-first position) that show shell `pty_id` of run
+/// `instance`, in a space's state. A shell of an earlier run is skipped: its id
+/// may name another one now.
+pub fn find_leaf_of_pty(
+    state: &Value,
+    pty_id: u32,
+    instance: &str,
+) -> Option<(u32, usize)> {
+    fn walk(tree: &Value, pty_id: u32, instance: &str, at: &mut usize) -> Option<usize> {
+        match tree.get("kind").and_then(Value::as_str) {
+            Some("leaf") => {
+                let position = *at;
+                *at += 1;
+                let live = tree.get("ptyInstance").and_then(Value::as_str) == Some(instance);
+                (live && tree.get("ptyId").and_then(Value::as_u64) == Some(u64::from(pty_id)))
+                    .then_some(position)
+            }
+            Some("split") => tree
+                .get("children")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find_map(|child| walk(child, pty_id, instance, at)),
+            _ => None,
+        }
+    }
+    tabs_of(state).iter().find_map(|tab| {
+        let tab_id = tab.get("id").and_then(Value::as_u64)?;
+        let tab_id = u32::try_from(tab_id).ok()?;
+        let mut at = 0;
+        let leaf = walk(tab.get("tree")?, pty_id, instance, &mut at)?;
+        Some((tab_id, leaf))
+    })
+}
+
 /// Checks every field before writing any, so a refused patch changes nothing.
 fn patch(state: &mut Value, tab_id: u32, fields: Map<String, Value>) -> Result<(), ApplyError> {
     if fields.is_empty() {
@@ -682,6 +817,23 @@ fn has_active_leaf(node: &Value) -> bool {
 }
 
 /// A leaf at a depth-first position.
+fn leaf_at<'a>(node: &'a Value, target: usize, seen: &mut usize) -> Option<&'a Value> {
+    match node.get("kind").and_then(Value::as_str) {
+        Some("leaf") => {
+            let here = *seen;
+            *seen += 1;
+            (here == target).then_some(node)
+        }
+        Some("split") => node
+            .get("children")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|child| leaf_at(child, target, seen)),
+        _ => None,
+    }
+}
+
 fn leaf_at_mut<'a>(node: &'a mut Value, target: usize, seen: &mut usize) -> Option<&'a mut Value> {
     match node.get("kind").and_then(Value::as_str) {
         Some("leaf") => {
@@ -1469,6 +1621,168 @@ mod tests {
             assert!(matches!(error, ApplyError::Refused { .. }), "{op:?}");
         }
         assert_eq!(state(&document, "s1"), before);
+    }
+
+    #[test]
+    fn a_leaf_keeps_the_agent_session_a_hook_reported() {
+        let mut document = doc();
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeafSession {
+                tab_id: 7,
+                leaf: 1,
+                session: Some(LeafSession {
+                    agent: "claude".into(),
+                    session_id: "0b98c1a4-7e0e".into(),
+                }),
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert_eq!(tree["children"][1]["session"]["agent"], "claude");
+        assert_eq!(tree["children"][1]["session"]["sessionId"], "0b98c1a4-7e0e");
+        assert!(
+            tree["children"][0].get("session").is_none(),
+            "the session is recorded on one pane only"
+        );
+
+        // Clearing removes the field instead of leaving a null behind.
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeafSession {
+                tab_id: 7,
+                leaf: 1,
+                session: None,
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let tree = tab_of(&document, "s1", 7)["tree"].clone();
+        assert!(tree["children"][1].get("session").is_none());
+    }
+
+    #[test]
+    fn the_same_session_is_not_written_twice() {
+        let mut document = doc();
+        let session = LeafSession {
+            agent: "claude".into(),
+            session_id: "0b98c1a4-7e0e".into(),
+        };
+        // A hook repeats its session on every tool call; the second report must
+        // be answered without a write, so no window reloads.
+        assert!(
+            !session_is_already(&state(&document, "s1"), 7, 1, Some(session.clone())),
+            "the pane names no session yet"
+        );
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeafSession {
+                tab_id: 7,
+                leaf: 1,
+                session: Some(session.clone()),
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let s1 = state(&document, "s1");
+        assert!(session_is_already(&s1, 7, 1, Some(session.clone())));
+        // A different id, or a clear, is a change.
+        let other = LeafSession {
+            agent: "claude".into(),
+            session_id: "9f00aa11-2b3c".into(),
+        };
+        assert!(!session_is_already(&s1, 7, 1, Some(other)));
+        assert!(!session_is_already(&s1, 7, 1, None));
+        assert!(
+            session_is_already(&s1, 7, 0, None),
+            "a pane that never had a session has nothing to clear"
+        );
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeafSession {
+                tab_id: 7,
+                leaf: 1,
+                session: None,
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let after = state(&document, "s1");
+        assert!(
+            session_is_already(&after, 7, 1, None),
+            "clearing an already clear pane writes nothing"
+        );
+        assert!(
+            session_is_already(&after, 7, 0, None),
+            "and the pane that never had one stays alone"
+        );
+        // An unknown agent is a refusal, never "already there".
+        assert!(!session_is_already(
+            &s1,
+            7,
+            1,
+            Some(LeafSession {
+                agent: "not-an-agent".into(),
+                session_id: "abc".into(),
+            })
+        ));
+    }
+
+    #[test]
+    fn an_unknown_agent_or_a_session_id_a_shell_would_quote_is_refused() {
+        let mut document = doc();
+        let before = state(&document, "s1");
+        for session in [
+            LeafSession {
+                agent: "not-an-agent".into(),
+                session_id: "abc".into(),
+            },
+            LeafSession {
+                agent: "claude".into(),
+                session_id: "id; rm -rf ~".into(),
+            },
+        ] {
+            let error = apply(
+                &mut document,
+                "s1",
+                TabOp::SetLeafSession {
+                    tab_id: 7,
+                    leaf: 1,
+                    session: Some(session),
+                },
+                &mut minting(1),
+            )
+            .unwrap_err();
+            assert!(matches!(error, ApplyError::Refused { .. }));
+        }
+        assert_eq!(state(&document, "s1"), before);
+    }
+
+    #[test]
+    fn a_shell_is_found_by_its_id_only_in_its_own_run() {
+        let mut document = doc();
+        apply(
+            &mut document,
+            "s1",
+            TabOp::SetLeaf {
+                tab_id: 7,
+                leaf: 1,
+                pty_id: Some(42),
+                pty_instance: Some("inst-1".into()),
+                cwd: None,
+            },
+            &mut minting(1),
+        )
+        .unwrap();
+        let s1 = state(&document, "s1");
+        assert_eq!(find_leaf_of_pty(&s1, 42, "inst-1"), Some((7, 1)));
+        assert_eq!(find_leaf_of_pty(&s1, 42, "inst-2"), None);
+        assert_eq!(find_leaf_of_pty(&s1, 43, "inst-1"), None);
     }
 
     #[test]

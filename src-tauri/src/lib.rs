@@ -126,6 +126,13 @@ const REMOTE_WINDOW_PREFIX: &str = "remote-";
 /// destroyed after that point ends its shells instead of leaving them to main.
 static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// True once the app started quitting. A hook that arrives now must not clear
+/// a stored agent session: quitting hangs every agent up, and those are the
+/// sessions a restart resumes.
+pub(crate) fn session_ending() -> bool {
+    SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn is_remote_relay_label(label: &str) -> bool {
     label.starts_with(REMOTE_WINDOW_PREFIX)
 }
@@ -376,6 +383,18 @@ pub fn run() {
         .setup(move |_app| {
             #[cfg(feature = "bench")]
             modules::bench::guard(_app.handle())?;
+            // Copies of the host no running host uses are removed at start
+            // (Phase 4, Task 4.5). The version this build runs is kept, and
+            // prune never touches a copy whose host still answers.
+            if let Ok(data) = _app.path().app_data_dir() {
+                match pty::host_install::prune(&data, env!("CARGO_PKG_VERSION")) {
+                    Ok(removed) if !removed.is_empty() => {
+                        log::info!("removed {} unused host copies", removed.len());
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("host copies were not pruned: {error}"),
+                }
+            }
             // One writer for every space and tab layout in every window.
             if let Some(path) = modules::spaces::store_path(_app.handle()) {
                 let store = modules::spaces::SpacesStore::load(_app.handle(), path);
@@ -397,6 +416,9 @@ pub fn run() {
                     }
                 });
             }
+            // The host's copy, socket and record; nothing starts until the
+            // setting is on (Task 5.4).
+            pty::hosted::remember(_app.handle());
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             if let Some(remote) = _app.try_state::<modules::web_remote::WebRemoteState>() {
@@ -555,6 +577,10 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_close,
             pty::pty_close_all,
+            pty::hosted::host_status,
+            pty::hosted::host_set_enabled,
+            pty::hosted::host_stop_all,
+            pty::hosted::host_detached,
             pty::pty_has_foreground_process,
             pty::pty_has_foreground_job,
             pty::pty_shell_name,
@@ -593,6 +619,7 @@ pub fn run() {
             fs::mutate::fs_upload_file,
             modules::web_remote::app::download::fs_download_grant,
             fs::copy::fs_copy,
+            fs::extract::fs_extract_zip,
             fs::clipboard::fs_clipboard_paths,
             pty::paste_image::pty_paste_image,
             fs::watch::fs_watch_add,
@@ -733,7 +760,9 @@ pub fn run() {
                         }
                         // A window only views its shells: closing it drops its
                         // views and the shells keep running for main to show.
-                        // Closing main ends the session, and with it every shell.
+                        // Closing main ends the session's own shells; a hosted
+                        // shell is detached instead (main's window is destroyed
+                        // before `RunEvent::Exit` gets to detach).
                         let ending = label == "main"
                             || SESSION_ENDING.load(std::sync::atomic::Ordering::Acquire);
                         if let Some(state) = app.try_state::<pty::PtyState>() {
@@ -765,12 +794,20 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    // A quit from the menu never closed main first; the agents
+                    // hung up below must not clear the sessions a restart resumes.
+                    SESSION_ENDING.store(true, std::sync::atomic::Ordering::Release);
                     if let Some(store) = app.try_state::<modules::spaces::SpacesStore>() {
                         store.flush_now();
                     }
-                    // Quitting is the one time every shell ends.
+                    // Quitting ends a shell in this process; a hosted shell
+                    // belongs to the host, so quitting only detaches it.
                     if let Some(state) = app.try_state::<pty::PtyState>() {
-                        pty::close_every_shell(&state);
+                        if pty::hosted::enabled() {
+                            pty::detach_every_shell(&state);
+                        } else {
+                            pty::close_every_shell(&state);
+                        }
                     }
                     #[cfg(target_os = "macos")]
                     modules::window_presentation::macos::uninstall();

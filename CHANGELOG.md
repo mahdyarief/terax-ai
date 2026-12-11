@@ -8,6 +8,42 @@ Installers are on the
 [Releases page](https://github.com/mahdyarief/terax-ai/releases). They are not
 code-signed; see the release notes for how to open them.
 
+## Unreleased
+
+### Agents resume after a restart
+
+- A pane remembers the agent conversation it was running: the session id a
+  hook reports is kept on the pane in `terax-spaces.json` (an optional leaf
+  field; an older file loads unchanged) and removed when the session ends.
+- After a restart, a pane whose shell is gone starts a fresh shell in its
+  saved folder and resumes that conversation once the shell draws its first
+  prompt (`claude --resume <id>`, `codex resume <id>`, `gemini --resume`, `pi
+  --session`, `opencode --session`, `grok --resume`). The stored id is cleared
+  as the line is typed, so it is never replayed.
+- Settings → General → Terminal → **Resume agents after a restart**
+  (`terminalResumeAgents`, on by default) turns it off.
+- New page: [docs/restart.md](docs/restart.md), what survives a restart.
+- The dy release workflow now fails when the tag disagrees with the version in
+  `package.json`, the Tauri config, either `Cargo.toml` or the wix version
+  (`scripts/check-release-version.mjs`).
+
+### Background terminals (off by default)
+
+- Settings → General → Terminal → **Background terminals**
+  (`terminalHost`) moves this machine's shells into a small background host, so
+  they keep running when Terax restarts or updates. Off, terminals run inside
+  the app exactly as before.
+- A hosted shell is attached from its replay log at start, so a saved pane
+  comes back with the output it already had; quitting detaches instead of
+  ending it, and the quit prompt can stop the host's shells instead
+  ("Stop background terminals too").
+- The host is part of Terax: no separate install, enable or update step. It
+  runs from a copy in Terax's data dir, starts detached, is checked by
+  capability (`host.v1`), and exits by itself when nothing needs it.
+- If the host cannot be copied, started or reached, Terax says so once and
+  keeps opening terminals inside the app. Settings shows the host's state, its
+  version, a "Stop all" action, and any shell no tab names.
+
 ## 0.9.9-dy — 2026-12-04
 
 ### Terminals outlive every window and page
@@ -47,12 +83,14 @@ code-signed; see the release notes for how to open them.
 - A page notices a dead connection within about 25 s (a phone that changed
   networks or slept) and opens a new one, instead of holding keystrokes until
   the browser gives up.
-- `/monitor` fits the terminal to the screen it is on, phone or desktop, for
-  any device that may type (typing on or off). One shell has one size, so the
-  view in use wins: the monitor when it is shown or touched, a desktop pane
-  when it takes the focus, which puts its own size back. A watch-only device
-  cannot resize: it shrinks text no smaller than about 11 px and scrolls
-  sideways, following the cursor, pinch zooms, and remembers the zoom.
+- `/monitor` no longer resizes a terminal on its own, typing or not, so
+  opening it on a phone does not shrink the terminal in `/app` or on the
+  desktop: it shrinks text no smaller than about 11 px and scrolls sideways,
+  following the cursor, pinch zooms, and remembers the zoom. The Fit button
+  (remembered per browser, off by default) fits the terminal to this screen
+  instead. One shell has one size, so with Fit on the view in use wins: the
+  monitor when it is shown or touched, a desktop pane when it takes the
+  focus, which puts its own size back.
 - `/monitor`'s terminal scrolls through its history with a swipe or the mouse
   wheel, after a zoomed view has scrolled to its edge; the jump-to-bottom
   button brings it back to the newest lines.
@@ -86,8 +124,50 @@ code-signed; see the release notes for how to open them.
   slim progress bar instead of a spinner; the words appear only when loading
   takes longer than a moment.
 
+### Zoom in previews
+
+- Images, SVG files and Mermaid diagram files zoom and pan: Ctrl/Cmd+scroll
+  or a trackpad pinch zooms at the pointer, two fingers pinch on a touch
+  screen, the − / % / + / Fit buttons step, a double-click switches between
+  fit and 100%, and a mouse drag pans. SVG and diagrams stay sharp at any
+  size. Works the same in the browser `/app`.
+
+### Extract zip
+
+- Right-click a `.zip` in the explorer and pick Extract Here: it unpacks
+  into a new folder beside the archive (`site.zip` → `site`, or
+  `site copy` when that exists), never replacing anything. An archive with
+  one top folder unpacks as that folder. Works in local, WSL and SSH
+  workspaces and in the browser `/app`. Paths that would leave the folder
+  are refused, symbolic links are skipped, and unpacking stops past 16 GiB.
+
+### Phone key row
+
+- Ctrl, Alt and Shift on the phone key row (`/monitor` typing and `/app`)
+  latch and combine on the next key: Shift then Tab, Ctrl then ←, Ctrl then
+  a typed c, Shift then Enter. Keys are encoded as the desktop's would be,
+  so arrows follow the program's cursor mode and Kitty-protocol programs get
+  their own sequences. ^C stays one tap; the separate S-Tab key is gone.
+
+### Monitor sidebar
+
+- Each space in the `/monitor` sidebar carries its colour and initial, and
+  its tabs a matching edge. A space with no colour gets a fixed one from the
+  same palette.
+- Tap a space's header to fold or unfold its tabs; folded spaces are
+  remembered across reloads and still show a waiting agent.
+- A monitor that may type fills the screen: a grid another view sized larger
+  shrinks to stay whole instead of being cut off at the edges, and the empty
+  zoom bar under it is gone.
+
 ### Fixes
 
+- `/monitor` sends a terminal's input in order: text typed before Enter
+  could arrive after it, so a prompt submitted from a phone stayed unsent.
+- Typing in `/app` no longer waits for the host's GTK main thread: each
+  command read the relay page's address through it, so any stall there held
+  every keystroke ("Typing is not reaching the terminal"). The address is now
+  read once when the relay loads.
 - An `/app` tab whose session another tab took over shows only that notice,
   without a "could not process output" toast for each of its terminals.
 - A terminal in a browser (`/app` and `/monitor`) no longer flashes black

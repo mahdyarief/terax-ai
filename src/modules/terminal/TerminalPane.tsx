@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { AgentSessionRef } from "./lib/panes";
 import type { TerminalBackendKind } from "./backend/contracts";
 import { terminalBackendFor } from "./backend/selection";
 import { TerminalConnectingOverlay } from "./TerminalConnectingOverlay";
@@ -40,6 +41,8 @@ export type TerminalPaneProps = {
   /** This leaf is the active pane within its tab and receives auto-focus. */
   focused?: boolean;
   initialCwd?: string;
+  /** The agent conversation a restored leaf resumes on its fresh shell. */
+  resume?: AgentSessionRef;
   /** PTY id carried by a handed-off leaf; enables replay adoption. */
   ptyId?: number;
   /** Enable command-block decorations (OSC 133) for this terminal. */
@@ -70,6 +73,7 @@ const GhosttyTerminalPane = memo(
       visible,
       focused = true,
       initialCwd,
+      resume,
       ptyId,
       blocks = false,
       shell,
@@ -95,6 +99,7 @@ const GhosttyTerminalPane = memo(
       visible,
       focused,
       initialCwd,
+      resume,
       ptyId,
       blocks,
       shell,

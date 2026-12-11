@@ -15,8 +15,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setConfirmCloseRunningTerminal } from "@/modules/settings/store";
 import type { Tab } from "@/modules/tabs";
+import { hostStopAll } from "@/modules/terminal/lib/host";
 import { useId, useState } from "react";
 
 type Props = {
@@ -39,26 +41,35 @@ type Props = {
   onConfirmAppClose: () => void;
 };
 
-function appCloseMessage(blocker: AppCloseBlocker): string {
+/**
+ * What quitting does to a running process: a shell in this process ends, a
+ * hosted one keeps running in the background (`terminal.host`).
+ */
+function appCloseMessage(blocker: AppCloseBlocker, hosted: boolean): string {
   const dirty =
     blocker.dirtyEditors === 1
       ? "1 file has unsaved changes"
       : `${blocker.dirtyEditors} files have unsaved changes`;
+  const process = hosted
+    ? "A process is still running. It keeps running in the background after Terax quits."
+    : "A process is still running. Quitting will terminate it.";
   if (blocker.dirtyEditors > 0 && blocker.busyTerminal) {
-    return `A process is still running and ${dirty}. Quitting will terminate it and discard the changes.`;
+    return `${process} ${dirty.charAt(0).toUpperCase()}${dirty.slice(1)}; quitting will discard the changes.`;
   }
   if (blocker.dirtyEditors > 0) {
     return `${dirty.charAt(0).toUpperCase()}${dirty.slice(1)}. Quitting will discard them.`;
   }
-  return "A process is still running in a terminal. Quitting will terminate it.";
+  return process;
 }
 
 function OptOutRow({
   checked,
   onCheckedChange,
+  label = "Don't ask again about running processes",
 }: {
   checked: boolean;
   onCheckedChange: (value: boolean) => void;
+  label?: string;
 }) {
   const id = useId();
   return (
@@ -72,7 +83,7 @@ function OptOutRow({
         htmlFor={id}
         className="font-normal text-[12px] text-muted-foreground"
       >
-        Don't ask again about running processes
+        {label}
       </Label>
     </div>
   );
@@ -138,8 +149,13 @@ export function CloseDialogs({
 }: Props) {
   const [optOutTerminalClose, setOptOutTerminalClose] = useState(false);
   const [optOutAppClose, setOptOutAppClose] = useState(false);
+  const [stopHosted, setStopHosted] = useState(false);
+  const terminalHost = usePreferencesStore((s) => s.terminalHost);
   const appCloseCanOptOut =
     pendingAppClose !== null && canOptOutOfAppClosePrompt(pendingAppClose);
+  // "Quit and stop all terminals" (Decision 0.2) lives in the prompt that
+  // quitting already shows, rather than a second menu item.
+  const appCloseCanStopHosted = terminalHost && pendingAppClose?.busyTerminal;
 
   const confirmTerminalClose = () => {
     if (optOutTerminalClose) void persistOptOut();
@@ -155,13 +171,19 @@ export function CloseDialogs({
   // The pref write has to land before the window closes, or quitting drops it.
   const confirmAppClose = async () => {
     const optOut = appCloseCanOptOut && optOutAppClose;
+    const stop = appCloseCanStopHosted && stopHosted;
     setOptOutAppClose(false);
+    setStopHosted(false);
     if (optOut) await persistOptOut();
+    if (stop) {
+      await hostStopAll().catch(() => 0);
+    }
     onConfirmAppClose();
   };
 
   const cancelAppClose = () => {
     setOptOutAppClose(false);
+    setStopHosted(false);
     onCancelAppClose();
   };
 
@@ -290,9 +312,18 @@ export function CloseDialogs({
           <AlertDialogHeader>
             <AlertDialogTitle>Quit Terax?</AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingAppClose ? appCloseMessage(pendingAppClose) : ""}
+              {pendingAppClose
+                ? appCloseMessage(pendingAppClose, terminalHost)
+                : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {appCloseCanStopHosted ? (
+            <OptOutRow
+              checked={stopHosted}
+              onCheckedChange={setStopHosted}
+              label="Stop background terminals too"
+            />
+          ) : null}
           {appCloseCanOptOut ? (
             <OptOutRow
               checked={optOutAppClose}

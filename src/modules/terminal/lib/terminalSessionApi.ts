@@ -1,4 +1,8 @@
 import type { BlockMode } from "@/modules/terminal/block/lib/modeMachine";
+import type {
+  RowKeyCode,
+  StickyMods,
+} from "@/modules/terminal/ghostty/input/namedKey";
 import {
   clearGhosttySession,
   disposeGhosttySession,
@@ -13,6 +17,7 @@ import {
   hasGhosttySession,
   interruptGhosttySession,
   pasteIntoGhosttySession,
+  pressRowKeyInGhosttySession,
   scrollGhosttySessionToBottom,
   submitToGhosttySession,
   whenGhosttySessionReady,
@@ -44,6 +49,14 @@ export async function whenSessionReady(
 
 export function writeToSession(leafId: number, data: string): boolean {
   return writeToGhosttySession(leafId, data);
+}
+
+export function pressRowKey(
+  leafId: number,
+  code: RowKeyCode,
+  mods: StickyMods,
+): boolean {
+  return pressRowKeyInGhosttySession(leafId, code, mods);
 }
 
 export function submitToLeaf(leafId: number, text: string): void {

@@ -70,6 +70,7 @@ export function PaneTreeView(props: Props) {
           visible={tabVisible}
           focused={focused}
           initialCwd={node.cwd}
+          resume={node.resume}
           ptyId={node.ptyAttachment?.ptyId}
           blocks={blocks}
           shell={shell}

@@ -62,33 +62,75 @@ pub(super) fn spawn_on(
             blocks,
         })
         .map_err(|e| e.to_string())?;
-    let exit = Arc::new(Exit::default());
-    let terminal = Terminal { ws: ws.clone(), id };
     session::run(
         host,
         size,
-        Parts {
-            master: Box::new(Master {
-                terminal: terminal.clone(),
-                size: Mutex::new(size),
-            }),
-            child: Box::new(RemoteChild {
-                terminal: terminal.clone(),
-                exit: exit.clone(),
-            }),
-            reader: Box::new(Reader {
-                terminal: terminal.clone(),
-                events,
-                pending: Vec::new(),
-                at: 0,
-                exit,
-                server: server.as_str().to_string(),
-            }),
-            writer: Box::new(Writer(terminal)),
-            shell_program: program,
-            native: None,
-        },
+        None,
+        parts(ws, id, events, Vec::new(), size, server.as_str(), program, false),
     )
+}
+
+/// A session over a terminal on the local host: a shell the host already
+/// owns, joined from `after_seq` with `first` as the bytes before the live
+/// stream. Dropping it detaches (`PtyDetach`), never closes the shell.
+pub(crate) fn attach_host(
+    host: Host,
+    size: PtySize,
+    ws: Arc<RemoteWorkspace>,
+    id: PtyId,
+    events: Receiver<PtyEvent>,
+    first: Vec<u8>,
+) -> Result<Arc<Session>, String> {
+    session::run(
+        host,
+        size,
+        None,
+        parts(ws, id, events, first, size, "the terminal host", "a shell on the host".into(), true),
+    )
+}
+
+/// What a server-side terminal's session is made of: the same pieces for a
+/// server over SSH and for the local host. `detach` says what dropping the
+/// session does: close the terminal (a server's) or leave it running (the
+/// host's).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parts(
+    ws: Arc<RemoteWorkspace>,
+    id: PtyId,
+    events: Receiver<PtyEvent>,
+    first: Vec<u8>,
+    size: PtySize,
+    label: &str,
+    program: String,
+    detach: bool,
+) -> Parts {
+    let exit = Arc::new(Exit::default());
+    let terminal = Terminal { ws, id };
+    Parts {
+        master: Box::new(Master {
+            terminal: terminal.clone(),
+            size: Mutex::new(size),
+        }),
+        child: Box::new(RemoteChild {
+            terminal: terminal.clone(),
+            exit: exit.clone(),
+            detach,
+        }),
+        reader: Box::new(Reader {
+            terminal: terminal.clone(),
+            events,
+            pending: first,
+            at: 0,
+            exit,
+            server: label.to_string(),
+        }),
+        writer: Box::new(Writer(terminal)),
+        shell_program: program,
+        native: None,
+        // The two callers: a server's terminal (ours to close) and a host's
+        // (a shell that outlives this app, so letting go detaches).
+        hosted: detach,
+    }
 }
 
 /// One terminal on one connection.
@@ -245,7 +287,7 @@ impl MasterPty for Master {
 }
 
 #[derive(Debug)]
-struct Killer(Terminal);
+struct Killer(Terminal, bool);
 
 impl ChildKiller for Killer {
     fn kill(&mut self) -> io::Result<()> {
@@ -253,13 +295,15 @@ impl ChildKiller for Killer {
     }
 
     fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-        Box::new(Killer(self.0.clone()))
+        Box::new(Killer(self.0.clone(), self.1))
     }
 }
 
 struct RemoteChild {
     terminal: Terminal,
     exit: Arc<Exit>,
+    /// Leave the terminal running when this session goes away (the host's).
+    detach: bool,
 }
 
 impl fmt::Debug for RemoteChild {
@@ -274,7 +318,7 @@ impl ChildKiller for RemoteChild {
     }
 
     fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-        Box::new(Killer(self.terminal.clone()))
+        Box::new(Killer(self.terminal.clone(), self.detach))
     }
 }
 
@@ -301,7 +345,14 @@ impl Drop for RemoteChild {
     /// A session that never started its waiter must not leave the terminal
     /// running on the server.
     fn drop(&mut self) {
-        if self.exit.get().is_none() {
+        if self.exit.get().is_some() {
+            return;
+        }
+        if self.detach {
+            // The shell belongs to the host now: closing the app window, or
+            // the app, is a detach. Only closing the tab kills the shell.
+            let _ = self.terminal.ws.pty_detach(self.terminal.id);
+        } else {
             let _ = self.terminal.ws.pty_close(self.terminal.id);
         }
     }
@@ -316,7 +367,7 @@ pub(crate) mod probe {
 
     use super::*;
     use crate::modules::pty::hub::Hub;
-    use crate::modules::pty::session::testing::{host, Frontend};
+    use crate::modules::pty::session_tests::testing::{host, Frontend};
     use crate::modules::pty::wire::Ack;
 
     pub(crate) struct Probe {
@@ -430,8 +481,14 @@ pub(crate) mod probe {
 mod tests {
     use super::probe::Probe;
     use super::*;
+    use crate::modules::pty::hub::Hub;
+    use crate::modules::pty::replay::ReplayEvent;
+    use crate::modules::pty::session_tests::testing::host;
     use crate::modules::remote::testing::{connected, global_connector};
     use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+    use std::time::{Duration, Instant};
+    use terax_remote_protocol::message::{PtyEvent as WireEvent, PtySpec};
+    use terax_workspace_core::host::HostWorkspace;
     use terax_workspace_core::workspace::Workspace;
 
     #[cfg(windows)]
@@ -530,5 +587,325 @@ mod tests {
         );
         // The connection is untouched.
         assert!(server.ws.metadata(&server.root).is_ok());
+    }
+
+    /// The real agent in host mode, served in-process over pipes: the same
+    /// code `terax-agent host` runs, with no socket and no second process.
+    #[cfg(unix)]
+    fn hosted() -> Arc<RemoteWorkspace> {
+        let (client_read, agent_write) = std::io::pipe().unwrap();
+        let (agent_read, client_write) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let workspace: Arc<dyn Workspace> = Arc::new(HostWorkspace::new(WorkspaceEnv::Local));
+            let _ = terax_agent::serve::serve(
+                agent_read,
+                agent_write,
+                workspace,
+                terax_agent::serve::Options {
+                    version: "test".into(),
+                    workers: 2,
+                    home: None,
+                    host_mode: true,
+                },
+            );
+        });
+        Arc::new(
+            RemoteWorkspace::connect(
+                client_read,
+                client_write,
+                WorkspaceEnv::Local,
+                vec!["/".into()],
+                terax_remote_protocol::client::Options::default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn open_in_host(ws: &Arc<RemoteWorkspace>, command: &str) -> PtyId {
+        let (id, _program, _events) = ws
+            .pty_open(PtySpec {
+                cwd: Some("/".into()),
+                cols: 80,
+                rows: 24,
+                command: Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    command.into(),
+                ]),
+                env: Vec::new(),
+                blocks: false,
+            })
+            .unwrap();
+        id
+    }
+
+    /// The bytes the host retains for `id`, once it has any (the reader and
+    /// the open are not ordered with each other).
+    #[cfg(unix)]
+    fn wait_for_snapshot(ws: &Arc<RemoteWorkspace>, id: PtyId) -> Vec<u8> {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let snapshot = ws.pty_attach(id, 0).unwrap();
+            let bytes: Vec<u8> = snapshot
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    WireEvent::Output { bytes } => Some(bytes.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<Vec<u8>>>()
+                .concat();
+            if !bytes.is_empty() {
+                return bytes;
+            }
+            assert!(
+                Instant::now() < until,
+                "the host never recorded the shell's output"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Joins a shell the host holds, the way `hosted::attach` does at boot:
+    /// its replay first, then the live stream. No resume line: the shell is
+    /// the same process it always was.
+    #[cfg(unix)]
+    fn attach(ws: &Arc<RemoteWorkspace>, id: PtyId, hub: &Hub) -> Arc<Session> {
+        let (host, _reaped) = host(crate::modules::pty::hosted::app_id(id).unwrap(), hub);
+        let events = ws.pty_attach_events(id).unwrap();
+        let snapshot = ws.pty_attach(id, 0).unwrap();
+        let first: Vec<u8> = snapshot
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                WireEvent::Output { bytes } => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect::<Vec<Vec<u8>>>()
+            .concat();
+        let _ = ws.pty_credit(id, first.len() as u64);
+        let size = PtySize {
+            cols: snapshot.cols,
+            rows: snapshot.rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        attach_host(host, size, ws.clone(), id, events, first).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn wait_for_exit(ws: &Arc<RemoteWorkspace>, id: PtyId) {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let exited = ws
+                .host_list()
+                .unwrap()
+                .iter()
+                .find(|shell| shell.id == id)
+                .is_none_or(|shell| shell.exit.is_some());
+            if exited {
+                return;
+            }
+            assert!(Instant::now() < until, "terminal {id} never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_attached_hosted_shell_replays_through_the_apps_session() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "printf 'hello-from-host\\n'; sleep 30");
+        let first = wait_for_snapshot(&ws, id);
+        assert!(String::from_utf8_lossy(&first).contains("hello-from-host"));
+
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+        assert!(!session.is_detached());
+        // The reader thread (not this one) moves the replay into the app's log.
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut text = String::new();
+        while !text.contains("hello-from-host") {
+            text = session
+                .replay_snapshot()
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    ReplayEvent::Output { bytes } => {
+                        Some(String::from_utf8_lossy(bytes).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                Instant::now() < until,
+                "the app's log begins with the host's replay: {text:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.end().unwrap();
+        session::drop_session(session);
+        wait_for_exit(&ws, id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_lets_a_hosted_shell_run_on() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "sleep 30");
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+        assert!(session.is_hosted(), "a host's shell outlives the app");
+
+        // What `detach_every_shell` does on `RunEvent::Exit`.
+        session.detach();
+        session.end().unwrap();
+        session::drop_session(session);
+
+        let shells = ws.host_list().unwrap();
+        let shell = shells
+            .iter()
+            .find(|shell| shell.id == id)
+            .expect("the host still holds the shell after the app quit");
+        assert!(
+            shell.exit.is_none(),
+            "quitting must not end a shell the host owns"
+        );
+        ws.pty_close(id).unwrap();
+        wait_for_exit(&ws, id);
+    }
+
+    /// Closing main's window runs its `Destroyed` hook before `RunEvent::Exit`
+    /// gets a turn: the hook reaps the label's shells as an app shutdown. That
+    /// must let go of a hosted shell, not end it, or quitting never reaches
+    /// `detach_every_shell` with a shell left to detach.
+    #[cfg(unix)]
+    #[test]
+    fn closing_mains_window_detaches_a_hosted_shell_instead_of_ending_it() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "sleep 30");
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+        let state = crate::modules::pty::PtyState::default();
+        let pty_id = crate::modules::pty::hosted::app_id(id).unwrap();
+        assert!(state.insert_new(pty_id, session.clone()).is_ok());
+
+        // What `lib.rs` does on `WindowEvent::Destroyed` for "main".
+        crate::modules::pty::cleanup_webview(
+            &state,
+            "main",
+            crate::modules::pty::CleanupReason::AppShutdown,
+        );
+
+        assert!(
+            state.sessions.read().unwrap().is_empty(),
+            "the app let go of the shell"
+        );
+        assert!(
+            session.is_detached(),
+            "quitting lets go; it does not end the host's shell"
+        );
+        let shell = ws
+            .host_list()
+            .unwrap()
+            .into_iter()
+            .find(|shell| shell.id == id)
+            .expect("the host still holds the shell after main closed");
+        assert!(
+            shell.exit.is_none(),
+            "closing main must not end a shell the host owns"
+        );
+
+        ws.pty_close(id).unwrap();
+        wait_for_exit(&ws, id);
+    }
+
+    /// The live-check scenario: terminals opened in-process before the host
+    /// was turned on (ids 1..) must not be overwritten by the host's own ids
+    /// (also minted from 1). Both answer `pty_write`, the in-process one is
+    /// still registered afterwards, and the hosted id is above 2^31.
+    #[cfg(unix)]
+    #[test]
+    fn a_hosted_terminal_never_takes_an_in_process_terminals_id() {
+        let ws = hosted();
+        let state = Arc::new(crate::modules::pty::PtyState::default());
+        // In-process terminal id 1 (the pre-host one in the journal).
+        let local = crate::modules::pty::tests::open_in_pane_for_test(&state, 1, "main", None);
+        // The host's first shell: wire id 1, but keyed at 2^30 and up in the app.
+        let wire = open_in_host(&ws, "sleep 30");
+        let app_id = crate::modules::pty::hosted::app_id(wire).unwrap();
+        assert!(app_id >= 1 << 30, "hosted id lives in its own range: {app_id}");
+        let hub = Hub::new();
+        let remote_session = attach(&ws, wire, &hub);
+        assert!(state.insert_new(app_id, remote_session.clone()).is_ok());
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &local),
+            "the in-process terminal still owns id 1"
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&app_id));
+        // Both answer a write, the way `pty_write` drives them.
+        for session in [&local, &remote_session] {
+            tauri::async_runtime::block_on(session.write(b"echo ok\n".to_vec())).unwrap();
+        }
+        local.end().unwrap();
+        session::drop_session(local);
+        remote_session.end().unwrap();
+        session::drop_session(remote_session);
+        wait_for_exit(&ws, wire);
+    }
+
+    /// An id below the hosted range is not a host shell: `hosted::attach`
+    /// refuses it without touching the in-process terminal that owns it.
+    #[cfg(unix)]
+    #[test]
+    fn attach_never_binds_an_in_process_id() {
+        let state = Arc::new(crate::modules::pty::PtyState::default());
+        let local = crate::modules::pty::tests::open_in_pane_for_test(&state, 1, "main", None);
+        let refused = crate::modules::pty::hosted::attach(&state, "main", 1);
+        assert!(refused.is_err(), "an in-process id names no host shell");
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &local),
+            "the in-process terminal is untouched"
+        );
+        local.end().unwrap();
+        session::drop_session(local);
+    }
+
+    /// Viewing a hosted terminal this app already shows again is a no-op:
+    /// the session under its app id is the one it stays.
+    #[cfg(unix)]
+    #[test]
+    fn attach_of_an_attached_hosted_id_is_a_no_op() {
+        let ws = hosted();
+        let state = Arc::new(crate::modules::pty::PtyState::default());
+        let wire = open_in_host(&ws, "sleep 30");
+        let app_id = crate::modules::pty::hosted::app_id(wire).unwrap();
+        let hub = Hub::new();
+        let remote_session = attach(&ws, wire, &hub);
+        assert!(state.insert_new(app_id, remote_session.clone()).is_ok());
+        let joined = crate::modules::pty::hosted::attach(&state, "main", app_id);
+        assert!(joined.is_ok(), "already showing it: {joined:?}");
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&app_id], &remote_session),
+            "the same session stays registered under the app id"
+        );
+        remote_session.end().unwrap();
+        session::drop_session(remote_session);
+        wait_for_exit(&ws, wire);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_hosted_tab_ends_its_shell() {
+        let ws = hosted();
+        let id = open_in_host(&ws, "sleep 30");
+        let hub = Hub::new();
+        let session = attach(&ws, id, &hub);
+
+        // What `close_session` does for a closed tab: end it, do not detach.
+        session.end().unwrap();
+        session::drop_session(session);
+        wait_for_exit(&ws, id);
     }
 }

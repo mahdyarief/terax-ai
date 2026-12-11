@@ -179,6 +179,13 @@ export type Preferences = {
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
   terminalCursorStyle: TerminalCursorStyle;
+  /** Relaunch a pane's agent with its conversation id after a restart. */
+  terminalResumeAgents: boolean;
+  /**
+   * Terminals belong to the background host, so they outlive a restart of
+   * the app. Off by default; the in-process engine is always the fallback.
+   */
+  terminalHost: boolean;
   terminalFontFamily: string;
   terminalFontWeight: string;
   terminalShell: string;
@@ -282,6 +289,8 @@ const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_CURSOR_STYLE = "terminalCursorStyle";
+const KEY_TERMINAL_RESUME_AGENTS = "terminalResumeAgents";
+const KEY_TERMINAL_HOST = "terminalHost";
 const KEY_TERMINAL_FONT_FAMILY = "terminalFontFamily";
 const KEY_TERMINAL_FONT_WEIGHT = "terminalFontWeight";
 const KEY_TERMINAL_SHELL = "terminalShell";
@@ -389,6 +398,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalScreenReader: false,
   terminalCursorBlink: false,
   terminalCursorStyle: "bar",
+  terminalResumeAgents: true,
+  terminalHost: false,
   terminalFontFamily: "",
   terminalFontWeight: "normal",
   terminalShell: "",
@@ -577,6 +588,11 @@ export async function loadPreferences(): Promise<Preferences> {
     terminalCursorStyle: coerceTerminalCursorStyle(
       get<unknown>(KEY_TERMINAL_CURSOR_STYLE),
     ),
+    terminalResumeAgents:
+      get<boolean>(KEY_TERMINAL_RESUME_AGENTS) ??
+      DEFAULT_PREFERENCES.terminalResumeAgents,
+    terminalHost:
+      get<boolean>(KEY_TERMINAL_HOST) ?? DEFAULT_PREFERENCES.terminalHost,
     terminalFontFamily:
       get<string>(KEY_TERMINAL_FONT_FAMILY) ??
       DEFAULT_PREFERENCES.terminalFontFamily,
@@ -905,6 +921,14 @@ export async function setTerminalScreenReader(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_SCREEN_READER, value);
 }
 
+export async function setTerminalResumeAgents(value: boolean): Promise<void> {
+  await writePref(KEY_TERMINAL_RESUME_AGENTS, value);
+}
+
+export async function setTerminalHost(value: boolean): Promise<void> {
+  await writePref(KEY_TERMINAL_HOST, value);
+}
+
 export async function setTerminalCursorBlink(value: boolean): Promise<void> {
   await writePref(KEY_TERMINAL_CURSOR_BLINK, value);
 }
@@ -1114,6 +1138,8 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_CURSOR_STYLE]: "terminalCursorStyle",
+    [KEY_TERMINAL_RESUME_AGENTS]: "terminalResumeAgents",
+    [KEY_TERMINAL_HOST]: "terminalHost",
     [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
     [KEY_TERMINAL_FONT_WEIGHT]: "terminalFontWeight",
     [KEY_TERMINAL_SHELL]: "terminalShell",

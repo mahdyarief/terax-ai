@@ -96,6 +96,7 @@ impl Connector for InProcess {
                     version: "test".into(),
                     workers: 2,
                     home: None,
+                    host_mode: false,
                 },
             );
         });

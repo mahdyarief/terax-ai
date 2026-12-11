@@ -1,24 +1,24 @@
-pub(crate) mod agent_detect;
-mod attachment;
-mod da_filter;
-pub(crate) mod facts;
-mod foreground;
+// The engine lives in `terax-pty-core`; the names it had here still resolve.
+pub(crate) use terax_pty_core::{
+    agent_detect, attachment, facts, foreground, output, presentation, queue, replay, session,
+    shell_init, sink, terminal_colors, wake,
+};
+
 mod gate;
+pub mod host_install;
+#[cfg(unix)]
+pub(crate) mod hosted;
+#[cfg(not(unix))]
+#[path = "hosted_unsupported.rs"]
+pub(crate) mod hosted;
+pub(crate) mod hosted_ids;
 mod view;
 pub(crate) mod hub;
-mod output;
 pub mod paste_image;
-mod presentation;
 pub(crate) mod protocol;
-mod queue;
 pub(crate) mod remote;
-mod replay;
-mod session;
-pub(crate) mod shell_init;
-mod terminal_colors;
-#[cfg(unix)]
-mod unix_reader;
-mod wake;
+#[cfg(test)]
+mod session_tests;
 mod wire;
 
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ use serde::Serialize;
 use std::thread;
 
 use portable_pty::PtySize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::modules::control::ControlState;
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
@@ -109,9 +109,11 @@ pub struct PtyState {
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
     next_token: AtomicU64,
-    /// Unique per process: PTY ids restart at 1 on every launch, so a saved
+    /// Unique per PTY set: ids restart at 1 on every launch, so a saved
     /// layout may only reclaim a shell when its recorded instance matches.
-    instance_id: u64,
+    /// With `terminal.host` on it is the host's instance, which outlives the
+    /// app; otherwise it is this process's.
+    instance_id: std::sync::RwLock<String>,
     /// Bumped when a shell's title, cwd or agent state changes, so the
     /// monitor's tab list can follow without a window publishing it.
     facts: tokio::sync::watch::Sender<u64>,
@@ -128,7 +130,7 @@ impl Default for PtyState {
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU32::new(1),
             next_token: AtomicU64::new(1),
-            instance_id: random_instance_id(),
+            instance_id: std::sync::RwLock::new(random_instance_id().to_string()),
             facts,
             _facts_keepalive: facts_keepalive,
             hub: Hub::new(),
@@ -158,9 +160,37 @@ fn random_instance_id() -> u64 {
 }
 
 impl PtyState {
-    /// This run's PTY id space, as layouts record it (`ptyInstance`).
+    /// The PTY id space layouts record (`ptyInstance`): this run's, or the
+    /// host's once hosted terminals are on.
     pub(crate) fn instance(&self) -> String {
-        self.instance_id.to_string()
+        self.instance_id.read().unwrap().clone()
+    }
+
+    /// Adopts the host's instance id, so leaves saved under it view their
+    /// shells after a restart instead of spawning new ones (Task 5.2). The
+    /// host mints a new id when it restarts, so this is called each time the
+    /// app connects to it.
+    pub(crate) fn adopt_host_instance(&self, instance: String) {
+        *self.instance_id.write().unwrap() = instance;
+    }
+
+    /// Puts a live session in the registry, refusing an id another session
+    /// already holds: a silent overwrite would drop the live session and its
+    /// waiter's reap would then remove the newcomer from under its pane.
+    /// On refusal the session comes back, so the caller can end it: it is
+    /// already running and tracked by nothing.
+    pub(super) fn insert_new(
+        &self,
+        id: u32,
+        session: Arc<Session>,
+    ) -> Result<(), (String, Arc<Session>)> {
+        let mut sessions = self.sessions.write().unwrap();
+        if sessions.contains_key(&id) {
+            log::warn!("pty id {id} is already in use; keeping the live session");
+            return Err((format!("terminal id {id} is already in use"), session));
+        }
+        sessions.insert(id, session);
+        Ok(())
     }
 
     /// Removes a session from the registry and from the hub's delivery set.
@@ -170,6 +200,28 @@ impl PtyState {
             self.hub.submit(Command::Unregister { id });
             // A shell that came or went changes the monitor's list too, so the
             // same watch that reports facts also reports the set of shells.
+            self.note_facts_changed();
+        }
+        session
+    }
+
+    /// What `take` does when a session is reaped: only the session that
+    /// itself finished leaves the registry. A refused newcomer under a
+    /// colliding id is tracked by nothing, so its reap names the id while
+    /// the live occupant has not finished -- taking it would remove the
+    /// occupant `insert_new` meant to keep.
+    pub(super) fn take_finished(&self, id: u32) -> Option<Arc<Session>> {
+        let mut sessions = self.sessions.write().unwrap();
+        let finished = sessions
+            .get(&id)
+            .is_some_and(|session| session.finished.load(Ordering::Acquire));
+        if !finished {
+            return None;
+        }
+        let session = sessions.remove(&id);
+        drop(sessions);
+        if session.is_some() {
+            self.hub.submit(Command::Unregister { id });
             self.note_facts_changed();
         }
         session
@@ -278,9 +330,41 @@ pub fn cleanup_webview(state: &PtyState, label: &str, reason: CleanupReason) -> 
                 label: Arc::from(label),
                 keep: Vec::new(),
             });
-            close_shells_of(state, label)
+            // Closing main destroys its window before `RunEvent::Exit` runs,
+            // so this is the quit path too: a hosted shell is let go here.
+            detach_shells_of(state, label)
         }
     }
+}
+
+/// Lets go of every shell without ending it (Terax is quitting, and the
+/// shells belong to the terminal host). Closing the tab still ends a shell;
+/// quitting detaches.
+pub fn detach_every_shell(state: &PtyState) -> usize {
+    detach_shells_where(state, |_| true)
+}
+
+/// The quit path of one window: every shell it holds is let go. `main`'s
+/// window is destroyed (and its shells reaped) before `RunEvent::Exit`, so
+/// this runs on both quit paths and must match `detach_every_shell`.
+fn detach_shells_of(state: &PtyState, label: &str) -> usize {
+    detach_shells_where(state, |host| host == label)
+}
+
+fn detach_shells_where(state: &PtyState, matches: impl Fn(&str) -> bool) -> usize {
+    let owned = take_shells_where(state, matches);
+    let count = owned.len();
+    for (id, session) in owned {
+        state.hub.submit(Command::Unregister { id });
+        // A host's shell outlives this app, so dropping its view detaches.
+        // An in-process or server terminal is still ours to end: a host that
+        // failed to start leaves those, and quitting must not orphan them.
+        if session.is_hosted() {
+            session.detach();
+        }
+        reap(id, session, "app exit (detached)");
+    }
+    count
 }
 
 /// Ends every shell, whichever window holds it (Terax is quitting).
@@ -294,31 +378,32 @@ pub fn close_every_shell(state: &PtyState) -> usize {
     count
 }
 
-/// Ends every shell `label` holds (Terax quitting).
-pub(crate) fn close_shells_of(state: &PtyState, label: &str) -> usize {
-    close_shells_where(state, |host| host == label)
-}
-
 /// Ends every shell whose window label matches: a revoked device on a
 /// headless host, where nobody at the machine could close them.
 pub(crate) fn close_shells_where(state: &PtyState, matches: impl Fn(&str) -> bool) -> usize {
-    let owned: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = state.sessions.write().unwrap();
-        let ids: Vec<u32> = sessions
-            .iter()
-            .filter(|(_, session)| matches(&session.host()))
-            .map(|(id, _)| *id)
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
-            .collect()
-    };
+    let owned = take_shells_where(state, matches);
     let count = owned.len();
     for (id, session) in owned {
         state.hub.submit(Command::Unregister { id });
         reap(id, session, "close shells of a label");
     }
     count
+}
+
+/// Removes every session whose window label matches, for its caller to reap.
+fn take_shells_where(
+    state: &PtyState,
+    matches: impl Fn(&str) -> bool,
+) -> Vec<(u32, Arc<Session>)> {
+    let mut sessions = state.sessions.write().unwrap();
+    let ids: Vec<u32> = sessions
+        .iter()
+        .filter(|(_, session)| matches(&session.host()))
+        .map(|(id, _)| *id)
+        .collect();
+    ids.into_iter()
+        .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
+        .collect()
 }
 
 fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
@@ -334,7 +419,7 @@ fn check_presentation_batch(ids: &[u32]) -> Result<(), String> {
 /// thread (`ClosePseudoConsole` can block until conhost drains).
 fn reap(id: u32, session: Arc<Session>, reason: &str) {
     session.close_output();
-    if let Err(e) = session.killer.lock().unwrap().kill() {
+    if let Err(e) = session.end() {
         // Non-fatal: the child may already have exited on its own (e.g. the
         // user ran `exit`). Log so this isn't invisible during debugging.
         log::debug!("pty {reason}: kill id={id} returned {e}");
@@ -358,6 +443,48 @@ pub struct PtyOpenResult {
     pub token: String,
 }
 
+/// The app's side of a terminal: the engine's reports become window events,
+/// and a session that ended is handed back to `PtyState`.
+pub(super) struct AppEvents(pub(super) tauri::AppHandle);
+
+impl session::PtyEvents for AppEvents {
+    fn signal(&self, signal: agent_detect::AgentSignal) {
+        let _ = self.0.emit(session::AGENT_EVENT, signal);
+    }
+
+    fn notify(&self, event: agent_detect::TerminalNotificationEvent) {
+        let _ = self.0.emit(session::NOTIFICATION_EVENT, event);
+    }
+
+    fn facts_changed(&self) {
+        if let Some(state) = self.0.try_state::<PtyState>() {
+            state.note_facts_changed();
+        }
+    }
+
+    fn reaped(&self, id: u32) {
+        if let Some(state) = self.0.try_state::<PtyState>() {
+            if let Some(session) = state.take_finished(id) {
+                session::drop_session(session);
+            }
+        }
+    }
+
+    fn agent_exited(&self, id: u32) {
+        use crate::modules::agent_events::AgentHost;
+        crate::modules::agent_events::TauriAgentHost(&self.0).forget_session(id);
+    }
+}
+
+/// The agent conversation a restored pane resumes: its agent, and the session
+/// id that agent's CLI reopens.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRequest {
+    agent: String,
+    session_id: String,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn pty_open(
@@ -374,6 +501,7 @@ pub async fn pty_open(
     pane_id: Option<u32>,
     presentation: Option<PresentationClass>,
     colors: Option<TerminalColors>,
+    resume: Option<ResumeRequest>,
 ) -> Result<PtyOpenResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
@@ -384,13 +512,73 @@ pub async fn pty_open(
     } else {
         pane_id.and_then(|pane_id| control.shell_env(pane_id))
     };
+    // With `terminal.host` on, a local terminal is the host's: it survives
+    // this app. A host that cannot be reached says so once and falls back to
+    // the in-process engine below -- the user never loses a terminal.
+    if hosted::enabled() && matches!(workspace, WorkspaceEnv::Local) {
+        let label = webview.label().to_string();
+        let app_for_host = app.clone();
+        let hosted_workspace = workspace.clone();
+        let hosted_cwd = cwd.clone();
+        let hosted_control = control_env.clone();
+        // The hosted path builds the resume line itself, once the host has
+        // minted the id the leaf is recorded under.
+        let hosted_resume = resume.as_ref().and_then(|request| {
+            let agent = terax_control_protocol::hook::AgentName::parse(&request.agent)?;
+            crate::modules::agent_resume::resume_line(agent, &request.session_id)
+        });
+        let opened = tauri::async_runtime::spawn_blocking(move || {
+            let state = app_for_host.state::<PtyState>();
+            let control = app_for_host.state::<ControlState>();
+            let registry = app_for_host.state::<WorkspaceRegistry>();
+            let cwd = user_spawn_cwd_or_home(&registry, hosted_cwd.as_deref(), &hosted_workspace);
+            hosted::open(hosted::Open {
+                state: &state,
+                control: &control,
+                app: &app_for_host,
+                label: &label,
+                cols,
+                rows,
+                cwd,
+                blocks,
+                pane_id,
+                class: presentation.unwrap_or_default(),
+                colors,
+                control_env: hosted_control,
+                resume: hosted_resume,
+            })
+        })
+        .await;
+        match opened {
+            Ok(Ok(result)) => return Ok(result),
+            Ok(Err(reason)) => hosted::note_once(&reason),
+            Err(error) => hosted::note_once(&format!("the host task failed: {error}")),
+        }
+    }
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    // A restored pane types its resume line after the shell's first prompt,
+    // and the store forgets the session once that line is in.
+    let resume = resume.and_then(|resume| {
+        let agent = terax_control_protocol::hook::AgentName::parse(&resume.agent)?;
+        let line = crate::modules::agent_resume::resume_line(agent, &resume.session_id)?;
+        let instance = state.instance();
+        let clear_app = app.clone();
+        Some(session::ResumeLine {
+            line,
+            written: std::sync::Arc::new(move || {
+                if let Some(store) = clear_app.try_state::<crate::modules::spaces::SpacesStore>() {
+                    store.set_leaf_session(id, &instance, None);
+                }
+            }),
+        })
+    });
     let token = state.next_token.fetch_add(1, Ordering::Relaxed);
     let credential = control_env.clone();
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
     let control_app = app.clone();
+    let events: Arc<dyn session::PtyEvents> = Arc::new(AppEvents(app.clone()));
     let owner: Arc<str> = Arc::from(webview.label());
-    let hub = state.hub.clone();
+    let sink: Arc<dyn sink::PtySink> = Arc::new(state.hub.clone());
     let class = presentation.unwrap_or_default();
     let session = tauri::async_runtime::spawn_blocking(move || {
         // Authorizing the directory canonicalizes it, which touches the disk
@@ -405,12 +593,22 @@ pub async fn pty_open(
         } else {
             user_spawn_cwd_or_home(&registry, cwd.as_deref(), &workspace)
         };
+        if let WorkspaceEnv::Ssh { host: server } = &workspace {
+            let size = PtySize {
+                cols,
+                rows,
+                pixel_width: 0,
+                pixel_height: 0,
+            };
+            let host = session::Host::new(id, token, events, owner, sink, class, pane_id, colors);
+            return remote::spawn(host, size, server, cwd, blocks);
+        }
         session::spawn(
             id,
             token,
-            app,
+            events,
             owner,
-            hub,
+            sink,
             class,
             cols,
             rows,
@@ -421,6 +619,7 @@ pub async fn pty_open(
             control_env,
             colors,
             pane_id,
+            resume,
         )
     })
     .await
@@ -433,7 +632,12 @@ pub async fn pty_open(
         e
     })?;
     let attachment_token = session.attachment_token().to_string();
-    state.sessions.write().unwrap().insert(id, session);
+    if let Err((error, session)) = state.insert_new(id, session) {
+        log::warn!("pty_open: {error}");
+        let _ = session.end();
+        session::drop_session(session);
+        return Err(error);
+    }
     state.note_facts_changed();
     if let Some(env) = credential {
         control.activate_shell(
@@ -756,6 +960,38 @@ pub(crate) async fn view_ptys(
     ids: &[u32],
 ) -> Result<Vec<PtyReplayPayload>, String> {
     let label: Arc<str> = Arc::from(label);
+    // A saved leaf whose shell the host still holds is joined here, from its
+    // replay log (Task 5.2). Nothing is spawned for it and nothing is resumed.
+    // Only a missing id in the hosted range can be such a leaf: a missing id
+    // below the base is simply gone (its shell ended, or it was saved before
+    // hosted ids lived at 1 << 30 and up and was never released), and the
+    // "no terminal" error below lets the pane start a new shell. The ids are
+    // bound exactly as given; the frontend keeps the id it saved.
+    //
+    // (The hosted joins above stay inert on a build with no host: `enabled()`
+    // is false there, so `missing` stays empty and nothing is joined.)
+    if hosted::enabled() {
+        let missing: Vec<u32> = {
+            let sessions = state.sessions.read().unwrap();
+            ids.iter()
+                .copied()
+                .filter(|id| !sessions.contains_key(id) && hosted::wire_id(*id).is_some())
+                .collect()
+        };
+        if !missing.is_empty() {
+            // A saved id the host no longer holds is gone, like an exited
+            // shell: it falls through to "no terminal" below and the pane
+            // starts a fresh one, instead of failing the view for good.
+            let open: Vec<_> = hosted::list()
+                .into_iter()
+                .filter(|shell| shell.exit.is_none())
+                .map(|shell| shell.id)
+                .collect();
+            for id in hosted::attachable(&missing, &open) {
+                hosted::attach(state, label.as_ref(), id)?;
+            }
+        }
+    }
     // All or nothing: every terminal must exist before any is rebound.
     {
         let sessions = state.sessions.read().unwrap();
@@ -932,34 +1168,51 @@ mod tests {
         open_in_pane(state, id, owner, None)
     }
 
+    pub(super) fn open_in_pane_for_test(
+        state: &Arc<PtyState>,
+        id: u32,
+        owner: &str,
+        pane_id: Option<u32>,
+    ) -> Arc<Session> {
+        open_in_pane(state, id, owner, pane_id)
+    }
+
+    /// What the app's own events would do, without a Tauri handle.
+    struct StateEvents(Arc<PtyState>);
+
+    impl session::PtyEvents for StateEvents {
+        fn signal(&self, _: agent_detect::AgentSignal) {}
+
+        fn notify(&self, _: agent_detect::TerminalNotificationEvent) {}
+
+        fn facts_changed(&self) {
+            self.0.note_facts_changed();
+        }
+
+        fn reaped(&self, id: u32) {
+            if let Some(session) = self.0.take_finished(id) {
+                session::drop_session(session);
+            }
+        }
+    }
+
     fn open_in_pane(
         state: &Arc<PtyState>,
         id: u32,
         owner: &str,
         pane_id: Option<u32>,
     ) -> Arc<Session> {
-        let reaper = state.clone();
         let session = spawn_with(
             Host {
                 id,
                 token: id as u64,
                 owner: Arc::from(owner),
-                hub: state.hub.clone(),
+                sink: Arc::new(state.hub.clone()),
                 class: PresentationClass::Hidden,
-                signal: Arc::new(|_| {}),
-                notify: Arc::new(|_| {}),
+                events: Arc::new(StateEvents(state.clone())),
                 pane_id,
                 link: agent_detect::AgentLink::new(),
                 facts: std::sync::Arc::new(super::facts::TerminalFacts::default()),
-                facts_changed: {
-                    let state = state.clone();
-                    std::sync::Arc::new(move || state.note_facts_changed())
-                },
-                reap: Box::new(move || {
-                    if let Some(session) = reaper.take(id) {
-                        session::drop_session(session);
-                    }
-                }),
                 colors: None,
             },
             PtySize::default(),
@@ -975,12 +1228,75 @@ mod tests {
         session
     }
 
+    #[test]
+    fn insert_new_refuses_an_occupied_id_and_keeps_the_live_session() {
+        let state = Arc::new(PtyState::default());
+        let first = open(&state, 1, "main");
+        // A second session under the first's id, refused by `insert_new`.
+        // Its host id is 1 as well, so when its shell ends its waiter reaps
+        // id 1 -- the id the occupant still owns.
+        let second = spawn_with(
+            Host {
+                id: 1,
+                token: 3,
+                owner: Arc::from("main"),
+                sink: Arc::new(state.hub.clone()),
+                class: PresentationClass::Hidden,
+                events: Arc::new(StateEvents(state.clone())),
+                pane_id: None,
+                link: agent_detect::AgentLink::new(),
+                facts: std::sync::Arc::new(super::facts::TerminalFacts::default()),
+                colors: None,
+            },
+            PtySize::default(),
+            || {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.arg("-c");
+                command.arg("sleep 30");
+                Ok(command)
+            },
+        )
+        .unwrap();
+        assert!(state.insert_new(1, second.clone()).is_err());
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &first),
+            "the live session is still the one under that id"
+        );
+        // Ending the refused newcomer's shell makes its waiter reap id 1.
+        // That reap must not take the occupant `insert_new` kept: the
+        // occupant has not finished, so `take_finished` leaves it alone.
+        // `close_output` releases the waiter's exit-drain wait, the way
+        // dropping the session in `pty_open` would.
+        second.end().unwrap();
+        second.close_output();
+        wait_for("the newcomer's reap", || second.finished.load(Ordering::Acquire));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &first),
+            "the live session is still registered after the newcomer's reap"
+        );
+        first.end().unwrap();
+        session::drop_session(second);
+        session::drop_session(first);
+    }
+
     fn wait_for(what: &str, condition: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !condition() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Task 5.2: with hosted terminals on, layouts record the host's id space,
+    /// so a leaf saved before the app restarted still names its shell.
+    #[test]
+    fn the_app_takes_the_hosts_instance_so_saved_leaves_match_it() {
+        let state = PtyState::default();
+        let own = state.instance();
+        state.adopt_host_instance("host-run-7".into());
+        assert_eq!(state.instance(), "host-run-7");
+        assert_ne!(own, "host-run-7", "a run of this process was not the host's");
     }
 
     #[test]
@@ -1067,7 +1383,11 @@ mod tests {
         let state = Arc::new(PtyState::default());
         let _relay = open(&state, 1, "remote-dev-a");
         let _other = open(&state, 2, "main");
-        assert_eq!(close_shells_of(&state, "remote-dev-a"), 1);
+        // What a headless revoke does (`web_remote/app/sessions.rs`).
+        assert_eq!(
+            close_shells_where(&state, |host| host == "remote-dev-a"),
+            1
+        );
         wait_for("the relay's shell to go", || {
             !state.sessions.read().unwrap().contains_key(&1)
         });

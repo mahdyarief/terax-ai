@@ -1184,6 +1184,7 @@ mod tests {
                 space_id: Some("default".into()),
                 workspace: None,
                 space_name: None,
+                space_color: None,
                 cwd: None,
                 mode: Some("terminal".into()),
                 panes: vec![crate::modules::web_remote::tabs::RemotePane {
@@ -1592,6 +1593,7 @@ mod tests {
                 space_id: Some("default".into()),
                 workspace: None,
                 space_name: None,
+                space_color: None,
                 cwd: None,
                 mode: Some("terminal".into()),
                 panes: Vec::new(),

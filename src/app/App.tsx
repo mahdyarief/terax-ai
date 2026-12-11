@@ -12,6 +12,7 @@ import { isRemoteRuntime, remoteSessionInfo } from "@/lib/remoteRuntime";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { useNarrowViewport } from "@/lib/useNarrowViewport";
 import { TerminalKeyBar } from "@/modules/terminal/TerminalKeyBar";
+import { HostBridge } from "@/modules/terminal/lib/HostBridge";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
@@ -2393,6 +2394,7 @@ export default function App() {
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
+        <HostBridge />
         {BenchBridge && (
           <Suspense fallback={null}>
             <BenchBridge

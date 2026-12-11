@@ -37,9 +37,14 @@ import {
 import { isAgentActivePty } from "../lib/agentActivity";
 import { pasteClipboardImage } from "../lib/pasteImage";
 import { dialectForLeaf } from "../lib/useTerminalFileDrop";
+import type { AgentSessionRef } from "../lib/panes";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
 import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyView";
 import { viewPty } from "../lib/ptyView";
+import {
+  MOUSE_TRACKING_OFF,
+  mouseLeftOnAtPrompt,
+} from "../lib/promptMouseReset";
 import { afterStartFailure, shellToView } from "./viewRetry";
 import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
@@ -59,7 +64,12 @@ import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import { GhosttyInputController } from "./input/GhosttyInputController";
 import { DevServerUrlScanner, useDevServerStore } from "../lib/devServers";
 import { notifyPtyChange, subscribePtyChanges } from "../lib/ptyChanges";
-import { applyStickyCtrl } from "../lib/stickyCtrl";
+import { applyLatchedMods } from "../lib/stickyMods";
+import {
+  encodeRowKey,
+  type RowKeyCode,
+  type StickyMods,
+} from "./input/namedKey";
 import { useTerminalProgressStore } from "../lib/terminalProgress";
 import {
   encodeTerminalSubmission,
@@ -115,6 +125,8 @@ type GhosttySession = {
   readonly leafId: number;
   readonly backend: GhosttyBackend;
   initialCwd: string | undefined;
+  /** The agent conversation the next spawn resumes; dropped once used. */
+  resume: AgentSessionRef | undefined;
   /** The tab's own shell, for this and every later spawn (Retry, reopen). */
   shell: string | undefined;
   /** Where the running PTY was opened; a pasted image is saved there. */
@@ -188,6 +200,8 @@ type Options = {
   visible: boolean;
   focused: boolean;
   initialCwd?: string;
+  /** The agent conversation a restored leaf resumes on its fresh shell. */
+  resume?: AgentSessionRef;
   /** PTY adopted from another window; a queued replay is consumed once. */
   ptyId?: number;
   blocks?: boolean;
@@ -205,6 +219,7 @@ export function useGhosttyTerminalSession({
   visible,
   focused,
   initialCwd,
+  resume,
   ptyId,
   blocks = false,
   shell,
@@ -245,6 +260,7 @@ export function useGhosttyTerminalSession({
   const callbackRef = useRef({ onSearchReady, onExit, onCwd });
   callbackRef.current = { onSearchReady, onExit, onCwd };
   const initialCwdRef = useRef(initialCwd);
+  const resumeRef = useRef(resume);
   const shellRef = useRef(shell);
   const replayConsumedRef = useRef(false);
 
@@ -254,6 +270,7 @@ export function useGhosttyTerminalSession({
       backend,
       initialCwdRef.current,
       fontRef.current,
+      resumeRef.current,
     );
     session.shell = shellRef.current;
     if (!replayConsumedRef.current) {
@@ -294,7 +311,13 @@ export function useGhosttyTerminalSession({
   }, [leafId, backend, font]);
 
   useEffect(() => {
-    const session = ensureSession(leafId, backend, initialCwdRef.current);
+    const session = ensureSession(
+      leafId,
+      backend,
+      initialCwdRef.current,
+      undefined,
+      resumeRef.current,
+    );
     session.visible = visible;
     session.focused = focused;
     if (!visible || !focused) session.cancelFocusRetry?.();
@@ -427,6 +450,17 @@ export function writeToGhosttySession(leafId: number, data: string): boolean {
   const session = sessions.get(leafId);
   if (!session || session.shellExited || session.disposed) return false;
   return enqueueTerminalInput(session, textEncoder.encode(data));
+}
+
+/** A phone key row press, encoded as the desktop's real key would be. */
+export function pressRowKeyInGhosttySession(
+  leafId: number,
+  code: RowKeyCode,
+  mods: StickyMods,
+): boolean {
+  const session = sessions.get(leafId);
+  if (!session?.model || session.shellExited || session.disposed) return false;
+  return enqueueTerminalInput(session, encodeRowKey(session.model, code, mods));
 }
 
 export function submitToGhosttySession(leafId: number, text: string): boolean {
@@ -734,6 +768,7 @@ function ensureSession(
   backend: GhosttyBackend,
   initialCwd?: string,
   font?: TerminalFontSpec,
+  resume?: AgentSessionRef,
 ): GhosttySession {
   const existing = sessions.get(leafId);
   if (existing) {
@@ -754,6 +789,7 @@ function ensureSession(
     leafId,
     backend,
     initialCwd,
+    resume,
     shell: undefined,
     workspace: null,
     lastCwd: null,
@@ -920,6 +956,21 @@ async function initializeSessionGeneration(
       },
       onPromptEnd: (reportsCommandStart) => {
         session.commandTracked = reportsCommandStart;
+        // Modes are only current once the whole chunk is parsed, and a command
+        // started later in the same chunk must keep its mouse: decide after it.
+        queueMicrotask(() => {
+          const live = session.model;
+          if (!live || session.disposed || generation !== session.generation)
+            return;
+          if (
+            mouseLeftOnAtPrompt({
+              commandRunning: session.commandRunning,
+              commandTracked: session.commandTracked,
+              mouseTracking: live.modes().mouseTracking,
+            })
+          )
+            live.write(MOUSE_TRACKING_OFF);
+        });
       },
       onProgress: (progress) => {
         useTerminalProgressStore.getState().set(session.leafId, progress);
@@ -1165,8 +1216,17 @@ async function initializeSessionGeneration(
     session.shell || preferences.terminalShell || undefined,
     session.leafId,
     theme,
-    replay ? { attach: { ptyId: replay.ptyId, replay } } : {},
+    replay
+      ? { attach: { ptyId: replay.ptyId, replay } }
+      : {
+          resume: usePreferencesStore.getState().terminalResumeAgents
+            ? session.resume
+            : undefined,
+        },
   );
+  // A resumed conversation is the session's own from here on; the process has
+  // forgotten the stored id, so a Retry opens a plain shell.
+  session.resume = undefined;
   if (session.disposed || generation !== session.generation) {
     await pty.close();
     return;
@@ -1214,7 +1274,7 @@ function createGhosttyInput(
     scrollSpeed: () => usePreferencesStore.getState().terminalScrollSpeed,
     macOptionAsAlt: () => usePreferencesStore.getState().terminalMacOptionAsAlt,
     onData: (typed) => {
-      const bytes = applyStickyCtrl(typed);
+      const bytes = applyLatchedMods(typed);
       if (
         ghosttyBlocks(session.leafId)?.getMode() === "prompt" &&
         !(bytes.length === 1 && bytes[0] === 3)

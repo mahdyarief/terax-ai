@@ -10,10 +10,17 @@ import {
 } from "@/modules/terminal/ghostty/webgl/WebGlCellRenderer";
 import { GhosttyBlocks } from "@/modules/terminal/ghostty/GhosttyBlocks";
 import { fitTerminalViewport } from "@/modules/terminal/ghostty/gpu/TerminalFit";
+import {
+  applyStickyMods,
+  encodeRowKey,
+  NO_MODS,
+  type RowKeyCode,
+  type StickyMods,
+} from "@/modules/terminal/ghostty/input/namedKey";
 import { useEffect, useRef, useState } from "react";
 import { sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
-import { encodeCtrlLetter, encodeKeydown, encodePaste } from "./input";
+import { encodeKeydown, encodePaste } from "./input";
 import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
 import { TypingBar } from "./TypingBar";
 import {
@@ -27,8 +34,10 @@ import {
   type CursorSpan,
   clampZoom,
   cursorInView,
+  fittedScale,
   followCursorScrollLeft,
   type GridSize,
+  gridCssSize,
   parseStoredZoom,
   readingScale,
   resizeToSend,
@@ -41,12 +50,12 @@ type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
 
 /**
  * One terminal as the browser sees it: the PTY's replay log in, Ghostty's WASM
- * core and the WebGL renderer out. A device that may type (the input grant,
- * typing on or off) fits the shell to this screen, as any Terax view does;
- * one shell has one size, so the view in use wins: this page when it is
- * shown or touched, a desktop pane when it takes the focus. A device that may
- * only watch cannot resize: its view is scaled down to readable text, and
- * wider grids scroll sideways and follow the cursor.
+ * core and the WebGL renderer out. By default the page never resizes the
+ * shell, typing or not: its view is scaled down to readable text, and wider
+ * grids scroll sideways and follow the cursor. With Fit on it fits the shell
+ * to this screen, as any Terax view does; one shell has one size, so the view
+ * in use wins: this page when it is shown or touched, a desktop pane when it
+ * takes the focus.
  */
 export function RemoteTerminal({
   ptyId,
@@ -58,15 +67,15 @@ export function RemoteTerminal({
   blocks?: boolean;
   /** Typing is on: show a keyboard target and the key row. */
   typing?: boolean;
-  /** The device holds the input grant: fit the shell to this screen,
-   * whether or not typing is on. */
+  /** Fit is on and the device holds the input grant: fit the shell to
+   * this screen. */
   canResize?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const modelRef = useRef<AdaptedGhosttyTerminalModel | null>(null);
-  const [ctrl, setCtrl] = useState(false);
+  const [mods, setMods] = useState<StickyMods>(NO_MODS);
   const [blockSurface, setBlockSurface] = useState<{
     controller: GhosttyBlocks;
     model: AdaptedGhosttyTerminalModel;
@@ -97,6 +106,8 @@ export function RemoteTerminal({
   /** False once the user scrolls the cursor column out of view. */
   const followingRef = useRef(true);
   const lastSentRef = useRef<GridSize | null>(null);
+  /** The size this shell had before this page first fitted it. */
+  const beforeFitRef = useRef<{ ptyId: number; size: GridSize } | null>(null);
   const fits = canResize;
   const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
 
@@ -157,6 +168,12 @@ export function RemoteTerminal({
         model ? { cols: model.cols, rows: model.rows } : null,
       );
       if (!next) return;
+      if (model && beforeFitRef.current?.ptyId !== ptyId) {
+        beforeFitRef.current = {
+          ptyId,
+          size: { cols: model.cols, rows: model.rows },
+        };
+      }
       lastSentRef.current = next;
       void sendResize(ptyId, next).catch(() => {
         // Redone on the next viewport change or wake, never in a loop.
@@ -165,6 +182,18 @@ export function RemoteTerminal({
     }, 150);
     return () => clearTimeout(timer);
   }, [fits, metrics, box.width, box.height, ptyId, active]);
+
+  // Fit turned off: give the shell back the size it had, or it stays the
+  // phone's size until another view takes it (never, on a headless host).
+  // shortcut: the size is kept in memory only, so a reload with Fit on
+  // forgets it; store it per shell if that turns out to matter.
+  useEffect(() => {
+    if (fits) return;
+    const before = beforeFitRef.current;
+    beforeFitRef.current = null;
+    if (before?.ptyId !== ptyId) return;
+    void sendResize(ptyId, before.size).catch(() => undefined);
+  }, [fits, ptyId]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -194,11 +223,10 @@ export function RemoteTerminal({
         selection: null,
         searchMatchAt: () => 0,
       });
-      const width =
-        Number.parseFloat(renderer.canvas.style.width) || renderer.canvas.width;
-      const height =
-        Number.parseFloat(renderer.canvas.style.height) ||
-        renderer.canvas.height;
+      // The grid's own size, not the canvas's: the renderer keeps a canvas
+      // a little larger than the grid so nearby sizes reuse it.
+      if (!metrics) return;
+      const { width, height } = gridCssSize(model.cols, model.rows, metrics);
       setNatural((previous) =>
         previous.width === width && previous.height === height
           ? previous
@@ -354,11 +382,25 @@ export function RemoteTerminal({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const model = modelRef.current;
     if (!model || event.nativeEvent.isComposing) return;
-    const bytes = encodeKeydown(model, event.nativeEvent, { ctrl });
+    const bytes = encodeKeydown(model, event.nativeEvent, {
+      ctrl: mods.ctrl,
+      alt: mods.alt,
+    });
     if (!bytes) return;
     event.preventDefault();
-    setCtrl(false);
+    setMods(NO_MODS);
     sendBytes(bytes);
+  };
+
+  /** A key row press or typed character: modifiers apply once, then release. */
+  const sendKey = (code: RowKeyCode) => {
+    const model = modelRef.current;
+    if (model) sendBytes(encodeRowKey(model, code, mods));
+    setMods(NO_MODS);
+  };
+  const sendChar = (char: string) => {
+    sendBytes(applyStickyMods(new TextEncoder().encode(char), mods));
+    setMods(NO_MODS);
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -369,7 +411,9 @@ export function RemoteTerminal({
     sendBytes(encodePaste(model, text));
   };
 
-  const fit = fits ? 1 : readingScale(box.width, natural.width, zoom);
+  const fit = fits
+    ? fittedScale(box, natural)
+    : readingScale(box.width, natural.width, zoom);
   scaleRef.current = fit;
 
   /** Moves the terminal's scrollback by `dy` pixels (positive: newer). */
@@ -401,7 +445,13 @@ export function RemoteTerminal({
   }, [fit, natural.height]);
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col">
+    <div
+      className="relative flex h-full min-h-0 w-full flex-col"
+      // Fitted, no zoom bar sits under the terminal to clear the home bar.
+      style={
+        fits ? { paddingBottom: "env(safe-area-inset-bottom)" } : undefined
+      }
+    >
       <div className="relative min-h-0 flex-1">
         <div
           ref={viewportRef}
@@ -484,7 +534,7 @@ export function RemoteTerminal({
                 transformOrigin: "top left",
               }}
             >
-              <div ref={hostRef} className="absolute inset-0" />
+              <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
               {blockSurface ? (
                 <RemoteBlockOverlay
                   controller={blockSurface.controller}
@@ -541,52 +591,54 @@ export function RemoteTerminal({
 
       {typing ? (
         <TypingBar
-          onBytes={sendBytes}
+          onKey={sendKey}
+          onChar={sendChar}
           onText={(text) => {
             const model = modelRef.current;
             if (model) sendBytes(encodePaste(model, text));
           }}
-          onCtrlLetter={(letter) => sendBytes(encodeCtrlLetter(letter))}
-          ctrl={ctrl}
-          onCtrl={setCtrl}
+          onInterrupt={() => {
+            sendBytes(Uint8Array.of(3));
+            setMods(NO_MODS);
+          }}
+          mods={mods}
+          onMods={setMods}
         />
       ) : null}
 
-      <div
-        className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
-        style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
-      >
-        {fits ? null : (
-          <>
-            <button
-              type="button"
-              onClick={() => setZoom((value) => clampZoom(value - 0.1))}
-              className="rounded px-2 py-1 hover:bg-accent"
-              aria-label="Zoom out"
-              data-remote-touch-target=""
-            >
-              −
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="rounded px-2 py-1 tabular-nums hover:bg-accent"
-              data-remote-touch-target=""
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((value) => clampZoom(value + 0.1))}
-              className="rounded px-2 py-1 hover:bg-accent"
-              aria-label="Zoom in"
-              data-remote-touch-target=""
-            >
-              +
-            </button>
-          </>
-        )}
-      </div>
+      {fits ? null : (
+        <div
+          className="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
+          style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
+        >
+          <button
+            type="button"
+            onClick={() => setZoom((value) => clampZoom(value - 0.1))}
+            className="rounded px-2 py-1 hover:bg-accent"
+            aria-label="Zoom out"
+            data-remote-touch-target=""
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="rounded px-2 py-1 tabular-nums hover:bg-accent"
+            data-remote-touch-target=""
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((value) => clampZoom(value + 0.1))}
+            className="rounded px-2 py-1 hover:bg-accent"
+            aria-label="Zoom in"
+            data-remote-touch-target=""
+          >
+            +
+          </button>
+        </div>
+      )}
     </div>
   );
 }
