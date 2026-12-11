@@ -150,7 +150,7 @@ pub fn start(spec: &StartSpec) -> io::Result<Launched> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn setsid(spec: &StartSpec) -> io::Result<Launched> {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(&spec.program);

@@ -7,6 +7,7 @@
 //! (Phase 4).
 
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]

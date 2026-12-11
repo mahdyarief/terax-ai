@@ -557,7 +557,9 @@ fn resolve_launch_dir() -> PathBuf {
 }
 
 // The AppImage environment is undone where the shell command is built.
-pub use terax_pty_core::appimage::{appimage_env_overrides, compute_appimage_env_overrides};
+pub use terax_pty_core::appimage::appimage_env_overrides;
+#[cfg(target_os = "linux")]
+pub use terax_pty_core::appimage::compute_appimage_env_overrides;
 
 // The environment model and its path mapping live in the Tauri-free core so
 // the remote agent can share them.
