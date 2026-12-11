@@ -661,6 +661,7 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use super::{ShellControlEnv, ShellInfo, FISH_REINSTALL_PROMPT};
+    use terax_workspace_core::env::WorkspaceEnv;
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -722,7 +723,7 @@ mod windows {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_file())
-            .unwrap_or_else(crate::windows_shell_path);
+            .unwrap_or_else(super::windows_shell_path);
         let shell_name = shell_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -738,7 +739,7 @@ mod windows {
         if is_cmd {
             let host = std::env::var("COMPUTERNAME").unwrap_or_default();
             let existing = std::env::var("PROMPT").ok();
-            cmd.env("PROMPT", crate::cmd_prompt(&host, existing.as_deref()));
+            cmd.env("PROMPT", super::cmd_prompt(&host, existing.as_deref()));
         }
 
         if is_powershell {
@@ -844,7 +845,7 @@ mod windows {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERAX_TERMINAL", "1");
-        crate::ensure_utf8_locale(&mut cmd);
+        super::ensure_utf8_locale(&mut cmd);
         log::info!("spawning WSL shell: {distro} ({shell_path})");
         Ok(cmd)
     }
@@ -938,19 +939,19 @@ mod windows {
         let (linux_dir, unc_dir) = prepare_wsl_integration_dir(distro, "zsh")?;
         write_if_changed(
             &unc_dir.join(".zshenv"),
-            &normalize_script(crate::zshenv_script()),
+            &normalize_script(super::zshenv_script()),
         )?;
         write_if_changed(
             &unc_dir.join(".zprofile"),
-            &normalize_script(crate::zprofile_script()),
+            &normalize_script(super::zprofile_script()),
         )?;
         write_if_changed(
             &unc_dir.join(".zshrc"),
-            &normalize_script(crate::zshrc_script()),
+            &normalize_script(super::zshrc_script()),
         )?;
         write_if_changed(
             &unc_dir.join(".zlogin"),
-            &normalize_script(crate::zlogin_script()),
+            &normalize_script(super::zlogin_script()),
         )?;
         Ok(linux_dir)
     }
@@ -959,7 +960,7 @@ mod windows {
         let (linux_dir, _unc_dir) = prepare_wsl_integration_dir(distro, "bash")?;
         let linux_rc = format!("{linux_dir}/bashrc");
         let unc_file = terax_workspace_core::env::wsl_path_to_unc(distro, &linux_rc);
-        let content = normalize_script(crate::bashrc_script());
+        let content = normalize_script(super::bashrc_script());
         write_if_changed(&unc_file, &content)?;
         Ok(linux_rc)
     }
@@ -970,7 +971,7 @@ mod windows {
         let unc_dir = terax_workspace_core::env::wsl_path_to_unc(distro, &linux_dir);
         fs::create_dir_all(&unc_dir).map_err(|e| format!("create {}: {e}", unc_dir.display()))?;
         let unc_file = unc_dir.join("terax.fish");
-        let content = normalize_script(crate::fish_init_script());
+        let content = normalize_script(super::fish_init_script());
         write_if_changed(&unc_file, &content)?;
         Ok(())
     }
@@ -994,7 +995,7 @@ mod windows {
         let dir = integration_root()?.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
-        write_if_changed(&rc, &normalize_script(crate::bashrc_script()))?;
+        write_if_changed(&rc, &normalize_script(super::bashrc_script()))?;
         Ok(rc)
     }
 
@@ -1010,7 +1011,7 @@ mod windows {
         }
 
         let mut out = Vec::new();
-        if let Some(p) = crate::which_in_path("pwsh.exe") {
+        if let Some(p) = super::which_in_path("pwsh.exe") {
             add(&mut out, "PowerShell", p, true);
         } else if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
             add(
@@ -1048,7 +1049,7 @@ mod windows {
         for root in cygwin_roots() {
             add(&mut out, "Cygwin", root.join("bin").join("bash.exe"), true);
         }
-        if let Some(p) = crate::which_in_path("nu.exe") {
+        if let Some(p) = super::which_in_path("nu.exe") {
             add(&mut out, "Nushell", p, false);
         }
         dedupe_shells(out)
@@ -1154,7 +1155,7 @@ mod windows {
                 return Some(bash);
             }
         }
-        if let Some(root) = crate::which_in_path("git.exe").and_then(|git| git_root_of(&git)) {
+        if let Some(root) = super::which_in_path("git.exe").and_then(|git| git_root_of(&git)) {
             return Some(root.join("bin").join("bash.exe"));
         }
         for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {

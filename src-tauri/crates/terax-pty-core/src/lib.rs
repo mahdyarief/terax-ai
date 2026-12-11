@@ -22,6 +22,7 @@ pub mod session;
 pub mod shell_init;
 pub mod sink;
 pub mod terminal_colors;
+#[cfg(unix)]
 pub mod unix_reader;
 pub mod wake;
 

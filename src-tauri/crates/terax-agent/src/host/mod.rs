@@ -130,9 +130,11 @@ pub fn run(_opts: HostOptions) -> std::io::Result<()> {
         "the host socket is Unix-only in this build (no Windows named pipe yet)"))
 }
 
+#[cfg(unix)]
 pub mod control;
 #[cfg(unix)]
-pub use terax_remote_protocol::host::{env, find, runtime_dir, start};
+pub use terax_remote_protocol::host::{env, find, start};
+pub use terax_remote_protocol::host::runtime_dir;
 #[cfg(unix)]
 pub(crate) mod peer;
 #[cfg(unix)]

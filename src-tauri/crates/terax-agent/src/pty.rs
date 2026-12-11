@@ -19,6 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+#[cfg(unix)]
 use terax_pty_core::integration;
 use terax_pty_core::replay::{ReplayEvent as CoreEvent, ReplayLog};
 use terax_remote_protocol::message::{
