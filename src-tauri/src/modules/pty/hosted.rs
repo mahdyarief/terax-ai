@@ -255,10 +255,24 @@ pub(super) struct Open<'a> {
     pub resume: Option<String>,
 }
 
-/// The protocol's ids are wider than the app's; a host id that does not fit
-/// is not something the app can key a session on.
-fn narrow(id: PtyId) -> Result<u32, String> {
-    u32::try_from(id).map_err(|_| format!("the host minted terminal id {id}, too large for this app"))
+/// The app ids hosted terminals live in: `HOST_ID_BASE` and up, never taken
+/// by the in-process counter, so a host id can never collide with a live
+/// in-process terminal (and overwrite it).
+const HOST_ID_BASE: u32 = 1 << 31;
+
+/// The app id a host's wire id is keyed under: the base plus the wire id.
+/// A wire id at or past the base cannot be keyed this way.
+pub(super) fn app_id(wire: PtyId) -> Result<u32, String> {
+    u32::try_from(wire)
+        .ok()
+        .filter(|wire| *wire < HOST_ID_BASE)
+        .map(|wire| HOST_ID_BASE + wire)
+        .ok_or_else(|| format!("the host minted terminal id {wire}, too large for this app"))
+}
+
+/// The wire id an app id names, when the app id is in the hosted range.
+pub(super) fn wire_id(id: u32) -> Option<PtyId> {
+    (id >= HOST_ID_BASE).then(|| PtyId::from(id - HOST_ID_BASE))
 }
 
 pub(super) fn open(request: Open<'_>) -> Result<super::PtyOpenResult, String> {
@@ -277,7 +291,7 @@ pub(super) fn open(request: Open<'_>) -> Result<super::PtyOpenResult, String> {
         })
         .map_err(|error| format!("the host did not open a shell: {error}"))?;
     let wire = id;
-    let id = narrow(wire)?;
+    let id = app_id(wire)?;
     let token = request.state.next_token.fetch_add(1, Ordering::Relaxed);
     let events: Arc<dyn PtyEvents> = Arc::new(super::AppEvents(request.app.clone()));
     let owner: Arc<str> = Arc::from(request.label);
@@ -315,8 +329,11 @@ pub(super) fn open(request: Open<'_>) -> Result<super::PtyOpenResult, String> {
         grant(config, wire, &env.token);
     }
     let attachment = session.attachment_token().to_string();
-    request.state.sessions.write().unwrap().insert(id, session);
-    request.state.next_id.fetch_max(id + 1, Ordering::Relaxed);
+    if let Err((error, session)) = request.state.insert_new(id, session) {
+        let _ = workspace.pty_close(wire);
+        drop(session);
+        return Err(error);
+    }
     request.state.note_facts_changed();
     if let Some(env) = &request.control_env {
         request.control.activate_shell(
@@ -331,10 +348,18 @@ pub(super) fn open(request: Open<'_>) -> Result<super::PtyOpenResult, String> {
 
 /// Joins a shell the host already owns, from its replay log. Used at boot for
 /// a saved leaf whose `ptyInstance` is the host's and whose `ptyId` is still
-/// listed (Task 5.2).
-pub(super) fn attach(state: &PtyState, label: &str, wire: PtyId) -> Result<(), String> {
-    let id = narrow(wire)?;
-    if state.sessions.read().unwrap().contains_key(&id) {
+/// listed (Task 5.2). The caller passes the app id; the wire id is derived.
+/// An id below the hosted range names no host shell and is refused here, so
+/// it can never bind to (or be mistaken for) an in-process terminal.
+pub(super) fn attach(state: &PtyState, label: &str, id: u32) -> Result<(), String> {
+    let wire = wire_id(id).ok_or_else(|| format!("terminal id {id} is not a hosted terminal"))?;
+    if state
+        .sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .is_some_and(|session| session.is_hosted())
+    {
         return Ok(());
     }
     let config = config()?;
@@ -363,8 +388,13 @@ pub(super) fn attach(state: &PtyState, label: &str, wire: PtyId) -> Result<(), S
     let sink: Arc<dyn super::sink::PtySink> = Arc::new(state.hub.clone());
     let host = Host::new(id, token, host_events, owner, sink, Default::default(), None, None);
     let session = remote::attach_host(host, size, workspace, wire, events, first)?;
-    state.sessions.write().unwrap().insert(id, session);
-    state.next_id.fetch_max(id + 1, Ordering::Relaxed);
+    if let Err((error, session)) = state.insert_new(id, session) {
+        // Another view of this shell won the id: let go of ours without
+        // ending the shell the occupant is showing.
+        session.detach();
+        drop(session);
+        return Err(error);
+    }
     state.note_facts_changed();
     let _ = config;
     log::info!("pty attached in the host id={id}");
@@ -459,10 +489,16 @@ pub fn host_stop_all() -> Result<usize, String> {
 
 #[tauri::command]
 pub fn host_detached(state: tauri::State<'_, PtyState>) -> Vec<Detached> {
-    let viewed: Vec<u32> = state.sessions.read().unwrap().keys().copied().collect();
+    let viewed: Vec<PtyId> = state
+        .sessions
+        .read()
+        .unwrap()
+        .keys()
+        .filter_map(|id| wire_id(*id))
+        .collect();
     list()
         .into_iter()
-        .filter(|shell| shell.exit.is_none() && !viewed.iter().any(|id| u64::from(*id) == shell.id))
+        .filter(|shell| shell.exit.is_none() && !viewed.contains(&shell.id))
         .map(|shell| Detached {
             id: shell.id,
             cwd: shell.cwd,
@@ -482,6 +518,15 @@ mod tests {
         SAID.store(false, Ordering::SeqCst);
         assert!(first_failure(), "the first failure is reported");
         assert!(!first_failure(), "the second is not");
+    }
+
+    #[test]
+    fn app_and_wire_ids_round_trip_in_their_own_range() {
+        // Hosted ids live at 1 << 31 and up; in-process ids stay below it.
+        assert_eq!(app_id(1).unwrap(), HOST_ID_BASE + 1);
+        assert_eq!(wire_id(app_id(1).unwrap()), Some(PtyId::from(1u32)));
+        assert_eq!(wire_id(1), None, "an in-process id names no host shell");
+        assert!(app_id(PtyId::from(1u64 << 31)).is_err());
     }
 
     /// Task 5.4: a host that cannot be started must not take the terminals

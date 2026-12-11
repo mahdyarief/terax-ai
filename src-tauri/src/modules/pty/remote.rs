@@ -668,7 +668,7 @@ mod tests {
     /// its replay first, then the live stream. No resume line: the shell is
     /// the same process it always was.
     fn attach(ws: &Arc<RemoteWorkspace>, id: PtyId, hub: &Hub) -> Arc<Session> {
-        let (host, _reaped) = host(u32::try_from(id).unwrap(), hub);
+        let (host, _reaped) = host(crate::modules::pty::hosted::app_id(id).unwrap(), hub);
         let events = ws.pty_attach_events(id).unwrap();
         let snapshot = ws.pty_attach(id, 0).unwrap();
         let first: Vec<u8> = snapshot
@@ -780,12 +780,8 @@ mod tests {
         let hub = Hub::new();
         let session = attach(&ws, id, &hub);
         let state = crate::modules::pty::PtyState::default();
-        let pty_id = u32::try_from(id).unwrap();
-        state
-            .sessions
-            .write()
-            .unwrap()
-            .insert(pty_id, session.clone());
+        let pty_id = crate::modules::pty::hosted::app_id(id).unwrap();
+        assert!(state.insert_new(pty_id, session.clone()).is_ok());
 
         // What `lib.rs` does on `WindowEvent::Destroyed` for "main".
         crate::modules::pty::cleanup_webview(
@@ -815,6 +811,77 @@ mod tests {
 
         ws.pty_close(id).unwrap();
         wait_for_exit(&ws, id);
+    }
+
+    /// The live-check scenario: terminals opened in-process before the host
+    /// was turned on (ids 1..) must not be overwritten by the host's own ids
+    /// (also minted from 1). Both answer `pty_write`, the in-process one is
+    /// still registered afterwards, and the hosted id is above 2^31.
+    #[test]
+    fn a_hosted_terminal_never_takes_an_in_process_terminals_id() {
+        let ws = hosted();
+        let state = Arc::new(crate::modules::pty::PtyState::default());
+        // In-process terminal id 1 (the pre-host one in the journal).
+        let local = crate::modules::pty::tests::open_in_pane_for_test(&state, 1, "main", None);
+        // The host's first shell: wire id 1, but keyed above 2^31 in the app.
+        let wire = open_in_host(&ws, "sleep 30");
+        let app_id = crate::modules::pty::hosted::app_id(wire).unwrap();
+        assert!(app_id >= 1 << 31, "hosted id lives in its own range: {app_id}");
+        let hub = Hub::new();
+        let remote_session = attach(&ws, wire, &hub);
+        assert!(state.insert_new(app_id, remote_session.clone()).is_ok());
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &local),
+            "the in-process terminal still owns id 1"
+        );
+        assert!(state.sessions.read().unwrap().contains_key(&app_id));
+        // Both answer a write, the way `pty_write` drives them.
+        for session in [&local, &remote_session] {
+            tauri::async_runtime::block_on(session.write(b"echo ok\n".to_vec())).unwrap();
+        }
+        local.end().unwrap();
+        session::drop_session(local);
+        remote_session.end().unwrap();
+        session::drop_session(remote_session);
+        wait_for_exit(&ws, wire);
+    }
+
+    /// An id below the hosted range is not a host shell: `hosted::attach`
+    /// refuses it without touching the in-process terminal that owns it.
+    #[test]
+    fn attach_never_binds_an_in_process_id() {
+        let state = Arc::new(crate::modules::pty::PtyState::default());
+        let local = crate::modules::pty::tests::open_in_pane_for_test(&state, 1, "main", None);
+        let refused = crate::modules::pty::hosted::attach(&state, "main", 1);
+        assert!(refused.is_err(), "an in-process id names no host shell");
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &local),
+            "the in-process terminal is untouched"
+        );
+        local.end().unwrap();
+        session::drop_session(local);
+    }
+
+    /// Viewing a hosted terminal this app already shows again is a no-op:
+    /// the session under its app id is the one it stays.
+    #[test]
+    fn attach_of_an_attached_hosted_id_is_a_no_op() {
+        let ws = hosted();
+        let state = Arc::new(crate::modules::pty::PtyState::default());
+        let wire = open_in_host(&ws, "sleep 30");
+        let app_id = crate::modules::pty::hosted::app_id(wire).unwrap();
+        let hub = Hub::new();
+        let remote_session = attach(&ws, wire, &hub);
+        assert!(state.insert_new(app_id, remote_session.clone()).is_ok());
+        let joined = crate::modules::pty::hosted::attach(&state, "main", app_id);
+        assert!(joined.is_ok(), "already showing it: {joined:?}");
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&app_id], &remote_session),
+            "the same session stays registered under the app id"
+        );
+        remote_session.end().unwrap();
+        session::drop_session(remote_session);
+        wait_for_exit(&ws, wire);
     }
 
     #[test]

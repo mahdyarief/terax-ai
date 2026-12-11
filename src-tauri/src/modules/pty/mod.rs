@@ -169,6 +169,25 @@ impl PtyState {
         *self.instance_id.write().unwrap() = instance;
     }
 
+    /// Puts a live session in the registry, refusing an id another session
+    /// already holds: a silent overwrite would drop the live session and its
+    /// waiter's reap would then remove the newcomer from under its pane.
+    /// On refusal the session comes back, so the caller can end it: it is
+    /// already running and tracked by nothing.
+    pub(super) fn insert_new(
+        &self,
+        id: u32,
+        session: Arc<Session>,
+    ) -> Result<(), (String, Arc<Session>)> {
+        let mut sessions = self.sessions.write().unwrap();
+        if sessions.contains_key(&id) {
+            log::warn!("pty id {id} is already in use; keeping the live session");
+            return Err((format!("terminal id {id} is already in use"), session));
+        }
+        sessions.insert(id, session);
+        Ok(())
+    }
+
     /// Removes a session from the registry and from the hub's delivery set.
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
         let session = self.sessions.write().unwrap().remove(&id);
@@ -176,6 +195,28 @@ impl PtyState {
             self.hub.submit(Command::Unregister { id });
             // A shell that came or went changes the monitor's list too, so the
             // same watch that reports facts also reports the set of shells.
+            self.note_facts_changed();
+        }
+        session
+    }
+
+    /// What `take` does when a session is reaped: only the session that
+    /// itself finished leaves the registry. A refused newcomer under a
+    /// colliding id is tracked by nothing, so its reap names the id while
+    /// the live occupant has not finished -- taking it would remove the
+    /// occupant `insert_new` meant to keep.
+    pub(super) fn take_finished(&self, id: u32) -> Option<Arc<Session>> {
+        let mut sessions = self.sessions.write().unwrap();
+        let finished = sessions
+            .get(&id)
+            .is_some_and(|session| session.finished.load(Ordering::Acquire));
+        if !finished {
+            return None;
+        }
+        let session = sessions.remove(&id);
+        drop(sessions);
+        if session.is_some() {
+            self.hub.submit(Command::Unregister { id });
             self.note_facts_changed();
         }
         session
@@ -418,7 +459,7 @@ impl session::PtyEvents for AppEvents {
 
     fn reaped(&self, id: u32) {
         if let Some(state) = self.0.try_state::<PtyState>() {
-            if let Some(session) = state.take(id) {
+            if let Some(session) = state.take_finished(id) {
                 session::drop_session(session);
             }
         }
@@ -586,7 +627,12 @@ pub async fn pty_open(
         e
     })?;
     let attachment_token = session.attachment_token().to_string();
-    state.sessions.write().unwrap().insert(id, session);
+    if let Err((error, session)) = state.insert_new(id, session) {
+        log::warn!("pty_open: {error}");
+        let _ = session.end();
+        session::drop_session(session);
+        return Err(error);
+    }
     state.note_facts_changed();
     if let Some(env) = credential {
         control.activate_shell(
@@ -911,13 +957,21 @@ pub(crate) async fn view_ptys(
     let label: Arc<str> = Arc::from(label);
     // A saved leaf whose shell the host still holds is joined here, from its
     // replay log (Task 5.2). Nothing is spawned for it and nothing is resumed.
+    // Only a missing id in the hosted range can be such a leaf: a missing id
+    // below the base is simply gone (its shell ended, or it was saved before
+    // hosted ids lived at 1 << 31 and up and was never released), and the
+    // "no terminal" error below lets the pane start a new shell. The ids are
+    // bound exactly as given; the frontend keeps the id it saved.
     if hosted::enabled() {
         let missing: Vec<u32> = {
             let sessions = state.sessions.read().unwrap();
-            ids.iter().copied().filter(|id| !sessions.contains_key(id)).collect()
+            ids.iter()
+                .copied()
+                .filter(|id| !sessions.contains_key(id) && hosted::wire_id(*id).is_some())
+                .collect()
         };
-        for id in missing {
-            hosted::attach(state, label.as_ref(), u64::from(id))?;
+        for id in &missing {
+            hosted::attach(state, label.as_ref(), *id)?;
         }
     }
     // All or nothing: every terminal must exist before any is rebound.
@@ -1096,6 +1150,15 @@ mod tests {
         open_in_pane(state, id, owner, None)
     }
 
+    pub(super) fn open_in_pane_for_test(
+        state: &Arc<PtyState>,
+        id: u32,
+        owner: &str,
+        pane_id: Option<u32>,
+    ) -> Arc<Session> {
+        open_in_pane(state, id, owner, pane_id)
+    }
+
     /// What the app's own events would do, without a Tauri handle.
     struct StateEvents(Arc<PtyState>);
 
@@ -1109,7 +1172,7 @@ mod tests {
         }
 
         fn reaped(&self, id: u32) {
-            if let Some(session) = self.0.take(id) {
+            if let Some(session) = self.0.take_finished(id) {
                 session::drop_session(session);
             }
         }
@@ -1145,6 +1208,58 @@ mod tests {
         .unwrap();
         state.sessions.write().unwrap().insert(id, session.clone());
         session
+    }
+
+    #[test]
+    fn insert_new_refuses_an_occupied_id_and_keeps_the_live_session() {
+        let state = Arc::new(PtyState::default());
+        let first = open(&state, 1, "main");
+        // A second session under the first's id, refused by `insert_new`.
+        // Its host id is 1 as well, so when its shell ends its waiter reaps
+        // id 1 -- the id the occupant still owns.
+        let second = spawn_with(
+            Host {
+                id: 1,
+                token: 3,
+                owner: Arc::from("main"),
+                sink: Arc::new(state.hub.clone()),
+                class: PresentationClass::Hidden,
+                events: Arc::new(StateEvents(state.clone())),
+                pane_id: None,
+                link: agent_detect::AgentLink::new(),
+                facts: std::sync::Arc::new(super::facts::TerminalFacts::default()),
+                colors: None,
+            },
+            PtySize::default(),
+            || {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.arg("-c");
+                command.arg("sleep 30");
+                Ok(command)
+            },
+        )
+        .unwrap();
+        assert!(state.insert_new(1, second.clone()).is_err());
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &first),
+            "the live session is still the one under that id"
+        );
+        // Ending the refused newcomer's shell makes its waiter reap id 1.
+        // That reap must not take the occupant `insert_new` kept: the
+        // occupant has not finished, so `take_finished` leaves it alone.
+        // `close_output` releases the waiter's exit-drain wait, the way
+        // dropping the session in `pty_open` would.
+        second.end().unwrap();
+        second.close_output();
+        wait_for("the newcomer's reap", || second.finished.load(Ordering::Acquire));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            Arc::ptr_eq(&state.sessions.read().unwrap()[&1], &first),
+            "the live session is still registered after the newcomer's reap"
+        );
+        first.end().unwrap();
+        session::drop_session(second);
+        session::drop_session(first);
     }
 
     fn wait_for(what: &str, condition: impl Fn() -> bool) {

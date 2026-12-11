@@ -3,7 +3,7 @@ title: "The monitor never resizes a shell on its own; a Fit button, off by defau
 author: Mahdy
 date: 2026-12-09
 branch: dydev
-cost: { minutes: 63, tokens: 1032095 }
+cost: { minutes: 100, tokens: 1431870 }
 id: l-5a7a6571
 scope: repo
 status: active
@@ -30,12 +30,19 @@ touches:
 - "No daemon, no survival across restart" from the 2026-11-16 handoff plan no longer holds, because the user asked for shells to survive updates.
 - The monitor takes a terminal's drawn size from its grid (columns and rows times the cell size), because the renderer keeps the canvas larger than the grid: it rounds the canvas up to 128 device pixels and keeps a bigger one when the grid shrinks by less than 256.
 - Turning Fit off sends the shell back to the size it had before this page first fitted it, because on a headless host no other view ever takes the size back, so Fit off looked the same as Fit on.
+- The host mints terminal ids from 1 for every host instance, and in-process terminals also start at 1. The app now keys a hosted terminal at `HOST_ID_BASE (1 << 31) + wire id`, so the two can never share a key. Seen live: turning the setting on while in-process terminals 1..3 were open, the host's ids 1..3 overwrote them and the new panes went blank (`pty_write: unknown id=1`).
+- No registry insert overwrites: `PtyState::insert_new` refuses an occupied id and hands the session back so the caller ends it (in-process), closes the host pty (open) or detaches (attach).
+- A reap removes only a session that has finished (`take_finished`). The overwrite was half the bug: the dropped session's reap named the id and took the newcomer that had replaced it.
+- Saved leaves with a raw host id below the base are not carried over: round 2 was never released, and the frontend keeps the id it saved (it ignores `replay.ptyId`), so remapping an id in `view_ptys` cannot work.
 
 ## Tried and ruled out
 - Fitting for any device with the input grant, and then fitting only while typing: both dropped because one shell has one size, so the user's other view still shrank whenever the phone typed.
 - A third binary for the host: dropped because it ships a second engine for the same protocol.
 - herdr's server-side cell rendering: dropped because Ghostty in the page wants raw bytes.
 - Reading the canvas's CSS size as the terminal's size: with Fit on the terminal was drawn smaller than the screen with a blank band (a 42-row shell drawn as if it were 832 px tall), and with Fit off it scrolled past its last line.
+- Closing a colliding host pty and opening another until the id is free: spawns and kills a bash per collision.
+- A "first id" field in the protocol's `PtySpec`: a protocol and host change for what the app can fix alone.
+- Restarting Terax after turning the setting on: hides it; every idle host exit (`--idle-exit 600`) starts the host's ids at 1 again.
 
 ## Watch out
 - With Fit on, the old rule holds because one shell has one size: the view in use wins, and `/app` or a desktop pane takes the size back on focus.
@@ -48,3 +55,6 @@ In the code: `docs/superpowers/plans/2026-12-10-terminal-host/plan.md` (Size bud
 - The size to give back is kept in memory only, so a reload with Fit on forgets it.
 
 In the code: `gridCssSize` in `src/web/terminal/view.ts`; `beforeFitRef` and the paint function in `src/web/terminal/RemoteTerminal.tsx`; `reusableDimension` in `src/modules/terminal/ghostty/gpu/CanvasBackingStore.ts`.
+- `next_id.fetch_max(id + 1)` after a hosted insert is gone on purpose: with the base it would push in-process ids above 2^31.
+
+In the code: `src-tauri/src/modules/pty/hosted.rs` (`HOST_ID_BASE`, `app_id`, `wire_id`, `attach`), `src-tauri/src/modules/pty/mod.rs` (`insert_new`, `take_finished`, `view_ptys`), tests in `pty/remote.rs` and `pty/mod.rs`.
