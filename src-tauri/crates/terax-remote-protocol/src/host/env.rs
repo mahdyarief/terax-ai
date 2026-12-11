@@ -131,6 +131,7 @@ mod tests {
         assert_eq!(get(&env, "PATH"), Some("/usr/bin:/bin"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_bundles_paths_leave_path() {
         let source = pairs(&[
@@ -141,6 +142,7 @@ mod tests {
         assert_eq!(get(&env, "PATH"), Some("/usr/local/bin:/usr/bin:/bin"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_appimages_own_directory_leaves_path_even_without_appdir() {
         let source = pairs(&[

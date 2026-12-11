@@ -591,6 +591,7 @@ mod tests {
 
     /// The real agent in host mode, served in-process over pipes: the same
     /// code `terax-agent host` runs, with no socket and no second process.
+    #[cfg(unix)]
     fn hosted() -> Arc<RemoteWorkspace> {
         let (client_read, agent_write) = std::io::pipe().unwrap();
         let (agent_read, client_write) = std::io::pipe().unwrap();
@@ -620,6 +621,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn open_in_host(ws: &Arc<RemoteWorkspace>, command: &str) -> PtyId {
         let (id, _program, _events) = ws
             .pty_open(PtySpec {
@@ -640,6 +642,7 @@ mod tests {
 
     /// The bytes the host retains for `id`, once it has any (the reader and
     /// the open are not ordered with each other).
+    #[cfg(unix)]
     fn wait_for_snapshot(ws: &Arc<RemoteWorkspace>, id: PtyId) -> Vec<u8> {
         let until = Instant::now() + Duration::from_secs(30);
         loop {
@@ -667,6 +670,7 @@ mod tests {
     /// Joins a shell the host holds, the way `hosted::attach` does at boot:
     /// its replay first, then the live stream. No resume line: the shell is
     /// the same process it always was.
+    #[cfg(unix)]
     fn attach(ws: &Arc<RemoteWorkspace>, id: PtyId, hub: &Hub) -> Arc<Session> {
         let (host, _reaped) = host(crate::modules::pty::hosted::app_id(id).unwrap(), hub);
         let events = ws.pty_attach_events(id).unwrap();
@@ -690,6 +694,7 @@ mod tests {
         attach_host(host, size, ws.clone(), id, events, first).unwrap()
     }
 
+    #[cfg(unix)]
     fn wait_for_exit(ws: &Arc<RemoteWorkspace>, id: PtyId) {
         let until = Instant::now() + Duration::from_secs(30);
         loop {
@@ -707,6 +712,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_attached_hosted_shell_replays_through_the_apps_session() {
         let ws = hosted();
@@ -743,6 +749,7 @@ mod tests {
         wait_for_exit(&ws, id);
     }
 
+    #[cfg(unix)]
     #[test]
     fn quitting_lets_a_hosted_shell_run_on() {
         let ws = hosted();
@@ -773,6 +780,7 @@ mod tests {
     /// gets a turn: the hook reaps the label's shells as an app shutdown. That
     /// must let go of a hosted shell, not end it, or quitting never reaches
     /// `detach_every_shell` with a shell left to detach.
+    #[cfg(unix)]
     #[test]
     fn closing_mains_window_detaches_a_hosted_shell_instead_of_ending_it() {
         let ws = hosted();
@@ -887,6 +895,7 @@ mod tests {
         wait_for_exit(&ws, wire);
     }
 
+    #[cfg(unix)]
     #[test]
     fn closing_a_hosted_tab_ends_its_shell() {
         let ws = hosted();

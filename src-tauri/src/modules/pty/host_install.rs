@@ -321,6 +321,7 @@ mod tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_started_record_names_the_pid_the_socket_and_the_hash() {
         let dir = tempfile::tempdir().unwrap();
@@ -347,6 +348,7 @@ mod tests {
         assert!(!running(&data, "0.9.8"), "a dead socket is not a live host");
     }
 
+    #[cfg(unix)]
     #[test]
     fn prune_keeps_the_version_in_use_and_versions_a_host_still_runs_from() {
         let dir = tempfile::tempdir().unwrap();
