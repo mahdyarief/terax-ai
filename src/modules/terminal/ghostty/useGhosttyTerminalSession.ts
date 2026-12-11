@@ -41,6 +41,10 @@ import type { AgentSessionRef } from "../lib/panes";
 import { afterPtyExit, openPty, type PtySession } from "../lib/pty-bridge";
 import { replayWithoutReplies, type PtyReplayPayload } from "../lib/ptyView";
 import { viewPty } from "../lib/ptyView";
+import {
+  MOUSE_TRACKING_OFF,
+  mouseLeftOnAtPrompt,
+} from "../lib/promptMouseReset";
 import { afterStartFailure, shellToView } from "./viewRetry";
 import { toast } from "sonner";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
@@ -952,6 +956,21 @@ async function initializeSessionGeneration(
       },
       onPromptEnd: (reportsCommandStart) => {
         session.commandTracked = reportsCommandStart;
+        // Modes are only current once the whole chunk is parsed, and a command
+        // started later in the same chunk must keep its mouse: decide after it.
+        queueMicrotask(() => {
+          const live = session.model;
+          if (!live || session.disposed || generation !== session.generation)
+            return;
+          if (
+            mouseLeftOnAtPrompt({
+              commandRunning: session.commandRunning,
+              commandTracked: session.commandTracked,
+              mouseTracking: live.modes().mouseTracking,
+            })
+          )
+            live.write(MOUSE_TRACKING_OFF);
+        });
       },
       onProgress: (progress) => {
         useTerminalProgressStore.getState().set(session.leafId, progress);
