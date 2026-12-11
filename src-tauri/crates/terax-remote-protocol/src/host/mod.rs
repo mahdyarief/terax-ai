@@ -7,6 +7,10 @@
 //! without carrying the agent's code in its own binary.
 
 pub mod env;
+// `find` talks to the host over a Unix socket under a `flock`; there is no
+// Windows (named-pipe) version yet, so non-Unix builds compile without the
+// host client and the app falls back to in-process terminals.
+#[cfg(unix)]
 pub mod find;
 pub mod start;
 
