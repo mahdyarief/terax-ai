@@ -338,10 +338,36 @@ mod unix {
         }
     }
 
-    pub fn list_shells() -> Vec<ShellInfo> {
+    /// One entry per shell: the same file reached through a symlinked
+    /// directory (`/bin` -> `usr/bin` on a merged-/usr system, so `/etc/shells`
+    /// lists both spellings) is one shell. The key is the canonical directory
+    /// plus the file name -- not the canonical path, which would drop `rbash`
+    /// (a symlink to `bash` that behaves differently by `argv[0]`). The first
+    /// spelling seen wins, so the login shell's own path leads the list.
+    fn dedup_candidates(candidates: Vec<String>) -> Vec<String> {
         use std::collections::HashSet;
-        let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for path in candidates {
+            if !Path::new(&path).is_file() {
+                continue;
+            }
+            let key = {
+                let candidate = Path::new(&path);
+                let dir = candidate
+                    .parent()
+                    .and_then(|parent| fs::canonicalize(parent).ok())
+                    .unwrap_or_else(|| candidate.parent().map(Path::to_path_buf).unwrap_or_default());
+                dir.join(candidate.file_name().unwrap_or_default())
+            };
+            if seen.insert(key) {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    pub fn list_shells() -> Vec<ShellInfo> {
         let (_, login) = Shell::detect();
         let mut candidates = vec![login];
         if let Ok(content) = fs::read_to_string("/etc/shells") {
@@ -353,19 +379,18 @@ mod unix {
                 candidates.push(line.to_string());
             }
         }
-        for path in candidates {
-            if !seen.insert(path.clone()) || !Path::new(&path).is_file() {
-                continue;
-            }
-            let integrated = !matches!(Shell::classify(&path), Shell::Other);
-            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            out.push(ShellInfo {
-                name,
-                path,
-                integrated,
-            });
-        }
-        out
+        dedup_candidates(candidates)
+            .into_iter()
+            .map(|path| {
+                let integrated = !matches!(Shell::classify(&path), Shell::Other);
+                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                ShellInfo {
+                    name,
+                    path,
+                    integrated,
+                }
+            })
+            .collect()
     }
 
     pub fn build(
@@ -527,6 +552,27 @@ mod unix {
             ));
             assert!(matches!(Shell::classify("/bin/sh"), Shell::Other));
             assert!(matches!(Shell::classify("/usr/bin/nu"), Shell::Other));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_same_shell_through_a_linked_directory_is_listed_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("real");
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join("bash"), b"").unwrap();
+            std::os::unix::fs::symlink(real.join("bash"), real.join("rbash")).unwrap();
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let candidates = vec![
+                link.join("bash").to_string_lossy().into_owned(),
+                real.join("bash").to_string_lossy().into_owned(),
+                real.join("rbash").to_string_lossy().into_owned(),
+            ];
+            let kept = dedup_candidates(candidates);
+            assert_eq!(kept.len(), 2, "bash once (first spelling), rbash separate: {kept:?}");
+            assert_eq!(kept[0], link.join("bash").to_string_lossy().into_owned());
+            assert!(kept[1].ends_with("rbash"));
         }
 
         #[test]
