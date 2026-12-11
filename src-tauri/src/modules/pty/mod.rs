@@ -6,7 +6,12 @@ pub(crate) use terax_pty_core::{
 
 mod gate;
 pub mod host_install;
+#[cfg(unix)]
 pub(crate) mod hosted;
+#[cfg(not(unix))]
+#[path = "hosted_unsupported.rs"]
+pub(crate) mod hosted;
+pub(crate) mod hosted_ids;
 mod view;
 pub(crate) mod hub;
 pub mod paste_image;
@@ -962,6 +967,9 @@ pub(crate) async fn view_ptys(
     // hosted ids lived at 1 << 30 and up and was never released), and the
     // "no terminal" error below lets the pane start a new shell. The ids are
     // bound exactly as given; the frontend keeps the id it saved.
+    //
+    // (The hosted joins above stay inert on a build with no host: `enabled()`
+    // is false there, so `missing` stays empty and nothing is joined.)
     if hosted::enabled() {
         let missing: Vec<u32> = {
             let sessions = state.sessions.read().unwrap();

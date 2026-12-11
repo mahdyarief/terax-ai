@@ -23,13 +23,13 @@ use portable_pty::PtySize;
 use serde::Serialize;
 use tauri::Manager;
 
-use terax_remote_protocol::host::start::StartSpec;
-#[cfg(unix)]
 use terax_remote_protocol::host::find;
+use terax_remote_protocol::host::start::StartSpec;
 
 use terax_remote_protocol::client::RemoteWorkspace;
 use terax_remote_protocol::message::{PtyEvent as WireEvent, PtyId, PtySpec};
 
+pub(super) use super::hosted_ids::{app_id, attachable, wire_id};
 use super::host_install;
 use super::session::{self, Host, PtyEvents};
 use super::{remote, ControlState, PtyState};
@@ -88,14 +88,7 @@ fn socket_for(app: &tauri::AppHandle) -> PathBuf {
     terax_remote_protocol::host::runtime_dir().join(format!("host-{identifier}.sock"))
 }
 
-/// The host needs a Unix socket; a Windows build has no host client, so
-/// every pane opens in-process and Settings shows this reason.
-const UNSUPPORTED_REASON: &str = "background terminals need Linux or macOS in this build";
-
 fn config() -> Result<&'static Config, String> {
-    #[cfg(not(unix))]
-    return Err(UNSUPPORTED_REASON.to_string());
-    #[cfg(unix)]
     CONFIG
         .get()
         .and_then(|config| config.as_ref())
@@ -105,7 +98,6 @@ fn config() -> Result<&'static Config, String> {
 }
 
 /// The one connection to the host, started if nothing is listening.
-#[cfg(unix)]
 fn connection() -> Result<Arc<RemoteWorkspace>, String> {
     let slot = CONNECTION.get_or_init(|| Mutex::new(None));
     let mut slot = slot.lock().unwrap();
@@ -126,22 +118,15 @@ fn connection() -> Result<Arc<RemoteWorkspace>, String> {
 }
 
 fn record(config: &Config, launched: terax_remote_protocol::host::start::Launched) {
-    #[cfg(unix)]
-    {
-        let Some(app) = APP.get() else { return };
-        let Ok(data) = app.path().app_data_dir() else { return };
-        let (pid, unit) = match launched {
-            terax_remote_protocol::host::start::Launched::Detached { pid } => (Some(pid), None),
-            terax_remote_protocol::host::start::Launched::Systemd { unit } => (None, Some(unit)),
-        };
-        let started = host_install::started_for(&config.spec.socket, &config.sha256, pid, unit);
-        if let Err(error) = host_install::record_started(&data, &config.version, &started) {
-            log::warn!("host started but not recorded: {error}");
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (config, launched);
+    let Some(app) = APP.get() else { return };
+    let Ok(data) = app.path().app_data_dir() else { return };
+    let (pid, unit) = match launched {
+        terax_remote_protocol::host::start::Launched::Detached { pid } => (Some(pid), None),
+        terax_remote_protocol::host::start::Launched::Systemd { unit } => (None, Some(unit)),
+    };
+    let started = host_install::started_for(&config.spec.socket, &config.sha256, pid, unit);
+    if let Err(error) = host_install::record_started(&data, &config.version, &started) {
+        log::warn!("host started but not recorded: {error}");
     }
 }
 
@@ -175,8 +160,7 @@ pub fn set_enabled(state: &PtyState, on: bool) -> Result<Status, String> {
         }
         return Ok(status());
     }
-    let workspace = connection()
-        .map_err(|_| UNSUPPORTED_REASON.to_string())?;
+    let workspace = connection()?;
     if let Some(instance) = instance_of() {
         state.adopt_host_instance(instance);
     }
@@ -197,23 +181,12 @@ pub fn instance_of() -> Option<String> {
 }
 
 /// Whether the host's socket answers right now, without starting it.
-#[cfg(unix)]
 fn listening(config: &Config) -> bool {
     std::os::unix::net::UnixStream::connect(&config.spec.socket).is_ok()
 }
 
 pub fn status() -> Status {
     let enabled = self::enabled();
-    #[cfg(not(unix))]
-    return Status {
-        enabled,
-        running: false,
-        version: None,
-        instance: None,
-        shells: 0,
-        reason: Some(UNSUPPORTED_REASON.into()),
-    };
-    #[cfg(unix)]
     let config = CONFIG.get().and_then(|config| config.as_ref());
     let Some(config) = config else {
         return Status {
@@ -283,39 +256,6 @@ pub(super) struct Open<'a> {
     pub resume: Option<String>,
 }
 
-/// The app ids hosted terminals live in: `HOST_ID_BASE` and up, never taken
-/// by the in-process counter, so a host id can never collide with a live
-/// in-process terminal (and overwrite it). Every app id stays below the
-/// stream's `RESUME_FLAG` (bit 31), which the ack wire reserves.
-const HOST_ID_BASE: u32 = super::wire::RESUME_FLAG >> 1;
-
-/// The app id a host's wire id is keyed under: the base plus the wire id.
-/// A wire id at or past the base cannot be keyed this way.
-pub(super) fn app_id(wire: PtyId) -> Result<u32, String> {
-    u32::try_from(wire)
-        .ok()
-        .filter(|wire| *wire < HOST_ID_BASE)
-        .map(|wire| HOST_ID_BASE + wire)
-        .ok_or_else(|| format!("the host minted terminal id {wire}, too large for this app"))
-}
-
-/// The wire id an app id names, when the app id is in the hosted range.
-pub(super) fn wire_id(id: u32) -> Option<PtyId> {
-    (id >= HOST_ID_BASE).then(|| PtyId::from(id - HOST_ID_BASE))
-}
-
-/// The missing ids a view may join from the host: those whose shell the host
-/// still lists as open. Any other id (an exited shell, or one saved under an
-/// id this build does not map to the host) is simply gone.
-pub(super) fn attachable(missing: &[u32], open: &[PtyId]) -> Vec<u32> {
-    missing
-        .iter()
-        .copied()
-        .filter(|id| wire_id(*id).is_some_and(|wire| open.contains(&wire)))
-        .collect()
-}
-
-#[cfg(unix)]
 pub(super) fn open(request: Open<'_>) -> Result<super::PtyOpenResult, String> {
     let config = config()?;
     let workspace = connection()?;
@@ -387,29 +327,13 @@ pub(super) fn open(request: Open<'_>) -> Result<super::PtyOpenResult, String> {
     Ok(super::PtyOpenResult { id, token: attachment })
 }
 
-#[cfg(not(unix))]
-pub(super) fn open(_request: Open<'_>) -> Result<super::PtyOpenResult, String> {
-    Err(UNSUPPORTED_REASON.to_string())
-}
-
 /// Joins a shell the host already owns, from its replay log. Used at boot for
 /// a saved leaf whose `ptyInstance` is the host's and whose `ptyId` is still
 /// listed (Task 5.2). The caller passes the app id; the wire id is derived.
 /// An id below the hosted range names no host shell and is refused here, so
 /// it can never bind to (or be mistaken for) an in-process terminal.
 pub(super) fn attach(state: &PtyState, label: &str, id: u32) -> Result<(), String> {
-    #[cfg(not(unix))]
-    {
-        let _ = (state, label, id);
-        return Err(UNSUPPORTED_REASON.to_string());
-    }
-    #[cfg(unix)]
-    let wire = match wire_id(id) {
-        Some(wire) => wire,
-        None => {
-            return Err(format!("terminal id {id} is not a hosted terminal"));
-        }
-    };
+    let wire = wire_id(id).ok_or_else(|| format!("terminal id {id} is not a hosted terminal"))?;
     if state
         .sessions
         .read()
@@ -420,8 +344,7 @@ pub(super) fn attach(state: &PtyState, label: &str, id: u32) -> Result<(), Strin
         return Ok(());
     }
     let config = config()?;
-    let workspace = connection()
-        .map_err(|_| UNSUPPORTED_REASON.to_string())?;
+    let workspace = connection()?;
     let events = workspace
         .pty_attach_events(wire)
         .map_err(|error| format!("the host did not attach terminal {id}: {error}"))?;
@@ -460,7 +383,6 @@ pub(super) fn attach(state: &PtyState, label: &str, id: u32) -> Result<(), Strin
 }
 
 /// Tells the host which pty a pane token belongs to, over its control socket.
-#[cfg(unix)]
 fn grant(config: &Config, id: PtyId, token: &str) {
     let descriptor = config.spec.socket.with_file_name("control.json");
     let Ok(bytes) = std::fs::read(&descriptor) else { return };
@@ -483,9 +405,6 @@ fn grant(config: &Config, id: PtyId, token: &str) {
 /// Every shell the host holds, for the "Detached terminals" list and the
 /// stop-all action.
 pub fn list() -> Vec<terax_remote_protocol::message::PtyInfo> {
-    #[cfg(not(unix))]
-    return Vec::new();
-    #[cfg(unix)]
     connection()
         .and_then(|ws| ws.host_list().map_err(|error| error.to_string()))
         .unwrap_or_default()
@@ -493,11 +412,6 @@ pub fn list() -> Vec<terax_remote_protocol::message::PtyInfo> {
 
 /// Asks the host to end every shell it holds.
 pub fn stop_all() -> Result<usize, String> {
-    #[cfg(not(unix))]
-    {
-        return Ok(0);
-    }
-    #[cfg(unix)]
     let workspace = connection()?;
     let shells = workspace.host_list().map_err(|error| error.to_string())?;
     let mut closed = 0;
@@ -587,33 +501,9 @@ mod tests {
         assert!(!first_failure(), "the second is not");
     }
 
-    #[test]
-    fn app_and_wire_ids_round_trip_in_their_own_range() {
-        // Hosted ids live at 1 << 30 and up; in-process ids stay below it.
-        assert_eq!(app_id(1).unwrap(), HOST_ID_BASE + 1);
-        assert_eq!(wire_id(app_id(1).unwrap()), Some(PtyId::from(1u32)));
-        assert_eq!(wire_id(1), None, "an in-process id names no host shell");
-        assert!(app_id(PtyId::from(HOST_ID_BASE)).is_err());
-        // The largest hosted id still fits the ack wire, whose bit 31 is
-        // the resume flag: an id at or above it is refused by the frontend.
-        let largest = app_id(PtyId::from(HOST_ID_BASE - 1)).unwrap();
-        assert!(largest < super::super::wire::RESUME_FLAG, "{largest}");
-    }
-
-    #[test]
-    fn a_view_joins_only_the_shells_the_host_still_holds() {
-        let held = app_id(3).unwrap();
-        let gone = app_id(4).unwrap();
-        // Saved by the build that keyed hosted ids at 1 << 31: it maps to a
-        // wire id the host never minted.
-        let stale = (1u32 << 31) + 3;
-        assert_eq!(attachable(&[held, gone, stale, 7], &[PtyId::from(3u32)]), vec![held]);
-    }
-
     /// Task 5.4: a host that cannot be started must not take the terminals
     /// with it. The switch refuses, `enabled()` stays false, and every pane
     /// therefore opens in-process -- the permanent fallback.
-    #[cfg(unix)]
     #[test]
     fn a_host_that_cannot_start_keeps_terminals_in_process() {
         let dir = tempfile::tempdir().unwrap();

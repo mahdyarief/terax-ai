@@ -866,6 +866,7 @@ mod tests {
 
     /// Viewing a hosted terminal this app already shows again is a no-op:
     /// the session under its app id is the one it stays.
+    #[cfg(unix)]
     #[test]
     fn attach_of_an_attached_hosted_id_is_a_no_op() {
         let ws = hosted();
