@@ -617,6 +617,7 @@ pub fn run() {
             fs::mutate::fs_delete,
             fs::mutate::fs_delete_batch,
             fs::mutate::fs_upload_file,
+            fs::mutate::fs_save_export,
             modules::web_remote::app::download::fs_download_grant,
             fs::copy::fs_copy,
             fs::extract::fs_extract_zip,

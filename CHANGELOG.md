@@ -10,6 +10,28 @@ code-signed; see the release notes for how to open them.
 
 ## Unreleased
 
+### Markdown preview: diagrams and tables
+
+- A ```` ```mermaid ```` diagram in a rendered document opens large with
+  zoom and pan (and from the `.mmd` preview too): Expand in its toolbar,
+  or click the diagram, then Ctrl+scroll, pinch, the − / % / + / Fit
+  buttons, a double-click, Esc or Close. Copy PNG (2×, theme background)
+  and Copy SVG put the diagram on the clipboard in both the inline
+  toolbar, the large view, and the `.mmd` viewer; the large view also
+  downloads a PNG. On a phone over plain HTTP, where copying an image is
+  not available, the PNG downloads instead and the toast says why.
+- A table in a rendered document gets Copy (Markdown, CSV, TSV, PNG) and
+  Download (CSV, Markdown, PNG). CSV carries a UTF-8 BOM so spreadsheets
+  open accented text; the PNG is drawn as plain text (bold, code and
+  links lose their formatting) in the current theme. On the desktop a
+  download saves beside the document as `<doc>-table-<n>.<ext>` (never
+  overwriting: ` (2)`, ` (3)`…) with a Reveal action on the toast; in
+  `/app` it is the browser's own download. Streamdown's old table toolbar
+  (Copy Markdown/CSV/TSV, Download CSV/Markdown as a blob link, and a
+  fullscreen view) is replaced by this one; its blob download did
+  nothing in the desktop webview, which has no download handler, and its
+  copy needed the Clipboard API the desktop copy path does not use.
+
 ### Agents resume after a restart
 
 - A pane remembers the agent conversation it was running: the session id a

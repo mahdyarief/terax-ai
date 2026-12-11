@@ -131,6 +131,48 @@ pub(crate) fn remove_path(ws: &dyn Workspace, path: &str) -> io::Result<()> {
     }
 }
 
+/// Largest export `fs_save_export` writes. Matches the renderer's PNG
+/// canvas limit (64 MiB of pixels is far more than a table PNG needs).
+pub(crate) const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Saves exported bytes (a table PNG) as a new file, refusing an existing
+/// one. The parent must lie inside an authorized workspace root, like
+/// `fs_move`/`fs_upload_file`; the file itself must not exist, and the
+/// size is capped. Returns the path as written.
+pub(crate) fn save_export(
+    ws: &dyn Workspace,
+    registry: &WorkspaceRegistry,
+    root: &str,
+    path: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    if data.len() > MAX_EXPORT_BYTES {
+        return Err(format!(
+            "export is too large: {} bytes (limit {MAX_EXPORT_BYTES})",
+            data.len()
+        ));
+    }
+    let root = resolve_authorized_root(ws, root, registry)?;
+    authorize_mutation_entry(ws, path, &root)?;
+    if exists(ws, path) {
+        return Err(format!("already exists: {path}"));
+    }
+    // `create_file` is create-new (O_EXCL on the host backend), so a file
+    // appearing after the check above is refused rather than overwritten;
+    // write the bytes through the atomic writer only for the file we just
+    // created. A failure there leaves an empty file, which the caller can
+    // delete; overwriting is never the fallback.
+    ws.create_file(path).map_err(|e| {
+        log::warn!("fs_save_export create({path}) failed: {e}");
+        e.to_string()
+    })?;
+    ws.write_atomic(path, data).map_err(|e| {
+        log::warn!("fs_save_export write({path}) failed: {e}");
+        e.to_string()
+    })?;
+    Ok(path.to_string())
+}
+
 /// Creates a new empty file. Fails if the file already exists.
 #[tauri::command]
 pub async fn fs_create_file(
@@ -211,6 +253,34 @@ pub async fn fs_upload_file(
         )?;
         note_changed_in(&index, &workspace, &target);
         Ok(target)
+    })
+    .await
+}
+
+/// Saves exported bytes as a new file beside a document. Desktop only:
+/// classified `Native` in the web-remote policy, so a browser never calls
+/// it (a browser downloads with its own `<a download>`).
+#[tauri::command]
+pub async fn fs_save_export(
+    app: AppHandle,
+    index: State<'_, FileIndexState>,
+    root: String,
+    path: String,
+    data: Vec<u8>,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<String, String> {
+    let index = index.inner().clone();
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let written = save_export(
+            &*backend_for(&workspace),
+            &app.state::<WorkspaceRegistry>(),
+            &root,
+            &path,
+            &data,
+        )?;
+        note_changed_in(&index, &workspace, &written);
+        Ok(written)
     })
     .await
 }
@@ -686,6 +756,83 @@ mod tests {
         assert!(!link.exists(), "symlink itself should be gone");
         assert!(real.is_dir(), "target dir must survive");
         assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn save_export_creates_a_new_file_with_the_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        let dir_str = at(dir.path());
+        registry.authorize(&dir_str).unwrap();
+        let target = dir.path().join("table-1.png");
+        let written = save_export(
+            &*local(),
+            &registry,
+            &dir_str,
+            &target.to_string_lossy(),
+            b"\x89PNGdata",
+        )
+        .expect("save");
+        assert_eq!(written, target.to_string_lossy());
+        assert_eq!(std::fs::read(&target).unwrap(), b"\x89PNGdata");
+    }
+
+    #[test]
+    fn save_export_refuses_an_existing_file_without_changing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        let dir_str = at(dir.path());
+        registry.authorize(&dir_str).unwrap();
+        let target = dir.path().join("keep.png");
+        std::fs::write(&target, b"keep").unwrap();
+        let err = save_export(
+            &*local(),
+            &registry,
+            &dir_str,
+            &target.to_string_lossy(),
+            b"new",
+        )
+        .unwrap_err();
+        assert!(err.contains("already exists"), "got: {err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn save_export_refuses_a_path_outside_the_workspace() {
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        registry.authorize(at(allowed.path())).unwrap();
+        let target = outside.path().join("escape.png");
+        let err = save_export(
+            &*local(),
+            &registry,
+            &at(allowed.path()),
+            &target.to_string_lossy(),
+            b"x",
+        )
+        .unwrap_err();
+        assert!(err.contains("outside"), "got: {err}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn save_export_refuses_over_the_size_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = WorkspaceRegistry::default();
+        let dir_str = at(dir.path());
+        registry.authorize(&dir_str).unwrap();
+        let target = dir.path().join("big.png");
+        let err = save_export(
+            &*local(),
+            &registry,
+            &dir_str,
+            &target.to_string_lossy(),
+            &vec![0u8; MAX_EXPORT_BYTES + 1],
+        )
+        .unwrap_err();
+        assert!(err.contains("too large"), "got: {err}");
+        assert!(!target.exists());
     }
 
     #[test]
