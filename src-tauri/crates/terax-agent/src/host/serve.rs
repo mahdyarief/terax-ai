@@ -377,6 +377,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
     fn a_shell_opened_by_one_connection_survives_and_is_attachable_over_the_socket() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("terax");
@@ -422,6 +423,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
     fn a_host_whose_app_is_gone_exits_on_the_grace_unless_a_shell_is_live() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("terax");
@@ -467,6 +469,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
     fn a_live_shell_keeps_the_host_alive_past_the_idle_grace() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("terax");

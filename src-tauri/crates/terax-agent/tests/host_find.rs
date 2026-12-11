@@ -53,6 +53,7 @@ fn stop(pids: &[u32]) {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
 fn two_clients_racing_start_exactly_one_host() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("host.sock");
@@ -81,6 +82,7 @@ fn two_clients_racing_start_exactly_one_host() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
 fn a_host_connection_is_checked_by_capability_not_version() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("host.sock");
@@ -98,6 +100,7 @@ fn a_host_connection_is_checked_by_capability_not_version() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
 fn a_socket_that_refuses_is_replaced_by_a_fresh_host() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("host.sock");

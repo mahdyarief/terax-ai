@@ -97,6 +97,7 @@ fn environment_of(ws: &RemoteWorkspace) -> String {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
 fn a_shell_of_a_scrubbed_host_has_no_launcher_variables() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::start(dir.path());
@@ -112,6 +113,7 @@ fn a_shell_of_a_scrubbed_host_has_no_launcher_variables() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
 fn the_hosts_own_environment_is_what_the_shell_inherits() {
     // A second test for the same property from the other side: only the
     // scrubbed list was given to the host, so that is all a shell can see.

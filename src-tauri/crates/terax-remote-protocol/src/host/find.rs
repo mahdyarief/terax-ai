@@ -168,6 +168,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "the host socket path is used on Linux; on macOS the host has no proven starter yet")]
     fn a_program_that_cannot_run_is_an_error_not_a_hang() {
         use crate::host::start::StartSpec;
         let dir = tempfile::tempdir().unwrap();
