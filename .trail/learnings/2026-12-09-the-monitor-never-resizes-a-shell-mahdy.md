@@ -3,7 +3,7 @@ title: "The monitor never resizes a shell on its own; a Fit button, off by defau
 author: Mahdy
 date: 2026-12-09
 branch: dydev
-cost: { minutes: 100, tokens: 1431870 }
+cost: { minutes: 105, tokens: 1449945 }
 id: l-5a7a6571
 scope: repo
 status: active
@@ -58,3 +58,5 @@ In the code: `gridCssSize` in `src/web/terminal/view.ts`; `beforeFitRef` and the
 - `next_id.fetch_max(id + 1)` after a hosted insert is gone on purpose: with the base it would push in-process ids above 2^31.
 
 In the code: `src-tauri/src/modules/pty/hosted.rs` (`HOST_ID_BASE`, `app_id`, `wire_id`, `attach`), `src-tauri/src/modules/pty/mod.rs` (`insert_new`, `take_finished`, `view_ptys`), tests in `pty/remote.rs` and `pty/mod.rs`.
+- The PTY ack wire (`src-tauri/src/modules/pty/wire.rs`, `src/modules/terminal/lib/ptyWire.ts`) reserves bit 31 of every `pty_id` as `RESUME_FLAG`. The first cut keyed hosted terminals at `1 << 31`; in the live check every hosted pane failed with "pty output failed: pty id out of range" and showed nothing. `HOST_ID_BASE` is now `RESUME_FLAG >> 1`, and a test asserts the largest hosted id is below the flag.
+- Unit tests passed with the 2^31 base because none of them sent an ack through the frontend encoder. Any new id range must be checked against both wire codecs, not only the Rust registry.

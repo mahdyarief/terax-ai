@@ -60,8 +60,8 @@ in-process terminal with a low id is alive.
 ### Decision: host ids get their own range in the app
 
 - App session id for a hosted terminal = `HOST_ID_BASE + wire_id`, with
-  `HOST_ID_BASE = 1 << 31`. In-process ids stay below it. A wire id that does
-  not fit (`wire_id >= 1 << 31`) is an error, as `narrow` already does for
+  `HOST_ID_BASE = 1 << 30` (`RESUME_FLAG >> 1`). In-process ids stay below it, and every hosted id stays below the ack wire's `RESUME_FLAG` (bit 31). A wire id that does
+  not fit (`wire_id >= 1 << 30`) is an error, as `narrow` already does for
   `u32`.
 - Two small functions in `hosted.rs` replace `narrow`: `app_id(wire) ->
   Result<u32, String>` and `wire_id(app_id) -> Option<PtyId>` (None below the
@@ -81,7 +81,7 @@ in-process terminal with a low id is alive.
     `src/settings/sections/GeneralSection.tsx` and `host.ts`).
   - `stop_all`, `list`: talk wire ids to the host; unchanged.
   - Remove `next_id.fetch_max(id + 1)` from `open` and `attach`: with the
-    base it would push in-process ids above 2^31.
+    base it would push in-process ids above 2^30.
 - No silent overwrite anywhere: add `PtyState::insert_new(id, session) ->
   Result<(), String>` that refuses an occupied id (logs a warning) and use it
   in all three registry inserts (`hosted.rs:318`, `hosted.rs:366`,
@@ -104,7 +104,7 @@ Rejected:
 - Grep for places that assume a pty id is small or signed: `as i32`,
   `i32`, `u16`, JSON schemas, the binary stream framing in `web_remote`
   (`pty_stream_open`), the monitor (`src/web/`) and `terax-spaces.json`
-  readers. 2^31 + n must survive every one of them; JS numbers are fine.
+  readers. 2^30 + n must survive every one of them; JS numbers are fine. (First pass used 2^31: the ack wire reserves bit 31 as `RESUME_FLAG`, so every hosted pane failed with "pty id out of range" in the live check.)
 - `terax-spaces.json` keeps the same field and meaning (the app's id for the
   pane's terminal); only the values of new hosted leaves change. No schema
   change. If you find a reader that would break, stop and report it instead
@@ -116,7 +116,7 @@ Rejected:
 ### Tests (Unix only, beside the existing `hosted.rs` tests)
 
 1. `app_id`/`wire_id` round-trip; `wire_id` of an in-process id is `None`;
-   a wire id `>= 1 << 31` is an error.
+   a wire id `>= 1 << 30` is an error; the largest hosted id is below `RESUME_FLAG`.
 2. `insert_new` refuses an occupied id and leaves the first session in place.
 3. The scenario itself, with the real-host helpers the hosted tests in
    `src-tauri/src/modules/pty/remote.rs` already use (`hosted()`,
@@ -125,7 +125,7 @@ Rejected:
    line 777, which also inserts with a raw `u32::try_from(id)` and must move
    to the app id): open an in-process terminal (id 1), enable the host, open a
    hosted terminal; both ids answer `pty_write`; the in-process one is still
-   in `sessions` after its neighbour opened; the hosted id is `>= 1 << 31`.
+   in `sessions` after its neighbour opened; the hosted id is `>= 1 << 30`.
 4. `hosted::attach` refuses an id below the hosted range and leaves the
    in-process session under it untouched; attaching an id that is already
    attached is a no-op (replaces the legacy-id test, see `review-fixes.md`).

@@ -959,7 +959,7 @@ pub(crate) async fn view_ptys(
     // replay log (Task 5.2). Nothing is spawned for it and nothing is resumed.
     // Only a missing id in the hosted range can be such a leaf: a missing id
     // below the base is simply gone (its shell ended, or it was saved before
-    // hosted ids lived at 1 << 31 and up and was never released), and the
+    // hosted ids lived at 1 << 30 and up and was never released), and the
     // "no terminal" error below lets the pane start a new shell. The ids are
     // bound exactly as given; the frontend keeps the id it saved.
     if hosted::enabled() {
@@ -970,8 +970,18 @@ pub(crate) async fn view_ptys(
                 .filter(|id| !sessions.contains_key(id) && hosted::wire_id(*id).is_some())
                 .collect()
         };
-        for id in &missing {
-            hosted::attach(state, label.as_ref(), *id)?;
+        if !missing.is_empty() {
+            // A saved id the host no longer holds is gone, like an exited
+            // shell: it falls through to "no terminal" below and the pane
+            // starts a fresh one, instead of failing the view for good.
+            let open: Vec<_> = hosted::list()
+                .into_iter()
+                .filter(|shell| shell.exit.is_none())
+                .map(|shell| shell.id)
+                .collect();
+            for id in hosted::attachable(&missing, &open) {
+                hosted::attach(state, label.as_ref(), id)?;
+            }
         }
     }
     // All or nothing: every terminal must exist before any is rebound.

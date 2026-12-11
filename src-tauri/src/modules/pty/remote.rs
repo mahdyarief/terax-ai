@@ -823,10 +823,10 @@ mod tests {
         let state = Arc::new(crate::modules::pty::PtyState::default());
         // In-process terminal id 1 (the pre-host one in the journal).
         let local = crate::modules::pty::tests::open_in_pane_for_test(&state, 1, "main", None);
-        // The host's first shell: wire id 1, but keyed above 2^31 in the app.
+        // The host's first shell: wire id 1, but keyed at 2^30 and up in the app.
         let wire = open_in_host(&ws, "sleep 30");
         let app_id = crate::modules::pty::hosted::app_id(wire).unwrap();
-        assert!(app_id >= 1 << 31, "hosted id lives in its own range: {app_id}");
+        assert!(app_id >= 1 << 30, "hosted id lives in its own range: {app_id}");
         let hub = Hub::new();
         let remote_session = attach(&ws, wire, &hub);
         assert!(state.insert_new(app_id, remote_session.clone()).is_ok());
