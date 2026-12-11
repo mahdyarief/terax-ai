@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          repo='${{ github.repository }}'
+          repo="${GITHUB_REPOSITORY}"
           # $RUN_ID comes from the workflow_run payload (a numeric run id),
           # passed via env and quoted; no other event text reaches the shell.
           jobs_json="$(gh api "repos/${repo}/actions/runs/${RUN_ID}/jobs" --paginate)"

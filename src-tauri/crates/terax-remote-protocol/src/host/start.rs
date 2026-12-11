@@ -175,40 +175,20 @@ fn setsid(spec: &StartSpec) -> io::Result<Launched> {
 
 #[cfg(target_os = "macos")]
 fn launchd(spec: &StartSpec) -> io::Result<Launched> {
-    // `launchctl submit` runs the host as a job of the user's launchd,
-    // which is not this process's child and does not end when the app
-    // quits. It returns 111 in some environments (no GUI session, a
-    // duplicate label, a missing program); falling back to a detached
-    // spawn beats having no host at all, and the failure stays visible
-    // in the caller's error path when even that cannot start.
-    use std::os::unix::process::CommandExt;
+    // Written, not built, not run: `launchctl submit` runs the host as a
+    // job of the user's launchd, which is not this process's child and does
+    // not end when the app quits.
     let label = spec.unit_name();
     let mut command = Command::new("launchctl");
     command.args(["submit", "-l", &label, "-p", "--"]);
     command.arg(&spec.program);
     command.args(spec.args());
     let status = command.status()?;
-    if status.success() {
-        return Ok(Launched::Systemd { unit: label });
+    if !status.success() {
+        return Err(io::Error::new(io::ErrorKind::Other,
+            format!("launchctl submit exited with {status}")));
     }
-    let mut detached = Command::new(&spec.program);
-    detached.args(spec.args());
-    detached.env_clear().envs(crate::host::env::scrub_current());
-    detached.stdin(std::process::Stdio::null());
-    detached.stdout(std::process::Stdio::null());
-    detached.stderr(std::process::Stdio::null());
-    // SAFETY: `setsid` is async-signal-safe and touches nothing of ours
-    // between fork and exec except making this process a session leader.
-    unsafe {
-        detached.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = detached.spawn()?;
-    Ok(Launched::Detached { pid: child.id() })
+    Ok(Launched::Systemd { unit: label })
 }
 
 #[cfg(target_os = "windows")]
