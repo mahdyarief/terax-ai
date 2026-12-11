@@ -27,3 +27,30 @@ export const setHostEnabled = (enabled: boolean) =>
 export const hostStopAll = () => invoke<number>("host_stop_all");
 
 export const hostDetached = () => invoke<DetachedShell[]>("host_detached");
+
+/** What the Settings row shows about the host. */
+export type HostRowState =
+  | { kind: "loading" }
+  | { kind: "ok"; status: HostStatus }
+  | { kind: "error"; message: string };
+
+/**
+ * The row tells a failed or refused read apart from a build with no host:
+ * the error text wins, and "not available in this build" is only a status
+ * that says so itself (`reason`).
+ */
+export function hostRowText(state: HostRowState): string {
+  switch (state.kind) {
+    case "loading":
+      return "";
+    case "error":
+      return `couldn't read status: ${state.message}`;
+    case "ok": {
+      const { status } = state;
+      if (status.running) {
+        return `${status.shells} running${status.version ? ` · v${status.version}` : ""}`;
+      }
+      return status.reason ?? "not running";
+    }
+  }
+}

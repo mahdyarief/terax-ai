@@ -65,11 +65,10 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "pty_list_shells"
         | "pty_instance_id" => Some(CommandClass::Read),
 
-        // The terminal host belongs to the desktop app: a browser page never
-        // starts, stops or lists the shells it holds.
-        "host_status" | "host_detached" | "host_set_enabled" | "host_stop_all" => {
-            Some(CommandClass::Native)
-        }
+        // The desktop window may be headless, so a browser with app access is
+        // the only place a user can see and stop the terminal host.
+        "host_status" | "host_detached" => Some(CommandClass::Read),
+        "host_set_enabled" | "host_stop_all" => Some(CommandClass::Control),
 
         // Host resource usage for the status bar.
         "sys_resource_usage" | "sys_folder_size" => Some(CommandClass::Read),
@@ -482,5 +481,35 @@ mod tests {
         assert_eq!(class("sys_resource_usage"), Some(CommandClass::Read));
         assert_eq!(class("sys_folder_size"), Some(CommandClass::Read));
         assert!(allowed("sys_resource_usage", true, Transport::PlainRemote));
+    }
+
+    #[test]
+    fn a_browser_with_app_access_sees_and_controls_the_terminal_host() {
+        assert_eq!(class("host_status"), Some(CommandClass::Read));
+        assert_eq!(class("host_detached"), Some(CommandClass::Read));
+        assert_eq!(class("host_set_enabled"), Some(CommandClass::Control));
+        assert_eq!(class("host_stop_all"), Some(CommandClass::Control));
+        for cmd in [
+            "host_status",
+            "host_detached",
+            "host_set_enabled",
+            "host_stop_all",
+        ] {
+            assert!(allowed(cmd, true, Transport::PlainRemote), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_browser_without_app_access_never_reaches_the_terminal_host() {
+        for cmd in [
+            "host_status",
+            "host_detached",
+            "host_set_enabled",
+            "host_stop_all",
+        ] {
+            for transport in [Transport::Loopback, Transport::Https, Transport::PlainRemote] {
+                assert!(!allowed(cmd, false, transport), "{cmd} over {transport:?}");
+            }
+        }
     }
 }

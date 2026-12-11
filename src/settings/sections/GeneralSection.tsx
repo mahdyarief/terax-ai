@@ -55,8 +55,9 @@ import {
 import { coerceMacOptionAsAlt } from "@/modules/terminal/ghostty/input/macOptionAsAlt";
 import {
   type DetachedShell,
-  type HostStatus,
+  type HostRowState,
   hostDetached,
+  hostRowText,
   hostStatus,
   hostStopAll,
   setHostEnabled,
@@ -140,7 +141,7 @@ export function GeneralSection() {
     (s) => s.terminalResumeAgents,
   );
   const terminalHost = usePreferencesStore((s) => s.terminalHost);
-  const [host, setHost] = useState<HostStatus | null>(null);
+  const [host, setHost] = useState<HostRowState>({ kind: "loading" });
   // Shells the host holds that no saved tab names (Task 5.2): shown here so
   // they are never killed silently, and "Stop all" is the only thing that
   // closes them.
@@ -148,10 +149,10 @@ export function GeneralSection() {
   const refreshHost = useCallback(async () => {
     try {
       const status = await hostStatus();
-      setHost(status);
+      setHost({ kind: "ok", status });
       setDetached(status.running ? await hostDetached().catch(() => []) : []);
-    } catch {
-      setHost(null);
+    } catch (error) {
+      setHost({ kind: "error", message: String(error) });
       setDetached([]);
     }
   }, []);
@@ -161,7 +162,7 @@ export function GeneralSection() {
   const toggleHost = async (value: boolean) => {
     await setTerminalHost(value);
     try {
-      setHost(await setHostEnabled(value));
+      setHost({ kind: "ok", status: await setHostEnabled(value) });
     } catch (error) {
       toast.error("Background terminals could not start", {
         description: `${String(error)} Terminals keep running inside Terax.`,
@@ -394,15 +395,9 @@ export function GeneralSection() {
         >
           <div className="flex items-center gap-3">
             <span className="text-xs text-muted-foreground">
-              {host === null
-                ? "not available in this build"
-                : !host.running
-                  ? "not running"
-                  : `${host.shells} running${
-                      host.version ? ` · v${host.version}` : ""
-                    }`}
+              {hostRowText(host)}
             </span>
-            {host?.running ? (
+            {host.kind === "ok" && host.status.running ? (
               <Button
                 size="sm"
                 variant="outline"
