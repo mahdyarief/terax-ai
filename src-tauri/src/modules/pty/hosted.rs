@@ -90,7 +90,6 @@ fn socket_for(app: &tauri::AppHandle) -> PathBuf {
 
 /// The host needs a Unix socket; a Windows build has no host client, so
 /// every pane opens in-process and Settings shows this reason.
-#[cfg(not(unix))]
 const UNSUPPORTED_REASON: &str = "background terminals need Linux or macOS in this build";
 
 fn config() -> Result<&'static Config, String> {
@@ -176,7 +175,8 @@ pub fn set_enabled(state: &PtyState, on: bool) -> Result<Status, String> {
         }
         return Ok(status());
     }
-    let workspace = connection()?;
+    let workspace = connection()
+        .map_err(|_| UNSUPPORTED_REASON.to_string())?;
     if let Some(instance) = instance_of() {
         state.adopt_host_instance(instance);
     }
@@ -404,7 +404,12 @@ pub(super) fn attach(state: &PtyState, label: &str, id: u32) -> Result<(), Strin
         return Err(UNSUPPORTED_REASON.to_string());
     }
     #[cfg(unix)]
-    let wire = wire_id(id).ok_or_else(|| format!("terminal id {id} is not a hosted terminal"))?;
+    let wire = match wire_id(id) {
+        Some(wire) => wire,
+        None => {
+            return Err(format!("terminal id {id} is not a hosted terminal"));
+        }
+    };
     if state
         .sessions
         .read()
@@ -415,7 +420,8 @@ pub(super) fn attach(state: &PtyState, label: &str, id: u32) -> Result<(), Strin
         return Ok(());
     }
     let config = config()?;
-    let workspace = connection()?;
+    let workspace = connection()
+        .map_err(|_| UNSUPPORTED_REASON.to_string())?;
     let events = workspace
         .pty_attach_events(wire)
         .map_err(|error| format!("the host did not attach terminal {id}: {error}"))?;
@@ -488,7 +494,9 @@ pub fn list() -> Vec<terax_remote_protocol::message::PtyInfo> {
 /// Asks the host to end every shell it holds.
 pub fn stop_all() -> Result<usize, String> {
     #[cfg(not(unix))]
-    return Ok(0);
+    {
+        return Ok(0);
+    }
     #[cfg(unix)]
     let workspace = connection()?;
     let shells = workspace.host_list().map_err(|error| error.to_string())?;

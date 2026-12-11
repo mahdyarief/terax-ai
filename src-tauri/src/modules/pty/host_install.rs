@@ -333,6 +333,7 @@ mod tests {
         assert!(text.contains("\"sourceSha256\": \"abc\""), "{text}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_live_socket_keeps_its_copy_even_without_a_pid() {
         let dir = tempfile::tempdir().unwrap();

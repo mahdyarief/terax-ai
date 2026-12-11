@@ -817,6 +817,7 @@ mod tests {
     /// was turned on (ids 1..) must not be overwritten by the host's own ids
     /// (also minted from 1). Both answer `pty_write`, the in-process one is
     /// still registered afterwards, and the hosted id is above 2^31.
+    #[cfg(unix)]
     #[test]
     fn a_hosted_terminal_never_takes_an_in_process_terminals_id() {
         let ws = hosted();
@@ -848,6 +849,7 @@ mod tests {
 
     /// An id below the hosted range is not a host shell: `hosted::attach`
     /// refuses it without touching the in-process terminal that owns it.
+    #[cfg(unix)]
     #[test]
     fn attach_never_binds_an_in_process_id() {
         let state = Arc::new(crate::modules::pty::PtyState::default());
