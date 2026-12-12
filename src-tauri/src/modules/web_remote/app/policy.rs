@@ -120,6 +120,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "fs_upload_file"
         | "fs_copy"
         | "fs_extract_zip" => Some(CommandClass::Control),
+        // Desktop export saves (table PNG beside a document). A browser
+        // downloads with its own `<a download>` and never needs this.
+        "fs_save_export" => Some(CommandClass::Native),
         "fs_clipboard_paths" => Some(CommandClass::Native),
 
         // Live server

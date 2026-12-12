@@ -64,6 +64,7 @@ import { stampHeadingIds } from "./lib/stampHeadingIds";
 import { MarkdownFindBar } from "./MarkdownFindBar";
 import { MathSpan } from "./MathSpan";
 import { MermaidBlock } from "./MermaidBlock";
+import { makePreviewTable } from "./PreviewTable";
 import {
   type MarkdownStatus,
   useMarkdownDocument,
@@ -716,6 +717,11 @@ const MarkdownBody = memo(function MarkdownBody({
       : defaults;
   }, [remarkMath, singleDollar]);
 
+  const tableComponents = useMemo(
+    () => ({ ...components, table: makePreviewTable(path) }),
+    [path],
+  );
+
   return (
     <>
       {assetError && (
@@ -731,7 +737,8 @@ const MarkdownBody = memo(function MarkdownBody({
         // parser arrives or its dollar syntax changes.
         key={remarkMath ? (singleDollar ? "math-single" : "math") : "plain"}
         className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-        components={components}
+        components={tableComponents}
+        controls={{ table: false }}
         rehypePlugins={rehypePlugins}
         remarkPlugins={remarkPlugins as never}
         mode="static"

@@ -13,7 +13,7 @@ use crate::modules::fs::extract::extract_zip;
 use crate::modules::fs::file::{read_file_sync, ReadResult};
 use crate::modules::fs::index::FileIndexState;
 use crate::modules::fs::mutate::{
-    create_dir, create_file, fs_move_impl, remove_path, rename, FsMoveResult,
+    create_dir, create_file, fs_move_impl, remove_path, rename, save_export, FsMoveResult,
 };
 use crate::modules::fs::tree::{read_dir_entries, subdirs};
 use crate::modules::workspace::{backend_for, WorkspaceRegistry};
@@ -134,6 +134,26 @@ fn the_editor_opens_saves_and_sees_a_change_made_on_the_server() {
             }
         )
         .is_err());
+}
+
+#[test]
+fn an_export_is_saved_beside_a_document_on_the_server() {
+    let r = remote("fs-export");
+    let ws = r.ws();
+    let path = r.at("README-table-1.png");
+    assert_eq!(
+        save_export(&*ws, &r.registry, &r.root, &path, b"\x89PNG").unwrap(),
+        path
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG");
+    assert!(
+        save_export(&*ws, &r.registry, &r.root, &path, b"new").is_err(),
+        "never replaces"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG");
+    let escape = format!("{}/escape.png", r.outside);
+    assert!(save_export(&*ws, &r.registry, &r.root, &escape, b"x").is_err());
+    assert!(!Path::new(&escape).exists());
 }
 
 #[test]

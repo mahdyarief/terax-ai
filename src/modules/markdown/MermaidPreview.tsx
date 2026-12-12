@@ -1,16 +1,12 @@
-import { ZoomControls } from "@/components/ZoomControls";
-import { useZoomPan } from "@/lib/useZoomPan";
-import { svgNaturalSize } from "@/lib/zoomPan";
-import { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useId, useReducer, useRef, useState } from "react";
 import {
   applyMermaidResult,
   initialMermaidPreview,
   type MermaidRenderResult,
 } from "./lib/mermaidPreview";
-import { loadMermaid } from "./MermaidBlock";
-
-/** The diagram's padding (p-6, pt-12 under the view switch) on each axis. */
-const INSET = { width: 48, height: 72 };
+import { loadMermaid } from "./loadMermaid";
+import { MermaidCanvas } from "./MermaidCanvas";
+import { MermaidCopyButtons, useMermaidCopy } from "./lib/mermaidCopy";
 
 function isDark(): boolean {
   return document.documentElement.classList.contains("dark");
@@ -46,16 +42,7 @@ export function MermaidPreview({ code }: { code: string }) {
   // Each render gets its own scratch id, so a slow render that is overtaken
   // by a newer one never collides with it in the DOM.
   const seq = useRef(0);
-  const natural = useMemo(
-    () => (state.svg ? svgNaturalSize(state.svg) : null),
-    [state.svg],
-  );
-  // A diagram that keeps its size while being edited keeps the user's zoom.
-  const zoom = useZoomPan(
-    natural,
-    natural ? `${natural.width}x${natural.height}` : null,
-    INSET,
-  );
+  const copy = useMermaidCopy(code, state.svg ?? undefined);
 
   useEffect(() => {
     if (!code.trim()) {
@@ -92,18 +79,30 @@ export function MermaidPreview({ code }: { code: string }) {
     };
   }, [code, dark, baseId]);
 
+  if (!state.svg) {
+    return (
+      <div className="relative h-full min-h-0 bg-background">
+        {state.error ? (
+          <div
+            role="alert"
+            className="border-b border-destructive/30 bg-[color-mix(in_srgb,var(--destructive)_10%,var(--background))] px-4 py-1.5 text-[11.5px] text-destructive"
+          >
+            Diagram could not be rendered: {state.error}
+          </div>
+        ) : (
+          <p className="p-6 pt-12 text-center text-xs text-muted-foreground">
+            {state.loading ? "Rendering diagram…" : "Empty diagram"}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="relative h-full min-h-0">
-      <div
-        ref={zoom.viewportRef}
-        className="terax-visible-scrollbar h-full min-h-0 overflow-auto bg-background"
-        // A pinch zooms the diagram, not the page.
-        style={{ touchAction: "pan-x pan-y" }}
-        onDoubleClick={(event) =>
-          zoom.toggle({ x: event.clientX, y: event.clientY })
-        }
-      >
-        {state.error && (
+    <MermaidCanvas
+      svg={state.svg}
+      topSlot={
+        state.error ? (
           <div
             role="alert"
             // Opaque instead of a backdrop blur: a blur promotes a compositing
@@ -111,42 +110,19 @@ export function MermaidPreview({ code }: { code: string }) {
             className="sticky top-0 left-0 z-10 border-b border-destructive/30 bg-[color-mix(in_srgb,var(--destructive)_10%,var(--background))] px-4 py-1.5 pe-40 text-[11.5px] text-destructive"
           >
             Diagram could not be rendered: {state.error}
-            {state.svg && (
-              <span className="text-muted-foreground">
-                {" "}
-                · showing the last version that rendered
-              </span>
-            )}
+            <span className="text-muted-foreground">
+              {" "}
+              · showing the last version that rendered
+            </span>
           </div>
-        )}
-        {state.svg ? (
-          <div className="flex min-h-full w-max min-w-full items-center justify-center p-6 pt-12">
-            <div
-              ref={zoom.contentRef}
-              className={
-                natural
-                  ? "shrink-0 [&_svg]:size-full! [&_svg]:max-w-none!"
-                  : "[&_svg]:h-auto [&_svg]:max-w-full"
-              }
-              style={zoom.size ?? undefined}
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG produced by mermaid in strict mode, which sanitizes it.
-              dangerouslySetInnerHTML={{ __html: state.svg }}
-            />
-          </div>
-        ) : (
-          !state.error && (
-            <p className="p-6 pt-12 text-center text-xs text-muted-foreground">
-              {state.loading ? "Rendering diagram…" : "Empty diagram"}
-            </p>
-          )
-        )}
-      </div>
-      {state.svg && natural ? (
-        <ZoomControls
-          zoom={zoom}
-          className="absolute right-3 bottom-3 z-10 rounded-md border border-border bg-popover text-xs shadow-sm"
-        />
-      ) : null}
-    </div>
+        ) : undefined
+      }
+    >
+      <MermaidCopyButtons
+        copyPng={copy.copyPng}
+        copySvg={copy.copySvg}
+        busy={copy.busy}
+      />
+    </MermaidCanvas>
   );
 }
