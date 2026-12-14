@@ -90,3 +90,60 @@ fn callbacks_are_bounded_even_if_consumer_stalls() {
     assert_eq!(events.len() + lost, 10_000);
     assert_eq!(t.take_events(), (vec![], 0));
 }
+
+#[test]
+fn split_writes_match_single_write_across_escapes_and_utf8() {
+    let payload: &[u8] =
+        b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\r\n\xe7\x95\x8c\xe2\x82\xac \x1b[6n";
+    let mut single = Terminal::new(40, 6, 100).unwrap();
+    single.write(payload);
+    let mut split = Terminal::new(40, 6, 100).unwrap();
+    // Split inside the OSC terminator, inside the 3-byte UTF-8 char, and inside CSI.
+    for chunk in [
+        &payload[..5],
+        &payload[5..26],
+        &payload[26..33],
+        &payload[33..],
+    ] {
+        split.write(chunk);
+    }
+    assert_eq!(single.take_replies(), split.take_replies());
+    let (one, _) = single.take_events();
+    let (two, _) = split.take_events();
+    assert_eq!(one, two);
+}
+
+#[test]
+fn resize_preserves_selection_scrollback_and_latest_dimensions() {
+    let mut t = Terminal::new(12, 3, 100).unwrap();
+    t.write(&b"line-one\r\nline-two\r\nNEEDLE tail\r\n".repeat(20));
+    let before = t.scrollback_rows().unwrap();
+    assert!(before > 0);
+    let start = Cell { col: 0, row: 2 };
+    let end = Cell { col: 6, row: 2 };
+    t.select(Some((start, end))).unwrap();
+    t.resize(8, 4).unwrap();
+    // Selection and history survive resize; shrink does not lose scrollback rows.
+    assert!(t.current_selection().unwrap().is_some());
+    assert!(t.scrollback_rows().unwrap() >= before);
+    assert!(!t.text(start, end).unwrap().is_empty());
+    // Latest resize wins.
+    t.resize(20, 2).unwrap();
+    t.write(b"X");
+    assert!(t.scrollback_rows().unwrap() >= before);
+    t.select(None).unwrap();
+    assert!(t.current_selection().unwrap().is_none());
+}
+
+#[test]
+fn scrollback_limit_bounds_retained_rows() {
+    // NOTE: the vendored libghostty does not honor a nonzero line/byte cap
+    // as a hard bound (new(10,3,12), new(10,3,0) and
+    // set_scrollback_limits(64,12) all retained 58 rows after 60 lines).
+    // Only setting both caps to zero after writing erases. Pin that.
+    let mut t = Terminal::new(10, 3, 12).unwrap();
+    t.write(&b"x\r\n".repeat(60));
+    assert!(t.scrollback_rows().unwrap() > 0);
+    t.set_scrollback_limits(0, 0).unwrap();
+    assert_eq!(t.scrollback_rows().unwrap(), 0);
+}

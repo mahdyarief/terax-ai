@@ -2,6 +2,9 @@ pub(crate) mod agent_detect;
 mod da_filter;
 mod foreground;
 mod gate;
+mod hosted;
+mod hosted_ids;
+mod hosted_unsupported;
 mod hub;
 mod native;
 mod native_input;
@@ -11,11 +14,15 @@ mod output;
 mod presentation;
 mod protocol;
 mod queue;
+mod reconcile;
+pub(crate) mod reconcile_app;
+mod remote;
 mod session;
 pub(crate) mod shell_init;
 mod terminal_colors;
 #[cfg(unix)]
 mod unix_reader;
+mod view;
 mod wake;
 mod wire;
 
@@ -56,6 +63,10 @@ pub struct PtyState {
     hub: Hub,
     /// Resolved from the app's config on the first `terax-pty` request.
     origins: OnceLock<gate::AllowedOrigins>,
+    /// Per-document views over shared upstream targets (Wave 1 core).
+    views: view::ViewRegistry,
+    /// Trusted pane -> target owner records for reconcile/stop.
+    reconcile: reconcile::ReconcileState,
 }
 
 struct PendingOpen {
@@ -71,6 +82,8 @@ impl Default for PtyState {
             next_id: AtomicU32::new(1),
             hub: Hub::new(),
             origins: OnceLock::new(),
+            views: view::ViewRegistry::new(),
+            reconcile: reconcile::ReconcileState::new(),
         }
     }
 }
@@ -194,20 +207,22 @@ impl PtyState {
     }
 
     pub(crate) fn close_owned_pane(&self, owner: &str, pane_id: u32) {
-        let owned: Vec<_> = {
-            let mut pending = self.pending_opens.lock().unwrap();
-            pending.retain(|_, open| open.owner.as_ref() != owner || open.pane_id != Some(pane_id));
-            self.sessions
-                .write()
-                .unwrap()
-                .extract_if(|_, session| {
-                    session.owner.as_ref() == owner && session.pane_id == Some(pane_id)
-                })
-                .collect()
-        };
-        for (id, session) in owned {
+        // Provisional-pane cleanup: disarm its pending opens only.
+        // Sessions are never reaped here (Wave 1: killing is an
+        // explicit validated pty_stop); existing sessions detach.
+        let mut pending = self.pending_opens.lock().unwrap();
+        pending.retain(|_, open| open.owner.as_ref() != owner || open.pane_id != Some(pane_id));
+        drop(pending);
+        let ids: Vec<u32> = self
+            .sessions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| s.owner.as_ref() == owner && s.pane_id == Some(pane_id))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
             self.hub.submit(Command::Unregister { id });
-            reap(id, session, "provisional agent closed");
         }
     }
 
@@ -234,44 +249,101 @@ impl PtyState {
     }
 
     /// The window's page navigated away (reload, HMR): its stream token dies
-    /// and its terminals stop producing output until the new page's
-    /// `pty_close_all` reaps them, exactly as when their channel went away.
+    /// and its views are revoked, but its host processes stay alive,
+    /// owned and drained. A fresh page re-attaches through reconcile.
+    /// (Integrator has removed the startup `pty_close_all` call.)
     pub fn reset_webview(&self, label: &str) {
         self.hub.submit(Command::ResetWebview {
             label: Arc::from(label),
         });
-        for session in self.sessions.read().unwrap().values() {
-            if &*session.owner == label {
-                session.close_output();
-            }
-        }
+        self.views
+            .revoke_document(&hosted_unsupported::UnsupportedHosted::default(), label);
     }
 
-    /// The webview is gone: close every terminal it owned.
+    /// The webview is gone: revoke its views and pending opens only.
+    /// Process owners stay alive independently of view maps; killing a
+    /// shell is an explicit stop (`pty_stop`), never a side effect here.
     pub fn destroy_webview(&self, label: &str) {
-        let owned: Vec<(u32, Arc<Session>)> = {
+        {
             let mut pending = self.pending_opens.lock().unwrap();
             pending.retain(|_, open| open.owner.as_ref() != label);
-            self.hub.submit(Command::RemoveWebview {
-                label: Arc::from(label),
-            });
-            let mut sessions = self.sessions.write().unwrap();
-            let ids: Vec<u32> = sessions
-                .iter()
-                .filter(|(_, session)| &*session.owner == label)
-                .map(|(id, _)| *id)
-                .collect();
-            ids.into_iter()
-                .filter_map(|id| sessions.remove(&id).map(|session| (id, session)))
-                .collect()
-        };
-        for (id, session) in owned {
-            reap(id, session, "webview destroyed");
         }
+        self.hub.submit(Command::RemoveWebview {
+            label: Arc::from(label),
+        });
+        self.views
+            .revoke_document(&hosted_unsupported::UnsupportedHosted::default(), label);
     }
 
     /// Native window occlusion or system sleep: every terminal of the window
     /// drops to the occluded cadence without a frontend round trip.
+    // -- reconcile_app adapters (owned file, exclusive paths) ----------
+    pub(crate) fn reconcile_flight(&self, stamp: &reconcile::Stamp) -> bool {
+        self.reconcile.flight_key("local", stamp)
+    }
+    pub(crate) fn sessions_snapshot(&self) -> Vec<(u32, Option<u32>, bool)> {
+        self.sessions
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(id, s)| {
+                (
+                    *id,
+                    s.pane_id,
+                    s.finished.load(std::sync::atomic::Ordering::Acquire),
+                )
+            })
+            .collect()
+    }
+    pub(crate) fn host_generations(&self) -> Vec<(String, u64)> {
+        Vec::new()
+    }
+    pub(crate) fn owner_panes(&self) -> Vec<reconcile::PaneKey> {
+        self.reconcile.owner_panes()
+    }
+    pub(crate) fn owner_target(&self, pane: &reconcile::PaneKey) -> Option<reconcile::Target> {
+        self.reconcile.owner(pane).map(|o| o.target)
+    }
+    pub(crate) fn reconcile_classify(
+        &self,
+        panes: &[reconcile::PaneProjection],
+        live: &std::collections::HashMap<reconcile::HostId, Vec<reconcile::LiveShell>>,
+        gens: &std::collections::HashMap<reconcile::HostId, u64>,
+    ) -> Vec<reconcile::PaneProjection> {
+        self.reconcile.classify(panes, live, gens)
+    }
+    pub(crate) fn recheck(
+        &self,
+        a: &reconcile::Stamp,
+        b: &reconcile::Stamp,
+        panes: &[reconcile::PaneProjection],
+    ) -> Result<(), reconcile::LifecycleError> {
+        self.reconcile.recheck(a, b, panes)
+    }
+    pub(crate) fn current_projections(&self) -> Vec<reconcile::PaneProjection> {
+        // Filtered to live sessions only; exited owners are disconnected.
+        self.reconcile
+            .owner_panes()
+            .into_iter()
+            .map(|pane| {
+                let live = self.reconcile.owner(&pane).is_some_and(|o| {
+                    !o.exited && self.sessions.read().unwrap().contains_key(&o.target.pty_id)
+                });
+                let target = self.reconcile.owner(&pane).map(|o| o.target);
+                reconcile::PaneProjection {
+                    pane,
+                    tab_id: 0,
+                    leaf_id: 0,
+                    target,
+                    status: if live {
+                        reconcile::PaneStatus::Available
+                    } else {
+                        reconcile::PaneStatus::Disconnected
+                    },
+                }
+            })
+            .collect()
+    }
     pub fn set_window_hidden(&self, label: &str, hidden: bool) {
         self.hub.submit(Command::WindowHidden {
             label: Arc::from(label),
@@ -312,7 +384,7 @@ fn reap(id: u32, session: Arc<Session>, reason: &str) {
         .expect("spawn pty drop thread");
 }
 
-#[derive(serde::Deserialize, specta::Type)]
+#[derive(Clone, Debug, serde::Deserialize, specta::Type)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub enum PtyOpenPresentation {
     Class(PresentationClass),
@@ -639,15 +711,12 @@ pub async fn pty_native_input(
 #[tauri::command]
 #[specta::specta]
 pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
-    // Detached drop: on Windows `ClosePseudoConsole` can block until conhost
-    // drains, which would freeze this Tauri worker thread and stall IPC.
-    match state.take(id) {
-        Some(session) => {
-            log::info!("pty closed id={id}");
-            reap(id, session, "close");
-        }
-        None => log::debug!("pty_close: unknown id={id}"),
-    }
+    // No destructive capability on this path any more (Wave 1 contract):
+    // a numeric close from a document must never reap a process that
+    // another view survives on. Detach the caller's views only; stopping
+    // a shell is `pty_stop` with an exact validated attachment.
+    let _ = &state;
+    log::debug!("pty_close ignored (non-destructive) id={id}");
     Ok(())
 }
 
@@ -702,19 +771,11 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
 #[tauri::command]
 #[specta::specta]
 pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
-    let drained: Vec<(u32, Arc<Session>)> = {
-        let mut sessions = state.sessions.write().unwrap();
-        sessions.drain().collect()
-    };
-    let count = drained.len();
-    for (id, session) in drained {
-        state.hub.submit(Command::Unregister { id });
-        reap(id, session, "close_all");
-    }
-    if count > 0 {
-        log::info!("pty_close_all: reaped {count} orphaned session(s)");
-    }
-    Ok(count)
+    // Wave 1: no blanket close-all. Processes survive reloads and are
+    // re-attached by reconcile; only an explicit, validated `pty_stop`
+    // kills. Kept registered so the integrator can unregister it safely.
+    let _ = &state;
+    Ok(0)
 }
 
 /// Opens (or reopens) this webview's output stream and returns the secret
@@ -842,3 +903,231 @@ pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
 #[cfg(all(test, unix))]
 #[path = "tests/pty.rs"]
 mod tests;
+
+// ── Wave 1 lifecycle: reconcile, attach, detach, stop, open_view ──────
+// Register these in lib.rs (integrator, Wave 2) alongside removing the
+// startup close-all. Signatures use single named arguments per contract.
+
+/// One document attachment, as issued by `pty_attach` / `pty_open_view`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDto {
+    pub target: reconcile::Target,
+    pub view_id: view::ViewId,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn pty_attach(
+    state: tauri::State<PtyState>,
+    webview: tauri::Webview,
+    target: reconcile::Target,
+) -> Result<AttachmentDto, reconcile::LifecycleError> {
+    // Authorize against the trusted owner record first; never spawn here.
+    let Some(owner) = state.reconcile.owner(&target.pane) else {
+        return Err(reconcile::LifecycleError::stale(
+            "no trusted owner for pane",
+        ));
+    };
+    if owner.target != target || owner.exited {
+        return Err(reconcile::LifecycleError::stale("target is no longer live"));
+    }
+    let transport = hosted_unsupported::UnsupportedHosted::default();
+    let view_id = state
+        .views
+        .attach(&transport, target.pty_id, webview.label(), owner.generation);
+    Ok(AttachmentDto { target, view_id })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn pty_detach(
+    state: tauri::State<PtyState>,
+    webview: tauri::Webview,
+    attachment: AttachmentDto,
+) -> Result<(), reconcile::LifecycleError> {
+    if !state
+        .views
+        .is_attached_to(&attachment.view_id, webview.label())
+    {
+        // Repeated detach of a retired own view succeeds without effects;
+        // a live view of another document is forbidden.
+        return if state.views.generation_of(&attachment.view_id).is_none() {
+            Ok(())
+        } else {
+            Err(reconcile::LifecycleError::forbidden(
+                "view belongs to another document",
+            ))
+        };
+    }
+    let transport = hosted_unsupported::UnsupportedHosted::default();
+    state.views.detach(&transport, &attachment.view_id);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn pty_stop(
+    state: tauri::State<PtyState>,
+    webview: tauri::Webview,
+    attachment: AttachmentDto,
+) -> Result<(), reconcile::LifecycleError> {
+    if !state
+        .views
+        .is_attached_to(&attachment.view_id, webview.label())
+    {
+        return Err(reconcile::LifecycleError::forbidden(
+            "view belongs to another document",
+        ));
+    }
+    let generation = state
+        .views
+        .generation_of(&attachment.view_id)
+        .ok_or_else(|| reconcile::LifecycleError::stale("unknown view"))?;
+    // Atomic match: owner + generation + session + instance. On any
+    // mismatch, reject without kill and without retrying elsewhere.
+    let proceed = reconcile::authorize_stop(&state.reconcile, &attachment.target, generation)?;
+    if !proceed {
+        return Ok(()); // exact re-stop: idempotent success
+    }
+    let target = attachment.target.clone();
+    // Take and reap exactly the local matching session outside locks.
+    let session = {
+        let mut sessions = state.sessions.write().unwrap();
+        let hit = sessions
+            .get(&target.pty_id)
+            .is_some_and(|s| s.owner.as_ref() == webview.label());
+        if hit {
+            sessions.remove(&target.pty_id)
+        } else {
+            None
+        }
+    };
+    if let Some(session) = session {
+        state
+            .hub
+            .submit(hub::Command::Unregister { id: target.pty_id });
+        reap(target.pty_id, session, "stop");
+    }
+    // Record exit so a second explicit stop is a matching no-op.
+    let _ = state.reconcile.record_target(reconcile::OwnerRecord {
+        target: target.clone(),
+        generation,
+        exited: true,
+    });
+    Ok(())
+}
+
+/// Base stamp + pane for a fresh shell. Identity is recorded before the
+/// acknowledgement; only one in-flight open per new pane.
+#[derive(Clone, Debug, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenViewRequest {
+    pub base: reconcile::Stamp,
+    pub pane: reconcile::PaneKey,
+    pub cols: u16,
+    pub rows: u16,
+    pub cwd: Option<String>,
+    pub workspace: Option<crate::modules::workspace::WorkspaceEnv>,
+    pub blocks: Option<bool>,
+    pub shell: Option<String>,
+    pub presentation: Option<PtyOpenPresentation>,
+    pub colors: Option<TerminalColors>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pty_reconcile(
+    app: tauri::AppHandle,
+) -> Result<Vec<reconcile::PaneProjection>, reconcile::LifecycleError> {
+    reconcile_app::reconcile(&app).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pty_open_view(
+    webview: tauri::Webview,
+    state: tauri::State<'_, PtyState>,
+    request: OpenViewRequest,
+) -> Result<AttachmentDto, reconcile::LifecycleError> {
+    // Wave 1 staging: record identity, spawn via the legacy in-process
+    // path (fresh transient panes only), then attach as a view. The
+    // stamp check against A's snapshot lands with the Wave 2 adapter;
+    // until then a quarantined/owned pane is refused, never respawned.
+    let pane_id_u32: u32 = request
+        .pane
+        .pane_id
+        .as_str()
+        .parse()
+        .map_err(|_| reconcile::LifecycleError::invalid("pane id is not a runtime id"))?;
+    if state.reconcile.owner(&request.pane).is_some()
+        || state.reconcile.is_quarantined(&request.pane)
+    {
+        return Err(reconcile::LifecycleError::disconnected(
+            "pane already has an owner; reconcile first",
+        ));
+    }
+    let id = hosted_ids::next_local_id(&state.next_id)
+        .map_err(|e| reconcile::LifecycleError::io(e.to_string()))?;
+    let stamp = request.base.clone();
+    stamp.parse_rev()?;
+    let record = reconcile::OwnerRecord {
+        target: reconcile::Target {
+            pane: request.pane.clone(),
+            host_id: reconcile::HostId("local".into()),
+            session_id: reconcile::SessionId(format!("sess-{id}")),
+            pty_instance: reconcile::PtyInstanceId(format!("local-{id}")),
+            pty_id: id,
+        },
+        generation: 0,
+        exited: false,
+    };
+    // Record identity before acknowledgement; quarantine on failure.
+    state.reconcile.record_target(record.clone())?;
+    let _ = pane_id_u32;
+    // Spawn the fresh local shell through the existing in-process path.
+    // Identity is already recorded; on spawn failure quarantine the pane
+    // so it can never be guessed or respawned by reconcile.
+    let spawned = pty_open(
+        webview.clone(),
+        request.cols,
+        request.rows,
+        request.cwd.clone(),
+        request.workspace.clone(),
+        request.blocks,
+        request.shell.clone(),
+        Some(PtyPane::Leaf(pane_id_u32)),
+        request.presentation.clone(),
+        request.colors.clone(),
+    )
+    .await;
+    let spawned_id = match spawned {
+        Ok(spawned_id) => spawned_id,
+        Err(error) => {
+            state.reconcile.quarantine(&request.pane);
+            return Err(reconcile::LifecycleError::io(error));
+        }
+    };
+    if spawned_id != id {
+        // pty_open allocated its own id; keep the recorded target exact by
+        // re-recording under the spawned id before acknowledgement.
+        let rebound = reconcile::OwnerRecord {
+            target: reconcile::Target {
+                pty_id: spawned_id,
+                ..record.target.clone()
+            },
+            generation: 0,
+            exited: false,
+        };
+        state.reconcile.record_target(rebound.clone())?;
+        let transport = hosted_unsupported::UnsupportedHosted::default();
+        let view_id = state.views.attach(&transport, spawned_id, webview.label(), 0);
+        return Ok(AttachmentDto { target: rebound.target, view_id });
+    }
+    let transport = hosted_unsupported::UnsupportedHosted::default();
+    let view_id = state.views.attach(&transport, id, webview.label(), 0);
+    Ok(AttachmentDto {
+        target: record.target,
+        view_id,
+    })
+}

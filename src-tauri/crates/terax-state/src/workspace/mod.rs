@@ -1,4 +1,5 @@
 pub mod close;
+pub mod identity;
 pub mod pane;
 pub mod persistence;
 
@@ -7,7 +8,11 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-pub use pane::{PaneNode, TerminalTab};
+pub use identity::{
+    Attachment, BootId, DurableSpaceId, HostId, LifecycleCode, LifecycleError, PaneId, PaneKey,
+    PaneProjection, PaneStatus, PtyId, PtyInstanceId, SessionId, Stamp, Target, ViewId,
+};
+pub use pane::{AgentSessionRef, PaneNode, TerminalTab};
 
 pub type SpaceId = String;
 pub type TabId = u32;
@@ -24,17 +29,30 @@ pub enum WorkspaceEnv {
     },
 }
 
+/// React stores `returnTo` as a plain window-label string (a remote
+/// space remembers which local window it returns to). Anything else is
+/// preserved opaquely in the retained document instead of being typed.
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceMeta {
     pub id: SpaceId,
     pub name: String,
+    #[serde(default)]
     pub root: Option<String>,
     #[serde(default)]
     pub env: WorkspaceEnv,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_window_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
+    #[serde(default)]
     pub created_at: f64,
+    #[serde(default)]
     pub updated_at: f64,
 }
 
@@ -289,14 +307,52 @@ pub enum WorkspaceError {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct RetainedDocument {
+    pub(crate) root_unknown: std::collections::BTreeMap<String, serde_json::Value>,
+    pub(crate) active_id_by_window: Option<serde_json::Value>,
+    pub(crate) orphan_states: std::collections::BTreeMap<String, serde_json::Value>,
+    pub(crate) space_extras:
+        std::collections::HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    pub(crate) raw_env: std::collections::HashMap<String, serde_json::Value>,
+    pub(crate) tab_extras:
+        std::collections::HashMap<TabId, serde_json::Map<String, serde_json::Value>>,
+    pub(crate) leaf_extras:
+        std::collections::HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    pub(crate) split_extras:
+        std::collections::HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    pub(crate) state_extras:
+        std::collections::HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    pub(crate) unknown_tabs: std::collections::HashMap<String, Vec<serde_json::Value>>,
+    pub(crate) shell_by_tab: std::collections::HashMap<String, String>,
+    pub(crate) original_bytes: Option<Vec<u8>>,
+    pub(crate) needs_migration: bool,
+}
+
+impl RetainedDocument {
+    pub fn is_canonical(&self) -> bool {
+        !self.needs_migration
+    }
+
+    pub fn is_remote_preserved(&self, space_id: &str) -> bool {
+        self.raw_env.contains_key(space_id)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Workspace {
     pub(crate) spaces: Vec<Space>,
     pub(crate) active_id: Option<SpaceId>,
     pub(crate) space_mru: Vec<SpaceId>,
+    // Retained flat-document extensions from the last load, keyed by durable
+    // identity (root keys, `state:<spaceId>` keys, per-space/per-tab/per-leaf
+    // opaque objects). `save_workspace` starts from these so unknown fields
+    // survive edits; known fields are overwritten from the live model.
+    pub(crate) retained: RetainedDocument,
     // A drop onto a space keeps the tab's position in the combined strip.
     tab_order: Vec<TabId>,
     next_id: u32,
     next_space_id: u32,
+    next_pane_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +373,14 @@ pub struct WorkspaceView {
     pub spaces: Vec<SpaceMeta>,
     pub active_id: Option<SpaceId>,
     pub space_mru: Vec<SpaceId>,
+    /// Phase 1 stamp: set by the workspace service on publish (not by
+    /// `Workspace::view`, which has no boot epoch). Defaulted for
+    /// retained-document round-trips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Stamp>,
+    /// Phase 1 pane projections: set by the workspace service on publish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<PaneProjection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -382,8 +446,35 @@ impl Workspace {
         Self::default()
     }
 
+    /// True when the loaded document was not already canonical Solid form
+    /// (both version markers present and equal to 1), so the service must
+    /// back up the original bytes before the first converted write.
+    pub fn needs_migration(&self) -> bool {
+        self.retained.needs_migration
+    }
+
+    /// A space whose saved env is not representable in the local model
+    /// (e.g. ssh) is preserved raw. It must never be treated as local for
+    /// execution or path authorization.
+    pub fn is_remote_preserved(&self, space_id: &str) -> bool {
+        self.retained.is_remote_preserved(space_id)
+    }
+
+    pub(crate) fn note_pane_id(&mut self, pane_id: &str) {
+        if let Some(n) = pane_id
+            .strip_prefix("pane_")
+            .and_then(|suffix| suffix.parse::<u64>().ok())
+        {
+            self.next_pane_id = self.next_pane_id.max(n);
+        }
+    }
+
     pub fn spaces(&self) -> &[Space] {
         &self.spaces
+    }
+
+    pub fn spaces_mut(&mut self) -> &mut [Space] {
+        &mut self.spaces
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -415,6 +506,8 @@ impl Workspace {
             spaces: self.spaces.iter().map(|space| space.meta.clone()).collect(),
             active_id: self.active_id.clone(),
             space_mru: self.space_mru.clone(),
+            stamp: None,
+            panes: Vec::new(),
         }
     }
 
@@ -508,6 +601,9 @@ impl Workspace {
         validate_time(now)?;
         let active = self.space_index(space_id)?;
         let terminal = self.fresh_terminal(Some(resolved_home), false, false, false)?;
+        if let Some(raw) = self.retained.raw_env.remove(&space_id.to_owned()) {
+            let _ = raw;
+        }
         let id = terminal.id;
         let mut disposed = Vec::new();
         for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
@@ -535,6 +631,53 @@ impl Workspace {
             .checked_add(1)
             .ok_or(WorkspaceError::IdExhausted)?;
         Ok(self.next_id)
+    }
+
+    pub(crate) fn alloc_pane_id(&mut self) -> Result<crate::workspace::PaneId, WorkspaceError> {
+        self.next_pane_id = self
+            .next_pane_id
+            .checked_add(1)
+            .ok_or(WorkspaceError::IdExhausted)?;
+        Ok(crate::workspace::PaneId(format!(
+            "pane_{}",
+            self.next_pane_id
+        )))
+    }
+
+    /// Allocate exactly once for every leaf still missing a durable pane
+    /// id. Callers persist (flush) before attaching any PTY to them.
+    pub fn ensure_pane_ids(&mut self) -> Result<(), WorkspaceError> {
+        fn walk(node: &mut PaneNode, alloc: &mut Workspace) -> Result<(), WorkspaceError> {
+            match node {
+                PaneNode::Leaf { pane_id, .. } => {
+                    if pane_id.is_none() {
+                        *pane_id = Some(alloc.alloc_pane_id()?);
+                    }
+                    Ok(())
+                }
+                PaneNode::Split { children, .. } => {
+                    for child in children {
+                        walk(child, alloc)?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+        for si in 0..self.spaces.len() {
+            for ti in 0..self.spaces[si].tabs.len() {
+                let needs = matches!(&self.spaces[si].tabs[ti].kind, TabKind::Terminal(_));
+                if !needs { continue; }
+                let mut tree = std::mem::replace(
+                    &mut self.spaces[si].tabs[ti].kind,
+                    TabKind::Preview { url: String::new() },
+                );
+                if let TabKind::Terminal(terminal) = &mut tree {
+                    walk(&mut terminal.tree, self)?;
+                }
+                self.spaces[si].tabs[ti].kind = tree;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn alloc_tab_id(&mut self) -> Result<TabId, WorkspaceError> {
@@ -600,6 +743,7 @@ impl Workspace {
         }
         let id = self.alloc_tab_id()?;
         let leaf_id = self.alloc_leaf_id()?;
+        let pane_id = self.alloc_pane_id()?;
         let title = match (blocks, private, cold) {
             (true, _, _) => "blocks",
             (_, true, _) => "private",
@@ -615,12 +759,13 @@ impl Workspace {
             title,
             cold,
             kind: TabKind::Terminal(TerminalTab {
-                tree: PaneNode::leaf(leaf_id, cwd.clone()),
+                tree: PaneNode::leaf(leaf_id, cwd.clone()).with_pane_id(pane_id),
                 active_leaf_id: leaf_id,
                 cwd,
                 blocks,
                 private,
                 custom_title: None,
+                shell: None,
             }),
         })
     }
@@ -656,6 +801,9 @@ impl Workspace {
                 root,
                 env,
                 color: None,
+                view: None,
+                host_window_label: None,
+                return_to: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -788,8 +936,18 @@ impl Workspace {
                     return Err(WorkspaceError::InvalidValue);
                 }
                 let id = self.alloc_tab_id()?;
-                let tree =
-                    pane::create_agent_pane_plan(instances, || self.alloc_leaf_id(), cwd.clone())?;
+                let mut leaf_ids: Vec<crate::workspace::LeafId> = Vec::new();
+                let mut pane_ids: Vec<crate::workspace::PaneId> = Vec::new();
+                for _ in 0..(instances as usize + 3) { leaf_ids.push(self.alloc_leaf_id()?); }
+                for _ in 0..instances { pane_ids.push(self.alloc_pane_id()?); }
+                let mut li = leaf_ids.into_iter();
+                let mut pi = pane_ids.into_iter();
+                let tree = pane::create_agent_pane_plan(
+                    instances,
+                    || li.next().ok_or(WorkspaceError::InvalidValue),
+                    || pi.next().ok_or(WorkspaceError::InvalidValue),
+                    cwd.clone(),
+                )?;
                 let active_leaf_id = tree.leaf_ids()[0];
                 Tab {
                     id,
@@ -802,6 +960,7 @@ impl Workspace {
                         blocks: false,
                         private: false,
                         custom_title: Some(title),
+                        shell: None,
                     }),
                 }
             }

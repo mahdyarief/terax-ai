@@ -56,3 +56,40 @@ fn splits_large_logical_frame_without_losing_bytes_or_epoch() {
     assert_eq!(chunks.concat(), encoded);
     assert_eq!(&chunks[0][14..18], &frame.epoch.to_le_bytes());
 }
+
+#[test]
+fn epoch_is_stable_until_overflow_or_refresh_and_header_tracks_resize() {
+    let mut terminal = Terminal::new(6, 2, 100).unwrap();
+    let mut bridge = RenderBridge::new().unwrap();
+    terminal.write(b"A");
+    let first = bridge.capture(&mut terminal).unwrap();
+    let epoch = first.epoch;
+    let mut encoded = Vec::new();
+    first.encode(&mut encoded).unwrap();
+    assert_eq!(&encoded[8..14], &[3, 0, 6, 0, 2, 0]); // flags=full_damage|links_reset, cols=6, rows=2
+    assert_eq!(&encoded[14..18], &epoch.to_le_bytes());
+
+    // Ordinary writes do not bump the epoch.
+    terminal.write(b"B");
+    let second = bridge.capture(&mut terminal).unwrap();
+    assert_eq!(second.epoch, epoch);
+    assert!(!second.full_damage);
+
+    // Resize is reflected in header dims and forces full damage; the epoch is
+    // unchanged (it only advances on glyph-table reset, incl. refresh).
+    terminal.resize(9, 5).unwrap();
+    let third = bridge.capture(&mut terminal).unwrap();
+    assert_eq!(third.cols, 9);
+    assert_eq!(third.rows, 5);
+    assert!(third.full_damage);
+    assert_eq!(third.epoch, epoch);
+    let mut resized = Vec::new();
+    third.encode(&mut resized).unwrap();
+    assert_eq!(&resized[8..14], &[3, 0, 9, 0, 5, 0]); // flags, cols=9, rows=5
+
+    // Explicit refresh starts a new epoch.
+    bridge.request_full_refresh();
+    let fourth = bridge.capture(&mut terminal).unwrap();
+    assert_eq!(fourth.epoch, epoch.wrapping_add(1));
+    assert!(fourth.full_damage);
+}

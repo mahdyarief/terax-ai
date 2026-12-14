@@ -249,8 +249,11 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         pty::pty_set_colors,
         pty::pty_diagnostics,
         pty::pty_resize,
-        pty::pty_close,
-        pty::pty_close_all,
+        pty::pty_attach,
+        pty::pty_detach,
+        pty::pty_stop,
+        pty::pty_open_view,
+        pty::pty_reconcile,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_shell_name,
@@ -527,7 +530,6 @@ pub fn run() {
         .on_menu_event(app_menu::handle_event);
     builder
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         // Skip restoring VISIBLE — frontend calls window.show() after first
         // paint so the user never sees a transparent window-shadow flash on
         // Windows/Linux.
@@ -536,7 +538,6 @@ pub fn run() {
                 .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
                 .build(),
         )
-        .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(modules::legacy_store::LegacyStore::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())

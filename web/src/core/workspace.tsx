@@ -3,6 +3,7 @@ import type {
   WorkspaceView_Serialize,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
+import { setRenderedWorkspaceStamp } from "@/core/commands";
 import { createEffect, createMemo } from "solid-js";
 
 export function workspaceTopics(native: boolean) {
@@ -23,10 +24,31 @@ export function workspaceTopics(native: boolean) {
   });
   createEffect(
     () => {
+      const stamp = (workspace.value as { stamp?: unknown } | undefined)?.stamp;
+      return stamp && typeof stamp === "object" ? (stamp as never) : null;
+    },
+    (stamp) => setRenderedWorkspaceStamp(stamp),
+  );
+  createEffect(
+    () => {
       const id = activeDiff();
       if (id !== undefined) useTopic(`workspace-diff:${id}`);
     },
     () => {},
   );
-  return { workspace: () => workspace.value, space: () => space()?.value };
+  const stamp = createMemo(
+    () => (workspace.value as { stamp?: never } | undefined)?.stamp,
+  );
+  const projection = createMemo(() => {
+    const view = workspace.value as
+      | { stamp?: never; panes?: never[] }
+      | undefined;
+    return view?.stamp ? { stamp: view.stamp, panes: view.panes ?? [] } : null;
+  });
+  return {
+    workspace: () => workspace.value,
+    space: () => space()?.value,
+    stamp,
+    projection,
+  };
 }

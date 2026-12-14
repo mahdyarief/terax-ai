@@ -8,6 +8,7 @@ fn split(id: LeafId, dir: SplitDir, children: Vec<PaneNode>) -> PaneNode {
         dir,
         children,
         ratios,
+        sizes: Vec::new(),
     }
 }
 
@@ -115,7 +116,13 @@ fn swap_moves_session_metadata_and_preserves_layout_slots() {
         PaneNode::Leaf {
             id: 2,
             slot_id: Some(1),
-            cwd: Some("/two".into())
+            cwd: Some("/two".into()),
+            pane_id: None,
+            session: None,
+            host_id: None,
+            session_id: None,
+            pty_instance: None,
+            pty_id: None,
         }
     );
     assert_eq!(
@@ -123,7 +130,13 @@ fn swap_moves_session_metadata_and_preserves_layout_slots() {
         PaneNode::Leaf {
             id: 1,
             slot_id: Some(2),
-            cwd: Some("/one".into())
+            cwd: Some("/one".into()),
+            pane_id: None,
+            session: None,
+            host_id: None,
+            session_id: None,
+            pty_instance: None,
+            pty_id: None,
         }
     );
 
@@ -162,6 +175,7 @@ fn close_active_leaf_uses_neighbor_without_disturbing_other_slots() {
         blocks: false,
         private: false,
         custom_title: None,
+        shell: None,
     };
     terminal.close_leaf(2);
     assert_eq!(terminal.active_leaf_id, 3);
@@ -292,13 +306,19 @@ fn pane_commands_keep_active_leaf_valid_and_guard_renderer_limit() {
 #[test]
 fn builds_agent_group_layouts_in_launch_order() {
     for count in 1..=4 {
-        let mut next = 1;
+        let mut next = 1u32;
+        let mut next_pane = 1001u32;
         let tree = create_agent_pane_plan(
             count,
             || {
                 let id = next;
                 next += 1;
                 Ok(id)
+            },
+            || {
+                let id = next_pane;
+                next_pane += 1000;
+                Ok(crate::workspace::PaneId(format!("pane_{id}")))
             },
             Some("/work".into()),
         )
@@ -335,7 +355,12 @@ fn builds_agent_group_layouts_in_launch_order() {
     }
     for count in [0, 5] {
         assert_eq!(
-            create_agent_pane_plan(count, || panic!("unexpected allocation"), None),
+            create_agent_pane_plan(
+                count,
+                || panic!("unexpected allocation"),
+                || panic!("unexpected pane allocation"),
+                None
+            ),
             Err(WorkspaceError::InvalidValue)
         );
     }

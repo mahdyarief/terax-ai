@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 vi.mock("@/core/state", () => ({ useTopic: vi.fn() }));
 vi.mock("@/core/commands", () => ({
   commands: { workspaceFlush: vi.fn(async () => {}) },
+  setRenderedWorkspaceStamp: vi.fn(),
 }));
 
 it("keeps a single space subscription across focus changes and disposes it on unmount", () => {

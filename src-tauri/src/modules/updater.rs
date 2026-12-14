@@ -52,9 +52,8 @@ pub fn initialize(app: &AppHandle) {
 
 /// Check once after the main window supplies the migrated last-check time.
 pub fn start_after_migration(app: &AppHandle, last_check: Option<u64>) {
-    if begin_check(app, false, last_check) {
-        tauri::async_runtime::spawn(run_check(app.clone()));
-    }
+    // Solid2 dev profile: never schedule production update checks.
+    let _ = (app, last_check);
 }
 
 fn begin_check(app: &AppHandle, manual: bool, last_check: Option<u64>) -> bool {
@@ -222,15 +221,18 @@ async fn run_check(app: AppHandle) {
 #[tauri::command]
 #[specta::specta]
 pub async fn updater_check_now(app: AppHandle) -> Result<(), String> {
-    if begin_check(&app, true, None) {
-        tauri::async_runtime::spawn(run_check(app));
-    }
+    // Solid2 dev profile: manual production checks are disabled.
+    let _ = app;
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn updater_download_and_install(app: AppHandle) -> Result<(), String> {
+    // Solid2 dev profile: production install is disabled.
+    let _ = &app;
+    return Ok(());
+    #[allow(unreachable_code)]
     let update = {
         let updater = app.state::<Updater>();
         let mut state = updater.lock();

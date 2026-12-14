@@ -50,6 +50,7 @@ pub(crate) fn open_tab(
                     _ => None,
                 });
             if session.publish(&stream, &[space.to_owned()]) {
+                bump_stamp(session)?;
                 service.changed(session);
             }
             Ok((id, leaf))
@@ -77,6 +78,7 @@ pub(crate) fn close_provisional_leaf(app: &AppHandle, tab: TabId, leaf: u32) {
             .apply_close(plan, policy, |_| false)
             .map_err(|error| format!("{error:?}"))?;
         session.publish(&app.state::<StateStream>(), &outcome.affected_space_ids);
+        bump_stamp(session)?;
         service.changed(session);
         Ok(())
     });

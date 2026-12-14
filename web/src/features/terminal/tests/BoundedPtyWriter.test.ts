@@ -109,4 +109,71 @@ describe("BoundedPtyWriter", () => {
       writer.dispose();
     }
   });
+
+  it("accepts exact bulk/interactive limits and rejects one byte over, counting multibyte/framing bytes", async () => {
+    const onError = vi.fn();
+    const writer = new BoundedPtyWriter(onError);
+    try {
+      // bracketed paste framing: ESC[200~ ... ESC[201~ around a 4-byte emoji payload
+      const framed = new TextEncoder().encode(
+        `\x1b[200~${"🔥".repeat(16)}\x1b[201~`,
+      );
+      expect(framed.byteLength).toBeGreaterThan(16 * 4);
+      expect(writer.enqueue(framed)).toBe(true);
+      const fill = 256 * 1024 - framed.byteLength;
+      // enqueue while detached: exact remaining bulk fits
+      expect(writer.enqueue(new Uint8Array(fill))).toBe(true);
+      expect(writer.pendingBytes).toBe(256 * 1024);
+      // +1 bulk rejected (paste/submit never borrow interactive reserve)
+      expect(writer.enqueue(Uint8Array.of(1))).toBe(false);
+      // interactive exact-fit at reserve boundary: +8KiB ok, +1 more rejected
+      expect(writer.enqueue(new Uint8Array(8 * 1024), true)).toBe(true);
+      expect(writer.pendingBytes).toBe(256 * 1024 + 8 * 1024);
+      expect(writer.enqueue(Uint8Array.of(1), true)).toBe(false);
+      expect(onError).toHaveBeenCalledTimes(2);
+    } finally {
+      writer.dispose();
+    }
+  });
+
+  it("drains FIFO through a blocked sink and clear() cancels queued native entries without duplicate replay", async () => {
+    let finish = () => {};
+    const blocked = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const order: string[] = [];
+    const write = vi.fn(async (bytes: Uint8Array) => {
+      order.push(`bytes:${bytes.byteLength}:${bytes[0]}`);
+      await blocked;
+    });
+    const run = vi.fn(async () => {
+      order.push("native");
+    });
+    const cancel = vi.fn(() => {
+      order.push("cancel");
+    });
+    const writer = new BoundedPtyWriter(vi.fn());
+    try {
+      writer.attach({ id: 3, write });
+      expect(writer.enqueue(Uint8Array.of(1))).toBe(true); // in-flight, blocked
+      expect(writer.enqueue({ byteLength: 10, run, cancel })).toBe(true);
+      expect(writer.enqueue(Uint8Array.of(2, 3))).toBe(true);
+      // clear before drain: queued native entry cancelled, byte tail dropped silently
+      writer.clear();
+      expect(writer.pendingBytes).toBe(1); // only in-flight remains counted
+      finish();
+      await vi.waitFor(() => expect(writer.pendingBytes).toBe(0));
+      expect(run).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      // after clear, FIFO resumes cleanly (no duplicate partial replay)
+      order.length = 0;
+      expect(writer.enqueue(Uint8Array.of(9))).toBe(true);
+      expect(writer.enqueue({ byteLength: 5, run })).toBe(true);
+      await vi.waitFor(() => expect(writer.pendingBytes).toBe(0));
+      expect(order).toEqual(["bytes:1:9", "native"]);
+    } finally {
+      writer.dispose();
+      finish();
+    }
+  });
 });

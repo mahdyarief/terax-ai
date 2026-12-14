@@ -56,7 +56,7 @@ const core = vi.hoisted(() => ({
 const native = vi.hoisted(() => vi.fn(async () => core));
 const adapted = vi.hoisted(() => vi.fn(async () => core));
 const refresh = vi.hoisted(() => vi.fn());
-const close = vi.hoisted(() => vi.fn(async () => {}));
+const detach = vi.hoisted(() => vi.fn(async () => {}));
 const openPty = vi.fn<
   Parameters<typeof mountGhosttySession>[0]["services"]["openPty"]
 >(async () => ({
@@ -64,7 +64,7 @@ const openPty = vi.fn<
   write: async () => {},
   resize: async () => {},
   setColors: async () => {},
-  close,
+  detach,
   requestNativeRefresh: refresh,
 }));
 
@@ -214,7 +214,7 @@ describe("shared terminal session", () => {
     expect(renderer.setVisible).toHaveBeenLastCalledWith(false);
     expect(renderer.detach).toHaveBeenCalledTimes(2);
     expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
-    expect(close).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
 
     const nextHost = document.createElement("div");
     mount(nextHost).setPresentation(true, false);
@@ -224,7 +224,7 @@ describe("shared terminal session", () => {
     expect(openPty).toHaveBeenCalledOnce();
     expect(disposeGhosttySession(leafId)).toBe(true);
     expect(renderer.dispose).toHaveBeenCalledOnce();
-    expect(close).toHaveBeenCalledOnce();
+    expect(detach).toHaveBeenCalledOnce();
   });
 
   it("uses the adapted core when native model initialization fails", async () => {
@@ -272,10 +272,10 @@ it("releases a late PTY and ignores callbacks after the leaf has closed", async 
     write: async () => {},
     resize: async () => {},
     setColors: async () => {},
-    close,
+    detach,
   });
   expect(await ready).toBe(false);
-  expect(close).toHaveBeenCalledOnce();
+  expect(detach).toHaveBeenCalledOnce();
   expect(renderer.dispose).toHaveBeenCalledOnce();
   expect(core.model.dispose).toHaveBeenCalledOnce();
   expect(onExit).not.toHaveBeenCalled();
@@ -329,7 +329,7 @@ it("keeps the original renderer, search and PTY when live WebGL replacement fail
     expect(ghosttyBackendForLeaf(leafId)).toBe("ghostty-webgpu");
     expect([...ghosttySessionsForDiagnostics()][0]?.surface).toBe(renderer);
     expect(core.model.dispose).not.toHaveBeenCalled();
-    expect(close).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
     expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
     expect(search.snapshot).toHaveBeenCalledOnce();
     expect(search.suspend).toHaveBeenCalledOnce();

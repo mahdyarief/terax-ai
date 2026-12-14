@@ -115,3 +115,24 @@ fn moves_the_cursor_without_dirty_rows() {
     assert_eq!((frame.cursor.row, frame.cursor.col), (1, 2));
     assert!(frame.cursor.visible);
 }
+
+#[test]
+fn resize_capture_uses_new_grid_and_retains_history() {
+    let mut terminal = Terminal::new(8, 3, 100).unwrap();
+    terminal.write(&b"keepme\r\n".repeat(10));
+    let mut bridge = RenderBridge::new().unwrap();
+    let before = bridge.capture(&mut terminal).unwrap();
+    assert_eq!((before.cols, before.rows), (8, 3));
+
+    terminal.resize(5, 2).unwrap();
+    let shrunk = bridge.capture(&mut terminal).unwrap();
+    assert_eq!((shrunk.cols, shrunk.rows), (5, 2));
+    assert!(shrunk.full_damage);
+    assert!(terminal.scrollback_rows().unwrap() > 0);
+
+    terminal.resize(16, 6).unwrap();
+    let grown = bridge.capture(&mut terminal).unwrap();
+    assert_eq!((grown.cols, grown.rows), (16, 6));
+    assert!(grown.full_damage);
+    assert_eq!(grown.damaged_rows.len(), 6);
+}

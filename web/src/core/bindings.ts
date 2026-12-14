@@ -25,11 +25,11 @@ export const commands = {
 	themesCustomGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Theme_Serialize | null>("themes_custom_get", { id }, options),
 	themesCustomDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_delete", { id }, options),
 	workspaceBoot: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_boot", undefined, options),
-	workspaceCommand: (command: WorkspaceCommand_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_command", { command }, options),
-	workspaceSwitchEnvironment: (spaceId: string, env: WorkspaceEnv, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("workspace_switch_environment", { spaceId, env }, options),
-	workspacePane: (tabId: number, action: PaneAction_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action }, options),
-	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan>("workspace_close_plan", { target }, options),
-	workspaceClose: (confirmed: ClosePlan, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),
+	workspaceCommand: (command: WorkspaceCommand_Deserialize, base: Stamp, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_command", { command, base }, options),
+	workspaceSwitchEnvironment: (spaceId: string, env: WorkspaceEnv, base: Stamp, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("workspace_switch_environment", { spaceId, env, base }, options),
+	workspacePane: (tabId: number, action: PaneAction_Deserialize, base: Stamp, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action, base }, options),
+	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan_Serialize>("workspace_close_plan", { target }, options),
+	workspaceClose: (confirmed: ClosePlan_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),
 	workspaceFlush: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_flush", undefined, options),
 	agentFocus: (focus: AgentFocus_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_focus", { focus }, options),
 	agentAcknowledge: (acknowledgement: AgentAcknowledgement, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_acknowledge", { acknowledgement }, options),
@@ -85,8 +85,11 @@ export const commands = {
 	ptySetColors: (id: number, colors: TerminalColors, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_set_colors", { id, colors }, options),
 	ptyDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<PtyDiagnostics_Serialize>("pty_diagnostics", undefined, options),
 	ptyResize: (id: number, cols: number, rows: number, pixelWidth: number | null, pixelHeight: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_resize", { id, cols, rows, pixelWidth, pixelHeight }, options),
-	ptyClose: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_close", { id }, options),
-	ptyCloseAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_close_all", undefined, options),
+	ptyAttach: (target: Target, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentDto>("pty_attach", { target }, options),
+	ptyDetach: (attachment: AttachmentDto, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_detach", { attachment }, options),
+	ptyStop: (attachment: AttachmentDto, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_stop", { attachment }, options),
+	ptyOpenView: (request: OpenViewRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentDto>("pty_open_view", { request }, options),
+	ptyReconcile: (options?: InvokeOptions) => __TAURI_INVOKE<PaneProjection_Serialize[]>("pty_reconcile", undefined, options),
 	ptyHasForegroundProcess: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_process", { id }, options),
 	ptyHasForegroundJob: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_job", { id }, options),
 	ptyShellName: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_shell_name", undefined, options),
@@ -382,6 +385,11 @@ export type AgentNotification_Serialize = {
 	body: string | null,
 } & NotificationTarget_Serialize;
 
+export type AgentSessionRef = {
+	agent: string,
+	sessionId: string,
+};
+
 export type AgentSource = "terminal" | "local";
 
 export type AgentState = "starting" | "working" | "needs-input" | "needs-approval" | "done" | "error" | "idle" | "exited";
@@ -511,6 +519,12 @@ export type ApplySelection_Serialize =
 
 export type Attachment = { kind: "selection"; source: SelectionSource; text: string } | { kind: "text"; name: string; mediaType: string; text: string } | { kind: "image"; name: string; mediaType: string; url: string };
 
+/**  One document attachment, as issued by `pty_attach` / `pty_open_view`. */
+export type AttachmentDto = {
+	target: Target,
+	viewId: ViewId,
+};
+
 export type AutocompleteProvider = "openai" | "anthropic" | "google" | "xai" | "cerebras" | "groq" | "deepseek" | "mistral" | "openrouter" | "openai-compatible" | "lmstudio" | "mlx" | "ollama";
 
 export type AutocompleteTrigger = "auto" | "manual";
@@ -566,6 +580,9 @@ export type BackgroundProcInfo_Serialize = {
 	exited: boolean,
 	exit_code: number | null,
 };
+
+/** Workspace process epoch. */
+export type BootId = string;
 
 export type BranchCreated = {
 	name: string,
@@ -684,7 +701,9 @@ export type CloseOutcome = {
 	closeWindow: boolean,
 };
 
-export type ClosePlan = {
+export type ClosePlan = ClosePlan_Serialize | ClosePlan_Deserialize;
+
+export type ClosePlan_Deserialize = {
 	target: CloseTarget,
 	closeTabIds: number[],
 	leafIds: number[],
@@ -692,6 +711,26 @@ export type ClosePlan = {
 	busyLeafIds: number[],
 	affectedSpaceIds: string[],
 	closeWindow: boolean,
+	/**
+	 *  Stamp the plan was computed against; `workspace_close` rejects a
+	 *  plan whose stamp no longer matches the current revision.
+	 */
+	base?: Stamp | null,
+};
+
+export type ClosePlan_Serialize = {
+	target: CloseTarget,
+	closeTabIds: number[],
+	leafIds: number[],
+	dirtyTabIds: number[],
+	busyLeafIds: number[],
+	affectedSpaceIds: string[],
+	closeWindow: boolean,
+	/**
+	 *  Stamp the plan was computed against; `workspace_close` rejects a
+	 *  plan whose stamp no longer matches the current revision.
+	 */
+	base?: Stamp,
 };
 
 export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "exitedLeaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
@@ -965,6 +1004,9 @@ export type DiskUsage = {
 	entries: number,
 	truncated: boolean,
 };
+
+/** Stable durable space id (wraps `SpaceId`). */
+export type DurableSpaceId = string;
 
 export type EditorFormatter = "lsp" | "biome" | "prettier" | "ruff" | "rustfmt" | "gofmt" | "clang-format" | "shfmt" | "zigfmt" | "custom";
 
@@ -1454,6 +1496,9 @@ export type HooksPlan_Serialize = {
 	changed: boolean,
 };
 
+/** Profile-scoped endpoint identity. */
+export type HostId = string;
+
 export type HubDiagnostics = {
 	wakeups: number,
 	polls: number,
@@ -1529,6 +1574,24 @@ export type LegacyHistory_Serialize = {
 	mru: string | null,
 	recentFiles: string | null,
 	lastCheck: string | null,
+};
+
+export type LifecycleCode = "revisionConflict" | "invalidStore" | "unsupportedVersion" | "io" | "forbidden" | "disconnected" | "staleInstance" | "unknownView" | "unsupported" | "protocolMismatch";
+
+export type LifecycleError = LifecycleError_Serialize | LifecycleError_Deserialize;
+
+export type LifecycleError_Deserialize = {
+	code: LifecycleCode,
+	message: string,
+	/**  Set only for `revisionConflict`. */
+	current?: Stamp | null,
+};
+
+export type LifecycleError_Serialize = {
+	code: LifecycleCode,
+	message: string,
+	/**  Set only for `revisionConflict`. */
+	current: Stamp | null,
 };
 
 export type LineKind = "context" | "add" | "remove";
@@ -1718,6 +1781,46 @@ export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; block
 
 export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
 
+/**
+ *  Base stamp + pane for a fresh shell. Identity is recorded before the
+ *  acknowledgement; only one in-flight open per new pane.
+ */
+export type OpenViewRequest = OpenViewRequest_Serialize | OpenViewRequest_Deserialize;
+
+/**
+ *  Base stamp + pane for a fresh shell. Identity is recorded before the
+ *  acknowledgement; only one in-flight open per new pane.
+ */
+export type OpenViewRequest_Deserialize = {
+	base: Stamp,
+	pane: PaneKey,
+	cols: number,
+	rows: number,
+	cwd?: string | null,
+	workspace?: WorkspaceEnv | null,
+	blocks?: boolean | null,
+	shell?: string | null,
+	presentation?: PtyOpenPresentation | null,
+	colors?: TerminalColors | null,
+};
+
+/**
+ *  Base stamp + pane for a fresh shell. Identity is recorded before the
+ *  acknowledgement; only one in-flight open per new pane.
+ */
+export type OpenViewRequest_Serialize = {
+	base: Stamp,
+	pane: PaneKey,
+	cols: number,
+	rows: number,
+	cwd: string | null,
+	workspace: WorkspaceEnv | null,
+	blocks: boolean | null,
+	shell: string | null,
+	presentation: PtyOpenPresentation | null,
+	colors: TerminalColors | null,
+};
+
 export type Outcome = {
 	steps: number,
 	hitStepCap: boolean,
@@ -1844,11 +1947,51 @@ export type PaneBounds = {
 
 export type PaneDirection = "left" | "right" | "up" | "down";
 
+/** Stable per-leaf pane id, preserved across tab moves. */
+export type PaneId = string;
+
+export type PaneKey = {
+	spaceId: DurableSpaceId,
+	paneId: PaneId,
+};
+
 export type PaneNode = PaneNode_Serialize | PaneNode_Deserialize;
 
-export type PaneNode_Deserialize = { kind: "leaf"; id: number; slotId?: number | null; cwd?: string | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Deserialize[]; ratios: (number | null)[] };
+export type PaneNode_Deserialize = { kind: "leaf"; id: number; slotId?: number | null; cwd?: string | null;
+/**
+ *  Durable per-leaf pane id; `None` until allocated (and persisted
+ *  before any attach). Serialized as part of the runtime view only
+ *  when present; the on-disk form uses `pane_<n>` strings.
+ */
+paneId?: PaneId | null; session?: AgentSessionRef | null; hostId?: HostId | null; sessionId?: SessionId | null; ptyInstance?: PtyInstanceId | null; ptyId?: number | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Deserialize[]; ratios: (number | null)[]; sizes?: (number | null)[] };
 
-export type PaneNode_Serialize = { kind: "leaf"; id: number; slotId: number | null; cwd: string | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Serialize[]; ratios: (number | null)[] };
+export type PaneNode_Serialize = { kind: "leaf"; id: number; slotId: number | null; cwd: string | null;
+/**
+ *  Durable per-leaf pane id; `None` until allocated (and persisted
+ *  before any attach). Serialized as part of the runtime view only
+ *  when present; the on-disk form uses `pane_<n>` strings.
+ */
+paneId?: PaneId; session?: AgentSessionRef; hostId?: HostId; sessionId?: SessionId; ptyInstance?: PtyInstanceId; ptyId?: number } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Serialize[]; ratios: (number | null)[]; sizes?: (number | null)[] };
+
+export type PaneProjection = PaneProjection_Serialize | PaneProjection_Deserialize;
+
+export type PaneProjection_Deserialize = {
+	pane: PaneKey,
+	tabId: number,
+	leafId: number,
+	target?: Target | null,
+	status: PaneStatus,
+};
+
+export type PaneProjection_Serialize = {
+	pane: PaneKey,
+	tabId: number,
+	leafId: number,
+	target: Target | null,
+	status: PaneStatus,
+};
+
+export type PaneStatus = "new" | "available" | "disconnected";
 
 export type PendingPermission = PendingPermission_Serialize | PendingPermission_Deserialize;
 
@@ -1966,6 +2109,9 @@ export type PtyDiagnostics_Serialize = {
 	hub: HubDiagnostics,
 	sessions: PtySessionDiagnostics[],
 };
+
+/** Host or local process generation. */
+export type PtyInstanceId = string;
 
 export type PtyOpenPresentation = PresentationClass | { class: PresentationClass; nativeVt: boolean };
 
@@ -2253,6 +2399,9 @@ export type SearchResult_Serialize = {
 };
 
 export type SelectionSource = "terminal" | "editor";
+
+/** Logical shell id; a new shell gets a fresh one. */
+export type SessionId = string;
 
 export type SessionList = SessionList_Serialize | SessionList_Deserialize;
 
@@ -2630,24 +2779,45 @@ export type Snippet = {
 	content: string,
 };
 
+/**
+ *  React stores `returnTo` as a plain window-label string (a remote
+ *  space remembers which local window it returns to). Anything else is
+ *  preserved opaquely in the retained document instead of being typed.
+ */
 export type SpaceMeta = SpaceMeta_Serialize | SpaceMeta_Deserialize;
 
+/**
+ *  React stores `returnTo` as a plain window-label string (a remote
+ *  space remembers which local window it returns to). Anything else is
+ *  preserved opaquely in the retained document instead of being typed.
+ */
 export type SpaceMeta_Deserialize = {
 	id: string,
 	name: string,
 	root?: string | null,
 	env?: WorkspaceEnv,
 	color?: number | null,
-	createdAt: number | null,
-	updatedAt: number | null,
+	view?: string | null,
+	hostWindowLabel?: string | null,
+	returnTo?: string | null,
+	createdAt?: number | null,
+	updatedAt?: number | null,
 };
 
+/**
+ *  React stores `returnTo` as a plain window-label string (a remote
+ *  space remembers which local window it returns to). Anything else is
+ *  preserved opaquely in the retained document instead of being typed.
+ */
 export type SpaceMeta_Serialize = {
 	id: string,
 	name: string,
 	root: string | null,
 	env: WorkspaceEnv,
 	color?: number,
+	view?: string,
+	hostWindowLabel?: string,
+	returnTo?: string,
 	createdAt: number | null,
 	updatedAt: number | null,
 };
@@ -2667,6 +2837,12 @@ export type SpaceView_Serialize = {
 };
 
 export type SplitDir = "row" | "col";
+
+export type Stamp = {
+	bootId: BootId,
+	/**  Canonical decimal u64 string, starts at "0", never wraps. */
+	rev: string,
+};
 
 export type StartTurn = StartTurn_Serialize | StartTurn_Deserialize;
 
@@ -2753,6 +2929,14 @@ export type Tab_Serialize = {
 	title: string,
 	cold: boolean,
 } & TabKind_Serialize;
+
+export type Target = {
+	pane: PaneKey,
+	hostId: HostId,
+	sessionId: SessionId,
+	ptyInstance: PtyInstanceId,
+	ptyId: number,
+};
 
 export type TaskArchive = TaskArchive_Serialize | TaskArchive_Deserialize;
 
@@ -2873,6 +3057,7 @@ export type TerminalTab_Deserialize = {
 	blocks: boolean,
 	private: boolean,
 	customTitle?: string | null,
+	shell?: string | null,
 };
 
 export type TerminalTab_Serialize = {
@@ -2882,6 +3067,7 @@ export type TerminalTab_Serialize = {
 	blocks: boolean,
 	private: boolean,
 	customTitle: string | null,
+	shell?: string,
 };
 
 export type Theme = Theme_Serialize | Theme_Deserialize;
@@ -3078,6 +3264,9 @@ export type UpstreamInfo_Serialize = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
+/**  Server-issued per-document attachment id (frozen contract: `ViewId`). */
+export type ViewId = string;
+
 export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "attention" | "error";
 
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
@@ -3096,6 +3285,14 @@ export type WorkspaceView_Deserialize = {
 	spaces: SpaceMeta_Deserialize[],
 	activeId?: string | null,
 	spaceMru: string[],
+	/**
+	 *  Phase 1 stamp: set by the workspace service on publish (not by
+	 *  `Workspace::view`, which has no boot epoch). Defaulted for
+	 *  retained-document round-trips.
+	 */
+	stamp?: Stamp | null,
+	/**  Phase 1 pane projections: set by the workspace service on publish. */
+	panes?: PaneProjection_Deserialize[],
 };
 
 export type WorkspaceView_Serialize = {
@@ -3104,6 +3301,14 @@ export type WorkspaceView_Serialize = {
 	spaces: SpaceMeta_Serialize[],
 	activeId: string | null,
 	spaceMru: string[],
+	/**
+	 *  Phase 1 stamp: set by the workspace service on publish (not by
+	 *  `Workspace::view`, which has no boot epoch). Defaulted for
+	 *  retained-document round-trips.
+	 */
+	stamp?: Stamp,
+	/**  Phase 1 pane projections: set by the workspace service on publish. */
+	panes?: PaneProjection_Serialize[],
 };
 
 export type WorktreeAddRequest = WorktreeAddRequest_Serialize | WorktreeAddRequest_Deserialize;

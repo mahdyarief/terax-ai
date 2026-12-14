@@ -42,6 +42,11 @@ const MAX_REASON_BYTES: usize = 200;
 
 pub(super) const REQUEST_HEADER_LEN: usize = 12;
 pub(super) const ACK_ENTRY_LEN: usize = 12;
+/// Bit 31 is reserved on the ack wire (React `RESUME_FLAG`): hosted app
+/// ids live in `1 << 30 .. RESUME_FLAG` (see `hosted_ids`), in-process ids
+/// below. Solid does not set this bit yet; the range is reserved so a
+/// hosted id can never be misread as a resume.
+pub(super) const RESUME_FLAG: u32 = 1 << 31;
 /// Wire maximum. The frontend sends at most 64 per request so a request body
 /// stays below 1 KiB, which WebKitGTK's body reader handles in one pass.
 pub(super) const MAX_ACKS_PER_REQUEST: usize = 256;

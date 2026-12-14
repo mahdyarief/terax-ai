@@ -4,6 +4,7 @@ import "@/app/styles/globals.css";
 import { App } from "@/app/App";
 import { commands } from "@/core/commands";
 import { migratePalette } from "@/core/migratePalette";
+import { ptyReconcile } from "@/core/ptyLifecycle";
 import { ThemeProvider } from "@/features/theme";
 import { Toaster } from "@/ui/sonner";
 import { render } from "@solidjs/web";
@@ -20,8 +21,11 @@ async function start(root: HTMLElement) {
     void migratePalette().catch((error) =>
       console.error("Could not migrate palette and updater history", error),
     );
-    await commands.ptyCloseAll().catch(console.error);
+    // Boot, then reconcile. Mount is blocked on failure (the catch in the
+    // caller shows a recoverable disconnected message); no shell is closed
+    // or spawned here, and no eager subscription runs before reconcile.
     await commands.workspaceBoot();
+    await ptyReconcile();
   }
   const terminals = native
     ? (await loadTerminalFeature()).createTerminalFeature

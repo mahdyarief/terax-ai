@@ -441,7 +441,7 @@ export function disposeGhosttySession(leafId: number): boolean {
   session.model?.dispose();
   session.ptyResize.reset();
   session.writer.dispose();
-  void session.pty?.close();
+  void session.pty?.detach();
   session.pty = null;
   sessions.delete(leafId);
   forgetLeafPresentation(leafId);
@@ -457,7 +457,7 @@ async function respawnGhosttySession(
   session.generation += 1;
   session.writer.detach();
   disposeSessionPresentation(session);
-  await session.pty?.close();
+  await session.pty?.detach();
   session.pty = null;
   session.shellExited = false;
   session.promptIntegrated = false;
@@ -883,11 +883,11 @@ async function initializeSessionGeneration(
     theme,
   );
   if (!alive()) {
-    await pty.close();
+    await pty.detach();
     return;
   }
   if (session.shellExited) {
-    await pty.close();
+    await pty.detach();
     return;
   }
   mark("ptyReadyMs");

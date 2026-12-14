@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::{LeafId, Space, Tab, TabId, TabKind, Workspace, WorkspaceEnv, WorkspaceError};
+use super::{LeafId, Space, Stamp, Tab, TabId, TabKind, Workspace, WorkspaceEnv, WorkspaceError};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(
@@ -51,6 +51,10 @@ pub struct ClosePlan {
     pub busy_leaf_ids: Vec<LeafId>,
     pub affected_space_ids: Vec<String>,
     pub close_window: bool,
+    /// Stamp the plan was computed against; `workspace_close` rejects a
+    /// plan whose stamp no longer matches the current revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<Stamp>,
 }
 
 impl ClosePlan {
@@ -157,6 +161,7 @@ impl Workspace {
             busy_leaf_ids: Vec::new(),
             affected_space_ids: Vec::new(),
             close_window: false,
+            base: None,
         };
         match target {
             CloseTarget::Tab { tab_id } => {
@@ -266,6 +271,7 @@ impl Workspace {
                     busy_leaf_ids: Vec::new(),
                     affected_space_ids: Vec::new(),
                     close_window: false,
+                    base: confirmed.base.clone(),
                 };
                 if confirmed.affected_space_ids.contains(&space.meta.id) {
                     for tab in &space.tabs {

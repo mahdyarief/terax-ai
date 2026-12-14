@@ -17,6 +17,14 @@ import {
   unbindLeafPty,
 } from "@/features/terminal/lib/ptyPresentation";
 import { tokenBytes } from "@/features/terminal/lib/ptyWire";
+import {
+  DisconnectedPaneError,
+  paneKeyOf,
+  resolvePane,
+  type Attachment,
+  type PtyLifecycleSeam,
+  type WorkspaceProjection,
+} from "@/features/terminal/lib/ptyLifecycleSeam";
 import type { WorkspaceEnv } from "@/core/commands";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
@@ -105,7 +113,10 @@ export type PtySession = {
   write: (data: string | Uint8Array) => Promise<void>;
   resize: (cols: number, rows: number) => Promise<void>;
   setColors: (colors: PtyColors) => Promise<void>;
-  close: () => Promise<void>;
+  /** Local release: detaches this view only. Never stops the shell. */
+  detach: () => Promise<void>;
+  /** Explicit owner action only; never called by teardown paths. */
+  stop?: () => Promise<void>;
   requestNativeRefresh?: () => void;
 };
 
@@ -131,7 +142,6 @@ type PtyIpc = {
   streamOpen(): Promise<string>;
   resize(id: number, cols: number, rows: number): Promise<unknown>;
   setColors(id: number, colors: PtyColors): Promise<unknown>;
-  close(id: number): Promise<unknown>;
 };
 
 const legacyIpc: PtyIpc = {
@@ -139,11 +149,14 @@ const legacyIpc: PtyIpc = {
   streamOpen: () => invoke("pty_stream_open"),
   resize: (id, cols, rows) => invoke("pty_resize", { id, cols, rows }),
   setColors: (id, colors) => invoke("pty_set_colors", { id, colors }),
-  close: (id) => invoke("pty_close", { id }),
 };
 
 type PtyBridgeServices = {
   ipc?: PtyIpc;
+  /** Injected lifecycle facade (I's `ptyLifecycle` seam). Absent: legacy open. */
+  lifecycle?: PtyLifecycleSeam;
+  /** Current workspace projection; required before any lifecycle open/attach. */
+  getProjection?: () => WorkspaceProjection | null | undefined;
   getWorkspace(pane?: PtyPane): WorkspaceEnv;
   ensureAgentActivity(): Promise<void>;
   clearAgentActivity(id: number): void;
@@ -156,6 +169,20 @@ type PtyBridgeServices = {
 
 export function createPtyBridge(deps: PtyBridgeServices) {
   const ipc = deps.ipc ?? legacyIpc;
+  const lifecycle = deps.lifecycle;
+  // One in-flight open per new pane (document + pane), shared across views.
+  const pendingOpens = new Map<string, Promise<Attachment>>();
+  const openViewOnce = (key: string, open: () => Promise<Attachment>) => {
+    const existing = pendingOpens.get(key);
+    if (existing) return existing;
+    const flight = open();
+    pendingOpens.set(key, flight);
+    const clear = () => {
+      if (pendingOpens.get(key) === flight) pendingOpens.delete(key);
+    };
+    void flight.then(clear, clear);
+    return flight;
+  };
   return async function openPty(
     cols: number,
     rows: number,
@@ -208,6 +235,15 @@ export function createPtyBridge(deps: PtyBridgeServices) {
 
     const presentation =
       leafId === undefined ? undefined : leafPresentationClass(leafId);
+    const tabId = typeof paneId === "number" ? undefined : paneId?.tabId;
+    let attachment: Attachment | null = null;
+    let detached = false;
+    const detachOnce = async () => {
+      if (detached || !attachment) return;
+      detached = true;
+      releaseHandlers();
+      await lifecycle?.detach(attachment);
+    };
     try {
       await deps.ensureAgentActivity();
       await stream.ensureStream();
@@ -216,19 +252,67 @@ export function createPtyBridge(deps: PtyBridgeServices) {
       throw error;
     }
     try {
-      id = await ipc.open({
-        cols,
-        rows,
-        cwd: cwd ?? null,
-        workspace: deps.getWorkspace(paneId),
-        blocks: blocks ?? false,
-        shell: shell ?? null,
-        paneId: paneId ?? null,
-        presentation: handlers.native
-          ? { class: presentation ?? "focused", nativeVt: true }
-          : (presentation ?? null),
-        colors: colors ?? null,
-      });
+      if (lifecycle) {
+        // No speculative open before projection: resolve first, then branch.
+        const projection = deps.getProjection?.();
+        const pane =
+          projection && !released
+            ? resolvePane(projection, tabId, leafId)
+            : null;
+        if (!pane) {
+          releaseHandlers();
+          throw new DisconnectedPaneError(
+            "No workspace projection for this pane yet",
+          );
+        }
+        if (pane.status === "disconnected" || !pane.target) {
+          if (pane.status !== "new") {
+            releaseHandlers();
+            throw new DisconnectedPaneError();
+          }
+          const key = paneKeyOf(pane);
+          if (projection == null) throw new DisconnectedPaneError();
+          const shared = pendingOpens.has(key);
+          const opened = await openViewOnce(key, () =>
+            lifecycle.openView({
+              base: projection.stamp,
+              pane: pane.pane,
+              cols,
+              rows,
+              cwd: cwd ?? null,
+              workspace: deps.getWorkspace(paneId),
+              blocks: blocks ?? null,
+              shell: shell ?? null,
+              presentation: handlers.native
+                ? { class: presentation ?? "focused", nativeVt: true }
+                : (presentation ?? null),
+              colors: colors ?? null,
+            }),
+          );
+          // Waiters on a shared open attach for their own view.
+          attachment =
+            shared && !released
+              ? await lifecycle.attach(opened.target)
+              : opened;
+        } else {
+          attachment = await lifecycle.attach(pane.target);
+        }
+        id = attachment.target.ptyId;
+      } else {
+        id = await ipc.open({
+          cols,
+          rows,
+          cwd: cwd ?? null,
+          workspace: deps.getWorkspace(paneId),
+          blocks: blocks ?? false,
+          shell: shell ?? null,
+          paneId: paneId ?? null,
+          presentation: handlers.native
+            ? { class: presentation ?? "focused", nativeVt: true }
+            : (presentation ?? null),
+          colors: colors ?? null,
+        });
+      }
     } catch (error) {
       releaseHandlers();
       if (handlers.native) {
@@ -241,6 +325,13 @@ export function createPtyBridge(deps: PtyBridgeServices) {
     const sessionId = id;
     if (released) {
       deps.clearAgentActivity(sessionId);
+      // Late completion after local release: detach this view once. A stale
+      // completion only ever carries its own attachment, so it cannot detach
+      // a newer mount's view.
+      if (attachment && lifecycle && !detached) {
+        detached = true;
+        void lifecycle.detach(attachment).catch(() => {});
+      }
     } else {
       receivers.set(sessionId, receiver);
       nativeOutput = handlers.native?.(sessionId, (error) =>
@@ -286,12 +377,27 @@ export function createPtyBridge(deps: PtyBridgeServices) {
       setColors: async (next) => {
         if (!closed) await ipc.setColors(sessionId, next);
       },
-      close: async () => {
+      detach: async () => {
         if (closed) return;
         closed = true;
-        releaseHandlers();
-        await ipc.close(sessionId);
+        if (attachment && lifecycle) {
+          await detachOnce();
+        } else {
+          // Legacy fallback (no lifecycle seam wired yet): local release only.
+          // Never issue a destructive close here; integrator I wires detach.
+          releaseHandlers();
+        }
       },
+      ...(attachment && lifecycle?.stop
+        ? {
+            stop: async () => {
+              if (closed) return;
+              closed = true;
+              releaseHandlers();
+              await lifecycle.stop?.(attachment!);
+            },
+          }
+        : {}),
     };
   };
 }

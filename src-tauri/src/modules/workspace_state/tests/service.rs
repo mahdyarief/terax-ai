@@ -24,6 +24,7 @@ fn session(path: PathBuf) -> Session {
         deadline: Instant::now(),
         scheduled: false,
         published_diffs: HashSet::new(),
+        stamp: Stamp::new(BootId("test-boot".into())),
     }
 }
 

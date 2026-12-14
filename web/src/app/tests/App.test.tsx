@@ -54,6 +54,9 @@ vi.mock("@/core/commands", () => ({
     scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
     ptyShellName: vi.fn(async () => "sh"),
   },
+  setRenderedWorkspaceStamp: vi.fn(),
+  renderedWorkspaceStamp: vi.fn(() => null),
+  useWorkspaceStamp: vi.fn(() => () => null),
 }));
 
 vi.mock("@/core/settingsBindings", () => ({

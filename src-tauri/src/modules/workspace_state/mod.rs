@@ -9,7 +9,11 @@ use terax_state::settings_store::SettingsStore;
 use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseTarget};
 use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
-use terax_state::workspace::{OpenTab, TabId, TabKind, Workspace, WorkspaceCommand, WorkspaceEnv};
+use terax_state::workspace::{
+    BootId, DurableSpaceId, HostId, LifecycleError, OpenTab, PaneKey, PaneProjection, PaneStatus,
+    PtyInstanceId, SessionId, Stamp, TabId, TabKind, Target, Workspace, WorkspaceCommand,
+    WorkspaceEnv,
+};
 
 use crate::modules::{fs, pty::PtyState, state_stream::StateStream, workspace};
 use crate::{LaunchInbox, LaunchOwner};
@@ -27,6 +31,10 @@ struct Session {
     deadline: Instant,
     scheduled: bool,
     published_diffs: HashSet<TabId>,
+    /// Revision stamp, separate from `generation`/`saved` (autosave
+    /// counters). Bumped once per accepted changed transaction; never on
+    /// reads, no-ops, rejects, or flush.
+    stamp: Stamp,
 }
 
 #[derive(Default)]
@@ -47,9 +55,21 @@ fn now() -> f64 {
 
 impl Session {
     fn publish(&mut self, stream: &StateStream, ids: &[String]) -> bool {
+        let mut view = self.model.view();
+        view.stamp = Some(self.stamp.clone());
+        let mut panes = Vec::new();
+        for space in self.model.spaces().iter() {
+            for tab in &space.tabs {
+                let TabKind::Terminal(terminal) = &tab.kind else {
+                    continue;
+                };
+                collect_pane_projections(space.meta.id.as_str(), tab.id, &terminal.tree, &mut panes);
+            }
+        }
+        view.panes = panes;
         let mut updates = vec![(
             "workspace".into(),
-            Some(serde_json::json!(self.model.view())),
+            Some(serde_json::json!(view)),
         )];
         updates.extend(ids.iter().map(|id| {
             (
@@ -120,6 +140,9 @@ impl WorkspaceService {
         action(slot.as_mut().ok_or("workspace has not booted")?)
     }
 
+    /// Persisted layout change: schedule a flush and invalidate stale
+    /// projections (single bump for this transaction). `no_bump` marks
+    /// autosave bookkeeping without a model change.
     fn changed(&self, session: &mut Session) {
         session.generation += 1;
         session.deadline = Instant::now() + DEBOUNCE;
@@ -325,7 +348,16 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     let path = tauri_plugin_store::resolve_store_path(app, WORKSPACE_STORE_NAME)
         .map_err(|e| e.to_string())?;
     let mut model = match std::fs::read(&path) {
-        Ok(bytes) => persistence::load_workspace(&bytes).map_err(|e| e.to_string())?,
+        Ok(bytes) if !bytes.is_empty() => {
+            let model = persistence::load_workspace(&bytes).map_err(|e| e.to_string())?;
+            if persistence::needs_migration_bytes(&bytes) {
+                // First conversion: exclusive verified backup of the
+                // original bytes before any converted write can happen.
+                persistence::ensure_backup(&path, &bytes).map_err(|e| e.to_string())?;
+            }
+            model
+        }
+        Ok(_) => Workspace::default(),
         Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
         Err(e) => return Err(e.to_string()),
     };
@@ -390,6 +422,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         deadline: Instant::now(),
         scheduled: false,
         published_diffs: HashSet::new(),
+        stamp: Stamp::new(new_boot_id()),
     });
     session.publish(&app.state::<StateStream>(), &ids);
     service.changed(session);
@@ -430,11 +463,13 @@ pub(crate) async fn workspace_boot(webview: Webview) -> Result<(), String> {
 pub(crate) async fn workspace_command(
     webview: Webview,
     command: WorkspaceCommand,
+    base: Stamp,
 ) -> Result<Option<TabId>, String> {
     let app = main_app(&webview)?;
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
+            check_base(&s.stamp, &base)?;
             let mut affected = s.model.affected_spaces(&command);
             let create = matches!(command, WorkspaceCommand::CreateSpace { .. });
             let result = s
@@ -445,6 +480,7 @@ pub(crate) async fn workspace_command(
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
             if s.publish(&app.state::<StateStream>(), &affected) {
+                bump_stamp(s)?;
                 service.changed(s);
             }
             Ok(result)
@@ -459,11 +495,13 @@ pub(crate) async fn workspace_switch_environment(
     webview: Webview,
     space_id: String,
     env: WorkspaceEnv,
+    base: Stamp,
 ) -> Result<Vec<u32>, String> {
     let app = main_app(&webview)?;
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         let changing = service.with_session(|s| {
+            check_base(&s.stamp, &base)?;
             s.model
                 .environment_change_needed(&space_id, &env)
                 .map_err(|e| format!("{e:?}"))
@@ -479,6 +517,7 @@ pub(crate) async fn workspace_switch_environment(
             WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone())?,
         };
         service.with_session(|s| {
+            check_base(&s.stamp, &base)?;
             let disposed = s
                 .model
                 .switch_environment(&space_id, env.clone(), home.clone(), now())
@@ -493,6 +532,7 @@ pub(crate) async fn workspace_switch_environment(
                 .map(|space| space.meta.id.clone())
                 .collect::<Vec<_>>();
             if s.publish(&app.state::<StateStream>(), &ids) {
+                bump_stamp(s)?;
                 service.changed(s);
             }
             Ok(disposed)
@@ -507,11 +547,13 @@ pub(crate) async fn workspace_pane(
     webview: Webview,
     tab_id: TabId,
     action: PaneAction,
+    base: Stamp,
 ) -> Result<Option<u32>, String> {
     let app = main_app(&webview)?;
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
+            check_base(&s.stamp, &base)?;
             if let PaneAction::SetCwd { leaf_id, cwd } = &action {
                 if s.model.pane_cwd_matches(tab_id, *leaf_id, cwd) {
                     return Ok(None);
@@ -529,6 +571,7 @@ pub(crate) async fn workspace_pane(
                 .apply_pane(tab_id, action)
                 .map_err(|e| format!("{e:?}"))?;
             if s.publish(&app.state::<StateStream>(), &[space]) {
+                bump_stamp(s)?;
                 service.changed(s);
             }
             Ok(result)
@@ -548,10 +591,11 @@ pub(crate) async fn workspace_close_plan(
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
         app.state::<WorkspaceService>().with_session(|s| {
-            let plan = s
+            let mut plan = s
                 .model
                 .close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
                 .map_err(|e| format!("{e:?}"))?;
+            plan.base = Some(s.stamp.clone());
             s.pending_plan = Some(plan.clone());
             Ok(plan)
         })
@@ -574,6 +618,9 @@ pub(crate) async fn workspace_close(
             if s.pending_plan.as_ref() != Some(&confirmed) {
                 return Err("StaleClosePlan".into());
             }
+            if let Some(plan_base) = &confirmed.base {
+                check_base(&s.stamp, plan_base)?;
+            }
             s.pending_plan = None;
             let result = s
                 .model
@@ -583,6 +630,7 @@ pub(crate) async fn workspace_close(
                 .map_err(|e| format!("{e:?}"))?;
             if !result.close_window {
                 s.publish(&app.state::<StateStream>(), &result.affected_space_ids);
+                bump_stamp(s)?;
                 service.changed(s);
             }
             Ok(result)
@@ -598,6 +646,236 @@ pub(crate) async fn workspace_flush(webview: Webview) -> Result<(), String> {
     fs::blocking(move || app.state::<WorkspaceService>().flush()).await
 }
 
+fn new_boot_id() -> BootId {
+    // No uuid dependency in the app crate: process-unique boot stamp.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    BootId(format!("boot-{}-{nanos}", std::process::id()))
+}
+
+fn check_base(stamp: &Stamp, base: &Stamp) -> Result<(), String> {
+    if stamp == base {
+        return Ok(());
+    }
+    let current = serde_json::to_string(stamp).unwrap_or_default();
+    Err(format!(
+        "RevisionConflict: stale base; current stamp is {current}"
+    ))
+}
+
+fn bump_stamp(session: &mut Session) -> Result<(), String> {
+    session.stamp = session
+        .stamp
+        .bumped()
+        .map_err(|e| LifecycleError::invalid(e.message).to_string())?;
+    Ok(())
+}
+
+impl WorkspaceService {
+    /// Project every durable pane to its current target status. `new`
+    /// permits spawn; a partially-hinted legacy leaf is `disconnected`
+    /// until a live backend verifies it via `record_target`.
+    pub(crate) fn pane_snapshot(&self) -> Result<(Stamp, Vec<PaneProjection>), LifecycleError> {
+        self.with_session(|session| {
+            session
+                .model
+                .ensure_pane_ids()
+                .map_err(|e| format!("{e:?}"))?;
+            let mut projections = Vec::new();
+            for space in session.model.spaces() {
+                for tab in &space.tabs {
+                    let TabKind::Terminal(terminal) = &tab.kind else {
+                        continue;
+                    };
+                    collect_pane_projections(
+                        space.meta.id.as_str(),
+                        tab.id,
+                        &terminal.tree,
+                        &mut projections,
+                    );
+                }
+            }
+            Ok((session.stamp.clone(), projections))
+        })
+        .map_err(LifecycleError::invalid)
+    }
+
+    /// Record the live target for a pane after spawn/attach. Rejects
+    /// replacing a different live target; no host IO happens under the
+    /// workspace lock. Returns the new stamp (bumped once on change).
+    pub(crate) fn record_target(
+        &self,
+        base: Stamp,
+        target: Target,
+    ) -> Result<Stamp, LifecycleError> {
+        self.with_session(|session| {
+            check_base(&session.stamp, &base)?;
+            match write_target(&mut session.model, &target) {
+                TargetWrite::Changed => {
+                    bump_stamp(session)?;
+                    Ok(session.stamp.clone())
+                }
+                TargetWrite::Unchanged => Ok(session.stamp.clone()),
+                TargetWrite::NotFound => Err(format!(
+                    "unknown pane {} in space {}",
+                    target.pane.pane_id.0, target.pane.space_id.0
+                )),
+                TargetWrite::Conflict => {
+                    let err = LifecycleError::stale(format!(
+                        "pane {} already has a different live target",
+                        target.pane.pane_id.0
+                    ));
+                    Err(err.to_string())
+                }
+            }
+        })
+        .map_err(|e| {
+            if e.starts_with("RevisionConflict") {
+                LifecycleError::conflict(parse_stamp(&e).unwrap_or_else(|| base.clone()))
+            } else {
+                LifecycleError::invalid(e)
+            }
+        })
+    }
+}
+
+fn parse_stamp(error: &str) -> Option<Stamp> {
+    let start = error.find('{')?;
+    serde_json::from_str(&error[start..]).ok()
+}
+
+fn collect_pane_projections(
+    space_id: &str,
+    tab_id: TabId,
+    node: &terax_state::workspace::PaneNode,
+    out: &mut Vec<PaneProjection>,
+) {
+    match node {
+        terax_state::workspace::PaneNode::Leaf {
+            id,
+            pane_id,
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } => {
+            let Some(pane_id) = pane_id else { return };
+            let pane = PaneKey {
+                space_id: DurableSpaceId(space_id.to_owned()),
+                pane_id: pane_id.clone(),
+            };
+            let target = match (host_id, session_id, pty_instance, pty_id) {
+                (Some(h), Some(s), Some(p), Some(id)) => Some(Target {
+                    pane: pane.clone(),
+                    host_id: h.clone(),
+                    session_id: s.clone(),
+                    pty_instance: p.clone(),
+                    pty_id: *id,
+                }),
+                _ => None,
+            };
+            let status = if target.is_some() {
+                PaneStatus::Available
+            } else if host_id.is_some()
+                || session_id.is_some()
+                || pty_instance.is_some()
+                || pty_id.is_some()
+            {
+                PaneStatus::Disconnected
+            } else {
+                PaneStatus::New
+            };
+            out.push(PaneProjection {
+                pane,
+                tab_id,
+                leaf_id: *id,
+                target,
+                status,
+            });
+        }
+        terax_state::workspace::PaneNode::Split { children, .. } => {
+            for child in children {
+                collect_pane_projections(space_id, tab_id, child, out);
+            }
+        }
+    }
+}
+
+enum TargetWrite {
+    Changed,
+    Unchanged,
+    NotFound,
+    Conflict,
+}
+
+fn write_target(model: &mut Workspace, target: &Target) -> TargetWrite {
+    for space in model.spaces_mut() {
+        if space.meta.id != target.pane.space_id.0 {
+            continue;
+        }
+        for tab in &mut space.tabs {
+            let TabKind::Terminal(terminal) = &mut tab.kind else {
+                continue;
+            };
+            match write_target_into(&mut terminal.tree, target) {
+                TargetWrite::NotFound => continue,
+                other => return other,
+            }
+        }
+        return TargetWrite::NotFound;
+    }
+    TargetWrite::NotFound
+}
+
+fn write_target_into(node: &mut terax_state::workspace::PaneNode, target: &Target) -> TargetWrite {
+    match node {
+        terax_state::workspace::PaneNode::Leaf {
+            pane_id,
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } => {
+            if pane_id.as_ref() != Some(&target.pane.pane_id) {
+                return TargetWrite::NotFound;
+            }
+            let existing = match (&*host_id, &*session_id, &*pty_instance, &*pty_id) {
+                (Some(h), Some(s), Some(p), Some(id)) => Some(Target {
+                    pane: target.pane.clone(),
+                    host_id: h.clone(),
+                    session_id: s.clone(),
+                    pty_instance: p.clone(),
+                    pty_id: *id,
+                }),
+                _ => None,
+            };
+            if let Some(existing) = &existing {
+                if existing == target {
+                    return TargetWrite::Unchanged;
+                }
+                return TargetWrite::Conflict;
+            }
+            *host_id = Some(target.host_id.clone());
+            *session_id = Some(target.session_id.clone());
+            *pty_instance = Some(target.pty_instance.clone());
+            *pty_id = Some(target.pty_id);
+            TargetWrite::Changed
+        }
+        terax_state::workspace::PaneNode::Split { children, .. } => {
+            for child in children {
+                match write_target_into(child, target) {
+                    TargetWrite::NotFound => continue,
+                    other => return other,
+                }
+            }
+            TargetWrite::NotFound
+        }
+    }
+}
 #[cfg(test)]
 #[path = "tests/service.rs"]
 mod tests;

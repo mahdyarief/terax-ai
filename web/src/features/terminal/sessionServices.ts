@@ -5,6 +5,7 @@ import {
   type WorkspaceView_Serialize,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
+import { ptyLifecycle, type WorkspaceProjection } from "@/core/ptyLifecycle";
 import type { BeginEditorNavigation } from "@/features/panes";
 import { toast } from "@/ui/toast";
 import {
@@ -66,7 +67,15 @@ export function useTerminalSessionServices(
   const owner = untrack(space);
   const ownerId = owner?.id;
   const env = owner ? { ...owner.env } : LOCAL;
+  const getProjection = (): WorkspaceProjection | null => {
+    const view = workspace?.value as
+      | { stamp?: WorkspaceProjection["stamp"]; panes?: WorkspaceProjection["panes"] }
+      | undefined;
+    return view?.stamp ? { stamp: view.stamp, panes: view.panes ?? [] } : null;
+  };
   const openPty = createPtyBridge({
+    lifecycle: ptyLifecycle,
+    getProjection,
     ipc: {
       open: ({
         cols,
@@ -94,7 +103,6 @@ export function useTerminalSessionServices(
       resize: (id, cols, rows) =>
         commands.ptyResize(id, cols, rows, null, null),
       setColors: (id, colors) => commands.ptySetColors(id, wireColors(colors)),
-      close: commands.ptyClose,
     },
     getWorkspace: () => env,
     // PTY lifecycle and agent detection publish directly to the Rust topic.

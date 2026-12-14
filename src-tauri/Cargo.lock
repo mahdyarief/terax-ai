@@ -917,7 +917,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.60.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1122,7 +1122,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2544,7 +2544,7 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "thiserror 2.0.18",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2626,6 +2626,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "notify"
+version = "8.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
+dependencies = [
+ "bitflags 2.11.1",
+ "inotify",
+ "kqueue",
+ "libc",
+ "log",
+ "mio",
+ "notify-types",
+ "objc2-core-foundation",
+ "objc2-core-services",
+ "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3034,7 +3053,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3615,6 +3634,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rmp"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "rmp-serde"
+version = "1.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
+dependencies = [
+ "rmp",
+ "serde",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3639,7 +3677,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3695,7 +3733,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3893,6 +3931,16 @@ dependencies = [
  "serde",
  "serde_core",
  "typeid",
+]
+
+[[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -4159,7 +4207,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4932,7 +4980,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4966,7 +5014,7 @@ dependencies = [
  "libc",
  "log",
  "memchr",
- "notify",
+ "notify 9.0.0",
  "nucleo-matcher",
  "objc2",
  "objc2-app-kit",
@@ -4997,11 +5045,15 @@ dependencies = [
  "tauri-plugin-window-state",
  "tauri-specta",
  "tempfile",
+ "terax-agent",
  "terax-ai",
  "terax-cli",
  "terax-control-protocol",
+ "terax-pty-core",
+ "terax-remote-protocol",
  "terax-state",
  "terax-vt",
+ "terax-workspace-core",
  "tokio",
  "toml 1.1.6+spec-1.1.0",
  "trash",
@@ -5010,6 +5062,22 @@ dependencies = [
  "which",
  "window-vibrancy",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "terax-agent"
+version = "0.9.0"
+dependencies = [
+ "libc",
+ "log",
+ "portable-pty",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "terax-pty-core",
+ "terax-remote-protocol",
+ "terax-workspace-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5051,6 +5119,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "terax-pty-core"
+version = "0.9.0"
+dependencies = [
+ "dirs 7.0.0",
+ "libc",
+ "log",
+ "memchr",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terax-control-protocol",
+ "terax-workspace-core",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "terax-remote-protocol"
+version = "0.9.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "rmp-serde",
+ "serde",
+ "serde_bytes",
+ "sha2",
+ "tempfile",
+ "terax-workspace-core",
+]
+
+[[package]]
 name = "terax-state"
 version = "0.9.0"
 dependencies = [
@@ -5081,6 +5181,27 @@ dependencies = [
 [[package]]
 name = "terax-vt-sys"
 version = "0.1.0"
+
+[[package]]
+name = "terax-workspace-core"
+version = "0.9.0"
+dependencies = [
+ "globset",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "libc",
+ "log",
+ "notify 8.2.2",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "shared_child",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "thiserror"
@@ -5461,7 +5582,7 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "thiserror 2.0.18",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5507,7 +5628,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5968,7 +6089,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5989,7 +6110,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "raw-window-handle",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "windows-version",
 ]
 

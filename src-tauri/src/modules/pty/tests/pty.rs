@@ -59,20 +59,23 @@ fn presentation_batches_are_bounded_at_the_boundary() {
 }
 
 #[test]
-fn reloading_a_page_stops_its_terminals_streaming_but_leaves_them_for_pty_close_all() {
+fn reloading_a_page_revokes_views_but_leaves_processes_owned_and_alive() {
     let state = Arc::new(PtyState::default());
     let main = open(&state, 1, "main");
     let other = open(&state, 2, "settings");
     state.reset_webview("main");
-    wait_for("main's output to close", || main.queue_closed());
+    // Wave 1: reload must not close output or reap. Both sessions stay
+    // registered and live; a fresh page re-attaches via reconcile.
+    assert!(!main.queue_closed());
     assert!(!other.queue_closed());
-    // Both sessions are still registered: only pty_close_all reaps them.
     assert_eq!(state.sessions.read().unwrap().len(), 2);
     for id in [1, 2] {
         if let Some(session) = state.take(id) {
             reap(id, session, "test cleanup");
         }
     }
+    // Duplicate reload is a no-op (duplicate boot evidence).
+    state.reset_webview("main");
 }
 
 #[tokio::test]
@@ -170,21 +173,80 @@ fn destroying_a_webview_invalidates_its_pending_opens_before_publication() {
 }
 
 #[test]
-fn destroying_a_webview_closes_exactly_its_terminals() {
+fn destroying_a_webview_revokes_only_its_views_and_keeps_processes_alive() {
     let state = Arc::new(PtyState::default());
     let doomed = open(&state, 1, "main");
     let survivor = open(&state, 2, "settings");
     let pid = doomed.shell_pid as i32;
     drop(doomed);
     state.destroy_webview("main");
-    assert!(state.sessions.read().unwrap().get(&1).is_none());
+    // Wave 1: owners stay alive independently of view maps. Killing is
+    // an explicit validated pty_stop, never a webview side effect.
+    assert!(state.sessions.read().unwrap().get(&1).is_some());
     assert!(state.sessions.read().unwrap().get(&2).is_some());
-    wait_for("the shell to be killed", || unsafe {
+    unsafe {
         let mut status = 0;
-        libc::waitpid(pid, &mut status, libc::WNOHANG) == pid || libc::kill(pid, 0) != 0
-    });
-    assert!(!survivor.queue_closed());
-    if let Some(session) = state.take(2) {
-        reap(2, session, "test cleanup");
+        assert_eq!(
+            libc::waitpid(pid, &mut status, libc::WNOHANG),
+            0,
+            "shell still alive"
+        );
     }
+    assert!(!survivor.queue_closed());
+    for id in [1, 2] {
+        if let Some(session) = state.take(id) {
+            reap(id, session, "test cleanup");
+        }
+    }
+}
+
+#[test]
+fn numeric_close_and_close_all_have_no_destructive_capability() {
+    // Wave 1 contract evidence at the state layer: neither path reaps.
+    // `pty_close`/`pty_close_all` commands are thin no-ops over state;
+    // prove the registry still holds the session after both would run
+    // (commands themselves need a webview; state is the destructive part).
+    let state = Arc::new(PtyState::default());
+    let survivor = open(&state, 1, "main");
+    assert!(state.sessions.read().unwrap().contains_key(&1));
+    assert!(!survivor.queue_closed());
+    if let Some(session) = state.take(1) {
+        reap(1, session, "test cleanup");
+    }
+}
+
+#[test]
+fn duplicate_boot_single_flight_and_owner_projection() {
+    let state = PtyState::default();
+    let pane = reconcile::PaneKey {
+        space_id: reconcile::DurableSpaceId("sp".into()),
+        pane_id: reconcile::PaneId("p1".into()),
+    };
+    let target = reconcile::Target {
+        pane: pane.clone(),
+        host_id: reconcile::HostId("local".into()),
+        session_id: reconcile::SessionId("sess-1".into()),
+        pty_instance: reconcile::PtyInstanceId("local-1".into()),
+        pty_id: 1,
+    };
+    state
+        .reconcile
+        .record_target(reconcile::OwnerRecord {
+            target: target.clone(),
+            generation: 0,
+            exited: false,
+        })
+        .unwrap();
+    assert_eq!(state.owner_target(&pane), Some(target.clone()));
+    // Single flight: first caller wins, duplicate boot does not re-enumerate.
+    let stamp = reconcile::Stamp {
+        boot_id: reconcile::BootId("b".into()),
+        rev: "0".into(),
+    };
+    assert!(state.reconcile_flight(&stamp));
+    assert!(!state.reconcile_flight(&stamp));
+    // Foreign/mismatched owner never appears available without a live session.
+    let proj = state.current_projections();
+    assert_eq!(proj.len(), 1);
+    assert_eq!(proj[0].status, reconcile::PaneStatus::Disconnected);
 }

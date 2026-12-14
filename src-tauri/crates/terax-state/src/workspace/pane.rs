@@ -2,9 +2,18 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
 
-use super::{LeafId, TabId, TabKind, Workspace, WorkspaceError};
+use super::{
+    HostId, LeafId, PaneId, PtyInstanceId, SessionId, TabId, TabKind, Workspace, WorkspaceError,
+};
 
 pub const MAX_PANES_PER_TAB: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionRef {
+    pub agent: String,
+    pub session_id: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +24,8 @@ pub struct TerminalTab {
     pub blocks: bool,
     pub private: bool,
     pub custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -44,12 +55,29 @@ pub enum PaneNode {
         id: LeafId,
         slot_id: Option<LeafId>,
         cwd: Option<String>,
+        /// Durable per-leaf pane id; `None` until allocated (and persisted
+        /// before any attach). Serialized as part of the runtime view only
+        /// when present; the on-disk form uses `pane_<n>` strings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane_id: Option<crate::workspace::PaneId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<AgentSessionRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<HostId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pty_instance: Option<PtyInstanceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pty_id: Option<u32>,
     },
     Split {
         id: LeafId,
         dir: SplitDir,
         children: Vec<PaneNode>,
         ratios: Vec<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sizes: Vec<f64>,
     },
 }
 
@@ -121,12 +149,83 @@ pub(crate) fn normalized_ratios(ratios: &[f64], count: usize) -> Option<Vec<f64>
         .then_some(normalized)
 }
 
+pub(crate) fn normalized_sizes(sizes: &[f64], count: usize) -> Option<Vec<f64>> {
+    if sizes.len() != count
+        || count < 2
+        || sizes
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+    {
+        return None;
+    }
+    let sum: f64 = sizes.iter().sum();
+    if !sum.is_finite() || sum <= 0.0 {
+        return None;
+    }
+    let normalized: Vec<_> = sizes.iter().map(|s| s / sum * 100.0).collect();
+    if normalized.iter().all(|v| v.is_finite() && *v > 0.0) {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn ratios_equivalent(left: &[f64], right: &[f64]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-6)
+}
+
 impl PaneNode {
     pub fn leaf(id: LeafId, cwd: Option<String>) -> Self {
         Self::Leaf {
             id,
             slot_id: None,
             cwd,
+            pane_id: None,
+            session: None,
+            host_id: None,
+            session_id: None,
+            pty_instance: None,
+            pty_id: None,
+        }
+    }
+
+    pub fn with_pane_id(mut self, pane_id: PaneId) -> Self {
+        if let Self::Leaf { pane_id: slot, .. } = &mut self {
+            *slot = Some(pane_id);
+        }
+        self
+    }
+
+    pub fn pane_id(&self) -> Option<&PaneId> {
+        match self {
+            Self::Leaf { pane_id, .. } => pane_id.as_ref(),
+            Self::Split { .. } => None,
+        }
+    }
+
+    pub fn pane_id_of_first_leaf(&self) -> Option<String> {
+        match self {
+            Self::Leaf { pane_id, .. } => pane_id.as_ref().map(|p| p.as_str().to_owned()),
+            Self::Split { children, .. } => children.first().and_then(Self::pane_id_of_first_leaf),
+        }
+    }
+
+    /// Complete four-field identity hint, if present. Partial hints are
+    /// preserved on disk but never projected as a target.
+    pub fn target_hint(&self) -> Option<(HostId, SessionId, PtyInstanceId, u32)> {
+        match self {
+            Self::Leaf {
+                host_id: Some(h),
+                session_id: Some(s),
+                pty_instance: Some(p),
+                pty_id: Some(id),
+                ..
+            } => Some((h.clone(), s.clone(), p.clone(), *id)),
+            _ => None,
         }
     }
 
@@ -182,6 +281,7 @@ impl PaneNode {
                 dir,
                 children,
                 ratios,
+                sizes,
                 ..
             } => {
                 let index = children
@@ -191,6 +291,7 @@ impl PaneNode {
                 if *dir == direction && matches!(children[index], Self::Leaf { .. }) {
                     children.insert(index + 1, leaf);
                     *ratios = equal_ratios(children.len());
+                    sizes.clear();
                 } else {
                     children[index].split_leaf(target, split_id, leaf, direction);
                 }
@@ -201,6 +302,7 @@ impl PaneNode {
                     dir: direction,
                     children: vec![self.clone(), leaf],
                     ratios: equal_ratios(2),
+                    sizes: Vec::new(),
                 };
             }
         }
@@ -214,6 +316,7 @@ impl PaneNode {
                 dir,
                 children,
                 ratios,
+                sizes: _,
             } => {
                 let mut surviving_ratios = Vec::with_capacity(children.len());
                 let mut children: Vec<_> = children
@@ -236,6 +339,7 @@ impl PaneNode {
                             dir,
                             children,
                             ratios,
+                            sizes: Vec::new(),
                         })
                     }
                 }
@@ -356,7 +460,9 @@ impl PaneNode {
 
     fn swap_leaf_slots(&mut self, first: (LeafId, Option<&str>), second: (LeafId, Option<&str>)) {
         match self {
-            Self::Leaf { id, slot_id, cwd } => {
+            Self::Leaf {
+                id, slot_id, cwd, ..
+            } => {
                 let replacement = if *id == first.0 {
                     second
                 } else if *id == second.0 {
@@ -492,7 +598,11 @@ impl Workspace {
             if terminal.blocks || terminal.tree.leaf_ids().len() >= MAX_PANES_PER_TAB {
                 return Err(WorkspaceError::InvalidValue);
             }
-            Some((self.alloc_leaf_id()?, self.alloc_leaf_id()?))
+            Some((
+                self.alloc_leaf_id()?,
+                self.alloc_leaf_id()?,
+                self.alloc_pane_id()?,
+            ))
         } else {
             None
         };
@@ -501,8 +611,8 @@ impl Workspace {
         };
         match action {
             PaneAction::Split { direction } => {
-                let (split_id, leaf_id) = new_ids.expect("split IDs allocated");
-                let new_leaf = PaneNode::leaf(leaf_id, terminal.cwd.clone());
+                let (split_id, leaf_id, pane_id) = new_ids.expect("split IDs allocated");
+                let new_leaf = PaneNode::leaf(leaf_id, terminal.cwd.clone()).with_pane_id(pane_id);
                 terminal
                     .tree
                     .split_leaf(terminal.active_leaf_id, split_id, new_leaf, direction);
@@ -553,14 +663,19 @@ impl Workspace {
 pub(crate) fn create_agent_pane_plan(
     instances: u8,
     mut alloc: impl FnMut() -> Result<LeafId, WorkspaceError>,
+    mut alloc_pane: impl FnMut() -> Result<PaneId, WorkspaceError>,
     cwd: Option<String>,
 ) -> Result<PaneNode, WorkspaceError> {
     if !(1..=MAX_PANES_PER_TAB).contains(&usize::from(instances)) {
         return Err(WorkspaceError::InvalidValue);
     }
     let mut leaves = (0..instances)
-        .map(|_| alloc().map(|id| PaneNode::leaf(id, cwd.clone())))
-        .collect::<Result<Vec<_>, _>>()?
+        .map(|_| {
+            let id = alloc()?;
+            let pane_id = alloc_pane()?;
+            Ok(PaneNode::leaf(id, cwd.clone()).with_pane_id(pane_id))
+        })
+        .collect::<Result<Vec<_>, WorkspaceError>>()?
         .into_iter();
     let mut split = |dir, children: Vec<_>| {
         let ratios = equal_ratios(children.len());
@@ -569,6 +684,7 @@ pub(crate) fn create_agent_pane_plan(
             dir,
             children,
             ratios,
+            sizes: Vec::new(),
         })
     };
     let first = leaves.next().expect("valid instance count");

@@ -9,12 +9,16 @@ default-run = "terax"
 
 [workspace]
 members = [
+    "crates/terax-agent",
     "crates/terax-ai",
     "crates/terax-cli",
     "crates/terax-control-protocol",
+    "crates/terax-pty-core",
+    "crates/terax-remote-protocol",
     "crates/terax-state",
     "crates/terax-vt",
     "crates/terax-vt-sys",
+    "crates/terax-workspace-core",
 ]
 default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
 resolver = "2"
@@ -61,6 +65,9 @@ memchr = "2"
 terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
+terax-pty-core = { path = "crates/terax-pty-core" }
+terax-remote-protocol = { path = "crates/terax-remote-protocol" }
+terax-workspace-core = { path = "crates/terax-workspace-core" }
 terax-vt = { path = "crates/terax-vt", optional = true }
 portable-pty = "0.9"
 dirs = "7"
@@ -101,6 +108,7 @@ tauri = { version = "2", features = ["test"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
 terax-cli = { path = "crates/terax-cli" }
+terax-agent = { path = "crates/terax-agent" }
 proptest = "1"
 tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
 tempfile = "3"

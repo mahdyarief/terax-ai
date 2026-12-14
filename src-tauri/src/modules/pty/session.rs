@@ -193,17 +193,14 @@ fn catch_native<T>(run: impl FnOnce() -> T) -> Result<T, &'static str> {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // Wave 1: owners stay alive independently of view maps. Dropping
+        // a view/registration must not kill the child; only an explicit
+        // validated stop (see `pty_stop`/`reap`) kills. Output closes so
+        // reader/waiter threads unwind without stranding the process.
         self.output.close();
         self.close_agent();
         #[cfg(unix)]
         self.reader_control.cancel();
-        // If the session Arc is dropped without an explicit pty_close (e.g.
-        // frontend disconnected, window crashed, dev HMR), the reader/waiter
-        // threads would otherwise stay alive forever holding the child. Kill
-        // the child here so the reader hits EOF and the threads unwind.
-        if let Ok(mut k) = self.killer.lock() {
-            let _ = k.kill();
-        }
     }
 }
 

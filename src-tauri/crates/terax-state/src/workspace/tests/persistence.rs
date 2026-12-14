@@ -6,6 +6,7 @@ use super::*;
 
 const V090: &[u8] = include_bytes!("fixtures/v0.9.0-spaces.json");
 const MAIN: &[u8] = include_bytes!("fixtures/main-spaces.json");
+const REMOTE: &[u8] = include_bytes!("fixtures/remote-spaces.json");
 
 fn from_json(value: Value) -> Workspace {
     load_workspace(&serde_json::to_vec(&value).unwrap()).unwrap()
@@ -32,6 +33,31 @@ fn launch(cwd: &str) -> BootOptions {
     }
 }
 
+/// Legacy leaves had no `paneId`; the loader allocates one per leaf.
+/// Mirror the expected allocation shape so fixture expectations stay
+/// value-based (the exact ids are checked through uniqueness/presence).
+fn add_missing_pane_ids(state: &mut Value, shared_next: &mut u64) {
+    fn walk(node: &mut Value, next: &mut u64) {
+        if node.get("kind").and_then(Value::as_str) == Some("leaf") && node.get("paneId").is_none()
+        {
+            *next += 1;
+            node["paneId"] = json!(format!("pane_{next}"));
+        }
+        if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children {
+                walk(child, next);
+            }
+        }
+    }
+    if let Some(tabs) = state["tabs"].as_array_mut() {
+        for tab in tabs {
+            if let Some(tree) = tab.get_mut("tree") {
+                walk(tree, shared_next);
+            }
+        }
+    }
+}
+
 #[test]
 fn legacy_fixtures_restore_without_format_loss() {
     for bytes in [V090, MAIN] {
@@ -44,9 +70,19 @@ fn legacy_fixtures_restore_without_format_loss() {
         assert_eq!(workspace.space_mru, [workspace.active_id.clone().unwrap()]);
         let mut expected: Value = serde_json::from_slice(bytes).unwrap();
         expected["schemaVersion"] = json!(1);
+        expected["version"] = json!(1);
+        let mut shared_next = 0u64;
+        add_missing_pane_ids(&mut expected["state:default"], &mut shared_next);
         for space in expected["spaces"].as_array_mut().unwrap() {
             for key in ["createdAt", "updatedAt"] {
                 space[key] = json!(space[key].as_f64().unwrap());
+            }
+        }
+        for key in expected.as_object().unwrap().keys().cloned().collect::<Vec<_>>() {
+            if key.starts_with("state:") {
+                if key != "state:default" {
+                    add_missing_pane_ids(&mut expected[key], &mut shared_next);
+                }
             }
         }
         assert_eq!(disk_value(&workspace), expected);
@@ -152,6 +188,9 @@ fn skips_corrupted_tabs_and_collapses_empty_and_singleton_splits() {
     disk["state:default"]["activeTabIndex"] = json!(99);
     let workspace = from_json(disk.clone());
     let space = &workspace.spaces[0];
+    // Unrecognisable tabs stay opaque (blocking save) rather than being
+    // silently skipped; the empty split fabricates one leaf and the
+    // singleton split collapses to its only child.
     assert_eq!(space.tabs.len(), 2);
     assert_eq!(space.active_tab_id, Some(space.tabs[0].id));
     for (tab, cwd) in space.tabs.iter().zip([None, Some("/one")]) {
@@ -159,6 +198,7 @@ fn skips_corrupted_tabs_and_collapses_empty_and_singleton_splits() {
         assert_eq!(terminal.tree.leaf_ids(), [terminal.active_leaf_id]);
         assert_eq!(terminal.cwd.as_deref(), cwd);
     }
+    assert!(save_workspace(&workspace).is_err());
 
     for invalid in [Value::Null, json!([]), json!({})] {
         disk["state:default"]["tabs"] = invalid;
@@ -460,4 +500,153 @@ fn inactive_space_saves_the_selected_id_at_its_new_position() {
     let local = &restored.spaces[0];
     assert!(matches!(local.tabs[0].kind, TabKind::Editor { .. }));
     assert_eq!(local.active_tab_id, Some(local.tabs[0].id));
+}
+
+#[test]
+fn both_markers_absent_one_or_mixed_versions_validate_independently() {
+    let mut base: Value = serde_json::from_slice(V090).unwrap();
+    for version in [None, Some(json!(1))] {
+        for schema in [None, Some(json!(1))] {
+            let mut doc = base.clone();
+            match &version {
+                Some(v) => doc["version"] = v.clone(),
+                None => { doc.as_object_mut().unwrap().remove("version"); }
+            }
+            match &schema {
+                Some(v) => doc["schemaVersion"] = v.clone(),
+                None => { doc.as_object_mut().unwrap().remove("schemaVersion"); }
+            }
+            let workspace = from_json(doc.clone());
+            let saved = disk_value(&workspace);
+            assert_eq!(saved["version"], json!(1));
+            assert_eq!(saved["schemaVersion"], json!(1));
+        }
+    }
+    // Unequal or future markers are rejected before anything is written.
+    for (version, schema) in [
+        (json!(1), json!(2)),
+        (json!(2), json!(1)),
+        (json!(0), json!(1)),
+        (json!("1"), json!(1)),
+        (json!(1.0), json!(1)),
+    ] {
+        let mut doc = base.clone();
+        doc["version"] = version;
+        doc["schemaVersion"] = schema;
+        assert!(
+            load_workspace(&serde_json::to_vec(&doc).unwrap()).is_err(),
+            "{doc}"
+        );
+    }
+    base["version"] = json!(2);
+    assert!(matches!(
+        load_workspace(&serde_json::to_vec(&base).unwrap()),
+        Err(PersistenceError::UnsupportedVersion(_))
+    ));
+}
+
+#[test]
+fn remote_fixture_preserves_raw_env_unknown_fields_and_hints() {
+    let workspace = load_workspace(REMOTE).unwrap();
+    assert!(workspace.is_remote_preserved("sp-ssh"));
+    assert!(!workspace.is_remote_preserved("default"));
+    let terminal = terminal(&workspace.spaces[0].tabs[0]);
+    let leaf = terminal.tree.leaf_ids().len();
+    assert_eq!(leaf, 2);
+    let sizes = match &terminal.tree {
+        PaneNode::Split { sizes, .. } => sizes.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(sizes, [60.0, 40.0]);
+    let saved = disk_value(&workspace);
+    assert_eq!(saved["version"], json!(1));
+    assert_eq!(saved["schemaVersion"], json!(1));
+    assert_eq!(saved["state:orphan-space"]["tabs"], json!([]));
+    assert_eq!(saved["futureRootField"], json!([1, 2, 3]));
+    assert!(saved["spaces"][1]["env"]["kind"] == json!("ssh"));
+    assert_eq!(saved["spaces"][0]["view"], json!("main"));
+    assert_eq!(saved["spaces"][0]["hostWindowLabel"], json!("main"));
+    assert_eq!(saved["spaces"][0]["futureSpaceField"]["kept"], true);
+    let tabs = saved["state:default"]["tabs"].as_array().unwrap();
+    assert_eq!(tabs[0]["kind"], json!("terminal"));
+    assert_eq!(tabs[0]["futureTabField"], true);
+    let children = tabs[0]["tree"]["children"].as_array().unwrap();
+    assert_eq!(children[0]["paneId"], json!("pane_7"));
+    assert_eq!(children[0]["futureLeafField"], json!("x"));
+    assert_eq!(children[0]["session"]["sessionId"], json!("sess-1"));
+    assert_eq!(children[1]["ptyId"], json!(42));
+    assert_eq!(saved["state:default"]["futureStateField"], json!("kept"));
+    // Remote cwd candidates are never authorized as local paths.
+    assert!(restored_cwds(&workspace)
+        .iter()
+        .all(|(_, path)| path != "/srv/app"));
+    // Second save is byte-stable after the first conversion.
+    assert_eq!(
+        save_workspace(&from_json(saved.clone())).unwrap(),
+        save_workspace(&from_json(saved)).unwrap()
+    );
+}
+
+#[test]
+fn malformed_docs_are_rejected_without_booting_a_fresh_model() {
+    let mut doc: Value = serde_json::from_slice(V090).unwrap();
+    for bad in [
+        {
+            let mut d = doc.clone();
+            d["state:default"]["tabs"][0]["tree"]["children"][0]["paneId"] = json!("pane_1");
+            d["state:default"]["tabs"][0]["tree"]["children"][1]["paneId"] = json!("pane_1");
+            d
+        },
+        {
+            let mut d = doc.clone();
+            d["state:default"]["tabs"][1]["id"] = json!(7);
+            d["state:default"]["tabs"][2]["id"] = json!(7);
+            d
+        },
+        {
+            let mut d = doc.clone();
+            d["spaces"][0]["view"] = json!("a");
+            d["spaces"][0]["hostWindowLabel"] = json!("b");
+            d
+        },
+        {
+            let mut d = doc.clone();
+            d["state:default"]["tabs"][0]["local"] = json!(true);
+            d
+        },
+        {
+            let mut d = doc.clone();
+            d["state:default"]["tabs"][0]["tree"]["ratios"] = json!([0.5]);
+            d
+        },
+    ] {
+        assert!(
+            load_workspace(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "{bad}"
+        );
+    }
+    for non_object in [json!([]), json!("spaces"), json!(42), json!(null)] {
+        assert!(load_workspace(&serde_json::to_vec(&non_object).unwrap()).is_err());
+    }
+    assert!(load_workspace(b"{not json").is_err());
+    assert!(load_workspace(b"").is_err());
+}
+
+#[test]
+fn backup_path_and_exclusive_create_are_disposable_dir_safe() {
+    let dir = std::env::temp_dir().join(format!(
+        "terax-workspace-backup-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = dir.join("terax-spaces.json");
+    std::fs::write(&store, REMOTE).unwrap();
+    let backup = crate::workspace::persistence::backup_path(&store);
+    crate::workspace::persistence::ensure_backup(&store, REMOTE).unwrap();
+    assert_eq!(std::fs::read(&backup).unwrap(), REMOTE);
+    // A different existing backup is never overwritten.
+    assert!(crate::workspace::persistence::ensure_backup(&store, V090).is_err());
+    // Same bytes are an idempotent no-op.
+    crate::workspace::persistence::ensure_backup(&store, REMOTE).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
