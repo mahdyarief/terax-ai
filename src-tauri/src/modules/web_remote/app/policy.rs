@@ -98,7 +98,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // and the bytes come from the streamed route, never a preview.
         "fs_download_grant" => Some(CommandClass::Read),
         "fs_write_file" | "fs_create_file" | "fs_create_dir" | "fs_rename" | "fs_move"
-        | "fs_delete" | "fs_delete_batch" | "fs_upload_file" | "fs_copy" | "fs_extract_zip" => {
+        | "fs_delete" | "fs_delete_batch" | "fs_upload_file" | "fs_copy" | "fs_extract_zip"
+        | "explorer_extract_zip" => {
             Some(CommandClass::Control)
         }
         // Desktop export saves (table PNG beside a document). A browser
@@ -195,6 +196,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "agent_command_available" | "agent_hooks_plan" | "agent_hooks_status" => {
             Some(CommandClass::Read)
         }
+        // Review decisions apply file writes through the tool host.
+        "agent_review_decide" => Some(CommandClass::Control),
         "agent_enable_hooks" | "agent_disable_hooks" | "agent_hooks_apply" => {
             Some(CommandClass::Control)
         }

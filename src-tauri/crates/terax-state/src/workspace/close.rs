@@ -358,7 +358,7 @@ impl Workspace {
             let fallback_index = self.space_index(&fallback_id)?;
             if self.spaces[fallback_index].tabs.is_empty() {
                 let cwd = self.spaces[fallback_index].meta.root.clone();
-                let terminal = self.fresh_terminal(cwd, false, false, true)?;
+                let terminal = self.fresh_terminal(cwd, false, false, true, None)?;
                 self.spaces[fallback_index].tabs.push(terminal);
             }
             let next = self.spaces[fallback_index]
@@ -396,7 +396,7 @@ impl Workspace {
                 }
                 _ => (space.meta.root.clone(), None),
             };
-            let tab = self.fresh_terminal(cwd, false, false, true)?;
+            let tab = self.fresh_terminal(cwd, false, false, true, None)?;
             replacements.push((index, tab, replaced_id));
         }
 

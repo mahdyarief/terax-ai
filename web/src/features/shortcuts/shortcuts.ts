@@ -1,6 +1,10 @@
 import type { KeyBinding, ShortcutId, Tab } from "@/core/commands";
 import { resolveShortcut } from "@/features/shortcuts/lib/resolveShortcut";
 import {
+  isShellKeyShortcut,
+  isTheShellsOwnChord,
+} from "@/features/shortcuts/lib/shellKeys";
+import {
   shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
 } from "@/features/shortcuts/lib/shortcutScope";
@@ -17,6 +21,12 @@ export {
   SHORTCUTS,
   tabDigit,
 } from "@/features/shortcuts/shortcutCatalog";
+export {
+  isShellKeyShortcut,
+  isTheShellsOwnChord,
+  SHELL_KEYS,
+  type ShellKeyShortcutId,
+} from "@/features/shortcuts/lib/shellKeys";
 
 export type ShortcutHandlers = Partial<
   Record<ShortcutId, (event: KeyboardEvent) => void>
@@ -115,7 +125,13 @@ export function shellShortcutDisabled(
         (() => !!window.getSelection()?.toString().trim()),
     );
   }
-  if (id === "terminal.clear") return !inTerminal();
+  if (id === "terminal.clear" || id === "terminal.scrollToBottom")
+    return !inTerminal();
+  if (isShellKeyShortcut(id)) {
+    // The shell's own chord passes through untouched (row 214); a remapped
+    // history chord only runs inside the terminal surface.
+    return isTheShellsOwnChord(id, event) ? false : !inTerminal();
+  }
   if (
     id === "terminal.toggleInput" ||
     id === "blocks.prev" ||

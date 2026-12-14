@@ -4,7 +4,17 @@ import { previewIcon } from "./markdownIcons";
 type Format = "Markdown" | "CSV" | "TSV";
 const formats: Format[] = ["Markdown", "CSV", "TSV"];
 
+function alignsOf(table: HTMLTableElement): ("left" | "center" | "right")[] {
+  const header = table.rows[0];
+  if (!header) return [];
+  return Array.from(header.cells, (cell) => {
+    const align = cell.style.textAlign || cell.getAttribute("align");
+    return align === "center" || align === "right" ? align : "left";
+  });
+}
+
 function serialize(table: HTMLTableElement, format: Format) {
+  const aligns = alignsOf(table);
   const rows = Array.from(table.rows, (row) =>
     Array.from(row.cells, (cell) => cell.textContent?.trim() ?? ""),
   );
@@ -28,11 +38,10 @@ function serialize(table: HTMLTableElement, format: Format) {
   }
   const header = rows[0];
   if (!header) return "";
-  rows.splice(
-    1,
-    0,
-    header.map(() => "---"),
+  const separator = header.map((_, i) =>
+    aligns[i] === "center" ? ":---:" : aligns[i] === "right" ? "---:" : "---",
   );
+  rows.splice(1, 0, separator);
   return rows
     .map(
       (row) =>
@@ -139,6 +148,9 @@ export function wrapMarkdownTable(
     (format) => {
       const exported = exportTable(table);
       const value = serialize(exported, format);
+      // An empty serialization is not a successful copy.
+      if (!value)
+        return Promise.reject(new Error("Nothing to copy"));
       const clipboard = navigator.clipboard;
       if (
         typeof clipboard?.write === "function" &&

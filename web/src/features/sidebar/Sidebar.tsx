@@ -5,11 +5,17 @@ import {
   ResizablePanelGroup,
   type ResizablePanelHandle,
 } from "@/ui/resizable/Resizable";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, FolderGitTwoIcon, FolderTreeIcon, Layers01Icon } from "@hugeicons/core-free-icons";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 
-type SidebarView = "explorer" | "source-control";
+type SidebarView = "explorer" | "source-control" | "problems" | "panels";
+const EXTRA_KEYS = ["problems", "panels"] as const;
+function normalizeView(raw: string | null): SidebarView {
+  return raw === "source-control" || raw === "problems" || raw === "panels"
+    ? raw
+    : "explorer";
+}
 type Explorer = { focus(): void; isFocused(): boolean };
 
 const widthKey = "terax.sidebar.width";
@@ -39,8 +45,7 @@ function clampWidth(width: number) {
 export function createSidebar(explorer?: () => Explorer | undefined) {
   const storedWidth = Number.parseInt(read(widthKey) ?? "", 10);
   let width = Number.isFinite(storedWidth) ? clampWidth(storedWidth) : 260;
-  let currentView: SidebarView =
-    read(viewKey) === "source-control" ? "source-control" : "explorer";
+  let currentView: SidebarView = normalizeView(read(viewKey));
   let hidden = read(collapsedKey) === "1";
   const initialWidth = hidden ? 0 : width;
   const [view, setView] = createSignal(currentView);
@@ -121,17 +126,44 @@ export function createSidebar(explorer?: () => Explorer | undefined) {
       cancelAnimationFrame(focusFrame);
       focusFrame = requestAnimationFrame(() => explorer?.()?.focus());
     },
+    /** Desktop tab panel / Problems affordances. The app shell (I) renders
+     * their content via renderView and supplies focus/close hooks; until
+     * then these open the sidebar on a placeholder the host controls. */
+    openProblems() {
+      openView("problems");
+    },
+    openPanels() {
+      openView("panels");
+    },
+    cycleProblems() {
+      openView("problems");
+    },
+    cyclePanels() {
+      openView("panels");
+    },
   };
 }
 
 const views = [
   { id: "explorer", label: "Files", icon: FolderTreeIcon },
   { id: "source-control", label: "Git", icon: FolderGitTwoIcon },
+  { id: "problems", label: "Problems", icon: Alert02Icon },
+  { id: "panels", label: "Panels", icon: Layers01Icon },
 ] as const;
+void EXTRA_KEYS;
+
+export type SidebarPanelProps = {
+  problemCount?: number;
+  onFocusProblem?: () => void;
+  onCloseProblems?: () => void;
+  onFocusPanel?: () => void;
+  onClosePanels?: () => void;
+};
 
 export function Sidebar(props: {
   controller: ReturnType<typeof createSidebar>;
   changedCount?: number;
+  problemCount?: number;
   renderView: (view: SidebarView) => JSX.Element;
   children: JSX.Element;
 }) {
@@ -188,16 +220,18 @@ export function Sidebar(props: {
                       class="shrink-0 transition-[stroke-width] duration-[var(--dur-base)]"
                     />
                     <span>{view.label}</span>
-                    <Show
-                      when={
-                        view.id === "source-control" &&
-                        (props.changedCount ?? 0) > 0
-                      }
+                                        <Show when={view.id === "source-control" &&
+                        (props.changedCount ?? 0) > 0}
                     >
                       <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
                         {(props.changedCount ?? 0) > 99
                           ? "99+"
                           : props.changedCount}
+                      </span>
+                    </Show>
+                    <Show when={view.id === "problems" && (props.problemCount ?? 0) > 0}>
+                      <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                        {(props.problemCount ?? 0) > 99 ? "99+" : props.problemCount}
                       </span>
                     </Show>
                   </button>

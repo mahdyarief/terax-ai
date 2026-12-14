@@ -37,7 +37,7 @@ type InputSource = "keydown" | "beforeinput" | "composition" | "paste";
 
 type QueuedPaste = {
   readonly cancel: () => void;
-  deliver?: () => void;
+  deliver?: () => void | Promise<void>;
 };
 
 export type GhosttyInputControllerOptions = {
@@ -50,6 +50,20 @@ export type GhosttyInputControllerOptions = {
   readonly onData: (bytes: Uint8Array, paste?: boolean) => void;
   readonly onCopy: () => boolean;
   readonly getSelection?: () => string | null;
+  /** Ctrl+C copies a selection when one exists; off restores SIGINT. Defaults true. */
+  readonly smartCopyPaste?: () => boolean;
+  /**
+   * The clipboard holds no text: saves its image where the terminal's
+   * programs can read it and resolves with the text to paste (the quoted
+   * path), or null when there is no image. Absent until the paste-image
+   * binding is wired by integration; an absent port forwards the key.
+   */
+  readonly onPasteImage?: () => Promise<string | null>;
+  /**
+   * An AI agent runs in this terminal. Ctrl+V on Windows then reaches it as
+   * a key, so it reads the clipboard's image itself.
+   */
+  readonly agentActive?: () => boolean;
   readonly onPaste?: (text: string) => boolean;
   readonly onText?: (text: string) => boolean;
   readonly onKeyDown?: (event: KeyboardEvent) => boolean;
@@ -79,6 +93,7 @@ export class GhosttyInputController {
   >();
   private readonly wheel = new WheelAccumulator();
   private readonly pasteQueue = new Set<QueuedPaste>();
+  private pasteDraining = false;
   private composing = false;
   private optionKeys = 0;
   private lastData = "";
@@ -100,6 +115,8 @@ export class GhosttyInputController {
       composing: () => this.composing,
       alternateScreen: () => options.model.modes().alternateScreen,
       kittyFlags: () => this.kittyFlags(),
+      smartCopyPaste: () => options.smartCopyPaste?.() ?? true,
+      hasSelection: () => Boolean(options.getSelection?.()),
     };
     this.proxy = new TerminalInputProxy(options.input, {
       placeholder: options.inputPlaceholder ?? this.isMac,
@@ -180,6 +197,15 @@ export class GhosttyInputController {
       "paste",
       false,
     );
+  }
+
+  // A paste with no text still reaches a bracketed-paste application as an
+  // empty paste, as in xterm. TUIs such as Claude Code read the clipboard
+  // themselves on it, which is how Cmd+V pastes an image.
+  private pasteEmpty(): void {
+    if (this.disposed || !this.options.model.modes().bracketedPaste) return;
+    this.nativeSelection?.reset();
+    this.emitText(encodeTerminalPaste("", true), "paste", false);
   }
 
   dispose(): void {
@@ -314,14 +340,16 @@ export class GhosttyInputController {
       released: false,
     };
     if (data) this.pasteKeys.set(code, waiting);
-    const deliver = (text: string | null) => {
-      if (this.pasteKeys.get(code) === waiting) this.pasteKeys.delete(code);
-      if (this.disposed || text === null) return;
-      if (text) {
-        this.paste(text);
+    // Nothing of ours to paste: Ctrl+V goes on as a key, other paste routes
+    // (Cmd+V, Ctrl+Shift+V) as an empty paste. The image lookup runs before
+    // this, so an agent that reads the clipboard itself keeps the key.
+    const forwardKey = () => {
+      if (this.disposed) return;
+      if (!data) {
+        this.pasteEmpty();
         return;
       }
-      if (data && this.options.model.nativeInput) {
+      if (this.options.model.nativeInput) {
         this.options.model.nativeInput({ kind: "key", ...data });
         if (waiting.released)
           this.options.model.nativeInput({
@@ -333,7 +361,7 @@ export class GhosttyInputController {
         else this.pressedKeys.set(code, data);
         return;
       }
-      if (!data || !encoded || encoded.byteLength === 0) return;
+      if (!encoded || encoded.byteLength === 0) return;
       this.options.onData(
         (flags & KITTY_REPORT_EVENT_TYPES) !== 0
           ? canonicalKittyPress(encoded)
@@ -351,6 +379,29 @@ export class GhosttyInputController {
         mods: waiting.mods ?? data.mods,
       });
       if (release.byteLength > 0) this.options.onData(release);
+    };
+    const deliver = async (text: string | null) => {
+      if (this.pasteKeys.get(code) === waiting) this.pasteKeys.delete(code);
+      if (this.disposed || text === null) return;
+      if (text) {
+        this.paste(text);
+        return;
+      }
+      // An agent reads the clipboard's image itself when Ctrl+V (or an
+      // empty paste) reaches it; never save an image behind its back.
+      if (this.options.agentActive?.()) {
+        forwardKey();
+        return;
+      }
+      const image = this.options.onPasteImage?.();
+      if (!image) {
+        forwardKey();
+        return;
+      }
+      const pasted = await image.catch(() => null);
+      if (this.disposed) return;
+      if (pasted) this.paste(pasted);
+      else forwardKey();
     };
 
     if (this.pasteQueue.size === MAX_QUEUED_PASTES) {
@@ -376,22 +427,34 @@ export class GhosttyInputController {
     const finish = (text: string | null) => {
       clearTimeout(timer);
       if (this.pasteQueue.has(entry)) entry.deliver = () => deliver(text);
-      this.drainPastes();
+      void this.drainPastes();
     };
     void Promise.race([readTerminalClipboard(), deadline])
       .catch(() => "")
       .then(finish);
   }
 
-  private drainPastes(): void {
-    for (const entry of this.pasteQueue) {
-      if (!entry.deliver) return;
-      this.pasteQueue.delete(entry);
-      try {
-        entry.deliver();
-      } catch (error) {
-        console.error("[terax] terminal paste failed:", error);
+  // Deliveries run one at a time in key order: an image lookup started by
+  // an early Ctrl+V finishes (or forwards its key) before the next paste
+  // inserts, so nothing lands out of order or twice.
+  private async drainPastes(): Promise<void> {
+    if (this.pasteDraining) return;
+    this.pasteDraining = true;
+    try {
+      for (;;) {
+        const entry = this.pasteQueue.values().next().value as
+          | QueuedPaste
+          | undefined;
+        if (!entry?.deliver) return;
+        this.pasteQueue.delete(entry);
+        try {
+          await entry.deliver();
+        } catch (error) {
+          console.error("[terax] terminal paste failed:", error);
+        }
       }
+    } finally {
+      this.pasteDraining = false;
     }
   }
 
@@ -519,7 +582,20 @@ export class GhosttyInputController {
 
   private readonly handlePaste = (event: ClipboardEvent): void => {
     const text = event.clipboardData?.getData("text/plain") ?? "";
-    if (!text) return;
+    if (!text) {
+      const image = [...(event.clipboardData?.items ?? [])].some((item) =>
+        item.type.startsWith("image/"),
+      );
+      if (!image || !this.options.onPasteImage) return;
+      consume(event);
+      void this.options.onPasteImage().then(
+        (pasted) => {
+          if (pasted && !this.disposed) this.paste(pasted);
+        },
+        () => {},
+      );
+      return;
+    }
     consume(event);
     this.paste(text);
   };

@@ -125,38 +125,120 @@ pub async fn apply_plan(
     if ctx.read_only {
         return Err("plan decisions unavailable in read-only mode".into());
     }
-    let state = &mut *ctx.state.inner.lock().await;
-    let scope = host.scope_id();
-    let i = state
-        .plan
-        .iter()
-        .position(|edit| edit.id == id && edit.scope == scope)
-        .ok_or("queued edit not found")?;
-    let edit = &state.plan[i];
+    // Claim exactly once under the lock, then release it before any host IO
+    // so a duplicate/reentrant decision can never write twice.
+    let (edit, scope) = {
+        let mut state = ctx.state.inner.lock().await;
+        let scope = host.scope_id();
+        let i = state
+            .plan
+            .iter()
+            .position(|edit| edit.id == id && edit.scope == scope)
+            .ok_or("queued edit not found")?;
+        (state.plan.remove(i), scope)
+    };
     if accept {
-        if *cancel.borrow() {
-            return Err("turn cancelled".into());
-        }
-        let path = canonical(host, ctx, &edit.path, true, cancel.clone()).await?;
-        if path != edit.path {
-            return Err("queued path changed since review".into());
-        }
-        let request = if edit.kind == "create_directory" {
-            HostRequest::CreateDirectory { path }
-        } else {
-            HostRequest::WriteFile {
-                path,
-                content: edit.proposed_content.clone(),
-                expected: (!edit.is_new_file).then(|| edit.original_content.clone()),
-                new_file: edit.is_new_file,
-            }
-        };
-        host.call(ctx, request, cancel).await?;
-        if let Some(digest) = state.reads.get_mut(&format!("{scope}\x00{}", edit.path)) {
-            *digest = None;
-        }
+        write_claimed_edit(host, ctx, &edit, &scope, cancel).await?;
     }
-    Ok(state.plan.remove(i))
+    Ok(edit)
+}
+
+/// One review decision, bound to a frozen ticket.
+///
+/// The ticket is consumed exactly once (claimed under the state lock, lock
+/// released before the write), its `content_hash` must digest the queued
+/// proposed content, and its `run_id` must name this context's run. Authority
+/// (workspace stamp, pane/PTY target, SSH lease generation) is revalidated
+/// by the host immediately before writing; a path swap or stale before-bytes
+/// is rejected by the canonical path + `expected` checks in
+/// `write_claimed_edit`. Replay of the same `approval_id` finds no queued
+/// edit and writes nothing.
+#[derive(Clone, Debug, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTicket {
+    pub approval_id: String,
+    pub run_id: String,
+    pub space_id: String,
+    pub pane_id: String,
+    pub pty_instance: String,
+    pub content_hash: String,
+    /// Opaque workspace base stamp, compared by the app crate against the
+    /// live workspace stamp before dispatch.
+    pub base: Value,
+}
+
+pub fn proposed_content_hash(edit: &QueuedEdit) -> String {
+    let digest = Sha256::digest(edit.proposed_content.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub async fn apply_review_ticket(
+    host: &dyn ToolHost,
+    ctx: &ToolContext,
+    ticket: &ReviewTicket,
+    approved: bool,
+    cancel: Cancellation,
+) -> Result<QueuedEdit, String> {
+    if ctx.read_only {
+        return Err("plan decisions unavailable in read-only mode".into());
+    }
+    if ticket.run_id != ctx.session_id {
+        return Err("review ticket does not belong to this run".into());
+    }
+    let (edit, scope) = {
+        let mut state = ctx.state.inner.lock().await;
+        let scope = host.scope_id();
+        let i = state
+            .plan
+            .iter()
+            .position(|edit| edit.id == ticket.approval_id && edit.scope == scope)
+            .ok_or("queued edit not found")?;
+        if ticket.content_hash != proposed_content_hash(&state.plan[i]) {
+            return Err("review ticket content hash mismatch".into());
+        }
+        (state.plan.remove(i), scope)
+    };
+    if approved {
+        // Revalidate host authority (space, lease generation) immediately
+        // before the write; on failure the claimed edit stays consumed.
+        host.validate_review(ticket)?;
+        write_claimed_edit(host, ctx, &edit, &scope, cancel).await?;
+    }
+    Ok(edit)
+}
+
+async fn write_claimed_edit(
+    host: &dyn ToolHost,
+    ctx: &ToolContext,
+    edit: &QueuedEdit,
+    scope: &str,
+    cancel: Cancellation,
+) -> Result<(), String> {
+    if *cancel.borrow() {
+        return Err("turn cancelled".into());
+    }
+    // Canonicalize outside the state lock: path swaps are rejected here and
+    // stale before-bytes by the host's `expected` check on WriteFile.
+    let path = canonical(host, ctx, &edit.path, true, cancel.clone()).await?;
+    if path != edit.path {
+        return Err("queued path changed since review".into());
+    }
+    let request = if edit.kind == "create_directory" {
+        HostRequest::CreateDirectory { path }
+    } else {
+        HostRequest::WriteFile {
+            path,
+            content: edit.proposed_content.clone(),
+            expected: (!edit.is_new_file).then(|| edit.original_content.clone()),
+            new_file: edit.is_new_file,
+        }
+    };
+    host.call(ctx, request, cancel).await?;
+    let mut state = ctx.state.inner.lock().await;
+    if let Some(digest) = state.reads.get_mut(&format!("{scope}\x00{}", edit.path)) {
+        *digest = None;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

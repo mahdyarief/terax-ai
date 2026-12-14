@@ -591,3 +591,64 @@ describe("Ctrl+Shift+letter without the Kitty protocol", () => {
     expect(routeKeyDown(copy, ctx(1), true).kind).toBe("key");
   });
 });
+
+describe("smart copy with a selection", () => {
+  const ctx = (over: Partial<KeyContext> = {}): KeyContext => ({
+    isMac: false,
+    isWindows: false,
+    optionIsMeta: () => false,
+    composing: () => false,
+    alternateScreen: () => false,
+    kittyFlags: () => 0,
+    smartCopyPaste: () => true,
+    hasSelection: () => true,
+    ...over,
+  });
+  const press = (over: Partial<KeyboardLike>) =>
+    ({
+      key: "",
+      code: "",
+      keyCode: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      isComposing: false,
+      defaultPrevented: false,
+      getModifierState: () => false,
+      ...over,
+    }) as KeyboardLike;
+
+  it("copies plain Ctrl+C over a selection when smart copy is on", () => {
+    const event = press({ key: "c", code: "KeyC", ctrlKey: true });
+    expect(routeKeyDown(event, ctx())).toEqual({ kind: "copy" });
+  });
+
+  it("sends Ctrl+C to the shell when smart copy is off or nothing is selected", () => {
+    const event = press({ key: "c", code: "KeyC", ctrlKey: true });
+    expect(
+      routeKeyDown(event, ctx({ smartCopyPaste: () => false })).kind,
+    ).not.toBe("copy");
+    expect(
+      routeKeyDown(event, ctx({ hasSelection: () => false })).kind,
+    ).not.toBe("copy");
+  });
+
+  it("never smart-copies on macOS, where Ctrl+C is the interrupt", () => {
+    const event = press({ key: "c", code: "KeyC", ctrlKey: true });
+    expect(routeKeyDown(event, ctx({ isMac: true })).kind).not.toBe("copy");
+  });
+
+  it("still copies with the explicit copy chord regardless of selection", () => {
+    const event = press({
+      key: "C",
+      code: "KeyC",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(
+      routeKeyDown(event, ctx({ hasSelection: () => false })),
+    ).toEqual({ kind: "copy" });
+  });
+});

@@ -83,3 +83,30 @@ fn loads_legacy_overlap_and_filters_invalid_legacy_values_individually() {
     assert_eq!(loaded[&ShortcutId::TabClose].len(), 1);
     assert!(loaded[&ShortcutId::TabNext].is_empty());
 }
+
+#[test]
+fn accepts_terminal_history_and_scroll_bindings() {
+    let history = json!({
+        "terminal.historyPrev": [{"key": "P", "ctrl": true}],
+        "terminal.historyNext": [{"key": "n", "ctrl": true}]
+    });
+    assert!(parse(&history, true).is_ok());
+    assert!(parse(&history, false).is_ok());
+
+    let scroll = json!({
+        "terminal.scrollToBottom": [{"key": "End", "ctrl": true, "alt": true}]
+    });
+    assert!(parse(&scroll, false).is_ok());
+}
+
+#[test]
+fn history_scope_collides_with_a_global_binding_on_the_same_chord() {
+    // History shortcuts run everywhere (scope ALL), so a user giving Ctrl+P
+    // to Go to file collides with the history default.
+    let clash = json!({
+        "commandPalette.files": [{"key": "p", "ctrl": true}],
+        "terminal.historyPrev": [{"key": "P", "ctrl": true}]
+    });
+    let error = parse(&clash, false).unwrap_err();
+    assert!(error.contains("conflicts with"), "{error}");
+}

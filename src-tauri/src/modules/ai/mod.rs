@@ -15,7 +15,7 @@ use terax_ai::{
     history::Conversation,
     prompt::{self, Attachment, Environment},
     runtime::{Journal, Outcome, Turn},
-    tools::{self, QueuedEdit, ToolContext},
+    tools::{self, QueuedEdit, ReviewTicket, ToolContext},
     wire::{self, ModelSettings},
 };
 use terax_state::settings_store::SettingsStore;
@@ -197,6 +197,9 @@ async fn provider_key(
     app: &AppHandle,
     target: &wire::ModelTarget,
 ) -> Result<Option<String>, String> {
+    // Backend-only: the key never leaves the app crate. A missing/empty
+    // secret is `None` (capability state), never an error that would
+    // silently swap the user's saved model for another one.
     Ok(if let Some(account) = target.keyring_account.as_deref() {
         secrets::secrets_get(app.clone(), wire::KEYRING_SERVICE.into(), account.into())
             .await?
@@ -456,6 +459,36 @@ pub async fn ai_plan_decision(
     };
     let host = NativeToolHost::new(app.clone(), workspace, window.label().into(), None);
     tools::apply_plan(&host, &ctx, &edit_id, accept, lease.control.cancellation()).await
+}
+
+/// Frozen review decision (brief §Review gate). I owns registration and
+/// binding generation; this dispatcher is D's half. The ticket is consumed
+/// at most once inside `apply_review_ticket`; the host revalidates the
+/// workspace stamp and SSH lease generation immediately before writing.
+#[tauri::command]
+#[specta::specta]
+pub async fn agent_review_decide(
+    app: AppHandle,
+    window: WebviewWindow,
+    ticket: ReviewTicket,
+    approved: bool,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<QueuedEdit, String> {
+    let state = app.state::<RuntimeState>();
+    let lease = state.reserve(window.label(), &ticket.run_id)?;
+    let tools = state
+        .existing_tools(window.label(), &ticket.run_id)
+        .ok_or("no pending plan")?;
+    let ctx = ToolContext {
+        session_id: ticket.run_id.clone(),
+        cwd: None,
+        workspace_root: None,
+        read_only: false,
+        plan_mode: false,
+        state: tools,
+    };
+    let host = NativeToolHost::new(app.clone(), workspace, window.label().into(), None);
+    tools::apply_review_ticket(&host, &ctx, &ticket, approved, lease.control.cancellation()).await
 }
 
 #[tauri::command]

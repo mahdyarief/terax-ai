@@ -7,6 +7,7 @@ import {
   type DocumentState,
   FORCE_READ_LIMIT,
 } from "@/features/editor/document";
+import { saveFailure } from "@/features/editor/lib/saveFailure";
 import { FileMedia } from "@/features/editor/FileMedia";
 import { mediaPreviewKind } from "@/features/editor/lib/mediaPreview";
 import type { PaneContentData } from "@/features/panes";
@@ -91,7 +92,7 @@ export function FilePane(props: FilePaneProps) {
     return jump;
   }
   const reportError = (error: unknown) => {
-    toast.error("Save failed", { description: String(error) });
+    toast.error("Save failed", { description: saveFailure(error) });
   };
 
   function dirtyChange(dirty: boolean, id: EditorTab["id"]) {

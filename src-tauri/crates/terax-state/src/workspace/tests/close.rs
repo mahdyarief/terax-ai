@@ -63,6 +63,7 @@ fn terminal(workspace: &mut Workspace, space: &str) -> (TabId, LeafId) {
             cwd: None,
             blocks: false,
             private: false,
+            shell: None,
         },
     );
     let (space, tab) = workspace.tab_location(id).unwrap();

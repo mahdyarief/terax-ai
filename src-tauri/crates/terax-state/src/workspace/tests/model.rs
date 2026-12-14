@@ -448,6 +448,7 @@ fn preview_rename_and_terminal_titles_follow_explicit_commands() {
             cwd: Some("/workspace/project".to_owned()),
             blocks: false,
             private: false,
+            shell: None,
         },
         false,
     );
@@ -788,6 +789,7 @@ fn switching_environment_declines_dirty_tabs_and_disposes_only_warm_leaves() {
             cwd: None,
             blocks: false,
             private: false,
+            shell: None,
         },
         false,
     );

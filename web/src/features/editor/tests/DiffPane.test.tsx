@@ -33,6 +33,15 @@ it("surfaces a failed review decision and leaves the pending status intact", asy
         approvalId: "approve-1",
         status: "pending",
         isNewFile: false,
+        reviewTicket: {
+          approvalId: "approve-1",
+          runId: "run-1",
+          spaceId: "space-1",
+          paneId: "pane-1",
+          ptyInstance: "pty-1",
+          contentHash: "hash-1",
+          base: { bootId: "boot-1", rev: "1" },
+        },
       }}
       review={review}
     />
@@ -42,6 +51,9 @@ it("surfaces a failed review decision and leaves the pending status intact", asy
     "textContent",
     "Error: The displaced version was preserved",
   );
-  expect(review).toHaveBeenCalledWith("approve-1", true);
+  expect(review).toHaveBeenCalledWith(
+    expect.objectContaining({ approvalId: "approve-1", runId: "run-1" }),
+    true,
+  );
   expect(view.getByText("Pending review")).toBeDefined();
 });

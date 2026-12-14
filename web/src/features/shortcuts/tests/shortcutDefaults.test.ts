@@ -9,6 +9,7 @@ import { searchKeymap } from "@codemirror/search";
 import type { KeyBinding as CodeMirrorBinding } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import { MAC_DEFAULTS, WIN_LINUX_DEFAULTS } from "../shortcutDefaults";
+import { isShellKeyShortcut } from "../lib/shellKeys";
 import {
   type KeyBinding,
   matchBinding,
@@ -20,6 +21,9 @@ import {
 // Both tables are tested regardless of the platform the tests run on.
 
 const MAC_EXPECTED = `terminal.clear: Cmd+k
+terminal.scrollToBottom: Shift+Cmd+ArrowDown
+terminal.historyPrev:
+terminal.historyNext:
 commandPalette.open: Shift+Cmd+p, Cmd+k
 commandPalette.files: Cmd+p
 commandPalette.content: Shift+Cmd+h
@@ -108,7 +112,7 @@ const isEditor = (id: string) => group(id) === "Editor";
 describe("macOS defaults", () => {
   it("are exactly what shipped before the Windows and Linux map was split", () => {
     const text = SHORTCUTS.map(
-      (s) => `${s.id}: ${MAC_DEFAULTS[s.id].map(describeBinding).join(", ")}`,
+      (s) => `${s.id}:${MAC_DEFAULTS[s.id].length ? ' ' + MAC_DEFAULTS[s.id].map(describeBinding).join(", ") : ''}`,
     ).join("\n");
     expect(text).toBe(MAC_EXPECTED);
   });
@@ -203,7 +207,13 @@ describe("Windows and Linux defaults", () => {
     "editor.redo",
   ]);
   /** Deliberately unbound: Ctrl+K is readline's kill-line. */
-  const UNBOUND: ReadonlySet<ShortcutId> = new Set(["terminal.clear"]);
+  const UNBOUND: ReadonlySet<ShortcutId> = new Set([
+    "terminal.clear",
+    // Shell-key shortcuts ship unbound: their chord is the shell's own and
+    // passes through; a remap binds them.
+    "terminal.historyPrev",
+    "terminal.historyNext",
+  ]);
 
   it("covers every shortcut", () => {
     expect(Object.keys(table).sort()).toEqual([...ids].sort());
@@ -233,9 +243,11 @@ describe("Windows and Linux defaults", () => {
       }
   });
 
-  it("never uses a chord a terminal program reads", () => {
+  it("never uses a chord a terminal program reads beyond the shell-history chords", () => {
     for (const id of ids) {
       if (isEditor(id)) continue;
+      // Shell-history defaults are the shell's own chords by design (row 214).
+      if (isShellKeyShortcut(id as ShortcutId)) continue;
       for (const binding of table[id]) {
         for (const tui of TUI_EVENTS)
           expect(
@@ -249,6 +261,8 @@ describe("Windows and Linux defaults", () => {
   it("never uses a plain Ctrl control byte, an Alt chord or Ctrl+Alt+character outside the editor", () => {
     for (const id of ids) {
       if (isEditor(id)) continue;
+      // Shell-history ctrl bytes are intentional: the terminal sends them.
+      if (isShellKeyShortcut(id as ShortcutId)) continue;
       for (const binding of table[id].flatMap((b) => accepted(id, b))) {
         const text = `${id}: ${describeBinding(binding)}`;
         const plainCtrl =

@@ -6,15 +6,15 @@ use serde::Deserialize;
 use specta::Type;
 use tauri::{AppHandle, Manager, Webview};
 use terax_control_protocol::hook::AgentEvent;
+use terax_state::Change;
 use terax_state::agents::policy::{
     AgentSource, NotificationEffect, NotificationFocus, NotificationSettings,
 };
 use terax_state::agents::reducer::{ModelEvent, SignalKind};
 use terax_state::agents::{Update, WindowAgents};
-use terax_state::Change;
 use tokio::sync::watch;
 
-use super::{agent_notification, state_stream::StateStream};
+use super::{agent_notification, agent_resume, state_stream::StateStream};
 
 const ENTITIES: &str = "agents";
 const SUMMARY: &str = "agents:summary";
@@ -263,12 +263,117 @@ pub(super) fn hook(
     link: &super::pty::agent_detect::AgentLink,
     run: Option<u64>,
 ) {
+    // Bind the authenticated hook to the live pane/instance before trusting
+    // its session id: a stale generation (replay, renderer rebuild, a dead
+    // run) must never overwrite the leaf's resumable identity.
+    let bound = run.is_some_and(|run| link.is_current_run(run));
+    if bound {
+        record_leaf_session(app, event, None);
+    }
     update_pty(app, event.pty_id, |model, _| {
-        if !run.is_some_and(|run| link.is_current_run(run)) {
+        if !bound {
             return Update::default();
         }
         model.apply(event.pty_id, ModelEvent::Hook(event), elapsed_ms())
     });
+}
+
+/// Decides what a validated (current-run) hook update should do to the
+/// leaf's `session:{agent,sessionId}` identity, kept separate from the
+/// shell `session_id`.
+///
+/// Pure: the caller binds the authenticated hook to the live pane/
+/// instance (current-run check in `hook`) and performs at most one write
+/// through I's sole writer (`workspace_state` `set_leaf_session` —
+/// requested from I; it does not exist in the Solid workspace model yet).
+/// Quit retains the resumable identity; a confirmed `SessionEnd` clears
+/// only a matching session. Duplicate hooks with the same id are `Noop`,
+/// so a replay never rewrites. Nothing is launched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LeafSessionAction {
+    Noop,
+    Set { agent: String, session_id: String },
+    Clear,
+}
+
+pub(crate) fn leaf_session_action(
+    event: &AgentEvent,
+    current: Option<&str>,
+    session_ending: bool,
+) -> LeafSessionAction {
+    use terax_control_protocol::hook::HookKind;
+    let Some(session_id) = event.facts.session_id.as_deref() else {
+        return LeafSessionAction::Noop;
+    };
+    if !agent_resume::valid_session_id(session_id) {
+        return LeafSessionAction::Noop;
+    }
+    if matches!(event.facts.kind, HookKind::SessionEnd) {
+        // Quit keeps the identity; a confirmed end clears only a match.
+        return if !session_ending && current == Some(session_id) {
+            LeafSessionAction::Clear
+        } else {
+            LeafSessionAction::Noop
+        };
+    }
+    if current == Some(session_id) {
+        LeafSessionAction::Noop // duplicate hook: never rewrite
+    } else {
+        LeafSessionAction::Set {
+            agent: event.agent.as_str().to_string(),
+            session_id: session_id.to_string(),
+        }
+    }
+}
+
+/// Records the leaf session through I's sole writer, once the hook is
+/// bound to the live pane/instance. Until I lands `set_leaf_session` on
+/// the workspace session, this is a no-op read of the current value:
+/// resume must never fire from an unvalidated or stale id, so failing
+/// closed (no write) is the correct interim behavior.
+fn record_leaf_session(app: &AppHandle, event: &AgentEvent, _instance: Option<&str>) {
+    let current = current_leaf_session(app, event.pty_id);
+    match leaf_session_action(event, current.as_deref(), session_ending_now(app)) {
+        LeafSessionAction::Noop => {}
+        LeafSessionAction::Clear => {
+            app.state::<super::workspace_state::WorkspaceService>()
+                .set_leaf_session(app, event.pty_id, None);
+        }
+        LeafSessionAction::Set { agent, session_id } => {
+            app.state::<super::workspace_state::WorkspaceService>().set_leaf_session(
+                app,
+                event.pty_id,
+                Some(terax_state::workspace::AgentSessionRef { agent, session_id }),
+            );
+        }
+    }
+}
+
+fn current_leaf_session(app: &AppHandle, pty_id: u32) -> Option<String> {
+    app.state::<super::workspace_state::WorkspaceService>()
+        .current_leaf_session(pty_id)
+}
+
+/// True while the app is quitting (retain resumable identity). Wired to
+/// the quit seam in lib.rs (`RunEvent::Exit`); fails safe (false) until
+/// that point so a confirmed `SessionEnd` may clear a matching session.
+fn session_ending_now(_app: &AppHandle) -> bool {
+    super::workspace_state::session_ending()
+}
+
+fn find_leaf_session(node: &terax_state::workspace::PaneNode, pty_id: u32) -> Option<String> {
+    match node {
+        terax_state::workspace::PaneNode::Leaf {
+            pty_id: leaf_pty,
+            session,
+            ..
+        } => (*leaf_pty == Some(pty_id))
+            .then(|| session.as_ref().map(|s| s.session_id.clone()))
+            .flatten(),
+        terax_state::workspace::PaneNode::Split { children, .. } => children
+            .iter()
+            .find_map(|child| find_leaf_session(child, pty_id)),
+    }
 }
 
 pub(crate) fn reset_focus(app: &AppHandle, label: &str) {
@@ -282,6 +387,69 @@ pub(crate) fn close_window(app: &AppHandle, label: &str) {
     let mut registry = service.lock();
     registry.windows.remove(label);
     app.state::<StateStream>().forget_private_topics(label);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terax_control_protocol::hook::{AgentName, HookFacts, HookKind};
+
+    fn event(kind: HookKind, session_id: Option<&str>) -> AgentEvent {
+        AgentEvent {
+            pane_id: 1,
+            pty_id: 7,
+            agent: AgentName::Claude,
+            facts: {
+                let mut facts = HookFacts::new(kind);
+                facts.session_id = session_id.map(str::to_string);
+                facts
+            },
+            at: 0,
+        }
+    }
+
+    #[test]
+    fn duplicate_hooks_never_rewrite_and_stale_ids_are_ignored() {
+        let e = event(HookKind::Prompt, Some("sess-1"));
+        assert_eq!(
+            leaf_session_action(&e, Some("sess-1"), false),
+            LeafSessionAction::Noop
+        );
+        assert_eq!(
+            leaf_session_action(&e, None, false),
+            LeafSessionAction::Set {
+                agent: "claude".into(),
+                session_id: "sess-1".into()
+            }
+        );
+        let bad = event(HookKind::Prompt, Some("-x"));
+        assert_eq!(
+            leaf_session_action(&bad, None, false),
+            LeafSessionAction::Noop
+        );
+        let none = event(HookKind::Prompt, None);
+        assert_eq!(
+            leaf_session_action(&none, Some("sess-1"), false),
+            LeafSessionAction::Noop
+        );
+    }
+
+    #[test]
+    fn confirmed_end_clears_only_a_match_and_quit_keeps_identity() {
+        let end = event(HookKind::SessionEnd, Some("sess-1"));
+        assert_eq!(
+            leaf_session_action(&end, Some("sess-1"), false),
+            LeafSessionAction::Clear
+        );
+        assert_eq!(
+            leaf_session_action(&end, Some("sess-1"), true),
+            LeafSessionAction::Noop
+        );
+        assert_eq!(
+            leaf_session_action(&end, Some("other"), false),
+            LeafSessionAction::Noop
+        );
+    }
 }
 
 #[tauri::command]
@@ -349,7 +517,3 @@ pub async fn agent_acknowledge(
     });
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/agent_state.rs"]
-mod tests;

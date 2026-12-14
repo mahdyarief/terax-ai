@@ -19,7 +19,7 @@ export function repositorySummary(options: {
   cwd(): string | null;
   tab(): Tab_Serialize | undefined;
   hasGitTab(): boolean;
-  sidebar(): SidebarView;
+  sidebar(): SidebarView | "problems" | "panels";
   collapsed(): boolean;
   decorations(): boolean;
   showBranch(): boolean;
@@ -83,7 +83,10 @@ export function repositorySummary(options: {
     input: {
       enabled: true,
       sidebarCollapsed: options.collapsed(),
-      sidebarView: options.sidebar(),
+      sidebarView: ((): SidebarView => {
+        const view = options.sidebar();
+        return view === "problems" || view === "panels" ? "other" : view;
+      })(),
       activeTab: context(),
       explorerGitDecorations: options.decorations(),
       explorerRoot: options.root(),

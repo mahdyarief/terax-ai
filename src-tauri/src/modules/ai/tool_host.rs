@@ -2,21 +2,21 @@ use crate::modules::{
     agent_state, fs,
     shell::{self, background::BackgroundProc, session::ShellSession},
     state_stream::{Document, StateStream},
-    workspace::{authorize_spawn_cwd, state_env, WorkspaceEnv, WorkspaceRegistry},
+    workspace::{WorkspaceEnv, WorkspaceRegistry, authorize_spawn_cwd, state_env},
     workspace_state::assistant,
 };
 use futures_util::future::BoxFuture;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicU32, Ordering},
         Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
     },
 };
 use tauri::{AppHandle, Manager};
-use terax_ai::tools::{security, Cancellation, HostRequest, ToolContext, ToolHost};
+use terax_ai::tools::{Cancellation, HostRequest, ReviewTicket, ToolContext, ToolHost, security};
 use terax_state::{
     agents::managed::{ManagedPhase, ManagedRegistration},
     workspace::{OpenTab, TabId},
@@ -128,8 +128,49 @@ impl NativeToolHost {
         (
             ctx.session_id.clone(),
             self.owner.clone(),
-            self.workspace_key(),
+            // Background/shell handles belong to this run on this host
+            // generation only: a reconnect (new SSH generation) or a new
+            // run can never reach them or resubmit them.
+            format!(
+                "{}\x00{}",
+                self.workspace_key(),
+                self.workspace_generation()
+            ),
         )
+    }
+
+    /// SSH connection generation for this host (0 for local/WSL). Re-read
+    /// on every use, so a disconnect/reconnect invalidates prior handles.
+    fn workspace_generation(&self) -> u64 {
+        match &self.workspace {
+            WorkspaceEnv::Ssh { host } => crate::modules::remote::registry::global()
+                .and_then(|registry| registry.lease(host))
+                .map(|lease| lease.generation)
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Fail closed on a disconnected SSH workspace instead of falling back
+    /// to local files/processes of the same name.
+    fn require_workspace_live(&self) -> Result<(), String> {
+        match &self.workspace {
+            WorkspaceEnv::Ssh { host } => crate::modules::remote::registry::global()
+                .and_then(|registry| registry.lease(host))
+                .map(|_| ())
+                .ok_or_else(|| format!("not connected to {host}")),
+            _ => Ok(()),
+        }
+    }
+
+    fn current_stamp(&self, _document: &Document) -> Result<terax_state::workspace::Stamp, String> {
+        // Via the public `pane_snapshot` API (workspace_state is I/M-owned;
+        // `with_session` stays private there). Returns the current stamp.
+        let service = self
+            .app
+            .state::<crate::modules::workspace_state::WorkspaceService>();
+        let (stamp, _) = service.pane_snapshot().map_err(|e| e.to_string())?;
+        Ok(stamp)
     }
 
     async fn open_tab(
@@ -604,7 +645,29 @@ impl NativeToolHost {
 
 impl ToolHost for NativeToolHost {
     fn scope_id(&self) -> String {
-        format!("{}\x00{}", self.owner, self.workspace_key())
+        let generation = self.workspace_generation();
+        format!("{}\x00{}\x00{generation}", self.owner, self.workspace_key())
+    }
+
+    fn validate_review(&self, ticket: &ReviewTicket) -> Result<(), String> {
+        // Re-discover the SSH lease now: a disconnected or reconnected host
+        // means the reviewed write must not touch local same-name files.
+        self.require_workspace_live()?;
+        if let Some(document) = self.document.as_ref() {
+            let space = self
+                .space
+                .as_deref()
+                .ok_or("the assistant workspace is unavailable")?;
+            if ticket.space_id != space {
+                return Err("review ticket space no longer matches".into());
+            }
+            let current = self.current_stamp(document)?;
+            let expected = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+            if ticket.base != expected {
+                return Err("review ticket base stamp is stale".into());
+            }
+        }
+        Ok(())
     }
 
     fn call<'a>(
@@ -617,14 +680,16 @@ impl ToolHost for NativeToolHost {
             if *cancel.borrow() {
                 return Err("turn cancelled".into());
             }
-            let app = self.app.clone();
             let workspace = Some(self.workspace.clone());
+            // Fail closed before any dispatch: a disconnected SSH session
+            // must never touch local same-name files/processes.
+            self.require_workspace_live()?;
             match request {
                 HostRequest::Canonicalize { path } => serialize(
-                    fs::ai::runtime_canonicalize(app, path, self.workspace.clone()).await?,
+                    fs::ai::runtime_canonicalize(self.app.clone(), path, self.workspace.clone()).await?,
                 ),
                 HostRequest::ReadFile { path } => {
-                    serialize(fs::ai::ai_read_file(app, path, workspace).await?)
+                    serialize(fs::ai::ai_read_file(self.app.clone(), path, workspace).await?)
                 }
                 HostRequest::WriteFile {
                     path,
@@ -637,13 +702,13 @@ impl ToolHost for NativeToolHost {
                         expected,
                         new_file,
                     };
-                    fs::ai::runtime_mutate(app, path, self.workspace.clone(), mutation, cancel)
+                    fs::ai::runtime_mutate(self.app.clone(), path, self.workspace.clone(), mutation, cancel)
                         .await?;
                     Ok(Value::Null)
                 }
                 HostRequest::CreateDirectory { path } => {
                     fs::ai::runtime_mutate(
-                        app,
+                        self.app.clone(),
                         path,
                         self.workspace.clone(),
                         fs::ai::RuntimeMutation::Directory,
@@ -653,7 +718,7 @@ impl ToolHost for NativeToolHost {
                     Ok(Value::Null)
                 }
                 HostRequest::ListDirectory { path } => {
-                    serialize(fs::ai::ai_read_dir(app, path, workspace).await?)
+                    serialize(fs::ai::ai_read_dir(self.app.clone(), path, workspace).await?)
                 }
                 HostRequest::Grep {
                     root,
@@ -663,7 +728,7 @@ impl ToolHost for NativeToolHost {
                     max_results,
                 } => serialize(
                     fs::ai::grep_scoped(
-                        app,
+                        self.app.clone(),
                         pattern,
                         root,
                         glob,
@@ -682,7 +747,7 @@ impl ToolHost for NativeToolHost {
                     max_results,
                 } => serialize(
                     fs::ai::glob_scoped(
-                        app,
+                        self.app.clone(),
                         pattern,
                         root,
                         Some(max_results),
@@ -718,6 +783,7 @@ impl ToolHost for NativeToolHost {
                 }
                 HostRequest::Todos { todos } => {
                     let id = ctx.session_id.clone();
+                    let app = self.app.clone();
                     fs::blocking(move || {
                         if *cancel.borrow() {
                             return Err("turn cancelled".into());

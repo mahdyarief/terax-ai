@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
     getSelection: vi.fn(),
+    scrollToBottom: vi.fn(() => true),
+    writeShellKey: vi.fn(),
   };
   return {
     session,

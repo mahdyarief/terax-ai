@@ -12,6 +12,10 @@ import {
 import { loadSessionRenderer } from "@/features/terminal/ghostty/loadSessionRenderer";
 import { initializeSessionGeneration as startSessionInitialization } from "@/features/terminal/ghostty/sessionInitialization";
 import { BoundedPtyWriter } from "@/features/terminal/lib/BoundedPtyWriter";
+import {
+  DevServerUrlScanner,
+  MAX_DEV_SERVERS_PER_TERMINAL,
+} from "@/features/terminal/lib/devServers";
 import { LatestClipboardWrite } from "@/features/terminal/lib/LatestClipboardWrite";
 import {
   forgetLeafPresentation,
@@ -69,6 +73,16 @@ type Callbacks = {
   onSearchReady?: (search: TerminalSearchController) => void;
   onExit?: (code: number) => void;
   onCwd?: (cwd: string) => void;
+  /**
+   * A dev server address printed by this terminal's output (row 188).
+   * Integration enriches it with the space and feeds the status bar.
+   */
+  onDevServer?: (event: {
+    leafId: number;
+    ptyInstance: number | null;
+    url: string;
+    port: number;
+  }) => void;
 };
 
 export type GhosttySession = {
@@ -79,6 +93,11 @@ export type GhosttySession = {
   nativeInitFailed: boolean;
   readonly blocksEnabled: boolean;
   initialCwd: string | undefined;
+  /** Explicit shell for this leaf, or undefined for the setting's shell. */
+  shell: string | undefined;
+  /** Dev-server address scan of this terminal's output (row 188). */
+  devScanner: DevServerUrlScanner | null;
+  devUrls: Set<string>;
   lastCwd: string | null;
   model: GhosttyTerminalModelApi | null;
   setPaneVisible?: TerminalCoreSession["setPaneVisible"];
@@ -132,12 +151,14 @@ export type GhosttySessionPreferences = {
   terminalShell: string;
   terminalScrollSpeed: number;
   terminalMacOptionAsAlt: MacOptionAsAlt;
+  smartCopyPaste: boolean;
 };
 
 type GhosttySessionServices = {
   getPreferences(): GhosttySessionPreferences;
   openPty: ReturnType<typeof createPtyBridge>;
   isAgentActive(ptyId: number): boolean;
+  pasteImage(): Promise<string | null>;
   activateLink(
     link: TerminalLinkHit,
     context: {
@@ -155,6 +176,8 @@ type Attachment = {
   backend: GhosttyBackend;
   container: HTMLDivElement | null;
   initialCwd?: string;
+  /** Explicit shell for this leaf; absent means the setting's shell. */
+  shell?: string | null;
   blocks: boolean;
   callbacks: Callbacks;
   font: TerminalFontSpec;
@@ -182,6 +205,9 @@ export function mountGhosttySession(options: Attachment) {
   );
   session.services = services;
   session.tabId = options.tabId;
+  // An explicit shell from a later mount (the tab's shell menu) applies to
+  // the next PTY open of a fresh session; a live PTY keeps its shell.
+  if (options.shell) session.shell = options.shell;
   session.container = container;
   session.callbacks = callbacks;
   callbacks.onModel?.(session.model);
@@ -525,6 +551,9 @@ function ensureSession(
     nativeInitFailed: false,
     blocksEnabled,
     initialCwd,
+    shell: undefined,
+    devScanner: null,
+    devUrls: new Set(),
     lastCwd: null,
     model: null,
     surface: null,
@@ -863,6 +892,29 @@ async function initializeSessionGeneration(
           model.write(bytes);
           ghosttyBlocks(session.leafId)?.changed();
         }
+        // Dev-server addresses from live output (row 188). The native
+        // output path writes straight to the model and bypasses this
+        // callback, so addresses printed there are missed until the core
+        // gains a feed point (integration request). A scan failure must
+        // never break output delivery.
+        if (session.callbacks.onDevServer) {
+          try {
+            session.devScanner ??= new DevServerUrlScanner();
+            for (const hit of session.devScanner.push(bytes)) {
+              if (session.devUrls.has(hit.url)) continue;
+              if (session.devUrls.size >= MAX_DEV_SERVERS_PER_TERMINAL) break;
+              session.devUrls.add(hit.url);
+              session.callbacks.onDevServer({
+                leafId: session.leafId,
+                ptyInstance: session.pty?.id ?? null,
+                url: hit.url,
+                port: hit.port,
+              });
+            }
+          } catch {
+            // Output already reached the model; scanning is best-effort.
+          }
+        }
       },
       onExit: (code) => {
         if (!alive()) return;
@@ -876,7 +928,7 @@ async function initializeSessionGeneration(
     },
     session.initialCwd,
     !!ghosttyBlocks(session.leafId),
-    preferences.terminalShell || undefined,
+    session.shell || preferences.terminalShell || undefined,
     session.tabId === undefined
       ? session.leafId
       : { leafId: session.leafId, tabId: session.tabId },
@@ -946,6 +998,12 @@ function createGhosttyInput(
     },
     onText: insertPromptText,
     onPaste: insertPromptText,
+    smartCopyPaste: () => session.services.getPreferences().smartCopyPaste,
+    // An agent in this terminal reads the clipboard's image itself on
+    // Ctrl+V, so the image path is never pasted behind its back (row 71).
+    agentActive: () =>
+      session.pty ? session.services.isAgentActive(session.pty.id) : false,
+    onPasteImage: () => session.services.pasteImage(),
     getSelection: () => surface.getSelection(),
     onCopy: () => {
       const nativeText =

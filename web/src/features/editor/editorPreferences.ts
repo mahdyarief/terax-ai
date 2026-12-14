@@ -45,7 +45,12 @@ export function useEditorPreferences() {
           : EDITOR_THEME_EXT[fallback],
       fontSize: prefs?.editorFontSize ?? defaultEditorPreferences.fontSize,
       vimMode: prefs?.vimMode ?? defaultEditorPreferences.vimMode,
-      wrapColumn: prefs?.editorWordWrap ? prefs.editorWordWrapColumn : null,
+      // Default on (I owns the settings default); an explicit editorWordWrap
+      // in settings always wins, and the column bounds the wrap.
+      wrapColumn:
+        prefs && "editorWordWrap" in prefs && prefs.editorWordWrap === false
+          ? null
+          : prefs?.editorWordWrapColumn ?? 80,
     };
   });
 }

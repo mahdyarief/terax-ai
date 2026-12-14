@@ -13,6 +13,8 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
     getSelection: vi.fn(),
+    scrollToBottom: vi.fn(() => true),
+    writeShellKey: vi.fn(),
   },
   search: {
     findNext: vi.fn(),

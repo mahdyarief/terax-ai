@@ -1,3 +1,45 @@
+export {
+  AGENT_ICON_KEYS,
+  AGENT_INTEGRATIONS,
+  BUILTIN_AGENTS,
+  DEFAULT_AGENT_SETTINGS,
+  addCustomAgent,
+  builtinAgent,
+  canAddCustomAgent,
+  commandForWorkspace,
+  enabledAgentProfiles,
+  isAgentLauncherId,
+  isValidCustomAgentId,
+  listAgentProfiles,
+  moveAgent,
+  newCustomAgentId,
+  normalizeAgentSettings,
+  projectAgentProfile,
+  removeCustomAgent,
+  resetAgent,
+  resolveAgentProfiles,
+  setWorkspaceCommand,
+  updateAgent,
+  validateAgentLabel,
+  type AgentIconKey,
+  type AgentIntegration,
+  type AgentProfile,
+  type AgentProfileProjection,
+  type AgentSettings,
+  type BuiltinOverride,
+  type CustomAgent,
+} from "./lib/profiles";
+export {
+  checkAgentCommand,
+  type CommandAvailabilityEnv,
+} from "./lib/commandAvailability";
+export {
+  contentHashOf,
+  createMockReviewDecidePort,
+  reviewTicketForEdit,
+  type ReviewDecidePort,
+  type ReviewTicket,
+} from "./lib/reviewTicket";
 export { AgentPermission } from "./AgentPermission";
 export { createAgentDecisionReadiness } from "./decisionReadiness";
 export { displayAgent } from "./lib/format";

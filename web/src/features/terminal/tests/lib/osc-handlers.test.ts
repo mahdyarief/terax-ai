@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseOsc7, parseOsc52Clipboard } from "../../lib/osc-handlers";
+import {
+  parseOsc7,
+  parseOsc52Clipboard,
+  parseOsc94,
+  selectTabProgress,
+} from "../../lib/osc-handlers";
 import { GhosttySemanticEventRouter } from "@/features/terminal/ghostty/core/GhosttySemanticEventRouter";
 vi.mock("@/core/platform", () => ({ IS_WINDOWS: true }));
 
@@ -49,4 +54,42 @@ describe("terminal semantic boundaries", () => {
 
   it("rejects oversized clipboard writes", () =>
     expect(parseOsc52Clipboard(`c;${"A".repeat(1_398_110)}`)).toBeNull());
+});
+
+describe("OSC 9;4 terminal progress", () => {
+  it.each([
+    ["4;1;42", { state: "normal", percent: 42 }],
+    ["9;4;1;42", { state: "normal", percent: 42 }],
+    ["4;2;80", { state: "error", percent: 80 }],
+    ["4;3;255", { state: "indeterminate", percent: null }],
+    ["4;4;10", { state: "paused", percent: 10 }],
+    ["4;1;255", { state: "indeterminate", percent: null }],
+    ["4;0;0", null],
+    ["4;9;10", null],
+    ["4", null],
+    ["x;y", null],
+  ] as const)("parses %s", (payload, expected) => {
+    expect(parseOsc94(payload)).toEqual(expected);
+  });
+
+  it("picks error over paused over the least-done normal state", () => {
+    const byLeaf = new Map([
+      [1, { state: "normal", percent: 90 } as const],
+      [2, { state: "paused", percent: 50 } as const],
+      [3, { state: "error", percent: null } as const],
+    ]);
+    expect(selectTabProgress(byLeaf, [1, 2, 3])).toEqual({
+      state: "error",
+      percent: null,
+    });
+    expect(selectTabProgress(byLeaf, [1, 2])).toEqual({
+      state: "paused",
+      percent: 50,
+    });
+    expect(selectTabProgress(byLeaf, [1])).toEqual({
+      state: "normal",
+      percent: 90,
+    });
+    expect(selectTabProgress(byLeaf, [])).toBeNull();
+  });
 });

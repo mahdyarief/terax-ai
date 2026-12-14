@@ -35,6 +35,19 @@ describe("compat model id helpers", () => {
     expect(endpointIdFromCompatModel(mid)).toBe(endpoint.id);
   });
 
+  it("preserves a saved custom/compat model id even when its endpoint is gone", () => {
+    // Unknown saved ids are never silently replaced: a compat id whose
+    // endpoint was removed still resolves to a compat model labelled by
+    // the id, instead of throwing or falling back to a default model.
+    const gone = compatModelIdForEndpoint("removed-endpoint");
+    const resolved = resolveModel(gone, []);
+    expect(resolved.id).toBe(gone);
+    expect(resolved.provider).toBe("openai-compatible");
+    expect(() => resolveModel("no-such-static-model", [])).toThrow(
+      /Unknown model/,
+    );
+  });
+
   it("treats static model ids as non-compat", () => {
     expect(isCompatModelId("gpt-5.4-mini")).toBe(false);
     expect(endpointIdFromCompatModel("gpt-5.4-mini")).toBe("");

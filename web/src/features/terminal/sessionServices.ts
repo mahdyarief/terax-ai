@@ -117,6 +117,9 @@ export function useTerminalSessionServices(
     themeRevision,
     services: {
       getPreferences: () => untrack(settings),
+      // Native `pty_paste_image` for the captured owner env (the pane's
+      // admitted workspace). Resolves the quoted path or null.
+      pasteImage: () => commands.ptyPasteImage({ ...env }),
       openPty,
       isAgentActive: (ptyId: number) =>
         untrack(() => agents()?.[ptyId]?.activity != null),

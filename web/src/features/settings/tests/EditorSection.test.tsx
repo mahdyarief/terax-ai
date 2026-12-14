@@ -43,6 +43,9 @@ afterEach(() => {
 function mount(overrides: Partial<Settings_Serialize> = {}) {
   const [prefs, setPrefs] = createSignal({
     ...defaults,
+    // Fixture default is word-wrap on (new Rust default); this test drives
+    // the off->on transition, so start off unless overridden.
+    editorWordWrap: false,
     schemaVersion: 1,
     ...overrides,
   } as Settings_Serialize);

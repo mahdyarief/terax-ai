@@ -18,6 +18,8 @@ export type PaneCapabilities = {
     clear?(): void;
     toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;
+    scrollToBottom?(): void;
+    writeShellKey?(data: string): void;
     cd?(path: string): MaybePromise;
     selection?(): string | null;
   };

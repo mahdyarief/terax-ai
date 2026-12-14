@@ -3,7 +3,7 @@ mod redact;
 mod schemas;
 pub mod security;
 
-pub use files::{QueuedEdit, apply_plan};
+pub use files::{QueuedEdit, ReviewTicket, apply_plan, apply_review_ticket};
 use futures_util::future::BoxFuture;
 pub use redact::sensitive as redact_sensitive;
 use serde_json::{Value, json};
@@ -110,6 +110,12 @@ pub enum HostRequest {
 
 pub trait ToolHost: Send + Sync {
     fn scope_id(&self) -> String;
+    /// Revalidate review authority (workspace stamp, pane/PTY target, SSH
+    /// lease generation) immediately before a reviewed write. Default:
+    /// no app-level state to check beyond the queued snapshot itself.
+    fn validate_review(&self, _ticket: &ReviewTicket) -> Result<(), String> {
+        Ok(())
+    }
     fn call<'a>(
         &'a self,
         ctx: &'a ToolContext,

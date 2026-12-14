@@ -1,5 +1,9 @@
-import type { WorkspaceEnv } from "@/core/commands";
+import type { ScmSummary_Serialize, WorkspaceEnv } from "@/core/commands";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
+import { DevServersPill } from "@/features/statusbar/DevServersPill";
+import { GitBranchPill } from "@/features/statusbar/GitBranchPill";
+import { ResourceUsagePill } from "@/features/statusbar/ResourceUsagePill";
+import { SshStatusPill, type SshStatus } from "@/features/statusbar/SshStatusPill";
 import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
@@ -26,6 +30,13 @@ export function StatusBar(props: {
   composerControls?: Element;
   onOpenAi: () => void;
   aiShortcut?: string;
+  /** Row 149: SCM summary for the active space/workspace (from I's wiring). */
+  scmSummary?: ScmSummary_Serialize | null;
+  /** Rows 161/162/189: dev-server URLs + SSH state (filtered by I/B). */
+  devServers?: readonly (string | { port: number; url: string; host: string | null })[];
+  sshStatus?: SshStatus | null;
+  onOpenDevUrl?(url: string): void;
+  onError?(error: unknown): void;
 }) {
   return (
     <footer class="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
@@ -48,6 +59,14 @@ export function StatusBar(props: {
           environment={props.environment}
           onCd={props.onCd}
         />
+        <Show when={props.scmSummary}>
+          {(summary) => (
+            <GitBranchPill summary={summary()} workspace={props.environment} onError={props.onError} />
+          )}
+        </Show>
+        <ResourceUsagePill folder={props.cwd} environment={props.environment} />
+        <DevServersPill devServers={props.devServers} onOpenUrl={props.onOpenDevUrl} onError={props.onError} />
+        <SshStatusPill status={props.sshStatus} onError={props.onError} />
         {props.lspStatus}
         <Show when={props.diagnostics}>
           {(counts) => <DiagnosticsBadge counts={counts()} />}

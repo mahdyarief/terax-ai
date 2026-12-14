@@ -60,6 +60,13 @@ export function TabBar(props: {
   compact?: boolean;
   onClose: (target: CloseTarget) => void;
   terminalCwd?: string | null;
+  /**
+   * Installed shells for the Terminal submenu (shell menu, row 73). Items
+   * stay disabled until integration wires `onPickShell` through the
+   * workspace open-tab command, which has no shell field yet.
+   */
+  shells?: readonly { readonly name: string; readonly path: string; readonly integrated: boolean }[];
+  onPickShell?: (path: string) => void;
   onNewEditor?: () => void;
   onNewGitGraph?: () => void;
   onLaunchAgents?: (back: () => void, anchor: HTMLButtonElement) => void;
@@ -390,10 +397,18 @@ export function TabBar(props: {
     ];
   }
   const newActions = (): MenuAction[] => [
-    {
+        {
       label: "Terminal",
       shortcut: props.shortcut?.("tab.new"),
       icon: ComputerTerminal02Icon,
+      submenu: props.shells?.length
+        ? props.shells.map((shell) => ({
+            label: shell.name,
+            detail: shell.path,
+            disabled: !props.onPickShell,
+            select: () => props.onPickShell?.(shell.path),
+          }))
+        : undefined,
       select: () =>
         openTab({ kind: "terminal", blocks: false, private: false }),
     },

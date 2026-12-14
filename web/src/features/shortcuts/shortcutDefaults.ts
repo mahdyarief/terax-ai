@@ -5,6 +5,10 @@ import type { KeyBinding, ShortcutId } from "./shortcutTypes";
  * thing wherever focus is: nothing here depends on what has focus.
  *
  * macOS keeps Command as the primary modifier, which no terminal program uses.
+ * The exceptions are the shell-history chords (Ctrl+P/N): their defaults are
+ * the shell's own chords, which the terminal already sends, and moving them
+ * is the point of the binding (see lib/shellKeys.ts). They run only in a
+ * terminal, where the chord reaches the shell untouched by default.
  *
  * On Windows and Linux Ctrl is also the modifier of every readline and TUI
  * binding (Ctrl+P/N history, R search, E/A line ends, W/U/K/Y kill and yank, D
@@ -26,6 +30,11 @@ import type { KeyBinding, ShortcutId } from "./shortcutTypes";
 export const MAC_DEFAULTS: Readonly<Record<ShortcutId, readonly KeyBinding[]>> =
   {
     "terminal.clear": [{ meta: true, key: "k" }],
+    "terminal.scrollToBottom": [
+      { shift: true, meta: true, key: "ArrowDown" },
+    ],
+    "terminal.historyPrev": [],
+    "terminal.historyNext": [],
     "commandPalette.open": [
       { shift: true, meta: true, key: "p" },
       { meta: true, key: "k" },
@@ -114,6 +123,9 @@ export const WIN_LINUX_DEFAULTS: Readonly<
   "pane.swapDown": [{ ctrl: true, alt: true, key: "ArrowDown" }],
   "pane.source": [{ ...CS, key: ";" }],
   "terminal.clear": [],
+  "terminal.scrollToBottom": [{ ctrl: true, alt: true, key: "End" }],
+  "terminal.historyPrev": [],
+  "terminal.historyNext": [],
   "terminal.toggleInput": [{ ...CS, key: "y" }],
   "blocks.prev": [{ ...CS, key: "ArrowUp" }],
   "blocks.next": [{ ...CS, key: "ArrowDown" }],

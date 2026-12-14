@@ -6,6 +6,7 @@ import {
   ghosttyBackendForLeaf,
   ghosttySessionActions,
   mountGhosttySession,
+  writeToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import { type Accessor, createEffect, createSignal, untrack } from "solid-js";
@@ -18,16 +19,26 @@ type Options = {
   visible: Accessor<boolean>;
   focused: Accessor<boolean>;
   initialCwd?: string;
+  /** Explicit shell for this pane; absent means the setting's shell. */
+  shell?: string | null;
   blocks: boolean;
   beginEditorNavigation?: BeginEditorNavigation;
   onExit?: (code: number) => void;
   onCwd?: (cwd: string) => void;
   onSearchReady?: (search: TerminalSearchController) => void;
+  /** Dev-server address detected in this pane's output (row 188). */
+  onDevServer?: (event: {
+    leafId: number;
+    ptyInstance: number | null;
+    url: string;
+    port: number;
+  }) => void;
 };
 
 export function createTerminalSession(options: Options) {
   const [model, setModel] = createSignal<GhosttyTerminalModelApi | null>(null);
   const [error, setError] = createSignal<GhosttySessionFailure | null>(null);
+  const [scrolledUp, setScrolledUp] = createSignal(false);
   const { font, settings, services, themeRevision } =
     useTerminalSessionServices(options.beginEditorNavigation);
 
@@ -37,6 +48,22 @@ export function createTerminalSession(options: Options) {
     untrack(() => terminalBackendFor(settings().terminalRenderer));
   const actions = ghosttySessionActions(options.leafId);
   let mounted: ReturnType<typeof mountGhosttySession> | undefined;
+
+  // The jump-to-bottom button (row 69): track whether the model is scrolled
+  // away from the live edge outside the alternate screen.
+  createEffect(model, (current) => {
+    if (!current) {
+      setScrolledUp(false);
+      return;
+    }
+    const update = () =>
+      setScrolledUp(
+        current.scrollPosition().offset > 0 &&
+          !current.modes().alternateScreen,
+      );
+    update();
+    return current.subscribeDamage(update);
+  });
 
   createEffect(options.container, (container) => {
     if (!container) return;
@@ -48,6 +75,7 @@ export function createTerminalSession(options: Options) {
       // The pane's cwd callback can update workspace state. The initial cwd
       // only applies to a newly created session.
       initialCwd: options.initialCwd,
+      shell: options.shell,
       blocks: options.blocks,
       font: font(),
       services,
@@ -57,6 +85,7 @@ export function createTerminalSession(options: Options) {
         onSearchReady: options.onSearchReady,
         onExit: options.onExit,
         onCwd: options.onCwd,
+        onDevServer: options.onDevServer,
       },
     });
     mounted = attachment;
@@ -87,6 +116,15 @@ export function createTerminalSession(options: Options) {
     backend,
     model,
     error,
+    scrolledUp,
+    jumpToBottom: () => model()?.scrollToBottom() ?? false,
+    scrollToBottom: () => model()?.scrollToBottom() ?? false,
+    // History keys are shell bytes, not prompt text: bypass the Cc-checked
+    // prompt path and enqueue directly (the shell's own chord normally
+    // never reaches this port; only a remapped chord does).
+    writeShellKey: (data: string) => {
+      writeToGhosttySession(options.leafId, data);
+    },
     screenReader: () => settings().terminalScreenReader,
   };
 }

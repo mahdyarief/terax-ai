@@ -232,6 +232,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::explorer::explorer_copy,
         modules::explorer::explorer_clipboard_set,
         modules::explorer::explorer_paste,
+        modules::explorer::extract::explorer_extract_zip,
         modules::scm::scm_open,
         modules::scm::scm_plan_context,
         modules::scm::scm_refresh,
@@ -259,6 +260,9 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         pty::pty_has_foreground_job,
         pty::pty_shell_name,
         pty::pty_session_shell,
+        pty::paste_image::pty_paste_image,
+        modules::agent_command::agent_command_available,
+        modules::ai::agent_review_decide,
         pty::pty_list_shells,
         remote::commands::remote_connect,
         remote::commands::remote_disconnect,
@@ -275,6 +279,10 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         web_remote::remote_access_start,
         web_remote::remote_access_stop,
         web_remote::remote_access_status,
+        web_remote::remote_pairing_start,
+        web_remote::remote_devices_list,
+        web_remote::remote_device_update,
+        web_remote::remote_device_revoke,
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
         fs::file::fs_read_file,
@@ -294,6 +302,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         fs::mutate::fs_move,
         fs::mutate::fs_delete,
         fs::mutate::fs_delete_batch,
+        fs::mutate::fs_save_export,
         fs::copy::fs_copy,
         fs::clipboard::fs_clipboard_paths,
         fs::watch::fs_watch_add,
@@ -749,6 +758,7 @@ pub fn run() {
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
+                    modules::workspace_state::mark_session_ending();
                     if let Err(e) = app
                         .state::<modules::workspace_state::WorkspaceService>()
                         .flush()

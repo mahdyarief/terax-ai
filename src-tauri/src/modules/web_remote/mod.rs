@@ -401,7 +401,7 @@ pub fn remote_access_status(state: tauri::State<'_, WebRemoteState>) -> RemoteAc
     state.status()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingInfo {
     pub code: String,

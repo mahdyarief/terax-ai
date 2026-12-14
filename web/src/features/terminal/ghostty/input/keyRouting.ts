@@ -36,6 +36,9 @@ export type KeyContext = {
   readonly alternateScreen: () => boolean;
   /** Active Kitty keyboard flags; zero outside the protocol. */
   readonly kittyFlags: () => number;
+  /** Smart Ctrl+C: copies a selection when one exists. Defaults true. (Row 68) */
+  readonly smartCopyPaste?: () => boolean;
+  readonly hasSelection?: () => boolean;
 };
 
 export type KeyRoute =
@@ -142,10 +145,28 @@ export function routeKeyDown(
       isLayoutKey(event, "v")
       ? PASTE_OR_KEY
       : PASTE;
+  // Smart Ctrl+C (rows 68,99): plain Ctrl+C copies only with a selection;
+  // otherwise the interrupt (SIGINT) reaches the shell. On macOS Cmd+C is
+  // the copy chord, so it always copies. Inside Kitty, a failed copy still
+  // falls through so the encoder can report the chord.
+  const smartCopy =
+    clipboard !== "copy" &&
+    !skipCopy &&
+    !ctx.isMac &&
+    event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    key.length === 1 &&
+    isLayoutKey(event, "c") &&
+    (ctx.smartCopyPaste?.() ?? true) &&
+    (ctx.hasSelection?.() ?? false);
   if (clipboard === "copy") {
-    if (!skipCopy) return COPY;
-    if (ctx.kittyFlags() === 0) return IGNORE;
-  }
+    if (skipCopy) {
+      if (smartCopy) return COPY;
+      if (ctx.kittyFlags() === 0) return IGNORE;
+    } else if (clipboard === "copy" || smartCopy) return COPY;
+  } else if (smartCopy) return COPY;
 
   const readline = terminalReadlineSequence(event, ctx);
   if (readline) return { kind: "bytes", text: readline };

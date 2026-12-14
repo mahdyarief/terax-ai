@@ -5,7 +5,8 @@ import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
 import { createEffect, createMemo, Show } from "solid-js";
 import { type MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
-import { parseMarkdown } from "./markdownContent";
+import { parseMarkdownForPreview, parseMarkdown } from "./markdownContent";
+import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
 import {
   createMarkdownDocument,
   type MarkdownStatus,
@@ -22,6 +23,9 @@ export type MarkdownPreviewProps = {
   scrollToFragment?: string | null;
   onFragmentConsumed?: () => void;
   onRunCommand?: (command: string) => boolean;
+  /** Live buffer override (split/rendered from the editor). When set, the
+   * disk document is bypassed so dirty edits render immediately. */
+  source?: string | null;
 };
 
 function documentMessage(status: MarkdownStatus) {
@@ -47,12 +51,26 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     workspace,
   );
   const content = createMemo(() => {
+    // Live buffer wins: rendered/split preview the current editor text even
+    // when it is dirty and has not been saved to disk yet.
+    if (props.source !== undefined && props.source !== null)
+      return props.source;
     const current = status();
     return current.kind === "ready" ? current.content : null;
   });
+  const frontmatter = createMemo(() => {
+    const text = content();
+    return text === null ? null : splitFrontmatter(text).frontmatter;
+  });
   const tree = createMemo(() => {
     const text = content();
-    return text === null ? null : parseMarkdown(text);
+    if (text === null) return null;
+    const body = splitFrontmatter(text).body;
+    try {
+      return parseMarkdownForPreview(body);
+    } catch {
+      return parseMarkdown(body);
+    }
   });
   const boundary = createMemo(() =>
     previewBoundary(props.path, props.workspaceRoot ?? null),
@@ -179,6 +197,18 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
                   Retry images
                 </button>
               </div>
+            )}
+          </Show>
+          <Show when={frontmatter()?.fields}>
+            {(fields) => (
+              <dl class="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
+                {fields().map(([key, value]) => (
+                  <>
+                    <dt class="font-medium text-muted-foreground">{key}</dt>
+                    <dd class="truncate">{value}</dd>
+                  </>
+                ))}
+              </dl>
             )}
           </Show>
           <div

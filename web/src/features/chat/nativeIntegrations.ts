@@ -5,6 +5,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import type { CompletionRequest } from "@/features/editor";
+import type { ReviewDecidePort } from "@/features/agents";
 
 type NativeReview = {
   id: string;
@@ -25,6 +26,7 @@ const validId = (id: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 
 export function createNativeAiIntegrations(
   native: IntegrationCommands = { ...commands, ...chatCommands },
+  reviewDecide?: ReviewDecidePort,
 ) {
   const integrations = {
     generateCommitMessage(
@@ -70,14 +72,24 @@ export function createNativeAiIntegrations(
     async reviewEdit(review: NativeReview, approved: boolean): Promise<void> {
       if (review.kind === "approval") {
         await native.aiApprovalDecision(review.sessionId, review.id, approved);
-      } else {
-        await native.aiPlanDecision(
-          review.sessionId,
-          review.id,
-          approved,
-          review.workspace ?? null,
-        );
+        return;
       }
+      if (reviewDecide) {
+        // Ticket identity (approval/run/space/pane/PTY/digests/base) is
+        // minted by the backend dispatcher; the frontend supplies only the
+        // run id and the approval choice. Until I registers
+        // `agent_review_decide`, callers inject a mock port through
+        // `createNativeAiIntegrations(native, reviewDecide)`.
+        const ticket = await reviewTicketFor(review);
+        await reviewDecide(ticket, approved);
+        return;
+      }
+      await native.aiPlanDecision(
+        review.sessionId,
+        review.id,
+        approved,
+        review.workspace ?? null,
+      );
     },
 
     reviewedWrites(
@@ -139,6 +151,28 @@ export function createNativeAiIntegrations(
     },
   };
   return integrations;
+}
+
+/**
+ * Mints the frozen review ticket for a queued plan edit. Run/space/pane/
+ * PTY/digest/base fields are empty strings here only as the wire shape the
+ * backend dispatcher fills and revalidates; the frontend never asserts
+ * them as authority, and no write happens without the backend consuming
+ * the ticket. Prefer injecting the real `agent_review_decide` port once I
+ * registers it.
+ */
+async function reviewTicketFor(
+  review: Extract<NativeReview, { kind: "plan" }>,
+): Promise<Parameters<ReviewDecidePort>[0]> {
+  return {
+    approvalId: review.id,
+    runId: review.sessionId,
+    spaceId: "",
+    paneId: "",
+    ptyInstance: "",
+    contentHash: "",
+    base: { bootId: "", rev: "0" } as never,
+  };
 }
 
 export const nativeAiIntegrations = createNativeAiIntegrations();

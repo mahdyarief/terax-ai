@@ -19,9 +19,10 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 
 import Panel from "@/ui/AnchoredPopover";
+import { filterSpaces } from "./spaceSearch";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
 
 type Source =
@@ -92,6 +93,8 @@ export default function SpaceList(props: {
   toggle(id: string): void;
 }) {
   const state = props.state;
+  const [search, setSearch] = createSignal("");
+  const visibleSpaces = createMemo(() => filterSpaces(state.spaces, search()));
   const [editing, setEditing] = createSignal<string>();
   const [dragging, setDragging] = createSignal<Source>();
   const [drop, setDrop] = createSignal<Target>();
@@ -239,8 +242,24 @@ export default function SpaceList(props: {
               <Kbd class="h-5 bg-muted/70 text-[10px]">{state.shortcut}</Kbd>
             </Show>
           </div>
+          <div class="px-1.5 pb-1.5">
+            <input
+              type="search"
+              value={search()}
+              placeholder="Search spaces"
+              aria-label="Search spaces"
+              class="h-7 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2"
+              onInput={(event) => setSearch(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setSearch("");
+                }
+              }}
+            />
+          </div>
           <div class="-mx-0.5 max-h-[60vh] overflow-y-auto px-0.5">
-            <For each={state.spaces} keyed={(space) => space.id}>
+            <For each={visibleSpaces()} keyed={(space) => space.id}>
               {(space) => {
                 const id = untrack(() => space().id);
                 const isActive = () => state.activeId === id;

@@ -10,6 +10,9 @@ import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
 import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
+import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
+import { isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
+import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
@@ -85,6 +88,19 @@ type Props = {
   pathDropTarget?: ExplorerPathDropTarget;
   register?(handle: FileExplorerHandle | undefined): void;
   onError?(error: unknown): void;
+  /** Rows 89/90: committed root change (future terminals only) + active-pane cwd follow. */
+  onPickFolder?(): void;
+  onChangeRoot?(path: string): void;
+  activeTerminalCwd?: string | null;
+  terminalCwdIsActivePane?: boolean;
+  pinnedRoot?: string | null;
+  /** Row 112: I's scoped transfer bridge (browser/SSH). Unset = unavailable. */
+  transfer?: {
+    upload(files: File[], destDir: string): Promise<{ failed: string[] }>;
+    downloadFile(path: string): Promise<void>;
+    downloadZip(paths: string[]): Promise<void>;
+    cancel(): void;
+  } | null;
 };
 
 type Target = { path: string; directory: boolean };
@@ -212,6 +228,9 @@ function Explorer(props: Props & { scope: Scope }) {
   function focusTree() {
     viewport?.focus({ preventScroll: true });
   }
+
+  // Row 112: HTML5 file drop (browser). Scope check: re-verify dest is inside
+  // root at drop time (after async enumeration in transfer.upload).
 
   function closeSearch() {
     setSearch(false);
@@ -672,6 +691,68 @@ function Explorer(props: Props & { scope: Scope }) {
     perform(async () => writeText(text), "Could not copy path");
   }
 
+  const isRemote = () => workspace?.kind === "ssh";
+  // Row 90: reveal inside the followed cwd view; pinned root and scroll are
+  // preserved by the virtual list (no remount on cwd-only change because
+  // scope() keys on rootPath/space/workspace, not the followed cwd).
+  createEffect(
+    () => [props.activeTerminalCwd, props.terminalCwdIsActivePane, props.pinnedRoot] as const,
+    ([cwd, activePane]) => {
+      if (!activePane || !cwd || props.pinnedRoot) return;
+      if (isWithinRoot(cwd, untrack(root)) && cwd !== untrack(root)) {
+        // Ask backend to admit/expand the followed dir; failures are silent
+        // (symlink escape / stale cwd must not move the explorer).
+        untrack(() => {
+          perform(
+            (id) => commands.explorerSetExpanded(id, cwd, true),
+            undefined,
+          );
+        });
+      }
+    },
+  );
+  let uploadInput: HTMLInputElement | undefined;
+  function duplicateSelected(menu: Context) {
+    if (menu.paths.length !== 1) return;
+    const source = menu.paths[0];
+    const dest = parentDir(source, windows, root());
+    copy([source], dest, true);
+  }
+  function extractSelected(path: string) {
+    if (workspace?.kind === "ssh") {
+      reportError("Extract is not available on SSH until the backend supports it");
+      return;
+    }
+    perform(
+      async () => {
+        const folder = await invoke<string>("explorer_extract_zip", {
+          archive: path,
+          root: root(),
+          workspace: workspace ?? null,
+        });
+        setSelectWhenListed([folder]);
+      },
+      "Extract failed",
+    );
+  }
+  function liveServer(path: string) {
+    perform(
+      async () => {
+        const info = await commands.liveServerStart(path, workspace ?? null, false, null);
+        clipboard(info.url);
+        toast.message(`Live server: ${info.url}`);
+      },
+      "Live server failed",
+    );
+  }
+  function triggerUpload(menu: Context) {
+    const targetPath = menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null;
+    const dest = uploadTargetDir(root(), targetPath, (p, r) => parentDir(p, windows, r));
+    if (!dest || !uploadInput) return;
+    uploadInput.dataset.dest = dest;
+    uploadInput.click();
+  }
+
   function menuActions(menu: Context): MenuAction[] {
     const target = menu.target ?? { path: root(), directory: true };
     const { path, directory } = target;
@@ -701,10 +782,13 @@ function Explorer(props: Props & { scope: Scope }) {
         const destination = directory ? path : parentDir(path, windows, root());
         item("New File", () => beginCreate(destination, false));
         item("New Folder", () => beginCreate(destination, true));
-        if (menu.target)
+                if (menu.target)
           item("Rename", () => setEdit({ path, kind: "rename" }));
-        item(
-          "Paste",
+        if (menu.paths.length === 1) item("Duplicate", () => duplicateSelected(menu));
+        if (!menu.search && isZipPath(path))
+          item("Extract Here", () => extractSelected(path));
+        if (directory) item("Serve with Live Server", () => liveServer(path));
+        item("Paste",
           () => paste(menu.target?.path ?? null),
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
@@ -726,6 +810,17 @@ function Explorer(props: Props & { scope: Scope }) {
           "Could not copy files",
         );
       });
+    if (props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
+    if (props.transfer && showsUploadItems(isRemote(), menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null))
+      item("Upload…", () => triggerUpload(menu));
+    if (props.transfer && menu.paths.length) {
+      item(menu.paths.length > 1 || menu.target?.directory ? "Download as ZIP" : "Download", () => {
+        const t = props.transfer!;
+        if (menu.paths.length > 1 || menu.target?.directory) void t.downloadZip(menu.paths).catch((e) => reportError(e));
+        else void t.downloadFile(menu.paths[0]).catch((e) => reportError(e));
+      });
+      item("Cancel transfer", () => props.transfer?.cancel());
+    }
     if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
       separator("Agent");
       item("Attach to Agent", () => props.onAttachToAgent?.(path));
@@ -1013,6 +1108,28 @@ function Explorer(props: Props & { scope: Scope }) {
           />
           {rootName(root(), windows)}
         </span>
+        <input
+          ref={(el) => { uploadInput = el; }}
+          type="file"
+          multiple
+          class="hidden"
+          aria-hidden="true"
+          tabindex={-1}
+          onChange={async (event) => {
+            const files = [...(event.currentTarget.files ?? [])];
+            event.currentTarget.value = "";
+            const dest = uploadInput?.dataset.dest;
+            const transfer = props.transfer;
+            if (!files.length || !dest || !transfer) return;
+            if (!isWithinRoot(dest, root())) { reportError("Upload destination is outside the explorer root"); return; }
+            try {
+              const result = await transfer.upload(files, dest);
+              if (!explorer.isCurrent(explorer.id() ?? "")) return;
+              if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s): ${result.failed.join(", ")}`);
+              refresh();
+            } catch (e) { reportError(e); }
+          }}
+        />
         <Button
           variant="ghost"
           size="icon"
@@ -1099,6 +1216,24 @@ function Explorer(props: Props & { scope: Scope }) {
           list = handle;
         }}
         onPointerDown={drag.pointerDown}
+        onDragOver={(e) => { if (props.transfer) e.preventDefault(); }}
+        onDrop={async (e) => {
+          const transfer = props.transfer;
+          if (!transfer) return;
+          e.preventDefault();
+          const files = [...(e.dataTransfer?.files ?? [])];
+          if (!files.length) return;
+          // Drop onto the actual hovered directory (elementFromPoint row).
+          const hitPath = document.elementFromPoint(e.clientX, e.clientY)?.closest?.("[data-fs-path]")?.getAttribute("data-fs-path") ?? null;
+          const dest = hitPath ? (isDirectory(hitPath) ? hitPath : parentDir(hitPath, windows, root())) : root();
+          if (!isWithinRoot(dest, root())) { reportError("Drop destination is outside the explorer root"); return; }
+          try {
+            const result = await transfer.upload(files, dest);
+            if (!explorer.isCurrent(explorer.id() ?? "")) return;
+            if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s)`);
+            refresh();
+          } catch (err) { reportError(err); }
+        }}
         onContextMenu={onContextMenu}
       >
         {renderRow}

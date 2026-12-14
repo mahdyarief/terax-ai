@@ -20,6 +20,7 @@ import {
   commands,
   type OpenTab_Deserialize,
   type PaneAction_Deserialize,
+  type ShellInfo,
   type Settings_Serialize,
   type Tab_Serialize,
   type WorkspaceCommand_Deserialize,
@@ -56,6 +57,7 @@ import { previewRegistry } from "@/features/preview";
 import {
   installShortcuts,
   type ShortcutHandlers,
+  SHELL_KEYS,
   shellShortcutDisabled,
   shortcutLabel,
   tabDigit,
@@ -209,6 +211,33 @@ export function App(props: {
     label: string;
     error?: boolean;
   }>();
+  // Live-output dev-server URLs (row 188): enriched by the terminal
+  // feature, filtered here to the active space, shown by the StatusBar.
+  const [devServers, setDevServers] = createSignal<
+    ReadonlyMap<string, readonly string[]>
+  >(new Map());
+  const onDevServer = (event: {
+    spaceId: string;
+    paneId: string;
+    ptyInstance: string;
+    url: string;
+  }) => {
+    setDevServers((prev) => {
+      const urls = prev.get(event.spaceId) ?? [];
+      if (urls.includes(event.url)) return prev;
+      const next = new Map(prev);
+      next.set(event.spaceId, [...urls, event.url]);
+      return next;
+    });
+  };
+  // Installed shells for the TabBar Terminal submenu (row 73).
+  const [shells, setShells] = createSignal<readonly ShellInfo[]>([]);
+  if (native) {
+    void commands
+      .ptyListShells()
+      .then(setShells)
+      .catch(() => setShells([]));
+  }
   const controlsHost = document.createElement("div");
   controlsHost.className = "flex items-center gap-1";
   const [awaitingProvider, setAwaitingProvider] = createSignal(false);
@@ -425,6 +454,7 @@ export function App(props: {
     space,
     spaceId: () => meta()?.id,
     environment,
+    onDevServer,
     close: close.request,
     beginEditorNavigation: paneRuntime.beginEditorNavigation,
     toggleAssistant,
@@ -447,9 +477,27 @@ export function App(props: {
     },
     open: openEditor,
     close: (tabId) => void close.request({ kind: "tab", tabId }),
-    review:
-      props.reviewWrite ??
-      (async (id, approved) => (await review()).decide(id, approved)),
+    review: (props.reviewWrite
+      ? async (ticket: { approvalId: string }, approved: boolean) =>
+          props.reviewWrite!(ticket.approvalId, approved)
+      : undefined) ??
+      (async (ticket, approved) => {
+        if (typeof ticket === "object" && ticket !== null) {
+          const space = workspace()?.spaces.find(
+            (s) => s.id === ticket.spaceId,
+          );
+          const env = space?.env ?? environment() ?? null;
+          await commands.agentReviewDecide(
+            // Wire `base` is opaque serde Value on the Rust side.
+            { ...ticket, base: ticket.base as never },
+            approved,
+            // The generated wrapper takes the Deserialize env shape.
+            (env ?? { kind: "local" }) as never,
+          );
+          return;
+        }
+        await (await review()).decide(ticket as never, approved);
+      }),
     completeInline: props.completeInline,
     nativeCompletion: native
       ? async (request, signal, workspace) => {
@@ -585,6 +633,14 @@ export function App(props: {
     const editor = paneRuntime.editor();
     return {
       "terminal.clear": terminal?.clear && (() => terminal.clear?.()),
+      "terminal.scrollToBottom":
+        terminal?.scrollToBottom && (() => terminal.scrollToBottom?.()),
+      "terminal.historyPrev":
+        terminal?.writeShellKey &&
+        (() => terminal.writeShellKey?.(SHELL_KEYS["terminal.historyPrev"].data)),
+      "terminal.historyNext":
+        terminal?.writeShellKey &&
+        (() => terminal.writeShellKey?.(SHELL_KEYS["terminal.historyNext"].data)),
       "terminal.toggleInput":
         terminal?.toggleInput ?? (blockTab() ? toggleAssistant : undefined),
       "blocks.prev":
@@ -871,6 +927,10 @@ export function App(props: {
                 if (agentLaunchDialog()?.anchor) setDialog(null);
               }}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
+              shells={shells()}
+              onPickShell={(shell) =>
+                open({ kind: "terminal", cwd: root(), blocks: false, private: false, shell })
+              }
             />
           )}
         />
@@ -890,7 +950,12 @@ export function App(props: {
                         pathDrop: terminalFeature?.pathDrop,
                         registerSearch: registerExplorerSearch,
                       }
-                    : { kind: view, visible: !sidebar.collapsed() }
+                    : view === "problems" || view === "panels"
+                      ? {
+                          kind: view === "problems" ? ("source-control" as const) : ("explorer" as const),
+                          visible: !sidebar.collapsed(),
+                        }
+                      : { kind: view, visible: !sidebar.collapsed() }
                 }
                 registry={registry}
               />
@@ -1059,6 +1124,10 @@ export function App(props: {
               </div>
             ) : undefined
           }
+          scmSummary={repo() ?? null}
+          devServers={meta()?.id ? devServers().get(meta()!.id) ?? [] : []}
+          onOpenDevUrl={(url) => open({ kind: "preview", url })}
+          onError={reportError}
           onOpenAi={openAssistant}
           aiShortcut={shortcut("ai.toggle")}
         />

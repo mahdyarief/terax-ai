@@ -31,6 +31,7 @@ fn private_and_stale_panes_never_reach_the_scrollback_reader() {
                     cwd: None,
                     blocks: false,
                     private: true,
+                    shell: None,
                 },
                 activate: true,
             },
@@ -105,8 +106,10 @@ fn managed_tail_rejects_a_move_to_another_space_in_the_same_environment() {
         )
         .unwrap();
 
-    assert!(read_terminal_tail(&model, &origin, &env, managed, |_, _| {
-        panic!("moved terminal reached the reader")
-    })
-    .is_err());
+    assert!(
+        read_terminal_tail(&model, &origin, &env, managed, |_, _| {
+            panic!("moved terminal reached the reader")
+        })
+        .is_err()
+    );
 }

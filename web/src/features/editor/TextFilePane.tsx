@@ -19,6 +19,8 @@ import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
+import { LiveMarkdownPreview } from "@/features/markdown/MarkdownSourcePreview";
+import { BoundedPreview } from "@/features/editor/BoundedPreview";
 import { toast } from "@/ui/toast";
 import { startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
@@ -71,11 +73,22 @@ export function TextFilePane(props: TextFileProps) {
     errors: 0,
     warnings: 0,
   });
+  // One buffer for raw/split: CodeEditor stays mounted (undo stack, scroll,
+  // selection, dirty) while the live preview renders from it in split mode.
+  const [buffer, setBuffer] = createSignal(props.text.content);
+  const [split, setSplit] = createSignal(false);
+  const [previewMode, setPreviewMode] = createSignal(false);
+  const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
+  createEffect(path, () => {
+    setBuffer(props.text.content);
+    setSplit(false);
+    setPreviewMode(false);
+    setSyncLine(null);
+  });
   const name = () => path().split(/[\\/]/).pop() ?? path();
   const dirty = () => props.dirty;
   const conflict = () => props.conflict;
-  const cannotPreview = () => dirty() || props.tab.dirty;
   const reportError = (error: unknown) => props.reportError(error);
   const lsp = createEditorLsp(() => ({
     path: path(),
@@ -228,6 +241,12 @@ export function TextFilePane(props: TextFileProps) {
     },
   );
 
+  function syncFromEditor() {
+    if (!view) return;
+    const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+    setSyncLine(line);
+  }
+
   function viewChanged(next: EditorView | null) {
     view = next;
     if (!next) setDiagnostics({ errors: 0, warnings: 0 });
@@ -260,7 +279,15 @@ export function TextFilePane(props: TextFileProps) {
   });
 
   const editorExtension = createMemo(() => {
-    return [diagnosticCounts, lsp.extension() ?? [], inline()?.extension ?? []];
+    const base = [diagnosticCounts, lsp.extension() ?? [], inline()?.extension ?? []];
+    if (!isMarkdownPath(path()) || !split()) return base;
+    return [
+      ...base,
+      EditorView.updateListener.of((update) => {
+        if (update.selectionSet || update.docChanged)
+          syncFromEditor();
+      }),
+    ];
   });
 
   function save(overwrite = false) {
@@ -371,21 +398,49 @@ export function TextFilePane(props: TextFileProps) {
   return (
     <div class="relative flex h-full min-h-0 flex-col zoom-exempt">
       <Show when={isMarkdownPath(path())}>
-        <MarkdownViewToggle
-          mode="raw"
-          renderedDisabled={cannotPreview()}
-          renderedHint="Save to preview"
-          onChange={(mode) => {
-            if (mode === "rendered")
-              void commands
-                .workspaceCommand({
-                  kind: "setMarkdownView",
-                  tabId: props.tab.id,
-                  rendered: true,
-                })
-                .catch(reportError);
-          }}
-        />
+        <div class="flex items-center">
+          <MarkdownViewToggle
+            mode="raw"
+            onChange={(mode) => {
+              if (mode === "rendered")
+                void commands
+                  .workspaceCommand({
+                    kind: "setMarkdownView",
+                    tabId: props.tab.id,
+                    rendered: true,
+                  })
+                  .catch(reportError);
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Toggle split preview"
+            aria-pressed={split() ? "true" : "false"}
+            class="rounded px-2 py-1 text-[11px] hover:bg-accent"
+            onClick={() => {
+              setSplit((s) => !s);
+              syncFromEditor();
+            }}
+          >
+            Split
+                    </button>
+        </div>
+      </Show>
+      <Show when={/\.(csv|tsv|tab|html?|docx|xlsx)$/i.test(path())}>
+        <div class="flex items-center px-2 py-1">
+          <button
+            type="button"
+            aria-label="Toggle document preview"
+            aria-pressed={previewMode() ? "true" : "false"}
+            class="rounded px-2 py-1 text-[11px] hover:bg-accent"
+            onClick={() => {
+              setBuffer(view?.state.doc.toString() ?? props.text.content);
+              setPreviewMode((p) => !p);
+            }}
+          >
+            Preview
+          </button>
+        </div>
       </Show>
       <Show when={conflict()}>
         {(reason) => (
@@ -417,19 +472,43 @@ export function TextFilePane(props: TextFileProps) {
           </div>
         )}
       </Show>
-      <CodeEditor
-        path={path()}
-        size={props.text.size}
-        content={props.text.content}
-        preferences={preferences()}
-        overrideLanguage={props.tab.overrideLanguage}
-        extension={editorExtension()}
-        onChange={(content) => props.document()?.change(content)}
-        onClose={props.onClose}
-        onSave={() => void save()}
-        onLanguageChange={setLangId}
-        onViewChange={viewChanged}
-      />
+      <Show when={previewMode()}>
+        <BoundedPreview path={path()} text={buffer()} visible={props.visible} />
+      </Show>
+      <div class="flex min-h-0 flex-1">
+        <div class={split() ? "min-w-0 flex-1 border-r border-border/60" : "contents"}>
+          <CodeEditor
+            path={path()}
+            size={props.text.size}
+            content={props.text.content}
+            preferences={preferences()}
+            overrideLanguage={props.tab.overrideLanguage}
+            extension={editorExtension()}
+            onChange={(content) => {
+              setBuffer(content);
+              props.document()?.change(content);
+            }}
+            onClose={props.onClose}
+            onSave={() => void save()}
+            onLanguageChange={setLangId}
+            onViewChange={viewChanged}
+          />
+        </div>
+        <Show when={split()}>
+          <div class="min-w-0 flex-1">
+            <LiveMarkdownPreview
+              path={path()}
+              workspace={props.workspace ?? null}
+              workspaceRoot={props.workspaceRoot ?? null}
+              visible={props.visible}
+              source={buffer()}
+              syncLine={syncLine()}
+              onSyncLineConsumed={() => setSyncLine(null)}
+              onOpenFile={(target) => void props.onOpenFile?.(target)}
+            />
+          </div>
+        </Show>
+      </div>
       <Show when={savingAs()}>
         <Dialog title="Save as" onDismiss={() => setSavingAs(false)}>
           <form onSubmit={saveCopy} class="flex flex-col gap-3">

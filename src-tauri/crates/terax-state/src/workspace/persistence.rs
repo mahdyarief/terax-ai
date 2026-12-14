@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -280,23 +280,20 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         }
         workspace.retained.space_extras.insert(id.clone(), extras);
 
-        // env: absent/null -> local; local and wsl are representable;
-        // anything else is preserved raw and never treated as local.
-        let (env, remote) = match map.get("env") {
-            None | Some(Value::Null) => (WorkspaceEnv::Local, false),
+        // env: absent/null -> local; local, wsl, and SSH parse into their
+        // typed form (SSH spaces stay SSH with no live connection —
+        // disconnected — and are never treated as local). Anything else
+        // is preserved raw and never treated as local.
+        let env = match map.get("env") {
+            None | Some(Value::Null) => WorkspaceEnv::Local,
             Some(value) => match serde_json::from_value::<WorkspaceEnv>(value.clone()) {
-                Ok(env) if !env.is_ssh() => (env, false),
+                Ok(env) => env,
                 _ => {
-                    // SSH is representable in the model now, but a space
-                    // loaded from disk has no live connection; keep its raw
-                    // env so the placeholder inner env is never treated as
-                    // a real local workspace. switch_environment clears it.
                     workspace.retained.raw_env.insert(id.clone(), value.clone());
-                    (WorkspaceEnv::Local, true)
+                    WorkspaceEnv::Local
                 }
             },
         };
-        let _ = remote;
 
         let meta = SpaceMeta {
             id: id.clone(),
@@ -1103,7 +1100,7 @@ pub fn restored_cwds(workspace: &Workspace) -> Vec<(WorkspaceEnv, String)> {
     for space in &workspace.spaces {
         // A remotely-preserved space must never be authorized as its local
         // placeholder env.
-        if workspace.is_remote_preserved(&space.meta.id) {
+        if workspace.is_remote_preserved_space(&space.meta.id, &space.meta.env) {
             continue;
         }
         for tab in &space.tabs {
@@ -1222,7 +1219,7 @@ pub fn boot_workspace(
         let active_is_local = workspace.spaces.iter().any(|space| {
             Some(&space.meta.id) == workspace.active_id.as_ref()
                 && space.meta.env == WorkspaceEnv::Local
-                && !workspace.is_remote_preserved(&space.meta.id)
+                && !workspace.is_remote_preserved_space(&space.meta.id, &space.meta.env)
         });
         if !active_is_local {
             if let Some(id) = workspace
@@ -1230,7 +1227,7 @@ pub fn boot_workspace(
                 .iter()
                 .find(|space| {
                     space.meta.env == WorkspaceEnv::Local
-                        && !workspace.is_remote_preserved(&space.meta.id)
+                        && !workspace.is_remote_preserved_space(&space.meta.id, &space.meta.env)
                 })
                 .map(|space| space.meta.id.clone())
             {
@@ -1266,7 +1263,7 @@ pub fn boot_workspace(
         if let Some(tab) = matching_tab {
             Some(tab.id)
         } else {
-            let tab = workspace.fresh_terminal(Some(cwd), false, false, true)?;
+            let tab = workspace.fresh_terminal(Some(cwd), false, false, true, None)?;
             let id = tab.id;
             workspace.spaces[index].tabs.push(tab);
             Some(id)
@@ -1277,7 +1274,7 @@ pub fn boot_workspace(
         } else {
             fresh_tab_cwd(&space.meta.env, restored_home, launch_dir, home)
         };
-        let tab = workspace.fresh_terminal(cwd, false, false, true)?;
+        let tab = workspace.fresh_terminal(cwd, false, false, true, None)?;
         let id = tab.id;
         workspace.spaces[index].tabs.push(tab);
         Some(id)

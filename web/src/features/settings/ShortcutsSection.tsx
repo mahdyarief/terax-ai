@@ -3,6 +3,7 @@ import {
   SHORTCUT_GROUPS,
   SHORTCUTS,
   shortcutLabel,
+  shortcutNotes,
 } from "@/features/shortcuts";
 import { Button } from "@/ui/button";
 import { AlertDialog } from "@/ui/dialog";
@@ -59,6 +60,10 @@ export function ShortcutsSection() {
           item.group.toLowerCase().includes(query)),
     );
   });
+
+  const notes = createMemo(() =>
+    shortcutNotes(SHORTCUTS, settings.prefs.shortcuts),
+  );
 
   const save = async (shortcuts: typeof settings.prefs.shortcuts) => {
     if (saving()) return;
@@ -160,6 +165,13 @@ export function ShortcutsSection() {
                           <div class="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
                             <span class="text-[12.5px] font-medium">
                               {item.label}
+                              <Show when={notes()[item.id]}>
+                                {(note) => (
+                                  <span class="mt-0.5 block text-[11px] font-normal text-muted-foreground">
+                                    {note()}
+                                  </span>
+                                )}
+                              </Show>
                             </span>
                             <div class="flex items-center gap-2">
                               <button

@@ -136,6 +136,8 @@ pub enum OpenTab {
         cwd: Option<String>,
         blocks: bool,
         private: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<String>,
     },
     AgentGroup {
         cwd: Option<String>,
@@ -328,6 +330,10 @@ impl RetainedDocument {
     pub fn is_remote_preserved(&self, space_id: &str) -> bool {
         self.raw_env.contains_key(space_id)
     }
+
+    pub fn is_remote_preserved_space(&self, space_id: &str, env: &WorkspaceEnv) -> bool {
+        self.is_remote_preserved(space_id) || env.is_ssh()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -450,6 +456,14 @@ impl Workspace {
     /// execution or path authorization.
     pub fn is_remote_preserved(&self, space_id: &str) -> bool {
         self.retained.is_remote_preserved(space_id)
+            || self
+                .spaces
+                .iter()
+                .any(|s| s.meta.id == space_id && s.meta.env.is_ssh())
+    }
+
+    pub fn is_remote_preserved_space(&self, space_id: &str, env: &WorkspaceEnv) -> bool {
+        self.is_remote_preserved(space_id) || env.is_ssh()
     }
 
     pub(crate) fn note_pane_id(&mut self, pane_id: &str) {
@@ -592,7 +606,7 @@ impl Workspace {
         validate_name(&resolved_home)?;
         validate_time(now)?;
         let active = self.space_index(space_id)?;
-        let terminal = self.fresh_terminal(Some(resolved_home), false, false, false)?;
+        let terminal = self.fresh_terminal(Some(resolved_home), false, false, false, None)?;
         if let Some(raw) = self.retained.raw_env.remove(&space_id.to_owned()) {
             let _ = raw;
         }
@@ -729,6 +743,7 @@ impl Workspace {
         blocks: bool,
         private: bool,
         cold: bool,
+        shell: Option<String>,
     ) -> Result<Tab, WorkspaceError> {
         if cwd.as_deref().is_some_and(|path| path.contains('\0')) {
             return Err(WorkspaceError::InvalidValue);
@@ -757,7 +772,7 @@ impl Workspace {
                 blocks,
                 private,
                 custom_title: None,
-                shell: None,
+                shell,
             }),
         })
     }
@@ -784,7 +799,7 @@ impl Workspace {
                 break id;
             }
         };
-        let terminal = self.fresh_terminal(root.clone(), false, false, false)?;
+        let terminal = self.fresh_terminal(root.clone(), false, false, false, None)?;
         let tab_id = terminal.id;
         self.spaces.push(Space {
             meta: SpaceMeta {
@@ -909,11 +924,15 @@ impl Workspace {
                 cwd,
                 blocks,
                 private,
+                shell,
             } => {
                 if blocks && private {
                     return Err(WorkspaceError::InvalidValue);
                 }
-                self.fresh_terminal(cwd, blocks, private, !activate)?
+                if shell.as_deref().is_some_and(|s| s.contains('\0')) {
+                    return Err(WorkspaceError::InvalidValue);
+                }
+                self.fresh_terminal(cwd, blocks, private, !activate, shell)?
             }
             OpenTab::AgentGroup {
                 cwd,

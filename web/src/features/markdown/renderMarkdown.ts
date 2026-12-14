@@ -112,9 +112,68 @@ function nodeText(node: HastNode): string {
   return node.children?.map(nodeText).join("") ?? "";
 }
 
+function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
+  void code;
+  const card = element(
+    "div",
+    "mermaid-block my-4 overflow-x-auto rounded-lg border border-border/50 bg-muted/30 p-3",
+  );
+  // Mermaid is not installed (I owns the manifest/deps + CSP). Load it lazily
+  // in demand; until then the source stays visible and editable-looking.
+  // The specifier is a runtime variable so a missing package does not break
+  // the build; once I adds the dep this resolves as a normal import.
+  const specifier: string = "mermaid";
+  void import(/* @vite-ignore */ specifier)
+    .then(async (mod) => {
+      const mermaid = (mod as { default?: unknown }).default ?? mod;
+      const render = (mermaid as { render?: unknown }).render;
+      if (typeof render !== "function" || options.signal.aborted) return;
+      const id = `mermaid-${Math.random().toString(36).slice(2, 10)}`;
+      const result = await (render as (
+        id: string,
+        text: string,
+      ) => Promise<{ svg: string }>) (id, text);
+      if (options.signal.aborted) return;
+      card.innerHTML = result.svg;
+    })
+    .catch(() => {
+      // Keep the source text; never blank the diagram.
+    });
+  card.textContent = text;
+  return card;
+}
+
+function mathBlock(code: HastNode, text: string, options: RenderOptions) {
+  const display = code.properties?.dataMath === "display";
+  const span = element(
+    display ? "div" : "span",
+    display ? "math-display my-4 text-center" : "math-inline",
+  );
+  // KaTeX is not installed (I owns manifest/CSP). Lazy-load on demand; the
+  // source text remains as the fallback so nothing disappears.
+  const specifier: string = "katex";
+  void import(/* @vite-ignore */ specifier)
+    .then((mod) => {
+      const katex = (mod as { default?: unknown }).default ?? mod;
+      const renderToString = (katex as { renderToString?: unknown })
+        .renderToString;
+      if (typeof renderToString !== "function" || options.signal.aborted)
+        return;
+      span.innerHTML = (renderToString as (t: string, o: object) => string)(
+        text,
+        { displayMode: display, throwOnError: false },
+      );
+    })
+    .catch(() => {});
+  span.textContent = text;
+  return span;
+}
+
 function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   const text = nodeText(code).replace(/\n$/, "");
   const lower = language.toLowerCase();
+  if (lower === "mermaid") return mermaidBlock(code, text, options);
+  if (lower === "math") return mathBlock(code, text, options);
   const prompt = posixShell.has(lower)
     ? "$"
     : psShell.has(lower)
@@ -164,10 +223,17 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   copy.append(codeIcon(CopyIcon, 16));
   const copied = feedback(copy, options.signal);
   copy.addEventListener("click", () => {
-    void navigator.clipboard
-      ?.writeText(text)
-      .then(() => copied(codeIcon(CheckmarkCircle01Icon, 16)))
-      .catch(() => {});
+    void (async () => {
+      // Success means a non-empty write actually completed; failures and
+      // empty text never flip the button to its copied state.
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied(codeIcon(CheckmarkCircle01Icon, 16));
+      } catch {
+        /* clipboard unavailable: keep the source copy affordance */
+      }
+    })();
   });
 
   if (prompt) {

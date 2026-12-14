@@ -51,6 +51,7 @@ export const commands = {
 	 */
 	explorerClipboardSet: (rootId: string, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_clipboard_set", { rootId, paths }, options),
 	explorerPaste: (rootId: string, selected: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CopyResult>("explorer_paste", { rootId, selected }, options),
+	explorerExtractZip: (archive: string, root: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("explorer_extract_zip", { archive, root, workspace }, options),
 	scmOpen: (cwd: string, workspace: WorkspaceEnv | null, token: string, options?: InvokeOptions) => __TAURI_INVOKE<ScmTopics | null>("scm_open", { cwd, workspace, token }, options),
 	scmPlanContext: (spaceId: string, workspaceKey: string, input: ContextInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ContextPlan_Serialize>("scm_plan_context", { spaceId, workspaceKey, input }, options),
 	scmRefresh: (repoId: string, mode: RefreshMode, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("scm_refresh", { repoId, mode, token }, options),
@@ -94,6 +95,23 @@ export const commands = {
 	ptyHasForegroundJob: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_job", { id }, options),
 	ptyShellName: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_shell_name", undefined, options),
 	ptySessionShell: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_session_shell", { id }, options),
+	/**
+	 *  The path to paste for the clipboard's image, saved where the terminal's
+	 *  programs can read it; `None` when the clipboard holds no image.
+	 */
+	ptyPasteImage: (workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pty_paste_image", { workspace }, options),
+	/**
+	 *  `Some(found)` for this machine or a WSL distro; `None` when it cannot be
+	 *  told. A server over SSH is never asked: its PATH is the server's.
+	 */
+	agentCommandAvailable: (command: string, distro: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean | null>("agent_command_available", { command, distro }, options),
+	/**
+	 *  Frozen review decision (brief §Review gate). I owns registration and
+	 *  binding generation; this dispatcher is D's half. The ticket is consumed
+	 *  at most once inside `apply_review_ticket`; the host revalidates the
+	 *  workspace stamp and SSH lease generation immediately before writing.
+	 */
+	agentReviewDecide: (ticket: ReviewTicket, approved: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<QueuedEdit_Serialize>("agent_review_decide", { ticket, approved, workspace }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
 	remoteConnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_connect", { host }, options),
 	remoteDisconnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_disconnect", { host }, options),
@@ -133,6 +151,10 @@ export const commands = {
 	remoteAccessStart: (bind: RemoteBind, port: number | null, allowPlainLan: boolean | null, https: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<RemoteAccessInfo_Serialize>("remote_access_start", { bind, port, allowPlainLan, https }, options),
 	remoteAccessStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("remote_access_stop", undefined, options),
 	remoteAccessStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteAccessInfo_Serialize>("remote_access_status", undefined, options),
+	remotePairingStart: (options?: InvokeOptions) => __TAURI_INVOKE<PairingInfo>("remote_pairing_start", undefined, options),
+	remoteDevicesList: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceInfo_Serialize[]>("remote_devices_list", undefined, options),
+	remoteDeviceUpdate: (id: string, grant: Grant_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_device_update", { id, grant }, options),
+	remoteDeviceRevoke: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_device_revoke", { id }, options),
 	/**
 	 *  Lists immediate subdirectories of `path`. Kept for the CwdBreadcrumb.
 	 *
@@ -177,6 +199,8 @@ export const commands = {
 	 */
 	fsDelete: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_delete", { path, workspace }, options),
 	fsDeleteBatch: (paths: string[], root: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<FsDeleteBatchResult>("fs_delete_batch", { paths, root, workspace }, options),
+	/**  Saves exported bytes as a new file beside a document. Desktop only. */
+	fsSaveExport: (root: string, path: string, data: number[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("fs_save_export", { root, path, data, workspace }, options),
 	fsCopy: (sources: string[], destDir: string, root: string, workspace: WorkspaceEnv | null, renameOnConflict: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<CopyResult>("fs_copy", { sources, destDir, root, workspace, renameOnConflict }, options),
 	fsClipboardPaths: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("fs_clipboard_paths", undefined, options),
 	fsWatchAdd: (paths: string[], files: string[] | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_watch_add", { paths, files, workspace }, options),
@@ -901,6 +925,24 @@ export type CustomEndpoint = {
 	contextLimit: number | null,
 };
 
+export type DeviceInfo = DeviceInfo_Serialize | DeviceInfo_Deserialize;
+
+export type DeviceInfo_Deserialize = {
+	id: string,
+	name: string,
+	grant: Grant_Deserialize,
+	createdAt: number,
+	lastSeen: number,
+};
+
+export type DeviceInfo_Serialize = {
+	id: string,
+	name: string,
+	grant: Grant_Serialize,
+	createdAt: number,
+	lastSeen: number,
+};
+
 export type DiffFileSummary = DiffFileSummary_Serialize | DiffFileSummary_Deserialize;
 
 export type DiffFileSummary_Deserialize = {
@@ -1491,6 +1533,35 @@ export type GlobResponse = {
 	truncated: boolean,
 };
 
+/**
+ *  A paired device can always watch. These three are off for a stored device
+ *  that lacks them; a browser that pairs starts watch-only
+ *  user's choice), and the desktop can take them away.
+ */
+export type Grant = Grant_Serialize | Grant_Deserialize;
+
+/**
+ *  A paired device can always watch. These three are off for a stored device
+ *  that lacks them; a browser that pairs starts watch-only
+ *  user's choice), and the desktop can take them away.
+ */
+export type Grant_Deserialize = {
+	input: boolean,
+	tabs: boolean,
+	app?: boolean,
+};
+
+/**
+ *  A paired device can always watch. These three are off for a stored device
+ *  that lacks them; a browser that pairs starts watch-only
+ *  user's choice), and the desktop can take them away.
+ */
+export type Grant_Serialize = {
+	input: boolean,
+	tabs: boolean,
+	app: boolean,
+};
+
 export type GraphEdge = { kind: "straight"; lane: number; color: string } | { kind: "merge"; fromLane: number; toLane: number; color: string } | { kind: "branch"; fromLane: number; toLane: number; color: string };
 
 export type GraphRow = {
@@ -1858,9 +1929,9 @@ export type OpenEditorView_Serialize = {
 
 export type OpenTab = OpenTab_Serialize | OpenTab_Deserialize;
 
-export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
+export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean; shell?: string | null } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
 
-export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
+export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean; shell?: string } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
 
 /**
  *  Base stamp + pane for a fresh shell. Identity is recorded before the
@@ -1911,6 +1982,13 @@ export type Outcome = {
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
+
+export type PairingInfo = {
+	code: string,
+	/**  The URL to open on the new device; the code rides the fragment. */
+	url: string,
+	expiresInSec: number,
+};
 
 export type PaletteBase = "commands" | "files";
 
@@ -2438,6 +2516,32 @@ export type RestoreReport_Serialize = {
 	atomic: boolean,
 };
 
+/**
+ *  One review decision, bound to a frozen ticket.
+ *
+ *  The ticket is consumed exactly once (claimed under the state lock, lock
+ *  released before the write), its `content_hash` must digest the queued
+ *  proposed content, and its `run_id` must name this context's run. Authority
+ *  (workspace stamp, pane/PTY target, SSH lease generation) is revalidated
+ *  by the host immediately before writing; a path swap or stale before-bytes
+ *  is rejected by the canonical path + `expected` checks in
+ *  `write_claimed_edit`. Replay of the same `approval_id` finds no queued
+ *  edit and writes nothing.
+ */
+export type ReviewTicket = {
+	approvalId: string,
+	runId: string,
+	spaceId: string,
+	paneId: string,
+	ptyInstance: string,
+	contentHash: string,
+	/**
+	 *  Opaque workspace base stamp, compared by the app crate against the
+	 *  live workspace stamp before dispatch.
+	 */
+	base: Value,
+};
+
 export type RunMode = "concurrent" | "exclusive";
 
 export type SafetySnapshot = {
@@ -2653,6 +2757,7 @@ export type SettingsPatchFields_Deserialize = {
 	terminalFontFamily?: string,
 	terminalFontWeight?: TerminalFontWeight,
 	terminalShell?: string,
+	smartCopyPaste?: boolean,
 	terminalLetterSpacing?: number,
 	terminalFontSize?: number,
 	terminalScrollback?: number,
@@ -2722,6 +2827,7 @@ export type SettingsPatchFields_Serialize = {
 	terminalFontFamily?: string,
 	terminalFontWeight?: TerminalFontWeight,
 	terminalShell?: string,
+	smartCopyPaste?: boolean,
 	terminalLetterSpacing?: number,
 	terminalFontSize?: number,
 	terminalScrollback?: number,
@@ -2814,6 +2920,7 @@ export type Settings_Deserialize = {
 	terminalFontFamily: string,
 	terminalFontWeight: TerminalFontWeight,
 	terminalShell: string,
+	smartCopyPaste: boolean,
 	terminalLetterSpacing: number | null,
 	terminalFontSize: number | null,
 	terminalScrollback: number,
@@ -2884,6 +2991,7 @@ export type Settings_Serialize = {
 	terminalFontFamily: string,
 	terminalFontWeight: TerminalFontWeight,
 	terminalShell: string,
+	smartCopyPaste: boolean,
 	terminalLetterSpacing: number | null,
 	terminalFontSize: number | null,
 	terminalScrollback: number,
@@ -2917,7 +3025,7 @@ export type ShellInfo = {
 	integrated: boolean,
 };
 
-export type ShortcutId = "terminal.clear" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "terminal.toggleInput" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "ai.toggle" | "ai.toggleMini" | "ai.askSelection" | "agent.focusAttention" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.aiComplete" | "editor.codeComplete";
+export type ShortcutId = "terminal.clear" | "terminal.scrollToBottom" | "terminal.historyPrev" | "terminal.historyNext" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "terminal.toggleInput" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "ai.toggle" | "ai.toggleMini" | "ai.askSelection" | "agent.focusAttention" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.aiComplete" | "editor.codeComplete";
 
 export type SidebarView = "source-control" | "explorer" | "other";
 

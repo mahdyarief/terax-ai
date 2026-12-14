@@ -6,6 +6,11 @@ import {
   resolveRelativeAsset,
 } from "@/features/markdown/lib/assetPath";
 import { rehypeHeadingAnchors } from "@/features/markdown/lib/headingAnchors";
+import {
+  escapeLooseDollars,
+  mathSyntaxOf,
+  rehypeMarkMath,
+} from "@/features/markdown/lib/math";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -21,17 +26,38 @@ const processor = unified()
   .use(rehypeSanitize, {
     ...defaultSchema,
     clobberPrefix: "",
+    attributes: {
+      ...defaultSchema.attributes,
+      // data-math marks math nodes for the renderer; data-source-line feeds
+      // split-view scroll sync. Both are inert text attributes.
+      "*": [
+        ...(defaultSchema.attributes?.["*"] ?? []),
+        "dataMath",
+        "dataSourceLine",
+      ],
+    },
     protocols: {
       ...defaultSchema.protocols,
       src: ["http", "https", "data"],
       href: ["http", "https", "mailto", "tel"],
     },
   })
+  .use(rehypeMarkMath)
   .use(rehypeHeadingAnchors)
   .freeze();
 
+// remark-math is not a dependency here (I owns the manifest). Math fences and
+// $...$ spans therefore arrive as ordinary text/code; rehypeMarkMath still
+// marks ```math fences (language-math class survives sanitize), and the
+// renderer shows the source text until I adds the parser + KaTeX.
 export function parseMarkdown(content: string): HastNode {
   return processor.runSync(processor.parse(content));
+}
+
+/** Parse with loose dollars escaped so "$5 and $10" stays prose. */
+export function parseMarkdownForPreview(source: string): HastNode {
+  const needsEscape = mathSyntaxOf(source)?.singleDollar;
+  return parseMarkdown(needsEscape ? escapeLooseDollars(source) : source);
 }
 
 const assetOrigin = /^(?:asset:|(?:https?:)?\/\/asset\.localhost(?:[/:?#]|$))/i;

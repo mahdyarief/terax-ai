@@ -17,7 +17,7 @@ use tokio::sync::watch;
 /// A paired device can always watch. These three are off for a stored device
 /// that lacks them; a browser that pairs starts watch-only
 /// user's choice), and the desktop can take them away.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize, specta::Type)]
 pub struct Grant {
     pub input: bool,
     pub tabs: bool,
@@ -33,7 +33,7 @@ impl Grant {
     };
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
     pub id: String,

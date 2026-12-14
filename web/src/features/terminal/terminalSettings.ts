@@ -29,6 +29,7 @@ function terminalPreferences(settings?: Settings_Serialize) {
     terminalMacOptionAsAlt:
       settings?.terminalMacOptionAsAlt ?? DEFAULT_MAC_OPTION_AS_ALT,
     terminalScreenReader: settings?.terminalScreenReader ?? false,
+    smartCopyPaste: settings?.smartCopyPaste ?? true,
   };
 }
 

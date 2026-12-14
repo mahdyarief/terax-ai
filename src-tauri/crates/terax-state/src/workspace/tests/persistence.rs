@@ -214,7 +214,7 @@ fn private_and_transient_tabs_do_not_replace_the_previous_disk_selection() {
     let saved = active_tab_ids(&workspace);
     assert_eq!(saved, [("default".to_owned(), Some(preview_id))]);
     let private = workspace
-        .fresh_terminal(Some("/private".into()), false, true, true)
+        .fresh_terminal(Some("/private".into()), false, true, true, None)
         .unwrap();
     let original_ed = workspace.spaces[0].tabs[1].id;
     let private_id = private.id;

@@ -229,7 +229,7 @@ settings! {
     favorite_model_ids: Vec<String> = Vec::new() => "favoriteModelIds", disk = load_list;
     recent_model_ids: Vec<String> = Vec::new() => "recentModelIds", disk = load_list;
     vim_mode: bool = false => "vimMode";
-    editor_word_wrap: bool = false => "editorWordWrap";
+    editor_word_wrap: bool = true => "editorWordWrap";
     editor_word_wrap_column: i32 = 80 => "editorWordWrapColumn",
         patch = integer::<20, 500>, disk = clamp_integer::<20, 500>;
     show_hidden: bool = false => "showHidden";
@@ -242,6 +242,7 @@ settings! {
     terminal_font_weight: TerminalFontWeight = TerminalFontWeight::Normal => "terminalFontWeight",
         disk = |value| from_value(Value::String(trimmed(value)?));
     terminal_shell: String = String::new() => "terminalShell", patch = trimmed;
+    smart_copy_paste: bool = true => "smartCopyPaste";
     terminal_letter_spacing: f64 = 0.0 => "terminalLetterSpacing", patch = whole_number::<-10, 10>, wire = specta_typescript::Number;
     terminal_font_size: f64 = 14.0 => "terminalFontSize", patch = whole_number::<8, 32>, wire = specta_typescript::Number;
     terminal_scrollback: i32 = 2000 => "terminalScrollback",

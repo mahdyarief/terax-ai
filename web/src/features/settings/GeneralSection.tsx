@@ -211,6 +211,11 @@ export function GeneralSection() {
           />
         </SettingRow>
         <ToggleRow
+          label="Smart Ctrl+C copy"
+          description="Copy the selection with Ctrl+C when text is selected; with no selection Ctrl+C sends SIGINT as usual."
+          field="smartCopyPaste"
+        />
+        <ToggleRow
           label="Screen reader support"
           description="Expose terminal output as accessible text. Page Up and Page Down browse history when the output region is focused."
           field="terminalScreenReader"

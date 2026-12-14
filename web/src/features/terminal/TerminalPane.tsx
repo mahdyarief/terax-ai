@@ -2,6 +2,8 @@ import type { BeginEditorNavigation } from "@/features/panes";
 import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import { ghosttyBlockGeometry } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
+import { Icon } from "@/ui/Icon";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import {
   createSignal,
   Loading,
@@ -19,6 +21,8 @@ export type TerminalPaneHandle = {
   writeAtPrompt(data: string, stillFocused?: () => boolean): Promise<boolean>;
   focus(): void;
   getSelection(): string | null;
+  scrollToBottom(): boolean;
+  writeShellKey(data: string): void;
 };
 
 export type TerminalPaneProps = {
@@ -28,11 +32,20 @@ export type TerminalPaneProps = {
   visible: boolean;
   focused?: boolean;
   initialCwd?: string;
+  /** Explicit shell for this pane; absent means the setting's shell. */
+  shell?: string | null;
   blocks?: boolean;
   registerHandle?(leafId: number, handle: TerminalPaneHandle | null): void;
   onSearchReady?(leafId: number, controller: TerminalSearchController): void;
   onExit?(leafId: number, code: number): void;
   onCwd?(leafId: number, cwd: string): void;
+  /** Dev-server address detected in this pane's output (row 188). */
+  onDevServer?(event: {
+    leafId: number;
+    ptyInstance: number | null;
+    url: string;
+    port: number;
+  }): void;
   onAttachToChat?(text: string): void;
   beginEditorNavigation?: BeginEditorNavigation;
 };
@@ -40,11 +53,12 @@ export type TerminalPaneProps = {
 export function TerminalPane(props: TerminalPaneProps) {
   const [container, setContainer] = createSignal<HTMLDivElement>();
   let pane!: HTMLDivElement;
-  const { leafId, tabId, blocks, initialCwd } = untrack(() => ({
+  const { leafId, tabId, blocks, initialCwd, shell } = untrack(() => ({
     leafId: props.leafId,
     tabId: props.tabId,
     blocks: props.blocks ?? false,
     initialCwd: props.initialCwd,
+    shell: props.shell,
   }));
   const focused = () => props.focused ?? true;
   const session = createTerminalSession({
@@ -53,12 +67,14 @@ export function TerminalPane(props: TerminalPaneProps) {
     blocks,
     initialCwd,
     beginEditorNavigation: props.beginEditorNavigation,
+    shell,
     container,
     visible: () => props.visible,
     focused,
     onSearchReady: (controller) => props.onSearchReady?.(leafId, controller),
     onExit: (code) => props.onExit?.(leafId, code),
     onCwd: (cwd) => props.onCwd?.(leafId, cwd),
+    onDevServer: (event) => props.onDevServer?.(event),
   });
 
   onSettled(() => {
@@ -170,6 +186,21 @@ export function TerminalPane(props: TerminalPaneProps) {
         <div class="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border border-primary/45 bg-background/70 text-xs font-medium text-foreground shadow-lg backdrop-blur-sm">
           Drop file path here
         </div>
+      </Show>
+      <Show
+        when={
+          props.visible && session.model() && session.scrolledUp() && !session.error()
+        }
+      >
+        <button
+          type="button"
+          aria-label="Jump to bottom"
+          title="Jump to bottom"
+          class="absolute right-[18px] bottom-3 z-10 flex size-7 items-center justify-center rounded-full border border-border bg-background/90 text-foreground shadow-md backdrop-blur-sm hover:bg-accent focus-visible:outline-2"
+          onClick={() => session.jumpToBottom()}
+        >
+          <Icon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
+        </button>
       </Show>
       <Show when={session.error()}>
         {(error) => (

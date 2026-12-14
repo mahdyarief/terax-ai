@@ -309,7 +309,10 @@ export function LspStatusPill(props: { filePath: string | null }) {
   };
 
   return (
-    <Show when={runtime && preset()} keyed>
+    <Show
+      when={runtime && !runtime.isLocal()}
+      fallback={
+        <Show when={runtime && preset()} keyed>
       {(selected) => {
         const detected = () => runtime?.status.detected[selected.command];
         const session = () =>
@@ -355,6 +358,15 @@ export function LspStatusPill(props: { filePath: string | null }) {
           </Switch>
         );
       }}
+        </Show>
+      }
+    >
+      <span
+        class={PILL_CLASS}
+        title="Language servers are not available for SSH workspaces"
+      >
+        <span>LSP unavailable</span>
+      </span>
     </Show>
   );
 }

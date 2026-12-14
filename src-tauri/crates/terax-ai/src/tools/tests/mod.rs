@@ -379,7 +379,7 @@ async fn plan_applies_only_the_approved_snapshot_in_its_original_scope() {
             .is_err()
     );
 
-    run(&host, &ctx, "write_file", input).await;
+    run(&host, &ctx, "write_file", input.clone()).await;
     let plan = ctx.state.pending_plan().await;
     put(&host, text("changed after review"));
     assert!(
@@ -387,7 +387,12 @@ async fn plan_applies_only_the_approved_snapshot_in_its_original_scope() {
             .await
             .is_err()
     );
-    apply_plan(&host, &ctx, &plan[0].id, false, cancel)
+    // The ticket was claimed exactly once by the failed attempt above
+    // (claim-then-write); requeue the snapshot and decide the fresh id.
+    run(&host, &ctx, "write_file", input).await;
+    let queued = ctx.state.pending_plan().await;
+    assert!(queued.len() == 1);
+    apply_plan(&host, &ctx, &queued[0].id, false, cancel)
         .await
         .unwrap();
     assert!(ctx.state.pending_plan().await.is_empty());
@@ -844,5 +849,94 @@ fn quoted_secret_assignments_redact_spaces_and_escapes() {
     assert_eq!(
         output,
         r#"DB_PASSWORD="<REDACTED>" CLIENT_SECRET='<REDACTED>' PASSWORD=<REDACTED> keep"#
+    );
+}
+
+#[tokio::test]
+async fn review_ticket_consumes_once_and_rejects_replay_and_edits() {
+    use super::files::proposed_content_hash;
+    let host = Host {
+        scope: "original",
+        ..Default::default()
+    };
+    let mut ctx = context();
+    ctx.plan_mode = true;
+    run(
+        &host,
+        &ctx,
+        "write_file",
+        json!({"path":"a.txt","content":"v2"}),
+    )
+    .await;
+    let plan = ctx.state.pending_plan().await;
+    let edit = plan[0].clone();
+    let ticket = ReviewTicket {
+        approval_id: edit.id.clone(),
+        run_id: ctx.session_id.clone(),
+        space_id: "space-1".into(),
+        pane_id: "pane-1".into(),
+        pty_instance: "pty-1".into(),
+        content_hash: proposed_content_hash(&edit),
+        base: json!({"bootId":"b","rev":"0"}),
+    };
+    let (_token, cancel) = watch::channel(false);
+    // Wrong run and wrong hash are rejected before any claim/write.
+    let mut bad = ticket.clone();
+    bad.run_id = "other-run".into();
+    assert!(
+        apply_review_ticket(&host, &ctx, &bad, true, cancel.clone())
+            .await
+            .is_err()
+    );
+    let mut bad = ticket.clone();
+    bad.content_hash = "0".repeat(64);
+    assert!(
+        apply_review_ticket(&host, &ctx, &bad, true, cancel.clone())
+            .await
+            .is_err()
+    );
+    ctx.plan_mode = false;
+    // Denied decision consumes the ticket and writes nothing.
+    apply_review_ticket(&host, &ctx, &ticket, false, cancel.clone())
+        .await
+        .unwrap();
+    assert!(ctx.state.pending_plan().await.is_empty());
+    assert!(
+        apply_review_ticket(&host, &ctx, &ticket, true, cancel.clone())
+            .await
+            .is_err()
+    );
+    // Reentrant duplicate of an approved ticket is also refused.
+    ctx.plan_mode = true;
+    run(
+        &host,
+        &ctx,
+        "write_file",
+        json!({"path":"a.txt","content":"v3"}),
+    )
+    .await;
+    let plan = ctx.state.pending_plan().await;
+    let edit = plan[0].clone();
+    let ticket = ReviewTicket {
+        approval_id: edit.id.clone(),
+        run_id: ctx.session_id.clone(),
+        space_id: "space-1".into(),
+        pane_id: "pane-1".into(),
+        pty_instance: "pty-1".into(),
+        content_hash: proposed_content_hash(&edit),
+        base: json!({"bootId":"b","rev":"0"}),
+    };
+    ctx.plan_mode = false;
+    apply_review_ticket(&host, &ctx, &ticket, true, cancel.clone())
+        .await
+        .unwrap();
+    assert!(
+        apply_review_ticket(&host, &ctx, &ticket, true, cancel.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        host.files.lock().unwrap()["/project/a.txt"]["content"],
+        "v3"
     );
 }

@@ -238,6 +238,21 @@ function TerminalSplit(props: { node: PaneSplit; terminal: TerminalProps }) {
                 }}
                 onKeyUp={endGesture}
                 onBlur={endGesture}
+                onDblClick={() => {
+                  // Double-click resets the split to equal ratios (row 75).
+                  if (props.terminal.maximized !== undefined) return;
+                  const equal = 1 / props.node.children.length;
+                  const resize = ++lastResize;
+                  void props.terminal
+                    .resize(
+                      props.node.id,
+                      props.node.children.map(() => equal),
+                    )
+                    .then((saved) => {
+                      if (!saved && resize === lastResize)
+                        setRetryLayout((version) => version + 1);
+                    });
+                }}
                 data-pane-hidden={
                   props.terminal.maximized !== undefined ? "true" : undefined
                 }

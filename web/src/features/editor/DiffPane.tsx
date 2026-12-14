@@ -10,6 +10,10 @@ import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { resolveLanguage } from "@/features/editor/lib/languageResolver";
+import {
+  isReviewTicket,
+  type ReviewTicket,
+} from "@/features/markdown/lib/reviewTicket";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
 type AiTab = PaneContentData<"ai-diff">["tab"];
@@ -76,9 +80,15 @@ function Stats(props: { added: number; removed: number }) {
   );
 }
 
-type Review = (approvalId: string, approved: boolean) => Promise<void>;
+type Review = (
+  ticket: ReviewTicket,
+  approved: boolean,
+) => Promise<void>;
 
-export function AiDiffPane(props: { tab: AiTab; review?: Review }) {
+export function AiDiffPane(props: {
+  tab: AiTab & { reviewTicket?: ReviewTicket };
+  review?: Review;
+}) {
   const content = createMemo(
     () =>
       useTopic(`workspace-diff:${props.tab.id}`) as {
@@ -103,10 +113,16 @@ export function AiDiffPane(props: { tab: AiTab; review?: Review }) {
   });
   async function decide(approved: boolean) {
     if (!props.review || busy()) return;
+    // An approvalId alone cannot bind a write to a live context. The ticket
+    // is built by the integrator; without a complete one, fail closed.
+    if (!isReviewTicket(props.tab.reviewTicket)) {
+      setError("Review ticket is not bound to this workspace.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      await props.review(props.tab.approvalId, approved);
+      await props.review(props.tab.reviewTicket, approved);
     } catch (reason) {
       setError(String(reason));
     } finally {

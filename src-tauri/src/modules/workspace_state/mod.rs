@@ -112,11 +112,63 @@ impl Session {
     }
 }
 
-/// Fix2: under writer lock, if model bytes changed since last snapshot
-/// (compared via serialized view bytes without stamp), check overflow,
-/// bump once, then publish the new stamp and persist.
+/// Canonical bytes of exactly what `publish` would emit (workspace view
+/// without stamp, pane projections, every space view, and diff content),
+/// so split/resize/cwd-only changes are not missed by the stamp gate.
+/// Delta topics are derived from this at publish time; comparing here
+/// keeps overflow pre-check before any mutation.
 fn view_bytes(model: &Workspace) -> Vec<u8> {
-    serde_json::to_vec(&model.view()).unwrap_or_default()
+    let mut view = model.view();
+    view.stamp = None;
+    let mut panes = Vec::new();
+    for space in model.spaces().iter() {
+        for tab in &space.tabs {
+            let TabKind::Terminal(terminal) = &tab.kind else { continue };
+            collect_pane_projections(space.meta.id.as_str(), tab.id, &terminal.tree, &mut panes);
+        }
+    }
+    view.panes = panes;
+    let mut diffs = Vec::new();
+    for tab in model.spaces().iter().flat_map(|s| &s.tabs) {
+        if let TabKind::AiDiff { original_content, proposed_content, .. } = &tab.kind {
+            diffs.push((tab.id, original_content.as_str(), proposed_content.as_str()));
+        }
+    }
+    let spaces: Vec<_> = model.spaces().iter().map(|s| s.meta.id.as_str()).collect();
+    serde_json::to_vec(&(view, spaces.iter().map(|id| model.space_view(id)).collect::<Vec<_>>(), diffs)).unwrap_or_default()
+}
+
+/// Sole writer for a leaf's durable `session:{agent,sessionId}` identity
+/// (pty_id-keyed). Returns true when the identity changed.
+fn set_leaf_session_in(model: &mut Workspace, pty_id: u32, value: Option<terax_state::workspace::AgentSessionRef>) -> bool {
+    fn walk(node: &mut terax_state::workspace::PaneNode, pty_id: u32, value: &Option<terax_state::workspace::AgentSessionRef>) -> bool {
+        match node {
+            terax_state::workspace::PaneNode::Leaf { pty_id: pid, session, .. } if *pid == Some(pty_id) => {
+                if session == value { return true }
+                *session = value.clone();
+                true
+            }
+            terax_state::workspace::PaneNode::Leaf { .. } => false,
+            terax_state::workspace::PaneNode::Split { children, .. } => children.iter_mut().any(|c| walk(c, pty_id, value)),
+        }
+    }
+    model.spaces_mut().iter_mut().flat_map(|s| &mut s.tabs).any(|tab| {
+        if let TabKind::Terminal(term) = &mut tab.kind { walk(&mut term.tree, pty_id, &value) } else { false }
+    })
+}
+
+/// Read a leaf's durable session id by pty_id (None when unwritten).
+fn leaf_session_id_in(model: &Workspace, pty_id: u32) -> Option<String> {
+    fn walk(node: &terax_state::workspace::PaneNode, pty_id: u32) -> Option<String> {
+        match node {
+            terax_state::workspace::PaneNode::Leaf { pty_id: pid, session, .. } => (*pid == Some(pty_id)).then(|| session.as_ref().map(|s| s.session_id.clone())).flatten(),
+            terax_state::workspace::PaneNode::Split { children, .. } => children.iter().find_map(|c| walk(c, pty_id)),
+        }
+    }
+    model.spaces().iter().flat_map(|s| &s.tabs).find_map(|tab| match &tab.kind {
+        TabKind::Terminal(term) => walk(&term.tree, pty_id),
+        _ => None,
+    })
 }
 
 impl Session {
@@ -747,14 +799,21 @@ impl WorkspaceService {
     /// workspace lock. Returns the new stamp (bumped once on change).
     pub(crate) fn record_target(
         &self,
+        app: &AppHandle,
         base: Stamp,
         target: Target,
     ) -> Result<Stamp, LifecycleError> {
-        self.with_session(|session| {
+        let space_id = target.pane.space_id.0.clone();
+        let out = self.with_session(|session| {
             check_base(&session.stamp, &base)?;
             match write_target(&mut session.model, &target) {
                 TargetWrite::Changed => {
+                    let _next = session.stamp.bumped().map_err(|e| LifecycleError::invalid(e.message).to_string())?;
                     bump_stamp(session)?;
+                    // Publish before returning so projections never lag the
+                    // mutation, then schedule persistence via changed().
+                    session.publish(&app.state::<StateStream>(), &[space_id.clone()]);
+                    self.changed(session);
                     Ok(session.stamp.clone())
                 }
                 TargetWrite::Unchanged => Ok(session.stamp.clone()),
@@ -770,8 +829,8 @@ impl WorkspaceService {
                     Err(err.to_string())
                 }
             }
-        })
-        .map_err(|e| {
+        });
+        out.map_err(|e| {
             if e.starts_with("RevisionConflict") {
                 LifecycleError::conflict(parse_stamp(&e).unwrap_or_else(|| base.clone()))
             } else {
@@ -779,6 +838,64 @@ impl WorkspaceService {
             }
         })
     }
+}
+
+impl WorkspaceService {
+    /// Sole writer for durable leaf session identity; publishes and
+    /// schedules persistence only when the identity actually changes.
+    pub(crate) fn set_leaf_session(&self, app: &AppHandle, pty_id: u32, value: Option<terax_state::workspace::AgentSessionRef>) -> bool {
+        let service = self.clone();
+        let mut changed_flag = false;
+        let _ = self.with_session(|session| {
+            let before = view_bytes(&session.model);
+            let touched = set_leaf_session_in(&mut session.model, pty_id, value.clone());
+            if !touched { return Ok(()); }
+            // Determine affected space for topic; publish all spaces' topics via space ids list
+            changed_flag = true;
+            let ids: Vec<String> = session.model.spaces().iter().map(|s| s.meta.id.clone()).collect();
+            if session.commit_publish(&app.state::<StateStream>(), &ids, &before).unwrap_or(false) {
+                service.changed(session);
+            }
+            Ok(())
+        });
+        changed_flag
+    }
+
+    pub(crate) fn current_leaf_session(&self, pty_id: u32) -> Option<String> {
+        self.with_session(|s| Ok(leaf_session_id_in(&s.model, pty_id))).ok().flatten()
+    }
+
+    pub(crate) fn leaf_session_space_id(&self, pty_id: u32) -> Option<String> {
+        self.with_session(|s| {
+            for space in s.model.spaces() {
+                if leaf_session_id_in_space(space, pty_id).is_some() { return Ok(Some(space.meta.id.clone())); }
+            }
+            Ok(None)
+        }).ok().flatten()
+    }
+}
+
+fn leaf_session_id_in_space(space: &terax_state::workspace::Space, pty_id: u32) -> Option<()> {
+    fn walk(node: &terax_state::workspace::PaneNode, pty_id: u32) -> bool {
+        match node {
+            terax_state::workspace::PaneNode::Leaf { pty_id: pid, .. } => *pid == Some(pty_id),
+            terax_state::workspace::PaneNode::Split { children, .. } => children.iter().any(|c| walk(c, pty_id)),
+        }
+    }
+    space.tabs.iter().any(|tab| matches!(&tab.kind, TabKind::Terminal(term) if walk(&term.tree, pty_id))).then_some(())
+}
+
+static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Quit seam: true while the app is exiting. Set from `RunEvent::Exit`
+/// before flushing; `agent_state` retains resumable leaf identities
+/// while this is set.
+pub(crate) fn session_ending() -> bool {
+    SESSION_ENDING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(crate) fn mark_session_ending() {
+    SESSION_ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn parse_stamp(error: &str) -> Option<Stamp> {

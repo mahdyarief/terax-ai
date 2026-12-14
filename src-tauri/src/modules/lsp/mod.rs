@@ -180,6 +180,19 @@ pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) ->
     .flatten()
 }
 
+/// A language server runs on this machine, so only a local workspace may
+/// spawn one. WSL and SSH are explicit unsupported statuses, never a local
+/// fallback for a remote path.
+fn spawn_rejection(workspace: &WorkspaceEnv) -> Option<String> {
+    if workspace.is_ssh() {
+        Some("lsp: language servers are not available for SSH workspaces".into())
+    } else if workspace.is_wsl() {
+        Some("lsp: WSL workspaces are not supported yet".into())
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_spawn(
@@ -198,8 +211,8 @@ pub async fn lsp_spawn(
     on_exit: Channel<session::LspExit>,
 ) -> Result<u32, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    if workspace.is_wsl() {
-        return Err("lsp: WSL workspaces are not supported yet".into());
+    if let Some(reason) = spawn_rejection(&workspace) {
+        return Err(reason);
     }
     let root = authorize_spawn_cwd(&registry, Some(root.as_str()), &workspace)?
         .ok_or("lsp: workspace root is required")?;
@@ -309,6 +322,10 @@ pub async fn lsp_kill(
 #[cfg(test)]
 #[path = "tests/ownership.rs"]
 mod ownership_tests;
+
+#[cfg(test)]
+#[path = "tests/spawn_scope.rs"]
+mod spawn_scope_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

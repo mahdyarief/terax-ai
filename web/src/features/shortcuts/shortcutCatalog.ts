@@ -21,6 +21,23 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
     group: "Terminal",
   },
   {
+    id: "terminal.scrollToBottom",
+    label: "Scroll terminal to bottom",
+    group: "Terminal",
+  },
+  {
+    id: "terminal.historyPrev",
+    label: "Previous command in shell history",
+    group: "Terminal",
+    allowRepeat: true,
+  },
+  {
+    id: "terminal.historyNext",
+    label: "Next command in shell history",
+    group: "Terminal",
+    allowRepeat: true,
+  },
+  {
     id: "commandPalette.open",
     label: "Open command palette",
     group: "General",

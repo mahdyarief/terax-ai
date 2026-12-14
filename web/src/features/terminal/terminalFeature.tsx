@@ -44,6 +44,13 @@ export function createTerminalFeature(options: {
   beginEditorNavigation: BeginEditorNavigation;
   attach?(text: string): void;
   toggleAssistant(): void;
+  /** Frozen dev-server sink (space/pane/instance enriched here). */
+  onDevServer?(event: {
+    spaceId: string;
+    paneId: string;
+    ptyInstance: string;
+    url: string;
+  }): void;
 }) {
   const drop = createTerminalFileDrop();
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
@@ -123,6 +130,12 @@ export function createTerminalFeature(options: {
             : undefined;
         },
         selection: () => handle?.getSelection() ?? null,
+        scrollToBottom: () => {
+          handle?.scrollToBottom();
+        },
+        writeShellKey: (data: string) => {
+          handle?.writeShellKey(data);
+        },
         async cd(path) {
           const terminal = handle;
           const id = ghosttyPtyIdForLeaf(leafId);
@@ -155,6 +168,18 @@ export function createTerminalFeature(options: {
         visible={props.visible}
         focused={props.focused}
         blocks={props.tab.blocks}
+        shell={props.tab.shell ?? undefined}
+        onDevServer={(event) => {
+          const spaceId = options.spaceId();
+          if (!spaceId || !options.onDevServer) return;
+          options.onDevServer({
+            spaceId,
+            paneId: String(leafId),
+            ptyInstance:
+              event.ptyInstance != null ? String(event.ptyInstance) : "",
+            url: event.url,
+          });
+        }}
         initialCwd={props.leaf.cwd ?? props.tab.cwd ?? undefined}
         dropTarget={drop.target() === leafId}
         registerHandle={(_, next) => {

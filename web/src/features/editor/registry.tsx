@@ -1,3 +1,4 @@
+import type { ReviewTicket } from "@/features/markdown/lib/reviewTicket";
 import type { InlineCompletionProvider } from "./inlineCompletion";
 import type { SpaceMeta_Serialize, WorkspaceEnv } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes";
@@ -14,7 +15,7 @@ export function editorRegistry(options: {
   nativeCompletion?: (
     ...args: [...Parameters<InlineCompletionProvider>, WorkspaceEnv | undefined]
   ) => ReturnType<InlineCompletionProvider>;
-  review?: (approvalId: string, approved: boolean) => Promise<void>;
+  review?: (ticket: ReviewTicket, approved: boolean) => Promise<void>;
 }): PaneContentRegistry {
   return {
     editor: (props) => {

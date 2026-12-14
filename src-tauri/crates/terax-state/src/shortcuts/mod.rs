@@ -8,6 +8,12 @@ use specta::Type;
 pub enum ShortcutId {
     #[serde(rename = "terminal.clear")]
     TerminalClear,
+    #[serde(rename = "terminal.scrollToBottom")]
+    TerminalScrollToBottom,
+    #[serde(rename = "terminal.historyPrev")]
+    TerminalHistoryPrev,
+    #[serde(rename = "terminal.historyNext")]
+    TerminalHistoryNext,
     #[serde(rename = "commandPalette.open")]
     CommandPaletteOpen,
     #[serde(rename = "commandPalette.files")]
@@ -182,7 +188,8 @@ impl Chord {
 
         match id {
             EditorUndo | EditorRedo | EditorSave | EditorAiComplete | EditorCodeComplete => EDITOR,
-            TerminalClear => TERMINAL_SURFACE,
+            TerminalClear | TerminalScrollToBottom => TERMINAL_SURFACE,
+            TerminalHistoryPrev | TerminalHistoryNext => ALL,
             TerminalToggleInput | BlocksPrev | BlocksNext | PaneSwapLeft | PaneSwapRight
             | PaneSwapUp | PaneSwapDown => TERMINAL_SURFACE | TERMINAL_CHROME,
             SidebarToggle if !self.shift => ALL & !TERMINAL_SURFACE,

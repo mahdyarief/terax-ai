@@ -11,6 +11,7 @@ mod native_input;
 #[cfg(feature = "native-vt")]
 pub(crate) use native::stop_clipboard_writes;
 mod output;
+pub(crate) mod paste_image;
 mod presentation;
 mod protocol;
 mod queue;
@@ -1122,7 +1123,7 @@ pub async fn pty_open_view(
     // Record in WorkspaceService before replying; on failure quarantine, no duplicate spawn.
     let fresh = app
         .state::<crate::modules::workspace_state::WorkspaceService>()
-        .record_target(stamp.clone(), target.clone());
+        .record_target(&app, stamp.clone(), target.clone());
     if let Err(e) = fresh {
         state.reconcile.quarantine(&request.pane);
         return Err(e);

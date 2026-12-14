@@ -33,7 +33,7 @@
   "favoriteModelIds": [],
   "recentModelIds": [],
   "vimMode": false,
-  "editorWordWrap": false,
+  "editorWordWrap": true,
   "editorWordWrapColumn": 80,
   "showHidden": false,
   "explorerGitDecorations": true,
@@ -71,5 +71,6 @@
   "editorFormatterByLang": {},
   "editorCustomFormatCommand": "",
   "lspActivation": {},
-  "lspCustomServers": []
+  "lspCustomServers": [],
+  "smartCopyPaste": true
 }

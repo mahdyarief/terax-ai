@@ -1,6 +1,8 @@
 mod commands;
+pub(crate) mod extract;
 
 pub use commands::*;
+pub use extract::explorer_extract_zip;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -278,6 +280,7 @@ fn same_workspace(a: &WorkspaceEnv, b: &WorkspaceEnv) -> bool {
     match (a, b) {
         (WorkspaceEnv::Local, WorkspaceEnv::Local) => true,
         (WorkspaceEnv::Wsl { distro: a }, WorkspaceEnv::Wsl { distro: b }) => a == b,
+        (WorkspaceEnv::Ssh { host: hx }, WorkspaceEnv::Ssh { host: hy }) => hx == hy,
         _ => false,
     }
 }
