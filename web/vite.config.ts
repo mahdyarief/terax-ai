@@ -7,7 +7,6 @@ import { editorLanguageCatalogPlugin } from "./editorLanguageCatalogPlugin.ts";
 import { fileIconAssetsPlugin } from "./fileIconAssetsPlugin.ts";
 
 const root = import.meta.dirname;
-const host = process.env.TAURI_DEV_HOST;
 const bench = process.env.TERAX_BENCH === "1";
 if (bench) {
   const config = JSON.parse(
@@ -55,10 +54,10 @@ export default defineConfig(async () => ({
   clearScreen: false,
   server: {
     headers: { "Content-Security-Policy": "frame-ancestors 'none'" },
-    port: 1420,
+    port: 1520,
     strictPort: true,
-    host: host || false,
-    hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
+    host: "127.0.0.1",
+    hmr: { protocol: "ws", host: "127.0.0.1", port: 1521 },
   },
   build: {
     target:

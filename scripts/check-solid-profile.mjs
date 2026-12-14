@@ -1,0 +1,358 @@
+#!/usr/bin/env node
+// Fail-closed guard for the isolated Solid2 profile.
+// Zero external dependencies. Runs with: node scripts/check-solid-profile.mjs [--runtime] [--root <path>]
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const EXPECTED_IDENTIFIER = "app.crynta.terax.dy.solid2";
+export const RELEASE_IDENTIFIERS = ["app.crynta.terax", "app.crynta.terax.dev"];
+export const EXPECTED_HOST = "127.0.0.1";
+export const EXPECTED_PORT = 1520;
+export const EXPECTED_HMR_PORT = 1521;
+export const EXPECTED_PROFILE_MARKER = ".tools/profile";
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Validate one parsed Tauri config object.
+ * @param {unknown} config parsed JSON
+ * @param {{label?: string, requireCore?: boolean}} [opts]
+ *   requireCore=true for the base tauri.conf.json: identifier, productName and
+ *   build.devUrl must be present and correct.
+ *   requireCore=false for platform overrides (tauri.linux.conf.json etc.):
+ *   a field is only checked when present; when present it must pass.
+ * @returns {string[]} error lines (empty = pass)
+ */
+export function validateTauriConfig(config, opts = {}) {
+  const label = opts.label ?? "tauri.conf.json";
+  const requireCore = opts.requireCore ?? true;
+  const errors = [];
+  const err = (m) => errors.push(`${label}: ${m}`);
+
+  if (!isPlainObject(config)) {
+    err("config must be a JSON object");
+    return errors;
+  }
+
+  // identifier
+  if (config.identifier === undefined) {
+    if (requireCore) err(`identifier is missing; require "${EXPECTED_IDENTIFIER}"`);
+  } else {
+    if (typeof config.identifier !== "string") {
+      err("identifier must be a string");
+    } else if (RELEASE_IDENTIFIERS.includes(config.identifier)) {
+      err(`identifier "${config.identifier}" is a release identifier; reject release app id`);
+    } else if (config.identifier !== EXPECTED_IDENTIFIER) {
+      err(`identifier must be "${EXPECTED_IDENTIFIER}", got "${config.identifier}"`);
+    }
+  }
+
+  // productName
+  if (config.productName === undefined) {
+    if (requireCore) err('productName is missing; require a name that includes "Solid" or "Dev"');
+  } else {
+    if (typeof config.productName !== "string" || config.productName.length === 0) {
+      err("productName must be a non-empty string");
+    } else if (config.productName === "Terax") {
+      err('productName "Terax" is the plain release name; reject plain "Terax", require "Solid" or "Dev"');
+    } else if (!config.productName.includes("Solid") && !config.productName.includes("Dev")) {
+      err(`productName must include "Solid" or "Dev", got "${config.productName}"`);
+    }
+  }
+
+  // build.devUrl
+  const devUrl = isPlainObject(config.build) ? config.build.devUrl : undefined;
+  if (devUrl === undefined) {
+    if (requireCore) err(`build.devUrl is missing; require loopback ${EXPECTED_HOST}:${EXPECTED_PORT}`);
+  } else {
+    if (typeof devUrl !== "string") {
+      err("build.devUrl must be a string");
+    } else {
+      if (devUrl.includes("0.0.0.0")) err(`build.devUrl must not use wildcard 0.0.0.0, got "${devUrl}"`);
+      if (devUrl.includes(":1420") || devUrl.includes(":1421")) {
+        err(`build.devUrl must not use default port 1420, got "${devUrl}"`);
+      }
+      let url = null;
+      try { url = new URL(devUrl); } catch { /* handled below */ }
+      if (!url) {
+        err(`build.devUrl is not a valid URL: "${devUrl}"`);
+      } else {
+        if (url.hostname !== EXPECTED_HOST) {
+          err(`build.devUrl hostname must be loopback "${EXPECTED_HOST}", got "${url.hostname}"`);
+        }
+        if (Number(url.port) !== EXPECTED_PORT) {
+          err(`build.devUrl port must be ${EXPECTED_PORT}, got "${url.port || "(default)"}"`);
+        }
+      }
+    }
+  }
+
+  // bundle.createUpdaterArtifacts
+  const createUpdater = isPlainObject(config.bundle) ? config.bundle.createUpdaterArtifacts : undefined;
+  if (createUpdater === true) {
+    err("bundle.createUpdaterArtifacts must not be true (production updater artifacts are rejected)");
+  } else if (createUpdater !== undefined && createUpdater !== false) {
+    err(`bundle.createUpdaterArtifacts must be false or absent, got ${JSON.stringify(createUpdater)}`);
+  }
+
+  // plugins.updater.endpoints
+  const endpoints =
+    isPlainObject(config.plugins) && isPlainObject(config.plugins.updater)
+      ? config.plugins.updater.endpoints
+      : undefined;
+  if (endpoints !== undefined) {
+    if (!Array.isArray(endpoints)) {
+      err("plugins.updater.endpoints must be an array");
+    } else if (endpoints.length > 0) {
+      err(`plugins.updater.endpoints must be empty or absent in the Solid profile (production updater endpoint rejected): ${endpoints.join(", ")}`);
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Validate a Vite server config object (pure, for tests).
+ * Shape: { host, port, strictPort, hmr: { port, host? } | undefined }
+ * @returns {string[]} error lines (empty = pass)
+ */
+export function validateViteConfig(config, opts = {}) {
+  const label = opts.label ?? "web/vite.config.ts";
+  const errors = [];
+  const err = (m) => errors.push(`${label}: ${m}`);
+
+  if (!isPlainObject(config)) {
+    err("vite server config must be an object");
+    return errors;
+  }
+
+  if (config.host === "0.0.0.0" || config.host === "::" || config.host === true) {
+    err(`server.host must not be wildcard 0.0.0.0, got ${JSON.stringify(config.host)}`);
+  } else if (config.host !== EXPECTED_HOST) {
+    // Accept explicit false only when it is not present? Brief: verify loopback host 127.0.0.1.
+    // Fail closed: anything other than 127.0.0.1 is rejected.
+    err(`server.host must be loopback "${EXPECTED_HOST}", got ${JSON.stringify(config.host)}`);
+  }
+
+  if (config.port === 1420) {
+    err(`server.port must not be default 1420; require ${EXPECTED_PORT}`);
+  } else if (config.port !== EXPECTED_PORT) {
+    err(`server.port must be ${EXPECTED_PORT}, got ${JSON.stringify(config.port)}`);
+  }
+
+  if (config.strictPort !== true) {
+    err(`server.strictPort must be true, got ${JSON.stringify(config.strictPort)}`);
+  }
+
+  const hmr = config.hmr;
+  if (!isPlainObject(hmr)) {
+    err(`server.hmr.port must be ${EXPECTED_HMR_PORT} (hmr missing or not an object)`);
+  } else {
+    if (hmr.port === 1421 || hmr.port === 1420) {
+      err(`server.hmr.port must not be default 1421/1420; require ${EXPECTED_HMR_PORT}`);
+    } else if (hmr.port !== EXPECTED_HMR_PORT) {
+      err(`server.hmr.port must be ${EXPECTED_HMR_PORT}, got ${JSON.stringify(hmr.port)}`);
+    }
+    if (hmr.host === "0.0.0.0" || hmr.host === "::") {
+      err(`server.hmr.host must not be wildcard 0.0.0.0, got ${JSON.stringify(hmr.host)}`);
+    } else if (hmr.host !== undefined && hmr.host !== EXPECTED_HOST) {
+      err(`server.hmr.host must be loopback "${EXPECTED_HOST}" when set, got ${JSON.stringify(hmr.host)}`);
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Validate vite.config.ts source text (used by the CLI on the real file).
+ * Fail-closed: required settings must be present as literals and
+ * forbidden defaults (1420 / 1421 / 0.0.0.0) must be absent.
+ * @returns {string[]} error lines (empty = pass)
+ */
+export function validateViteConfigText(text, opts = {}) {
+  const label = opts.label ?? "web/vite.config.ts";
+  const errors = [];
+  const err = (m) => errors.push(`${label}: ${m}`);
+
+  if (typeof text !== "string" || text.length === 0) {
+    err("vite config text is empty or missing (fail closed)");
+    return errors;
+  }
+
+  if (/\b0\.0\.0\.0\b/.test(text)) err("vite config must not contain wildcard host 0.0.0.0");
+  if (/\b1420\b/.test(text)) err(`vite config must not contain default port 1420; require ${EXPECTED_PORT}`);
+  if (/\b1421\b/.test(text)) err(`vite config must not contain default HMR port 1421; require ${EXPECTED_HMR_PORT}`);
+
+  if (!new RegExp(`["']?host["']?\\s*:\\s*["']${EXPECTED_HOST}["']`).test(text)
+      && !new RegExp(`host\\s*:\\s*["']${EXPECTED_HOST}["']`).test(text)
+      && !text.includes(`"${EXPECTED_HOST}"`)
+      && !text.includes(`'${EXPECTED_HOST}'`)) {
+    err(`server.host must be loopback "${EXPECTED_HOST}"`);
+  }
+  if (!new RegExp(`\\bport\\s*:\\s*${EXPECTED_PORT}\\b`).test(text)) {
+    err(`server.port must be ${EXPECTED_PORT}`);
+  }
+  if (!/\bstrictPort\s*:\s*true\b/.test(text)) {
+    err("server.strictPort must be true");
+  }
+  if (!new RegExp(`\\bport\\s*:\\s*${EXPECTED_HMR_PORT}\\b`).test(text)) {
+    err(`server.hmr.port must be ${EXPECTED_HMR_PORT}`);
+  }
+  if (!/\bhmr\b/.test(text)) {
+    err("server.hmr must be configured");
+  }
+
+  return errors;
+}
+
+/**
+ * Runtime collision guard. In --runtime mode, XDG dirs must not be the
+ * defaults ($HOME/.local/share, $HOME/.config); they must point inside
+ * an isolated profile (path containing .tools/profile).
+ * @param {NodeJS.ProcessEnv | Record<string,string|undefined>} env
+ * @returns {string[]} error lines (empty = pass)
+ */
+export function validateRuntimeEnv(env = {}, opts = {}) {
+  const label = opts.label ?? "runtime env";
+  const errors = [];
+  const err = (m) => errors.push(`${label}: ${m}`);
+
+  const home = env.HOME ?? "";
+  const checks = [
+    ["XDG_DATA_HOME", home ? join(home, ".local", "share") : null],
+    ["XDG_CONFIG_HOME", home ? join(home, ".config") : null],
+  ];
+
+  for (const [name, defaultPath] of checks) {
+    const value = env[name];
+    if (value === undefined || value === "") {
+      err(`${name} is unset in --runtime mode (fail closed); set it inside ${EXPECTED_PROFILE_MARKER}/`);
+      continue;
+    }
+    if (defaultPath && resolve(value) === resolve(defaultPath)) {
+      err(`${name}="${value}" is the default path; reject default so dev runs stay isolated in ${EXPECTED_PROFILE_MARKER}/`);
+      continue;
+    }
+    if (value === "~/.local/share" || value === "~/.config" || value.endsWith("/.local/share") && !value.includes(EXPECTED_PROFILE_MARKER) && defaultPath && resolve(value) === resolve(defaultPath)) {
+      err(`${name}="${value}" points at the default location; require a path inside ${EXPECTED_PROFILE_MARKER}/`);
+      continue;
+    }
+    if (!value.includes(EXPECTED_PROFILE_MARKER)) {
+      err(`${name}="${value}" must be inside the isolated profile (${EXPECTED_PROFILE_MARKER}/)`);
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Combined pure validator for tests and callers with in-memory configs.
+ * @param {{tauriConfigs?: Array<{label?: string, config: unknown, requireCore?: boolean}>,
+ *          viteConfig?: object, viteText?: string, env?: object, runtime?: boolean}} input
+ * @returns {{ok: boolean, errors: string[]}}
+ */
+export function validateProfile(input = {}) {
+  const errors = [];
+  for (const entry of input.tauriConfigs ?? []) {
+    errors.push(...validateTauriConfig(entry.config, {
+      label: entry.label,
+      requireCore: entry.requireCore ?? true,
+    }));
+  }
+  if (typeof input.viteText === "string") {
+    errors.push(...validateViteConfigText(input.viteText));
+  } else if (input.viteConfig !== undefined) {
+    errors.push(...validateViteConfig(input.viteConfig));
+  }
+  if (input.runtime) {
+    errors.push(...validateRuntimeEnv(input.env ?? {}));
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function main(argv = process.argv.slice(2)) {
+  let runtime = false;
+  let root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--runtime") runtime = true;
+    else if (arg === "--root") {
+      const next = argv[++i];
+      if (!next) { console.error("ERROR: --root requires a path"); process.exit(1); }
+      root = resolve(next);
+    } else if (arg === "--help" || arg === "-h") {
+      console.log("Usage: node scripts/check-solid-profile.mjs [--runtime] [--root <path>]");
+      console.log(`Requires identifier "${EXPECTED_IDENTIFIER}", devUrl ${EXPECTED_HOST}:${EXPECTED_PORT}, vite port ${EXPECTED_PORT}, HMR ${EXPECTED_HMR_PORT}.`);
+      process.exit(0);
+    } else {
+      console.error(`ERROR: unknown argument "${arg}" (fail closed)`);
+      process.exit(1);
+    }
+  }
+
+  const errors = [];
+  const okLines = [];
+
+  // 1. Tauri configs: base + any platform overrides.
+  const tauriDir = join(root, "src-tauri");
+  if (!existsSync(tauriDir)) {
+    errors.push("src-tauri/: directory is missing (fail closed)");
+  } else {
+    let names = [];
+    try { names = readdirSync(tauriDir).filter((n) => /^tauri(\..+)?\.conf\.json$/.test(n)).sort(); }
+    catch (e) { errors.push(`src-tauri/: cannot list directory: ${e.message}`); }
+    if (names.length === 0) errors.push("src-tauri/: no tauri*.conf.json files found (fail closed)");
+
+    for (const name of names) {
+      const path = join(tauriDir, name);
+      let parsed;
+      try { parsed = JSON.parse(readFileSync(path, "utf8")); }
+      catch (e) { errors.push(`${name}: invalid JSON: ${e.message}`); continue; }
+      const requireCore = name === "tauri.conf.json";
+      const fileErrors = validateTauriConfig(parsed, { label: `src-tauri/${name}`, requireCore });
+      if (fileErrors.length === 0) okLines.push(`OK src-tauri/${name}`);
+      errors.push(...fileErrors);
+    }
+    if (!names.includes("tauri.conf.json")) {
+      errors.push("src-tauri/tauri.conf.json: base config is missing (fail closed)");
+    }
+  }
+
+  // 2. Vite config text.
+  const vitePath = join(root, "web", "vite.config.ts");
+  if (!existsSync(vitePath)) {
+    errors.push("web/vite.config.ts: file is missing (fail closed)");
+  } else {
+    const text = readFileSync(vitePath, "utf8");
+    const viteErrors = validateViteConfigText(text, { label: "web/vite.config.ts" });
+    if (viteErrors.length === 0) okLines.push("OK web/vite.config.ts");
+    errors.push(...viteErrors);
+  }
+
+  // 3. Runtime env (only with --runtime).
+  if (runtime) {
+    const envErrors = validateRuntimeEnv(process.env, { label: "runtime env" });
+    if (envErrors.length === 0) okLines.push("OK runtime env (XDG isolation)");
+    errors.push(...envErrors);
+  }
+
+  for (const line of okLines) console.log(line);
+  if (errors.length > 0) {
+    for (const line of errors) console.error(`ERROR: ${line}`);
+    console.error(`check-solid-profile: FAIL (${errors.length} error${errors.length === 1 ? "" : "s"})`);
+    process.exit(1);
+  }
+  console.log("check-solid-profile: PASS");
+  process.exit(0);
+}
+
+const isMain = (() => {
+  try { return import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href; }
+  catch { return false; }
+})();
+
+if (isMain) main();
