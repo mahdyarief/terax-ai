@@ -170,7 +170,11 @@ pub fn open_worktree(
         return Err(GitError::command("not a git repository", path));
     }
     let resolved = canonical_dir(registry, &toplevel, &start.workspace)?;
-    if !registry.is_authorized(&resolved.local_path) {
+    if workspace.is_ssh() {
+        if !registry.covers(workspace, &resolved.git_path) {
+            return Err(GitError::PathOutsideWorkspace(resolved.local_path));
+        }
+    } else if !registry.is_authorized(&resolved.local_path) {
         return Err(GitError::PathOutsideWorkspace(resolved.local_path));
     }
     Ok(resolved)

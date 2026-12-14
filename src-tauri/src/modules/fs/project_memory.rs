@@ -17,6 +17,16 @@ pub async fn fs_read_project_memory(
 ) -> Result<Option<String>, String> {
     super::blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            use terax_workspace_core::workspace::Workspace as _;
+            let ws = crate::modules::workspace::backend_for(&workspace);
+            let canon_root = ws.canonicalize(&root).map_err(|e| e.to_string())?;
+            if !app.state::<WorkspaceRegistry>().covers(&workspace, &canon_root) { return Err("project memory is outside the authorized workspace".into()); }
+            let checked = ws.canonicalize(&checked_path).map_err(|e| e.to_string()).unwrap_or_else(|_| checked_path.clone());
+            crate::modules::workspace::within(&workspace, &checked, &canon_root).then_some(()).ok_or("project memory is outside the authorized workspace")?;
+            let mem = if canon_root == "/" { "/TERAX.md".to_string() } else { format!("{}/TERAX.md", canon_root.trim_end_matches('/')) };
+            return Ok(ws.read(&mem, terax_workspace_core::workspace::ReadRequest { offset: 0, limit: 1024 * 1024 }).map(|r| String::from_utf8_lossy(&r.bytes).into_owned()).ok());
+        }
         let root =
             std::fs::canonicalize(resolve_path(&root, &workspace)).map_err(|e| e.to_string())?;
         if !app.state::<WorkspaceRegistry>().is_authorized(&root) {

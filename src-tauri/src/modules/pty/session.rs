@@ -205,6 +205,11 @@ impl Drop for Session {
 }
 
 impl Session {
+    pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
+    pub(crate) fn replay_subscribe(&self) -> watch::Receiver<u64> { self.output.replay_subscribe() }
+    pub(crate) fn colors_now(&self) -> Option<TerminalColors> { self.colors.snapshot() }
+    pub(crate) fn is_finished(&self) -> bool { self.finished.load(std::sync::atomic::Ordering::Acquire) }
+    pub(crate) fn exit_code_now(&self) -> Option<i32> { self.output.summary().exit_code }
     pub(super) fn diagnostics(&self) -> OutputDiagnostics {
         OutputDiagnostics {
             shell_pid: self.shell_pid,
@@ -263,7 +268,7 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn resize(&self, size: PtySize) -> Result<(), String> {
+    pub(crate) fn resize(&self, size: PtySize) -> Result<(), String> {
         let master = self.master.lock().unwrap();
         let master = master.as_ref().ok_or("PTY has exited")?;
         #[cfg(feature = "native-vt")]
@@ -279,7 +284,7 @@ impl Session {
 
     /// Queues `bytes` for the writer thread and resolves with the result of
     /// the actual pipe write, so callers still see real I/O errors in order.
-    pub(super) async fn write(&self, bytes: Vec<u8>) -> Result<(), String> {
+    pub(crate) async fn write(&self, bytes: Vec<u8>) -> Result<(), String> {
         self.queue_write(bytes, None).await
     }
 

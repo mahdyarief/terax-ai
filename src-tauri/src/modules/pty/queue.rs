@@ -179,6 +179,9 @@ pub(super) enum Deadline {
 }
 
 pub(super) struct OutputQueue {
+    /// Bounded replay tap for web-remote viewers (integrator wiring).
+    pub(super) replay: Mutex<ReplayTap>,
+    pub(super) replay_watch: tokio::sync::watch::Sender<u64>,
     state: Mutex<QueueState>,
     changed: Condvar,
     /// Reader-visible fast path: set when output is discarded for any reason.
@@ -189,9 +192,14 @@ pub(super) struct OutputQueue {
     wake: Option<Arc<Wake>>,
 }
 
+#[derive(Default)]
+pub(super) struct ReplayTap { pub seq: u64, pub base_seq: u64, pub bytes: Vec<u8> }
+
 impl OutputQueue {
     pub fn new(wake: Option<Arc<Wake>>) -> Self {
         Self {
+            replay: Mutex::new(ReplayTap::default()),
+            replay_watch: tokio::sync::watch::channel(0u64).0,
             state: Mutex::new(QueueState {
                 native: None,
                 pending: Vec::new(),
@@ -437,6 +445,7 @@ impl OutputQueue {
         native.full = false;
         let end = state.credit.sent_bytes() + bytes.len() as u64;
         if !bytes.is_empty() {
+            { let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner()); r.seq += bytes.len() as u64; r.bytes.extend_from_slice(&bytes); const CAP: usize = 2*1024*1024; if r.bytes.len() > CAP { let dn = r.bytes.len()-CAP; r.bytes.drain(..dn); r.base_seq += dn as u64; } let _ = self.replay_watch.send(r.seq); }
             state.pending = bytes;
             state.head = 0;
             state.pending_since = Some(now);
@@ -445,6 +454,9 @@ impl OutputQueue {
         self.poke();
         Some(end)
     }
+
+    pub fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { let r = self.replay.lock().unwrap_or_else(|e| e.into_inner()); (r.base_seq, r.seq, r.bytes.clone()) }
+    pub fn replay_subscribe(&self) -> tokio::sync::watch::Receiver<u64> { self.replay_watch.subscribe() }
 
     /// Reader side. Blocks while the 2 MiB pending plus in-flight bound (and
     /// any overdraft) is full; returns `false` once the queue is closed.
@@ -475,6 +487,7 @@ impl OutputQueue {
             state.head = 0;
         }
         state.pending.extend_from_slice(bytes);
+        { let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner()); r.seq += bytes.len() as u64; r.bytes.extend_from_slice(bytes); const CAP: usize = 2*1024*1024; if r.bytes.len() > CAP { let drop_n = r.bytes.len()-CAP; r.bytes.drain(..drop_n); r.base_seq += drop_n as u64; } let _ = self.replay_watch.send(r.seq); }
         let crossed = before < IMMEDIATE_BYTES && state.pending_len() >= IMMEDIATE_BYTES;
         drop(state);
         // The hub already knows about a non-empty queue; it only needs to

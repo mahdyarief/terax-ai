@@ -285,8 +285,12 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         let (env, remote) = match map.get("env") {
             None | Some(Value::Null) => (WorkspaceEnv::Local, false),
             Some(value) => match serde_json::from_value::<WorkspaceEnv>(value.clone()) {
-                Ok(env) => (env, false),
-                Err(_) => {
+                Ok(env) if !env.is_ssh() => (env, false),
+                _ => {
+                    // SSH is representable in the model now, but a space
+                    // loaded from disk has no live connection; keep its raw
+                    // env so the placeholder inner env is never treated as
+                    // a real local workspace. switch_environment clears it.
                     workspace.retained.raw_env.insert(id.clone(), value.clone());
                     (WorkspaceEnv::Local, true)
                 }
@@ -1165,7 +1169,7 @@ fn fresh_tab_cwd(
 ) -> Option<String> {
     restored_home.or_else(|| match env {
         WorkspaceEnv::Local => launch_dir.or(home),
-        WorkspaceEnv::Wsl { .. } => None,
+        WorkspaceEnv::Wsl { .. } | WorkspaceEnv::Ssh { .. } => None,
     })
 }
 

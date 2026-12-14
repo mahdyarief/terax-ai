@@ -3,7 +3,8 @@ use super::{
     mutate::{note_dir_changed, rename_no_replace},
     to_canon,
 };
-use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use terax_workspace_core::workspace::{EntryKind, Workspace as _};
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -73,7 +74,33 @@ fn copy_destination(
     Ok(dest)
 }
 
-fn copy_batch(
+fn copy_batch_ssh(sources: Vec<String>, dest_dir: &str, root: &str, workspace: &WorkspaceEnv, registry: &WorkspaceRegistry, index: &FileIndexState, rename_on_conflict: bool) -> Result<CopyResult, String> {
+    if sources.len() > MAX_COPY_SOURCES { return Err(format!("copy at most {MAX_COPY_SOURCES} items at a time")); }
+    if !crate::modules::workspace::is_absolute_in(workspace, root) || !crate::modules::workspace::is_absolute_in(workspace, dest_dir) {
+        return Err("copy destination and workspace root must be absolute".into());
+    }
+    let ws = backend_for(workspace);
+    let root_c = ws.canonicalize(root).map_err(|e| e.to_string())?;
+    let dest_c = ws.canonicalize(dest_dir).map_err(|e| e.to_string())?;
+    if !registry.covers(workspace, &root_c) || !crate::modules::workspace::within(workspace, &dest_c, &root_c) {
+        return Err("copy destination is outside the authorized workspace".into());
+    }
+    if ws.metadata(&dest_c).map_err(|e| e.to_string())?.kind != EntryKind::Dir {
+        return Err("copy destination is not a directory".into());
+    }
+    let mut result = CopyResult::default();
+    for source in sources {
+        // Sources are local paths (OS clipboard, desktop drop); the remote
+        // workspace's `import` reads them on this machine and uploads.
+        match ws.import(Path::new(&source), dest_dir, rename_on_conflict) {
+            Ok(name) => result.created.push(to_canon(Path::new(dest_dir).join(name))),
+            Err(error) => result.failed.push(CopyFailure { source, message: error.to_string() }),
+        }
+    }
+    if !result.created.is_empty() { super::mutate::note_dir_changed_in(index, workspace, &dest_c); }
+    Ok(result)
+}
+pub(crate) fn copy_batch(
     sources: Vec<String>,
     dest_dir: &str,
     root: &str,
@@ -82,6 +109,7 @@ fn copy_batch(
     index: &FileIndexState,
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
+    if workspace.is_ssh() { return copy_batch_ssh(sources, dest_dir, root, workspace, registry, index, rename_on_conflict); }
     let dest = copy_destination(dest_dir, root, workspace, registry)?;
     copy_to_directory(sources, dest_dir, &dest, index, rename_on_conflict)
 }

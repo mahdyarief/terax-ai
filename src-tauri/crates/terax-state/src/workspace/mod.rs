@@ -19,15 +19,7 @@ pub type TabId = u32;
 pub type LeafId = u32;
 pub const DEFAULT_SPACE_ID: &str = "default";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum WorkspaceEnv {
-    #[default]
-    Local,
-    Wsl {
-        distro: String,
-    },
-}
+pub use terax_workspace_core::env::{SshHost, WorkspaceEnv};
 
 /// React stores `returnTo` as a plain window-label string (a remote
 /// space remembers which local window it returns to). Anything else is
@@ -1486,16 +1478,6 @@ impl Workspace {
             }
         }
         Ok(None)
-    }
-}
-
-impl WorkspaceEnv {
-    pub fn from_option(env: Option<Self>) -> Self {
-        env.unwrap_or_default()
-    }
-
-    pub fn is_wsl(&self) -> bool {
-        matches!(self, Self::Wsl { .. })
     }
 }
 

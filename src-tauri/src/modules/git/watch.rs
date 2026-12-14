@@ -21,7 +21,11 @@ use crate::modules::fs::to_canon;
 use crate::modules::fs::watch::FsWatchState;
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::plumbing::{common_dir, git_dir, open_worktree};
+use crate::modules::git::plumbing::{os_args, run};
+use crate::modules::git::utils::ResolvedGitDirectory;
+use crate::modules::remote::git_watch::{RemoteGitWatches, Watched};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
+use terax_workspace_core::env::SshHost;
 
 pub const EVENT: &str = "terax:git-changed";
 const MAX_WORKTREE_DIRS: usize = 2048;
@@ -32,6 +36,7 @@ const SHALLOW_DEPTH: usize = 2;
 const MAX_RESCANS_PER_FLUSH: usize = 64;
 /// How long a subscribe waits for the worker to register a repository.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
+const REMOTE_DIR_BUDGET: usize = 512;
 const COALESCE: Duration = Duration::from_millis(80);
 const MAX_WINDOW: Duration = Duration::from_millis(600);
 
@@ -423,6 +428,18 @@ impl<L: Link> Inner<L> {
     }
 }
 
+/// A server push classified against subscribed repositories: emits
+/// `terax:git-changed` for each affected repo. No-op without state (wiring
+/// request: I registers `RemoteGitWatches`).
+pub fn remote_changed(app: &AppHandle, host: &SshHost, paths: &[String]) {
+    let Some(remote) = app.try_state::<RemoteGitWatches>() else {
+        return;
+    };
+    for (repo, kinds) in remote.changed(host, paths) {
+        let _ = app.emit(EVENT, ChangedPayload { repo, kinds });
+    }
+}
+
 #[derive(Default)]
 pub struct GitWatchState {
     inner: Mutex<Inner<WorkerLink>>,
@@ -768,6 +785,109 @@ fn layout_for(repo: &crate::modules::git::utils::ResolvedGitDirectory) -> Result
     })
 }
 
+/// `git_watch` on a server: the repository's folders join the host's remote
+/// watch (sent to the agent, and again after a reconnect).
+pub(crate) fn remote_subscribe_in(
+    git: &RemoteGitWatches,
+    watches: &crate::modules::remote::watch::RemoteWatches,
+    host: &SshHost,
+    repo: &ResolvedGitDirectory,
+) -> GitWatchInfo {
+    let root = repo.git_path.trim_end_matches('/').to_string();
+    let mut truncated = false;
+    let (key, first) = git.subscribe(host, &root, || {
+        let lines = |args: &[&str]| -> Vec<String> {
+            run(repo, os_args(args))
+                .ok()
+                .filter(|output| output.exit_code == Some(0))
+                .map(|output| {
+                    output
+                        .stdout
+                        .split(|byte| *byte == 0 || *byte == b'\n')
+                        .filter(|name| !name.is_empty())
+                        .filter_map(|name| std::str::from_utf8(name).ok())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let git_dir = format!("{root}/.git");
+        let tracked = lines(&["ls-tree", "-r", "-d", "-z", "--name-only", "HEAD"]);
+        truncated = tracked.len() > REMOTE_DIR_BUDGET;
+        let mut dirs = vec![
+            root.clone(),
+            git_dir.clone(),
+            format!("{git_dir}/refs/heads"),
+        ];
+        dirs.extend(
+            tracked
+                .into_iter()
+                .take(REMOTE_DIR_BUDGET)
+                .map(|name| format!("{root}/{name}")),
+        );
+        let mut files = vec![
+            format!("{git_dir}/HEAD"),
+            format!("{git_dir}/index"),
+            format!("{git_dir}/packed-refs"),
+        ];
+        files.extend(
+            lines(&[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ])
+            .into_iter()
+            .take(REMOTE_DIR_BUDGET)
+            .map(|name| format!("{git_dir}/{name}")),
+        );
+        Watched { dirs, files }
+    });
+    let watched_dirs = match &first {
+        Some(paths) => {
+            remote_rewatch_in(watches, host, paths, true);
+            paths.dirs.len() as u32
+        }
+        None => 0,
+    };
+    GitWatchInfo {
+        watching: true,
+        repo: key,
+        watched_dirs,
+        truncated,
+        reason: None,
+    }
+}
+
+#[allow(dead_code)]
+fn remote_rewatch(app: &AppHandle, host: &SshHost, paths: &Watched, add: bool) {
+    remote_rewatch_in(
+        &app.state::<crate::modules::remote::watch::RemoteWatches>(),
+        host,
+        paths,
+        add,
+    );
+}
+
+pub(crate) fn remote_rewatch_in(
+    watches: &crate::modules::remote::watch::RemoteWatches,
+    host: &SshHost,
+    paths: &Watched,
+    add: bool,
+) {
+    use crate::modules::remote::watch::push;
+    let set = if add {
+        watches.add(host, &paths.dirs, &paths.files)
+    } else {
+        watches.remove(host, &paths.dirs, &paths.files)
+    };
+    let Some(set) = set else { return };
+    let ws = crate::modules::remote::registry::global().and_then(|r| r.workspace(host));
+    if let Err(error) = push(ws, set) {
+        log::warn!("watching git on {}: {error}", host.as_str());
+    }
+}
+
 impl GitWatchState {
     fn start_worker(app: &AppHandle) -> Result<WorkerLink> {
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -808,6 +928,15 @@ impl GitWatchState {
     ) -> Result<GitWatchInfo> {
         let repo = open_worktree(registry, repo_root, workspace)?;
         let key = repo.git_path.clone();
+        if let WorkspaceEnv::Ssh { host } = workspace {
+            return Ok(remote_subscribe_in(
+                &*app.state::<RemoteGitWatches>(),
+                app.state::<crate::modules::remote::watch::RemoteWatches>()
+                    .inner(),
+                host,
+                &repo,
+            ));
+        }
         if workspace.is_wsl() {
             return Ok(GitWatchInfo {
                 watching: false,

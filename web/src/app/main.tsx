@@ -11,7 +11,21 @@ import { render } from "@solidjs/web";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+declare global {
+  interface Window {
+    __TERAX_REMOTE__?: boolean;
+    __TERAX_REMOTE_READY__?: Promise<unknown>;
+  }
+}
+
 async function start(root: HTMLElement) {
+  // Remote browser context: never issue native boot/discovery commands.
+  if (typeof window !== "undefined" && window.__TERAX_REMOTE__) {
+    if (window.__TERAX_REMOTE_READY__) {
+      await window.__TERAX_REMOTE_READY__.catch(() => undefined);
+    }
+    return;
+  }
   if (__TERAX_BENCH__) {
     const { installBenchEarly } = await import("@/features/bench");
     await installBenchEarly();

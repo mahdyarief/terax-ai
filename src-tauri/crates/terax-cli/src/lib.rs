@@ -15,6 +15,11 @@ use terax_control_protocol::{
 };
 
 pub mod hook;
+pub mod serve;
+// Trusted profile-specific app resolution is supplied by the integrator
+// (deliverable 5); until that file lands this declaration is the exact
+// seam I fills. `pub(crate)` keeps the resolver off the public API.
+pub(crate) mod solid_app;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(7);
@@ -92,6 +97,13 @@ pub fn main_entry() -> ExitCode {
 }
 
 fn run(args: Vec<OsString>) -> Result<(), CliError> {
+    // P2-D: --remote-serve is parsed before normal launch routing and
+    // hands off to the verified Solid app; never auto-starts otherwise.
+    if let Some(opts) = serve::parse_serve_args(args.iter()).map_err(|e| CliError::new("usage", e, EXIT_USAGE))? {
+        let status = serve::run_serve_resolved(&opts).map_err(|e| CliError::new("io", e.to_string(), EXIT_UNAVAILABLE))?;
+        if !status.success() { return Err(CliError::new("io", "Solid app exited unsuccessfully", EXIT_UNAVAILABLE)); }
+        return Ok(());
+    }
     let config = parse_args(args)?;
     match config.action {
         Action::Help => {

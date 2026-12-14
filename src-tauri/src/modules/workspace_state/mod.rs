@@ -63,14 +63,16 @@ impl Session {
                 let TabKind::Terminal(terminal) = &tab.kind else {
                     continue;
                 };
-                collect_pane_projections(space.meta.id.as_str(), tab.id, &terminal.tree, &mut panes);
+                collect_pane_projections(
+                    space.meta.id.as_str(),
+                    tab.id,
+                    &terminal.tree,
+                    &mut panes,
+                );
             }
         }
         view.panes = panes;
-        let mut updates = vec![(
-            "workspace".into(),
-            Some(serde_json::json!(view)),
-        )];
+        let mut updates = vec![("workspace".into(), Some(serde_json::json!(view)))];
         updates.extend(ids.iter().map(|id| {
             (
                 format!("space:{id}"),
@@ -107,6 +109,35 @@ impl Session {
         }
         self.published_diffs = live_diffs;
         stream.replace_topics(updates)
+    }
+}
+
+/// Fix2: under writer lock, if model bytes changed since last snapshot
+/// (compared via serialized view bytes without stamp), check overflow,
+/// bump once, then publish the new stamp and persist.
+fn view_bytes(model: &Workspace) -> Vec<u8> {
+    serde_json::to_vec(&model.view()).unwrap_or_default()
+}
+
+impl Session {
+    fn commit_publish(
+        &mut self,
+        stream: &StateStream,
+        ids: &[String],
+        before: &[u8],
+    ) -> Result<bool, String> {
+        let changed = view_bytes(&self.model) != before;
+        if !changed {
+            return Ok(false);
+        }
+        // overflow check before mutation of stamp: bumped() errors on max
+        let _next = self
+            .stamp
+            .bumped()
+            .map_err(|e| LifecycleError::invalid(e.message).to_string())?;
+        bump_stamp(self)?;
+        self.publish(stream, ids);
+        Ok(true)
     }
 }
 
@@ -357,7 +388,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
             }
             model
         }
-        Ok(_) => Workspace::default(),
+        Ok(_) => return Err("workspace store is empty; preserving the file".into()),
         Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
         Err(e) => return Err(e.to_string()),
     };
@@ -380,10 +411,11 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     let restored_home = match env {
         WorkspaceEnv::Local => home.clone(),
         WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone()).ok(),
+        WorkspaceEnv::Ssh { .. } => None,
     };
     let registry = app.state::<workspace::WorkspaceRegistry>();
     if let Some(restored_home) = &restored_home {
-        let _ = registry.authorize(workspace::resolve_path(restored_home, env));
+        let _ = registry.authorize(workspace::resolve_path(restored_home, &workspace::core_env(env)));
     }
     let launch_dir = Some(fs::to_canon(workspace::resolve_launch_dir()));
     {
@@ -406,7 +438,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         inbox.pending = Default::default();
     }
     for (env, cwd) in persistence::restored_cwds(&model) {
-        let _ = registry.authorize(workspace::resolve_path(&cwd, &env));
+        let _ = registry.authorize(workspace::resolve_path(&cwd, &workspace::core_env(&env)));
     }
     let ids = model
         .spaces()
@@ -445,8 +477,10 @@ pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
             .active_id()
             .expect("boot selected a space")
             .to_string();
-        s.publish(&app.state::<StateStream>(), &[id]);
-        service.changed(s);
+        let before = view_bytes(&s.model);
+        if s.commit_publish(&app.state::<StateStream>(), &[id], &before)? {
+            service.changed(s);
+        }
         Ok(())
     })
 }
@@ -472,6 +506,7 @@ pub(crate) async fn workspace_command(
             check_base(&s.stamp, &base)?;
             let mut affected = s.model.affected_spaces(&command);
             let create = matches!(command, WorkspaceCommand::CreateSpace { .. });
+            let before = view_bytes(&s.model);
             let result = s
                 .model
                 .apply(command, now())
@@ -479,8 +514,7 @@ pub(crate) async fn workspace_command(
             if create {
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
-            if s.publish(&app.state::<StateStream>(), &affected) {
-                bump_stamp(s)?;
+            if s.commit_publish(&app.state::<StateStream>(), &affected, &before)? {
                 service.changed(s);
             }
             Ok(result)
@@ -515,24 +549,25 @@ pub(crate) async fn workspace_switch_environment(
                 .map(fs::to_canon)
                 .ok_or("could not resolve home directory")?,
             WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone())?,
+            WorkspaceEnv::Ssh { .. } => return Err("SSH workspaces resolve their home on the remote host".into()),
         };
         service.with_session(|s| {
             check_base(&s.stamp, &base)?;
+            let before = view_bytes(&s.model);
             let disposed = s
                 .model
                 .switch_environment(&space_id, env.clone(), home.clone(), now())
                 .map_err(|e| format!("{e:?}"))?;
             let _ = app
                 .state::<workspace::WorkspaceRegistry>()
-                .authorize(workspace::resolve_path(&home, &env));
+                .authorize(workspace::resolve_path(&home, &workspace::core_env(&env)));
             let ids = s
                 .model
                 .spaces()
                 .iter()
                 .map(|space| space.meta.id.clone())
                 .collect::<Vec<_>>();
-            if s.publish(&app.state::<StateStream>(), &ids) {
-                bump_stamp(s)?;
+            if s.commit_publish(&app.state::<StateStream>(), &ids, &before)? {
                 service.changed(s);
             }
             Ok(disposed)
@@ -566,12 +601,12 @@ pub(crate) async fn workspace_pane(
                 .meta
                 .id
                 .clone();
+            let before = view_bytes(&s.model);
             let result = s
                 .model
                 .apply_pane(tab_id, action)
                 .map_err(|e| format!("{e:?}"))?;
-            if s.publish(&app.state::<StateStream>(), &[space]) {
-                bump_stamp(s)?;
+            if s.commit_publish(&app.state::<StateStream>(), &[space], &before)? {
                 service.changed(s);
             }
             Ok(result)
@@ -622,15 +657,20 @@ pub(crate) async fn workspace_close(
                 check_base(&s.stamp, plan_base)?;
             }
             s.pending_plan = None;
+            let before = view_bytes(&s.model);
             let result = s
                 .model
                 .apply_close(confirmed, policy, |leaf| {
                     ptys.pane_has_process("main", leaf)
                 })
                 .map_err(|e| format!("{e:?}"))?;
-            if !result.close_window {
-                s.publish(&app.state::<StateStream>(), &result.affected_space_ids);
-                bump_stamp(s)?;
+            if !result.close_window
+                && s.commit_publish(
+                    &app.state::<StateStream>(),
+                    &result.affected_space_ids,
+                    &before,
+                )?
+            {
                 service.changed(s);
             }
             Ok(result)

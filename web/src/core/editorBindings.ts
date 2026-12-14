@@ -36,4 +36,16 @@ export type ReadResult = { kind: "text"; content: string; size: number; mtime: n
 /**  File exceeds MAX_READ_BYTES. UI decides whether to offer "open anyway". */
 { kind: "toolarge"; size: number; limit: number };
 
-export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
+/**
+ *  A host as `ssh` takes it: an alias from `~/.ssh/config` or
+ *  `user@host[:port]`. Checked when it is made (and when it is deserialized),
+ *  so it can never be read as an option or split into several arguments.
+ */
+export type SshHost = string;
+
+export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
+/**
+ *  A server reached over SSH. Its paths are the server's: they never map
+ *  to anything on this machine, and only `backend_for` reaches them.
+ */
+{ kind: "ssh"; host: SshHost };

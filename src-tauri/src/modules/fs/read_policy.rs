@@ -10,6 +10,22 @@ struct PathPolicy {
     protected_dirs: Vec<String>,
 }
 
+pub fn readable_in(
+    path: &str,
+    workspace: &crate::modules::workspace::WorkspaceEnv,
+) -> Result<(), String> {
+    readable_in_workspace(path, workspace)
+}
+
+pub fn readable_in_workspace(path: &str, workspace: &crate::modules::workspace::WorkspaceEnv) -> Result<(), String> {
+    if workspace.is_ssh() {
+        // Server paths are spelled remotely; apply the same secret/protected
+        // basename rules to the server spelling, never to a host path.
+        return readable(Path::new(path));
+    }
+    readable(&crate::modules::workspace::resolve_path(path, workspace))
+}
+
 pub(super) fn readable(path: &Path) -> Result<(), String> {
     if let Some(cache) = dirs::cache_dir() {
         deny_runtime_directory(path, &cache.join("terax"))?;

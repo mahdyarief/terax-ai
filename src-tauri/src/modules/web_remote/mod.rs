@@ -1,0 +1,570 @@
+//! Remote access: watch and drive every terminal tab from a browser.
+//!
+//! Off until the user turns it on. Each paired device gets its own token and
+//! grant; the HTTP server (`server.rs`) enforces both on every request.
+
+pub mod access;
+pub mod app;
+pub mod devices;
+pub mod http_rules;
+pub mod https;
+pub mod server;
+pub(crate) mod snapshot;
+pub mod sse;
+pub mod stream;
+pub mod tabs;
+pub mod ws;
+
+/// Rebuilds the fallback tab registry from I's access snapshot source when
+/// attached. Solid has no process-wide `LoadedSpaces` traversal (unsafe);
+/// without an attached provider this is a no-op and streams stay denied.
+pub fn refresh_tabs(app: &tauri::AppHandle) {
+    let Some(remote) = app.try_state::<WebRemoteState>() else {
+        return;
+    };
+    let _ = app;
+    let entries = remote.scoped_entries();
+    let before = remote.tabs.pty_ids();
+    remote.tabs.replace_all(entries);
+    if remote.tabs.pty_ids() != before {
+        remote.tabs.note_pty_change();
+    }
+}
+use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{Emitter, Manager};
+use tokio::sync::watch;
+
+pub use devices::{DeviceInfo, Grant};
+pub use server::{RemoteAccessInfo, RemoteBind};
+pub use tabs::{RemoteTab, TabRegistry, TabSnapshot};
+
+use devices::{DeviceStore, Pairing, PAIRING_TTL};
+use server::{Deps, Running};
+
+/// The port the Settings UI offers and the server uses when none is given.
+pub const DEFAULT_PORT: u16 = 18761;
+
+/// Everything remote access keeps while Terax runs.
+pub struct WebRemoteState {
+    pub(crate) tabs: Arc<TabRegistry>,
+    pub(crate) running: Mutex<Option<Running>>,
+    devices: Mutex<Arc<DeviceStore>>,
+    pairing: Arc<Pairing>,
+    relay_sessions: Mutex<Option<Arc<app::sessions::SessionManager>>>,
+    pub(crate) reported_ports: app::proxy::ReportedPorts,
+    pub(crate) access_provider: Mutex<Option<Arc<dyn access::AccessProvider>>>,
+    pub(crate) documents: Arc<access::DocumentRegistry>,
+    pub(crate) scoped_snapshot: Mutex<Option<TabSnapshot>>,
+    pub(crate) audit: Arc<app::audit::AuditLog>,
+    pub(crate) rate_limit: Arc<app::audit::RateLimiter>,
+    /// Built with the listener: uploads, downloads and their own limiter.
+    transfers: Mutex<Option<Arc<app::transfers::Transfers>>>,
+}
+
+impl Default for WebRemoteState {
+    fn default() -> Self {
+        Self {
+            tabs: Arc::new(TabRegistry::new()),
+            running: Mutex::new(None),
+            devices: Mutex::new(Arc::new(DeviceStore::memory())),
+            pairing: Arc::new(Pairing::default()),
+            relay_sessions: Mutex::new(None),
+            access_provider: Mutex::new(None),
+            documents: Arc::new(access::DocumentRegistry::default()),
+            scoped_snapshot: Mutex::new(None),
+            reported_ports: app::proxy::ReportedPorts::default(),
+            audit: Arc::new(app::audit::AuditLog::default()),
+            rate_limit: Arc::new(app::audit::RateLimiter::default()),
+            transfers: Mutex::new(None),
+        }
+    }
+}
+
+impl WebRemoteState {
+    pub(crate) fn status(&self) -> RemoteAccessInfo {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(Running::info)
+            .unwrap_or_else(RemoteAccessInfo::off)
+    }
+
+    pub(crate) fn devices(&self) -> Arc<DeviceStore> {
+        self.devices.lock().unwrap().clone()
+    }
+
+    pub fn relay_sessions(&self) -> Option<Arc<app::sessions::SessionManager>> {
+        self.relay_sessions.lock().unwrap().clone()
+    }
+
+    #[allow(dead_code)] // Used by `fs_download_grant` (Phase 2).
+    pub(crate) fn transfers(&self) -> Option<Arc<app::transfers::Transfers>> {
+        self.transfers.lock().unwrap().clone()
+    }
+
+    /// Loads the paired devices from app data. Called once at setup, before
+    /// any listener starts.
+    /// I attaches the real `remote_access.rs` provider here. Until then the
+    /// default is fail-closed (`DenyAllAccess`).
+    pub fn attach_access(&self, provider: Arc<dyn access::AccessProvider>) {
+        *self.access_provider.lock().unwrap() = Some(provider);
+    }
+    pub fn access(&self) -> Arc<dyn access::AccessProvider> {
+        self.access_provider
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Arc::new(access::DenyAllAccess))
+    }
+    pub fn scoped_entries(&self) -> Vec<tabs::RemoteTabEntry> {
+        self.scoped_snapshot
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|s| s.tabs)
+            .unwrap_or_default()
+    }
+    pub fn set_scoped_snapshot(&self, snap: TabSnapshot) {
+        *self.scoped_snapshot.lock().unwrap() = Some(snap);
+    }
+
+    pub fn attach_device_store(&self, path: Option<PathBuf>) {
+        *self.devices.lock().unwrap() = Arc::new(DeviceStore::load(path));
+    }
+}
+
+/// What `--remote-serve` asked for. Unknown flags keep their defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServeOptions {
+    pub enabled: bool,
+    pub bind: RemoteBind,
+    pub port: u16,
+    /// The name a reverse proxy (a Cloudflare Tunnel) serves this at over
+    /// HTTPS, e.g. `terax.example.com`.
+    pub public_host: Option<String>,
+    /// HTTPS through `tailscale serve` (bind tailscale only); `--no-https`
+    /// turns it off. HTTP/2 lifts the browser's six-connection cap.
+    pub https: bool,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: RemoteBind::Loopback,
+            port: DEFAULT_PORT,
+            public_host: None,
+            https: true,
+        }
+    }
+}
+
+fn bind_from(value: &str) -> Option<RemoteBind> {
+    match value {
+        "loopback" | "this-computer" => Some(RemoteBind::Loopback),
+        "tailscale" => Some(RemoteBind::Tailscale),
+        "all" | "lan" => Some(RemoteBind::All),
+        _ => None,
+    }
+}
+
+/// A host name as a browser sends it: lowercase letters, digits, dots and
+/// hyphens, without a scheme, port or path.
+fn host_name_from(value: &str) -> Option<String> {
+    let name = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    let valid = !name.is_empty()
+        && name.len() <= 253
+        && name
+            .split('.')
+            .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    valid.then_some(name)
+}
+
+/// `--remote-serve [--bind loopback|tailscale|all] [--port N]
+/// [--public-host NAME] [--no-https]`, also accepting the `--flag=value` spelling.
+pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions {
+    let mut options = ServeOptions::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--remote-serve" {
+            options.enabled = true;
+        } else if arg == "--no-https" {
+            options.https = false;
+        } else if arg == "--https" {
+            options.https = true;
+        } else if arg == "--bind" {
+            if let Some(bind) = args.next().as_deref().and_then(bind_from) {
+                options.bind = bind;
+            }
+        } else if let Some(value) = arg.strip_prefix("--bind=") {
+            if let Some(bind) = bind_from(value) {
+                options.bind = bind;
+            }
+        } else if arg == "--port" {
+            if let Some(port) = args.next().and_then(|value| value.parse().ok()) {
+                options.port = port;
+            }
+        } else if let Some(port) = arg
+            .strip_prefix("--port=")
+            .and_then(|value| value.parse().ok())
+        {
+            options.port = port;
+        } else if arg == "--public-host" {
+            if let Some(name) = args.next().as_deref().and_then(host_name_from) {
+                options.public_host = Some(name);
+            }
+        } else if let Some(name) = arg.strip_prefix("--public-host=").and_then(host_name_from) {
+            options.public_host = Some(name);
+        }
+    }
+    options
+}
+
+fn emit_status(app: &tauri::AppHandle, info: &RemoteAccessInfo) {
+    let _ = app.emit("terax:remote-access", info);
+}
+
+/// Turns remote access on. The listener only binds where the chosen policy
+/// allows; binding every interface over plain HTTP needs `allowPlainLan`.
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_access_start(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, WebRemoteState>,
+    bind: RemoteBind,
+    port: Option<u16>,
+    allow_plain_lan: Option<bool>,
+    https: Option<bool>,
+) -> Result<RemoteAccessInfo, String> {
+    start_listener(
+        &app,
+        &state,
+        bind,
+        port.unwrap_or(DEFAULT_PORT),
+        allow_plain_lan.unwrap_or(false),
+        https.unwrap_or(false),
+        None,
+    )
+    .await
+}
+
+/// Starts (or restarts) the listener. Shared by the Settings command and the
+/// `--remote-serve` flag, which has no window in front of it.
+pub async fn start_listener(
+    app: &tauri::AppHandle,
+    state: &WebRemoteState,
+    bind: RemoteBind,
+    port: u16,
+    allow_plain_lan: bool,
+    https: bool,
+    public_host: Option<String>,
+) -> Result<RemoteAccessInfo, String> {
+    // `tailscale serve` terminates TLS on 443 and proxies to the listener,
+    // which this bind puts on the tailnet address, never on loopback.
+    if bind != RemoteBind::Loopback {
+        return Err(
+            "Solid web remote bind must be explicitly configured loopback (127.0.0.1).".into(),
+        );
+    }
+    let https = false; // loopback-only HTTP in this checkpoint
+    if let Some(running) = state.running.lock().unwrap().as_ref() {
+        if running.bind == bind
+            && running.port == port
+            && running.allow_plain_lan == allow_plain_lan
+            && running.https == https
+        {
+            return Ok(running.info());
+        }
+    }
+    let mut extra_names = Vec::new();
+    let mut public_urls = None;
+    if https {
+        let dns = https::magic_dns().await?;
+        let ip = server::tailscale_ipv4()
+            .ok_or_else(|| "No Tailscale address on this machine.".to_string())?;
+        let target = format!("http://{ip}:{port}");
+        let legacy = format!("http://127.0.0.1:{port}");
+        https::claim(&target, &[target.as_str(), legacy.as_str()]).await?;
+        public_urls = Some(vec![format!("https://{dns}/monitor")]);
+        extra_names.push(dns);
+    }
+    // A reverse proxy in front (a Cloudflare Tunnel) asks for this name on 443.
+    if let Some(name) = public_host {
+        public_urls = Some(vec![format!("https://{name}/monitor")]);
+        extra_names.push(name);
+    }
+    // Restarting: every existing stream ends with the old listener.
+    if let Some(old) = state.running.lock().unwrap().take() {
+        let _ = old.stop.send(true);
+    }
+    let bound = server::bind(bind, port, allow_plain_lan, extra_names, https).await?;
+    let urls = public_urls.unwrap_or(bound.urls);
+    let (stop, stopped) = watch::channel(false);
+    let viewers = Arc::new(AtomicUsize::new(0));
+    let relay = Arc::new(app::sessions::SessionManager::new(Arc::new(
+        app::sessions::AppRelayHost(app.clone()),
+    )));
+    if let Some(old_relay) = state.relay_sessions.lock().unwrap().replace(relay.clone()) {
+        old_relay.close_all();
+    }
+    app::sessions::spawn_reaper(relay.clone(), state.devices(), stopped.clone());
+    let staging_base = app
+        .path()
+        .app_cache_dir()
+        .map(|dir| dir.join("web-uploads"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("terax-web-uploads"));
+    let transfers = Arc::new(app::transfers::Transfers::new(
+        Arc::new(app::upload::UploadState::new(
+            staging_base,
+            Arc::new(app::upload::AppTransferHost(app.clone())),
+        )),
+        Arc::new(app::download::DownloadGrants::default()),
+    ));
+    // A previous run may have left staging folders behind.
+    transfers.uploads.clear_all();
+    if let Some(old) = state.transfers.lock().unwrap().replace(transfers.clone()) {
+        old.uploads.clear_all();
+    }
+    app::transfers::spawn_sweeper(transfers.clone(), state.devices(), stopped.clone());
+    let deps = Deps {
+        assets: Arc::new(server::BundledAssets(app.clone())),
+        tabs: state.tabs.clone(),
+        hosts: bound.hosts.clone(),
+        viewers: viewers.clone(),
+        devices: state.devices(),
+        pairing: state.pairing.clone(),
+        sessions: Arc::new(stream::AppSessions(app.clone())),
+        limits: Arc::new(stream::StreamLimits::default()),
+        events: Arc::new(server::AppTabEvents(app.clone())),
+        https,
+        relay: Some(relay),
+        schemes: Some(Arc::new(app::schemes::AppSchemeHandler(app.clone()))),
+        ports: Some(Arc::new(app::proxy::AppPortAllowlist(app.clone()))),
+        audit: Some(state.audit.clone()),
+        rate_limit: Some(state.rate_limit.clone()),
+        transfers: Some(transfers),
+        access: state.access(),
+        documents: state.documents.clone(),
+    };
+    let running = Running {
+        bind,
+        port: bound.port,
+        urls,
+        allow_plain_lan,
+        https,
+        viewers,
+        stop,
+        _serve: None,
+    };
+    let info = running.info();
+    tauri::async_runtime::spawn(server::accept_loop(bound.listener, deps, stopped));
+    *state.running.lock().unwrap() = Some(running);
+    log::info!("remote access listening on port {}", info.port.unwrap_or(0));
+    emit_status(app, &info);
+    Ok(info)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remote_access_stop(app: tauri::AppHandle, state: tauri::State<'_, WebRemoteState>) {
+    if let Some(relay) = state.relay_sessions.lock().unwrap().take() {
+        relay.close_all();
+    }
+    if let Some(transfers) = state.transfers.lock().unwrap().take() {
+        transfers.uploads.clear_all();
+    }
+    if let Some(running) = state.running.lock().unwrap().take() {
+        let _ = running.stop.send(true);
+        if running.https {
+            tauri::async_runtime::spawn(async {
+                if let Err(error) = https::release().await {
+                    log::warn!("could not remove the tailscale serve mount: {error}");
+                }
+            });
+        }
+    }
+    let info = state.status();
+    emit_status(&app, &info);
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remote_access_status(state: tauri::State<'_, WebRemoteState>) -> RemoteAccessInfo {
+    state.status()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInfo {
+    pub code: String,
+    /// The URL to open on the new device; the code rides the fragment.
+    pub url: String,
+    pub expires_in_sec: u64,
+}
+
+impl WebRemoteState {
+    /// A one-time code, valid for ten minutes and five attempts. Remote
+    /// access must be on: the URL points at the running listener.
+    pub fn start_pairing(&self) -> Result<PairingInfo, String> {
+        let url = self
+            .running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|running| running.urls.first().cloned())
+            .ok_or("Turn remote access on first.")?;
+        let code = self.pairing.start();
+        Ok(PairingInfo {
+            url: format!("{url}#pair={code}"),
+            code,
+            expires_in_sec: PAIRING_TTL.as_secs(),
+        })
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remote_pairing_start(
+    state: tauri::State<'_, WebRemoteState>,
+) -> Result<PairingInfo, String> {
+    state.start_pairing()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remote_devices_list(state: tauri::State<'_, WebRemoteState>) -> Vec<DeviceInfo> {
+    state.devices().list()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remote_device_update(
+    state: tauri::State<'_, WebRemoteState>,
+    id: String,
+    grant: Grant,
+) -> Result<(), String> {
+    if state.devices().update(&id, grant) {
+        if !grant.app {
+            if let Some(relay) = state.relay_sessions() {
+                relay.close_for_device(&id);
+            }
+        }
+        Ok(())
+    } else {
+        Err("No such device.".into())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remote_device_revoke(
+    state: tauri::State<'_, WebRemoteState>,
+    id: String,
+) -> Result<(), String> {
+    if state.devices().revoke(&id) {
+        if let Some(relay) = state.relay_sessions() {
+            relay.close_for_device(&id);
+        }
+        Ok(())
+    } else {
+        Err("No such device.".into())
+    }
+}
+
+/// Forgets a window's tabs when it closes.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--remote-serve`: nobody sits at this machine, so a browser session takes
+/// over the spaces the hidden main window holds.
+pub fn set_headless(headless: bool) {
+    HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A window is gone. Its spaces and tabs stay in the monitor's list: the
+/// store holds them and the shells may outlive the window, so the list is
+/// rebuilt from what is still true rather than from what once reported.
+pub fn forget_window(app: &tauri::AppHandle, label: &str) {
+    log::debug!("window {label} is gone; rebuilding the monitor's list");
+    refresh_tabs(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn remote_serve_defaults_to_loopback_on_the_usual_port() {
+        let options = parse_serve_args(args(&["--remote-serve"]));
+        assert!(options.enabled);
+        assert_eq!(options.bind, RemoteBind::Loopback);
+        assert_eq!(options.port, DEFAULT_PORT);
+        assert!(options.https);
+        assert!(!parse_serve_args(args(&["--remote-serve", "--no-https"])).https);
+    }
+
+    #[test]
+    fn the_bind_and_port_follow_the_flags() {
+        let options = parse_serve_args(args(&[
+            "--remote-serve",
+            "--bind",
+            "tailscale",
+            "--port",
+            "18761",
+        ]));
+        assert_eq!(options.bind, RemoteBind::Tailscale);
+        assert_eq!(options.port, 18761);
+
+        let joined = parse_serve_args(args(&["--remote-serve", "--bind=all", "--port=9000"]));
+        assert_eq!(joined.bind, RemoteBind::All);
+        assert_eq!(joined.port, 9000);
+    }
+
+    #[test]
+    fn a_public_host_is_a_bare_host_name() {
+        let spaced = parse_serve_args(args(&["--public-host", "Terax.Example.com."]));
+        assert_eq!(spaced.public_host.as_deref(), Some("terax.example.com"));
+        let joined = parse_serve_args(args(&["--public-host=terax.nimb.us.ci"]));
+        assert_eq!(joined.public_host.as_deref(), Some("terax.nimb.us.ci"));
+        for bad in [
+            "https://x.com",
+            "x.com:443",
+            "x.com/monitor",
+            "-x.com",
+            "a..b",
+            "",
+        ] {
+            let options = parse_serve_args(args(&["--public-host", bad]));
+            assert_eq!(options.public_host, None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pairing_needs_a_running_listener() {
+        let state = WebRemoteState::default();
+        assert!(state.start_pairing().is_err());
+    }
+
+    #[test]
+    fn a_missing_or_unknown_value_keeps_the_default() {
+        let options = parse_serve_args(args(&["--bind", "carrier-pigeon", "--port", "many"]));
+        assert!(!options.enabled);
+        assert_eq!(options.bind, RemoteBind::Loopback);
+        assert_eq!(options.port, DEFAULT_PORT);
+    }
+}

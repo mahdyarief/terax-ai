@@ -3,7 +3,8 @@ pub mod modules;
 #[cfg(target_os = "macos")]
 use modules::app_menu;
 use modules::{
-    agent, control, fs, git, history, lsp, net, pty, secrets, shell, vibrancy, workspace,
+    agent, control, fs, git, history, live_server, lsp, net, pty, remote, secrets, shell,
+    sysmon, vibrancy, web_remote, workspace,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -259,6 +260,21 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         pty::pty_shell_name,
         pty::pty_session_shell,
         pty::pty_list_shells,
+        remote::commands::remote_connect,
+        remote::commands::remote_disconnect,
+        remote::commands::remote_state,
+        remote::commands::remote_log,
+        remote::commands::remote_ssh_hosts,
+        remote::commands::remote_home,
+        remote::commands::remote_browse_dirs,
+        live_server::live_server_list,
+        live_server::live_server_stop,
+        live_server::live_server_start,
+        sysmon::sys_folder_size,
+        sysmon::sys_resource_usage,
+        web_remote::remote_access_start,
+        web_remote::remote_access_stop,
+        web_remote::remote_access_status,
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
         fs::file::fs_read_file,
@@ -487,6 +503,10 @@ pub fn run() {
     }
 
     modules::runtime::install();
+    let serve_opts = terax_cli::serve::parse_serve_args(std::env::args_os().skip(1)).ok().flatten();
+    let serve_port = serve_opts.as_ref().map(|o| o.port).unwrap_or(18761);
+    let serve_https = serve_opts.as_ref().map(|o| o.https).unwrap_or(false);
+    if serve_opts.is_some() { modules::web_remote::set_headless(true); }
 
     let launch = parse_launch_target();
     let cli_dir = launch.dir.clone();
@@ -509,6 +529,9 @@ pub fn run() {
         modules::ai_sessions::ai_session_save,
     ];
 
+    let serve_opts_for_setup = serve_opts.clone();
+    let serve_port_for_setup = serve_port;
+    let serve_https_for_setup = serve_https;
     let context = tauri::generate_context!();
     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
@@ -595,6 +618,14 @@ pub fn run() {
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            modules::remote_access::attach(_app.handle());
+            if serve_opts_for_setup.is_some() {
+                let app_h = _app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app_h.state::<modules::web_remote::WebRemoteState>();
+                    let _ = modules::web_remote::start_listener(&app_h, &state, modules::web_remote::RemoteBind::Loopback, serve_port_for_setup, false, serve_https_for_setup, None).await;
+                });
+            }
             modules::updater::initialize(_app.handle());
             modules::agent_state::initialize(&_app.state::<modules::state_stream::StateStream>());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
@@ -649,6 +680,9 @@ pub fn run() {
             ..Default::default()
         }))
         .manage(modules::workspace_state::WorkspaceService::default())
+        .manage(modules::live_server::LiveServers::default())
+        .manage(modules::sysmon::SysMonState::default())
+        .manage(modules::remote_access::web_remote_state())
         .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
             #[cfg(feature = "bench")]
             if matches!(

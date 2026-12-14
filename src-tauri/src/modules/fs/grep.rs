@@ -12,7 +12,9 @@ use tauri::State;
 
 use super::supersede::Supersede;
 use super::{blocking, display_path, to_canon};
-use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv};
+use terax_workspace_core::grep::{GlobRequest, GrepPattern, GrepRequest};
+use terax_workspace_core::workspace::Workspace as _;
 
 const FILE_SIZE_CAP: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_RESULTS: usize = 200;
@@ -208,6 +210,26 @@ pub fn run_grep(
         return Err("empty pattern".into());
     }
     let workspace = WorkspaceEnv::from_option(workspace);
+    if workspace.is_ssh() {
+        let core = backend_for(&workspace).grep(
+            &GrepRequest {
+                root,
+                pattern: GrepPattern::Regex {
+                    pattern,
+                    case_insensitive: case_insensitive.unwrap_or(false),
+                },
+                globs: glob.unwrap_or_default(),
+                max_results,
+            },
+            &|| false,
+        )?;
+        return Ok(GrepResponse {
+            hits: core.hits.into_iter().map(|h| GrepHit { path: h.path, rel: h.rel, line: h.line, text: h.text }).collect(),
+            truncated: core.truncated,
+            files_scanned: core.files_scanned,
+            cancelled: core.cancelled,
+        });
+    }
     let root_path = resolve_path(&root, &workspace);
     if !root_path.is_dir() {
         return Err(format!("not a directory: {root}"));
@@ -268,6 +290,23 @@ pub fn run_grep_interactive(
         return Err("empty pattern".into());
     }
     let workspace = WorkspaceEnv::from_option(workspace);
+    if workspace.is_ssh() {
+        let core = backend_for(&workspace).grep(
+            &GrepRequest {
+                root,
+                pattern: GrepPattern::Literal { text: pattern },
+                globs: Vec::new(),
+                max_results,
+            },
+            cancel,
+        )?;
+        return Ok(GrepResponse {
+            hits: core.hits.into_iter().map(|h| GrepHit { path: h.path, rel: h.rel, line: h.line, text: h.text }).collect(),
+            truncated: core.truncated,
+            files_scanned: core.files_scanned,
+            cancelled: core.cancelled,
+        });
+    }
     let root_path = resolve_path(&root, &workspace);
     if !root_path.is_dir() {
         return Err(format!("not a directory: {root}"));
@@ -320,6 +359,17 @@ pub fn run_glob(
         return Err("empty pattern".into());
     }
     let workspace = WorkspaceEnv::from_option(workspace);
+    if workspace.is_ssh() {
+        let core = backend_for(&workspace).glob(&GlobRequest {
+            root,
+            pattern,
+            max_results,
+        })?;
+        return Ok(GlobResponse {
+            hits: core.hits.into_iter().map(|h| GlobHit { path: h.path, rel: h.rel }).collect(),
+            truncated: core.truncated,
+        });
+    }
     let root_path = resolve_path(&root, &workspace);
     if !root_path.is_dir() {
         return Err(format!("not a directory: {root}"));

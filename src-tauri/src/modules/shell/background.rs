@@ -10,6 +10,8 @@ use serde::Serialize;
 use super::ringbuffer::BoundedRingBuffer;
 use crate::modules::proc::group::ProcessGroup;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use terax_remote_protocol::client::{PtyEvent, RemoteWorkspace};
+use terax_remote_protocol::message::{PtyId, PtySpec};
 
 const RING_CAP: usize = 4 * 1024 * 1024;
 const THREAD_STACK: usize = 128 * 1024;
@@ -42,8 +44,9 @@ pub struct BackgroundProc {
     pub command: String,
     pub cwd: Option<String>,
     pub started_at_ms: u64,
-    group: Arc<ProcessGroup>,
-    events: mpsc::Sender<JobEvent>,
+    group: Option<Arc<ProcessGroup>>,
+    events: Option<mpsc::Sender<JobEvent>>,
+    server: Option<(Arc<RemoteWorkspace>, PtyId)>,
     stop_requested: AtomicBool,
     buffer: Arc<Mutex<BoundedRingBuffer>>,
     pub exited: AtomicBool,
@@ -89,9 +92,19 @@ impl BackgroundProc {
     }
 
     pub fn kill(&self) {
+        if let Some((ws, id)) = &self.server {
+            if !self.exited.load(Ordering::Acquire) {
+                let _ = ws.pty_close(*id);
+            }
+            return;
+        }
         if !self.stop_requested.swap(true, Ordering::AcqRel) {
-            self.group.kill();
-            let _ = self.events.send(JobEvent::Stop);
+            if let Some(group) = &self.group {
+                group.kill();
+            }
+            if let Some(events) = &self.events {
+                let _ = events.send(JobEvent::Stop);
+            }
         }
     }
 
@@ -127,6 +140,11 @@ pub fn spawn(
     let trimmed = command.trim().to_string();
     if trimmed.is_empty() {
         return Err("empty command".into());
+    }
+    if workspace.is_ssh() {
+        // Server background work goes through `spawn_background`, which
+        // authorizes the cwd there and opens a PTY on the server.
+        return Err("background processes on a server are not supported yet".into());
     }
     if let Some(ref dir) = cwd {
         if !resolve_path(dir, &workspace).is_dir() {
@@ -167,8 +185,9 @@ pub fn spawn(
         command: trimmed,
         cwd,
         started_at_ms,
-        group: Arc::clone(&group),
-        events: events.clone(),
+        group: Some(Arc::clone(&group)),
+        events: Some(events.clone()),
+        server: None,
         stop_requested: AtomicBool::new(false),
         buffer: Arc::new(Mutex::new(BoundedRingBuffer::new(RING_CAP))),
         exited: AtomicBool::new(false),
@@ -237,6 +256,125 @@ pub fn spawn(
 
     Ok(proc)
 }
+
+/// A background process on a server: `sh -c` in a terminal of its own,
+/// started in `cwd` (already authorized). Its output is the terminal's,
+/// with line ends turned back to `\n`; a dropped connection ends it.
+pub fn spawn_on_server(
+    command: String,
+    cwd: String,
+    ws: Arc<RemoteWorkspace>,
+) -> Result<Arc<BackgroundProc>, String> {
+    let trimmed = command.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("empty command".into());
+    }
+    let (id, _program, events) = ws
+        .pty_open(PtySpec {
+            cwd: Some(cwd.clone()),
+            cols: 200,
+            rows: 50,
+            command: Some(vec!["sh".into(), "-c".into(), trimmed.clone()]),
+            env: vec![
+                ("TERM".into(), "dumb".into()),
+                ("NO_COLOR".into(), "1".into()),
+            ],
+            blocks: false,
+        })
+        .map_err(|e| e.to_string())?;
+    let started_at_ms = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let proc = Arc::new(BackgroundProc {
+        command: trimmed,
+        cwd: Some(cwd),
+        started_at_ms,
+        group: None,
+        events: None,
+        server: Some((ws.clone(), id)),
+        stop_requested: AtomicBool::new(false),
+        buffer: Arc::new(Mutex::new(BoundedRingBuffer::new(RING_CAP))),
+        exited: AtomicBool::new(false),
+        exit_code: AtomicI32::new(0),
+        exit_unknown: AtomicBool::new(false),
+    });
+    let proc_ref = proc.clone();
+    let pumped = spawn_thread("terax-bg-server", move || {
+        let mut lines = LineEnds::default();
+        for event in events {
+            match event {
+                PtyEvent::Data(bytes) => {
+                    let _ = ws.pty_credit(id, bytes.len() as u64);
+                    if contains(&bytes, CURSOR_QUERY) {
+                        let _ = ws.pty_write(id, b"\x1b[1;1R");
+                    }
+                    let text = lines.feed(&bytes);
+                    proc_ref.buffer.lock().unwrap().push(&text);
+                }
+                PtyEvent::Exit { code, reason } => {
+                    match code {
+                        Some(code) => proc_ref.exit_code.store(code as i32, Ordering::Release),
+                        None => {
+                            if let Some(reason) = reason {
+                                let note = format!("\n[{reason}]\n");
+                                proc_ref.buffer.lock().unwrap().push(note.as_bytes());
+                            }
+                            proc_ref.exit_unknown.store(true, Ordering::Release);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        proc_ref.exited.store(true, Ordering::Release);
+    });
+    if let Err(error) = pumped {
+        proc.kill();
+        return Err(error);
+    }
+    Ok(proc)
+}
+
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// A terminal's `\r\n` as `\n`, across chunk boundaries; the cursor query
+/// is dropped.
+#[derive(Default)]
+struct LineEnds {
+    pending_cr: bool,
+}
+
+impl LineEnds {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() + 1);
+        if std::mem::take(&mut self.pending_cr) && bytes.first() != Some(&b'\n') {
+            out.push(b'\r');
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(CURSOR_QUERY) {
+                i += CURSOR_QUERY.len();
+                continue;
+            }
+            match bytes[i] {
+                b'\r' if i + 1 == bytes.len() => self.pending_cr = true,
+                b'\r' if bytes[i + 1] == b'\n' => {}
+                byte => out.push(byte),
+            }
+            i += 1;
+        }
+        out
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "tests/line_ends.rs"]
+mod line_ends_tests;
 
 #[cfg(all(test, unix))]
 #[path = "tests/background.rs"]

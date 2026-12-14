@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
+use terax_control_protocol::askpass::{ENV_ASKPASS};
 use terax_control_protocol::{
     ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest, FrontendResponse,
     OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_HOOK, METHOD_IDENTIFY,
@@ -39,6 +41,12 @@ struct RuntimeInfo {
 
 const RECENT_HOOK_IDS: usize = 4096;
 
+/// One `ssh` process allowed to ask its questions, and those it is asking.
+struct AskpassEntry {
+    host: String,
+    pending: HashSet<String>,
+}
+
 struct PaneCredential {
     token: String,
     pty_id: u32,
@@ -56,6 +64,8 @@ struct ControlCore {
     panes: Mutex<HashMap<u32, Vec<PaneCredential>>>,
     starting: Mutex<HashSet<String>>,
     started: Condvar,
+    /// By token; see `AskpassGrant`.
+    askpass: Mutex<HashMap<String, AskpassEntry>>,
 }
 
 #[derive(Clone)]
@@ -73,6 +83,7 @@ impl Default for ControlState {
             panes: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
             started: Condvar::new(),
+            askpass: Mutex::new(HashMap::new()),
         }))
     }
 }
@@ -103,7 +114,76 @@ impl Drop for PendingShell {
     }
 }
 
+/// Lets one `ssh` process ask its questions (passwords, host keys) in Terax,
+/// with a token of its own that is good for nothing else. Dropping the
+/// grant, when the connection attempt ends, revokes the token and gives up
+/// any question still open.
+pub struct AskpassGrant {
+    state: ControlState,
+    token: String,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl AskpassGrant {
+    /// The environment for `ssh`: `terax-cli` as its askpass program, used
+    /// even without a terminal (OpenSSH 8.4+).
+    pub fn env(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+}
+
+impl Drop for AskpassGrant {
+    fn drop(&mut self) {
+        let entry = self
+            .state
+            .0
+            .askpass
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.token);
+        if let Some(entry) = entry {
+            let mut pending = self.state.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+            for id in entry.pending {
+                pending.remove(&id);
+            }
+        }
+    }
+}
+
 impl ControlState {
+    /// `None` when there is no control server or no bundled CLI to answer.
+    pub fn askpass_grant(&self, host: &str) -> Option<AskpassGrant> {
+        if self.0.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let runtime = self.0.runtime.get()?;
+        let cli = runtime.cli_path.clone()?;
+        let token = generate_token().ok()?;
+        self.0
+            .askpass
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                token.clone(),
+                AskpassEntry {
+                    host: host.to_string(),
+                    pending: HashSet::new(),
+                },
+            );
+        let env = vec![
+            ("SSH_ASKPASS".into(), cli.into_os_string()),
+            ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
+            (ENV_ASKPASS.into(), "1".into()),
+            ("TERAX_CONTROL_ADDR".into(), runtime.address.clone().into()),
+            ("TERAX_CONTROL_TOKEN".into(), token.clone().into()),
+        ];
+        Some(AskpassGrant {
+            state: self.clone(),
+            token,
+            env,
+        })
+    }
+
     pub fn shell_env(&self, pane_id: u32) -> Option<ShellControlEnv> {
         if self.0.shutting_down.load(Ordering::Acquire) {
             return None;

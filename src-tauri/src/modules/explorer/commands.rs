@@ -8,9 +8,10 @@ use crate::modules::fs::clipboard::fs_clipboard_paths;
 use crate::modules::fs::copy::{copy_to_directory, CopyFailure, CopyResult, MAX_COPY_SOURCES};
 use crate::modules::fs::index::FileIndexState;
 use crate::modules::fs::mutate::{
-    authorize_mutation_entry, create_dir, create_file, fs_move_impl, note_changed,
-    resolve_authorized_root, FsDeleteBatchResult, FsMoveResult,
+    authorize_mutation_entry_path, create_dir_path, create_file_path, fs_move_impl_path,
+    note_changed, resolve_authorized_root, FsDeleteBatchResult, FsMoveResult,
 };
+use crate::modules::workspace::backend_for;
 
 /// Returns this page's stable Explorer ID for a space and workspace root.
 #[tauri::command]
@@ -30,6 +31,11 @@ pub async fn explorer_open(
     let owner = webview.label().to_owned();
     fs::blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            // SSH roots never feed local resolve_path/std::fs; the remote
+            // backend helper (backend_for) owns them. Reconciled per P2-A.
+            return Err("SSH explorer roots are served by the remote backend, not the local filesystem".into());
+        }
         let display = if cfg!(windows) && !workspace.is_wsl() {
             root.replace('\\', "/")
         } else {
@@ -48,11 +54,17 @@ pub async fn explorer_open(
         } else {
             display
         };
-        let canonical =
-            resolve_authorized_root(&display, &workspace, &app.state::<WorkspaceRegistry>())?;
-        if !canonical.is_dir() {
-            return Err("explorer root must be a directory".into());
+        let ws = backend_for(&workspace);
+        let canonical_str =
+            resolve_authorized_root(&*ws, &display, &app.state::<WorkspaceRegistry>())?;
+        {
+            use terax_workspace_core::workspace::Workspace as _;
+            let meta = ws.symlink_metadata(&canonical_str).map_err(|e| e.to_string())?;
+            if meta.kind != terax_workspace_core::workspace::EntryKind::Dir {
+                return Err("explorer root must be a directory".into());
+            }
         }
+        let canonical = PathBuf::from(&canonical_str);
         let state = app.state::<ExplorerState>();
         let stream = app.state::<StateStream>();
         let root = stream
@@ -131,7 +143,7 @@ impl Root {
         if !registry.is_authorized(&self.canonical) {
             return Err("explorer root is no longer authorized".into());
         }
-        authorize_mutation_entry(&resolved, &self.canonical)?;
+        authorize_mutation_entry_path(&resolved, &self.canonical)?;
         Ok(resolved)
     }
 }
@@ -243,10 +255,10 @@ pub async fn explorer_create(
         let actual_parent = root.parent(&path);
         let (ancestor, result) = if directory {
             let ancestor = create_ancestor(&root, &actual_parent)?;
-            (ancestor, create_dir(&resolved))
+            (ancestor, create_dir_path(&resolved))
         } else {
             root.check_mutation(&app, &path)?;
-            (actual_parent.clone(), create_file(&resolved))
+            (actual_parent.clone(), create_file_path(&resolved))
         };
         // Recursive creation can add intermediate entries even when a later step fails.
         note_changed(&app.state::<FileIndexState>(), &resolved);
@@ -381,7 +393,7 @@ fn move_entry(
 ) -> Result<FsMoveResult, String> {
     let source = root.check_mutation(app, from)?;
     let destination = root.check_mutation(app, to)?;
-    let moved = fs_move_impl(from, to, &root.canonical, expected, &root.workspace)?;
+    let moved = fs_move_impl_path(&source, &destination, &root.canonical, expected, &root.workspace)?;
     if moved == FsMoveResult::Moved {
         let index = app.state::<FileIndexState>();
         note_changed(&index, &source);
@@ -441,7 +453,7 @@ fn plan_trash(root: &Root, mut paths: Vec<String>) -> Vec<String> {
         .into_iter()
         .map(|path| {
             let info = root.check_path(&path).ok().and_then(|resolved| {
-                authorize_mutation_entry(&resolved, &root.canonical).ok()?;
+                authorize_mutation_entry_path(&resolved, &root.canonical).ok()?;
                 let metadata = resolved.symlink_metadata().ok()?;
                 let entry = resolved
                     .parent()?

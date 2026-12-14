@@ -9,10 +9,12 @@ pub mod index;
 mod local_file;
 pub mod mutate;
 pub mod project_memory;
-mod read_policy;
+pub mod read_policy;
+pub use read_policy::{readable_in, readable_in_workspace};
 pub mod search;
 pub mod supersede;
 pub mod tree;
+pub mod upload_path;
 pub mod watch;
 
 use std::{path::Path, sync::Mutex};

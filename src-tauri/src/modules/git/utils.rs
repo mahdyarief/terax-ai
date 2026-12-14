@@ -2,7 +2,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::modules::git::errors::{GitError, Result};
-use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Clone, Debug)]
 pub struct ResolvedGitDirectory {
@@ -73,6 +74,13 @@ pub fn canonical_dir(
     path: &str,
     workspace: &WorkspaceEnv,
 ) -> Result<ResolvedGitDirectory> {
+    if workspace.is_ssh() {
+        let ws = backend_for(workspace);
+        let meta = ws.metadata(path).map_err(GitError::Io)?;
+        if meta.kind != terax_workspace_core::workspace::EntryKind::Dir { return Err(GitError::NotADirectory(path.to_string())); }
+        let git_path = ws.canonicalize(path).map_err(GitError::Io)?;
+        return Ok(ResolvedGitDirectory { workspace: workspace.clone(), git_path: git_path.clone(), local_path: PathBuf::from(git_path) });
+    }
     let candidate = resolve_path(path, workspace);
     if !candidate.is_dir() {
         return Err(GitError::NotADirectory(path.to_string()));
@@ -98,6 +106,10 @@ pub fn authorized_repo_root(
     workspace: &WorkspaceEnv,
 ) -> Result<ResolvedGitDirectory> {
     let canonical = canonical_dir(registry, path, workspace)?;
+    if workspace.is_ssh() {
+        if !registry.covers(workspace, &canonical.git_path) { return Err(GitError::PathOutsideWorkspace(canonical.local_path.clone())); }
+        return Ok(canonical);
+    }
     if !registry.is_authorized(&canonical.local_path) {
         return Err(GitError::PathOutsideWorkspace(canonical.local_path.clone()));
     }

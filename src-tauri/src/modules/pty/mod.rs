@@ -17,9 +17,9 @@ mod queue;
 mod reconcile;
 pub(crate) mod reconcile_app;
 mod remote;
-mod session;
+pub(crate) mod session;
 pub(crate) mod shell_init;
-mod terminal_colors;
+pub(crate) mod terminal_colors;
 #[cfg(unix)]
 mod unix_reader;
 mod view;
@@ -278,6 +278,8 @@ impl PtyState {
     /// Native window occlusion or system sleep: every terminal of the window
     /// drops to the occluded cadence without a frontend round trip.
     // -- reconcile_app adapters (owned file, exclusive paths) ----------
+    pub(crate) fn session_handle(&self, id: u32) -> Option<Arc<session::Session>> { self.sessions.read().unwrap().get(&id).cloned().filter(|s| !s.is_finished()) }
+    pub(crate) fn pty_ids(&self) -> Vec<u32> { self.sessions.read().unwrap().keys().copied().collect() }
     pub(crate) fn reconcile_flight(&self, stamp: &reconcile::Stamp) -> bool {
         self.reconcile.flight_key("local", stamp)
     }
@@ -523,6 +525,7 @@ pub async fn pty_open(
 // serialization of every keystroke on both sides of the IPC boundary.
 #[tauri::command]
 pub async fn pty_write(
+    webview: tauri::Webview,
     state: tauri::State<'_, PtyState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
@@ -545,6 +548,12 @@ pub async fn pty_write(
             log::warn!("pty_write: unknown id={id}");
             "no session".to_string()
         })?;
+    if session.owner.as_ref() != webview.label() {
+        return Err("session belongs to another document".into());
+    }
+    if state.views.view_count(id) > 0 && !state.views.has_view(webview.label(), id) {
+        return Err("detached view cannot send input".into());
+    }
     // One ordered queue per session feeds a dedicated writer thread: no task
     // spawn or lock per keystroke, and the result is the real pipe write's.
     session.write(bytes.clone()).await.map_err(|e| {
@@ -556,6 +565,7 @@ pub async fn pty_write(
 #[tauri::command]
 #[specta::specta]
 pub async fn pty_resize(
+    webview: tauri::Webview,
     state: tauri::State<'_, PtyState>,
     id: u32,
     cols: u16,
@@ -569,10 +579,10 @@ pub async fn pty_resize(
         .unwrap()
         .get(&id)
         .cloned()
-        .ok_or_else(|| {
-            log::warn!("pty_resize: unknown id={id}");
-            "no session".to_string()
-        })?;
+        .ok_or_else(|| "no session".to_string())?;
+    if session.owner.as_ref() != webview.label() {
+        return Err("session belongs to another document".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         session
             .resize(PtySize {
@@ -1003,13 +1013,18 @@ pub fn pty_stop(
             None
         }
     };
+    let had_local = state.sessions.read().unwrap().contains_key(&target.pty_id);
     if let Some(session) = session {
         state
             .hub
             .submit(hub::Command::Unregister { id: target.pty_id });
         reap(target.pty_id, session, "stop");
+    } else if had_local {
+        return Err(reconcile::LifecycleError::forbidden(
+            "session belongs to another document; not stopped",
+        ));
     }
-    // Record exit so a second explicit stop is a matching no-op.
+    // Record exit only on confirmed removal (or non-local verified target).
     let _ = state.reconcile.record_target(reconcile::OwnerRecord {
         target: target.clone(),
         generation,
@@ -1050,16 +1065,25 @@ pub async fn pty_open_view(
     state: tauri::State<'_, PtyState>,
     request: OpenViewRequest,
 ) -> Result<AttachmentDto, reconcile::LifecycleError> {
-    // Wave 1 staging: record identity, spawn via the legacy in-process
-    // path (fresh transient panes only), then attach as a view. The
-    // stamp check against A's snapshot lands with the Wave 2 adapter;
-    // until then a quarantined/owned pane is refused, never respawned.
-    let pane_id_u32: u32 = request
-        .pane
-        .pane_id
-        .as_str()
-        .parse()
-        .map_err(|_| reconcile::LifecycleError::invalid("pane id is not a runtime id"))?;
+    use tauri::Manager as _;
+    let app = webview.app_handle().clone();
+    // Fix3: resolve PaneKey through WorkspaceService::pane_snapshot.
+    // Never parse pane_1 durable IDs as runtime u32.
+    let (stamp, projections) = app
+        .state::<crate::modules::workspace_state::WorkspaceService>()
+        .pane_snapshot()?;
+    if request.base != stamp {
+        return Err(reconcile::LifecycleError::conflict(stamp.clone()));
+    }
+    let proj = projections
+        .iter()
+        .find(|pr| pr.pane == request.pane)
+        .ok_or_else(|| reconcile::LifecycleError::invalid("unknown pane"))?;
+    if proj.status != reconcile::PaneStatus::New {
+        return Err(reconcile::LifecycleError::disconnected(
+            "pane is not new; reconcile or attach first",
+        ));
+    }
     if state.reconcile.owner(&request.pane).is_some()
         || state.reconcile.is_quarantined(&request.pane)
     {
@@ -1067,27 +1091,7 @@ pub async fn pty_open_view(
             "pane already has an owner; reconcile first",
         ));
     }
-    let id = hosted_ids::next_local_id(&state.next_id)
-        .map_err(|e| reconcile::LifecycleError::io(e.to_string()))?;
-    let stamp = request.base.clone();
-    stamp.parse_rev()?;
-    let record = reconcile::OwnerRecord {
-        target: reconcile::Target {
-            pane: request.pane.clone(),
-            host_id: reconcile::HostId("local".into()),
-            session_id: reconcile::SessionId(format!("sess-{id}")),
-            pty_instance: reconcile::PtyInstanceId(format!("local-{id}")),
-            pty_id: id,
-        },
-        generation: 0,
-        exited: false,
-    };
-    // Record identity before acknowledgement; quarantine on failure.
-    state.reconcile.record_target(record.clone())?;
-    let _ = pane_id_u32;
-    // Spawn the fresh local shell through the existing in-process path.
-    // Identity is already recorded; on spawn failure quarantine the pane
-    // so it can never be guessed or respawned by reconcile.
+    let (leaf_id, tab_id) = (proj.leaf_id, proj.tab_id);
     let spawned = pty_open(
         webview.clone(),
         request.cols,
@@ -1096,38 +1100,41 @@ pub async fn pty_open_view(
         request.workspace.clone(),
         request.blocks,
         request.shell.clone(),
-        Some(PtyPane::Leaf(pane_id_u32)),
+        Some(PtyPane::InTab { leaf_id, tab_id }),
         request.presentation.clone(),
         request.colors.clone(),
     )
     .await;
     let spawned_id = match spawned {
-        Ok(spawned_id) => spawned_id,
+        Ok(v) => v,
         Err(error) => {
             state.reconcile.quarantine(&request.pane);
             return Err(reconcile::LifecycleError::io(error));
         }
     };
-    if spawned_id != id {
-        // pty_open allocated its own id; keep the recorded target exact by
-        // re-recording under the spawned id before acknowledgement.
-        let rebound = reconcile::OwnerRecord {
-            target: reconcile::Target {
-                pty_id: spawned_id,
-                ..record.target.clone()
-            },
-            generation: 0,
-            exited: false,
-        };
-        state.reconcile.record_target(rebound.clone())?;
-        let transport = hosted_unsupported::UnsupportedHosted::default();
-        let view_id = state.views.attach(&transport, spawned_id, webview.label(), 0);
-        return Ok(AttachmentDto { target: rebound.target, view_id });
+    let target = reconcile::Target {
+        pane: request.pane.clone(),
+        host_id: reconcile::HostId("local".into()),
+        session_id: reconcile::SessionId(format!("sess-{spawned_id}")),
+        pty_instance: reconcile::PtyInstanceId(format!("local-{spawned_id}")),
+        pty_id: spawned_id,
+    };
+    // Record in WorkspaceService before replying; on failure quarantine, no duplicate spawn.
+    let fresh = app
+        .state::<crate::modules::workspace_state::WorkspaceService>()
+        .record_target(stamp.clone(), target.clone());
+    if let Err(e) = fresh {
+        state.reconcile.quarantine(&request.pane);
+        return Err(e);
     }
+    state.reconcile.record_target(reconcile::OwnerRecord {
+        target: target.clone(),
+        generation: 0,
+        exited: false,
+    })?;
     let transport = hosted_unsupported::UnsupportedHosted::default();
-    let view_id = state.views.attach(&transport, id, webview.label(), 0);
-    Ok(AttachmentDto {
-        target: record.target,
-        view_id,
-    })
+    let view_id = state
+        .views
+        .attach(&transport, spawned_id, webview.label(), 0);
+    Ok(AttachmentDto { target, view_id })
 }

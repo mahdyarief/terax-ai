@@ -249,6 +249,7 @@ fn abandoned_walks_stop_without_caching_a_partial_index() {
 
 fn key(root: &Path) -> IndexKey {
     IndexKey {
+        env: WorkspaceEnv::Local,
         root: root.to_path_buf(),
         show_hidden: false,
         max_depth: None,

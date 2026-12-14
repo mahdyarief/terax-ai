@@ -126,6 +126,10 @@ fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
 /// (Linux paths inside WSL), so they are mapped to the host before being
 /// looked up.
 fn entry_exists(workspace: &WorkspaceEnv, path: &str) -> bool {
+    if workspace.is_ssh() {
+        use terax_workspace_core::workspace::Workspace as _;
+        return crate::modules::workspace::backend_for(workspace).metadata(path).map(|m| m.kind == terax_workspace_core::workspace::EntryKind::Dir).unwrap_or(false);
+    }
     resolve_path(path, workspace).is_dir()
 }
 
@@ -1145,6 +1149,11 @@ fn remove_inner(
 ) -> Result<WorktreeRemoveReport> {
     if workspace.is_wsl() {
         return Err(GitError::Unsupported(WSL_WORKTREES_UNSUPPORTED));
+    }
+    if workspace.is_ssh() {
+        return Err(GitError::Unsupported(
+            "creating and removing worktrees is only supported in local workspaces",
+        ));
     }
     let repo = open_worktree(registry, repo_root, workspace)?;
     let target = PathBuf::from(path);

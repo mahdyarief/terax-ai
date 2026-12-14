@@ -13,7 +13,9 @@ use crate::modules::git::types::{
 use crate::modules::proc::capture::{self, Limits};
 #[cfg(windows)]
 use crate::modules::workspace::validate_wsl_distro_name;
-use crate::modules::workspace::WorkspaceEnv;
+use crate::modules::workspace::{backend_for, WorkspaceEnv};
+use terax_workspace_core::exec::{capture::Limits as WsLimits, ExecSpec};
+use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Clone)]
 enum Availability {
@@ -43,6 +45,7 @@ fn workspace_cache_key(workspace: &WorkspaceEnv) -> String {
     match workspace {
         WorkspaceEnv::Local => "local".into(),
         WorkspaceEnv::Wsl { distro } => format!("wsl:{distro}"),
+        WorkspaceEnv::Ssh { host } => format!("ssh:{host}"),
     }
 }
 
@@ -324,6 +327,13 @@ where
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
     harden_inspection(&mut args);
+    if workspace.is_ssh() {
+        let mut env: Vec<(OsString, OsString)> = [("GIT_TERMINAL_PROMPT","0"),("GIT_ASKPASS",""),("SSH_ASKPASS",""),("GIT_OPTIONAL_LOCKS","0"),("GCM_INTERACTIVE","Never"),("GCM_PROVIDER",""),("LC_ALL","C")].into_iter().map(|(k,v)| (OsString::from(k), OsString::from(v))).collect();
+        env.extend(options.env.iter().cloned());
+        let spec = ExecSpec { program: "git".into(), args: args.clone(), cwd: cwd.filter(|s| !s.is_empty()).map(str::to_string), env, env_remove: inherited_git_env_to_strip(std::env::vars_os().map(|(k,_)| k)), stdin: options.stdin.clone(), timeout: dur, limits: WsLimits { stdout: stdout_cap, stderr: MAX_OUTPUT_BYTES, stop_on_stdout_cap } };
+        let captured = backend_for(workspace).exec(spec).map_err(|e| match e.kind() { std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => GitError::Spawn(e.to_string()), _ => GitError::Io(e) })?;
+        return Ok(GitOutput { stdout: captured.stdout, stderr: captured.stderr, exit_code: captured.exit_code, timed_out: captured.timed_out, truncated: captured.stdout_truncated });
+    }
     let mut cmd = build_git_command(workspace, cwd, &args)?;
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")

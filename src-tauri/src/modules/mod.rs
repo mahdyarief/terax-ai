@@ -33,3 +33,16 @@ pub mod vibrancy;
 pub mod window_presentation;
 pub mod workspace;
 pub(crate) mod workspace_state;
+pub mod live_server;
+pub mod remote;
+pub mod remote_access;
+pub mod remote_agent;
+pub mod sysmon;
+pub(crate) mod web_remote;
+
+#[cfg(test)]
+#[path = "ssh_commands_guard_tests.rs"]
+mod ssh_commands_guard_tests;
+#[cfg(test)]
+#[path = "workspace_guard_tests.rs"]
+mod workspace_guard_tests;

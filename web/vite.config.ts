@@ -68,8 +68,16 @@ export default defineConfig(async () => ({
       input: {
         main: resolve(root, "index.html"),
         settings: resolve(root, "settings.html"),
+        "web-index": resolve(root, "web-index.html"),
+        "remote-relay": resolve(root, "remote-relay.html"),
+        "remote-runtime": resolve(root, "src/web/runtime/main.ts"),
       },
       output: {
+        entryFileNames(chunk: { name?: string }) {
+          return chunk.name === "remote-runtime"
+            ? "remote-runtime.js"
+            : "assets/[name]-[hash].js";
+        },
         chunkFileNames(chunk: { moduleIds: readonly string[] }) {
           return chunk.moduleIds.some((id) =>
             id.endsWith("/ghostty/ghosttySession.ts"),

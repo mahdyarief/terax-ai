@@ -160,9 +160,13 @@ export function useTerminalSessionServices(
 }
 
 function sameEnvironment(first: WorkspaceEnv, second: WorkspaceEnv) {
-  return (
-    first.kind === second.kind &&
-    (first.kind === "local" ||
-      (second.kind === "wsl" && first.distro === second.distro))
-  );
+  if (first.kind !== second.kind) return false;
+  if (first.kind === "local") return true;
+  if (first.kind === "wsl" && second.kind === "wsl") {
+    return first.distro === second.distro;
+  }
+  if (first.kind === "ssh" && second.kind === "ssh") {
+    return first.host === second.host;
+  }
+  return false;
 }

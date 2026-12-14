@@ -22,7 +22,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::blocking;
-use super::index::FileIndexState;
+use super::index::{remote_change_path, FileIndexState};
+use crate::modules::remote::registry;
+use crate::modules::remote::watch::{Deliver, RemoteWatches};
+use terax_workspace_core::env::SshHost;
 use super::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 use plan::{Batch, DirSet, FileStamp, ListingSnapshot, ListingStamp, Pending, WatchSet};
@@ -286,6 +289,9 @@ pub(crate) fn prepare_dirs(
     workspace: &WorkspaceEnv,
     paths: Vec<String>,
 ) -> Vec<PathBuf> {
+    if workspace.is_ssh() {
+        return Vec::new();
+    }
     paths
         .into_iter()
         .filter_map(|raw| {
@@ -311,6 +317,33 @@ fn canonical_file(workspace: &WorkspaceEnv, raw: &str) -> Option<(String, String
     let parent = std::fs::canonicalize(resolved.parent()?).ok()?;
     let file = parent.join(name);
     Some((to_canon(&parent), to_canon(&file), file))
+}
+
+/// Where a server's `Changed` pushes go: the file index, source control
+/// (`terax:git-changed`) and the frontend, as this machine's changes do.
+pub(crate) fn remote_deliver(app: &AppHandle) -> Deliver {
+    let app = app.clone();
+    Arc::new(move |host: &SshHost, paths: Vec<String>| {
+        if let Some(index) = app.try_state::<FileIndexState>() {
+            for path in &paths {
+                index.note_change(&remote_change_path(host, path));
+            }
+        }
+        crate::modules::git::watch::remote_changed(&app, host, &paths);
+        let _ = app.emit("fs:changed", ChangedPayload { paths });
+    })
+}
+
+/// `fs_watch_add` / `fs_watch_remove` on a server: counted here, the whole
+/// set sent to the agent when it changed. Not connected: sent on ready.
+fn remote_watch(app: &AppHandle, host: &SshHost, add: bool, dirs: &[String], files: &[String]) {
+    let watches = app.state::<RemoteWatches>();
+    let set = if add { watches.add(host, dirs, files) } else { watches.remove(host, dirs, files) };
+    let Some(set) = set else { return };
+    let ws = registry::global().and_then(|r| r.workspace(host));
+    if let Err(error) = crate::modules::remote::watch::push(ws, set) {
+        log::warn!("watching on {}: {error}", host.as_str());
+    }
 }
 
 impl FsWatchState {
@@ -453,6 +486,11 @@ pub async fn fs_watch_add(
 ) -> Result<(), String> {
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        if let WorkspaceEnv::Ssh { host } = &workspace {
+            let files = files.clone().unwrap_or_default();
+            remote_watch(&app, host, true, &paths, &files);
+            return Ok(());
+        }
         let dirs = prepare_dirs(&app.state::<WorkspaceRegistry>(), &workspace, paths);
         let files: Vec<_> = files
             .unwrap_or_default()
@@ -490,6 +528,11 @@ pub async fn fs_watch_remove(
 ) -> Result<(), String> {
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        if let WorkspaceEnv::Ssh { host } = &workspace {
+            let files = files.clone().unwrap_or_default();
+            remote_watch(&app, host, false, &paths, &files);
+            return Ok(());
+        }
         // A removed/renamed dir no longer canonicalizes; fall back so the
         // refcount entry is still released.
         let dirs: Vec<String> = paths

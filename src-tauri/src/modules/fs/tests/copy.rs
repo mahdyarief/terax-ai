@@ -28,6 +28,7 @@ fn copying_invalidates_search_without_a_directory_watcher() {
     registry.authorize(dest.path()).unwrap();
     let index = FileIndexState::default();
     let key = super::super::index::IndexKey {
+        env: crate::modules::workspace::WorkspaceEnv::Local,
         root: std::fs::canonicalize(dest.path()).unwrap(),
         show_hidden: false,
         max_depth: None,

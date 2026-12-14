@@ -52,6 +52,23 @@ pub struct TransportCounters {
     pub spawn: u64,
 }
 
+/// Production transport contract (Phase 2, integrator brief): every
+/// method returns `std::io::Result`, wire ids/cursors are `u64`, events
+/// arrive on `std::sync::mpsc::Receiver<client::PtyEvent>`. Implemented
+/// by `hosted::HostedTransport` and `remote::RemoteTransport`; local
+/// in-process sessions are adapted separately. Blocking IO must be
+/// invoked off the UI thread outside state locks.
+pub trait Transport: Send + Sync {
+    fn list(&self) -> std::io::Result<Vec<terax_remote_protocol::message::PtyInfo>>;
+    fn open(&self, spec: terax_remote_protocol::message::PtySpec) -> std::io::Result<(u64, String, std::sync::mpsc::Receiver<terax_remote_protocol::client::PtyEvent>)>;
+    fn attach(&self, id: u64, after_seq: u64) -> std::io::Result<(terax_remote_protocol::message::PtySnapshot, std::sync::mpsc::Receiver<terax_remote_protocol::client::PtyEvent>)>;
+    fn write(&self, id: u64, bytes: &[u8]) -> std::io::Result<()>;
+    fn resize(&self, id: u64, cols: u16, rows: u16) -> std::io::Result<()>;
+    fn credit(&self, id: u64, bytes: u64) -> std::io::Result<()>;
+    fn detach(&self, id: u64) -> std::io::Result<()>;
+    fn stop(&self, id: u64) -> std::io::Result<()>;
+}
+
 /// Fake-transport surface the view layer talks to in tests and Wave 1.
 /// The real hosted/remote transports implement the same trait in
 /// `hosted.rs` / `remote.rs`; local sessions answer from their queue.
@@ -234,6 +251,13 @@ impl ViewRegistry {
         }
     }
 
+    pub fn has_view(&self, document: &str, pty_id: u32) -> bool {
+        self.by_id
+            .lock()
+            .unwrap()
+            .values()
+            .any(|(t, v)| *t == pty_id && v.document == document)
+    }
     pub fn view_count(&self, pty_id: u32) -> usize {
         self.views.lock().unwrap().get(&pty_id).map_or(0, Vec::len)
     }

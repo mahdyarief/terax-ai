@@ -264,6 +264,7 @@ pub enum Call {
 
 /// What `BrowseDirs` returns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Browse {
     pub path: String,
     /// Sorted; links to directories included, hidden ones too.

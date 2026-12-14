@@ -1,0 +1,76 @@
+import { render } from "@solidjs/web";
+import { createEffect, createSignal, Show } from "solid-js";
+import { fetchDevice, type Device } from "./api";
+import { PairingScreen } from "./PairingScreen";
+import RemoteApp from "./RemoteApp";
+
+type Phase = "loading" | "pair" | "monitor" | "error";
+
+function Root() {
+  const [phase, setPhase] = createSignal<Phase>("loading");
+  const [device, setDevice] = createSignal<Device | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const boot = async () => {
+    setPhase("loading");
+    setError(null);
+    try {
+      const me = await fetchDevice();
+      if (me) {
+        setDevice(me);
+        setPhase("monitor");
+      } else {
+        setPhase("pair");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setPhase("error");
+    }
+  };
+
+  void boot();
+
+  // A 401 from the tab feed reloads the page; boot then lands on pairing.
+  createEffect(() => [phase(), device()] as const, ([p, d]) => {
+    if (p === "monitor" && !d) setPhase("pair");
+  });
+
+  return (
+    <Show
+      when={phase() === "monitor" && device()}
+      fallback={
+        <Show
+          when={phase() === "pair"}
+          fallback={
+            <Show
+              when={phase() === "error"}
+              fallback={<p class="p-6 text-sm text-muted-foreground">Connecting to Terax…</p>}
+            >
+              <main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col items-center justify-center gap-3 p-4">
+                <p role="alert" class="text-sm text-destructive">{error()}</p>
+                <button type="button" onClick={() => void boot()} class="rounded bg-primary px-4 py-2 text-sm text-primary-foreground">
+                  Retry
+                </button>
+                <p class="text-res-xs text-muted-foreground">Disconnect and try again: reload the page.</p>
+              </main>
+            </Show>
+          }
+        >
+          <PairingScreen
+            onPaired={(next) => {
+              setDevice(next);
+              setPhase("monitor");
+            }}
+          />
+        </Show>
+      }
+    >
+      <RemoteApp device={device()!} />
+    </Show>
+  );
+}
+
+const root = document.getElementById("root");
+if (root) {
+  render(() => <Root />, root);
+}

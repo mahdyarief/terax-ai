@@ -95,6 +95,44 @@ export const commands = {
 	ptyShellName: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_shell_name", undefined, options),
 	ptySessionShell: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_session_shell", { id }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
+	remoteConnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_connect", { host }, options),
+	remoteDisconnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_disconnect", { host }, options),
+	remoteState: (options?: InvokeOptions) => __TAURI_INVOKE<Snapshot[]>("remote_state", undefined, options),
+	remoteLog: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("remote_log", { host }, options),
+	/**  Host names from the user's `~/.ssh/config`, for the picker. */
+	remoteSshHosts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("remote_ssh_hosts", undefined, options),
+	/**  The server user's home directory, where the folder picker starts. */
+	remoteHome: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("remote_home", { host }, options),
+	/**
+	 *  A server directory's canonical path and its subdirectories, for the
+	 *  folder picker (names only; allowed before the folder is authorized).
+	 */
+	remoteBrowseDirs: (host: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<Browse>("remote_browse_dirs", { host, path }, options),
+	liveServerList: (options?: InvokeOptions) => __TAURI_INVOKE<LiveServerInfo[]>("live_server_list", undefined, options),
+	liveServerStop: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("live_server_stop", { id }, options),
+	/**
+	 *  Serves `path` (a folder, or the folder of a file) and returns the server.
+	 *  A folder already served in the same way is returned as it is.
+	 */
+	liveServerStart: (path: string, workspace: WorkspaceEnv | null, lan: boolean | null, basePort: number | null, options?: InvokeOptions) => __TAURI_INVOKE<LiveServerInfo>("live_server_start", { path, workspace, lan, basePort }, options),
+	/**
+	 *  The size of one folder on the host, for the status bar card. It walks the
+	 *  whole tree, so it runs on a blocking worker and gives up after
+	 *  `FOLDER_WALK_LIMIT` with what it has.
+	 */
+	sysFolderSize: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<FolderSize>("sys_folder_size", { path }, options),
+	/**
+	 *  One reading of the host's resources. It walks every process, so it runs
+	 *  on a blocking worker, never on the main thread a sync command would use.
+	 */
+	sysResourceUsage: (options?: InvokeOptions) => __TAURI_INVOKE<ResourceUsage_Serialize>("sys_resource_usage", undefined, options),
+	/**
+	 *  Turns remote access on. The listener only binds where the chosen policy
+	 *  allows; binding every interface over plain HTTP needs `allowPlainLan`.
+	 */
+	remoteAccessStart: (bind: RemoteBind, port: number | null, allowPlainLan: boolean | null, https: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<RemoteAccessInfo_Serialize>("remote_access_start", { bind, port, allowPlainLan, https }, options),
+	remoteAccessStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("remote_access_stop", undefined, options),
+	remoteAccessStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteAccessInfo_Serialize>("remote_access_status", undefined, options),
 	/**
 	 *  Lists immediate subdirectories of `path`. Kept for the CwdBreadcrumb.
 	 *
@@ -126,8 +164,7 @@ export const commands = {
 	fsCreateFile: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_create_file", { path, workspace }, options),
 	/**
 	 *  Creates a new directory. Fails if the directory already exists.
-	 *  Parents are created as needed — matches the common "new folder" UX
-	 *  where typing "a/b/c" creates the full chain.
+	 *  Parents are created as needed.
 	 */
 	fsCreateDir: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_create_dir", { path, workspace }, options),
 	/**  Renames (or moves) a path. Refuses to overwrite an existing target. */
@@ -589,6 +626,13 @@ export type BranchCreated = {
 	commit: string,
 };
 
+/**  What `BrowseDirs` returns. */
+export type Browse = {
+	path: string,
+	/**  Sorted; links to directories included, hidden ones too. */
+	dirs: string[],
+};
+
 export type BufferPoint = {
 	line: number,
 	column: number,
@@ -999,6 +1043,16 @@ export type DiscardEntry = {
 	untracked: boolean,
 };
 
+export type DiskInfo = {
+	/**  Where it is mounted: `/`, `/home`, `C:\`. */
+	mountPoint: string,
+	/**  The device or volume label: `/dev/sda2`, `Local Disk`. */
+	name: string,
+	usedBytes: number,
+	totalBytes: number,
+	removable: boolean,
+};
+
 export type DiskUsage = {
 	bytes: number,
 	entries: number,
@@ -1064,6 +1118,17 @@ export type FileTarget_Serialize = {
 	query: string,
 	line: number | null,
 	column: number | null,
+};
+
+export type FolderSize = {
+	/**  The files' sizes added up (their length, not blocks on disk). */
+	bytes: number,
+	files: number,
+	folders: number,
+	/**  False when the walk ran out of time: the figures are a lower bound. */
+	complete: boolean,
+	/**  Entries that could not be read (permissions); they count as nothing. */
+	unreadable: number,
 };
 
 export type FrontendResponse = FrontendResponse_Serialize | FrontendResponse_Deserialize;
@@ -1599,6 +1664,22 @@ export type LineKind = "context" | "add" | "remove";
 export type ListFilesResult = {
 	files: string[],
 	truncated: boolean,
+};
+
+export type LiveServerInfo = {
+	id: number,
+	/**  The served folder, canonical, in its workspace's spelling. */
+	root: string,
+	port: number,
+	/**  `http://localhost:<port>/`. */
+	url: string,
+	/**  The addresses other devices use, when shared on the local network. */
+	lanUrls: string[],
+	/**
+	 *  Whether changes made outside Terax reload the page too (a folder on
+	 *  this machine). Saves from the Terax editor always do.
+	 */
+	watching: boolean,
 };
 
 export type LoadedContext = LoadedContext_Serialize | LoadedContext_Deserialize;
@@ -2171,6 +2252,44 @@ export type Refusal = {
 
 export type RefusalCode = "unchanged" | "staleHunks" | "wholeFileOnly" | "unsupportedScope" | "invalidSelection" | "patchRejected" | "needsSeparateScopes";
 
+export type RemoteAccessInfo = RemoteAccessInfo_Serialize | RemoteAccessInfo_Deserialize;
+
+export type RemoteAccessInfo_Deserialize = {
+	running: boolean,
+	bind?: RemoteBind | null,
+	port?: number | null,
+	/**  Addresses a browser on another device can open. */
+	urls: string[],
+	/**  Live event streams, across every paired device. */
+	viewers: number,
+	https: boolean,
+	allowPlainLan: boolean,
+};
+
+export type RemoteAccessInfo_Serialize = {
+	running: boolean,
+	bind: RemoteBind | null,
+	port: number | null,
+	/**  Addresses a browser on another device can open. */
+	urls: string[],
+	/**  Live event streams, across every paired device. */
+	viewers: number,
+	https: boolean,
+	allowPlainLan: boolean,
+};
+
+/**  Where a device reaches the server. */
+export type RemoteBind =
+/**  This computer only (127.0.0.1). */
+"loopback" |
+/**
+ *  This machine's Tailscale address (`100.64.0.0/10`), already
+ *  WireGuard-encrypted.
+ */
+"tailscale" |
+/**  Every interface. Plain HTTP on the local network needs its own opt-in. */
+"all";
+
 export type RemoteWebHost = "github" | "gitlab" | "bitbucket";
 
 export type RemoteWebInfo = {
@@ -2193,6 +2312,42 @@ export type RemoveBlocker = "locked" | "dirty" | "unmerged" |
  *  the checks.
  */
 "inconclusive";
+
+export type ResourceUsage = ResourceUsage_Serialize | ResourceUsage_Deserialize;
+
+export type ResourceUsage_Deserialize = {
+	/**  All cores together, 0–100. */
+	cpuPercent: number | null,
+	memUsedBytes: number,
+	memTotalBytes: number,
+	/**  Resident memory of Terax and every process below it. */
+	teraxBytes: number,
+	/**  The one-minute load average; none where the OS has none (Windows). */
+	load1?: number | null,
+	/**  Logical CPUs, so the card can say what 100 % means. */
+	cpuCount: number,
+	/**  The machine's name, so a browser on /app sees which host it reads. */
+	hostName?: string | null,
+	/**  Every real disk, largest mount first; empty where none can be read. */
+	disks: DiskInfo[],
+};
+
+export type ResourceUsage_Serialize = {
+	/**  All cores together, 0–100. */
+	cpuPercent: number | null,
+	memUsedBytes: number,
+	memTotalBytes: number,
+	/**  Resident memory of Terax and every process below it. */
+	teraxBytes: number,
+	/**  The one-minute load average; none where the OS has none (Windows). */
+	load1: number | null,
+	/**  Logical CPUs, so the card can say what 100 % means. */
+	cpuCount: number,
+	/**  The machine's name, so a browser on /app sees which host it reads. */
+	hostName: string | null,
+	/**  Every real disk, largest mount first; empty where none can be read. */
+	disks: DiskInfo[],
+};
 
 export type RestoreRefusal =
 /**
@@ -2771,6 +2926,10 @@ export type Skipped = {
 	reason: string,
 };
 
+export type Snapshot = {
+	host: string,
+} & State;
+
 export type Snippet = {
 	id: string,
 	handle: string,
@@ -2838,6 +2997,13 @@ export type SpaceView_Serialize = {
 
 export type SplitDir = "row" | "col";
 
+/**
+ *  A host as `ssh` takes it: an alias from `~/.ssh/config` or
+ *  `user@host[:port]`. Checked when it is made (and when it is deserialized),
+ *  so it can never be read as an option or split into several arguments.
+ */
+export type SshHost = string;
+
 export type Stamp = {
 	bootId: BootId,
 	/**  Canonical decimal u64 string, starts at "0", never wraps. */
@@ -2871,6 +3037,10 @@ export type StartTurn_Serialize = {
 };
 
 export type StatKind = "file" | "dir" | "symlink";
+
+export type State = { state: "idle" } | { state: "connecting" } | { state: "installing"; bytes: number } | { state: "handshaking" } | { state: "ready" } |
+/**  Waiting to try again after a drop; `retry` counts the attempts so far. */
+{ state: "reconnecting"; retry: number; reason: string } | { state: "failed"; reason: string };
 
 export type StatusConsumers = {
 	panel: boolean,
@@ -3275,7 +3445,12 @@ export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; 
 
 export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
+export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
+/**
+ *  A server reached over SSH. Its paths are the server's: they never map
+ *  to anything on this machine, and only `backend_for` reaches them.
+ */
+{ kind: "ssh"; host: SshHost };
 
 export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
 

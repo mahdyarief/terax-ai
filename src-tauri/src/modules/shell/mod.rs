@@ -16,7 +16,9 @@ use tauri::Manager;
 use crate::modules::proc::capture::{self, Limits};
 #[cfg(windows)]
 use crate::modules::workspace::validate_wsl_distro_name;
-use crate::modules::workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{authorize_spawn_cwd, backend_for, WorkspaceEnv, WorkspaceRegistry};
+use terax_workspace_core::exec::{capture::Limits as WsLimits, ExecSpec};
+use terax_workspace_core::workspace::{EntryKind, Workspace as _};
 
 use background::{BackgroundLogResponse, BackgroundProc, BackgroundProcInfo};
 use session::{SessionRunOutput, ShellSession};
@@ -57,7 +59,7 @@ pub async fn shell_run_command(
     // Authorization canonicalizes the cwd and the run blocks until exit, so
     // both belong on the blocking pool, never on an async worker.
     tauri::async_runtime::spawn_blocking(move || {
-        authorize_spawn_cwd(
+        authorize_cwd(
             &app.state::<WorkspaceRegistry>(),
             cwd.as_deref(),
             &workspace,
@@ -71,6 +73,80 @@ pub async fn shell_run_command(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+
+/// A server folder checked on the server: canonical there, a directory,
+/// covered by the registry for that env.
+pub(crate) fn authorize_server_cwd(
+    registry: &WorkspaceRegistry,
+    cwd: Option<&str>,
+    workspace: &WorkspaceEnv,
+) -> Result<String, String> {
+    let Some(cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("a command on a server needs the folder it runs in".into());
+    };
+    let backend = backend_for(workspace);
+    let canonical = backend
+        .canonicalize(cwd)
+        .map_err(|e| format!("cwd not accessible: {e}"))?;
+    let meta = backend
+        .metadata(&canonical)
+        .map_err(|e| format!("cwd not accessible: {e}"))?;
+    if !matches!(meta.kind, EntryKind::Dir) {
+        return Err(format!("cwd is not a directory: {canonical}"));
+    }
+    if !registry.covers(workspace, &canonical) {
+        return Err(format!(
+            "cwd is outside the authorized workspace: {canonical}"
+        ));
+    }
+    Ok(canonical)
+}
+
+/// `authorize_spawn_cwd`, with a server's folder checked on the server.
+fn authorize_cwd(
+    registry: &WorkspaceRegistry,
+    cwd: Option<&str>,
+    workspace: &WorkspaceEnv,
+) -> Result<(), String> {
+    if workspace.is_ssh() {
+        authorize_server_cwd(registry, cwd, workspace).map(drop)
+    } else {
+        authorize_spawn_cwd(registry, cwd, workspace).map(drop)
+    }
+}
+
+pub(crate) fn run_command_in(
+    registry: &WorkspaceRegistry,
+    command: String,
+    cwd: Option<String>,
+    workspace: WorkspaceEnv,
+    dur: Duration,
+) -> Result<CommandOutput, String> {
+    authorize_cwd(registry, cwd.as_deref(), &workspace)?;
+    run_blocking_inner(command, cwd, workspace, dur, None)
+}
+
+/// `shell_bg_spawn` after its argument checks; on a server the process runs
+/// in a terminal there so its output streams as it would locally.
+pub(crate) fn spawn_background(
+    registry: &WorkspaceRegistry,
+    command: String,
+    cwd: Option<String>,
+    workspace: WorkspaceEnv,
+) -> Result<Arc<BackgroundProc>, String> {
+    if let WorkspaceEnv::Ssh { host } = &workspace {
+        let cwd = authorize_server_cwd(registry, cwd.as_deref(), &workspace)?;
+        let ws = crate::modules::remote::registry::global()
+            .and_then(|r| r.workspace(host))
+            .ok_or_else(|| {
+                crate::modules::remote::registry::not_connected(host).to_string()
+            })?;
+        return background::spawn_on_server(command, cwd, ws);
+    }
+    authorize_spawn_cwd(registry, cwd.as_deref(), &workspace)?;
+    background::spawn(command, cwd, workspace)
 }
 
 pub(crate) fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
@@ -88,6 +164,13 @@ pub(crate) fn run_blocking_inner(
     dur: Duration,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<CommandOutput, String> {
+    if workspace.is_ssh() {
+        if cancelled.is_some_and(|check| check()) { return Err("turn cancelled".into()); }
+        let ws = backend_for(&workspace);
+        let spec = ExecSpec { program: "/bin/sh".into(), args: vec![std::ffi::OsString::from("-c"), std::ffi::OsString::from(command.clone())], cwd: cwd.clone().filter(|s| !s.is_empty()), env: vec![(std::ffi::OsString::from("GIT_TERMINAL_PROMPT"), std::ffi::OsString::from("0"))], env_remove: Vec::new(), stdin: None, timeout: dur, limits: WsLimits { stdout: MAX_OUTPUT_BYTES, stderr: MAX_OUTPUT_BYTES, stop_on_stdout_cap: false } };
+        let out = ws.exec(spec).map_err(|e| { log::warn!("shell_run_command ssh failed: {e}"); e.to_string() })?;
+        return Ok(CommandOutput { stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), exit_code: out.exit_code, timed_out: out.timed_out, truncated: out.stdout_truncated || out.stderr_truncated });
+    }
     let mut cmd = build_oneshot_command(&command, &workspace, cwd.as_deref())?;
     if let (WorkspaceEnv::Local, Some(dir)) = (&workspace, cwd) {
         cmd.current_dir(dir);
@@ -174,6 +257,14 @@ pub async fn shell_session_open(
     // wsl_home spawns wsl.exe on Windows and authorization hits the disk.
     let registry_app = app.clone();
     let (initial, workspace) = tauri::async_runtime::spawn_blocking(move || {
+        if workspace.is_ssh() {
+            let initial = authorize_server_cwd(
+                &registry_app.state::<WorkspaceRegistry>(),
+                cwd.as_deref(),
+                &workspace,
+            )?;
+            return Ok::<_, String>((initial, workspace));
+        }
         authorize_spawn_cwd(
             &registry_app.state::<WorkspaceRegistry>(),
             cwd.as_deref(),
@@ -257,7 +348,7 @@ pub async fn shell_bg_spawn(
 ) -> Result<u32, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     tauri::async_runtime::spawn_blocking(move || {
-        authorize_spawn_cwd(
+        authorize_cwd(
             &app.state::<WorkspaceRegistry>(),
             cwd.as_deref(),
             &workspace,

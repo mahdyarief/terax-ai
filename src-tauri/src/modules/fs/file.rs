@@ -12,7 +12,8 @@ use tempfile::NamedTempFile;
 
 use super::blocking;
 use super::index::FileIndexState;
-use super::mutate::{note_changed, resolve_authorized_root};
+use super::mutate::{authorize_mutation_entry_path, note_changed, note_changed_in, resolve_authorized_root_path};
+use crate::modules::workspace::backend_for;
 use super::read_policy::readable;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
@@ -71,6 +72,9 @@ pub async fn fs_read_file(
 ) -> Result<ReadResult, String> {
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            return read_file_backend(&workspace, &path, force.unwrap_or(false));
+        }
         read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
     })
     .await
@@ -117,6 +121,25 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         }),
         Err(_) => Ok(ReadResult::Binary { size }),
     }
+}
+
+pub(crate) fn read_file_sync_backend(ws: &dyn terax_workspace_core::workspace::Workspace, path: &str, force: bool) -> Result<ReadResult, String> {
+    use terax_workspace_core::workspace::{EntryKind, ReadRequest, Workspace as _};
+    let before = ws.metadata(path).map_err(|e| e.to_string())?;
+    if before.kind != EntryKind::File { return Err("only regular files can be opened in the editor".into()); }
+    let limit = if force { FORCE_MAX_READ_BYTES } else { MAX_READ_BYTES };
+    if before.len > limit { return Ok(ReadResult::TooLarge { size: before.len, limit }); }
+    let read = ws.read(path, ReadRequest { offset: 0, limit }).map_err(|e| e.to_string())?;
+    if read.size > limit { return Ok(ReadResult::TooLarge { size: read.size, limit }); }
+    let bytes = read.bytes; let size = bytes.len() as u64;
+    if size > limit { return Ok(ReadResult::TooLarge { size, limit }); }
+    let sniff_len = bytes.len().min(BINARY_SNIFF_BYTES);
+    if bytes[..sniff_len].contains(&0) { return Ok(ReadResult::Binary { size }); }
+    match String::from_utf8(bytes) { Ok(content) => Ok(ReadResult::Text { content, size, mtime: read.mtime_ms }), Err(_) => Ok(ReadResult::Binary { size }) }
+}
+fn read_file_backend(workspace: &WorkspaceEnv, path: &str, force: bool) -> Result<ReadResult, String> {
+    let ws = backend_for(workspace);
+    read_file_sync_backend(&*ws, path, force)
 }
 
 fn open_regular(path: &Path, before: fs::Metadata) -> io::Result<(fs::File, fs::Metadata)> {
@@ -207,6 +230,12 @@ pub async fn fs_write_file(
     let index = index.inner().clone();
     let (path, mtime) = blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            let ws = backend_for(&workspace);
+            let written = ws.write_atomic(&path, content.as_bytes()).map_err(|e| e.to_string())?;
+            if written.created { note_changed_in(&index, &workspace, &path); }
+            return Ok((path, written.mtime_ms));
+        }
         let target = resolve_path(&path, &workspace);
         let write = || {
             let tmp = stage_write(&target, content.as_bytes())?;
@@ -230,7 +259,7 @@ pub async fn fs_write_file(
     Ok(mtime)
 }
 
-#[derive(Deserialize, Serialize, specta::Type)]
+#[derive(Deserialize, Serialize, specta::Type, PartialEq, Eq)]
 pub struct EditorFileVersion {
     hash: String,
     size: u64,
@@ -268,7 +297,13 @@ pub async fn fs_read_editor_file(
     force: bool,
 ) -> Result<EditorFileRead, String> {
     blocking(move || {
-        let target = resolve_path(&path, &WorkspaceEnv::from_option(workspace));
+        let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            let file = read_file_backend(&workspace, &path, force)?;
+            let version = match &file { ReadResult::Text { content, .. } => Some(content_version(content.as_bytes())), _ => None };
+            return Ok(EditorFileRead { file, version });
+        }
+        let target = resolve_path(&path, &workspace);
         let file = read_file_sync(&target, force)?;
         let version = match &file {
             ReadResult::Text { content, .. } => Some(content_version(content.as_bytes())),
@@ -360,7 +395,21 @@ pub async fn fs_save_editor_file(
 ) -> Result<EditorSaveResult, String> {
     let handle = app.clone();
     let (path, result) = blocking(move || {
-        let target = resolve_path(&path, &WorkspaceEnv::from_option(workspace));
+        let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            let ws = backend_for(&workspace);
+            use terax_workspace_core::workspace::Workspace as _;
+            if let Some(expected) = expected.as_ref() {
+                let cur = read_file_backend(&workspace, &path, false);
+                let matches = matches!(cur, Ok(ReadResult::Text { content, .. }) if content.len() as u64 == expected.size && content_version(content.as_bytes()).hash == expected.hash);
+                if !matches { return Ok((path.clone(), EditorSaveResult::Changed)); }
+            }
+            let written = ws.write_atomic(&path, content.as_bytes()).map_err(|e| e.to_string())?;
+            if written.created { note_changed_in(&handle.state::<FileIndexState>(), &workspace, &path); }
+            let result = EditorSaveResult::Saved { version: content_version(content.as_bytes()), mtime: written.mtime_ms };
+            return Ok((path, result));
+        }
+        let target = resolve_path(&path, &workspace);
         let (result, created) = save_editor_file(&target, content.as_bytes(), expected.as_ref())
             .map_err(|error| error.to_string())?;
         if created {
@@ -393,7 +442,18 @@ pub async fn fs_save_file_as(
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         let registry = app.state::<WorkspaceRegistry>();
-        let root = resolve_authorized_root(&root, &workspace, &registry)?;
+        if workspace.is_ssh() {
+            let ws = backend_for(&workspace);
+            use crate::modules::fs::mutate::{authorize_mutation_entry, resolve_authorized_root};
+            let root_c = resolve_authorized_root(&*ws, &root, &registry)?;
+            authorize_mutation_entry(&*ws, &path, &root_c)?;
+            if ws.metadata(&path).is_ok() { return Err(format!("already exists: {path}")); }
+            ws.create_file(&path).map_err(|e| e.to_string())?;
+            ws.write_atomic(&path, content.as_bytes()).map_err(|e| e.to_string())?;
+            note_changed_in(&app.state::<FileIndexState>(), &workspace, &path);
+            return Ok(());
+        }
+        let root = resolve_authorized_root_path(&root, &workspace, &registry)?;
         let target = resolve_path(&path, &workspace);
         let target = write_new_file(&target, &root, content.as_bytes())?;
         note_changed(&app.state::<FileIndexState>(), &target);
@@ -445,6 +505,15 @@ pub async fn fs_canonicalize(
     validate_link_path(&path, local_only)?;
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
+        // A link the user clicked must be a file on this machine: on every
+        // platform, not only where the local branch below is compiled.
+        if local_only == Some(true) && matches!(workspace, WorkspaceEnv::Ssh { .. }) {
+            return Err(terax_workspace_core::env::not_on_this_machine().to_string());
+        }
+        if workspace.is_ssh() {
+            use terax_workspace_core::workspace::Workspace as _;
+            return backend_for(&workspace).canonicalize(&path).map_err(|e| e.to_string());
+        }
         #[cfg(windows)]
         if local_only == Some(true) {
             let canon =
@@ -539,6 +608,14 @@ fn validate_link_path(path: &str, local_only: Option<bool>) -> Result<(), String
 
 fn stat_path(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
+    if workspace.is_ssh() {
+        use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+        let ws = backend_for(&workspace);
+        let meta = ws.metadata(&path).map_err(|e| e.to_string())?;
+        if meta.kind != EntryKind::File && meta.kind != EntryKind::Dir { return Err("only regular files and directories can be opened".into()); }
+        let kind = if ws.symlink_metadata(&path).is_ok_and(|m| m.kind == EntryKind::Symlink) { StatKind::Symlink } else if meta.kind == EntryKind::Dir { StatKind::Dir } else { StatKind::File };
+        return Ok(FileStat { size: meta.len, mtime: meta.mtime_ms, kind });
+    }
     let p = resolve_path(&path, &workspace);
     let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
     if !meta.is_file() && !meta.is_dir() {

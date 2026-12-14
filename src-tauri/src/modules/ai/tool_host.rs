@@ -2,7 +2,7 @@ use crate::modules::{
     agent_state, fs,
     shell::{self, background::BackgroundProc, session::ShellSession},
     state_stream::{Document, StateStream},
-    workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry},
+    workspace::{authorize_spawn_cwd, state_env, WorkspaceEnv, WorkspaceRegistry},
     workspace_state::assistant,
 };
 use futures_util::future::BoxFuture;
@@ -113,7 +113,7 @@ impl NativeToolHost {
     ) -> Self {
         let workspace = WorkspaceEnv::from_option(workspace);
         let space = (owner == "main" && document.is_some())
-            .then(|| assistant::active_space(&app, &workspace))
+            .then(|| assistant::active_space(&app, &state_env(&workspace)))
             .flatten();
         Self {
             app,
@@ -143,7 +143,7 @@ impl NativeToolHost {
             if *cancel.borrow() {
                 return Err("turn cancelled".into());
             }
-            assistant::open_tab(&host.app, document, space, &host.workspace, tab)
+            assistant::open_tab(&host.app, document, space, &state_env(&host.workspace), tab)
         })
         .await
     }
@@ -163,7 +163,7 @@ impl NativeToolHost {
                 &host.app,
                 document,
                 space,
-                &host.workspace,
+                &state_env(&host.workspace),
                 managed.map(|agent| (agent.tab, agent.leaf, agent.pty)),
             )
         })
@@ -174,6 +174,7 @@ impl NativeToolHost {
         match &self.workspace {
             WorkspaceEnv::Local => "local".into(),
             WorkspaceEnv::Wsl { distro } => format!("wsl\x00{distro}"),
+            WorkspaceEnv::Ssh { host } => format!("ssh\x00{host}"),
         }
     }
 
@@ -217,7 +218,7 @@ impl NativeToolHost {
                 assistant::check_agent_leaf(
                     &self.app,
                     space,
-                    &self.workspace,
+                    &state_env(&self.workspace),
                     agent.tab,
                     agent.leaf,
                 )?;
@@ -289,7 +290,7 @@ impl NativeToolHost {
                 &host.app,
                 document,
                 space,
-                &host.workspace,
+                &state_env(&host.workspace),
                 OpenTab::AgentGroup {
                     cwd: start_cwd,
                     title,

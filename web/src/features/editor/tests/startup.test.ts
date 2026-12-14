@@ -83,7 +83,7 @@ test.each(WINDOW_HTML)("%s keeps editor packages out of startup", (html) => {
   expect(trace.files.size).toBeGreaterThan(0);
   for (const [file, { code, packages }] of trace.files) {
     // Vite and Rolldown generate these helpers without source modules.
-    if (["preload-helper", "rolldown-runtime"].includes(chunkName(file)))
+    if (["preload-helper", "rolldown-runtime", "modulepreload-polyfill"].includes(chunkName(file)))
       continue;
     // A chunk that only forwards static imports has no mapped code. Its
     // dependencies are still checked through the startup trace.

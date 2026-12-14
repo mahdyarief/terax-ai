@@ -25,7 +25,11 @@ pub fn resolve_repo(
     workspace: &WorkspaceEnv,
 ) -> Result<Option<GitRepoInfo>> {
     let cwd = canonical_dir(registry, cwd, workspace)?;
-    if !registry.is_authorized(&cwd.local_path) {
+    if workspace.is_ssh() {
+        if !registry.covers(workspace, &cwd.git_path) {
+            return Err(GitError::PathOutsideWorkspace(cwd.local_path));
+        }
+    } else if !registry.is_authorized(&cwd.local_path) {
         return Err(GitError::PathOutsideWorkspace(cwd.local_path));
     }
     ensure_git_available(&cwd.workspace)?;
@@ -45,7 +49,11 @@ fn resolve_repo_in_authorized(
         return Ok(None);
     };
     let canonical_root = canonical_dir(registry, &root_line, &cwd.workspace)?;
-    if !registry.is_authorized(&canonical_root.local_path) {
+    if cwd.workspace.is_ssh() {
+        if !registry.covers(&cwd.workspace, &canonical_root.git_path) {
+            return Err(GitError::PathOutsideWorkspace(canonical_root.local_path));
+        }
+    } else if !registry.is_authorized(&canonical_root.local_path) {
         return Err(GitError::PathOutsideWorkspace(canonical_root.local_path));
     }
 
@@ -89,7 +97,11 @@ pub fn panel_snapshot(
     workspace: &WorkspaceEnv,
 ) -> Result<GitPanelSnapshot> {
     let cwd = canonical_dir(registry, cwd, workspace)?;
-    if !registry.is_authorized(&cwd.local_path) {
+    if workspace.is_ssh() {
+        if !registry.covers(workspace, &cwd.git_path) {
+            return Err(GitError::PathOutsideWorkspace(cwd.local_path));
+        }
+    } else if !registry.is_authorized(&cwd.local_path) {
         return Err(GitError::PathOutsideWorkspace(cwd.local_path));
     }
     ensure_git_available(&cwd.workspace)?;
@@ -105,7 +117,11 @@ pub fn panel_snapshot(
         });
     };
     let canonical_root = canonical_dir(registry, &root_line, &cwd.workspace)?;
-    if !registry.is_authorized(&canonical_root.local_path) {
+    if cwd.workspace.is_ssh() {
+        if !registry.covers(&cwd.workspace, &canonical_root.git_path) {
+            return Err(GitError::PathOutsideWorkspace(canonical_root.local_path));
+        }
+    } else if !registry.is_authorized(&canonical_root.local_path) {
         return Err(GitError::PathOutsideWorkspace(canonical_root.local_path));
     }
 

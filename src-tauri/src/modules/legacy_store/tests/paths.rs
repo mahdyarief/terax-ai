@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn only_the_remaining_legacy_documents_can_be_opened_by_the_plugin() {
     for (path, allowed) in [
-        ("terax-spaces.json", true),
+        ("terax-spaces.json", false),
         ("terax-ai-agents.json", true),
         ("terax-ai-snippets.json", true),
         ("terax-ai-sessions.json", true),
@@ -73,7 +73,14 @@ fn ipc_load_and_get_store_check_the_path_before_delegation() {
         }
     }
 
-    let legacy = "terax-spaces.json";
+    // Workspace file is sole-writer: plugin load/get_store must refuse it.
+    for command in ["load", "get_store"] {
+        assert_eq!(
+            invoke(command, "terax-spaces.json").unwrap_err(),
+            "This store is not managed by the store plugin"
+        );
+    }
+    let legacy = "terax-ai-agents.json";
     let rid = invoke("load", legacy)
         .unwrap()
         .deserialize::<u32>()

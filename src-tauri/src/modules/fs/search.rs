@@ -9,7 +9,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::index::{FileIndexState, IndexKey, Packed};
 use super::supersede::Supersede;
 use super::{blocking, display_path};
-use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv};
+use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Serialize, Clone, specta::Type)]
 pub struct SearchHit {
@@ -133,7 +134,7 @@ pub fn run_search(
     }
 
     let Some(file_index) =
-        index.get_or_build_cancelled(&search_key(&root_path, show_hidden), cancelled)
+        index.get_or_build_cancelled(&search_key(&root, &root_path, &workspace, show_hidden), cancelled)
     else {
         return Ok(SearchResult::cancelled());
     };
@@ -170,6 +171,12 @@ pub fn run_search(
 /// Resolves and validates the root a search runs over; shared by every entry
 /// point that reads the index so none of them can reach a different root.
 fn search_root(root: &str, workspace: &WorkspaceEnv) -> Result<std::path::PathBuf, String> {
+    if workspace.is_ssh() {
+        // A server path has no host spelling; the backend checks it.
+        let ws = backend_for(workspace);
+        ws.metadata(root).map_err(|e| e.to_string())?;
+        return Ok(std::path::PathBuf::from(root));
+    }
     let root_path = resolve_path(root, workspace);
     if !root_path.is_dir() {
         return Err(format!("not a directory: {root}"));
@@ -177,9 +184,10 @@ fn search_root(root: &str, workspace: &WorkspaceEnv) -> Result<std::path::PathBu
     Ok(root_path)
 }
 
-fn search_key(root_path: &Path, show_hidden: Option<bool>) -> IndexKey {
+fn search_key(root: &str, root_path: &Path, workspace: &WorkspaceEnv, show_hidden: Option<bool>) -> IndexKey {
     IndexKey {
-        root: root_path.to_path_buf(),
+        env: workspace.clone(),
+        root: if workspace.is_ssh() { std::path::PathBuf::from(root) } else { root_path.to_path_buf() },
         show_hidden: show_hidden.unwrap_or(false),
         max_depth: None,
     }
@@ -220,7 +228,7 @@ pub fn run_warm_index(
 ) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let root_path = search_root(&root, &workspace)?;
-    index.get_or_build_cancelled(&search_key(&root_path, show_hidden), cancelled);
+    index.get_or_build_cancelled(&search_key(&root, &root_path, &workspace, show_hidden), cancelled);
     Ok(())
 }
 
@@ -352,12 +360,10 @@ pub fn run_list_files(
     let cap = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, HARD_LIMIT);
     let depth = max_depth.unwrap_or(DEFAULT_DEPTH).clamp(1, HARD_DEPTH);
     let workspace = WorkspaceEnv::from_option(workspace);
-    let root_path = resolve_path(&root, &workspace);
-    if !root_path.is_dir() {
-        return Err(format!("not a directory: {root}"));
-    }
+    let root_path = search_root(&root, &workspace)?;
 
     let key = IndexKey {
+        env: workspace.clone(),
         root: root_path,
         show_hidden: show_hidden.unwrap_or(false),
         max_depth: Some(depth),

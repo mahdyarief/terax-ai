@@ -25,7 +25,7 @@ fn nested_create_updates_actual_parent_and_deepest_existing_ancestor() {
         create_ancestor(&root, &root.parent(&leaf)).unwrap(),
         existing
     );
-    create_dir(&resolve_path(&leaf, &root.workspace)).unwrap();
+    crate::modules::fs::mutate::create_dir_path(&resolve_path(&leaf, &root.workspace)).unwrap();
     assert_eq!(create_ancestor(&root, &root.parent(&leaf)).unwrap(), nested);
 }
 

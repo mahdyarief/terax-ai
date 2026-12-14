@@ -11,9 +11,13 @@ use tauri::{Emitter, Manager};
 
 use super::file::ReadResult;
 use super::grep::{GlobHit, GlobResponse, GrepHit, GrepResponse};
-use super::read_policy::readable;
+use super::read_policy::{readable, readable_in};
+use terax_workspace_core::confined::{Confine, ConfinedError, ConfinedRead};
+use terax_workspace_core::grep::{GlobRequest, GrepPattern, GrepRequest};
+use terax_workspace_core::paths::join;
 use super::tree::DirEntry;
-use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use terax_workspace_core::workspace::Workspace as _;
 
 fn path_error(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
@@ -150,6 +154,161 @@ pub fn read_file(
     })
 }
 
+
+/// `authorized` for a workspace path (server spelling when SSH).
+pub(crate) fn authorized_in(
+    registry: &WorkspaceRegistry,
+    workspace: &WorkspaceEnv,
+    path: &str,
+) -> Result<String, String> {
+    readable_in(path, workspace)?;
+    let canonical = backend_for(workspace)
+        .canonicalize(path)
+        .map_err(path_error)?;
+    readable_in(&canonical, workspace)?;
+    if !registry.covers(workspace, &canonical) {
+        return Err("AI path is outside the authorized workspace".into());
+    }
+    Ok(canonical)
+}
+
+/// Reads an authorized file via the confined backend read.
+pub fn read_file_in(
+    registry: &WorkspaceRegistry,
+    workspace: &WorkspaceEnv,
+    path: &str,
+    limit: u64,
+) -> Result<ReadResult, String> {
+    let canonical = authorized_in(registry, workspace, path)?;
+    let read = backend_for(workspace)
+        .read_confined(
+            &canonical,
+            &ConfinedRead {
+                roots: vec![Confine {
+                    path: canonical.clone(),
+                    subtree: false,
+                }],
+                secret_policy: true,
+                offset: 0,
+                limit,
+            },
+        )
+        .map_err(|error| match error {
+            ConfinedError::NotAFile => "AI reads require a regular file".to_string(),
+            ConfinedError::Outside | ConfinedError::Inexact => {
+                "opened AI file is outside the authorized workspace".to_string()
+            }
+            ConfinedError::Refused(why) => why.to_string(),
+            ConfinedError::Io(error) => path_error(error),
+        })?;
+    readable_in(&read.real_path, workspace)?;
+    if !registry.covers(workspace, &read.real_path) {
+        return Err("opened AI file is outside the authorized workspace".into());
+    }
+    if read.size > limit {
+        return Ok(ReadResult::TooLarge {
+            size: read.size,
+            limit,
+        });
+    }
+    let bytes = read.bytes;
+    let size = bytes.len() as u64;
+    if size > limit {
+        return Ok(ReadResult::TooLarge { size, limit });
+    }
+    if bytes.contains(&0) {
+        return Ok(ReadResult::Binary { size });
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(content) => ReadResult::Text {
+            content,
+            size,
+            mtime: read.mtime_ms,
+        },
+        Err(_) => ReadResult::Binary { size },
+    })
+}
+
+pub(crate) fn run_read_dir(
+    registry: &WorkspaceRegistry,
+    workspace: &WorkspaceEnv,
+    path: &str,
+) -> Result<Vec<DirEntry>, String> {
+    let path = authorized_in(registry, workspace, path)?;
+    let entries =
+        super::tree::read_dir_entries(path.clone(), false, None, Some(workspace.clone()))?;
+    Ok(entries
+        .into_iter()
+        .filter(|entry| {
+            let child = join(&path, &entry.name);
+            if workspace.is_ssh() && !matches!(entry.kind, super::tree::EntryKind::Symlink) {
+                return readable_in(&child, workspace).is_ok();
+            }
+            authorized_in(registry, workspace, &child).is_ok()
+        })
+        .collect())
+}
+
+fn shareable(path: &str, workspace: &WorkspaceEnv) -> bool {
+    readable_in(path, workspace).is_ok()
+}
+
+pub(crate) fn run_glob(
+    registry: &WorkspaceRegistry,
+    pattern: String,
+    root: String,
+    max_results: Option<usize>,
+    workspace: &WorkspaceEnv,
+) -> Result<GlobResponse, String> {
+    let root = authorized_in(registry, workspace, &root)?;
+    let core_response = backend_for(workspace).glob(&GlobRequest {
+        root,
+        pattern,
+        max_results: Some(max_results.unwrap_or(500).clamp(1, 2000)),
+    })?;
+    let mut response = GlobResponse {
+        hits: core_response.hits.into_iter().map(|h| GlobHit { path: h.path, rel: h.rel }).collect(),
+        truncated: core_response.truncated,
+    };
+    response.hits.retain(|hit| shareable(&hit.path, workspace));
+    Ok(response)
+}
+
+pub(crate) fn run_grep(
+    registry: &WorkspaceRegistry,
+    pattern: String,
+    root: String,
+    glob: Option<Vec<String>>,
+    case_insensitive: Option<bool>,
+    max_results: Option<usize>,
+    workspace: &WorkspaceEnv,
+) -> Result<GrepResponse, String> {
+    let root = authorized_in(registry, workspace, &root)?;
+    let core_response = backend_for(workspace).grep(
+        &GrepRequest {
+            root,
+            pattern: GrepPattern::Regex {
+                pattern,
+                case_insensitive: case_insensitive.unwrap_or(false),
+            },
+            globs: glob.unwrap_or_default(),
+            max_results: Some(max_results.unwrap_or(200).clamp(1, 2000)),
+        },
+        &|| false,
+    )?;
+    let mut response = GrepResponse {
+        hits: core_response.hits.into_iter().map(|h| GrepHit { path: h.path, rel: h.rel, line: h.line, text: h.text }).collect(),
+        truncated: core_response.truncated,
+        files_scanned: core_response.files_scanned,
+        cancelled: core_response.cancelled,
+    };
+    response.hits.retain(|hit| shareable(&hit.path, workspace));
+    for hit in &mut response.hits {
+        hit.text = clip_line(&hit.text);
+    }
+    Ok(response)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn ai_read_file(
@@ -158,9 +317,15 @@ pub async fn ai_read_file(
     workspace: Option<WorkspaceEnv>,
 ) -> Result<ReadResult, String> {
     super::blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            if !app.state::<WorkspaceRegistry>().covers(&workspace, &path) { return Err("path is outside the authorized workspace".into()); }
+            let ws = backend_for(&workspace);
+            return super::file::read_file_sync_backend(&*ws, &path, false);
+        }
         read_file(
             &app.state::<WorkspaceRegistry>(),
-            &resolve_path(&path, &WorkspaceEnv::from_option(workspace)),
+            &resolve_path(&path, &workspace),
             10 * 1024 * 1024,
         )
     })
@@ -176,9 +341,15 @@ pub async fn ai_read_dir(
 ) -> Result<Vec<DirEntry>, String> {
     super::blocking(move || {
         let registry = app.state::<WorkspaceRegistry>();
+        let workspace = WorkspaceEnv::from_option(workspace);
+        if workspace.is_ssh() {
+            let canon = backend_for(&workspace).canonicalize(&path).map_err(|e| e.to_string())?;
+            if !registry.covers(&workspace, &canon) { return Err("path is outside the authorized workspace".into()); }
+            return super::tree::read_dir_entries(path, false, None, Some(workspace));
+        }
         let path = authorized(
             &registry,
-            &resolve_path(&path, &WorkspaceEnv::from_option(workspace)),
+            &resolve_path(&path, &workspace),
         )?;
         let entries = super::tree::read_dir_entries(
             super::to_canon(&path),
@@ -257,6 +428,11 @@ pub(crate) async fn glob_scoped(
         scope.check()?;
         let registry = app.state::<WorkspaceRegistry>();
         let workspace = WorkspaceEnv::from_option(scope.workspace.clone());
+        if workspace.is_ssh() {
+            let canon = backend_for(&workspace).canonicalize(&root).map_err(|e| e.to_string())?;
+            if !registry.covers(&workspace, &canon) { return Err("path is outside the authorized workspace".into()); }
+            return super::grep::run_glob(pattern, root, max_results, Some(workspace));
+        }
         let root_path = authorized(&registry, &resolve_path(&root, &workspace))?;
         let matcher = Glob::new(&pattern)
             .map_err(|e| e.to_string())?
@@ -355,6 +531,11 @@ pub(crate) async fn grep_scoped(
         scope.check()?;
         let registry = app.state::<WorkspaceRegistry>();
         let workspace = WorkspaceEnv::from_option(scope.workspace.clone());
+        if workspace.is_ssh() {
+            let canon = backend_for(&workspace).canonicalize(&root).map_err(|e| e.to_string())?;
+            if !registry.covers(&workspace, &canon) { return Err("path is outside the authorized workspace".into()); }
+            return super::grep::run_grep(pattern, root, glob, case_insensitive, max_results, Some(workspace));
+        }
         let root_path = authorized(&registry, &resolve_path(&root, &workspace))?;
         let matcher = RegexBuilder::new(&pattern)
             .case_insensitive(case_insensitive.unwrap_or(false))

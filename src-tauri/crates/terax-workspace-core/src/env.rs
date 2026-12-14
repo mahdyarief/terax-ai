@@ -3,9 +3,10 @@
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkspaceEnv {
     #[default]
@@ -23,13 +24,20 @@ pub enum WorkspaceEnv {
 /// A host as `ssh` takes it: an alias from `~/.ssh/config` or
 /// `user@host[:port]`. Checked when it is made (and when it is deserialized),
 /// so it can never be read as an option or split into several arguments.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(try_from = "String", into = "String")]
 pub struct SshHost(String);
 
 impl SshHost {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<SshHost> for String {
+    fn from(host: SshHost) -> Self {
+        host.0
     }
 }
 

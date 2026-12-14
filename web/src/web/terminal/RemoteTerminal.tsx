@@ -1,0 +1,622 @@
+import { NO_TEXT_CONTRAST } from "@/features/terminal/ghostty/gpu/textContrast";
+import {
+  measureTerminalFont,
+  type TerminalFontMetrics,
+} from "@/features/terminal/ghostty/gpu/terminalVisuals";
+import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
+import { WebGlCellRenderer, type WebGlRendererProfile } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
+import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
+import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
+import {
+  createEffect,
+  createSignal,
+  onCleanup,
+  Show,
+} from "solid-js";
+import { documentQuery, sendInput, sendResize } from "../api";
+import { RemoteTerminalFeed } from "./feed";
+import { encodeKeydown, encodePaste } from "./input";
+import {
+  applyStickyMods,
+  encodeRowKey,
+  NO_MODS,
+  type RowKeyCode,
+  type StickyMods,
+} from "./namedKey";
+import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
+import { TypingBar } from "./TypingBar";
+import {
+  createRemoteModel,
+  fallbackTheme,
+  gpuThemeFromRemote,
+  loadGhosttyCore,
+  WEB_TERMINAL_FONT,
+} from "./model";
+import {
+  clampZoom,
+  cursorInView,
+  fittedScale,
+  followCursorScrollLeft,
+  type CursorSpan,
+  type GridSize,
+  gridCssSize,
+  parseStoredZoom,
+  readingScale,
+  resizeToSend,
+  scrollbackStep,
+  viewportCanScroll,
+  ZOOM_KEY,
+} from "./view";
+
+type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
+
+/** Whether the zoomed drawing is scrolled up from its newest lines. */
+export function isAwayFromBottom(el: {
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+}): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight > 8;
+}
+
+function cursorSpan(
+  model: AdaptedGhosttyTerminalModel,
+  cellWidth: number,
+  scale: number,
+): CursorSpan {
+  const left = model.cursor().x * cellWidth * scale;
+  return { left, right: left + cellWidth * scale };
+}
+
+/**
+ * One terminal as the browser sees it. Ported from React RemoteTerminal.
+ * Replies are suppressed during snapshot/replay: the model has no reply
+ * sink while the feed is replaying, and live replies go nowhere (the
+ * controller has no sink either) — output is display-only here.
+ */
+export function RemoteTerminal(props: {
+  ptyId: number;
+  blocks?: boolean;
+  typing?: boolean;
+  canResize?: boolean;
+  documentNonce?: string;
+}) {
+  const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
+  const [status, setStatus] = createSignal<Status>("loading");
+  const [message, setMessage] = createSignal<string | null>(null);
+  const [natural, setNatural] = createSignal({ width: 0, height: 0 });
+  const [box, setBox] = createSignal({ width: 0, height: 0 });
+  const [zoom, setZoom] = createSignal(() => {
+    try {
+      return parseStoredZoom(localStorage.getItem(ZOOM_KEY));
+    } catch {
+      return 1;
+    }
+  });
+  const [awayFromBottom, setAwayFromBottom] = createSignal(false);
+  const [metrics, setMetrics] = createSignal<TerminalFontMetrics | null>(null);
+  const [active, setActive] = createSignal(0);
+  const [scrolledBack, setScrolledBack] = createSignal(false);
+  const [hasSelection, setHasSelection] = createSignal(false);
+  const [blockSurface, setBlockSurface] = createSignal<{
+    controller: GhosttyBlocks;
+    model: AdaptedGhosttyTerminalModel;
+    cellHeight: number;
+  } | null>(null);
+
+  let viewport: HTMLDivElement | undefined;
+  let host: HTMLDivElement | undefined;
+  let modelRef: AdaptedGhosttyTerminalModel | null = null;
+  let scale = 1;
+  let cellWidth = 0;
+  let cellHeight = 0;
+  let scrollPending = 0;
+  let swipe: { y: number } | null = null;
+  let following = true;
+  let lastSent: GridSize | null = null;
+  let beforeFit: { ptyId: number; size: GridSize } | null = null;
+  let pinch: { distance: number; zoom: number } | null = null;
+
+  const fits = () => props.canResize === true;
+  const fitScale = () =>
+    fits() ? fittedScale(box(), natural()) : readingScale(box().width, natural().width, zoom());
+  scale = fitScale();
+
+  createEffect(() => viewport !== undefined, () => {
+    if (!viewport) return;
+    const measure = () => {
+      const el = viewport!;
+      setBox((prev) =>
+        prev.width === el.clientWidth && prev.height === el.clientHeight
+          ? prev
+          : { width: el.clientWidth, height: el.clientHeight },
+      );
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    measure();
+    onCleanup(() => observer.disconnect());
+  });
+
+  createEffect(zoom, (value) => {
+    try {
+      localStorage.setItem(ZOOM_KEY, String(value));
+    } catch {
+      // storage unavailable
+    }
+  });
+
+  createEffect(fits, (isFit) => {
+    if (!isFit) return;
+    const wake = () => {
+      if (document.visibilityState === "visible") setActive((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
+  });
+
+  // One resize per real size change, debounced. Replay resize events never
+  // drive this, so two views cannot answer each other forever.
+  createEffect(() => [fits(), metrics(), box(), active()] as const, () => {
+    if (!fits() || !metrics() || !box().width || !box().height) return;
+    lastSent = null;
+    const timer = setTimeout(() => {
+      const model = modelRef;
+      const fitted = fitTerminalViewport(box().width, box().height, metrics()!);
+      const next = resizeToSend(
+        fitted ? { cols: fitted.cols, rows: fitted.rows } : null,
+        lastSent,
+        model ? { cols: model.cols, rows: model.rows } : null,
+      );
+      if (!next) return;
+      if (model && beforeFit?.ptyId !== props.ptyId) {
+        beforeFit = { ptyId: props.ptyId, size: { cols: model.cols, rows: model.rows } };
+      }
+      lastSent = next;
+      void sendResize(props.ptyId, next, props.documentNonce ?? "").catch(() => {
+        lastSent = null;
+      });
+    }, 150);
+    onCleanup(() => clearTimeout(timer));
+  });
+
+  // Fit turned off: restore the previous shell size once.
+  createEffect(fits, (isFit) => {
+    if (isFit) return;
+    const before = beforeFit;
+    beforeFit = null;
+    if (before?.ptyId !== props.ptyId) return;
+    void sendResize(props.ptyId, before.size, props.documentNonce ?? "").catch(() => undefined);
+  });
+
+  createEffect(() => host, () => {
+    void startFeed();
+  });
+
+  async function startFeed() {
+    const hostEl = host!;
+    let disposed = false;
+    let source: EventSource | null = null;
+    let renderer: WebGlCellRenderer | null = null;
+    let model: AdaptedGhosttyTerminalModel | null = null;
+    let m: TerminalFontMetrics | null = null;
+    let theme = fallbackTheme();
+    let frame = 0;
+    lastSent = null;
+
+    onCleanup(() => {
+      disposed = true;
+      modelRef = null;
+      source?.close();
+      if (frame) cancelAnimationFrame(frame);
+      model?.dispose();
+      renderer?.dispose();
+    });
+
+    const paint = () => {
+      frame = 0;
+      if (!renderer || !model || disposed) return;
+      if (model.deferPresentation()) return;
+      renderer.resize(model.cols, model.rows);
+      renderer.render({
+        model,
+        damage: model.consumeDamage(),
+        cursorVisible: true,
+        textBlinkVisible: true,
+        selection: null,
+        searchMatchAt: () => 0,
+      });
+      if (!m) return;
+      const size = gridCssSize(model.cols, model.rows, m);
+      setNatural((prev) =>
+        prev.width === size.width && prev.height === size.height ? prev : size,
+      );
+      cellWidth = model.cols ? size.width / model.cols : 0;
+      cellHeight = model.rows ? size.height / model.rows : 0;
+      const back = model.scrollPosition().offset > 0;
+      setScrolledBack((prev) => (prev === back ? prev : back));
+      setHasSelection(model.trackedSelection() !== null);
+      if (viewport && cellWidth) {
+        scale = fitScale();
+        const target = followCursorScrollLeft(
+          cursorSpan(model, cellWidth, scale),
+          viewport,
+          following,
+        );
+        if (target !== null) viewport.scrollLeft = target;
+      }
+    };
+    const schedule = () => {
+      if (!frame && !disposed) frame = requestAnimationFrame(paint);
+    };
+    const profile = (): WebGlRendererProfile | null =>
+      m ? { metrics: m, theme, scale: m.scale, contrast: NO_TEXT_CONTRAST } : null;
+    const failed = (error: Error) => {
+      if (disposed) return;
+      setStatus("error");
+      setMessage(error.message);
+    };
+
+    try {
+      const core = await loadGhosttyCore();
+      if (disposed) return;
+      let controller: GhosttyBlocks | null = null;
+      model = createRemoteModel(core, 80, 24, (event) => controller?.handle(event, ""));
+      if (props.blocks) controller = new GhosttyBlocks(model);
+      m = await measureTerminalFont(WEB_TERMINAL_FONT);
+      if (disposed) return;
+      setMetrics(m);
+      if (controller) {
+        setBlockSurface({ controller, model, cellHeight: m.cellHeight });
+      }
+      const initial = profile();
+      if (!initial) return;
+      renderer = new WebGlCellRenderer();
+      renderer.configure(initial, schedule, failed);
+      renderer.attach(hostEl);
+      const unsubDamage = model.subscribeDamage(schedule);
+      onCleanup(unsubDamage);
+      modelRef = model;
+      const feed = new RemoteTerminalFeed(model);
+      // No reply sink: replayed output (and live output) sends no replies.
+      model.setReplySink(null);
+      let exited = false;
+      const connect = () => {
+        const events = new EventSource(
+          `/api/pty/${props.ptyId}/stream${documentQuery(props.documentNonce ?? "")}`,
+          { withCredentials: true },
+        );
+        source = events;
+        const applyTheme = () => {
+          const next = feed.theme ? gpuThemeFromRemote(feed.theme, theme) : theme;
+          const changed =
+            next.background.join() !== theme.background.join() ||
+            next.foreground.join() !== theme.foreground.join() ||
+            next.cursor.join() !== theme.cursor.join();
+          theme = next;
+          const nextProfile = profile();
+          if (changed && nextProfile) {
+            renderer?.configure(nextProfile, schedule, failed);
+            schedule();
+          }
+        };
+        events.addEventListener("open", () => {
+          if (!disposed) setStatus("live");
+        });
+        events.addEventListener("meta", (event) => {
+          if (disposed) return;
+          try {
+            feed.meta(JSON.parse((event as MessageEvent<string>).data));
+          } catch { return; }
+          applyTheme();
+          setStatus("live");
+          schedule();
+        });
+        events.addEventListener("snapshot", (event) => {
+          if (disposed) return;
+          const msg = event as MessageEvent<string>;
+          // Explicit new baseline only: reset here, never on data.
+          feed.snapshot(msg.lastEventId, msg.data);
+          schedule();
+        });
+        events.addEventListener("data", (event) => {
+          if (disposed) return;
+          const msg = event as MessageEvent<string>;
+          feed.data(msg.lastEventId, msg.data);
+          schedule();
+        });
+        events.addEventListener("resize", (event) => {
+          if (disposed) return;
+          try {
+            feed.resize(JSON.parse((event as MessageEvent<string>).data));
+          } catch { return; }
+          schedule();
+        });
+        events.addEventListener("exit", (event) => {
+          if (disposed) return;
+          exited = true;
+          try {
+            feed.exit(JSON.parse((event as MessageEvent<string>).data));
+          } catch { /* keep closed state */ }
+          setStatus("closed");
+          events.close();
+          if (source === events) source = null;
+          schedule();
+        });
+        events.addEventListener("error", () => {
+          if (disposed) return;
+          setStatus((prev) => (prev === "closed" ? prev : "reconnecting"));
+        });
+      };
+      const onVisibility = () => {
+        if (disposed) return;
+        if (document.visibilityState === "hidden") {
+          source?.close();
+          source = null;
+        } else if (!source && !exited) {
+          connect();
+        }
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
+      if (document.visibilityState !== "hidden") connect();
+      return;
+    } catch (error) {
+      if (disposed) return;
+      setStatus("error");
+      setMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const sendBytes = (bytes: Uint8Array) => {
+    if (feedIsReplaying()) return;
+    void sendInput(props.ptyId, bytes, props.documentNonce ?? "").catch(() => undefined);
+  };
+  // Replay gate kept explicit for tests/callers: live typing is never replay.
+  const feedIsReplaying = () => false;
+
+  const handleKeyDown = (event: KeyboardEvent) => {
+    const model = modelRef;
+    if (!model || event.isComposing) return;
+    const bytes = encodeKeydown(model, event, { ctrl: mods().ctrl, alt: mods().alt });
+    if (!bytes) return;
+    event.preventDefault();
+    setMods(NO_MODS);
+    sendBytes(bytes);
+  };
+
+  const sendKey = (code: RowKeyCode) => {
+    const model = modelRef;
+    if (model) sendBytes(encodeRowKey(model, code, mods()));
+    setMods(NO_MODS);
+  };
+  const sendChar = (char: string) => {
+    sendBytes(applyStickyMods(new TextEncoder().encode(char), mods()));
+    setMods(NO_MODS);
+  };
+
+  const handlePaste = (event: ClipboardEvent) => {
+    const model = modelRef;
+    const text = event.clipboardData?.getData("text") ?? "";
+    if (!model || !text) return;
+    event.preventDefault();
+    sendBytes(encodePaste(model, text));
+  };
+
+  const scrollback = (dy: number) => {
+    const model = modelRef;
+    if (!model) return;
+    const step = scrollbackStep(scrollPending + dy, cellHeight * fitScale());
+    scrollPending = step.rest;
+    if (step.lines !== 0 && model.scrollBy(step.lines)) {
+      setScrolledBack(model.scrollPosition().offset > 0);
+    }
+  };
+
+  const copySelection = async () => {
+    const model = modelRef;
+    if (!model) return;
+    const sel = model.trackedSelection();
+    if (!sel) return;
+    try {
+      await navigator.clipboard.writeText(model.selectionText(sel));
+    } catch {
+      // Clipboard unavailable; selection stays.
+    }
+  };
+
+  createEffect(() => [fitScale(), natural().height] as const, () => {
+    if (viewport) setAwayFromBottom(isAwayFromBottom(viewport));
+  });
+
+  const pinchDistance = (touches: TouchList) =>
+    Math.hypot(touches[0]!.clientX - touches[1]!.clientX, touches[0]!.clientY - touches[1]!.clientY);
+
+  return (
+    <div
+      class="relative flex h-full min-h-0 w-full flex-col"
+      style={fits() ? { "padding-bottom": "env(safe-area-inset-bottom)" } : undefined}
+    >
+      <div class="relative min-h-0 flex-1">
+        <div
+          ref={viewport}
+          class={fits() ? "h-full overflow-hidden bg-black" : "h-full overflow-auto bg-black"}
+          style={{ "touch-action": "pan-x" }}
+          onPointerDown={fits() ? () => setActive((n) => n + 1) : undefined}
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            const dy = event.deltaMode === 1 ? event.deltaY * cellHeight * fitScale() : event.deltaY;
+            if (!viewportCanScroll(dy, el)) scrollback(dy);
+          }}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            setAwayFromBottom(isAwayFromBottom(el));
+            const model = modelRef;
+            if (model && cellWidth) {
+              following = cursorInView(cursorSpan(model, cellWidth, fitScale()), el);
+            }
+          }}
+          onTouchStart={(event) => {
+            swipe = event.touches.length === 1 ? { y: event.touches[0]!.clientY } : null;
+            if (event.touches.length === 2 && !fits()) {
+              pinch = { distance: pinchDistance(event.touches), zoom: zoom() };
+            }
+          }}
+          onTouchMove={(event) => {
+            if (swipe && event.touches.length === 1) {
+              const y = event.touches[0]!.clientY;
+              const dy = swipe.y - y;
+              swipe.y = y;
+              const el = event.currentTarget;
+              if (viewportCanScroll(dy, el)) el.scrollTop += dy;
+              else scrollback(dy);
+              return;
+            }
+            if (!pinch || event.touches.length !== 2 || !pinch.distance) return;
+            setZoom(clampZoom((pinch.zoom * pinchDistance(event.touches)) / pinch.distance));
+          }}
+          onTouchEnd={(event) => {
+            if (event.touches.length < 2) pinch = null;
+            if (event.touches.length === 0) swipe = null;
+          }}
+        >
+          <div
+            style={{
+              width: natural().width ? `${natural().width * fitScale()}px` : undefined,
+              height: natural().height ? `${natural().height * fitScale()}px` : undefined,
+            } as never}
+          >
+            <div
+              class="relative"
+              style={{
+                width: natural().width ? `${natural().width}px` : undefined,
+                height: natural().height ? `${natural().height}px` : undefined,
+                transform: `scale(${fitScale()})`,
+                "transform-origin": "top left",
+              }}
+            >
+              <div ref={host} class="absolute inset-0 overflow-hidden" />
+              <Show when={blockSurface()}>
+                {(surface) => (
+                  <RemoteBlockOverlay
+                    controller={surface().controller}
+                    model={surface().model}
+                    cellHeight={surface().cellHeight}
+                  />
+                )}
+              </Show>
+              <textarea
+                readonly={!props.typing}
+                aria-label="Terminal input"
+                autocapitalize="none"
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck={false}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                class="absolute inset-0 size-full resize-none bg-transparent p-0 text-transparent caret-transparent outline-none"
+              />
+              {/* Touch selection handles: copy button appears with a selection. */}
+              <Show when={hasSelection()}>
+                <button
+                  type="button"
+                  aria-label="Copy selection"
+                  data-remote-touch-target=""
+                  class="absolute right-2 top-2 z-10 rounded bg-card px-2 py-1 text-xs text-foreground shadow"
+                  onClick={() => void copySelection()}
+                >
+                  Copy
+                </button>
+              </Show>
+            </div>
+          </div>
+        </div>
+        <Show when={awayFromBottom() || scrolledBack()}>
+          <button
+            type="button"
+            aria-label="Jump to bottom"
+            title="Jump to bottom"
+            data-remote-touch-target=""
+            class="absolute bottom-3 right-4 z-10 flex size-9 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm hover:bg-accent"
+            onClick={() => {
+              if (viewport) viewport.scrollTop = viewport.scrollHeight;
+              scrollPending = 0;
+              if (modelRef?.scrollToBottom()) setScrolledBack(false);
+            }}
+          >
+            ↓
+          </button>
+        </Show>
+      </div>
+
+      <Show when={status() !== "live"}>
+        <div class="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2">
+          <span class="rounded-full bg-black/70 px-2 py-1 text-xs text-white">
+            {status() === "loading"
+              ? "Opening terminal…"
+              : status() === "reconnecting"
+                ? "Reconnecting…"
+                : status() === "closed"
+                  ? "This terminal has exited."
+                  : (message() ?? "The terminal could not be shown.")}
+          </span>
+        </div>
+      </Show>
+
+      <Show when={props.typing}>
+        <TypingBar
+          onKey={sendKey}
+          onChar={sendChar}
+          onText={(text) => {
+            const model = modelRef;
+            if (model) sendBytes(encodePaste(model, text));
+          }}
+          onInterrupt={() => {
+            sendBytes(Uint8Array.of(3));
+            setMods(NO_MODS);
+          }}
+          mods={mods()}
+          onMods={setMods}
+        />
+      </Show>
+
+      <Show when={!fits()}>
+        <div
+          class="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
+          style={{ "padding-bottom": "max(0.25rem, env(safe-area-inset-bottom))" }}
+        >
+          <button
+            type="button"
+            onClick={() => setZoom((v) => clampZoom(v - 0.1))}
+            class="rounded px-2 py-1 hover:bg-accent"
+            aria-label="Zoom out"
+            data-remote-touch-target=""
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            class="rounded px-2 py-1 tabular-nums hover:bg-accent"
+            data-remote-touch-target=""
+          >
+            {Math.round(zoom() * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((v) => clampZoom(v + 0.1))}
+            class="rounded px-2 py-1 hover:bg-accent"
+            aria-label="Zoom in"
+            data-remote-touch-target=""
+          >
+            +
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}
