@@ -1,62 +1,46 @@
-# Solid 2 browser QA · NEEDS FIXES
+# Solid 2 browser QA · CONDITIONAL PASS
 
-**Candidate** `dydev` at `5198a3c7ccb2fdb4a4f90a1e7817e934ec3d3825`, parent `81ae39eb`. Clean starting tree. One reviewer on Ubuntu 26.04.1 LTS, Node 22.23.2, pnpm 11.9.0, Playwright 1.62.1 and headless Chromium 151.0.7922.34 (revision 1234). Run window 2026-12-15 03:58:48–04:00:07 UTC. Cleanup rechecked at 04:00:31 UTC.
+**Automated gate PASS — 6/6 passed in 13.5 s, zero retries, exit 0.** On dydev `60bc4e18d676fc246bc969cc734aabe519ab8e67`, the paired app rendered under the original strict script policy. The monitor stayed connected. Release readiness remains conditional on live terminal and SSH workflows and physical-device testing. The fixture exposed no terminal tabs.
 
-**Decision** — Hold release. The committed runner failed before pairing. Independent checks on the actual release executable exposed a broken stylesheet and a pairing form that discards letters. No authenticated browser session was established. The [W1 package report](packages.md) also records a failing size gate and one failing web test. These remain open.
+## Run
 
-## Candidate and method
+2026-12-15 10:26:24–10:26:50 UTC on Ubuntu 26.04.1 LTS, Node 22.23.2, pnpm 11.9.0, Playwright 1.62.1 and headless Chromium 151.0.7922.34. The release executable SHA-256 `5cfab817036676c0ca2c2288d825e6540c5a8742767dce86c70fac6439d4a0be` and all six dist hashes matched [packages.md](packages.md). Built index, settings and web-index HTML contained only external scripts. Only earlier QA evidence was present in the working tree.
 
-All five dist SHA-256 hashes matched packages.md. W1 recorded binary lengths and permissions only. All three matched mode 755 and their documented sizes. The hashes measured here establish a reference for this run.
+Ran `node scripts/check-solid-profile.mjs --runtime`, `node scripts/qa/run-solid-remote.mjs --preflight` and `node scripts/qa/run-solid-remote.mjs`. Both preflights passed. The native release fixture ran under Xvfb on 127.0.0.1:18761 with qa-fixture-space. The runner checked 1520 and 1521 without launching Vite. HOME, XDG, temporary files and browser cache were isolated under a fresh .tools/profile/phase4 directory.
 
-| Release file | Bytes | SHA-256 |
-|---|---:|---|
-| terax | 32361520 | `8d753db9f00b1dd3416f8cd6ba7cb7c5c43004d966606b21861cc5afc032dff8` |
-| terax-agent | 4020088 | `3448ba6b78432c06ae440b264c8df12a224387072ec7f6f54abadd30bdbf88f7` |
-| terax-cli | 591088 | `2918396c859cfbdd4b6709510804a29321106e20e555c4f7bb39936a36688f9e` |
+A temporary wrapper connected one Playwright worker to one loopback Chromium process. It masked inputs in screenshots, recorded events and timings, then captured supplemental views in the same browser. All contexts ran sequentially. Authenticated mobile views reused the desktop session in memory. No product, spec or runner edits.
 
-The runtime profile guard and runner preflight passed. Used a fresh disposable child of `.tools/profile/phase4/` with separate XDG paths, pinned headless shell copied into its browser cache and `src-tauri/target/solid2-phase4` as the Cargo target. All three loopback ports were free before launch. No production profile, service, installed CLI, external SSH host or real credential was used.
+## Results
 
-1. **FAIL — official run.** Ran `node scripts/qa/run-solid-remote.mjs` once. Vite reported ready in 660 ms on 1520, HMR on 1521. The listener at 18761 was a static Node file server (run-solid-remote.mjs lines 134–151). GET /monitor returned 404 with body “not found”. Test 01 timed out at solid-remote.spec.ts line 42 after 15 s. Exit 1, zero passed, one failed, eight did not run. No official screenshot was reached. Preflight checks ports and asset existence only.
-2. **Supplementary live run.** After the static listener stopped and all three ports were free, launched the exact release `terax --remote-serve --bind loopback --port 18761` under private Xvfb and D-Bus with isolated HOME, XDG paths and a synthetic working directory. Verified the release process owned 127.0.0.1:18761. Used two desktop tabs followed by a distinct touch context, sequentially in one Chromium process. No responses or UI were mocked. The suite's explicit chromium.launch created a separate browser despite an attempted temporary connection hook. That browser closed after the failed suite. The reusable Chromium instance handled all actual release checks. This deviates from the requested single process across both stages. No product or test file was modified and the spec was not rerun.
+| Case | Observed |
+| --- | --- |
+| 01 desktop pairing · PASS | Unpaired /api/me returned 401. Mixed-case normalization enabled Connect. Both inputs and the button were 44 px high. [Pairing](screenshots/01-pairing.png) |
+| 02 authenticated monitor · PASS | Pairing and authenticated /api/me returned 200. All four tab-stream connections across suite and supplemental checks returned 200. No reload loop. [Desktop monitor](screenshots/02-desktop-monitor.png) |
+| 03 desktop app · PASS | The [first screenshot](screenshots/03-desktop-app.png) now contains the visible shell. The [repeat navigation](screenshots/desktop-app.png) also rendered. /theme-boot.js and /app/remote-runtime.js returned 200 on all three authenticated app loads. Chromium reported the light theme and active remote runtime under `script-src 'self' 'wasm-unsafe-eval'`. |
+| 04–05 mobile layout · PASS | [Portrait](screenshots/06-mobile-monitor.png) 390×844 and [landscape](screenshots/08-mobile-landscape.png) 844×390 showed 44 px pairing controls with zero horizontal overflow. |
+| 06 mobile denial · PASS | The [unpaired form](screenshots/07-mobile-keys.png) returned 401 for /api/me. Despite the filename, test 06 only asserts denial and pairing input height. |
+| Supplemental access checks | Unpaired [/app/](screenshots/mobile-denied.png) displayed pairing. /api/me and /api/tabs returned 401. /app/remote-runtime.js and /app/remote-relay.html returned 403. |
+| Supplemental authenticated touch views | [Monitor](screenshots/mobile-monitor.png), [reduced height](screenshots/mobile-monitor-short.png) and [landscape](screenshots/mobile-monitor-wide.png) stayed connected. [App](screenshots/mobile-app.png), [390×470](screenshots/mobile-app-short.png) and [844×390](screenshots/mobile-app-wide.png) showed an empty workspace. Some app buttons measured 24–32 px high. Check touch usability on hardware. |
 
-## Live results
+## Browser performance
 
-| Check | Expected and observed | Result |
-|---|---|---|
-| Unpaired desktop | /api/me and /api/tabs returned 401, POST /api/app/session returned 401. /monitor and /app/ returned 200 pairing HTML without runtime injection. Both showed the form, zero terminal canvases. | PASS for denial |
-| Protected assets | /app/remote-runtime.js and /app/remote-relay.html returned 403. /remote-relay.html returned 404. | PASS |
-| Pairing UI | Form rendered unstyled. A synthetic six-letter input left Connect disabled. A six-character mixed input sent only its two digits. Server returned 403 “No pairing is in progress.” Neither context gained a cookie. | FAIL |
-| Actual pairing and watch-only access | No operator channel in the runner or usable native pairing control found. No code or grants were fabricated. Cannot verify code reuse, cookie flags, listed tabs, permission transitions, input or resize. | BLOCKED |
-| Desktop terminal, editor and preview | Native log reported a 60×30 shell. No authenticated browser view, terminal echo, renderer, save/reopen, KaTeX, Mermaid or export collision evidence. | BLOCKED |
-| Two tabs and continuity | Unpaired tabs open simultaneously. No authorized move, reload, SSH peer, remote sentinel, reconnect, agent resume or approval check. | BLOCKED |
-| Mobile touch layout | Pairing input retained focus at reduced height. Rotated without horizontal overflow. CSS failed and minimum control height was 21 px. | FAIL |
-| Mobile app, revoke and stop | No paired device. Quick keys, Fit, selection, drawer, live revocation, surviving desktop and explicit owner stop remain unverified. Process teardown does not prove owner stop. | BLOCKED |
+Seven expected unpaired 401 console messages, zero unexpected console errors, zero CSP violations, zero uncaught page errors and zero failed requests. All observed stylesheets returned 200. Document overflow was zero on both axes at every sample. Observed layout shift stayed below 0.0001 with no long tasks. These are brief loopback samples under Xvfb, which reported unavailable DRI acceleration.
 
-## Performance and visual evidence
+| Navigation | DOMContentLoaded (ms) | First contentful paint (ms) |
+| --- | ---: | ---: |
+| Desktop pairing 1440×900 | 26 | 52 |
+| Paired desktop monitor | 20 | 36 |
+| Desktop app, first / repeat | 41 / 48 | 252 / 296 |
+| Mobile pairing portrait / landscape | 22 / 24 | 36 / 28 |
+| Paired mobile monitor | 29 | 44 |
+| Paired mobile app | 55 | 280 |
 
-Single local samples with loopback-only routing and no warm-up or baseline. Measurements use navigation timing, first contentful paint and two animation frames after the pairing input appeared. CLS excludes recent input. Timing refers only to the unstyled pairing page. Desktop was 1440×900, mobile used touch and mobile viewport emulation at device scale 1. No physical keyboard or phone was involved.
+## Remaining release evidence
 
-| Capture | Viewport | TTFB / DOMContentLoaded / FCP / ready (ms) | CLS |
-|---|---|---|---:|
-| [Desktop monitor](screenshots/01-pairing.png) | 1440×900 | 6 / 34 / 40 / 56 | 0.01482 |
-| [Desktop app denial](screenshots/desktop-app-unpaired.png) | 1440×900 | 3 / 26 / 36 / 48 | 0.01489 |
-| [Desktop rejection](screenshots/desktop-invalid-code.png) | 1440×900 | Same monitor document | 0.01482 |
-| [Mobile monitor](screenshots/mobile-monitor-unpaired.png) | 390×844 | 2 / 34 / 40 / 65 | 0 |
-| [Reduced viewport](screenshots/mobile-keyboard-height.png) | 390×500 | Same monitor document | 0 |
-| [Landscape pairing](screenshots/08-mobile-landscape.png) | 844×390 | Same monitor document | 0 |
-| [Mobile app denial](screenshots/mobile-app-unpaired.png) | 390×844 | 3 / 31 / 36 / 62 | 0 |
+1. The native log showed a PTY opening, but the authorized monitor reported no open tabs and no canvas appeared. Project a real terminal into the authorized fixture space and verify output, echo, quick keys, resize, editor save and preview. First output, editing and reconnect latency remain unmeasured.
+2. Verify live SSH reconnect, session continuity, remote file operations, independent device grants and revocation. Exercise authenticated empty-scope denial directly. This run covered assigned scope and unpaired denial.
+3. Check physical iOS and Android devices, actual soft keyboards, PWA installation, platform packaging and longer sessions. Viewport resizing alone cannot establish these results.
 
-- The four navigations produced 45 browser responses, **9 console errors**, zero page exceptions and four failed network requests. Four errors were CSS MIME refusals with corresponding `net::ERR_ABORTED` failures for /src/app/index.css. Four were expected /api/me 401s during bootstrap and one was the deliberate invalid pair POST 403. Separate API probes are excluded. Zero-error gate failed.
-- No observed long tasks, horizontal overflow or controls outside the viewport. Every measured document was 21 px taller than its viewport. All three controls were present, with a minimum height of 21 px. No authenticated timings for first output, preview switch, reconnect or WebGPU are available. No extended polling or soak conclusion can be drawn.
+## Cleanup
 
-## Required corrections before retest
-
-1. Replace the static server with the candidate listener. Make preflight check /monitor HTML, /api/me denial, MIME types and fixture identity. Supply a private test operator channel to issue real codes, adjust grants and revoke test devices. Populate admitted space IDs and use a real tab creation result. W1 documents missing production scope assignment.
-2. In web/src/web/PairingScreen.tsx lines 57–62, 94 and 124 accept the six-character alphabet from src-tauri/src/modules/web_remote/devices.rs:349. Preserve letters, normalize case and validate length. Add a mixed-code success and reuse test. Wire the referenced native Settings → Remote workflow.
-3. Replace web/web-index.html:14's missing /src/app/index.css with a Vite-bundled stylesheet for the browser entry. Verify hashed CSS returns text/css, mobile targets and keyboard layout. Check the actual rendered app after pairing.
-4. Keep desktop tabs alive across scenarios, use one isolated mobile context in the same browser, and exercise real state changes. The current spec recreates contexts, never pairs and never revokes. Assert visible scoped data and backend outcomes instead of nonempty bodies. Capture console, request and timing evidence automatically. Await owned process-tree shutdown even on early failure.
-5. Repeat the full combined gate on the repaired SHA. Resolve W1's size and transport blockers separately. Physical Safari/Android, actual keyboard/PWA, installer/platform compatibility and soak remain deferred.
-
-## Teardown
-
-The runner stopped the static listener but warned that 1520 and 1521 remained busy. The reviewer terminated only the owned runner group, verified all three ports free, then launched the isolated release fixture. Both live contexts closed, the Chromium server closed, and the owned Xvfb/D-Bus/app group received SIGTERM. Both supervisors reported zero children. A PID comparison with the starting baseline showed no new Chromium, WebKit, Playwright, Vite, Terax or Xvfb processes. Existing unrelated processes were left alone. Ports 1520, 1521 and 18761 were free at the final check. Removed only the disposable run profile and generated Playwright failure artifacts. No raw traces, cookies, codes or private identifiers were retained.
+Chromium PID 2698484 exited 0. The runner stopped fixture group 2698564 with SIGTERM. Listener 2698578 exited and the reaper counted zero remaining descendants. At 10:27:00 UTC no new Chromium, Playwright, Xvfb, WebKit, Vite or Terax processes remained against baseline. Socket inspection showed no listeners and independent loopback bind/listen probes succeeded on 1520, 1521 and 18761. Removed the disposable profile and generated test results. Previous captures are separated in previous-* directories.
