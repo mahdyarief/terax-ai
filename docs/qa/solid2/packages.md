@@ -2,9 +2,9 @@
 
 Filled by the W1 worker after the gate sequence (logs in `.tools/logs/p4-*.log`).
 
-- Candidate commit: set by the W1 local commit on `dydev` (Phase 4.4: monitor 403 denied state, QA `space_ids` fixture wiring, independent spec contexts); parent `f6794844`.
+- Candidate commit: set by the W1 local commit on `dydev` (Phase 4.6: external `theme-boot.js` for CSP, test 03 waits for shell content); parent `31d03fd5`.
 - Branch: dydev
-- Base: f6794844
+- Base: 31d03fd5
 - Model: Freebuff Muse Ember 1.1
 
 ## Versions
@@ -24,12 +24,14 @@ Filled by the W1 worker after the gate sequence (logs in `.tools/logs/p4-*.log`)
 - cargo workspace: 2497 passed, 0 failed, 7 ignored
 - native-vt pty suite: 335 passed, 0 failed, 1 ignored
 - `pnpm test --pool=forks --maxWorkers=1 --no-file-parallelism`: exit 0,
-  4079 passed, 76 skipped, 0 failed (Phase 4.4: +2 tabs denied/probe tests)
+  4080 passed, 76 skipped, 0 failed (Phase 4.6: pre-paint tests read the
+  external `public/theme-boot.js` instead of the removed inline script)
 - `pnpm check-types`: exit 0
 - `pnpm build`: exit 0
 - `pnpm analyze:eager`: exit 0 (no heavy packages eager; startup graph clean)
-- `pnpm check:dist`: exit 0 (index 32 chunks 453.3 KiB, settings 14 chunks
-  258.0 KiB; duplicate-package check skipped: no sourcemaps in real dist)
+- `pnpm check:dist`: exit 0 (index 32 chunks 452.8 KiB, settings 15 chunks
+  258.5 KiB; duplicate-package check skipped: no sourcemaps in real dist;
+  `dist/theme-boot.js` present, no bare inline `<script>` in built pages)
 - `pnpm size`: exit 0 at Phase 4.3 measured budgets (main 160 KB /
   159.25 kB, settings 92 / 90.72, total 2651 KB / 2.65 MB, Adapted 72.5 KB /
   72.49, Native 68 / 65.69, WebGL 15.9 / 5.87, WASM 445 / 422.43, faces
@@ -40,7 +42,7 @@ Filled by the W1 worker after the gate sequence (logs in `.tools/logs/p4-*.log`)
 - cargo `web_remote`: 172 passed, 0 failed, 1 ignored (Phase 4.4 serial run)
 - release `terax-agent` + `terax-cli`: exit 0
 - `pnpm tauri build --no-bundle`: exit 0 (gtk/webkit prereqs present),
-  9m 03s, unbundled Linux binary only — no installer/macOS/Windows evidence
+  4m 16s, unbundled Linux binary only — no installer/macOS/Windows evidence
 - 5 dist assets: all present and non-empty
 - `node scripts/qa/run-solid-remote.mjs --preflight`: exit 0
 - `git diff --check`: exit 0
@@ -67,13 +69,14 @@ remains future work, not a Phase 4.3 blocker.
 
 ## Candidate artifacts (SHA-256 of final dist)
 
-- dist/index.html: 59cad6deb66fee9e6721182539fc6740f1eed03bfe09ddd342bd79c03bdab777
-- dist/settings.html: 0c25190740de5f694bac2b00c393cfcf217f0d96d3ceb7633a885694d311fd18
+- dist/index.html: 9ad2f8480cb3b360efe142e4e591b0b02aa19c8e326de957ff059781981b1c39
+- dist/settings.html: 1866f9d57920ffb271c58b03c5078cedd4ff6e60cc28087de7cf4c779c6b7278
+- dist/theme-boot.js: a052fe83c937f1550025a21ea438084ab07ef8315d17fc1f21fd796e07b66c51
 - dist/web-index.html: d76be0fff5dad56d0070a1978959fe25f017789e1e473386d98db20c570a965d
 - dist/remote-relay.html: c6937e1e7488d94f37c61020a2cafe079d79c52e78b120a0796798785057bc82
 - dist/remote-runtime.js: 7608dd679a64fc42cf8a216d9563de837db4d155b0482ff933bbe8b3a1d58b33
-- `src-tauri/target/solid2-phase4/release/terax` (mode 755, 32391984 bytes,
-  SHA-256 `4f2ae97e4f230d03e082bffefcd1da9b065a550e79180ec5e9a0822af03ca664`),
+- `src-tauri/target/solid2-phase4/release/terax` (mode 755, 32387888 bytes,
+  SHA-256 `5cfab817036676c0ca2c2288d825e6540c5a8742767dce86c70fac6439d4a0be`),
   `terax-agent` (755, 4020088 bytes), `terax-cli` (755, 578808 bytes)
 - Source maps are excluded from candidate assets.
 - Isolated profile restore/rollback: all state lives under
@@ -113,10 +116,12 @@ occupied ports and non-loopback URLs.
 
 ## Verdict
 
-Phase 4.4 stops the monitor reload loop on authenticated 403 (single
-`/api/me` probe, stable denied state, 401-only return to pairing with a
-Vitest regression test), wires explicit authorized `space_ids` for the
-loopback QA fixture device fail-closed when unassigned, and makes the
-browser spec's desktop/mobile tests independent in one Chromium session.
+Phase 4.6 moves the pre-paint theme initializer from inline `<script>`
+blocks in `web/index.html`/`web/settings.html` to the same-origin
+external `public/theme-boot.js` (already allow-listed in `PUBLIC_FILES`,
+`no-store`), so desktop `/app/` produces zero CSP errors without
+`unsafe-inline`; test 03 now waits for visible shell content before the
+screenshot. No fixture live-tab projection was added (headless remote
+serve has no guaranteed live tab; not straightforward within isolation).
 Items 1–3 deep wiring and the live browser retest remain open. No browser
-QA was run in Phase 4.4.
+QA was run in Phase 4.6.

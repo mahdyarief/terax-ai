@@ -245,15 +245,20 @@ it("reuses a frozen frame while inactive and releases both image URLs on removal
 });
 
 it("renders the same pre-paint script in both windows", () => {
-  const prepaint = (name: string) =>
+  const tag = (name: string) =>
     readFileSync(
       new FileURL(`../../../../${name}`, import.meta.url),
       "utf8",
-    ).match(/<script>[\s\S]*?<\/script>/)?.[0];
-  const main = prepaint("index.html");
-  expect(main).toContain("terax-ui-theme-shadow");
-  expect(main).toContain("style.colorScheme = resolved");
-  expect(prepaint("settings.html")).toBe(main);
+    ).match(/<script src="\/theme-boot\.js"><\/script>/)?.[0];
+  const main = tag("index.html");
+  expect(main).toBeDefined();
+  expect(tag("settings.html")).toBe(main);
+  const boot = readFileSync(
+    new FileURL("../../../../../public/theme-boot.js", import.meta.url),
+    "utf8",
+  );
+  expect(boot).toContain("terax-ui-theme-shadow");
+  expect(boot).toContain("style.colorScheme = resolved");
 });
 
 it("keeps the committed theme visible until the settings stream catches up and reverts a failed save", async () => {

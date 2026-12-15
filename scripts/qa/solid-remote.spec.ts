@@ -154,11 +154,21 @@ test("03 desktop monitor + /app shells", async () => {
   });
   try {
     await page.goto(`${BASE}/monitor`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("body")).not.toBeEmpty({ timeout: 15000 });
     const body = await page.locator("body").innerText();
     expect(body.length).toBeGreaterThan(0);
     // /app requires the app grant the QA fixture issued.
     const appRes = await page.goto(`${BASE}/app/`, { waitUntil: "domcontentloaded" });
     expect(appRes?.status()).toBeLessThan(400);
+    // Wait for the shell to render visible content (the app entry mounts,
+    // then its first paint follows) before capture — a domcontentloaded
+    // screenshot at ~100ms preceded first paint in Phase 4.6.
+    const shellText = page.locator("#root");
+    await expect(shellText).toBeVisible({ timeout: 15000 });
+    await expect
+      .poll(async () => (await shellText.innerText().catch(() => "")).trim().length)
+      .toBeGreaterThan(0);
+    await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
     await shot(page, "03-desktop-app");
     expect(filteredErrors(bag)).toEqual([]);
   } finally {

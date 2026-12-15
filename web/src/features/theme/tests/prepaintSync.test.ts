@@ -14,8 +14,26 @@ function findIndexHtml(): string {
   throw new Error("index.html not found above the test file");
 }
 
+function findThemeBoot(): string {
+  let dir = dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 10; i++) {
+    const candidate = join(dir, "public/theme-boot.js");
+    if (existsSync(candidate)) return candidate;
+    dir = dirname(dir);
+  }
+  throw new Error("public/theme-boot.js not found above the test file");
+}
+
 describe("pre-paint background colors", () => {
-  const html = readFileSync(findIndexHtml(), "utf8");
+  // The boot script is an external same-origin file (the remote CSP
+  // forbids inline script); both windows reference it from their HTML.
+  const html = readFileSync(findThemeBoot(), "utf8");
+
+  it("both windows load the external boot script and no inline script", () => {
+    const page = readFileSync(findIndexHtml(), "utf8");
+    expect(page).toContain('<script src="/theme-boot.js"></script>');
+    expect(page).not.toMatch(/<script>\s*\(/);
+  });
 
   it("paints exactly the colors the vibrancy bridge repaints with", () => {
     const hexLiterals = [...html.matchAll(/#(?:[0-9a-fA-F]{6})\b/g)].map(
