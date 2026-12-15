@@ -2,10 +2,9 @@
 
 Filled by the W1 worker after the gate sequence (logs in `.tools/logs/p4-*.log`).
 
-- Candidate commit: set by the W1 local commit on `dydev` (message
-  `fix(phase4.3): browser QA blockers — pairing, hashed CSS, real listener runner, budgets`); parent `81ae39eb`.
+- Candidate commit: set by the W1 local commit on `dydev` (Phase 4.4: monitor 403 denied state, QA `space_ids` fixture wiring, independent spec contexts); parent `f6794844`.
 - Branch: dydev
-- Base: 81ae39eb
+- Base: f6794844
 - Model: Freebuff Muse Ember 1.1
 
 ## Versions
@@ -25,8 +24,7 @@ Filled by the W1 worker after the gate sequence (logs in `.tools/logs/p4-*.log`)
 - cargo workspace: 2497 passed, 0 failed, 7 ignored
 - native-vt pty suite: 335 passed, 0 failed, 1 ignored
 - `pnpm test --pool=forks --maxWorkers=1 --no-file-parallelism`: exit 0,
-  4077 passed, 76 skipped, 0 failed (Phase 4.3: pairing test added, budgets
-  aligned to measured sizes, see Size tradeoff below)
+  4079 passed, 76 skipped, 0 failed (Phase 4.4: +2 tabs denied/probe tests)
 - `pnpm check-types`: exit 0
 - `pnpm build`: exit 0
 - `pnpm analyze:eager`: exit 0 (no heavy packages eager; startup graph clean)
@@ -37,7 +35,9 @@ Filled by the W1 worker after the gate sequence (logs in `.tools/logs/p4-*.log`)
   72.49, Native 68 / 65.69, WebGL 15.9 / 5.87, WASM 445 / 422.43, faces
   721 / 714.15 kB gzip).
 - playwright `--list` for `scripts/qa/solid-remote.spec.ts`: 6 tests, exit 0
-  (Phase 4.3 spec: one Chromium, serial contexts; `--list` only, no live launch)
+  (Phase 4.4 spec: one Chromium process, per-test independent contexts, no
+  serial mode/shared page; `--list` only, no live launch)
+- cargo `web_remote`: 172 passed, 0 failed, 1 ignored (Phase 4.4 serial run)
 - release `terax-agent` + `terax-cli`: exit 0
 - `pnpm tauri build --no-bundle`: exit 0 (gtk/webkit prereqs present),
   9m 03s, unbundled Linux binary only — no installer/macOS/Windows evidence
@@ -69,11 +69,11 @@ remains future work, not a Phase 4.3 blocker.
 
 - dist/index.html: 59cad6deb66fee9e6721182539fc6740f1eed03bfe09ddd342bd79c03bdab777
 - dist/settings.html: 0c25190740de5f694bac2b00c393cfcf217f0d96d3ceb7633a885694d311fd18
-- dist/web-index.html: dc0f302aeea5944231541f12b4efad6b873858704cb6a3005ec250238f4d4a3a
+- dist/web-index.html: d76be0fff5dad56d0070a1978959fe25f017789e1e473386d98db20c570a965d
 - dist/remote-relay.html: c6937e1e7488d94f37c61020a2cafe079d79c52e78b120a0796798785057bc82
 - dist/remote-runtime.js: 7608dd679a64fc42cf8a216d9563de837db4d155b0482ff933bbe8b3a1d58b33
-- `src-tauri/target/solid2-phase4/release/terax` (mode 755, 32385712 bytes,
-  SHA-256 `1c0a5e8eaa94156f4a23e8cd1afe8d09d91412ef2b032b6a37acd3bfa7f88877`),
+- `src-tauri/target/solid2-phase4/release/terax` (mode 755, 32391984 bytes,
+  SHA-256 `4f2ae97e4f230d03e082bffefcd1da9b065a550e79180ec5e9a0822af03ca664`),
   `terax-agent` (755, 4020088 bytes), `terax-cli` (755, 578808 bytes)
 - Source maps are excluded from candidate assets.
 - Isolated profile restore/rollback: all state lives under
@@ -88,13 +88,15 @@ remains future work, not a Phase 4.3 blocker.
 - Item 2: hosted/remote transports, owner/target/generation verification and
   the zero-view/stop/reconnect tests are not wired; attach still returns
   `UnsupportedHosted` and identity is still hardcoded local/generation 0.
-- Item 3: `set_space_ids` has no production call site, so admitted scopes are
-  not yet populated by the pairing path; tab-open returns a placeholder id;
+- Item 3: production pairing still starts admitted nowhere until a desktop
+  owner assigns spaces via `set_space_ids` (no native selection UI in this
+  step; the env-gated QA fixture now assigns explicit `space_ids` and stays
+  fail-closed when unassigned); tab-open returns a placeholder id;
   `download` scheme stays 403 by design; revocation is not proven end-to-end.
 - Item 5: Mermaid/KaTeX rendering and `fsSaveExport` never-overwrite wiring
   are not verified in a live browser (W1 launched no browser).
-- Harness: `--list`/`--preflight` verified only in Phase 4.3 (no live
-  browser launch by instruction); the Phase 4.4 reviewer runs the live
+- Harness: `--list`/`--preflight` verified only in Phase 4.3/4.4 (no live
+  browser launch by instruction); the next reviewer runs the live
   retest against the real candidate listener.
 
 ## Reviewer command (Phase 4.2, one browser reviewer)
@@ -111,8 +113,10 @@ occupied ports and non-loopback URLs.
 
 ## Verdict
 
-Phase 4.3 fixes the browser-QA blockers (pairing alphabet, hashed CSS
-served text/css, real-listener runner with process-group teardown, env-gated
-loopback-only QA pairing fixture) and the size test now passes at measured
-budgets. Items 1–3 deep wiring and the live Phase 4.4 browser retest remain
-open. No browser QA was run in Phase 4.3.
+Phase 4.4 stops the monitor reload loop on authenticated 403 (single
+`/api/me` probe, stable denied state, 401-only return to pairing with a
+Vitest regression test), wires explicit authorized `space_ids` for the
+loopback QA fixture device fail-closed when unassigned, and makes the
+browser spec's desktop/mobile tests independent in one Chromium session.
+Items 1–3 deep wiring and the live browser retest remain open. No browser
+QA was run in Phase 4.4.

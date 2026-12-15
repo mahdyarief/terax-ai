@@ -274,6 +274,7 @@ mod tests {
             access: Arc::new(crate::modules::web_remote::access::DenyAllAccess),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
             qa_pairing_code: None,
+            qa_space_ids: Default::default(),
         };
         tokio::spawn(accept_loop(listener, deps, stop_rx));
         let request = format!(
@@ -362,6 +363,7 @@ Cookie: terax_solid2_remote={token}
             access: Arc::new(crate::modules::web_remote::access::DenyAllAccess),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
             qa_pairing_code: None,
+            qa_space_ids: Default::default(),
         };
         tokio::spawn(accept_loop(listener, deps, stop_rx));
 

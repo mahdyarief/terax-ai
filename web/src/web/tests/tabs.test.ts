@@ -85,9 +85,43 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
     view.dispose();
   });
 
-  it("401/closed stream surfaces revoked", () => {
+  it("authenticated denied stream is stable: probes once, no reconnect loop", async () => {
     vi.stubGlobal("EventSource", FakeEventSource as unknown);
     (FakeEventSource as unknown as { CLOSED: number }).CLOSED = 2;
+    const me = vi.fn(async () => ({ status: 200 }));
+    vi.stubGlobal("fetch", me);
+    const view = createRoot((dispose) => ({ tabs: createTabsSnapshot(), dispose }));
+    const source = FakeEventSource.instances[0]!;
+    source.readyState = 2;
+    source.emit("error", "");
+    source.emit("error", "");
+    await vi.waitFor(() => expect(view.tabs.status()).toBe("denied"));
+    expect(me).toHaveBeenCalledTimes(1);
+    expect(me).toHaveBeenCalledWith("/api/me", { credentials: "same-origin" });
+    // No second EventSource was opened for the denied stream: the
+    // monitor stays in its denied state instead of reloading looping.
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(view.tabs.snapshot()).toBeNull();
+    view.dispose();
+  });
+
+  it("401 on the session probe surfaces revoked for the pairing return", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource as unknown);
+    (FakeEventSource as unknown as { CLOSED: number }).CLOSED = 2;
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 401 })));
+    const view = createRoot((dispose) => ({ tabs: createTabsSnapshot(), dispose }));
+    const source = FakeEventSource.instances[0]!;
+    source.readyState = 2;
+    source.emit("error", "");
+    await vi.waitFor(() => expect(view.tabs.status()).toBe("revoked"));
+    expect(FakeEventSource.instances).toHaveLength(1);
+    view.dispose();
+  });
+
+  it("401/closed stream surfaces revoked", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource as unknown);
+    (FakeEventSource as unknown as { CLOSED: number }).CLOSED = 2;
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 401 })));
     const view = createRoot((dispose) => {
       const tabs = createTabsSnapshot();
       return { tabs, dispose };
@@ -95,8 +129,7 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
     const source = FakeEventSource.instances[0]!;
     source.readyState = 2;
     source.emit("error", "");
-    flush();
-    expect(view.tabs.status()).toBe("revoked");
+    await vi.waitFor(() => expect(view.tabs.status()).toBe("revoked"));
     view.dispose();
   });
 });

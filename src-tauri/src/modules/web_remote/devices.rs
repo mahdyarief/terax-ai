@@ -151,6 +151,19 @@ impl DeviceStore {
     /// uses [`Self::add`] (watch-only); the QA fixture hook is the only
     /// other caller, and it is loopback- and env-gated in `server.rs`.
     pub fn add_with_grant(&self, name: &str, grant: Grant) -> (DeviceInfo, String) {
+        self.add_with_grant_and_spaces(name, grant, std::collections::BTreeSet::new())
+    }
+
+    /// Like [`Self::add_with_grant`], born admitted to `space_ids`. The QA
+    /// fixture control (`server.rs`) passes its explicit authorized list;
+    /// production pairing passes the empty set and stays fail-closed
+    /// until a desktop owner assigns spaces via [`Self::set_space_ids`].
+    pub fn add_with_grant_and_spaces(
+        &self,
+        name: &str,
+        grant: Grant,
+        space_ids: std::collections::BTreeSet<String>,
+    ) -> (DeviceInfo, String) {
         let token = random_hex(32);
         let device = Device {
             id: random_hex(8),
@@ -158,7 +171,7 @@ impl DeviceStore {
             token_sha256: hash_token(&token),
             grant,
             grant_epoch: 1,
-            space_ids: std::collections::BTreeSet::new(),
+            space_ids,
             created_at: now(),
             last_seen: now(),
         };
@@ -761,5 +774,43 @@ mod tests {
         assert_eq!(info.grant, Grant::ALL);
         let caller = store.authenticate(&token).expect("paired");
         assert!(caller.grant.input && caller.grant.tabs && caller.grant.app);
+        // Unassigned devices stay admitted nowhere (fail-closed scope).
+        assert!(caller.space_ids.is_empty());
+    }
+
+    #[test]
+    fn fixture_spaces_are_born_on_the_device_and_persist() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let spaces: std::collections::BTreeSet<String> =
+            ["qa-fixture-space".to_string()].into_iter().collect();
+        let (_info, token) = store.add_with_grant_and_spaces("qa-device", Grant::ALL, spaces.clone());
+        let caller = store.authenticate(&token).expect("paired");
+        assert_eq!(caller.space_ids, spaces);
+        let reloaded = DeviceStore::load(Some(path));
+        assert_eq!(reloaded.authenticate(&token).expect("paired").space_ids, spaces);
+    }
+
+    #[test]
+    fn set_space_ids_admits_then_denies_and_bumps_epoch() {
+        let store = store();
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        assert!(before.space_ids.is_empty());
+        assert!(!store.device_epoch_ok(&info.id, before.grant_epoch + 99));
+        let spaces: std::collections::BTreeSet<String> =
+            ["space-a".to_string()].into_iter().collect();
+        assert!(store.set_space_ids(&info.id, spaces.clone()));
+        // Same token now authenticates into the admitted scope; the old
+        // epoch no longer matches, so scopes minted before assignment die.
+        let after = store.authenticate(&token).unwrap();
+        assert_eq!(after.space_ids, spaces);
+        assert!(!store.device_epoch_ok(&info.id, before.grant_epoch));
+        assert!(store.device_epoch_ok(&info.id, after.grant_epoch));
+        // Clearing assignment returns the device to fail-closed denial.
+        assert!(store.set_space_ids(&info.id, std::collections::BTreeSet::new()));
+        assert!(store.authenticate(&token).unwrap().space_ids.is_empty());
+        assert!(!store.set_space_ids("missing", spaces));
     }
 }

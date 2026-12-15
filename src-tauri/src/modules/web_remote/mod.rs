@@ -370,6 +370,11 @@ pub async fn start_listener(
         } else {
             None
         },
+        qa_space_ids: if bind == RemoteBind::Loopback {
+            server::qa_space_ids_from_env()
+        } else {
+            Default::default()
+        },
     };
     // Disclosed QA fixture (Phase 4.3): seed the env-gated code when the
     // listener binds loopback. Never armed on a non-loopback bind.

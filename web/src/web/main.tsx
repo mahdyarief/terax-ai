@@ -31,10 +31,17 @@ function Root() {
 
   void boot();
 
-  // A 401 from the tab feed reloads the page; boot then lands on pairing.
+  // A confirmed 401 from the tab feed returns to pairing; an
+  // authenticated denial (403/empty scope) stays in the monitor's
+  // stable denied state instead of reloading in a loop.
   createEffect(() => [phase(), device()] as const, ([p, d]) => {
     if (p === "monitor" && !d) setPhase("pair");
   });
+
+  const handleUnauthorized = () => {
+    setDevice(null);
+    setPhase("pair");
+  };
 
   return (
     <Show
@@ -66,7 +73,7 @@ function Root() {
         </Show>
       }
     >
-      <RemoteApp device={device()!} />
+      <RemoteApp device={device()!} onUnauthorized={handleUnauthorized} />
     </Show>
   );
 }

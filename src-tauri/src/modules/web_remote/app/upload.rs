@@ -1235,6 +1235,7 @@ mod http_tests {
             access: Arc::new(crate::modules::web_remote::access::DenyAllAccess),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
             qa_pairing_code: None,
+            qa_space_ids: Default::default(),
         };
         let (stop, stopped) = watch::channel(false);
         tokio::spawn(accept_loop(listener, deps, stopped));

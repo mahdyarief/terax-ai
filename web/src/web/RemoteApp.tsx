@@ -413,7 +413,7 @@ export function MonitorAppSwitch(props: { grant: Grant }) {
  * Grant matrix: input gates typing/resize; tabs gates new/close;
  * app gates the full-app link. On a phone the list is a drawer.
  */
-export default function RemoteApp(props: { device: Device }) {
+export default function RemoteApp(props: { device: Device; onUnauthorized?: () => void }) {
   const tabs = createTabsSnapshot();
   const initial = readStorage();
   const [selectedKey, setSelectedKey] = createSignal<string | null>(initial.selection);
@@ -485,11 +485,13 @@ export default function RemoteApp(props: { device: Device }) {
     } catch { setNotifyBlocked(true); }
   };
 
-  // 401/revoked: clear state, return to pairing (parent reloads /api/me).
+  // 401/revoked: cleared state, parent returns to pairing via /api/me.
+  // Authenticated denial (403/empty scope) is stable: render a denied
+  // state in the nav/section below and never reload-loop.
   createEffect(tabs.status, (status) => {
     if (status === "revoked") {
       setSelectedKey(null);
-      window.location.reload();
+      props.onUnauthorized?.();
     }
   });
 
@@ -575,12 +577,20 @@ export default function RemoteApp(props: { device: Device }) {
       <Show when={tabs.status() === "reconnecting"}>
         <p role="status" class="border-b border-border/60 px-3 py-1 text-[11px] text-muted-foreground">Reconnecting…</p>
       </Show>
+      <Show when={tabs.status() === "denied"}>
+        <p role="alert" class="border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+          Access denied: this device has no authorized spaces. Ask the desktop owner to allow access.{" "}
+          <button type="button" class="underline" onClick={() => tabs.refresh()}>
+            Retry once
+          </button>
+        </p>
+      </Show>
 
       <div class="relative flex min-h-0 flex-1">
         <nav aria-label="Tabs" class="hidden w-64 shrink-0 overflow-y-auto border-r border-border md:block">
           <Show
             when={groups().length > 0}
-            fallback={<p class="p-3 text-xs text-muted-foreground">{tabs.status() === "live" ? "No terminal tabs are open on the desktop." : "Looking for terminals…"}</p>}
+            fallback={<p class="p-3 text-xs text-muted-foreground">{tabs.status() === "denied" ? "Access denied: this device has no authorized spaces. Ask the desktop owner to allow access, then retry." : tabs.status() === "live" ? "No terminal tabs are open on the desktop." : "Looking for terminals…"}</p>}
           >
             {list()}
           </Show>
@@ -617,7 +627,7 @@ export default function RemoteApp(props: { device: Device }) {
           />
           <Show
             when={ptyId() !== null && current()}
-            fallback={<p class="p-4 text-sm text-muted-foreground">{tabs.status() === "live" ? "This tab has no live terminal yet." : "Connecting to Terax…"}</p>}
+            fallback={<p class="p-4 text-sm text-muted-foreground">{tabs.status() === "denied" ? "Access denied: this device has no authorized spaces. Ask the desktop owner to allow access, then retry." : tabs.status() === "live" ? "This tab has no live terminal yet." : "Connecting to Terax…"}</p>}
           >
             <RemoteTerminal
               ptyId={ptyId()!}

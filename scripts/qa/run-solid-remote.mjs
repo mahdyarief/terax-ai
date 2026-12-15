@@ -20,6 +20,10 @@ const DEV_PORT = 1520;
 const HMR_PORT = 1521;
 const FIXTURE_PORT = 18761;
 const QA_CODE = "AB39XK";
+// Explicit authorized space admitted for the fixture device on its
+// loopback pairing (TERAX_QA_SPACE_IDS). Unset/empty would leave the
+// device admitted nowhere and its stream fail-closed denied.
+const QA_SPACE_IDS = process.env.TERAX_QA_SPACE_IDS ?? "qa-fixture-space";
 const PREFLIGHT = process.argv.includes("--preflight");
 const BIN = join(ROOT, "src-tauri/target/solid2-phase4/release/terax");
 
@@ -145,6 +149,7 @@ async function main() {
     XDG_STATE_HOME: join(profileBase, "state"),
     PATH: `${join(ROOT, ".tools/bin")}:${process.env.PATH ?? ""}`,
     TERAX_QA_PAIRING_CODE: QA_CODE,
+    TERAX_QA_SPACE_IDS: QA_SPACE_IDS,
   };
   console.error(`[qa-runner] isolated profile: ${profileBase}`);
 

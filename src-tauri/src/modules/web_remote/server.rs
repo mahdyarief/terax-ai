@@ -158,11 +158,36 @@ pub(crate) struct Deps {
     /// bind is loopback. Grant-all in `pair()` requires a loopback peer
     /// AND an exact normalized-code match; inert otherwise (production).
     pub qa_pairing_code: Option<String>,
+    /// Explicit authorized `space_ids` for the QA fixture device, from
+    /// `TERAX_QA_SPACE_IDS` (comma-separated) at listener start, loopback
+    /// bind only. Empty when unset: the fixture device is then born
+    /// admitted nowhere and the real provider denies its stream
+    /// fail-closed (the stable denied state the monitor now renders).
+    pub qa_space_ids: std::collections::BTreeSet<String>,
 }
 
-/// Env name for the loopback-only QA seeding hook. The value must pass
-/// `Pairing::seed` (exactly 6 chars from the server alphabet).
 pub(crate) const QA_PAIRING_CODE_ENV: &str = "TERAX_QA_PAIRING_CODE";
+
+/// Env name for the loopback-only QA space assignment hook. The value is
+/// a comma-separated list of explicit space ids (non-empty, trimmed).
+pub(crate) const QA_SPACE_IDS_ENV: &str = "TERAX_QA_SPACE_IDS";
+
+/// Reads the QA fixture's authorized space ids from the environment.
+/// Absent, empty, or all-blank means unassigned (fail-closed denial).
+pub(crate) fn qa_space_ids_from_env() -> std::collections::BTreeSet<String> {
+    std::env::var(QA_SPACE_IDS_ENV)
+        .map(|raw| parse_qa_space_ids(&raw))
+        .unwrap_or_default()
+}
+
+/// Parses the comma-separated fixture list, dropping blank entries.
+pub(crate) fn parse_qa_space_ids(raw: &str) -> std::collections::BTreeSet<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
+}
 
 /// Reads and validates the QA fixture code from the environment.
 /// Returns `Some(normalized)` only for a code `seed` would accept.
@@ -959,12 +984,17 @@ async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     // (loopback bind + loopback peer + exact seeded code). Pairing
     // issuance/grant admin stays native-only and is never promoted here
     // by request data.
-    let grant = if qa_grant_all(deps, peer_loopback, &pairing.code) {
-        Grant::ALL
+    let grant_all = qa_grant_all(deps, peer_loopback, &pairing.code);
+    let grant = if grant_all { Grant::ALL } else { Grant::default() };
+    // Only the env-gated QA fixture device is born with admitted spaces;
+    // production pairings start admitted nowhere until the desktop owner
+    // explicitly assigns spaces (fail-closed).
+    let spaces = if grant_all {
+        deps.qa_space_ids.clone()
     } else {
-        Grant::default()
+        std::collections::BTreeSet::new()
     };
-    let (info, token) = deps.devices.add_with_grant(name, grant);
+    let (info, token) = deps.devices.add_with_grant_and_spaces(name, grant, spaces);
     let _ = &info;
     let mut response = secure(json(StatusCode::OK, &info));
     let cookie = cookie_header(&token, deps.https);
@@ -1277,6 +1307,7 @@ mod tests {
             access: Arc::new(OpenTestAccess),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
             qa_pairing_code: None,
+            qa_space_ids: Default::default(),
         }
     }
 
@@ -1685,6 +1716,33 @@ mod tests {
             ),
         );
         assert!(revoked.starts_with("HTTP/1.1 401"), "{revoked}");
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn qa_fixture_pairing_is_born_with_authorized_spaces_plain_pairing_is_not() {
+        assert_eq!(parse_qa_space_ids(""), Default::default());
+        assert_eq!(parse_qa_space_ids(" , ,"), Default::default());
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = format!("localhost:{port}");
+        let (stop, stopped) = watch::channel(false);
+        let mut deps = deps(port);
+        deps.qa_pairing_code = Some("AB39XK".into());
+        deps.qa_space_ids = parse_qa_space_ids("qa-fixture-space, other");
+        assert!(deps.pairing.seed("AB39XK"));
+        tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));
+        let body = "{\"code\":\"ab39xk\",\"deviceName\":\"qa-device\"}";
+        let response = post(port, &host, "/api/pair", &[], body);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("\"grant\":{\"input\":true,\"tabs\":true,\"app\":true}"), "{response}");
+        let cookie = set_cookie(&response).expect("a device cookie");
+        let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        let caller = deps.devices.authenticate(token).expect("paired fixture device");
+        let expected: std::collections::BTreeSet<String> =
+            ["qa-fixture-space".into(), "other".into()].into_iter().collect();
+        assert_eq!(caller.space_ids, expected);
         let _ = stop.send(true);
     }
 
