@@ -18,7 +18,6 @@ type IntegrationCommands = Pick<
   | "aiCompleteInline"
   | "aiCancelInline"
   | "aiApprovalDecision"
-  | "aiPlanDecision"
   | "workspaceCommand"
 >;
 
@@ -74,22 +73,18 @@ export function createNativeAiIntegrations(
         await native.aiApprovalDecision(review.sessionId, review.id, approved);
         return;
       }
-      if (reviewDecide) {
-        // Ticket identity (approval/run/space/pane/PTY/digests/base) is
-        // minted by the backend dispatcher; the frontend supplies only the
-        // run id and the approval choice. Until I registers
-        // `agent_review_decide`, callers inject a mock port through
-        // `createNativeAiIntegrations(native, reviewDecide)`.
-        const ticket = await reviewTicketFor(review);
-        await reviewDecide(ticket, approved);
-        return;
+      if (!reviewDecide) {
+        // Reviewed writes require the backend review port. The legacy
+        // plan-decision fallback is retired: it wrote without the
+        // ticket checks (stamp, lease generation, content hash).
+        throw new Error("Review port is unavailable");
       }
-      await native.aiPlanDecision(
-        review.sessionId,
-        review.id,
-        approved,
-        review.workspace ?? null,
-      );
+      // Ticket identity (approval/run/space/pane/PTY/digests/base) is
+      // minted by the backend dispatcher; the frontend supplies only the
+      // run id and the approval choice. App.tsx injects the real
+      // `agent_review_decide` port, which completes and revalidates it.
+      const ticket = await reviewTicketFor(review);
+      await reviewDecide(ticket, approved);
     },
 
     reviewedWrites(
@@ -154,16 +149,19 @@ export function createNativeAiIntegrations(
 }
 
 /**
- * Mints the frozen review ticket for a queued plan edit. Run/space/pane/
- * PTY/digest/base fields are empty strings here only as the wire shape the
- * backend dispatcher fills and revalidates; the frontend never asserts
- * them as authority, and no write happens without the backend consuming
- * the ticket. Prefer injecting the real `agent_review_decide` port once I
- * registers it.
+ * Builds the frozen review ticket a plan decision carries. Identity is
+ * minted by the backend dispatcher (run/space/pane/PTY/digest/base); the
+ * frontend supplies only run and approval ids. A ticket with an empty
+ * identity field is refused here and again in Rust `validate_review`, so
+ * the legacy empty-ticket fallback can never write. Callers inject the
+ * real `agent_review_decide` port (App.tsx) for complete tickets.
  */
 async function reviewTicketFor(
   review: Extract<NativeReview, { kind: "plan" }>,
 ): Promise<Parameters<ReviewDecidePort>[0]> {
+  if (!review.id || !review.sessionId) {
+    throw new Error("Review ticket is incomplete");
+  }
   return {
     approvalId: review.id,
     runId: review.sessionId,
@@ -172,7 +170,10 @@ async function reviewTicketFor(
     ptyInstance: "",
     contentHash: "",
     base: { bootId: "", rev: "0" } as never,
-  };
+    // Passthrough for the injected port only; the backend dispatcher
+    // revalidates identity from trusted state and ignores extras.
+    workspace: review.workspace ?? null,
+  } as Parameters<ReviewDecidePort>[0];
 }
 
 export const nativeAiIntegrations = createNativeAiIntegrations();

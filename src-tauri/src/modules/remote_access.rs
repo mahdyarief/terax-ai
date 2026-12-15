@@ -92,18 +92,22 @@ impl SolidAccess {
             }
             let _ = key;
         }
-        Ok(TabSnapshot {
-            version: 1,
-            tabs,
-        })
+        // Version from the tab registry's current build (monotonic), so
+        // document/version checks downstream can tell a stale snapshot
+        // from a fresh one. Never a fixed constant.
+        let version = self
+            .0
+            .state::<WebRemoteState>()
+            .scoped_snapshot_version();
+        Ok(TabSnapshot { version, tabs })
     }
 
     fn device_ok(&self, scope: &AccessScope) -> bool {
         let store = self.0.state::<WebRemoteState>().devices();
-        // DeviceStore lookup: paired device with matching grant epoch access.
-        // DeviceInfo carries no epoch; any paired device counts, epoch
-        // freshness is enforced by the server issuing scope from the store.
-        store.list().iter().any(|d| d.id == scope.device_id)
+        // Paired device whose current grant epoch equals the scope's:
+        // a grant change or revocation bumps the epoch, so scopes minted
+        // under an older epoch stop being current immediately.
+        store.device_epoch_ok(&scope.device_id, scope.grant_epoch)
     }
 }
 

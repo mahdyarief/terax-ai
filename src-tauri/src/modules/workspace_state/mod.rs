@@ -158,6 +158,31 @@ fn set_leaf_session_in(model: &mut Workspace, pty_id: u32, value: Option<terax_s
 }
 
 /// Read a leaf's durable session id by pty_id (None when unwritten).
+fn leaf_ref_in(
+    model: &Workspace,
+    pty_id: u32,
+) -> Option<terax_state::workspace::AgentSessionRef> {
+    fn walk(
+        node: &terax_state::workspace::PaneNode,
+        pty_id: u32,
+    ) -> Option<terax_state::workspace::AgentSessionRef> {
+        match node {
+            terax_state::workspace::PaneNode::Leaf {
+                pty_id: pid,
+                session,
+                ..
+            } => (*pid == Some(pty_id)).then(|| session.clone()).flatten(),
+            terax_state::workspace::PaneNode::Split { children, .. } => {
+                children.iter().find_map(|c| walk(c, pty_id))
+            }
+        }
+    }
+    model.spaces().iter().flat_map(|s| &s.tabs).find_map(|tab| match &tab.kind {
+        TabKind::Terminal(term) => walk(&term.tree, pty_id),
+        _ => None,
+    })
+}
+
 fn leaf_session_id_in(model: &Workspace, pty_id: u32) -> Option<String> {
     fn walk(node: &terax_state::workspace::PaneNode, pty_id: u32) -> Option<String> {
         match node {
@@ -863,6 +888,17 @@ impl WorkspaceService {
 
     pub(crate) fn current_leaf_session(&self, pty_id: u32) -> Option<String> {
         self.with_session(|s| Ok(leaf_session_id_in(&s.model, pty_id))).ok().flatten()
+    }
+
+    /// The stored agent-session ref for the leaf currently bound to
+    /// `pty_id`, if any. Used by the one-time resume on fresh spawn.
+    pub(crate) fn leaf_session_ref(
+        &self,
+        pty_id: u32,
+    ) -> Option<terax_state::workspace::AgentSessionRef> {
+        self.with_session(|session| Ok(leaf_ref_in(&session.model, pty_id)))
+            .ok()
+            .flatten()
     }
 
     pub(crate) fn leaf_session_space_id(&self, pty_id: u32) -> Option<String> {

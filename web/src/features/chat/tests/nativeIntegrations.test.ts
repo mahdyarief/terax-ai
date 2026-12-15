@@ -73,7 +73,19 @@ describe("native AI integrations", () => {
   });
 
   it("routes live approvals and queued writes and preserves the conflict path", async () => {
-    const { native, integrations } = fixture();
+    const { native } = fixture();
+    // Phase 4: reviewed writes go through the injected review port
+    // (real `agent_review_decide` in the app); the legacy plan-decision
+    // command is retired as a fallback. The port here stands in for the
+    // backend ticket consumer and forwards to the same mock command.
+    const integrations = createNativeAiIntegrations(native, async (ticket, approved) => {
+      await (native as unknown as { aiPlanDecision: (...a: unknown[]) => Promise<unknown> }).aiPlanDecision(
+        ticket.runId,
+        ticket.approvalId,
+        approved,
+        null,
+      );
+    });
     const conflict =
       "file changed during AI write; displaced version saved at /repo/displaced";
     native.aiPlanDecision.mockRejectedValueOnce(conflict);
@@ -101,7 +113,15 @@ describe("native AI integrations", () => {
   });
 
   it("resolves the original review scope from the editor tab and applies status only on success", async () => {
-    const { native, integrations } = fixture();
+    const { native } = fixture();
+    const integrations = createNativeAiIntegrations(native, async (ticket, approved) => {
+      await (native as unknown as { aiPlanDecision: (...a: unknown[]) => Promise<unknown> }).aiPlanDecision(
+        ticket.runId,
+        ticket.approvalId,
+        approved,
+        (ticket as unknown as { workspace?: unknown }).workspace ?? null,
+      );
+    });
     const workspace = { kind: "wsl", distro: "Debian" } as const;
     const review = integrations.reviewedWrites((id) =>
       id === "space:one" ? workspace : undefined,

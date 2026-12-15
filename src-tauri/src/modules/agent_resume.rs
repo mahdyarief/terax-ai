@@ -58,6 +58,14 @@ pub fn resume_argv(agent: AgentName, session_id: &str) -> Option<Vec<String>> {
 
 /// `resume_argv` as the one line typed into a restored shell. Ids are already
 /// restricted to characters no shell expands, so joining with spaces is safe.
+/// Resume line for a stored leaf ref (`{agent, sessionId}`): parses the
+/// agent name and validates the id. Unknown agents or invalid ids resume
+/// nothing (the pane opens a plain shell).
+pub fn resume_line_for(reference: &terax_state::workspace::AgentSessionRef) -> Option<String> {
+    let agent = AgentName::parse(&reference.agent)?;
+    resume_line(agent, &reference.session_id)
+}
+
 pub fn resume_line(agent: AgentName, session_id: &str) -> Option<String> {
     Some(resume_argv(agent, session_id)?.join(" "))
 }
@@ -98,6 +106,25 @@ mod tests {
         let at_max = "a".repeat(256);
         assert!(valid_session_id(&at_max));
         assert!(valid_session_id("sess_1.2:3-4"));
+    }
+
+    #[test]
+    fn resume_line_for_ref_parses_agent_and_id() {
+        let ok = terax_state::workspace::AgentSessionRef {
+            agent: "codex".into(),
+            session_id: "abc-123".into(),
+        };
+        assert_eq!(resume_line_for(&ok).as_deref(), Some("codex resume abc-123"));
+        let bad_agent = terax_state::workspace::AgentSessionRef {
+            agent: "shell".into(),
+            session_id: "abc-123".into(),
+        };
+        assert_eq!(resume_line_for(&bad_agent), None);
+        let bad_id = terax_state::workspace::AgentSessionRef {
+            agent: "claude".into(),
+            session_id: "--resume".into(),
+        };
+        assert_eq!(resume_line_for(&bad_id), None);
     }
 
     #[test]

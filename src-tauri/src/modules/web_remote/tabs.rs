@@ -213,6 +213,11 @@ impl TabRegistry {
             .map(|(window, _)| window.clone())
     }
 
+    /// Every window label with a published tab list.
+    pub fn windows(&self) -> Vec<String> {
+        self.inner.lock().unwrap().windows.keys().cloned().collect()
+    }
+
     /// A tab as one window's list holds it. Tab ids are process-wide now, so
     /// this is only for callers that already know the window.
     pub fn tab_in(&self, window: &str, tab_id: u32) -> Option<RemoteTab> {

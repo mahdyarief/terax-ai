@@ -40,6 +40,7 @@ use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceR
 use hub::{Command, Hub};
 pub use presentation::PresentationClass;
 pub use protocol::stream_protocol;
+pub(crate) use protocol::relay_dispatch;
 use session::Session;
 use terminal_colors::TerminalColors;
 
@@ -431,6 +432,13 @@ pub async fn pty_open(
         None => (None, None),
     };
     let workspace = WorkspaceEnv::from_option(workspace);
+    // An SSH workspace must never produce a local child process. Remote
+    // shells come through the registry lease transports (pty/remote.rs);
+    // until those are wired into pty_open, refuse at this boundary with
+    // no cwd/home touch and no control credentials.
+    if workspace.is_ssh() {
+        return Err("SSH terminals require a live remote connection".into());
+    }
     let blocks = blocks.unwrap_or(false);
     let state = webview
         .try_state::<PtyState>()
@@ -1127,6 +1135,31 @@ pub async fn pty_open_view(
     if let Err(e) = fresh {
         state.reconcile.quarantine(&request.pane);
         return Err(e);
+    }
+    // One-time agent resume: a confirmed fresh spawn whose restored leaf
+    // carries a validated agent session types the resume command exactly
+    // once, then clears the ref so reattach/replay/restart of this pane
+    // never re-fires it. A stale, unknown-agent, or invalid id opens a
+    // plain shell. Never reattach: this path is reached only after a new
+    // owner spawn for a `New` pane.
+    {
+        let service = app.state::<crate::modules::workspace_state::WorkspaceService>();
+        // The leaf was just bound to the fresh pty by record_target above,
+        // so the stored ref (if restored) is now readable by pty id.
+        if let Some(session_ref) = service.leaf_session_ref(spawned_id) {
+            if let Some(line) = crate::modules::agent_resume::resume_line_for(&session_ref) {
+                let session = state
+                    .sessions
+                    .read()
+                    .unwrap()
+                    .get(&spawned_id)
+                    .cloned();
+                if let Some(session) = session {
+                    let _ = session.write(format!("{line}\n").into_bytes()).await;
+                    service.set_leaf_session(&app, spawned_id, None);
+                }
+            }
+        }
     }
     state.reconcile.record_target(reconcile::OwnerRecord {
         target: target.clone(),

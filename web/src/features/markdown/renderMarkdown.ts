@@ -118,12 +118,10 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
     "div",
     "mermaid-block my-4 overflow-x-auto rounded-lg border border-border/50 bg-muted/30 p-3",
   );
-  // Mermaid is not installed (I owns the manifest/deps + CSP). Load it lazily
-  // in demand; until then the source stays visible and editable-looking.
-  // The specifier is a runtime variable so a missing package does not break
-  // the build; once I adds the dep this resolves as a normal import.
-  const specifier: string = "mermaid";
-  void import(/* @vite-ignore */ specifier)
+  // Mermaid is a pinned lazy dependency: loaded on demand only, so it
+  // never enters the eager bundle. Until it resolves the source text
+  // stays visible.
+  void import("mermaid")
     .then(async (mod) => {
       const mermaid = (mod as { default?: unknown }).default ?? mod;
       const render = (mermaid as { render?: unknown }).render;
@@ -149,11 +147,11 @@ function mathBlock(code: HastNode, text: string, options: RenderOptions) {
     display ? "div" : "span",
     display ? "math-display my-4 text-center" : "math-inline",
   );
-  // KaTeX is not installed (I owns manifest/CSP). Lazy-load on demand; the
-  // source text remains as the fallback so nothing disappears.
-  const specifier: string = "katex";
-  void import(/* @vite-ignore */ specifier)
-    .then((mod) => {
+  // KaTeX is a pinned lazy dependency (styles imported in
+  // markdown/katexStyles.ts); loaded on demand, source text is the
+  // fallback so nothing disappears.
+  void import("@/features/markdown/lib/katexStyles");
+  void import("katex").then((mod) => {
       const katex = (mod as { default?: unknown }).default ?? mod;
       const renderToString = (katex as { renderToString?: unknown })
         .renderToString;

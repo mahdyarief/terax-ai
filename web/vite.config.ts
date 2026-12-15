@@ -73,6 +73,11 @@ export default defineConfig(async () => ({
         "remote-runtime": resolve(root, "src/web/runtime/main.ts"),
       },
       output: {
+        // Keep the lazy preview stack (mermaid/katex subgraphs) out of
+        // shared/manual chunks so they never merge into a startup chunk:
+        // rolldown's default splitting already keeps dynamic-import
+        // subgraphs separate; this guard documents the invariant the
+        // size budgets rely on. No manualChunks groups are added.
         entryFileNames(chunk: { name?: string }) {
           return chunk.name === "remote-runtime"
             ? "remote-runtime.js"

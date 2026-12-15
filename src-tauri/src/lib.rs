@@ -627,6 +627,17 @@ pub fn run() {
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
+            // One install of the remote command/registry surface (its
+            // device store rides the web-remote device store via
+            // remote_access::attach below). CLI/listener errors surface
+            // through the registry state/log, never a downgrade.
+            modules::remote::commands::install(_app.handle(), (*_app.state::<control::ControlState>()).clone());
+            // Isolated device store: paired devices persist under the app
+            // data dir (XDG-isolated in QA), loaded before any listener.
+            {
+                let devices_path = _app.path().app_data_dir().ok().map(|dir| dir.join("remote-devices.json"));
+                _app.state::<modules::web_remote::WebRemoteState>().attach_device_store(devices_path);
+            }
             modules::remote_access::attach(_app.handle());
             if serve_opts_for_setup.is_some() {
                 let app_h = _app.handle().clone();

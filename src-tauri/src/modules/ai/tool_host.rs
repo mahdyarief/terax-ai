@@ -653,6 +653,18 @@ impl ToolHost for NativeToolHost {
         // Re-discover the SSH lease now: a disconnected or reconnected host
         // means the reviewed write must not touch local same-name files.
         self.require_workspace_live()?;
+        // A backend-issued ticket is complete by construction: every
+        // identity field must be present. An empty field is a forged or
+        // legacy ticket and is refused before any write.
+        if ticket.approval_id.is_empty()
+            || ticket.run_id.is_empty()
+            || ticket.space_id.is_empty()
+            || ticket.pane_id.is_empty()
+            || ticket.pty_instance.is_empty()
+            || ticket.content_hash.is_empty()
+        {
+            return Err("review ticket is incomplete".into());
+        }
         if let Some(document) = self.document.as_ref() {
             let space = self
                 .space

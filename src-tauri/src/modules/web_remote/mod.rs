@@ -129,6 +129,18 @@ impl WebRemoteState {
             .map(|s| s.tabs)
             .unwrap_or_default()
     }
+    /// Version of the last scoped snapshot this state published (0 when
+    /// none). `remote_access` stamps snapshots with it instead of a
+    /// fixed constant so stale-snapshot checks downstream can tell.
+    pub fn scoped_snapshot_version(&self) -> u64 {
+        self.scoped_snapshot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.version)
+            .unwrap_or(0)
+    }
+
     pub fn set_scoped_snapshot(&self, snap: TabSnapshot) {
         *self.scoped_snapshot.lock().unwrap() = Some(snap);
     }

@@ -487,7 +487,13 @@ pub async fn agent_review_decide(
         plan_mode: false,
         state: tools,
     };
-    let host = NativeToolHost::new(app.clone(), workspace, window.label().into(), None);
+    // A reviewed write needs a live document so the host runs its
+    // conditional checks (space match, live stamp, SSH lease generation,
+    // content hash) before any file is touched. Admit the caller's
+    // current document; a stale or missing one fails closed here.
+    let document = app.state::<crate::modules::state_stream::StateStream>()
+        .admit_open(window.label())?;
+    let host = NativeToolHost::new(app.clone(), workspace, window.label().into(), Some(document));
     tools::apply_review_ticket(&host, &ctx, &ticket, approved, lease.control.cancellation()).await
 }
 

@@ -52,6 +52,11 @@ struct Device {
     grant: Grant,
     #[serde(default)]
     grant_epoch: u64,
+    /// Spaces this device is admitted to (trusted persisted state, set by
+    /// the desktop owner at pairing/grant time). Empty means the device
+    /// is admitted nowhere and sees no tabs/PTYs until granted.
+    #[serde(default)]
+    space_ids: std::collections::BTreeSet<String>,
     created_at: u64,
     last_seen: u64,
 }
@@ -83,6 +88,8 @@ pub struct Caller {
     pub name: String,
     pub grant: Grant,
     pub grant_epoch: u64,
+    /// Spaces admitted for this device (from the trusted device record).
+    pub space_ids: std::collections::BTreeSet<String>,
 }
 
 /// The device list, loaded once from app data and written on every change.
@@ -130,6 +137,7 @@ impl DeviceStore {
             name: device.name.clone(),
             grant: device.grant,
             grant_epoch: device.grant_epoch,
+            space_ids: device.space_ids.clone(),
         })
     }
 
@@ -141,8 +149,11 @@ impl DeviceStore {
             id: random_hex(8),
             name: name.trim().chars().take(64).collect(),
             token_sha256: hash_token(&token),
+            // Watch-only at pairing: input/tabs/app off until the desktop
+            // owner grants them independently.
             grant: Grant::default(),
             grant_epoch: 1,
+            space_ids: std::collections::BTreeSet::new(),
             created_at: now(),
             last_seen: now(),
         };
@@ -162,6 +173,34 @@ impl DeviceStore {
             .collect();
         list.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         list
+    }
+
+    /// True when `id` is still paired and its current grant epoch equals
+    /// `epoch`. A grant change bumps the epoch, so older scopes die.
+    pub fn device_epoch_ok(&self, id: &str, epoch: u64) -> bool {
+        self.devices
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.id == id && d.grant_epoch == epoch)
+    }
+
+    /// Set the spaces a device is admitted to. Trusted desktop state
+    /// only (never request data); bumps the epoch so older scopes die.
+    pub fn set_space_ids(&self, id: &str, space_ids: std::collections::BTreeSet<String>) -> bool {
+        let mut devices = self.devices.lock().unwrap();
+        let Some(device) = devices.iter_mut().find(|device| device.id == id) else {
+            return false;
+        };
+        if device.space_ids == space_ids {
+            return true;
+        }
+        device.space_ids = space_ids;
+        device.grant_epoch += 1;
+        drop(devices);
+        self.revision.send_modify(|r| *r += 1);
+        self.save();
+        true
     }
 
     pub fn update(&self, id: &str, grant: Grant) -> bool {

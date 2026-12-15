@@ -51,10 +51,80 @@ impl SchemeHandler for AppSchemeHandler {
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = SchemeResponse> + Send + 'a>> {
         Box::pin(async move {
+            let app = self.0.clone();
             match scheme {
-                "terax-pty" => plain_scheme(503, "pty scheme is not wired yet"),
-                "asset" | "download" => plain_scheme(503, "asset scheme is not wired yet"),
-                "terax-doc" => plain_scheme(503, "doc preview scheme is not wired yet"),
+                // Real hub dispatch through the same admission gate as the
+                // native scheme, with the relay label as the webview label.
+                "terax-pty" => {
+                    let path = path_and_query.split('?').next().unwrap_or("/").to_string();
+                    let origin = headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
+                        .map(|(_, v)| v.as_bytes().to_vec());
+                    match crate::modules::pty::relay_dispatch(
+                        &app,
+                        label,
+                        method,
+                        &path,
+                        origin.as_deref(),
+                        &body,
+                    ) {
+                        Some((status, bytes)) => SchemeResponse {
+                            status,
+                            headers: vec![
+                                ("Content-Type".into(), "application/octet-stream".into()),
+                                ("Cache-Control".into(), "no-store".into()),
+                                ("X-Content-Type-Options".into(), "nosniff".into()),
+                            ],
+                            body: bytes,
+                        },
+                        None => plain_scheme(503, "pty transport unavailable"),
+                    }
+                }
+                // Granted assets through the same responder the native
+                // `asset` scheme uses (per-window asset grants apply).
+                "asset" => {
+                    match crate::modules::fs::assets::respond(
+                        &app.state::<crate::modules::fs::assets::AssetGrants>(),
+                        label,
+                        &tauri::http::Request::builder()
+                            .method(method)
+                            .uri(path_and_query)
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| {
+                                tauri::http::Request::builder()
+                                    .uri("/")
+                                    .body(Vec::new())
+                                    .expect("static")
+                            }),
+                    ) {
+                        Ok(resp) => from_tauri_response(resp),
+                        Err(_) => plain_scheme(403, "asset is not granted to this session"),
+                    }
+                }
+                "download" => plain_scheme(403, "downloads require a granted asset"),
+                // HTML preview documents: served only through the same
+                // asset-grant responder (granted preview html); anything
+                // ungranted is refused rather than served.
+                "terax-doc" => {
+                    match crate::modules::fs::assets::respond(
+                        &app.state::<crate::modules::fs::assets::AssetGrants>(),
+                        label,
+                        &tauri::http::Request::builder()
+                            .method(method)
+                            .uri(path_and_query)
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| {
+                                tauri::http::Request::builder()
+                                    .uri("/")
+                                    .body(Vec::new())
+                                    .expect("static")
+                            }),
+                    ) {
+                        Ok(resp) => from_tauri_response(resp),
+                        Err(_) => plain_scheme(403, "document preview is not granted to this session"),
+                    }
+                }
                 _ => plain_scheme(404, "unknown scheme"),
             }
         })

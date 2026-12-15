@@ -60,7 +60,11 @@ pub fn build_command(
     let shell = sanitize_shell_override(shell);
     #[cfg(unix)]
     {
-        let _ = workspace;
+        // Never build a local command for an SSH workspace: a saved or
+        // restored environment must not silently fall back to this host.
+        if workspace.is_ssh() {
+            return Err("SSH workspace cannot spawn a local shell".into());
+        }
         unix::build(cwd, blocks, shell, control)
     }
     #[cfg(windows)]

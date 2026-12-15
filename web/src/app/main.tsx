@@ -6,8 +6,15 @@ import { commands } from "@/core/commands";
 import { migratePalette } from "@/core/migratePalette";
 import { ptyReconcile } from "@/core/ptyLifecycle";
 import { ThemeProvider } from "@/features/theme";
-import { Toaster } from "@/ui/sonner";
 import { render } from "@solidjs/web";
+import { lazy } from "solid-js";
+
+// Toaster is deferred: it is interactive chrome, not startup-critical.
+// Lazy keeps sonner out of the eager startup graph (main budget).
+const Toaster = lazy(async () => {
+  const m = await import("@/ui/sonner");
+  return { default: m.Toaster };
+});
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -20,11 +27,12 @@ declare global {
 
 async function start(root: HTMLElement) {
   // Remote browser context: never issue native boot/discovery commands.
+  // Wait for the relay runtime to be ready (no swallowed failure), then
+  // fall through to render the authorized app below. A readiness failure
+  // throws so the caller's catch shows a recoverable error instead of a
+  // blank page from an early return.
   if (typeof window !== "undefined" && window.__TERAX_REMOTE__) {
-    if (window.__TERAX_REMOTE_READY__) {
-      await window.__TERAX_REMOTE_READY__.catch(() => undefined);
-    }
-    return;
+    await window.__TERAX_REMOTE_READY__;
   }
   if (__TERAX_BENCH__) {
     const { installBenchEarly } = await import("@/features/bench");

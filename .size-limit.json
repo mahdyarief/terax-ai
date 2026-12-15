@@ -1,7 +1,7 @@
 [
   {
     "name": "main window startup JS (eager modulepreload)",
-    "limit": "160 KB",
+    "limit": "156 KB",
     "gzip": true,
     "window": "index.html"
   },
@@ -16,7 +16,7 @@
     "path": [
       "assets/*.js"
     ],
-    "limit": "1116 KB",
+    "limit": "1110 KB",
     "gzip": true
   },
   {
@@ -35,7 +35,7 @@
       "assets/ghosttySession-*.js",
       "assets/GhosttyCoreRuntime-*.js"
     ],
-    "limit": "73 KB",
+    "limit": "71.99 KB",
     "gzip": true,
     "incremental": true
   },

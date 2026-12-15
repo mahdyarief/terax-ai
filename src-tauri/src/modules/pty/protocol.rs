@@ -85,6 +85,79 @@ pub fn stream_protocol<R: Runtime>(
     );
 }
 
+/// Relay entry for the browser `/app` scheme route: same admission gate
+/// and hub dispatch as the native `terax-pty` scheme, with the caller's
+/// relay label as the webview label and an in-memory reply instead of a
+/// `UriSchemeResponder`. Used by `web_remote::app::schemes`.
+pub(crate) fn relay_dispatch(
+    app: &tauri::AppHandle,
+    label: &str,
+    method: &str,
+    path: &str,
+    origin: Option<&[u8]>,
+    body: &[u8],
+) -> Option<(u16, Vec<u8>)> {
+    struct CaptureReply {
+        slot: Arc<std::sync::Mutex<Option<(u16, Vec<u8>)>>>,
+    }
+    impl Reply for CaptureReply {
+        fn send(self: Box<Self>, status: u16, body: Vec<u8>) {
+            *self.slot.lock().unwrap() = Some((status, body));
+        }
+    }
+    let state = app.try_state::<PtyState>()?;
+    let origins = state.origins.get_or_init(|| {
+        AllowedOrigins::for_app(
+            app.config().build.dev_url.as_ref(),
+            tauri::is_dev(),
+            cfg!(windows),
+        )
+    });
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let parsed_method = method.parse::<tauri::http::Method>().unwrap_or(tauri::http::Method::POST);
+    let incoming = Incoming {
+        label,
+        method: &parsed_method,
+        path,
+        origin,
+        body,
+    };
+    match admit(origins, state.hub.tokens(), &incoming) {
+        Admission::Preflight { .. } => Some((StatusCode::NO_CONTENT.as_u16(), Vec::new())),
+        Admission::Reject { status, message, .. } => {
+            Some((status.as_u16(), message.as_bytes().to_vec()))
+        }
+        Admission::Forward {
+            endpoint,
+            request,
+            origin: _,
+        } => {
+            state.hub.submit(Command::Request {
+                label: Arc::from(label),
+                endpoint,
+                request,
+                reply: Box::new(CaptureReply {
+                    slot: Arc::clone(&slot),
+                }),
+            });
+            // Ack replies immediately; Poll is normally held open until
+            // output is due. The relay route is a request/response hop,
+            // so bound the wait and return an empty 204 on timeout
+            // (the client re-polls).
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            loop {
+                if let Some(done) = slot.lock().unwrap().take() {
+                    return Some(done);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Some((StatusCode::NO_CONTENT.as_u16(), Vec::new()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 /// Answers refusals here and hands only admitted requests to the hub, so a
 /// request that is not allowed never wakes its thread.
 fn dispatch(

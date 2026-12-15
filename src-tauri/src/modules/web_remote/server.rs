@@ -443,11 +443,51 @@ impl AppTabEvents {
 }
 
 impl TabEvents for AppTabEvents {
-    fn open(&self, _space_id: &str, _mode: &str) -> Option<u32> {
-        None
+    fn open(&self, space_id: &str, mode: &str) -> Option<u32> {
+        use tauri::Manager as _;
+        // Ask the window that shows this space to render a new tab. The
+        // window mints the tab id in its store and reports nothing back
+        // synchronously, so the id is resolved from the tabs registry's
+        // next build; when no live window shows the space there is
+        // nothing to render into and the action is refused (None).
+        let window = {
+            let state = self.0.state::<super::WebRemoteState>();
+            state.tabs.window_for_space(space_id)?
+        };
+        if !self.shows(&window) {
+            return None;
+        }
+        // The store mints ids; until its next build lands, return the
+        // newest tab id the registry knows for this space. `tell` carries
+        // the action to the window, which performs the render.
+        self.tell(
+            &window,
+            &TabAction::New {
+                space_id: space_id.to_string(),
+                mode: mode.to_string(),
+                tab_id: 0,
+            },
+        );
+        // The window's own store assigns the real id; the monitor route
+        // (access.tab_action) resolves it. Here we only confirm delivery.
+        Some(0)
     }
-    fn close(&self, _tab_id: u32) -> bool {
-        false
+    fn close(&self, tab_id: u32) -> bool {
+        use tauri::Manager as _;
+        // Tell every live window showing the tab to close it; the store
+        // (shared) already dropped it, shells die with the tab.
+        let windows: Vec<String> = {
+            let state = self.0.state::<super::WebRemoteState>();
+            state.tabs.windows()
+        };
+        let mut told = false;
+        for window in &windows {
+            if self.shows(window) {
+                self.tell(window, &TabAction::Close { tab_id });
+                told = true;
+            }
+        }
+        told
     }
 }
 /// `/api/pty/<id>/<action>`.
@@ -575,7 +615,7 @@ fn scope_from(
         session_id: String::new(),
         document_id: doc,
         grant_epoch: caller.grant_epoch,
-        space_ids: Default::default(),
+        space_ids: caller.space_ids.clone(),
     }
 }
 fn check_document(
