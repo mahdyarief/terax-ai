@@ -35,14 +35,20 @@ impl ServeBind {
 }
 
 /// `--remote-serve` asks for: loopback HTTP unless `--https` is given.
+/// A Tailscale bind with neither `--https` nor `--no-https` defaults to
+/// HTTPS, matching the systemd unit (`--remote-serve --bind tailscale
+/// --port 7681`): the `tailscale serve` 443 proxy is then claimed or
+/// adopted read-only and the MagicDNS host gets Secure cookies.
 /// HTTPS only applies to a Tailscale bind (via `tailscale serve` in the
 /// app, React parity); this parser never downgrades an `--https`
-/// request to HTTP silently.
+/// request to HTTP silently. `--public-host <name>` names the verified
+/// MagicDNS host to allow in the Host allowlist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServeOptions {
     pub bind: ServeBind,
     pub port: u16,
     pub https: bool,
+    pub public_host: Option<String>,
 }
 
 impl Default for ServeOptions {
@@ -51,6 +57,7 @@ impl Default for ServeOptions {
             bind: ServeBind::Loopback,
             port: DEFAULT_PORT,
             https: false,
+            public_host: None,
         }
     }
 }
@@ -61,8 +68,7 @@ impl Default for ServeOptions {
 /// `--bind this-computer`, `--bind tailscale` or a bare loopback /
 /// Tailscale-range IP literal, `--port N`, `--https` or `--no-https`, with
 /// `--flag=value` spellings for the value flags. Rejects zero ports,
-/// duplicates, unknown serve flags, `--bind all`/`lan`, any other IP,
-/// and any public-host override on this launch path.
+/// duplicates, unknown serve flags, `--bind all`/`lan`, and any other IP.
 pub fn parse_serve_args<I, S>(args: I) -> Result<Option<ServeOptions>, String>
 where
     I: IntoIterator<Item = S>,
@@ -72,6 +78,7 @@ where
     let mut port: Option<u16> = None;
     let mut bind: Option<ServeBind> = None;
     let mut https_seen: Option<bool> = None;
+    let mut public_host: Option<String> = None;
     let mut https_flag = false;
     let mut no_https_flag = false;
 
@@ -120,11 +127,43 @@ where
                     .ok_or_else(|| "--port requires a value".to_string())?;
                 port = Some(parse_port(value.as_ref())?);
             }
+            "--public-host" => {
+                if public_host.is_some() {
+                    return Err("duplicate --public-host".to_string());
+                }
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--public-host requires a value".to_string())?;
+                let value = value
+                    .as_ref()
+                    .to_str()
+                    .ok_or_else(|| "--public-host is not valid UTF-8".to_string())?;
+                if value.is_empty()
+                    || value.starts_with('-')
+                    || value.contains(|c: char| c.is_whitespace() || c == '/' || c == ':')
+                {
+                    return Err(format!("invalid --public-host '{value}'"));
+                }
+                public_host = Some(value.to_string());
+            }
             _ if text.starts_with("--bind=") => {
                 if bind.is_some() {
                     return Err("duplicate --bind".to_string());
                 }
                 bind = Some(check_bind(OsStr::new(&text["--bind=".len()..]))?);
+            }
+            _ if text.starts_with("--public-host=") => {
+                if public_host.is_some() {
+                    return Err("duplicate --public-host".to_string());
+                }
+                let value = &text["--public-host=".len()..];
+                if value.is_empty()
+                    || value.starts_with('-')
+                    || value.contains(|c: char| c.is_whitespace() || c == '/' || c == ':')
+                {
+                    return Err(format!("invalid --public-host '{value}'"));
+                }
+                public_host = Some(value.to_string());
             }
             _ if text.starts_with("--port=") => {
                 if port.is_some() {
@@ -141,10 +180,12 @@ where
     if !marked {
         return Ok(None);
     }
+    let bind = bind.unwrap_or(ServeBind::Loopback);
     Ok(Some(ServeOptions {
-        bind: bind.unwrap_or(ServeBind::Loopback),
+        https: https_seen.unwrap_or(bind == ServeBind::Tailscale),
+        bind,
         port: port.unwrap_or(DEFAULT_PORT),
-        https: https_seen.unwrap_or(false),
+        public_host,
     }))
 }
 
@@ -160,7 +201,7 @@ fn check_bind(value: &OsStr) -> Result<ServeBind, String> {
         _ => match value.parse::<std::net::Ipv4Addr>() {
             // Bare IP literal (React `--bind <ip>`): map by range only.
             Ok(ip) if ip.is_loopback() => Ok(ServeBind::Loopback),
-            Ok(ip) if (100..=127u8).contains(&ip.octets()[0]) && ip.octets()[1] < 128 => {
+            Ok(ip) if ip.octets()[0] == 100 && (64..=127u8).contains(&ip.octets()[1]) => {
                 Ok(ServeBind::Tailscale)
             }
             _ => Err(format!(
@@ -196,6 +237,10 @@ pub fn serve_argv(options: &ServeOptions) -> Vec<OsString> {
     } else {
         "--no-https".into()
     });
+    if let Some(host) = &options.public_host {
+        argv.push("--public-host".into());
+        argv.push(host.into());
+    }
     argv
 }
 
@@ -307,7 +352,8 @@ mod unit_tests {
             ServeOptions {
                 bind: ServeBind::Loopback,
                 port: DEFAULT_PORT,
-                https: false
+                https: false,
+                public_host: None,
             }
         );
         assert_eq!(DEFAULT_PORT, 7681);
@@ -339,7 +385,8 @@ mod unit_tests {
             ServeOptions {
                 bind: ServeBind::Loopback,
                 port: 9000,
-                https: true
+                https: true,
+                public_host: None,
             }
         );
     }
@@ -353,11 +400,11 @@ mod unit_tests {
         .unwrap();
         assert_eq!(
             prod,
-            ServeOptions { bind: ServeBind::Tailscale, port: 7681, https: false }
+            ServeOptions { bind: ServeBind::Tailscale, port: 7681, https: true, public_host: None }
         );
         assert_eq!(
             serve_argv(&prod),
-            args(&["--remote-serve", "--bind", "tailscale", "--port", "7681", "--no-https"])
+            args(&["--remote-serve", "--bind", "tailscale", "--port", "7681", "--https"])
         );
         let dev = parse_serve_args(args(&[
             "--remote-serve", "--bind=loopback", "--port=18761",
@@ -375,16 +422,46 @@ mod unit_tests {
     }
 
     #[test]
-    fn unknown_and_public_host_flags_are_rejected() {
+    fn unknown_flags_are_rejected_public_host_accepted() {
         for bad in [
-            &["--remote-serve", "--public-host", "x.example.com"][..],
-            &["--remote-serve", "--public-host=x.example.com"][..],
             &["--remote-serve", "--bind", "all"][..],
             &["--remote-serve", "--wat"][..],
             &["--remote-serve", "extra"][..],
         ] {
             assert!(parse_serve_args(args(bad)).is_err(), "{bad:?}");
         }
+        assert_eq!(
+            parse_serve_args(args(&["--remote-serve", "--public-host", "x.example.com"]))
+                .unwrap()
+                .unwrap()
+                .public_host,
+            Some("x.example.com".to_string())
+        );
+        assert_eq!(
+            parse_serve_args(args(&["--remote-serve", "--public-host=x.example.com"]))
+                .unwrap()
+                .unwrap()
+                .public_host,
+            Some("x.example.com".to_string())
+        );
+        assert!(parse_serve_args(args(&["--remote-serve", "--public-host"])).is_err());
+        assert!(
+            parse_serve_args(args(&["--remote-serve", "--public-host", "bad/host"]))
+                .is_err()
+        );
+        // Tailscale bind defaults to HTTPS; explicit --no-https wins.
+        assert!(
+            parse_serve_args(args(&["--remote-serve", "--bind", "tailscale"]))
+                .unwrap()
+                .unwrap()
+                .https
+        );
+        assert!(!parse_serve_args(args(&[
+            "--remote-serve", "--bind", "tailscale", "--no-https"
+        ]))
+        .unwrap()
+        .unwrap()
+        .https);
     }
 
     #[test]
@@ -413,13 +490,15 @@ mod unit_tests {
             bind: ServeBind::Loopback,
             port: 9000,
             https: true,
+            public_host: Some("box.tail.ts.net".to_string()),
         });
         assert_eq!(
             parse_serve_args(argv.clone()).unwrap().unwrap(),
             ServeOptions {
                 bind: ServeBind::Loopback,
                 port: 9000,
-                https: true
+                https: true,
+                public_host: Some("box.tail.ts.net".to_string()),
             }
         );
         // Self-launch refused even before any launch seam runs.

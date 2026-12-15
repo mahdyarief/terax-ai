@@ -185,7 +185,7 @@ fn bind_from(value: &str) -> Option<RemoteBind> {
             // Bare IP literal (React `--bind <ip>`): map by range only;
             // `server::bind` still owns the actual bind + LAN opt-in.
             Ok(ip) if ip.is_loopback() => Some(RemoteBind::Loopback),
-            Ok(ip) if (100..=127u8).contains(&ip.octets()[0]) && ip.octets()[1] < 128 => {
+            Ok(ip) if ip.octets()[0] == 100 && (64..=127u8).contains(&ip.octets()[1]) => {
                 Some(RemoteBind::Tailscale)
             }
             _ => None,
@@ -301,13 +301,21 @@ pub async fn start_listener(
     }
     let mut extra_names = Vec::new();
     let mut public_urls = None;
+    let mut serve_claimed = false;
     if https {
         let dns = https::magic_dns().await?;
         let ip = server::tailscale_ipv4()
             .ok_or_else(|| "No Tailscale address on this machine.".to_string())?;
         let target = format!("http://{ip}:{port}");
         let legacy = format!("http://127.0.0.1:{port}");
-        https::claim(&target, &[target.as_str(), legacy.as_str()]).await?;
+        match https::claim(&target, &dns, &[target.as_str(), legacy.as_str()]).await? {
+            https::ClaimOutcome::Claimed => serve_claimed = true,
+            https::ClaimOutcome::AdoptedReadOnly => {
+                // Pre-existing verified 443 proxy: never modify or release
+                // 443 (or any other port, e.g. an unrelated 18080 serve).
+                serve_claimed = false;
+            }
+        }
         public_urls = Some(vec![format!("https://{dns}/monitor")]);
         extra_names.push(dns);
     }
@@ -394,7 +402,8 @@ pub async fn start_listener(
         https,
         viewers,
         stop,
-        _serve: None,
+        serve_claimed,
+        _serve: serve_claimed.then_some(()),
     };
     let info = running.info();
     tauri::async_runtime::spawn(server::accept_loop(bound.listener, deps, stopped));
@@ -415,7 +424,9 @@ pub fn remote_access_stop(app: tauri::AppHandle, state: tauri::State<'_, WebRemo
     }
     if let Some(running) = state.running.lock().unwrap().take() {
         let _ = running.stop.send(true);
-        if running.https {
+        // Only release a 443 mount this run claimed itself. An adopted
+        // read-only proxy (and unrelated ports such as 18080) stay put.
+        if running.serve_claimed {
             tauri::async_runtime::spawn(async {
                 if let Err(error) = https::release().await {
                     log::warn!("could not remove the tailscale serve mount: {error}");

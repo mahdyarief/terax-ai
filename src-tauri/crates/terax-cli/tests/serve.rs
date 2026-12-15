@@ -39,6 +39,7 @@ fn serve_flag_matrix_through_public_api() {
             bind: ServeBind::Loopback,
             port: 7681,
             https: false,
+            public_host: None,
         })
     );
     assert_eq!(
@@ -58,7 +59,6 @@ fn serve_flag_matrix_through_public_api() {
     for bad in [
         &["--remote-serve", "--port", "0"][..],
         &["--remote-serve", "--bind", "all"][..],
-        &["--remote-serve", "--public-host", "example.com"][..],
         &["--remote-serve", "--port", "1", "--port", "2"][..],
         &["--remote-serve", "--nope"][..],
     ] {
@@ -76,6 +76,7 @@ fn fake_launcher_receives_validated_argv_for_a_real_temp_file() {
         bind: ServeBind::Loopback,
         port: 19001,
         https: false,
+        public_host: None,
     };
     let launcher = |path: &std::path::Path, argv: &[OsString]| -> io::Result<ExitStatus> {
         assert_eq!(path, app.as_path(), "launcher gets the given app path");
@@ -102,12 +103,20 @@ fn tailscale_7681_and_loopback_18761_through_public_api() {
     assert_eq!(
         parse_serve_args(args(&["--remote-serve", "--bind", "tailscale", "--port", "7681"]))
             .unwrap(),
-        Some(ServeOptions { bind: ServeBind::Tailscale, port: 7681, https: false })
+        Some(ServeOptions { bind: ServeBind::Tailscale, port: 7681, https: true, public_host: None })
     );
     assert_eq!(
         parse_serve_args(args(&["--remote-serve", "--bind", "loopback", "--port", "18761"]))
             .unwrap(),
-        Some(ServeOptions { bind: ServeBind::Loopback, port: 18761, https: false })
+        Some(ServeOptions { bind: ServeBind::Loopback, port: 18761, https: false, public_host: None })
+    );
+    // Explicit --public-host is accepted and carried in the parsed options.
+    assert_eq!(
+        parse_serve_args(args(&["--remote-serve", "--bind", "tailscale", "--port", "7681", "--public-host", "aspirexc.tail7aebcd.ts.net"]))
+            .unwrap()
+            .unwrap()
+            .public_host,
+        Some("aspirexc.tail7aebcd.ts.net".to_string())
     );
 }
 

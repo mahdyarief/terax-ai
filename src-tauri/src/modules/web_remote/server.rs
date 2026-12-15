@@ -91,7 +91,11 @@ pub(crate) struct Running {
     pub https: bool,
     pub viewers: Arc<AtomicUsize>,
     pub stop: watch::Sender<bool>,
-    /// Bumped by `tailscale serve` setup; reserved for Task 17.
+        /// Whether this run created the `tailscale serve` 443 mount itself.
+    /// `false` when the listener had no HTTPS or adopted a pre-existing
+    /// read-only proxy; stopping must never release an adopted mount.
+    pub serve_claimed: bool,
+    /// Back-compat alias kept for callers that still read `_serve`.
     pub _serve: Option<()>,
 }
 
@@ -1672,6 +1676,42 @@ mod tests {
             let out = raw_get(port, &format!("localhost:{port}"), missing);
             assert!(out.starts_with("HTTP/1.1 404"), "{missing}: {out}");
         }
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn magicdns_host_over_https_proxy_is_allowed_and_unknown_is_refused() {
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, stopped) = watch::channel(false);
+        let mut deps = deps(port);
+        deps.hosts = HostPolicy {
+            port,
+            names: vec!["aspirexc.tail7aebcd.ts.net".to_string()],
+            any_ip: false,
+            allow_default_port: true,
+        };
+        deps.https = true;
+        tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));
+        for host in [
+            "aspirexc.tail7aebcd.ts.net".to_string(),
+            "aspirexc.tail7aebcd.ts.net:443".to_string(),
+            format!("aspirexc.tail7aebcd.ts.net:{port}"),
+        ] {
+            let out = raw_get(port, &host, "/monitor");
+            assert!(out.starts_with("HTTP/1.1 200"), "{host}: {out}");
+        }
+        for host in [
+            "evil.example",
+            "evil.example:443",
+            "other.tail7aebcd.ts.net",
+            "aspirexc.tail7aebcd.ts.net:8443",
+        ] {
+            let out = raw_get(port, host, "/monitor");
+            assert!(out.starts_with("HTTP/1.1 403"), "{host}: {out}");
+        }
+        assert!(cookie_header("tok", true).contains("; Secure"));
         let _ = stop.send(true);
     }
 

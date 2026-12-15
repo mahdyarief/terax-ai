@@ -137,7 +137,11 @@ impl HostPolicy {
             return false;
         };
         if let Some(given) = given_port {
-            if given != self.port {
+            // Behind `tailscale serve` the browser sees https://<name>/ with
+            // an explicit :443, and a proxied Host may keep it. Accept 443
+            // when the default-port rule is on; the listener port is the
+            // fallback for direct hits.
+            if given != self.port && !(self.allow_default_port && given == 443) {
                 return false;
             }
         } else if !self.allow_default_port {
@@ -352,9 +356,14 @@ mod tests {
 
         let tls = HostPolicy {
             allow_default_port: true,
-            ..tailnet
+            ..tailnet.clone()
         };
         assert!(tls.allows(Some("box.tail.ts.net")));
+        assert!(tls.allows(Some("box.tail.ts.net:443")));
+        assert!(tls.allows(Some("box.tail.ts.net:7600")));
+        assert!(!tls.allows(Some("evil.example:443")));
+        assert!(!tls.allows(Some("evil.example")));
+        assert!(!tls.allows(Some("box.tail.ts.net:8443")));
     }
 
     #[test]
