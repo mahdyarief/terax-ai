@@ -408,7 +408,7 @@ describe("built startup graph", () => {
   // The bench guard in web/vite.config.ts refuses a build whose
   // TERAX_BENCH_IDENTIFIER is missing or equals the configured app
   // identifier. Read that identifier from tauri.conf.json so this stays
-  // accurate for the Solid Dev profile (app.crynta.terax.dy.solid2).
+  // accurate for the production profile (app.crynta.terax).
   const configuredIdentifier = JSON.parse(
     readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8"),
   ).identifier as string;

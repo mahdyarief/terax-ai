@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Terax Solid Dev",
+        "title": "Terax",
         "decorations": false,
         "transparent": true,
         "visible": false,

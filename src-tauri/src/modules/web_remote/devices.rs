@@ -547,8 +547,8 @@ pub(crate) fn normalize_code(code: &str) -> String {
         .collect()
 }
 
-/// Where the isolated Solid device store lives.
-pub const DEVICE_STORE_FILE: &str = "remote-devices.solid2.json";
+/// Where the paired-device store lives (React-compatible name).
+pub const DEVICE_STORE_FILE: &str = "remote-devices.json";
 pub fn store_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     use tauri::Manager;
     app.path()

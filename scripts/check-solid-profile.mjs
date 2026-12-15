@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Fail-closed guard for the isolated Solid2 profile.
-// Zero external dependencies. Runs with: node scripts/check-solid-profile.mjs [--runtime] [--root <path>]
+// Fail-closed guard for the Solid2 profile. Default mode is prod (production
+// identity/ports); --mode dev validates the isolated Solid2 dev profile.
+// Zero external dependencies. Runs with: node scripts/check-solid-profile.mjs [--mode dev|prod] [--runtime] [--root <path>]
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,6 +12,21 @@ export const EXPECTED_HOST = "127.0.0.1";
 export const EXPECTED_PORT = 1520;
 export const EXPECTED_HMR_PORT = 1521;
 export const EXPECTED_PROFILE_MARKER = ".tools/profile";
+export const PROD_IDENTIFIER = "app.crynta.terax";
+export const PROD_PORT = 1420;
+export const PROD_HMR_PORT = 1421;
+// dev = isolated Solid2 profile (pure validators default, back-compat);
+// prod = production identity/defaults (CLI default via --mode prod).
+export const PROFILE_PRESETS = {
+  dev: { identifier: EXPECTED_IDENTIFIER, port: EXPECTED_PORT, hmrPort: EXPECTED_HMR_PORT, productName: null, forbiddenPorts: [1420, 1421], releaseIdentifiers: RELEASE_IDENTIFIERS },
+  prod: { identifier: PROD_IDENTIFIER, port: PROD_PORT, hmrPort: PROD_HMR_PORT, productName: "Terax", forbiddenPorts: [1520, 1521], releaseIdentifiers: ["app.crynta.terax.dev"] },
+};
+export function profileFor(opts = {}) {
+  const mode = opts.mode ?? opts.profile ?? "dev";
+  const preset = PROFILE_PRESETS[mode];
+  if (!preset) throw new Error(`unknown profile mode "${mode}"; require "dev" or "prod"`);
+  return { mode, ...preset };
+}
 
 function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -29,6 +45,7 @@ function isPlainObject(v) {
 export function validateTauriConfig(config, opts = {}) {
   const label = opts.label ?? "tauri.conf.json";
   const requireCore = opts.requireCore ?? true;
+  const P = profileFor(opts);
   const errors = [];
   const err = (m) => errors.push(`${label}: ${m}`);
 
@@ -39,23 +56,27 @@ export function validateTauriConfig(config, opts = {}) {
 
   // identifier
   if (config.identifier === undefined) {
-    if (requireCore) err(`identifier is missing; require "${EXPECTED_IDENTIFIER}"`);
+    if (requireCore) err(`identifier is missing; require "${P.identifier}"`);
   } else {
     if (typeof config.identifier !== "string") {
       err("identifier must be a string");
-    } else if (RELEASE_IDENTIFIERS.includes(config.identifier)) {
+    } else if (P.releaseIdentifiers.includes(config.identifier)) {
       err(`identifier "${config.identifier}" is a release identifier; reject release app id`);
-    } else if (config.identifier !== EXPECTED_IDENTIFIER) {
-      err(`identifier must be "${EXPECTED_IDENTIFIER}", got "${config.identifier}"`);
+    } else if (config.identifier !== P.identifier) {
+      err(`identifier must be "${P.identifier}", got "${config.identifier}"`);
     }
   }
 
   // productName
   if (config.productName === undefined) {
-    if (requireCore) err('productName is missing; require a name that includes "Solid" or "Dev"');
+    if (requireCore) err(P.productName ? `productName is missing; require "${P.productName}"` : 'productName is missing; require a name that includes "Solid" or "Dev"');
   } else {
     if (typeof config.productName !== "string" || config.productName.length === 0) {
       err("productName must be a non-empty string");
+    } else if (P.productName) {
+      if (config.productName !== P.productName) {
+        err(`productName must be "${P.productName}", got "${config.productName}"`);
+      }
     } else if (config.productName === "Terax") {
       err('productName "Terax" is the plain release name; reject plain "Terax", require "Solid" or "Dev"');
     } else if (!config.productName.includes("Solid") && !config.productName.includes("Dev")) {
@@ -66,14 +87,16 @@ export function validateTauriConfig(config, opts = {}) {
   // build.devUrl
   const devUrl = isPlainObject(config.build) ? config.build.devUrl : undefined;
   if (devUrl === undefined) {
-    if (requireCore) err(`build.devUrl is missing; require loopback ${EXPECTED_HOST}:${EXPECTED_PORT}`);
+    if (requireCore) err(`build.devUrl is missing; require loopback ${EXPECTED_HOST}:${P.port}`);
   } else {
     if (typeof devUrl !== "string") {
       err("build.devUrl must be a string");
     } else {
       if (devUrl.includes("0.0.0.0")) err(`build.devUrl must not use wildcard 0.0.0.0, got "${devUrl}"`);
-      if (devUrl.includes(":1420") || devUrl.includes(":1421")) {
-        err(`build.devUrl must not use default port 1420, got "${devUrl}"`);
+      for (const fp of P.forbiddenPorts) {
+        if (devUrl.includes(`:${fp}`)) {
+          err(`build.devUrl must not use forbidden port ${fp}, got "${devUrl}"`);
+        }
       }
       let url = null;
       try { url = new URL(devUrl); } catch { /* handled below */ }
@@ -83,8 +106,8 @@ export function validateTauriConfig(config, opts = {}) {
         if (url.hostname !== EXPECTED_HOST) {
           err(`build.devUrl hostname must be loopback "${EXPECTED_HOST}", got "${url.hostname}"`);
         }
-        if (Number(url.port) !== EXPECTED_PORT) {
-          err(`build.devUrl port must be ${EXPECTED_PORT}, got "${url.port || "(default)"}"`);
+        if (Number(url.port) !== P.port) {
+          err(`build.devUrl port must be ${P.port}, got "${url.port || "(default)"}"`);
         }
       }
     }
@@ -121,6 +144,7 @@ export function validateTauriConfig(config, opts = {}) {
  */
 export function validateViteConfig(config, opts = {}) {
   const label = opts.label ?? "web/vite.config.ts";
+  const P = profileFor(opts);
   const errors = [];
   const err = (m) => errors.push(`${label}: ${m}`);
 
@@ -137,10 +161,10 @@ export function validateViteConfig(config, opts = {}) {
     err(`server.host must be loopback "${EXPECTED_HOST}", got ${JSON.stringify(config.host)}`);
   }
 
-  if (config.port === 1420) {
-    err(`server.port must not be default 1420; require ${EXPECTED_PORT}`);
-  } else if (config.port !== EXPECTED_PORT) {
-    err(`server.port must be ${EXPECTED_PORT}, got ${JSON.stringify(config.port)}`);
+  if (P.forbiddenPorts.includes(config.port)) {
+    err(`server.port must not be forbidden port ${config.port}; require ${P.port}`);
+  } else if (config.port !== P.port) {
+    err(`server.port must be ${P.port}, got ${JSON.stringify(config.port)}`);
   }
 
   if (config.strictPort !== true) {
@@ -149,12 +173,12 @@ export function validateViteConfig(config, opts = {}) {
 
   const hmr = config.hmr;
   if (!isPlainObject(hmr)) {
-    err(`server.hmr.port must be ${EXPECTED_HMR_PORT} (hmr missing or not an object)`);
+    err(`server.hmr.port must be ${P.hmrPort} (hmr missing or not an object)`);
   } else {
-    if (hmr.port === 1421 || hmr.port === 1420) {
-      err(`server.hmr.port must not be default 1421/1420; require ${EXPECTED_HMR_PORT}`);
-    } else if (hmr.port !== EXPECTED_HMR_PORT) {
-      err(`server.hmr.port must be ${EXPECTED_HMR_PORT}, got ${JSON.stringify(hmr.port)}`);
+    if (P.forbiddenPorts.includes(hmr.port)) {
+      err(`server.hmr.port must not be forbidden port ${hmr.port}; require ${P.hmrPort}`);
+    } else if (hmr.port !== P.hmrPort) {
+      err(`server.hmr.port must be ${P.hmrPort}, got ${JSON.stringify(hmr.port)}`);
     }
     if (hmr.host === "0.0.0.0" || hmr.host === "::") {
       err(`server.hmr.host must not be wildcard 0.0.0.0, got ${JSON.stringify(hmr.host)}`);
@@ -174,6 +198,7 @@ export function validateViteConfig(config, opts = {}) {
  */
 export function validateViteConfigText(text, opts = {}) {
   const label = opts.label ?? "web/vite.config.ts";
+  const P = profileFor(opts);
   const errors = [];
   const err = (m) => errors.push(`${label}: ${m}`);
 
@@ -183,8 +208,9 @@ export function validateViteConfigText(text, opts = {}) {
   }
 
   if (/\b0\.0\.0\.0\b/.test(text)) err("vite config must not contain wildcard host 0.0.0.0");
-  if (/\b1420\b/.test(text)) err(`vite config must not contain default port 1420; require ${EXPECTED_PORT}`);
-  if (/\b1421\b/.test(text)) err(`vite config must not contain default HMR port 1421; require ${EXPECTED_HMR_PORT}`);
+  for (const fp of P.forbiddenPorts) {
+    if (new RegExp(`\\b${fp}\\b`).test(text)) err(`vite config must not contain forbidden port ${fp}; require ${P.port}/${P.hmrPort}`);
+  }
 
   if (!new RegExp(`["']?host["']?\\s*:\\s*["']${EXPECTED_HOST}["']`).test(text)
       && !new RegExp(`host\\s*:\\s*["']${EXPECTED_HOST}["']`).test(text)
@@ -192,14 +218,14 @@ export function validateViteConfigText(text, opts = {}) {
       && !text.includes(`'${EXPECTED_HOST}'`)) {
     err(`server.host must be loopback "${EXPECTED_HOST}"`);
   }
-  if (!new RegExp(`\\bport\\s*:\\s*${EXPECTED_PORT}\\b`).test(text)) {
-    err(`server.port must be ${EXPECTED_PORT}`);
+  if (!new RegExp(`\\bport\\s*:\\s*${P.port}\\b`).test(text)) {
+    err(`server.port must be ${P.port}`);
   }
   if (!/\bstrictPort\s*:\s*true\b/.test(text)) {
     err("server.strictPort must be true");
   }
-  if (!new RegExp(`\\bport\\s*:\\s*${EXPECTED_HMR_PORT}\\b`).test(text)) {
-    err(`server.hmr.port must be ${EXPECTED_HMR_PORT}`);
+  if (!new RegExp(`\\bport\\s*:\\s*${P.hmrPort}\\b`).test(text)) {
+    err(`server.hmr.port must be ${P.hmrPort}`);
   }
   if (!/\bhmr\b/.test(text)) {
     err("server.hmr must be configured");
@@ -256,16 +282,19 @@ export function validateRuntimeEnv(env = {}, opts = {}) {
  */
 export function validateProfile(input = {}) {
   const errors = [];
+  const mode = input.mode ?? input.profile;
+  try { profileFor({ mode }); } catch (e) { return { ok: false, errors: [e.message] }; }
   for (const entry of input.tauriConfigs ?? []) {
     errors.push(...validateTauriConfig(entry.config, {
       label: entry.label,
       requireCore: entry.requireCore ?? true,
+      mode: entry.mode ?? mode,
     }));
   }
   if (typeof input.viteText === "string") {
-    errors.push(...validateViteConfigText(input.viteText));
+    errors.push(...validateViteConfigText(input.viteText, { mode }));
   } else if (input.viteConfig !== undefined) {
-    errors.push(...validateViteConfig(input.viteConfig));
+    errors.push(...validateViteConfig(input.viteConfig, { mode }));
   }
   if (input.runtime) {
     errors.push(...validateRuntimeEnv(input.env ?? {}));
@@ -275,18 +304,27 @@ export function validateProfile(input = {}) {
 
 function main(argv = process.argv.slice(2)) {
   let runtime = false;
+  let mode = "prod";
   let root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--runtime") runtime = true;
+    else if (arg === "--mode") {
+      const next = argv[++i];
+      if (!next) { console.error("ERROR: --mode requires dev|prod"); process.exit(1); }
+      mode = next;
+    } else if (arg.startsWith("--mode=")) {
+      mode = arg.slice("--mode=".length);
+    }
     else if (arg === "--root") {
       const next = argv[++i];
       if (!next) { console.error("ERROR: --root requires a path"); process.exit(1); }
       root = resolve(next);
     } else if (arg === "--help" || arg === "-h") {
-      console.log("Usage: node scripts/check-solid-profile.mjs [--runtime] [--root <path>]");
-      console.log(`Requires identifier "${EXPECTED_IDENTIFIER}", devUrl ${EXPECTED_HOST}:${EXPECTED_PORT}, vite port ${EXPECTED_PORT}, HMR ${EXPECTED_HMR_PORT}.`);
+      console.log("Usage: node scripts/check-solid-profile.mjs [--mode dev|prod] [--runtime] [--root <path>] (default --mode prod)");
+      const P = profileFor({ mode });
+      console.log(`Requires identifier "${P.identifier}", devUrl ${EXPECTED_HOST}:${P.port}, vite port ${P.port}, HMR ${P.hmrPort}.`);
       process.exit(0);
     } else {
       console.error(`ERROR: unknown argument "${arg}" (fail closed)`);
@@ -294,6 +332,8 @@ function main(argv = process.argv.slice(2)) {
     }
   }
 
+  let P;
+  try { P = profileFor({ mode }); } catch (e) { console.error(`ERROR: ${e.message}`); process.exit(1); }
   const errors = [];
   const okLines = [];
 
@@ -313,7 +353,7 @@ function main(argv = process.argv.slice(2)) {
       try { parsed = JSON.parse(readFileSync(path, "utf8")); }
       catch (e) { errors.push(`${name}: invalid JSON: ${e.message}`); continue; }
       const requireCore = name === "tauri.conf.json";
-      const fileErrors = validateTauriConfig(parsed, { label: `src-tauri/${name}`, requireCore });
+      const fileErrors = validateTauriConfig(parsed, { label: `src-tauri/${name}`, requireCore, mode });
       if (fileErrors.length === 0) okLines.push(`OK src-tauri/${name}`);
       errors.push(...fileErrors);
     }
@@ -328,7 +368,7 @@ function main(argv = process.argv.slice(2)) {
     errors.push("web/vite.config.ts: file is missing (fail closed)");
   } else {
     const text = readFileSync(vitePath, "utf8");
-    const viteErrors = validateViteConfigText(text, { label: "web/vite.config.ts" });
+    const viteErrors = validateViteConfigText(text, { label: "web/vite.config.ts", mode });
     if (viteErrors.length === 0) okLines.push("OK web/vite.config.ts");
     errors.push(...viteErrors);
   }

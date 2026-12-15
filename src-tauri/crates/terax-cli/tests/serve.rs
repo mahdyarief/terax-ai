@@ -7,7 +7,7 @@ use std::io;
 use std::process::ExitStatus;
 use std::sync::Mutex;
 
-use terax_cli::serve::{parse_serve_args, run_serve_with, ServeOptions};
+use terax_cli::serve::{parse_serve_args, run_serve_with, ServeBind, ServeOptions};
 
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
@@ -36,8 +36,9 @@ fn serve_flag_matrix_through_public_api() {
     assert_eq!(
         parse_serve_args(args(&["--remote-serve"])).unwrap(),
         Some(ServeOptions {
-            port: 18761,
-            https: false
+            bind: ServeBind::Loopback,
+            port: 7681,
+            https: false,
         })
     );
     assert_eq!(
@@ -72,6 +73,7 @@ fn fake_launcher_receives_validated_argv_for_a_real_temp_file() {
     std::fs::write(&app, b"fake app placeholder (never executed)").unwrap();
     let seen: Mutex<Vec<OsString>> = Mutex::new(Vec::new());
     let options = ServeOptions {
+        bind: ServeBind::Loopback,
         port: 19001,
         https: false,
     };
@@ -92,6 +94,20 @@ fn fake_launcher_receives_validated_argv_for_a_real_temp_file() {
             "19001",
             "--no-https",
         ])
+    );
+}
+
+#[test]
+fn tailscale_7681_and_loopback_18761_through_public_api() {
+    assert_eq!(
+        parse_serve_args(args(&["--remote-serve", "--bind", "tailscale", "--port", "7681"]))
+            .unwrap(),
+        Some(ServeOptions { bind: ServeBind::Tailscale, port: 7681, https: false })
+    );
+    assert_eq!(
+        parse_serve_args(args(&["--remote-serve", "--bind", "loopback", "--port", "18761"]))
+            .unwrap(),
+        Some(ServeOptions { bind: ServeBind::Loopback, port: 18761, https: false })
     );
 }
 

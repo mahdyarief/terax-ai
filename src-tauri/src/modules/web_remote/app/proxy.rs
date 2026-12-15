@@ -376,7 +376,7 @@ mod tests {
         // 1. No app grant -> 403
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         s.write_all(
-            format!("GET /proxy/{upstream_port}/ HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\nConnection: close\r\n\r\n").as_bytes(),
+            format!("GET /proxy/{upstream_port}/ HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();
@@ -398,7 +398,7 @@ mod tests {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let forbidden_port = upstream_port.wrapping_add(1).max(1025);
         s.write_all(
-            format!("GET /proxy/{forbidden_port}/ HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\nConnection: close\r\n\r\n").as_bytes(),
+            format!("GET /proxy/{forbidden_port}/ HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();
@@ -409,7 +409,7 @@ mod tests {
         // 3. Allowed HTTP -> 200 "hello"
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         s.write_all(
-            format!("GET /proxy/{upstream_port}/index.html HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\nConnection: close\r\n\r\n").as_bytes(),
+            format!("GET /proxy/{upstream_port}/index.html HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();
@@ -422,7 +422,7 @@ mod tests {
         // 4. WebSocket upgrade -> 101 + bidirectional echo
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         s.write_all(
-            format!("GET /proxy/{upstream_port}/ws HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes(),
+            format!("GET /proxy/{upstream_port}/ws HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();

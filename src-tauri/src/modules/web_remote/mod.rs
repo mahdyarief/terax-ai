@@ -46,7 +46,7 @@ use devices::{DeviceStore, Pairing, PAIRING_TTL};
 use server::{Deps, Running};
 
 /// The port the Settings UI offers and the server uses when none is given.
-pub const DEFAULT_PORT: u16 = 18761;
+pub const DEFAULT_PORT: u16 = 7681;
 
 /// Everything remote access keeps while Terax runs.
 pub struct WebRemoteState {
@@ -178,10 +178,18 @@ impl Default for ServeOptions {
 
 fn bind_from(value: &str) -> Option<RemoteBind> {
     match value {
-        "loopback" | "this-computer" => Some(RemoteBind::Loopback),
+        "loopback" | "this-computer" | "127.0.0.1" | "::1" | "[::1]" => Some(RemoteBind::Loopback),
         "tailscale" => Some(RemoteBind::Tailscale),
         "all" | "lan" => Some(RemoteBind::All),
-        _ => None,
+        _ => match value.parse::<std::net::Ipv4Addr>() {
+            // Bare IP literal (React `--bind <ip>`): map by range only;
+            // `server::bind` still owns the actual bind + LAN opt-in.
+            Ok(ip) if ip.is_loopback() => Some(RemoteBind::Loopback),
+            Ok(ip) if (100..=127u8).contains(&ip.octets()[0]) && ip.octets()[1] < 128 => {
+                Some(RemoteBind::Tailscale)
+            }
+            _ => None,
+        },
     }
 }
 
@@ -281,12 +289,7 @@ pub async fn start_listener(
 ) -> Result<RemoteAccessInfo, String> {
     // `tailscale serve` terminates TLS on 443 and proxies to the listener,
     // which this bind puts on the tailnet address, never on loopback.
-    if bind != RemoteBind::Loopback {
-        return Err(
-            "Solid web remote bind must be explicitly configured loopback (127.0.0.1).".into(),
-        );
-    }
-    let https = false; // loopback-only HTTP in this checkpoint
+    let https = https && bind == RemoteBind::Tailscale;
     if let Some(running) = state.running.lock().unwrap().as_ref() {
         if running.bind == bind
             && running.port == port
@@ -554,10 +557,31 @@ mod tests {
             "--bind",
             "tailscale",
             "--port",
-            "18761",
+            "7681",
         ]));
         assert_eq!(options.bind, RemoteBind::Tailscale);
-        assert_eq!(options.port, 18761);
+        assert_eq!(options.port, 7681);
+        assert_eq!(options.port, DEFAULT_PORT);
+
+        let dev = parse_serve_args(args(&[
+            "--remote-serve",
+            "--bind",
+            "loopback",
+            "--port",
+            "18761",
+        ]));
+        assert_eq!(dev.bind, RemoteBind::Loopback);
+        assert_eq!(dev.port, 18761);
+
+        // Bare IP literals map by range; a LAN IP keeps the default bind.
+        assert_eq!(
+            parse_serve_args(args(&["--bind", "100.64.0.2"])).bind,
+            RemoteBind::Tailscale
+        );
+        assert_eq!(
+            parse_serve_args(args(&["--bind", "192.168.1.4"])).bind,
+            RemoteBind::Loopback
+        );
 
         let joined = parse_serve_args(args(&["--remote-serve", "--bind=all", "--port=9000"]));
         assert_eq!(joined.bind, RemoteBind::All);

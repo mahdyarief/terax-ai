@@ -413,7 +413,7 @@ mod tests {
         let mut base = HeaderMap::new();
         base.insert(
             "cookie",
-            HeaderValue::from_static("terax_solid2_remote=real"),
+            HeaderValue::from_static("terax_remote=real"),
         );
         base.insert("host", HeaderValue::from_static("localhost:1"));
         base.insert("origin", HeaderValue::from_static("http://localhost:1"));
@@ -423,7 +423,7 @@ mod tests {
             method: "POST".into(),
             path: "/api/app/invoke".into(),
             headers: vec![
-                ("Cookie".into(), "terax_solid2_remote=forged".into()),
+                ("Cookie".into(), "terax_remote=forged".into()),
                 ("Host".into(), "evil".into()),
                 ("X-Terax-Cmd".into(), "pty_write".into()),
                 ("Content-Type".into(), "application/json".into()),
@@ -432,7 +432,7 @@ mod tests {
         };
         let request = carried_request(&base, None, carried).expect("carried");
         let headers = request.headers();
-        assert_eq!(headers["cookie"], "terax_solid2_remote=real");
+        assert_eq!(headers["cookie"], "terax_remote=real");
         assert_eq!(headers["host"], "localhost:1");
         assert_eq!(headers["x-terax-cmd"], "pty_write");
         assert_eq!(headers["content-type"], "application/json");

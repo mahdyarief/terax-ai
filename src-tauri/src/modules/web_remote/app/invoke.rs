@@ -627,7 +627,7 @@ mod tests {
                     .await
                     .unwrap();
                 let mut req = format!(
-                    "POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_solid2_remote={token}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    "POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_remote={token}\r\nContent-Length: {}\r\nConnection: close\r\n",
                     body.len()
                 );
                 for (k, v) in extra {

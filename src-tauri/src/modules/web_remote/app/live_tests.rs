@@ -47,7 +47,7 @@ mod tests {
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let bytes = body.unwrap_or(&[]);
         let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_solid2_remote={token}\r\nConnection: close\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_remote={token}\r\nConnection: close\r\n"
         );
         if body.is_some() {
             req.push_str(&format!(
@@ -189,7 +189,7 @@ mod tests {
         let mut sse = TcpStream::connect(("127.0.0.1", port)).unwrap();
         sse.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let sse_req = format!(
-            "GET /api/app/callbacks?session={session_id} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\n\r\n"
+            "GET /api/app/callbacks?session={session_id} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\n\r\n"
         );
         sse.write_all(sse_req.as_bytes()).unwrap();
 
@@ -278,7 +278,7 @@ mod tests {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
         let mut req = format!(
-            "POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_solid2_remote={token}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_remote={token}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
             body.len()
         );
         for (k, v) in extra_headers {

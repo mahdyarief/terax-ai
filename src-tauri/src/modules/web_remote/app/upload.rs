@@ -1278,7 +1278,7 @@ mod http_tests {
                 ("Host".into(), format!("localhost:{port}")),
                 ("Origin".into(), format!("http://localhost:{port}")),
                 ("X-Terax-Remote".into(), "1".into()),
-                ("Cookie".into(), format!("terax_solid2_remote={token}")),
+                ("Cookie".into(), format!("terax_remote={token}")),
                 ("Content-Length".into(), body.len().to_string()),
                 ("Connection".into(), "close".into()),
             ];

@@ -509,7 +509,7 @@ mod tests {
             .await
             .unwrap();
         let req = format!(
-            "GET /scheme/asset/{}/foo.png?token=abc HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\nConnection: close\r\n\r\n",
+            "GET /scheme/asset/{}/foo.png?token=abc HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n",
             sess.id
         );
         stream.write_all(req.as_bytes()).await.unwrap();

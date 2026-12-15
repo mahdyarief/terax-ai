@@ -513,7 +513,7 @@ pub fn run() {
 
     modules::runtime::install();
     let serve_opts = terax_cli::serve::parse_serve_args(std::env::args_os().skip(1)).ok().flatten();
-    let serve_port = serve_opts.as_ref().map(|o| o.port).unwrap_or(18761);
+    let serve_port = serve_opts.as_ref().map(|o| o.port).unwrap_or(modules::web_remote::DEFAULT_PORT);
     let serve_https = serve_opts.as_ref().map(|o| o.https).unwrap_or(false);
     if serve_opts.is_some() { modules::web_remote::set_headless(true); }
 
@@ -541,6 +541,12 @@ pub fn run() {
     let serve_opts_for_setup = serve_opts.clone();
     let serve_port_for_setup = serve_port;
     let serve_https_for_setup = serve_https;
+    let serve_bind_for_setup = serve_opts.as_ref().map_or(modules::web_remote::RemoteBind::Loopback, |o| {
+        match o.bind {
+            terax_cli::serve::ServeBind::Tailscale => modules::web_remote::RemoteBind::Tailscale,
+            terax_cli::serve::ServeBind::Loopback => modules::web_remote::RemoteBind::Loopback,
+        }
+    });
     let context = tauri::generate_context!();
     let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
@@ -643,7 +649,15 @@ pub fn run() {
                 let app_h = _app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let state = app_h.state::<modules::web_remote::WebRemoteState>();
-                    let _ = modules::web_remote::start_listener(&app_h, &state, modules::web_remote::RemoteBind::Loopback, serve_port_for_setup, false, serve_https_for_setup, None).await;
+                    let mut started = modules::web_remote::start_listener(&app_h, &state, serve_bind_for_setup, serve_port_for_setup, false, serve_https_for_setup, None).await;
+                    // React parity: HTTPS needs `tailscale serve`; without it,
+                    // serve plain HTTP rather than nothing.
+                    if started.is_err() && serve_https_for_setup && serve_bind_for_setup == modules::web_remote::RemoteBind::Tailscale {
+                        started = modules::web_remote::start_listener(&app_h, &state, serve_bind_for_setup, serve_port_for_setup, false, false, None).await;
+                    }
+                    if let Err(error) = &started {
+                        log::warn!("remote serve: {error}");
+                    }
                 });
             }
             modules::updater::initialize(_app.handle());

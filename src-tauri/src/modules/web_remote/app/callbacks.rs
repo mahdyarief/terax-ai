@@ -280,7 +280,7 @@ mod tests {
         let request = format!(
             "GET /api/app/callbacks?session={} HTTP/1.1
 Host: localhost:{port}
-Cookie: terax_solid2_remote={token}
+Cookie: terax_remote={token}
 
 ",
             first.id
@@ -371,7 +371,7 @@ Cookie: terax_solid2_remote={token}
             .await
             .unwrap();
         let req = format!(
-            "GET /api/app/callbacks?session={} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={token}\r\nLast-Event-ID: 1\r\n\r\n",
+            "GET /api/app/callbacks?session={} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nLast-Event-ID: 1\r\n\r\n",
             sess.id
         );
         stream.write_all(req.as_bytes()).await.unwrap();

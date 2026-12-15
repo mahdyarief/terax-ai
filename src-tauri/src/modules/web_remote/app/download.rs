@@ -969,7 +969,7 @@ mod http_tests {
             let port = self.port;
             let mut headers: Vec<(String, String)> = vec![
                 ("Host".into(), format!("localhost:{port}")),
-                ("Cookie".into(), format!("terax_solid2_remote={token}")),
+                ("Cookie".into(), format!("terax_remote={token}")),
                 ("Connection".into(), "close".into()),
             ];
             for (name, value) in extra {
@@ -1131,7 +1131,7 @@ mod http_tests {
         stream
             .write_all(
                 format!(
-                    "HEAD {url} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_solid2_remote={}\r\nConnection: close\r\n\r\n",
+                    "HEAD {url} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={}\r\nConnection: close\r\n\r\n",
                     h.token
                 )
                 .as_bytes(),

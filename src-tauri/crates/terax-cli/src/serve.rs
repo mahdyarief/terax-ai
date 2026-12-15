@@ -13,14 +13,34 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 /// The port used when `--port` is absent (brief deliverable 4 default).
-pub const DEFAULT_PORT: u16 = 18761;
+pub const DEFAULT_PORT: u16 = 7681;
+
+/// Where the remote listener binds (React `a47cc56c`): loopback or this
+/// machine's Tailscale address. `all`/`lan` stay rejected on this launch
+/// path, and a bare IP literal maps by range (loopback IP -> Loopback,
+/// `100.64.0.0/10` -> Tailscale, anything else rejected).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServeBind {
+    Loopback,
+    Tailscale,
+}
+
+impl ServeBind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Loopback => "loopback",
+            Self::Tailscale => "tailscale",
+        }
+    }
+}
 
 /// `--remote-serve` asks for: loopback HTTP unless `--https` is given.
-/// HTTPS needs explicit dev TLS configuration, supplied by the app
-/// through its own trusted config; this parser never downgrades an
-/// `--https` request to HTTP silently.
+/// HTTPS only applies to a Tailscale bind (via `tailscale serve` in the
+/// app, React parity); this parser never downgrades an `--https`
+/// request to HTTP silently.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServeOptions {
+    pub bind: ServeBind,
     pub port: u16,
     pub https: bool,
 }
@@ -28,6 +48,7 @@ pub struct ServeOptions {
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
+            bind: ServeBind::Loopback,
             port: DEFAULT_PORT,
             https: false,
         }
@@ -36,11 +57,12 @@ impl Default for ServeOptions {
 
 /// Parse serve arguments (excluding argv[0]). Returns `Ok(None)` when the
 /// `--remote-serve` marker is absent, leaving normal CLI handling
-/// unchanged. When present, accepts `--remote-serve`, `--bind loopback`
-/// or `--bind this-computer`, `--port N`, `--https` or `--no-https`, with
+/// unchanged. When present, accepts `--remote-serve`, `--bind loopback`,
+/// `--bind this-computer`, `--bind tailscale` or a bare loopback /
+/// Tailscale-range IP literal, `--port N`, `--https` or `--no-https`, with
 /// `--flag=value` spellings for the value flags. Rejects zero ports,
-/// duplicates, unknown serve flags, and any non-loopback bind or
-/// public-host override (this CLI launch path is loopback-only).
+/// duplicates, unknown serve flags, `--bind all`/`lan`, any other IP,
+/// and any public-host override on this launch path.
 pub fn parse_serve_args<I, S>(args: I) -> Result<Option<ServeOptions>, String>
 where
     I: IntoIterator<Item = S>,
@@ -48,7 +70,7 @@ where
 {
     let mut marked = false;
     let mut port: Option<u16> = None;
-    let mut bind_seen = false;
+    let mut bind: Option<ServeBind> = None;
     let mut https_seen: Option<bool> = None;
     let mut https_flag = false;
     let mut no_https_flag = false;
@@ -81,14 +103,13 @@ where
                 https_seen = Some(false);
             }
             "--bind" => {
-                if bind_seen {
+                if bind.is_some() {
                     return Err("duplicate --bind".to_string());
                 }
-                bind_seen = true;
                 let value = iter
                     .next()
                     .ok_or_else(|| "--bind requires a value".to_string())?;
-                check_bind(value.as_ref())?;
+                bind = Some(check_bind(value.as_ref())?);
             }
             "--port" => {
                 if port.is_some() {
@@ -100,11 +121,10 @@ where
                 port = Some(parse_port(value.as_ref())?);
             }
             _ if text.starts_with("--bind=") => {
-                if bind_seen {
+                if bind.is_some() {
                     return Err("duplicate --bind".to_string());
                 }
-                bind_seen = true;
-                check_bind(OsStr::new(&text["--bind=".len()..]))?;
+                bind = Some(check_bind(OsStr::new(&text["--bind=".len()..]))?);
             }
             _ if text.starts_with("--port=") => {
                 if port.is_some() {
@@ -122,20 +142,31 @@ where
         return Ok(None);
     }
     Ok(Some(ServeOptions {
+        bind: bind.unwrap_or(ServeBind::Loopback),
         port: port.unwrap_or(DEFAULT_PORT),
         https: https_seen.unwrap_or(false),
     }))
 }
 
-fn check_bind(value: &OsStr) -> Result<(), String> {
+fn check_bind(value: &OsStr) -> Result<ServeBind, String> {
     let value = value
         .to_str()
         .ok_or_else(|| "--bind value is not valid UTF-8".to_string())?;
     match value {
-        "loopback" | "this-computer" | "127.0.0.1" | "::1" | "[::1]" => Ok(()),
-        _ => Err(format!(
-            "unsupported --bind '{value}': this launch path binds loopback only"
-        )),
+        "loopback" | "this-computer" | "127.0.0.1" | "::1" | "[::1]" => {
+            Ok(ServeBind::Loopback)
+        }
+        "tailscale" => Ok(ServeBind::Tailscale),
+        _ => match value.parse::<std::net::Ipv4Addr>() {
+            // Bare IP literal (React `--bind <ip>`): map by range only.
+            Ok(ip) if ip.is_loopback() => Ok(ServeBind::Loopback),
+            Ok(ip) if (100..=127u8).contains(&ip.octets()[0]) && ip.octets()[1] < 128 => {
+                Ok(ServeBind::Tailscale)
+            }
+            _ => Err(format!(
+                "unsupported --bind '{value}': use loopback, tailscale, or a loopback/Tailscale IP"
+            )),
+        },
     }
 }
 
@@ -157,7 +188,7 @@ fn parse_port(value: &OsStr) -> Result<u16, String> {
 pub fn serve_argv(options: &ServeOptions) -> Vec<OsString> {
     let mut argv = vec![OsString::from("--remote-serve")];
     argv.push("--bind".into());
-    argv.push("loopback".into());
+    argv.push(options.bind.as_str().into());
     argv.push("--port".into());
     argv.push(options.port.to_string().into());
     argv.push(if options.https {
@@ -267,18 +298,19 @@ mod unit_tests {
     }
 
     #[test]
-    fn defaults_are_18761_http_loopback() {
+    fn defaults_are_7681_http_loopback() {
         let options = parse_serve_args(args(&["--remote-serve"]))
             .unwrap()
             .unwrap();
         assert_eq!(
             options,
             ServeOptions {
+                bind: ServeBind::Loopback,
                 port: DEFAULT_PORT,
                 https: false
             }
         );
-        assert_eq!(DEFAULT_PORT, 18761);
+        assert_eq!(DEFAULT_PORT, 7681);
     }
 
     #[test]
@@ -305,10 +337,41 @@ mod unit_tests {
         assert_eq!(
             spaced,
             ServeOptions {
+                bind: ServeBind::Loopback,
                 port: 9000,
                 https: true
             }
         );
+    }
+
+    #[test]
+    fn tailscale_bind_on_7681_and_loopback_on_18761() {
+        let prod = parse_serve_args(args(&[
+            "--remote-serve", "--bind", "tailscale", "--port", "7681",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            prod,
+            ServeOptions { bind: ServeBind::Tailscale, port: 7681, https: false }
+        );
+        assert_eq!(
+            serve_argv(&prod),
+            args(&["--remote-serve", "--bind", "tailscale", "--port", "7681", "--no-https"])
+        );
+        let dev = parse_serve_args(args(&[
+            "--remote-serve", "--bind=loopback", "--port=18761",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(dev.bind, ServeBind::Loopback);
+        assert_eq!(dev.port, 18761);
+        // Bare IP literals map by range; a LAN IP is rejected.
+        let ip = parse_serve_args(args(&["--remote-serve", "--bind", "100.64.0.2"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ip.bind, ServeBind::Tailscale);
+        assert!(parse_serve_args(args(&["--remote-serve", "--bind", "192.168.1.4"])).is_err());
     }
 
     #[test]
@@ -317,7 +380,6 @@ mod unit_tests {
             &["--remote-serve", "--public-host", "x.example.com"][..],
             &["--remote-serve", "--public-host=x.example.com"][..],
             &["--remote-serve", "--bind", "all"][..],
-            &["--remote-serve", "--bind=tailscale"][..],
             &["--remote-serve", "--wat"][..],
             &["--remote-serve", "extra"][..],
         ] {
@@ -348,12 +410,14 @@ mod unit_tests {
     #[test]
     fn serve_argv_is_validated_order_and_self_check() {
         let argv = serve_argv(&ServeOptions {
+            bind: ServeBind::Loopback,
             port: 9000,
             https: true,
         });
         assert_eq!(
             parse_serve_args(argv.clone()).unwrap().unwrap(),
             ServeOptions {
+                bind: ServeBind::Loopback,
                 port: 9000,
                 https: true
             }

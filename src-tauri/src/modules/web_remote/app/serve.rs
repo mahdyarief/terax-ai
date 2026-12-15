@@ -155,7 +155,7 @@ mod tests {
             .unwrap();
         let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
         if let Some(c) = cookie {
-            req.push_str(&format!("Cookie: terax_solid2_remote={c}\r\n"));
+            req.push_str(&format!("Cookie: terax_remote={c}\r\n"));
         }
         req.push_str("Connection: close\r\n\r\n");
         stream.write_all(req.as_bytes()).await.unwrap();

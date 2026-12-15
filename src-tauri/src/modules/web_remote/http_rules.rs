@@ -180,7 +180,7 @@ fn split_host_port(host: &str) -> Option<(&str, Option<u16>)> {
 
 /// The cookie a paired device carries. `HttpOnly` and `SameSite=Strict`, so
 /// page script cannot read it and no other site can send it.
-pub const DEVICE_COOKIE: &str = "terax_solid2_remote";
+pub const DEVICE_COOKIE: &str = "terax_remote";
 /// Solid monitor document correlation header (B/C binding).
 pub const DOCUMENT_HEADER: &str = "x-terax-document";
 pub const VERSION_HEADER: &str = "x-terax-version";
@@ -491,7 +491,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             hyper::header::COOKIE,
-            "other=1; terax_solid2_remote=abc; third=2".parse().unwrap(),
+            "other=1; terax_remote=abc; third=2".parse().unwrap(),
         );
         assert_eq!(cookie(&headers, DEVICE_COOKIE).as_deref(), Some("abc"));
         assert_eq!(cookie(&headers, "missing"), None);

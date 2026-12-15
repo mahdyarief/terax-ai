@@ -1684,7 +1684,7 @@ mod tests {
         let response = post(port, &host, "/api/pair", &[], &cookie);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         let device_cookie = set_cookie(&response).expect("a device cookie");
-        assert!(device_cookie.starts_with("terax_solid2_remote="));
+        assert!(device_cookie.starts_with("terax_remote="));
         assert!(response.contains("HttpOnly") && response.contains("SameSite=Strict"));
         assert!(!response.contains("Secure"), "plain HTTP cannot set Secure");
 
@@ -1783,7 +1783,7 @@ mod tests {
         raw_request(
             port,
             &format!(
-                "GET /api/me HTTP/1.1\r\nHost: {host}\r\nCookie: terax_solid2_remote={token}\r\nConnection: close\r\n\r\n"
+                "GET /api/me HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n"
             ),
         )
     }
@@ -1803,7 +1803,7 @@ mod tests {
                 app: true,
             },
         );
-        let my_cookie = format!("terax_solid2_remote={my_token}");
+        let my_cookie = format!("terax_remote={my_token}");
         let other_id = serde_json::json!({ "id": other.id }).to_string();
 
         // Without the web client's header nothing happens, even with the grant.
@@ -1822,7 +1822,7 @@ mod tests {
             port,
             &host,
             "/api/devices/forget",
-            &[("Cookie", &format!("terax_solid2_remote={watcher_token}"))],
+            &[("Cookie", &format!("terax_remote={watcher_token}"))],
             &other_id,
         );
         assert!(weak.starts_with("HTTP/1.1 403"), "{weak}");
@@ -1880,7 +1880,7 @@ mod tests {
             use std::io::Write;
             write!(
                 stream,
-                "GET /api/tabs HTTP/1.1\r\nHost: {host}\r\nCookie: terax_solid2_remote={token}\r\nAccept: text/event-stream\r\n\r\n"
+                "GET /api/tabs HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\nAccept: text/event-stream\r\n\r\n"
             )
             .unwrap();
         }
@@ -1937,7 +1937,7 @@ mod tests {
             use std::io::Write;
             write!(
                 stream,
-                "GET /api/pty/9/stream HTTP/1.1\r\nHost: {host}\r\nCookie: terax_solid2_remote={token}\r\n\r\n"
+                "GET /api/pty/9/stream HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\n\r\n"
             )
             .unwrap();
         }
@@ -1958,7 +1958,7 @@ mod tests {
             port,
             &host,
             "/api/pty/7/input",
-            &[("Cookie", &format!("terax_solid2_remote={token}"))],
+            &[("Cookie", &format!("terax_remote={token}"))],
             "abc",
         );
         assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
@@ -1977,7 +1977,7 @@ mod tests {
                 port,
                 &host,
                 "/api/pty/7/input",
-                &[("Cookie", &format!("terax_solid2_remote={token}"))],
+                &[("Cookie", &format!("terax_remote={token}"))],
                 chunk,
             );
             assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -1988,7 +1988,7 @@ mod tests {
             port,
             &host,
             "/api/pty/8/input",
-            &[("Cookie", &format!("terax_solid2_remote={token}"))],
+            &[("Cookie", &format!("terax_remote={token}"))],
             "x",
         );
         assert!(unlisted.starts_with("HTTP/1.1 404"), "{unlisted}");
@@ -2002,7 +2002,7 @@ mod tests {
         let host = format!("localhost:{port}");
         publish_pty(&deps, 7);
         let (info, token) = deps.devices.add("phone");
-        let cookie = format!("terax_solid2_remote={token}");
+        let cookie = format!("terax_remote={token}");
         let size = "{\"cols\":45,\"rows\":30}";
         let resize = "/api/pty/7/resize";
         let h = [("Cookie", cookie.as_str())];
@@ -2044,7 +2044,7 @@ mod tests {
         let (port, stop, deps) = serve_full(Arc::new(NoSessions), events.clone());
         let host = format!("localhost:{port}");
         let (info, token) = deps.devices.add("phone");
-        let cookie = format!("terax_solid2_remote={token}");
+        let cookie = format!("terax_remote={token}");
         let new_tab = "{\"action\":\"new\",\"spaceId\":\"space-b\",\"mode\":\"blocks\"}";
 
         let denied = post(port, &host, "/api/tabs", &[("Cookie", &cookie)], new_tab);
@@ -2102,7 +2102,7 @@ mod tests {
         let (port, stop, deps) = serve_full(Arc::new(NoSessions), events.clone());
         let host = format!("localhost:{port}");
         let (info, token) = deps.devices.add("phone");
-        let cookie = format!("terax_solid2_remote={token}");
+        let cookie = format!("terax_remote={token}");
         assert!(deps.devices.update(
             &info.id,
             crate::modules::web_remote::devices::Grant {

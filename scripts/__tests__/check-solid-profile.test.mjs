@@ -267,3 +267,38 @@ describe("combined FAIL-CLOSED", () => {
     assert.ok(result.errors.length >= 5);
   });
 });
+
+describe("PROD mode (--mode prod, CLI default)", () => {
+  const prodTauri = {
+    productName: "Terax",
+    identifier: "app.crynta.terax",
+    build: { devUrl: "http://127.0.0.1:1420" },
+    bundle: { createUpdaterArtifacts: false },
+    plugins: { updater: { endpoints: [] } },
+  };
+  const prodViteObject = { host: "127.0.0.1", port: 1420, strictPort: true, hmr: { protocol: "ws", host: "127.0.0.1", port: 1421 } };
+  const prodViteText = `server: { host: "127.0.0.1", port: 1420, strictPort: true, hmr: { protocol: "ws", host: "127.0.0.1", port: 1421 } }`;
+
+  test("production Tauri config passes in prod mode and fails in dev mode", () => {
+    assert.deepEqual(validateTauriConfig(prodTauri, { mode: "prod" }), []);
+    assert.ok(validateTauriConfig(prodTauri).length > 0);
+  });
+  test("production Vite passes in prod mode and fails in dev mode", () => {
+    assert.deepEqual(validateViteConfig(prodViteObject, { mode: "prod" }), []);
+    assert.ok(validateViteConfig(prodViteObject).length > 0);
+    assert.deepEqual(validateViteConfigText(prodViteText, { mode: "prod" }), []);
+    assert.ok(validateViteConfigText(prodViteText).length > 0);
+  });
+  test("combined prod profile passes", () => {
+    const r = validateProfile({ mode: "prod", tauriConfigs: [{ config: prodTauri }], viteConfig: prodViteObject });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.errors, []);
+  });
+  test("dev ports 1520/1521 are rejected in prod mode", () => {
+    assert.ok(validateTauriConfig({ ...prodTauri, build: { devUrl: "http://127.0.0.1:1520" } }, { mode: "prod" }).length > 0);
+    assert.ok(validateViteConfig({ ...prodViteObject, port: 1520 }, { mode: "prod" }).length > 0);
+  });
+  test("unknown mode fails closed", () => {
+    assert.equal(validateProfile({ mode: "wat", tauriConfigs: [{ config: prodTauri }] }).ok, false);
+  });
+});

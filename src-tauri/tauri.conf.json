@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Terax Solid Dev",
+  "productName": "Terax",
   "version": "0.9.0",
-  "identifier": "app.crynta.terax.dy.solid2",
+  "identifier": "app.crynta.terax",
   "build": {
     "beforeDevCommand": "pnpm build:cli:dev && pnpm dev",
-    "devUrl": "http://127.0.0.1:1520",
+    "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "pnpm build:cli && pnpm build",
     "features": ["native-vt"],
     "frontendDist": "../dist",
