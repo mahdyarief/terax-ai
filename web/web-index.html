@@ -11,10 +11,10 @@
     <!-- Never cache private app data: the document and API are no-store. -->
     <meta http-equiv="Cache-Control" content="no-store" />
     <script type="module" src="/src/web/main.tsx"></script>
-    <link rel="stylesheet" href="/src/app/index.css" />
     <style>
       html, body, #root { height: 100%; margin: 0; }
-      body { overscroll-behavior: none; }
+      body { overscroll-behavior: none; overflow-x: hidden; }
+      input, button, select, textarea, a { min-height: 44px; }
     </style>
   </head>
   <body>

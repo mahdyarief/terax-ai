@@ -144,14 +144,19 @@ impl DeviceStore {
     /// A pairing succeeded: the device gets a fresh token, which is only ever
     /// returned here so it can be set as the cookie.
     pub fn add(&self, name: &str) -> (DeviceInfo, String) {
+        self.add_with_grant(name, Grant::default())
+    }
+
+    /// Like [`Self::add`] with an explicit grant. Production pairing always
+    /// uses [`Self::add`] (watch-only); the QA fixture hook is the only
+    /// other caller, and it is loopback- and env-gated in `server.rs`.
+    pub fn add_with_grant(&self, name: &str, grant: Grant) -> (DeviceInfo, String) {
         let token = random_hex(32);
         let device = Device {
             id: random_hex(8),
             name: name.trim().chars().take(64).collect(),
             token_sha256: hash_token(&token),
-            // Watch-only at pairing: input/tabs/app off until the desktop
-            // owner grants them independently.
-            grant: Grant::default(),
+            grant,
             grant_epoch: 1,
             space_ids: std::collections::BTreeSet::new(),
             created_at: now(),
@@ -375,6 +380,9 @@ impl PairError {
 struct Pending {
     code: String,
     expires: Instant,
+    /// The seeded QA fixture code: `start()` (a fresh desktop code) must
+    /// never reset the wrong-attempt counter past it or push it out.
+    seeded: bool,
 }
 
 #[derive(Default)]
@@ -401,14 +409,58 @@ impl Pairing {
         let now = Instant::now();
         open.codes.retain(|entry| entry.expires > now);
         while open.codes.len() >= PAIRING_OPEN_CODES {
-            open.codes.remove(0);
+            // A seeded QA code is never the one pushed out by newer codes.
+            match open.codes.iter().position(|entry| !entry.seeded) {
+                Some(pos) => { open.codes.remove(pos); }
+                None => break,
+            }
         }
         open.codes.push(Pending {
             code: code.clone(),
             expires: now + PAIRING_TTL,
+            seeded: false,
         });
         open.attempts = 0;
         code
+    }
+
+    /// Seeds one known code (QA fixture only). The code must be exactly
+    /// `CODE_LEN` characters from `CODE_ALPHABET` after normalization;
+    /// anything else is refused so a mistyped fixture cannot silently
+    /// widen the surface. Seeded codes expire and are consumed exactly
+    /// like codes from [`Self::start`].
+    pub fn seed(&self, code: &str) -> bool {
+        // Deliberately stricter than consume: the fixture must name exactly
+        // one 6-char alphabet code, never a longer string silently cut down.
+        let filtered: String = code
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if filtered.len() != CODE_LEN
+            || !filtered.bytes().all(|byte| CODE_ALPHABET.contains(&byte))
+        {
+            return false;
+        }
+        let normalized = filtered;
+        let mut open = self.open.lock().unwrap();
+        let now = Instant::now();
+        open.codes.retain(|entry| entry.expires > now);
+        if open.codes.iter().any(|entry| entry.code == normalized) {
+            return true;
+        }
+        while open.codes.len() >= PAIRING_OPEN_CODES {
+            match open.codes.iter().position(|entry| !entry.seeded) {
+                Some(pos) => { open.codes.remove(pos); }
+                None => break,
+            }
+        }
+        open.codes.push(Pending {
+            code: normalized,
+            expires: now + PAIRING_TTL,
+            seeded: true,
+        });
+        true
     }
 
     /// Answers a code once, and only while it is fresh and the wrong-attempt
@@ -474,7 +526,7 @@ impl Pairing {
 }
 
 /// People type codes in either case, sometimes with spaces or dashes.
-fn normalize_code(code: &str) -> String {
+pub(crate) fn normalize_code(code: &str) -> String {
     code.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_uppercase())
@@ -673,5 +725,41 @@ mod tests {
         let code = pairing.start();
         let typed = format!("{} - {}", &code[..3], &code[3..]).to_ascii_lowercase();
         assert_eq!(pairing.consume(&typed), Ok(()));
+    }
+
+    #[test]
+    fn a_seeded_mixed_alphanumeric_code_pairs_once() {
+        let pairing = Pairing::default();
+        assert!(pairing.seed("ab39xk"));
+        assert_eq!(pairing.consume("AB39XK"), Ok(()));
+        assert_eq!(pairing.consume("AB39XK"), Err(PairError::NotStarted));
+    }
+
+    #[test]
+    fn a_seeded_code_survives_new_desktop_codes() {
+        let pairing = Pairing::default();
+        assert!(pairing.seed("AB39XK"));
+        for _ in 0..PAIRING_OPEN_CODES + 2 {
+            pairing.start();
+        }
+        assert_eq!(pairing.consume("ab39xk"), Ok(()));
+    }
+
+    #[test]
+    fn seeding_refuses_codes_outside_the_server_alphabet() {
+        let pairing = Pairing::default();
+        assert!(!pairing.seed("AB39X")); // too short
+        assert!(!pairing.seed("AB39XK7")); // 7 chars: refused, never silently truncated
+        assert!(!pairing.seed("AIO012")); // I/O/0/1 never issued; normalize drops them
+        assert_eq!(pairing.consume("AB39XK"), Err(PairError::NotStarted));
+    }
+
+    #[test]
+    fn add_with_grant_persists_the_fixture_grant() {
+        let store = store();
+        let (info, token) = store.add_with_grant("qa-device", Grant::ALL);
+        assert_eq!(info.grant, Grant::ALL);
+        let caller = store.authenticate(&token).expect("paired");
+        assert!(caller.grant.input && caller.grant.tabs && caller.grant.app);
     }
 }

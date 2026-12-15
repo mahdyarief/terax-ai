@@ -365,7 +365,19 @@ pub async fn start_listener(
         transfers: Some(transfers),
         access: state.access(),
         documents: state.documents.clone(),
+        qa_pairing_code: if bind == RemoteBind::Loopback {
+            server::qa_pairing_code_from_env()
+        } else {
+            None
+        },
     };
+    // Disclosed QA fixture (Phase 4.3): seed the env-gated code when the
+    // listener binds loopback. Never armed on a non-loopback bind.
+    if let Some(code) = deps.qa_pairing_code.as_deref() {
+        if state.pairing.seed(code) {
+            log::info!("QA pairing code seeded for loopback listener");
+        }
+    }
     let running = Running {
         bind,
         port: bound.port,

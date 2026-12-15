@@ -1,0 +1,27 @@
+/* Browser (web remote) pages: shared design tokens plus touch sizing.
+ * Imported by web/src/web/main.tsx so Vite emits a hashed stylesheet that
+ * dist/web-index.html links with a text/css content type. */
+@import "../app/styles/globals.css";
+
+html,
+body {
+  overflow-x: hidden;
+}
+
+body {
+  overflow-y: auto;
+}
+
+/* Pairing and monitor controls stay touch-friendly at every density. */
+input,
+button,
+select,
+textarea,
+a {
+  min-height: 44px;
+}
+
+[data-remote-touch-target] {
+  min-height: 44px;
+  min-width: 44px;
+}

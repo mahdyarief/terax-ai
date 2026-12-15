@@ -927,6 +927,7 @@ mod http_tests {
             transfers: Some(Arc::new(Transfers::new(uploads, downloads.clone()))),
             access: Arc::new(crate::modules::web_remote::access::DenyAllAccess),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
+            qa_pairing_code: None,
         };
         let (stop, stopped) = watch::channel(false);
         tokio::spawn(accept_loop(listener, deps, stopped));

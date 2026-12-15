@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use super::app::policy::CommandClass;
-use super::devices::{Caller, DeviceStore, Grant, Pairing};
+use super::devices::{normalize_code, Caller, DeviceStore, Grant, Pairing};
 use super::http_rules::{
     self, cookie, is_cross_site, remote_header_present, same_origin, HostPolicy, DEVICE_COOKIE,
 };
@@ -153,6 +153,34 @@ pub(crate) struct Deps {
     pub transfers: Option<Arc<super::app::transfers::Transfers>>,
     pub access: Arc<dyn super::access::AccessProvider>,
     pub documents: Arc<super::access::DocumentRegistry>,
+    /// Disclosed, single-use QA fixture (Phase 4.3). `Some(normalized)` only
+    /// when `TERAX_QA_PAIRING_CODE` was present at listener start and the
+    /// bind is loopback. Grant-all in `pair()` requires a loopback peer
+    /// AND an exact normalized-code match; inert otherwise (production).
+    pub qa_pairing_code: Option<String>,
+}
+
+/// Env name for the loopback-only QA seeding hook. The value must pass
+/// `Pairing::seed` (exactly 6 chars from the server alphabet).
+pub(crate) const QA_PAIRING_CODE_ENV: &str = "TERAX_QA_PAIRING_CODE";
+
+/// Reads and validates the QA fixture code from the environment.
+/// Returns `Some(normalized)` only for a code `seed` would accept.
+pub(crate) fn qa_pairing_code_from_env() -> Option<String> {
+    let raw = std::env::var(QA_PAIRING_CODE_ENV).ok()?;
+    if !Pairing::default().seed(&raw) {
+        return None;
+    }
+    Some(normalize_code(&raw))
+}
+
+/// Whether a pairing request earns the QA grant-all: fixture armed, peer
+/// loopback, and submitted code normalizing to the seeded code exactly.
+fn qa_grant_all(deps: &Deps, peer_loopback: bool, submitted: &str) -> bool {
+    let Some(code) = deps.qa_pairing_code.as_deref() else {
+        return false;
+    };
+    peer_loopback && normalize_code(submitted) == code
 }
 
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
@@ -908,6 +936,10 @@ struct PairRequest {
 }
 
 async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
+    let peer_loopback = request
+        .extensions()
+        .get::<PeerAddr>()
+        .is_some_and(|peer| peer.0.ip().is_loopback());
     let body = match read_body(request, 4096).await {
         Ok(body) => body,
         Err(response) => return *response,
@@ -922,9 +954,17 @@ async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     if let Err(error) = deps.pairing.consume(&pairing.code) {
         return secure(text(StatusCode::FORBIDDEN, error.message()));
     }
-    let (mut info, token) = deps.devices.add(name);
-    // New pairings start watch-only; a desktop admin widens grants. Pairing
-    // issuance/grant admin is native-only (brief), never promoted here.
+    // Production pairings start watch-only; a desktop admin widens grants.
+    // The single disclosed exception is the env-gated QA fixture above
+    // (loopback bind + loopback peer + exact seeded code). Pairing
+    // issuance/grant admin stays native-only and is never promoted here
+    // by request data.
+    let grant = if qa_grant_all(deps, peer_loopback, &pairing.code) {
+        Grant::ALL
+    } else {
+        Grant::default()
+    };
+    let (info, token) = deps.devices.add_with_grant(name, grant);
     let _ = &info;
     let mut response = secure(json(StatusCode::OK, &info));
     let cookie = cookie_header(&token, deps.https);
@@ -1236,6 +1276,7 @@ mod tests {
             transfers: None,
             access: Arc::new(OpenTestAccess),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
+            qa_pairing_code: None,
         }
     }
 

@@ -1,4 +1,5 @@
 import { render } from "@solidjs/web";
+import "./web.css";
 import { createEffect, createSignal, Show } from "solid-js";
 import { fetchDevice, type Device } from "./api";
 import { PairingScreen } from "./PairingScreen";

@@ -5,6 +5,27 @@ export type PairingOutcome = "paired" | "failed";
 export type PairingMessage = { kind: PairingOutcome; text: string };
 
 const CODE_LENGTH = 6;
+// Matches CODE_ALPHABET in src-tauri/src/modules/web_remote/devices.rs:
+// A-Z and digits 2-9, without I, O, 0 or 1 (the characters people confuse).
+const CODE_ALPHABET = new Set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789");
+
+/**
+ * Keeps only pairing-alphabet characters, uppercases them, and cap at 6.
+ * Mixed alphanumeric codes survive intact; confusable characters the
+ * server never issues (I, O, 0, 1) and any separators are dropped.
+ */
+export function normalizePairingCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .split("")
+    .filter((ch) => CODE_ALPHABET.has(ch))
+    .slice(0, CODE_LENGTH)
+    .join("");
+}
+
+export function isCompletePairingCode(raw: string): boolean {
+  return normalizePairingCode(raw).length === CODE_LENGTH;
+}
 
 function defaultDeviceName(): string {
   const ua = navigator.userAgent;
@@ -54,12 +75,12 @@ export function PairingScreen(props: {
 
   const submit = async (event: Event) => {
     event.preventDefault();
-    const digits = code().replace(/\D/g, "");
-    if (!digits || busy()) return;
+    const codeValue = normalizePairingCode(code());
+    if (codeValue.length !== CODE_LENGTH || busy()) return;
     setBusy(true);
     setMessage(null);
     try {
-      const device = await pairDevice(digits, deviceName().trim() || defaultDeviceName());
+      const device = await pairDevice(codeValue, deviceName().trim() || defaultDeviceName());
       props.onPaired(device);
     } catch (error) {
       if (error instanceof RemoteError) {
@@ -90,11 +111,14 @@ export function PairingScreen(props: {
           Pairing code
           <input
             value={code()}
-            onInput={(event) => { setCode(event.currentTarget.value); }}
-            inputmode="numeric"
+            onInput={(event) => {
+              event.currentTarget.value = normalizePairingCode(event.currentTarget.value);
+              setCode(event.currentTarget.value);
+            }}
+            inputmode="text"
             autocomplete="one-time-code"
-            maxlength={Math.max(CODE_LENGTH, code().length)}
-            placeholder="123456"
+            maxlength={CODE_LENGTH}
+            placeholder="ABC234"
             aria-invalid={message()?.kind === "failed" ? "true" : undefined}
             class="h-11 rounded border border-border bg-background px-3 font-mono text-base tracking-widest outline-none focus:border-primary"
           />
@@ -121,7 +145,7 @@ export function PairingScreen(props: {
         </Show>
         <button
           type="submit"
-          disabled={busy() || code().replace(/\D/g, "").length === 0}
+          disabled={busy() || !isCompletePairingCode(code())}
           class="h-11 rounded bg-primary text-sm font-medium text-primary-foreground disabled:opacity-50"
         >
           {busy() ? "Connecting…" : "Connect"}

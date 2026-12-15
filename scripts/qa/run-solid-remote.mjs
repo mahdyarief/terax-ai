@@ -1,19 +1,17 @@
-// Phase 4 browser-QA runner (W1-authored, reviewer-executed in Phase 4.2).
+// Phase 4.3 browser-QA runner.
 //
-// Starts `pnpm dev` on 127.0.0.1:1520 (HMR 1521) and an isolated candidate
-// Solid fixture listener on 127.0.0.1:18761, waits for readiness, then runs
-// the Playwright spec with one worker and no retries. Refuses occupied
-// ports and non-loopback URLs. Honors QA_PROFILE (fresh .tools/profile/qa-*),
-// uses an isolated fake workspace and a disposable operator control channel
-// (never inherited IPC/private pipes), tracks owned processes, and cleans
-// up on exit/failure/signals, verifying ports are released.
-//
-// Do NOT run with a live browser in W1; Phase 4.2 runs it end to end.
-// `--preflight` only checks ports, versions, and fixture presence.
+// Launches the isolated candidate release binary
+// `terax --remote-serve --bind loopback --port 18761` (under xvfb-run when
+// present), with the env-gated QA pairing fixture, isolated XDG under
+// .tools/profile/qa-run/, then runs the Playwright spec with one worker.
+// Refuses occupied ports. Teardown is always a process-group SIGTERM, wait,
+// then SIGKILL fallback, even on test failure, leaving 1520/1521/18761 free.
+// `--preflight` only checks ports, versions, hashed-CSS in dist, and the
+// candidate binary's presence (no browser, no listener).
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 
@@ -21,7 +19,9 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const DEV_PORT = 1520;
 const HMR_PORT = 1521;
 const FIXTURE_PORT = 18761;
+const QA_CODE = "AB39XK";
 const PREFLIGHT = process.argv.includes("--preflight");
+const BIN = join(ROOT, "src-tauri/target/solid2-phase4/release/terax");
 
 function fail(message) {
   console.error(`[qa-runner] ${message}`);
@@ -37,15 +37,13 @@ function portFree(port) {
 }
 
 async function assertPortsFree() {
-  for (const [name, port] of [["dev", DEV_PORT], ["hmr", HMR_PORT], ["fixture", FIXTURE_PORT]]) {
-    if (!(await portFree(port))) fail(`${name} port ${port} is occupied; refusing to start`);
-  }
-}
-
-function assertLoopback(url) {
-  const u = new URL(url);
-  if (!["127.0.0.1", "localhost", "::1"].includes(u.hostname)) {
-    fail(`refusing non-loopback URL ${url}`);
+  for (const [name, port] of [
+    ["dev", DEV_PORT],
+    ["hmr", HMR_PORT],
+    ["fixture", FIXTURE_PORT],
+  ]) {
+    if (!(await portFree(port)))
+      fail(`${name} port ${port} is occupied; refusing to start`);
   }
 }
 
@@ -55,16 +53,19 @@ function sha256(file) {
   return h.digest("hex");
 }
 
-function candidateHashes() {
-  const dist = join(ROOT, "dist");
-  const names = ["index.html", "settings.html", "web-index.html", "remote-relay.html", "remote-runtime.js"];
-  const out = {};
-  for (const n of names) {
-    const f = join(dist, n);
-    if (!existsSync(f)) fail(`candidate asset missing: dist/${n} (run pnpm build first)`);
-    out[n] = sha256(f);
+function distChecks() {
+  const html = join(ROOT, "dist/web-index.html");
+  if (!existsSync(html)) fail("dist/web-index.html missing (run pnpm build first)");
+  const text = readFileSync(html, "utf8");
+  if (text.includes("/src/app/index.css"))
+    fail("dist/web-index.html still references broken /src/app/index.css");
+  const css = [...text.matchAll(/href="([^"]+\.css)"/g)].map((m) => m[1]);
+  if (!css.length) fail("dist/web-index.html references no stylesheet asset");
+  for (const href of css) {
+    const rel = href.replace(/^\//, "");
+    if (!existsSync(join(ROOT, "dist", rel))) fail(`hashed CSS missing: dist/${rel}`);
   }
-  return out;
+  return css;
 }
 
 async function waitHttp(url, timeoutMs = 60000) {
@@ -74,7 +75,9 @@ async function waitHttp(url, timeoutMs = 60000) {
     try {
       const r = await fetch(url, { redirect: "manual" });
       if (r.status < 500) return r;
-    } catch (e) { lastErr = e; }
+    } catch (e) {
+      lastErr = e;
+    }
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`timeout waiting for ${url}: ${lastErr?.message ?? "no response"}`);
@@ -90,86 +93,135 @@ function track(proc, name) {
 }
 
 async function cleanup() {
-  for (const { proc, name } of children.reverse()) {
+  for (const { proc, name } of [...children].reverse()) {
     if (proc.exitCode === null) {
-      try { proc.kill("SIGTERM"); } catch {}
-      await new Promise((r) => setTimeout(r, 300));
-      if (proc.exitCode === null) { try { proc.kill("SIGKILL"); } catch {} }
-      console.error(`[qa-runner] stopped ${name}`);
+      groupsig(proc, "SIGTERM");
+      const deadline = Date.now() + 5000;
+      while (proc.exitCode === null && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 100));
+      if (proc.exitCode === null) groupsig(proc, "SIGKILL");
+      // Wait for actual exit after kill.
+      const kd = Date.now() + 5000;
+      while (proc.exitCode === null && Date.now() < kd)
+        await new Promise((r) => setTimeout(r, 100));
+      console.error(`[qa-runner] stopped ${name} pid=${proc.pid}`);
     }
+  }
+}
+
+function groupsig(proc, sig) {
+  try {
+    process.kill(-proc.pid, sig); // negative pid = process group
+  } catch {
+    try {
+      proc.kill(sig);
+    } catch {}
   }
 }
 
 async function main() {
   await assertPortsFree();
-  const hashes = candidateHashes();
-  console.error("[qa-runner] candidate dist SHA-256:");
-  for (const [n, h] of Object.entries(hashes)) console.error(`  ${n} ${h}`);
+  const css = distChecks();
+  console.error(`[qa-runner] dist CSS ok: ${css.join(", ")}`);
+  console.error(`[qa-runner] dist/web-index.html SHA-256 ${sha256(join(ROOT, "dist/web-index.html"))}`);
 
   if (PREFLIGHT) {
-    console.error("[qa-runner] preflight ok: ports free, candidate assets present");
+    if (!existsSync(BIN)) fail(`candidate binary missing: ${BIN} (run pnpm tauri build --no-bundle)`);
+    console.error(`[qa-runner] preflight ok: ports free, hashed CSS present, binary present`);
     return;
   }
 
+  if (!existsSync(BIN)) fail(`candidate binary missing: ${BIN} (run pnpm tauri build --no-bundle)`);
+
   const profileBase = process.env.QA_PROFILE
     ? resolve(ROOT, process.env.QA_PROFILE)
-    : mkdtempSync(join(ROOT, ".tools/profile/qa-"));
+    : join(ROOT, ".tools/profile/qa-run");
+  for (const sub of ["data", "config", "cache", "state"]) mkdirSync(join(profileBase, sub), { recursive: true });
   const env = {
     ...process.env,
     XDG_DATA_HOME: join(profileBase, "data"),
     XDG_CONFIG_HOME: join(profileBase, "config"),
     XDG_CACHE_HOME: join(profileBase, "cache"),
     XDG_STATE_HOME: join(profileBase, "state"),
-    PATH: `${join(ROOT, ".tools/bin")}:${process.env.PATH}`,
+    PATH: `${join(ROOT, ".tools/bin")}:${process.env.PATH ?? ""}`,
+    TERAX_QA_PAIRING_CODE: QA_CODE,
   };
   console.error(`[qa-runner] isolated profile: ${profileBase}`);
 
-  const devUrl = `http://127.0.0.1:${DEV_PORT}`;
-  const fixtureUrl = `http://127.0.0.1:${FIXTURE_PORT}`;
-  assertLoopback(devUrl); assertLoopback(fixtureUrl);
+  const baseUrl = `http://127.0.0.1:${FIXTURE_PORT}`;
 
-  const dev = track(spawn("pnpm", ["dev"], { cwd: ROOT, env, stdio: "inherit" }), "vite-dev");
-  await waitHttp(devUrl);
-
-  // Isolated candidate fixture listener: the built candidate served by a
-  // disposable static server on the fixture port (no tauri service, no
-  // inherited control IPC). The spec asserts real server behavior there.
+  const hasXvfb = existsSync("/usr/bin/xvfb-run") || existsSync("/usr/bin/Xvfb");
+  const [cmd, args] = hasXvfb
+    ? ["xvfb-run", ["-a", BIN, "--remote-serve", "--bind", "loopback", "--port", String(FIXTURE_PORT)]]
+    : [BIN, ["--remote-serve", "--bind", "loopback", "--port", String(FIXTURE_PORT)]];
   const fixture = track(
-    spawn(process.execPath,
-      ["-e", `
-        const {createServer}=require("node:http");
-        const {readFileSync}=require("node:fs");
-        const {join}=require("node:path");
-        const dist=${JSON.stringify(join(ROOT, "dist"))};
-        createServer((req,res)=>{
-          const p=req.url.split("?")[0];
-          const file=p==="/"?join(dist,"web-index.html"):join(dist,p.replace(/^\\//,""));
-          try{res.end(readFileSync(file));}catch{res.statusCode=404;res.end("not found");}
-        }).listen(${FIXTURE_PORT},"127.0.0.1");
-      `],
-      { cwd: ROOT, env, stdio: "inherit" }),
-    "fixture-listener",
+    spawn(cmd, args, { cwd: ROOT, env, stdio: "inherit", detached: true }),
+    "terax-remote-serve",
   );
-  await waitHttp(fixtureUrl);
 
   const cleanupAndExit = async (code) => {
     await cleanup();
-    for (const [name, port] of [["dev", DEV_PORT], ["hmr", HMR_PORT], ["fixture", FIXTURE_PORT]]) {
-      if (!(await portFree(port))) console.error(`[qa-runner] WARN ${name} port ${port} still busy after cleanup`);
-    }
-    if (!process.env.QA_PROFILE) {
-      try { rmSync(profileBase, { recursive: true, force: true }); } catch {}
+    for (const [name, port] of [
+      ["dev", DEV_PORT],
+      ["hmr", HMR_PORT],
+      ["fixture", FIXTURE_PORT],
+    ]) {
+      if (!(await portFree(port)))
+        console.error(`[qa-runner] WARN ${name} port ${port} still busy after cleanup`);
     }
     process.exit(code);
   };
   process.on("SIGINT", () => void cleanupAndExit(130));
   process.on("SIGTERM", () => void cleanupAndExit(143));
 
-  const pw = spawn("pnpm",
-    ["exec", "playwright", "test", "scripts/qa/solid-remote.spec.ts", "--workers=1", "--retries=0", "--reporter=line"],
-    { cwd: ROOT, env: { ...env, QA_DEV_URL: devUrl, QA_FIXTURE_URL: fixtureUrl, QA_PROFILE_DIR: profileBase }, stdio: "inherit" });
+  // Readiness: real /monitor HTML, /api/me 401 denial, hashed CSS MIME.
+  const monitor = await waitHttp(`${baseUrl}/monitor`);
+  if (monitor.status !== 200) fail(`GET /monitor expected 200, got ${monitor.status}`);
+  const monitorBody = await monitor.text();
+  if (!monitorBody.includes("<!doctype") && !monitorBody.includes("<html")) {
+    fail("GET /monitor did not return HTML");
+  }
+  // SPA asset reference check against the live listener.
+  const cssHref = [...monitorBody.matchAll(/href="([^"]+\.css)"/g)].map((m) => m[1])[0];
+  if (!cssHref) fail("live /monitor references no stylesheet");
+  const cssRes = await fetch(`${baseUrl}${cssHref.startsWith("/") ? cssHref : "/" + cssHref}`);
+  const mime = cssRes.headers.get("content-type") ?? "";
+  if (cssRes.status !== 200 || !mime.includes("text/css"))
+    fail(`live CSS ${cssHref} expected 200 text/css, got ${cssRes.status} ${mime}`);
+  console.error(`[qa-runner] live CSS ok: ${cssHref} (${mime})`);
+  const me = await fetch(`${baseUrl}/api/me`);
+  if (me.status !== 401) fail(`GET /api/me expected 401 denial, got ${me.status}`);
+  console.error(`[qa-runner] /api/me denial ok (401)`);
+
+  const pw = spawn(
+    "pnpm",
+    [
+      "exec",
+      "playwright",
+      "test",
+      "scripts/qa/solid-remote.spec.ts",
+      "--workers=1",
+      "--retries=0",
+      "--reporter=line",
+    ],
+    {
+      cwd: ROOT,
+      env: {
+        ...env,
+        QA_BASE_URL: baseUrl,
+        QA_PAIRING_CODE: QA_CODE,
+        QA_PROFILE_DIR: profileBase,
+      },
+      stdio: "inherit",
+      detached: true,
+    },
+  );
   const code = await new Promise((res) => pw.on("exit", (c) => res(c ?? 1)));
   await cleanupAndExit(code);
 }
 
-main().catch(async (e) => { console.error(e); await cleanup(); process.exit(1); });
+main().catch(async (e) => {
+  console.error(e);
+  await cleanup();
+  process.exit(1);
+});
