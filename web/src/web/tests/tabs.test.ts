@@ -1,6 +1,35 @@
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRoot, flush } from "solid-js";
-import { createTabsSnapshot, parseSnapshot, type RemoteTab } from "../tabs";
+import { RemoteError } from "../api";
+import {
+  createRemoteTabActions,
+  createTabsSnapshot,
+  parseSnapshot,
+  type RemoteTab,
+} from "../tabs";
+
+const coreMock = vi.hoisted(() => ({
+  stamp: { bootId: "b1", rev: "1" } as { bootId: string; rev: string },
+  calls: [] as Array<{ command: unknown; base: unknown }>,
+  workspaceCommand: { mockClear: () => undefined } as unknown as ReturnType<
+    typeof vi.fn
+  >,
+}));
+
+vi.mock("@/core/commands", async () => {
+  const { RemoteError } = await import("../api");
+  coreMock.workspaceCommand = vi.fn(async (command: unknown, base: unknown) => {
+    coreMock.calls.push({ command, base });
+    if (coreMock.calls.length === 1) {
+      throw new RemoteError(409, "base rev is stale", "stale_revision");
+    }
+    return {};
+  });
+  return {
+    commands: { workspaceCommand: coreMock.workspaceCommand },
+    renderedWorkspaceStamp: () => coreMock.stamp,
+  };
+});
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -43,8 +72,12 @@ afterEach(() => {
 
 describe("parseSnapshot", () => {
   it("rejects unsafe version", () => {
-    expect(parseSnapshot(JSON.stringify({ version: 1.5, tabs: [] }))).toBeNull();
-    expect(parseSnapshot(JSON.stringify({ version: 3, tabs: [] }))?.version).toBe(3);
+    expect(
+      parseSnapshot(JSON.stringify({ version: 1.5, tabs: [] })),
+    ).toBeNull();
+    expect(
+      parseSnapshot(JSON.stringify({ version: 3, tabs: [] }))?.version,
+    ).toBe(3);
   });
 });
 
@@ -62,7 +95,10 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
     expect(view.tabs.snapshot()?.version).toBe(1);
     expect(view.tabs.snapshot()?.tabs[0]?.title).toBe("one");
     expect(view.tabs.status()).toBe("live");
-    source.emit("tabs", JSON.stringify({ version: 2, tabs: [tab(1, "one"), tab(2, "two")] }));
+    source.emit(
+      "tabs",
+      JSON.stringify({ version: 2, tabs: [tab(1, "one"), tab(2, "two")] }),
+    );
     flush();
     expect(view.tabs.snapshot()?.tabs).toHaveLength(2);
     expect(view.tabs.nonce()).toMatch(/^[0-9a-f]{32}$/);
@@ -78,8 +114,14 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
     const first = FakeEventSource.instances[0]!;
     view.tabs.refresh();
     const second = FakeEventSource.instances[1]!;
-    first.emit("tabs", JSON.stringify({ version: 99, tabs: [tab(9, "stale")] }));
-    second.emit("tabs", JSON.stringify({ version: 2, tabs: [tab(1, "fresh")] }));
+    first.emit(
+      "tabs",
+      JSON.stringify({ version: 99, tabs: [tab(9, "stale")] }),
+    );
+    second.emit(
+      "tabs",
+      JSON.stringify({ version: 2, tabs: [tab(1, "fresh")] }),
+    );
     flush();
     expect(view.tabs.snapshot()?.tabs[0]?.title).toBe("fresh");
     view.dispose();
@@ -90,7 +132,10 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
     (FakeEventSource as unknown as { CLOSED: number }).CLOSED = 2;
     const me = vi.fn(async () => ({ status: 200 }));
     vi.stubGlobal("fetch", me);
-    const view = createRoot((dispose) => ({ tabs: createTabsSnapshot(), dispose }));
+    const view = createRoot((dispose) => ({
+      tabs: createTabsSnapshot(),
+      dispose,
+    }));
     const source = FakeEventSource.instances[0]!;
     source.readyState = 2;
     source.emit("error", "");
@@ -108,8 +153,14 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
   it("401 on the session probe surfaces revoked for the pairing return", async () => {
     vi.stubGlobal("EventSource", FakeEventSource as unknown);
     (FakeEventSource as unknown as { CLOSED: number }).CLOSED = 2;
-    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 401 })));
-    const view = createRoot((dispose) => ({ tabs: createTabsSnapshot(), dispose }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ status: 401 })),
+    );
+    const view = createRoot((dispose) => ({
+      tabs: createTabsSnapshot(),
+      dispose,
+    }));
     const source = FakeEventSource.instances[0]!;
     source.readyState = 2;
     source.emit("error", "");
@@ -121,7 +172,10 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
   it("401/closed stream surfaces revoked", async () => {
     vi.stubGlobal("EventSource", FakeEventSource as unknown);
     (FakeEventSource as unknown as { CLOSED: number }).CLOSED = 2;
-    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 401 })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ status: 401 })),
+    );
     const view = createRoot((dispose) => {
       const tabs = createTabsSnapshot();
       return { tabs, dispose };
@@ -130,6 +184,291 @@ describe("createTabsSnapshot (scoped feeds, document nonce)", () => {
     source.readyState = 2;
     source.emit("error", "");
     await vi.waitFor(() => expect(view.tabs.status()).toBe("revoked"));
+    view.dispose();
+  });
+});
+
+const plainStale = {
+  code: "stale_revision",
+  message: "base rev is stale",
+  version: 0,
+};
+function setMockBehavior(fn: (calls: unknown[]) => void) {
+  (
+    coreMock.workspaceCommand as unknown as ReturnType<typeof vi.fn>
+  ).mockImplementation(async (command: unknown, base: unknown) => {
+    coreMock.calls.push({ command, base });
+    fn(coreMock.calls);
+    return {};
+  });
+}
+describe("focusTab workspace stamp retry (plain-object stale_revision from runtime)", () => {
+  it("waits for fresh stamp and retries when first rejection is plain JSON {code:stale_revision}", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "4" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    setMockBehavior((calls) => {
+      if (calls.length === 1) throw plainStale;
+    });
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+    );
+    actions.focusTab(7);
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    coreMock.stamp = { bootId: "b1", rev: "6" };
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(2));
+    expect(coreMock.calls[1]!.base).toEqual({ bootId: "b1", rev: "6" });
+    expect(reportError).not.toHaveBeenCalled();
+  });
+  it("bounded: always plain stale -> reportError once, exactly 4 attempts (1 + 3 retries)", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    setMockBehavior(() => {
+      throw plainStale;
+    });
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+    );
+    actions.focusTab(9);
+    // Each stale rejection bumps the rendered stamp before the next attempt.
+    for (let rev = 2; rev <= 4; rev += 1) {
+      await vi.waitFor(() => expect(coreMock.calls).toHaveLength(rev - 1));
+      coreMock.stamp = { bootId: "b1", rev: String(rev) };
+    }
+    await vi.waitFor(() => expect(reportError).toHaveBeenCalledTimes(1));
+    expect(coreMock.calls).toHaveLength(4);
+    expect(coreMock.calls.map((c) => (c.base as { rev: string }).rev)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+  });
+  it("two successive plain stale conflicts recover on the third revision (rev 4 -> 409, rev 5 -> 409, rev 6 -> 200)", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "4" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    setMockBehavior((calls) => {
+      if (calls.length <= 2) throw plainStale;
+    });
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+    );
+    actions.focusTab(11);
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    expect(coreMock.calls[0]!.base).toEqual({ bootId: "b1", rev: "4" });
+    coreMock.stamp = { bootId: "b1", rev: "5" };
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(2));
+    expect(coreMock.calls[1]!.base).toEqual({ bootId: "b1", rev: "5" });
+    coreMock.stamp = { bootId: "b1", rev: "6" };
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(3));
+    expect(coreMock.calls[2]!.base).toEqual({ bootId: "b1", rev: "6" });
+    expect(coreMock.calls[2]!.command).toEqual({ kind: "focusTab", tabId: 11 });
+    expect(reportError).not.toHaveBeenCalled();
+  });
+});
+describe("focusTab workspace stamp retry (409 stale_revision)", () => {
+  it("retries once with the fresh stamp and succeeds", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    coreMock.workspaceCommand.mockClear();
+    setMockBehavior((calls) => {
+      if (calls.length === 1)
+        throw new RemoteError(409, "base rev is stale", "stale_revision");
+    });
+    const reportError = vi.fn();
+    const context = { session: { id: "s1" }, documentNonce: "n1" } as never;
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      context,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+    );
+    actions.focusTab(5);
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    coreMock.stamp = { bootId: "b1", rev: "2" };
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(2));
+    expect(coreMock.calls[0]).toEqual({
+      command: { kind: "focusTab", tabId: 5 },
+      base: { bootId: "b1", rev: "1" },
+    });
+    expect(coreMock.calls[1]).toEqual({
+      command: { kind: "focusTab", tabId: 5 },
+      base: { bootId: "b1", rev: "2" },
+    });
+    expect(reportError).not.toHaveBeenCalled();
+  });
+});
+describe("newTab pending auto-focus (PTY gate)", () => {
+  it("waits for the PTY-bearing snapshot before focusing a new terminal tab", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ tabId: 42 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+    coreMock.stamp = { bootId: "b1", rev: "6" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    setMockBehavior(() => undefined);
+    let controls: {
+      setTabIds: (ids: number[]) => void;
+      setSnapshotTab: (t: RemoteTab) => void;
+    } | null = null;
+    const view = createRoot((dispose) => {
+      const [tabIdsSig, setTabIdsSig] = createSignal<number[]>([]);
+      const [snapshotTabSig, setSnapshotTabSig] = createSignal<RemoteTab>({
+        window: "main",
+        id: 42,
+        title: "shell",
+        kind: "terminal",
+        panes: [{ leafId: 42, ptyId: null, active: true }],
+      } as RemoteTab);
+      controls = { setTabIds: setTabIdsSig, setSnapshotTab: setSnapshotTabSig };
+      const tabs = {
+        snapshot: () => ({ version: 1, tabs: [snapshotTabSig()] }),
+        status: () => "live",
+        nonce: () => "n1",
+        refresh: vi.fn(),
+        retry: vi.fn(),
+      };
+      const actions = createRemoteTabActions(
+        tabs as never,
+        { session: { id: "s1" }, documentNonce: "n1" } as never,
+        () => "space1",
+        () => tabIdsSig(),
+        reportError,
+        () => 1,
+        () => coreMock.stamp as never,
+        () => snapshotTabSig().panes?.some((p) => p.ptyId !== null) ?? false,
+      );
+      actions.newTab("terminal");
+      return { dispose };
+    });
+    // Tab exists at rev 5 but has no PTY yet: must not focus yet.
+    controls!.setTabIds([42]);
+    flush();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush();
+    expect(coreMock.calls).toHaveLength(0);
+    // PTY attach at rev 6: now focus fires with the final stamp.
+    coreMock.stamp = { bootId: "b1", rev: "6" };
+    controls!.setSnapshotTab({
+      window: "main",
+      id: 42,
+      title: "shell",
+      kind: "terminal",
+      panes: [{ leafId: 42, ptyId: 42, active: true }],
+    } as RemoteTab);
+    flush();
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    expect(coreMock.calls[0]).toEqual({
+      command: { kind: "focusTab", tabId: 42 },
+      base: { bootId: "b1", rev: "6" },
+    });
+    expect(reportError).not.toHaveBeenCalled();
+    view.dispose();
+  });
+  it("non-terminal (blocks) new tab focuses without the PTY gate", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ tabId: 43 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+    coreMock.stamp = { bootId: "b1", rev: "5" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    setMockBehavior(() => undefined);
+    const snapshotTab: RemoteTab = {
+      window: "main",
+      id: 43,
+      title: "board",
+      kind: "blocks",
+      mode: "blocks",
+    } as RemoteTab;
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [snapshotTab] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const view = createRoot((dispose) => {
+      const actions = createRemoteTabActions(
+        tabs,
+        { session: { id: "s1" }, documentNonce: "n1" } as never,
+        () => "space1",
+        () => [43],
+        reportError,
+        () => 1,
+        () => coreMock.stamp as never,
+        () => false,
+      );
+      actions.newTab("blocks");
+      return { dispose };
+    });
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    expect(coreMock.calls[0]!.command).toEqual({ kind: "focusTab", tabId: 43 });
+    expect(reportError).not.toHaveBeenCalled();
     view.dispose();
   });
 });

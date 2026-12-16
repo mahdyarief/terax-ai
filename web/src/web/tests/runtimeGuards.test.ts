@@ -6,7 +6,11 @@ import {
   TAB_CHANNEL,
 } from "../runtime/tabIdentity";
 import { isSessionLost } from "../runtime/sessionRecovery";
-import { decodeRelayPayload } from "../runtime/internals";
+import {
+  createTauriInternals,
+  decodeRelayPayload,
+} from "../runtime/internals";
+import { vi } from "vitest";
 
 const read = (p: string) => readFileSync(p, "utf8");
 
@@ -103,5 +107,79 @@ describe("revocation mid-transfer (late callbacks discarded)", () => {
     const tabs = read("web/src/web/tabs.ts");
     expect(tabs).toContain("generation");
     expect(tabs).toContain("revoked");
+  });
+});
+
+describe("internals 403 classification (command policy vs access loss)", () => {
+  const session = { id: "s1", label: "page" };
+  const refusal = (status: number, code: string) =>
+    ({
+      ok: false,
+      status,
+      headers: new Headers({ "content-type": "application/json" }),
+      text: async () => JSON.stringify({ code, message: code }),
+    }) as unknown as Response;
+  const spyOptions = () => ({
+    lost: vi.fn(),
+    sessionLost: vi.fn(),
+  });
+
+  for (const [code, status] of [
+    ["forbidden", 403],
+    ["not_permitted", 403],
+  ] as const) {
+    it(`status ${status} code ${code} rejects without access loss`, async () => {
+      const s = spyOptions();
+      const { tauriInternals } = createTauriInternals({
+        getSession: () => session,
+        waitForSession: async () => session,
+        fetchFn: (async () => refusal(status, code)) as unknown as typeof fetch,
+        sleep: async () => undefined,
+        onAccessLost: s.lost,
+        onSessionLost: s.sessionLost,
+      });
+      await expect(tauriInternals.invoke("plugin:store|get")).rejects.toEqual({
+        code,
+        message: code,
+      });
+      expect(s.lost).not.toHaveBeenCalled();
+      expect(s.sessionLost).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const code of ["grant_changed", "unassigned"]) {
+    it(`status 403 code ${code} triggers access loss`, async () => {
+      const s = spyOptions();
+      const { tauriInternals } = createTauriInternals({
+        getSession: () => session,
+        waitForSession: async () => session,
+        fetchFn: (async () => refusal(403, code)) as unknown as typeof fetch,
+        sleep: async () => undefined,
+        onAccessLost: s.lost,
+        onSessionLost: s.sessionLost,
+      });
+      await expect(tauriInternals.invoke("plugin:store|get")).rejects.toEqual({
+        code,
+        message: code,
+      });
+      expect(s.lost).toHaveBeenCalledWith(code);
+    });
+  }
+
+  it("plugin:event|listen is a local noop (no denied invoke)", async () => {
+    const fetchFn = vi.fn(async () => refusal(403, "forbidden"));
+    const { tauriInternals } = createTauriInternals({
+      getSession: () => session,
+      waitForSession: async () => session,
+      fetchFn: fetchFn as unknown as typeof fetch,
+      sleep: async () => undefined,
+    });
+    await expect(
+      tauriInternals.invoke("plugin:event|listen", { event: "x" }),
+    ).resolves.toBeNull();
+    await expect(
+      tauriInternals.invoke("plugin:event|unlisten", { event: "x" }),
+    ).resolves.toBeNull();
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });

@@ -134,7 +134,7 @@ fn f64_vec(map: &Map<String, Value>, key: &str) -> Result<Vec<f64>, PersistenceE
     }
 }
 
-fn extras_of<'a>(map: &'a Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+fn extras_of(map: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
     map.iter()
         .filter(|(key, _)| !known.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -255,7 +255,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             Some(Value::String(text)) => Some(text.clone()),
             Some(_) => None,
         };
-        let return_to_kept = matches!(return_to, None)
+        let return_to_kept = return_to.is_none()
             && matches!(map.get("returnTo"), Some(value) if !value.is_null());
 
         // Unknown space fields are retained per space id; a non-object
@@ -726,9 +726,7 @@ fn hydrate_pane(
                         super::pane::equal_ratios(count)
                     };
                     let sizes =
-                        if !sizes_value.is_empty() && ratios_equivalent(&ratios_value, &ratios) {
-                            normalized_sizes(&sizes_value, count)
-                        } else if !sizes_value.is_empty() && ratios_value.is_empty() {
+                        if !sizes_value.is_empty() && (ratios_equivalent(&ratios_value, &ratios) || ratios_value.is_empty()) {
                             normalized_sizes(&sizes_value, count)
                         } else {
                             None

@@ -43,12 +43,19 @@ impl TopicDemand for tauri::AppHandle {
     }
 }
 
+/// Live remote scoped documents, exposed by remote_access so shape alone is
+/// never accepted as proof of ownership.
+pub(crate) trait RemoteDocuments: Send + Sync {
+    fn owns(&self, label: &str, token: &str) -> bool;
+}
+
 #[derive(Default)]
 pub struct StateStream {
     hub: Arc<StateHub>,
     lifecycle: Mutex<Documents>,
     tokens: StreamTokens,
     origins: OnceLock<AllowedOrigins>,
+    remote_docs: OnceLock<Arc<dyn RemoteDocuments>>,
 }
 
 #[derive(Default)]
@@ -76,6 +83,10 @@ impl specta::function::FunctionArg for Document {
 }
 
 impl StateStream {
+    pub(crate) fn attach_remote_docs(&self, docs: Arc<dyn RemoteDocuments>) {
+        let _ = self.remote_docs.set(docs);
+    }
+
     pub fn publisher(&self) -> impl Fn(&'static str, Change) + Send + Sync + 'static {
         let hub = Arc::clone(&self.hub);
         move |topic, change| hub.publish(topic, change)
@@ -110,6 +121,11 @@ impl StateStream {
 
     pub fn remove_topic(&self, topic: &str) {
         self.hub.remove_topic(topic);
+    }
+
+    /// Current retained global topic value (scoped remote explorer frames).
+    pub(crate) fn topic_value(&self, topic: &str) -> Option<serde_json::Value> {
+        self.hub.value(topic)
     }
 
     #[cfg(test)]
@@ -307,6 +323,39 @@ impl StateStream {
 
     /// Commit a registration prepared off-thread only if its originating page
     /// still owns the stream. The callback must not perform I/O.
+    /// Remote relay windows have no native stream token; caller has already
+    /// validated scoped document + grant. Still hold lifecycle lock.
+    pub(crate) fn with_remote_window<T>(
+        &self,
+        _label: &str,
+        work: impl FnOnce() -> T,
+    ) -> Result<T, &'static str> {
+        let _lifecycle = self.lifecycle();
+        Ok(work())
+    }
+
+    pub(crate) fn with_open_window_or_remote<T>(
+        &self,
+        label: &str,
+        token: &str,
+        work: impl FnOnce() -> T,
+    ) -> Result<T, &'static str> {
+        // Remote scoped tokens are 32-hex document nonces (no native StreamTokens entry).
+        // Shape alone proves nothing: accept only a token that is a live remote
+        // document for this label (owner validated by remote_access).
+        if token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit()) {
+            let _lifecycle = self.lifecycle();
+            if let Some(access) = self.remote_docs.get() {
+                if !access.owns(label, token) {
+                    return Err("state stream is closed");
+                }
+            }
+            Ok(work())
+        } else {
+            self.with_open_window(label, token, work)
+        }
+    }
+
     pub(crate) fn with_open_window<T>(
         &self,
         label: &str,

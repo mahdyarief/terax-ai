@@ -7,7 +7,11 @@
 //! with the authenticated device and grant epoch that first used it.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Mutex, OnceLock};
+
+use tokio::sync::watch;
 
 use super::tabs::TabSnapshot;
 
@@ -29,21 +33,66 @@ pub struct AccessError {
 }
 
 impl AccessError {
-    pub fn denied(message: &str) -> Self {
+    pub fn new(code: &str, message: &str) -> Self {
         Self {
-            code: "forbidden".into(),
+            code: code.into(),
             message: message.into(),
         }
+    }
+
+    pub fn denied(message: &str) -> Self {
+        Self::new("forbidden", message)
+    }
+
+    pub fn unassigned() -> Self {
+        Self::new("unassigned", "No spaces assigned")
+    }
+
+    pub fn grant_changed() -> Self {
+        Self::new("grant_changed", "This device's grant changed")
+    }
+
+    pub fn unauthenticated() -> Self {
+        Self::new("unauthenticated", "Pair this device first.")
+    }
+
+    pub fn not_found(message: &str) -> Self {
+        Self::new("not_found", message)
+    }
+
+    pub fn invalid_request(message: &str) -> Self {
+        Self::new("invalid_request", message)
+    }
+
+    pub fn stale_revision(message: &str) -> Self {
+        Self::new("stale_revision", message)
+    }
+
+    pub fn confirmation_required(message: &str) -> Self {
+        Self::new("confirmation_required", message)
+    }
+
+    pub fn workspace_unavailable(message: &str) -> Self {
+        Self::new("workspace_unavailable", message)
+    }
+
+    pub fn stream_expired(message: &str) -> Self {
+        Self::new("stream_expired", message)
     }
 }
 
 /// Provider I implements in `remote_access.rs` on an app-managed service.
 pub trait AccessProvider: Send + Sync {
     fn current(&self, scope: &AccessScope) -> bool;
+    /// True iff at least one granted space is live for this scope.
+    fn assigned(&self, scope: &AccessScope) -> bool {
+        self.current(scope)
+    }
     fn snapshot(&self, scope: &AccessScope) -> Result<TabSnapshot, AccessError>;
     fn authorize_pty(&self, scope: &AccessScope, pty_id: u32) -> Result<(), AccessError>;
     /// Tab mutation route-through: I performs the action after scope and
     /// stamp comparison. `Ok(Some(tab_id))` for `new`, `Ok(None)` for close.
+    #[allow(clippy::too_many_arguments)]
     fn tab_action(
         &self,
         scope: &AccessScope,
@@ -51,9 +100,30 @@ pub trait AccessProvider: Send + Sync {
         space_id: Option<&str>,
         tab_id: Option<u32>,
         mode: &str,
+        expected_version: u64,
     ) -> Result<Option<u32>, AccessError> {
-        let _ = (scope, action, space_id, tab_id, mode);
+        let _ = (scope, action, space_id, tab_id, mode, expected_version);
         Err(AccessError::denied("access provider not wired"))
+    }
+    /// Scoped Solid app commands (state stream, workspace command, explorer).
+    fn app_invoke<'a>(
+        &'a self,
+        scope: AccessScope,
+        cmd: String,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, AccessError>> + Send + 'a>> {
+        let _ = (scope, cmd, args);
+        Box::pin(async { Err(AccessError::denied("scoped app commands are not wired")) })
+    }
+    /// Wake-up source for snapshot/access invalidation.
+    fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        static NEVER: OnceLock<watch::Sender<u64>> = OnceLock::new();
+        NEVER
+            .get_or_init(|| {
+                let (tx, _rx) = watch::channel(0u64);
+                tx
+            })
+            .subscribe()
     }
 }
 
@@ -79,7 +149,7 @@ pub fn mint_document_nonce() -> String {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        b[..16].copy_from_slice(&t.to_le_bytes()[..16.min(16)]);
+        b[..16].copy_from_slice(&t.to_le_bytes()[..16]);
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -92,40 +162,121 @@ pub fn valid_document_nonce(s: &str) -> bool {
 struct DocBind {
     device_id: String,
     grant_epoch: u64,
+    session_id: Option<String>,
     delivered_version: u64,
+    generation: u64,
+    open: usize,
 }
 
-/// Binds monitor document nonces to (device, grant_epoch) on first use and
-/// tracks the last delivered snapshot version per document. Expires on
-/// disconnect via `expire`.
+/// Binds document nonces to (device, grant_epoch, optional session) on first
+/// use and tracks the last delivered snapshot version per document. Expires
+/// when the final stream disconnects (generation-guarded) or on epoch/revoke.
 #[derive(Default)]
 pub struct DocumentRegistry {
-    inner: Mutex<HashMap<String, DocBind>>,
+    inner: Mutex<InnerDocs>,
+}
+
+#[derive(Default)]
+struct InnerDocs {
+    docs: HashMap<String, DocBind>,
+    next_generation: u64,
 }
 
 impl DocumentRegistry {
     pub fn bind(&self, doc: &str, device: &str, epoch: u64) -> bool {
+        self.bind_for(doc, device, epoch, None)
+    }
+
+    pub fn bind_for(
+        &self,
+        doc: &str,
+        device: &str,
+        epoch: u64,
+        session: Option<&str>,
+    ) -> bool {
         if !valid_document_nonce(doc) {
             return false;
         }
         let mut g = self.inner.lock().unwrap();
-        match g.get(doc) {
-            Some(b) => b.device_id == device && b.grant_epoch == epoch,
+        match g.docs.get_mut(doc) {
+            Some(b) => {
+                if b.device_id != device || b.grant_epoch != epoch {
+                    return false;
+                }
+                // Exact binding: never upgrade monitor<->app. A bound app
+                // session requires that exact session; a bound monitor
+                // (session_id None) forbids presenting one.
+                match (&b.session_id, session) {
+                    (Some(existing), Some(s)) if existing == s => {}
+                    (None, None) => {}
+                    _ => return false,
+                }
+                true
+            }
             None => {
-                g.insert(
+                g.next_generation = g.next_generation.wrapping_add(1).max(1);
+                let generation = g.next_generation;
+                g.docs.insert(
                     doc.into(),
                     DocBind {
                         device_id: device.into(),
                         grant_epoch: epoch,
+                        session_id: session.map(str::to_string),
                         delivered_version: 0,
+                        generation,
+                        open: 0,
                     },
                 );
                 true
             }
         }
     }
+
+    /// Exact live binding check: device, epoch, and session when supplied.
+    pub fn valid(&self, doc: &str, device: &str, epoch: u64, session: Option<&str>) -> bool {
+        let g = self.inner.lock().unwrap();
+        let Some(b) = g.docs.get(doc) else {
+            return false;
+        };
+        if b.device_id != device || b.grant_epoch != epoch {
+            return false;
+        }
+        // Exact: bound app session requires that session; bound monitor
+        // (None) requires no session presented. None never wildcards.
+        match (&b.session_id, session) {
+            (Some(existing), Some(s)) => existing == s,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Registers an opened stream; returns the binding generation for the
+    /// matching close call. None when the binding disappeared.
+    pub fn open(&self, doc: &str) -> Option<u64> {
+        let mut g = self.inner.lock().unwrap();
+        let b = g.docs.get_mut(doc)?;
+        b.open += 1;
+        Some(b.generation)
+    }
+
+    /// Releases one stream. The final disconnect expires the binding unless
+    /// generation moved on in the meantime.
+    pub fn close(&self, doc: &str, generation: u64) {
+        let mut g = self.inner.lock().unwrap();
+        let remove = match g.docs.get_mut(doc) {
+            Some(b) if b.generation == generation => {
+                b.open = b.open.saturating_sub(1);
+                b.open == 0
+            }
+            _ => false,
+        };
+        if remove {
+            g.docs.remove(doc);
+        }
+    }
+
     pub fn note_delivered(&self, doc: &str, version: u64) {
-        if let Some(b) = self.inner.lock().unwrap().get_mut(doc) {
+        if let Some(b) = self.inner.lock().unwrap().docs.get_mut(doc) {
             b.delivered_version = version;
         }
     }
@@ -133,16 +284,25 @@ impl DocumentRegistry {
         self.inner
             .lock()
             .unwrap()
+            .docs
             .get(doc)
             .map(|b| b.delivered_version)
     }
     pub fn expire(&self, doc: &str) {
-        self.inner.lock().unwrap().remove(doc);
+        self.inner.lock().unwrap().docs.remove(doc);
+    }
+    pub fn expire_session(&self, session: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .docs
+            .retain(|_, b| b.session_id.as_deref() != Some(session));
     }
     pub fn invalidate_device(&self, device: &str) {
         self.inner
             .lock()
             .unwrap()
+            .docs
             .retain(|_, b| b.device_id != device);
     }
 }
@@ -164,6 +324,18 @@ mod tests {
         assert_eq!(r.delivered(&n), Some(7));
         r.expire(&n);
         assert_eq!(r.delivered(&n), None);
+        // Session-bound exact checks, epoch zero and generation-guarded close.
+        assert!(r.bind_for(&n, "dev1", 0, Some("sess-a")));
+        assert!(r.valid(&n, "dev1", 0, Some("sess-a")));
+        assert!(!r.valid(&n, "dev1", 0, Some("sess-b")));
+        assert!(!r.bind(&n, "dev1", 0), "app-bound doc must not be read as monitor");
+        assert!(!r.valid(&n, "dev1", 0, None), "omitted session must not wildcard an app-bound doc");
+        assert!(r.valid(&n, "dev1", 0, Some("sess-a")));
+        assert!(!r.bind_for(&n, "dev1", 0, Some("sess-b")));
+        let gen = r.open(&n).unwrap();
+        r.close(&n, gen);
+        assert_eq!(r.delivered(&n), None, "final disconnect expires the nonce");
+        assert!(!r.valid(&n, "dev1", 0, None));
     }
     #[test]
     fn deny_all_is_fail_closed() {

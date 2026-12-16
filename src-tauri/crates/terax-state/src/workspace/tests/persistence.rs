@@ -79,10 +79,8 @@ fn legacy_fixtures_restore_without_format_loss() {
             }
         }
         for key in expected.as_object().unwrap().keys().cloned().collect::<Vec<_>>() {
-            if key.starts_with("state:") {
-                if key != "state:default" {
-                    add_missing_pane_ids(&mut expected[key], &mut shared_next);
-                }
+            if key.starts_with("state:") && key != "state:default" {
+                add_missing_pane_ids(&mut expected[key], &mut shared_next);
             }
         }
         assert_eq!(disk_value(&workspace), expected);
@@ -589,7 +587,7 @@ fn remote_fixture_preserves_raw_env_unknown_fields_and_hints() {
 
 #[test]
 fn malformed_docs_are_rejected_without_booting_a_fresh_model() {
-    let mut doc: Value = serde_json::from_slice(V090).unwrap();
+    let doc: Value = serde_json::from_slice(V090).unwrap();
     for bad in [
         {
             let mut d = doc.clone();

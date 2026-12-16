@@ -4,6 +4,7 @@ import type {
   Tab_Serialize,
   TabEdge,
 } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { InlineRename } from "@/ui/InlineRename";
 import { type TabAgents, TabIcon, tabLabel } from "@/features/tabs";
@@ -78,7 +79,12 @@ function ConnectedSpace(props: {
   view: SpaceView_Serialize | undefined;
   children: (tabs: () => readonly Tab_Serialize[]) => JSX.Element;
 }) {
-  const topic = useTopic(`space:${untrack(() => props.id)}`);
+  // Remote pages subscribe only to workspace + space:<activeId>; other
+  // spaces are listed from the workspace view without extra subscriptions.
+  const remote = isRemoteWorkspace();
+  const topic = remote
+    ? { value: undefined }
+    : useTopic(`space:${untrack(() => props.id)}`);
   const tabs = () =>
     (props.view ?? (topic.value as SpaceView_Serialize | undefined))?.tabs ??
     [];
@@ -93,6 +99,7 @@ export default function SpaceList(props: {
   toggle(id: string): void;
 }) {
   const state = props.state;
+  const remote = isRemoteWorkspace();
   const [search, setSearch] = createSignal("");
   const visibleSpaces = createMemo(() => filterSpaces(state.spaces, search()));
   const [editing, setEditing] = createSignal<string>();
@@ -116,6 +123,7 @@ export default function SpaceList(props: {
   }
 
   function createSpace() {
+    if (remote) return;
     const space = state.spaces.find((entry) => entry.id === state.activeId);
     if (!space) return;
     const active = state.activeView?.tabs.find(
@@ -196,6 +204,12 @@ export default function SpaceList(props: {
     setOverlay(undefined);
     if (event.type !== "pointerup") return;
     if (!active) {
+      activate?.();
+      return;
+    }
+    // Remote: drag-reorder is disabled, so a pointer-up that crossed the
+    // drag threshold still counts as a click on the pressed row.
+    if (remote) {
       activate?.();
       return;
     }
@@ -352,43 +366,45 @@ export default function SpaceList(props: {
                             <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50 group-focus-within:hidden group-hover:hidden">
                               {tabs().length}
                             </span>
-                            <div class="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
-                              <RowAction
-                                icon={PencilEdit02Icon}
-                                label="Rename space"
-                                onClick={() => setEditing(id)}
-                              />
-                              <RowAction
-                                icon={PlusSignIcon}
-                                label="New tab"
-                                onClick={() =>
-                                  void workspaceAction({
-                                    kind: "openTab",
-                                    spaceId: id,
-                                    activate: false,
-                                    tab: {
-                                      kind: "terminal",
-                                      cwd: space().root,
-                                      blocks: false,
-                                      private: false,
-                                    },
-                                  })
-                                }
-                              />
-                              <Show when={state.spaces.length > 1}>
+                            <Show when={!remote}>
+                              <div class="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
                                 <RowAction
-                                  icon={Delete02Icon}
-                                  label="Delete space"
-                                  destructive
+                                  icon={PencilEdit02Icon}
+                                  label="Rename space"
+                                  onClick={() => setEditing(id)}
+                                />
+                                <RowAction
+                                  icon={PlusSignIcon}
+                                  label="New tab"
                                   onClick={() =>
-                                    state.onClose({
-                                      kind: "space",
+                                    void workspaceAction({
+                                      kind: "openTab",
                                       spaceId: id,
+                                      activate: false,
+                                      tab: {
+                                        kind: "terminal",
+                                        cwd: space().root,
+                                        blocks: false,
+                                        private: false,
+                                      },
                                     })
                                   }
                                 />
-                              </Show>
-                            </div>
+                                <Show when={state.spaces.length > 1}>
+                                  <RowAction
+                                    icon={Delete02Icon}
+                                    label="Delete space"
+                                    destructive
+                                    onClick={() =>
+                                      state.onClose({
+                                        kind: "space",
+                                        spaceId: id,
+                                      })
+                                    }
+                                  />
+                                </Show>
+                              </div>
+                            </Show>
                           </Show>
                         </div>
                         <Show when={expanded()}>
@@ -439,16 +455,18 @@ export default function SpaceList(props: {
               }}
             </For>
           </div>
-          <div class="mt-1.5 border-t border-border/60 pt-1.5">
-            <button
-              type="button"
-              onClick={createSpace}
-              class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-            >
-              <Icon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
-              <span>New space</span>
-            </button>
-          </div>
+          <Show when={!remote}>
+            <div class="mt-1.5 border-t border-border/60 pt-1.5">
+              <button
+                type="button"
+                onClick={createSpace}
+                class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+              >
+                <Icon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
+                <span>New space</span>
+              </button>
+            </div>
+          </Show>
         </div>
       </Panel>
       <Portal>

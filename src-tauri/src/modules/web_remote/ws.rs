@@ -87,9 +87,11 @@ pub(crate) fn handle_upgrade(deps: &Deps, mut request: Request<ReqBody>) -> Resp
     if is_cross_site(headers) || !same_origin(headers) {
         return secure(text(StatusCode::FORBIDDEN, "This origin is not allowed."));
     }
-    let Some(device) = caller(deps, headers).map(|caller| caller.id) else {
+    let Some(initial) = caller(deps, headers) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
+    let device = initial.id.clone();
+    let epoch = initial.grant_epoch;
     let wants_websocket = headers
         .get(UPGRADE)
         .and_then(|value| value.to_str().ok())
@@ -128,7 +130,7 @@ pub(crate) fn handle_upgrade(deps: &Deps, mut request: Request<ReqBody>) -> Resp
                 Some(config),
             )
             .await;
-            serve(socket, deps, base, peer, device).await;
+            serve(socket, deps, base, peer, device, epoch).await;
         }
     });
     let mut response = Response::new(super::server::full(Vec::new()));
@@ -177,6 +179,7 @@ async fn serve<S>(
     base: HeaderMap,
     peer: Option<PeerAddr>,
     device: String,
+    epoch: u64,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -201,7 +204,7 @@ async fn serve<S>(
             },
             // A forgotten device loses its socket, not only each request.
             _ = device_updates.changed() => {
-                if deps.devices.contains(&device) {
+                if deps.devices.device_epoch_ok(&device, epoch) {
                     continue;
                 }
                 break;
@@ -214,6 +217,16 @@ async fn serve<S>(
         };
         match serde_json::from_str::<PageFrame>(&text) {
             Ok(PageFrame::Req(carried)) => {
+                // Per-frame scope recheck: revoked/epoch-changed device loses socket.
+                if !deps.devices.device_epoch_ok(&device, epoch) { break; }
+                if let Some(c) = caller(&deps, &base) {
+                    if c.id != device { break; }
+                    // epoch in base cookie is re-derived each frame via authenticate in caller(); mismatch with carried doc is enforced downstream per-route.
+                    if c.grant_epoch != epoch { break; }
+                } else if !carried.path.starts_with("/api/me") && carried.path != "/api/pair" {
+                    // Unpaired carried requests still go through respond() which 401s; allow ping only.
+                    // To close on invalidation, break when device was once known but now gone (handled above).
+                }
                 running.retain(|_, task| !task.is_finished());
                 let id = carried.id;
                 if running.len() >= MAX_IN_FLIGHT
@@ -437,6 +450,30 @@ mod tests {
         assert_eq!(headers["x-terax-cmd"], "pty_write");
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(headers[REMOTE_HEADER], "1");
+    }
+
+    #[test]
+    fn ws_raw_invoke_carries_x_terax_cmd_to_handler_403_gate() {
+        // WS transport feeds the same handle_invoke: a carried request
+        // with X-Terax-Cmd (raw form) must retain the header so
+        // invoke.rs rejects it 403. Prove passthrough for the exact
+        // Stage-4c probes (raw sys_resource_usage / fs_read_dir).
+        for cmd in ["sys_resource_usage", "fs_read_dir"] {
+            let base = HeaderMap::new();
+            let carried = Carried {
+                id: 9,
+                method: "POST".into(),
+                path: "/api/app/invoke".into(),
+                headers: vec![
+                    ("X-Terax-Session".into(), "s1".into()),
+                    ("X-Terax-Cmd".into(), cmd.into()),
+                ],
+                body: Some(base64::engine::general_purpose::STANDARD.encode(b"\x01\x02")),
+            };
+            let req = carried_request(&base, None, carried).expect("carried");
+            assert_eq!(req.headers()["x-terax-cmd"], cmd);
+            assert_eq!(req.headers()["x-terax-session"], "s1");
+        }
     }
 
     #[test]

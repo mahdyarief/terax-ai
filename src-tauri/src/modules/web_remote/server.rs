@@ -294,24 +294,46 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
     }
     if path == "/api/me" {
         return match caller(deps, request.headers()) {
-            Some(caller) => secure(json(StatusCode::OK, &device_json(&caller))),
+            Some(caller) => {
+                let scope = scope_from(deps, &caller, request.headers());
+                let assigned = deps.access.assigned(&scope);
+                secure(json(
+                    StatusCode::OK,
+                    &device_json_assigned(&caller, assigned),
+                ))
+            }
             None => secure(text(StatusCode::UNAUTHORIZED, "Pair this device first.")),
         };
     }
     if path == "/api/tabs" {
-        let doc = request
-            .uri()
-            .query()
-            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("document=")))
+        let query = request.uri().query().unwrap_or("");
+        let doc = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("document="))
             .unwrap_or("")
             .to_string();
-        return tabs_stream_doc(deps, request.headers(), &doc);
+        // `session=` distinguishes the full app (nonempty session id) from
+        // the monitor (empty). Both are bound explicitly by tabs_stream_doc.
+        let session = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("session="))
+            .unwrap_or("")
+            .to_string();
+        return tabs_stream_doc(deps, request.headers(), &doc, &session);
     }
     if path == "/api/app/callbacks" {
         return super::app::callbacks::handle_callbacks(deps, request);
     }
     if let Some((id, "stream")) = pty_route(&path) {
-        return pty_stream(deps, request.headers(), id);
+        let query = request.uri().query().unwrap_or("");
+        let doc = query_param(query, "document");
+        let session = query_param(query, "session");
+        // EventSource sends identity in the query; non-EventSource
+        // callers still use document/session headers.
+        if doc.is_empty() {
+            return pty_stream(deps, request.headers(), id);
+        }
+        return pty_stream_query(deps, request.headers(), id, &doc, &session);
     }
     if path == "/app" || path.starts_with("/app/") {
         return super::app::serve::handle_app(
@@ -359,84 +381,139 @@ fn redirect(location: &'static str) -> Response<Body> {
 /// The whole registry, on connect and on every change. A heartbeat keeps the
 /// connection open through idle proxies, and a revocation ends the stream at
 /// once instead of waiting for the next request.
-fn tabs_stream(deps: &Deps, headers: &hyper::header::HeaderMap) -> Response<Body> {
-    tabs_stream_doc(deps, headers, "")
-}
 fn tabs_stream_doc(
     deps: &Deps,
     headers: &hyper::header::HeaderMap,
     document: &str,
+    session: &str,
 ) -> Response<Body> {
     let Some(caller) = caller(deps, headers) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
+    // Strict: a stream always carries a valid document nonce. An empty
+    // session means the monitor; a nonempty one binds the full-app session.
+    if !crate::modules::web_remote::access::valid_document_nonce(document) {
+        return secure(text(
+            StatusCode::BAD_REQUEST,
+            "Missing or invalid document.",
+        ));
+    }
     let scope = scope_from(deps, &caller, headers);
-    let doc = if !document.is_empty() {
-        document
-    } else {
-        &scope.document_id
-    };
     let scope = super::access::AccessScope {
-        document_id: doc.to_string(),
+        document_id: document.to_string(),
+        session_id: session.to_string(),
         ..scope
     };
-    if !doc.is_empty() && !deps.documents.bind(doc, &caller.id, caller.grant_epoch) {
+    let session_opt = if session.is_empty() {
+        None
+    } else {
+        Some(session)
+    };
+    if !deps
+        .documents
+        .bind_for(document, &caller.id, caller.grant_epoch, session_opt)
+    {
         return secure(text(
             StatusCode::FORBIDDEN,
             "Monitor document is not bound to this device.",
         ));
     }
-    if !doc.is_empty() && !deps.access.current(&scope) {
-        return secure(text(
-            StatusCode::FORBIDDEN,
-            "This device no longer has access.",
-        ));
-    }
-    // Scoped snapshot from I when wired; registry snapshot is the fallback
-    // only when I has populated it via set_scoped_snapshot (refresh_tabs).
-    let scoped = deps.access.snapshot(&scope).ok();
-    if let Some(snap) = &scoped {
-        deps.tabs.replace_all(snap.tabs.clone());
-    }
-    let _ = &scope;
+    let access = deps.access.clone();
+    // DenyAll (tests/legacy without integrator) serves an empty scoped
+    // snapshot; a real provider errors here and the device is unassigned.
+    let initial = match access.snapshot(&scope) {
+        Ok(snap) => snap,
+        Err(error) => {
+            if !access.current(&scope) && error.code != "unassigned" {
+                return access_error_response(error, 0);
+            }
+            crate::modules::web_remote::tabs::TabSnapshot {
+                version: 1,
+                tabs: Vec::new(),
+            }
+        }
+    };
+    let _ = &initial;
     let (tx, rx) = mpsc::channel(sse::STREAM_BUFFER);
-    let tabs = deps.tabs.clone();
     let documents = deps.documents.clone();
-    let doc_owned = doc.to_string();
+    let doc_owned = document.to_string();
     let devices = deps.devices.clone();
+    let device_id = caller.id.clone();
+    let scope_owned = scope.clone();
+    let generation = documents.open(&doc_owned);
     let guard = sse::ViewerGuard::open(&deps.viewers);
     tauri::async_runtime::spawn(async move {
         let _guard = guard;
-        let mut updates = tabs.subscribe();
+        // Subscribe before first read so no change is lost (contract).
+        let mut changes = access.subscribe_changes();
         let mut device_updates = devices.subscribe();
         let mut heartbeat = tokio::time::interval(sse::HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let send_snapshot = |tx: &mpsc::Sender<sse::Item>| {
-            let snapshot = tabs.snapshot();
-            if let Ok(data) = serde_json::to_string(&*snapshot) {
-                sse::send(tx, sse::event(None, "tabs", &data));
+        heartbeat.tick().await;
+        let mut last_version: Option<u64> = None;
+        let send_snapshot = |tx: &mpsc::Sender<sse::Item>, last: &mut Option<u64>| {
+            // Recompute per subscriber; never a shared/global snapshot.
+            let snap = match access.snapshot(&scope_owned) {
+                Ok(snap) => snap,
+                Err(error) => {
+                    let data = serde_json::json!({"code": error.code})
+                        .to_string();
+                    sse::send(tx, sse::event(None, "access", &data));
+                    return false;
+                }
+            };
+            if *last == Some(snap.version) {
+                return true;
             }
-            if !doc_owned.is_empty() {
-                documents.note_delivered(&doc_owned, snapshot.version);
+            *last = Some(snap.version);
+            let Ok(data) = serde_json::to_string(&snap) else {
+                return true;
+            };
+            let enqueued = sse::send(tx, sse::event(None, "tabs", &data));
+            if enqueued {
+                documents.note_delivered(&doc_owned, snap.version);
             }
+            true
         };
-        send_snapshot(&tx);
-        loop {
-            tokio::select! {
-                _ = tx.closed() => break,
-                _ = heartbeat.tick() => sse::send(&tx, sse::comment("ping")),
-                changed = updates.changed() => {
-                    if changed.is_err() {
-                        break;
+        if !send_snapshot(&tx, &mut last_version) {
+            // scope already gone: access event sent, close now.
+        } else {
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => { break },
+                    _ = heartbeat.tick() => {
+                        if !access.current(&scope_owned) {
+                            let data = serde_json::json!({"code":"grant_changed"}).to_string();
+                            sse::send(&tx, sse::event(None, "access", &data));
+                            break;
+                        }
+                        let _ = sse::send(&tx, sse::comment("ping"));
+                    },
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        if !access.current(&scope_owned) {
+                            let data = serde_json::json!({"code":"grant_changed"}).to_string();
+                            sse::send(&tx, sse::event(None, "access", &data));
+                            break;
+                        }
+        if !send_snapshot(&tx, &mut last_version) {
+                            break;
+                        }
                     }
-                    send_snapshot(&tx);
-                }
-                _ = device_updates.changed() => {
-                    if !devices.contains(&caller.id) {
-                        break;
+                    _ = device_updates.changed() => {
+                        if !devices.contains(&device_id) || !access.current(&scope_owned) {
+                            let data = serde_json::json!({"code":"grant_changed"}).to_string();
+                            sse::send(&tx, sse::event(None, "access", &data));
+                            break;
+                        }
                     }
                 }
             }
+        }
+        if let Some(gen) = generation {
+            documents.close(&doc_owned, gen);
         }
     });
     secure(sse::response(rx))
@@ -554,22 +631,117 @@ fn pty_route(path: &str) -> Option<(u32, &str)> {
     Some((id.parse().ok()?, action))
 }
 
+/// Percent-decode one query value (`encodeURIComponent` on the client).
+fn query_param(query: &str, key: &str) -> String {
+    let raw = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+        .unwrap_or("");
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Query-scoped entry for `GET /api/pty/{id}/stream`: EventSource cannot
+/// set headers, so identity arrives as `?document=&session=` (as sent by
+/// RemoteTerminal). Header-only callers keep working via `pty_stream`.
+fn pty_stream_query(
+    deps: &Deps,
+    headers: &hyper::header::HeaderMap,
+    id: u32,
+    document: &str,
+    session: &str,
+) -> Response<Body> {
+    let Some(caller) = caller(deps, headers) else {
+        return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
+    };
+    if !crate::modules::web_remote::access::valid_document_nonce(document) {
+        return secure(text(StatusCode::FORBIDDEN, "Monitor document is not bound to this device."));
+    }
+    // App session must be live in the relay for this doc/device/epoch.
+    if !session.is_empty() {
+        match &deps.relay {
+            Some(relay) => {
+                if relay
+                    .lookup_scoped(session, &caller.id, document, caller.grant_epoch)
+                    .is_err()
+                {
+                    return secure(text(StatusCode::FORBIDDEN, "Monitor document is not bound to this device."));
+                }
+            }
+            None => {
+                return secure(text(StatusCode::FORBIDDEN, "Monitor document is not bound to this device."));
+            }
+        }
+    }
+    let session_opt = if session.is_empty() { None } else { Some(session) };
+    if !deps
+        .documents
+        .bind_for(document, &caller.id, caller.grant_epoch, session_opt)
+    {
+        return secure(text(StatusCode::FORBIDDEN, "Monitor document is not bound to this device."));
+    }
+    let sc = super::access::AccessScope {
+        document_id: document.to_string(),
+        session_id: session.to_string(),
+        ..scope_from(deps, &caller, headers)
+    };
+    pty_stream_scoped(deps, &caller, headers, id, sc)
+}
+
 /// One terminal's output. Only a PTY some published tab lists can be
 /// streamed, and only by a paired device.
 fn pty_stream(deps: &Deps, headers: &hyper::header::HeaderMap, id: u32) -> Response<Body> {
     let Some(caller) = caller(deps, headers) else {
         return secure(text(StatusCode::UNAUTHORIZED, "Pair this device first."));
     };
-    if !stream::listed(&deps.tabs, id) {
-        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
-    }
     let sc = scope_from(deps, &caller, headers);
+    if !sc.session_id.is_empty() {
+        if let Some(relay) = &deps.relay {
+            if relay
+                .lookup_scoped(&sc.session_id, &caller.id, &sc.document_id, caller.grant_epoch)
+                .is_err()
+            {
+                return secure(text(StatusCode::FORBIDDEN, "Monitor document is not bound to this device."));
+            }
+        }
+    }
+    pty_stream_scoped(deps, &caller, headers, id, sc)
+}
+
+fn pty_stream_scoped(
+    deps: &Deps,
+    caller: &super::devices::Caller,
+    headers: &hyper::header::HeaderMap,
+    id: u32,
+    sc: super::access::AccessScope,
+) -> Response<Body> {
+    if let Some(r) = check_document(deps, caller, &sc) {
+        return r;
+    }
     if deps.access.authorize_pty(&sc, id).is_err() {
         return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     }
     let Some(terminal) = deps.sessions.terminal(id) else {
         return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     };
+    // Pin the spawn generation: a recycled numeric id must not inherit
+    // this stream's authorization.
+    let pinned_generation = terminal.generation();
+    let sessions_for_stream = deps.sessions.clone();
     let Some(slot) = deps.limits.acquire(&caller.id) else {
         return secure(text(
             StatusCode::TOO_MANY_REQUESTS,
@@ -581,9 +753,46 @@ fn pty_stream(deps: &Deps, headers: &hyper::header::HeaderMap, id: u32) -> Respo
     let devices = deps.devices.clone();
     let device_id = caller.id.clone();
     let guard = sse::ViewerGuard::open(&deps.viewers);
+    let access = deps.access.clone();
+    let scope_for_stream = sc.clone();
+    let docs_for_stream = deps.documents.clone();
+    let device_for_stream = caller.id.clone();
+    let epoch_for_stream = caller.grant_epoch;
+    let session_for_stream = if scope_for_stream.session_id.is_empty() {
+        None
+    } else {
+        Some(scope_for_stream.session_id.clone())
+    };
+    let revalidate: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
+        std::sync::Arc::new(move || {
+            if !docs_for_stream.valid(
+                &scope_for_stream.document_id,
+                &device_for_stream,
+                epoch_for_stream,
+                session_for_stream.as_deref(),
+            ) {
+                return false;
+            }
+            if pinned_generation.is_some()
+                && sessions_for_stream.terminal(id).and_then(|t| t.generation())
+                    != pinned_generation
+            {
+                return false;
+            }
+            access.authorize_pty(&scope_for_stream, id).is_ok()
+        });
     tauri::async_runtime::spawn(async move {
         let _guard = guard;
-        stream::run(terminal, resume, tx, devices, device_id, slot).await;
+        stream::run_scoped(
+            terminal,
+            resume,
+            tx,
+            devices,
+            device_id,
+            slot,
+            Some(revalidate),
+        )
+        .await;
     });
     secure(sse::response(rx))
 }
@@ -655,9 +864,8 @@ enum TabActionRequest {
 /// The process performs the action against the store and the shells. A new tab
 /// gets an id minted here and is rendered by the window that shows the space;
 /// a closed tab takes its shells with it, whoever was showing it.
-
 fn scope_from(
-    deps: &Deps,
+    _deps: &Deps,
     caller: &Caller,
     headers: &hyper::header::HeaderMap,
 ) -> super::access::AccessScope {
@@ -666,10 +874,11 @@ fn scope_from(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let session_hdr = headers.get("x-terax-session").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     super::access::AccessScope {
         device_id: caller.id.clone(),
         tab: String::new(),
-        session_id: String::new(),
+        session_id: session_hdr,
         document_id: doc,
         grant_epoch: caller.grant_epoch,
         space_ids: caller.space_ids.clone(),
@@ -680,10 +889,18 @@ fn check_document(
     caller: &Caller,
     scope: &super::access::AccessScope,
 ) -> Option<Response<Body>> {
-    if !scope.document_id.is_empty()
-        && !deps
+    // Session is validated explicitly, never as a wildcard: an empty
+    // session id is the monitor, a nonempty one must match the binding.
+    let session_opt = if scope.session_id.is_empty() {
+        None
+    } else {
+        Some(scope.session_id.as_str())
+    };
+    if scope.document_id.is_empty()
+        || !crate::modules::web_remote::access::valid_document_nonce(&scope.document_id)
+        || !deps
             .documents
-            .bind(&scope.document_id, &caller.id, caller.grant_epoch)
+            .valid(&scope.document_id, &caller.id, caller.grant_epoch, session_opt)
     {
         return Some(secure(text(
             StatusCode::FORBIDDEN,
@@ -698,7 +915,14 @@ fn check_document(
     }
     None
 }
-fn check_version(
+fn scoped_current(
+    deps: &Deps,
+    scope: &super::access::AccessScope,
+) -> Option<crate::modules::web_remote::tabs::TabSnapshot> {
+    deps.access.snapshot(scope).ok()
+}
+
+fn check_version_ctx(
     deps: &Deps,
     headers: &hyper::header::HeaderMap,
     scope: &super::access::AccessScope,
@@ -707,6 +931,7 @@ fn check_version(
         .get(crate::modules::web_remote::http_rules::VERSION_HEADER)
         .and_then(|v| v.to_str().ok())?;
     let want: u64 = match raw.trim().parse() {
+        Ok(0) => return Some(secure(json(StatusCode::CONFLICT, &serde_json::json!({"code":"stale_revision","message":"stale revision","version":0})))),
         Ok(v) => v,
         Err(_) => {
             return Some(secure(text(
@@ -715,22 +940,83 @@ fn check_version(
             )))
         }
     };
-    let delivered = deps.documents.delivered(&scope.document_id);
-    let current = deps.tabs.snapshot().version;
-    if let Some(d) = delivered {
-        if d != 0 && want != current && want != d {
-            return Some(secure(json(
-                StatusCode::CONFLICT,
-                &serde_json::json!({"error":"stale revision","version":current}),
-            )));
+    let current = match scoped_current(deps, scope) {
+        Some(snap) => snap.version,
+        None => {
+            return Some(secure(text(
+                StatusCode::FORBIDDEN,
+                "This device no longer has access.",
+            )))
         }
-    } else if want != current {
+    };
+    // Strict delivery gate: presented must equal a delivered version that
+    // is still current. Missing/zero delivered means the caller never saw
+    // a snapshot it may act on.
+    let delivered = deps.documents.delivered(&scope.document_id);
+    if !matches!(delivered, Some(d) if d > 0 && d == want && want == current) {
         return Some(secure(json(
             StatusCode::CONFLICT,
-            &serde_json::json!({"error":"stale revision","version":current}),
+            &serde_json::json!({"code":"stale_revision","message":"stale revision","version":current}),
         )));
     }
     None
+}
+
+fn version_value(
+    headers: &hyper::header::HeaderMap,
+) -> Result<Option<u64>, ()> {
+    let Some(raw) = headers
+        .get(crate::modules::web_remote::http_rules::VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Ok(None);
+    };
+    raw.trim().parse::<u64>().map(Some).map_err(|_| ())
+}
+
+/// Shared version gate for tabs_action and PTY writes. Returns the
+/// expected version a tab mutation must present to the provider; a
+/// missing header means the caller never saw a snapshot (delivered).
+fn check_version(
+    deps: &Deps,
+    headers: &hyper::header::HeaderMap,
+    scope: &super::access::AccessScope,
+) -> Option<Response<Body>> {
+    check_version_ctx(deps, headers, scope)
+}
+
+/// Contract error mapping for scoped access failures.
+pub(crate) fn access_error_response(
+    error: crate::modules::web_remote::access::AccessError,
+    version: u64,
+) -> Response<Body> {
+    let status = match error.code.as_str() {
+        "invalid_request" | "invalid_topic" => StatusCode::BAD_REQUEST,
+        "unauthenticated" => StatusCode::UNAUTHORIZED,
+        "unassigned" | "forbidden" | "grant_changed" => StatusCode::FORBIDDEN,
+        "not_found" => StatusCode::NOT_FOUND,
+        "stale_revision" | "confirmation_required" | "session_superseded" => {
+            StatusCode::CONFLICT
+        }
+        "stream_expired" => StatusCode::GONE,
+        "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+        "workspace_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::FORBIDDEN,
+    };
+    if error.code == "stale_revision" {
+        return secure(json(
+            StatusCode::CONFLICT,
+            &serde_json::json!({
+                "code": error.code,
+                "message": error.message,
+                "version": version,
+            }),
+        ));
+    }
+    secure(json(
+        status,
+        &serde_json::json!({"code": error.code, "message": error.message}),
+    ))
 }
 async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     let Some(caller) = caller(deps, request.headers()) else {
@@ -746,9 +1032,38 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     if let Some(r) = check_document(deps, &caller, &scope) {
         return r;
     }
-    if let Some(r) = check_version(deps, request.headers(), &scope) {
-        return r;
+    // Header must equal BOTH the document-delivered version and the
+    // current scoped version (contract). Missing header -> 400.
+    let presented = match version_value(request.headers()) {
+        Ok(Some(0)) => return secure(json(StatusCode::CONFLICT, &serde_json::json!({"code":"stale_revision","message":"Tab snapshot is stale.","version":0}))),
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return secure(text(
+                StatusCode::BAD_REQUEST,
+                "Missing X-Terax-Version.",
+            ))
+        }
+        Err(()) => {
+            return secure(text(StatusCode::BAD_REQUEST, "Invalid X-Terax-Version."));
+        }
+    };
+    let current = match scoped_current(deps, &scope) {
+        Some(snap) => snap,
+        None => {
+            return secure(text(
+                StatusCode::FORBIDDEN,
+                "This device no longer has access.",
+            ))
+        }
+    };
+    let delivered = deps.documents.delivered(&scope.document_id);
+    if !matches!(delivered, Some(d) if d > 0 && d == presented && presented == current.version) {
+        return secure(json(
+            StatusCode::CONFLICT,
+            &serde_json::json!({"code":"stale_revision","message":"Tab snapshot is stale.","version":current.version}),
+        ));
     }
+    let expected_version = presented;
     let body = match read_body(request, 4096).await {
         Ok(body) => body,
         Err(response) => return *response,
@@ -763,37 +1078,43 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
             } else {
                 "terminal"
             };
-            let opened = deps
-                .access
-                .tab_action(&scope, "new", Some(&space_id), None, mode)
-                .ok()
-                .flatten()
-                .or_else(|| deps.events.open(&space_id, mode));
-            let Some(tab_id) = opened else {
-                return secure(text(
+            let result = deps.access.tab_action(
+                &scope,
+                "new",
+                Some(&space_id),
+                None,
+                mode,
+                expected_version,
+            );
+            match result {
+                Ok(Some(tab_id)) => secure(json(
+                    StatusCode::OK,
+                    &serde_json::json!({ "ok": true, "tabId": tab_id }),
+                )),
+                Ok(None) => secure(text(
                     StatusCode::NOT_FOUND,
                     "No window shows that workspace.",
-                ));
-            };
-            secure(json(
-                StatusCode::OK,
-                &serde_json::json!({ "ok": true, "tabId": tab_id }),
-            ))
+                )),
+                Err(error) => access_error_response(error, current.version),
+            }
         }
         TabActionRequest::Close { window, tab_id } => {
             log::debug!("monitor close of tab {tab_id} (reported from {window})");
-            let closed = deps
-                .access
-                .tab_action(&scope, "close", None, Some(tab_id), "")
-                .map(|_| true)
-                .unwrap_or_else(|_| deps.events.close(tab_id));
-            if !closed {
-                return secure(text(StatusCode::NOT_FOUND, "No such tab."));
+            let result = deps.access.tab_action(
+                &scope,
+                "close",
+                None,
+                Some(tab_id),
+                "",
+                expected_version,
+            );
+            match result {
+                Ok(_) => secure(json(
+                    StatusCode::OK,
+                    &serde_json::json!({ "ok": true, "tabId": tab_id }),
+                )),
+                Err(error) => access_error_response(error, current.version),
             }
-            secure(json(
-                StatusCode::OK,
-                &serde_json::json!({ "ok": true, "tabId": tab_id }),
-            ))
         }
     }
 }
@@ -864,25 +1185,31 @@ async fn pty_input(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response<
             "This device may watch but not type.",
         ));
     }
-    if !stream::listed(&deps.tabs, id) {
-        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    let sc = scope_from(deps, &caller, request.headers());
+    if let Some(r) = check_document(deps, &caller, &sc) {
+        return r;
     }
-    {
-        let sc = scope_from(deps, &caller, request.headers());
-        if deps.access.authorize_pty(&sc, id).is_err() {
-            return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
-        }
-        if let Some(r) = check_version(deps, request.headers(), &sc) {
-            return r;
-        }
+    if deps.access.authorize_pty(&sc, id).is_err() {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     }
     let Some(terminal) = deps.sessions.terminal(id) else {
         return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     };
+    let pinned_generation = terminal.generation();
     let bytes = match read_body(request, MAX_INPUT_BYTES).await {
         Ok(bytes) => bytes,
         Err(response) => return *response,
     };
+    // Revalidate immediately before the write: scope/grant may have
+    // changed while the body was in flight (removal during input).
+    if deps.access.authorize_pty(&sc, id).is_err() {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    }
+    if pinned_generation.is_some()
+        && deps.sessions.terminal(id).and_then(|t| t.generation()) != pinned_generation
+    {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    }
     match terminal.write_remote(bytes).await {
         Ok(()) => secure(json(StatusCode::OK, &serde_json::json!({ "ok": true }))),
         Err(error) => {
@@ -918,21 +1245,17 @@ async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response
             "This device may watch but not resize.",
         ));
     }
-    if !stream::listed(&deps.tabs, id) {
-        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    let sc = scope_from(deps, &caller, request.headers());
+    if let Some(r) = check_document(deps, &caller, &sc) {
+        return r;
     }
-    {
-        let sc = scope_from(deps, &caller, request.headers());
-        if deps.access.authorize_pty(&sc, id).is_err() {
-            return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
-        }
-        if let Some(r) = check_version(deps, request.headers(), &sc) {
-            return r;
-        }
+    if deps.access.authorize_pty(&sc, id).is_err() {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     }
     let Some(terminal) = deps.sessions.terminal(id) else {
         return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     };
+    let pinned_generation = terminal.generation();
     let body = match read_body(request, 256).await {
         Ok(body) => body,
         Err(response) => return *response,
@@ -944,6 +1267,15 @@ async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response
     let (cols, rows) = (request.cols, request.rows);
     if !(2..=512).contains(&cols) || !(1..=256).contains(&rows) {
         return secure(text(StatusCode::BAD_REQUEST, "That size is out of range."));
+    }
+    // Revalidate immediately before resize (removal during flight).
+    if deps.access.authorize_pty(&sc, id).is_err() {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    }
+    if pinned_generation.is_some()
+        && deps.sessions.terminal(id).and_then(|t| t.generation()) != pinned_generation
+    {
+        return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
     }
     match terminal.resize_remote(cols, rows) {
         Ok(()) => secure(json(StatusCode::OK, &serde_json::json!({ "ok": true }))),
@@ -1022,6 +1354,10 @@ pub(crate) fn caller(deps: &Deps, headers: &hyper::header::HeaderMap) -> Option<
 }
 
 fn device_json(caller: &Caller) -> serde_json::Value {
+    device_json_assigned(caller, false)
+}
+
+fn device_json_assigned(caller: &Caller, assigned: bool) -> serde_json::Value {
     serde_json::json!({
         "id": caller.id,
         "name": caller.name,
@@ -1030,6 +1366,7 @@ fn device_json(caller: &Caller) -> serde_json::Value {
             "tabs": caller.grant.tabs,
             "app": caller.grant.app,
         },
+        "assigned": assigned,
     })
 }
 
@@ -1265,8 +1602,13 @@ mod tests {
     }
 
     /// Test access: any paired device (grant checked by handlers) may act.
-    /// `tab_action` errors so handlers fall back to `TabEvents`.
-    struct OpenTestAccess;
+    /// `tab_action` performs the action in-process (no `TabEvents` fallback
+    /// remains): `new` mints 4242 unless the space is "nope"; `close`
+    /// records the id and refuses 404.
+    #[derive(Default)]
+    struct OpenTestAccess {
+        closed: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+    }
 
     impl crate::modules::web_remote::access::AccessProvider for OpenTestAccess {
         fn current(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> bool {
@@ -1277,16 +1619,53 @@ mod tests {
             _scope: &crate::modules::web_remote::access::AccessScope,
         ) -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> {
             Ok(crate::modules::web_remote::tabs::TabSnapshot {
-                version: 0,
+                version: 1,
                 tabs: Vec::new(),
             })
         }
         fn authorize_pty(
             &self,
             _scope: &crate::modules::web_remote::access::AccessScope,
-            _pty_id: u32,
+            pty_id: u32,
         ) -> Result<(), crate::modules::web_remote::access::AccessError> {
-            Ok(())
+            if pty_id == 7 {
+                Ok(())
+            } else {
+                Err(crate::modules::web_remote::access::AccessError::not_found(
+                    "no such terminal",
+                ))
+            }
+        }
+        fn tab_action(
+            &self,
+            _scope: &crate::modules::web_remote::access::AccessScope,
+            action: &str,
+            space_id: Option<&str>,
+            tab_id: Option<u32>,
+            _mode: &str,
+            _expected_version: u64,
+        ) -> Result<Option<u32>, crate::modules::web_remote::access::AccessError> {
+            match action {
+                "new" => {
+                    if space_id == Some("nope") {
+                        Ok(None)
+                    } else {
+                        Ok(Some(4242))
+                    }
+                }
+                "close" => {
+                    let id = tab_id.unwrap_or(0);
+                    self.closed.lock().unwrap().push(id);
+                    if id == 404 {
+                        Err(crate::modules::web_remote::access::AccessError::not_found(
+                            "no such tab",
+                        ))
+                    } else {
+                        Ok(Some(id))
+                    }
+                }
+                _ => Ok(None),
+            }
         }
     }
 
@@ -1308,7 +1687,7 @@ mod tests {
             audit: None,
             rate_limit: None,
             transfers: None,
-            access: Arc::new(OpenTestAccess),
+            access: Arc::new(OpenTestAccess::default()),
             documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
             qa_pairing_code: None,
             qa_space_ids: Default::default(),
@@ -1328,8 +1707,52 @@ mod tests {
         out
     }
 
+    /// Access yang snapshot-nya registry global: untuk test stream publish.
+    struct RegistryAccess {
+        tabs: std::sync::Arc<super::super::tabs::TabRegistry>,
+        changes_tx: std::sync::Arc<std::sync::Mutex<tokio::sync::watch::Sender<u64>>>,
+    }
+    impl RegistryAccess {
+        fn new(tabs: std::sync::Arc<super::super::tabs::TabRegistry>) -> Self {
+            let (tx, _rx) = tokio::sync::watch::channel(0u64);
+            Self { tabs, changes_tx: std::sync::Arc::new(std::sync::Mutex::new(tx)) }
+        }
+        fn bump_changes(&self) {
+            self.changes_tx.lock().unwrap().send_modify(|v| *v += 1);
+        }
+    }
+    impl crate::modules::web_remote::access::AccessProvider for RegistryAccess {
+        fn current(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> bool { true }
+        fn snapshot(&self, _scope: &crate::modules::web_remote::access::AccessScope)
+            -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> {
+            Ok((*self.tabs.snapshot()).clone())
+        }
+        fn authorize_pty(&self, _scope: &crate::modules::web_remote::access::AccessScope, pty_id: u32)
+            -> Result<(), crate::modules::web_remote::access::AccessError> {
+            if pty_id == 7 { Ok(()) } else { Err(crate::modules::web_remote::access::AccessError::not_found("no such terminal")) }
+        }
+        fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+            self.changes_tx.lock().unwrap().clone().subscribe()
+        }
+    }
+
     fn serve_for_test() -> (u16, watch::Sender<bool>, Deps) {
-        serve_with(Arc::new(NoSessions))
+        let (port, pair, stop) = serve_registry();
+        (port, stop, pair.0)
+    }
+    fn serve_registry() -> (u16, (Deps, std::sync::Arc<RegistryAccess>), watch::Sender<bool>) {
+        // Pasang RegistryAccess sebelum accept_loop di-spawn; deps yang
+        // di-clone spawn tidak melihat perubahan sesudahnya.
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, stopped) = watch::channel(false);
+        let mut d = deps(port);
+        d.sessions = Arc::new(NoSessions);
+        let access = std::sync::Arc::new(RegistryAccess::new(d.tabs.clone()));
+        d.access = access.clone();
+        tauri::async_runtime::spawn(accept_loop(listener, d.clone(), stopped));
+        (port, (d, access), stop)
     }
 
     fn serve_with(sessions: Arc<dyn PtySessions>) -> (u16, watch::Sender<bool>, Deps) {
@@ -1390,6 +1813,10 @@ mod tests {
     struct RecordingTerminal {
         writes: std::sync::Mutex<Vec<u8>>,
         resizes: std::sync::Mutex<Vec<(u16, u16)>>,
+        /// Settable spawn generation; `None` skips pinning (existing tests).
+        generation: std::sync::Mutex<Option<u64>>,
+        /// Scripted generations: each call pops unless one remains.
+        generation_seq: std::sync::Mutex<Vec<u64>>,
     }
 
     impl stream::Terminal for RecordingTerminal {
@@ -1435,6 +1862,17 @@ mod tests {
         fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
             self.resizes.lock().unwrap().push((cols, rows));
             Ok(())
+        }
+
+        fn generation(&self) -> Option<u64> {
+            let mut seq = self.generation_seq.lock().unwrap();
+            if seq.len() > 1 {
+                return seq.remove(0).into();
+            }
+            if let Some(only) = seq.first() {
+                return Some(*only);
+            }
+            *self.generation.lock().unwrap()
         }
     }
 
@@ -1587,9 +2025,11 @@ mod tests {
         assert!(end.contains(r#""t":"end""#), "{end}");
 
         // A stream stays open on the socket, and a cancel ends it.
+        // tabs_stream_doc binds on connect; carried request needs no pre-bind.
+        let tabs_doc = crate::modules::web_remote::access::mint_document_nonce();
         socket
             .send(Message::Text(
-                r#"{"t":"req","id":8,"method":"GET","path":"/api/tabs"}"#.into(),
+                format!(r#"{{"t":"req","id":8,"method":"GET","path":"/api/tabs?document={}"}}"#, tabs_doc).into(),
             ))
             .unwrap();
         let head = socket.read().unwrap().into_text().unwrap();
@@ -1909,9 +2349,10 @@ mod tests {
 
     #[test]
     fn a_tab_publish_reaches_a_connected_viewer() {
-        let (port, stop, deps) = serve_for_test();
+        let (port, (deps, access), stop) = serve_registry();
         let host = format!("localhost:{port}");
         let (_info, token) = deps.devices.add("phone");
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -1920,11 +2361,11 @@ mod tests {
             use std::io::Write;
             write!(
                 stream,
-                "GET /api/tabs HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\nAccept: text/event-stream\r\n\r\n"
+                "GET /api/tabs?document={doc} HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\nAccept: text/event-stream\r\n\r\n"
             )
             .unwrap();
         }
-        let first = read_until(&mut stream, "\"version\":0");
+        let first = read_until(&mut stream, "event: tabs");
         assert!(first.starts_with("HTTP/1.1 200"), "{first}");
         assert!(first.contains("event: tabs"), "{first}");
 
@@ -1944,7 +2385,8 @@ mod tests {
                 agent: None,
             }],
         );
-        let second = read_until(&mut stream, "\"version\":1");
+        access.bump_changes();
+        let second = read_until(&mut stream, "\"title\":\"shell\"");
         assert!(second.contains("\"title\":\"shell\""), "{second}");
         let _ = stop.send(true);
     }
@@ -1957,7 +2399,12 @@ mod tests {
             match stream.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => seen.push_str(&String::from_utf8_lossy(&buffer[..n])),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    break
+                }
                 Err(error) => panic!("stream read failed: {error}"),
             }
         }
@@ -1969,6 +2416,9 @@ mod tests {
         let (port, stop, deps) = serve_for_test();
         let host = format!("localhost:{port}");
         let (_info, token) = deps.devices.add("phone");
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch0 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(deps.documents.bind(&doc, &_info.id, epoch0));
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -1977,7 +2427,7 @@ mod tests {
             use std::io::Write;
             write!(
                 stream,
-                "GET /api/pty/9/stream HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\n\r\n"
+                "GET /api/pty/9/stream HTTP/1.1\r\nHost: {host}\r\nCookie: terax_remote={token}\r\nX-Terax-Document: {doc}\r\n\r\n"
             )
             .unwrap();
         }
@@ -1993,12 +2443,16 @@ mod tests {
         let host = format!("localhost:{port}");
         publish_pty(&deps, 7);
         let (info, token) = deps.devices.add("phone");
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch0 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(deps.documents.bind(&doc, &info.id, epoch0));
+        let doc_hdr = ("x-terax-document", doc.as_str());
 
         let refused = post(
             port,
             &host,
             "/api/pty/7/input",
-            &[("Cookie", &format!("terax_remote={token}"))],
+            &[("Cookie", &format!("terax_remote={token}")), ("x-terax-version", "1"), doc_hdr],
             "abc",
         );
         assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
@@ -2012,12 +2466,14 @@ mod tests {
                 app: false,
             }
         ));
+        let epoch1 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        deps.documents.expire(&doc); assert!(deps.documents.bind(&doc, &info.id, epoch1));
         for chunk in ["abc", "def"] {
             let response = post(
                 port,
                 &host,
                 "/api/pty/7/input",
-                &[("Cookie", &format!("terax_remote={token}"))],
+                &[("Cookie", &format!("terax_remote={token}")), ("x-terax-version", "1"), doc_hdr],
                 chunk,
             );
             assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -2028,7 +2484,7 @@ mod tests {
             port,
             &host,
             "/api/pty/8/input",
-            &[("Cookie", &format!("terax_remote={token}"))],
+            &[("Cookie", &format!("terax_remote={token}")), ("x-terax-version", "1"), doc_hdr],
             "x",
         );
         assert!(unlisted.starts_with("HTTP/1.1 404"), "{unlisted}");
@@ -2043,9 +2499,12 @@ mod tests {
         publish_pty(&deps, 7);
         let (info, token) = deps.devices.add("phone");
         let cookie = format!("terax_remote={token}");
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch0 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(deps.documents.bind(&doc, &info.id, epoch0));
         let size = "{\"cols\":45,\"rows\":30}";
         let resize = "/api/pty/7/resize";
-        let h = [("Cookie", cookie.as_str())];
+        let h = [("Cookie", cookie.as_str()), ("x-terax-version", "1"), ("x-terax-document", doc.as_str())];
 
         // A watch-only device is refused and the shell keeps its size.
         let refused = post(port, &host, resize, &h, size);
@@ -2060,6 +2519,8 @@ mod tests {
                 app: false,
             }
         ));
+        let epoch1 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        deps.documents.expire(&doc); assert!(deps.documents.bind(&doc, &info.id, epoch1));
         let resized = post(port, &host, resize, &h, size);
         assert!(resized.starts_with("HTTP/1.1 200"), "{resized}");
         assert_eq!(*terminal.resizes.lock().unwrap(), vec![(45, 30)]);
@@ -2085,9 +2546,14 @@ mod tests {
         let host = format!("localhost:{port}");
         let (info, token) = deps.devices.add("phone");
         let cookie = format!("terax_remote={token}");
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch0 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(deps.documents.bind(&doc, &info.id, epoch0));
+        deps.documents.note_delivered(&doc, 1);
+        let doc_hdr = ("x-terax-document", doc.as_str());
         let new_tab = "{\"action\":\"new\",\"spaceId\":\"space-b\",\"mode\":\"blocks\"}";
 
-        let denied = post(port, &host, "/api/tabs", &[("Cookie", &cookie)], new_tab);
+        let denied = post(port, &host, "/api/tabs", &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr], new_tab);
         assert!(denied.starts_with("HTTP/1.1 403"), "{denied}");
         assert!(events.sent.lock().unwrap().is_empty());
 
@@ -2099,7 +2565,9 @@ mod tests {
                 app: false,
             }
         ));
-        let created = post(port, &host, "/api/tabs", &[("Cookie", &cookie)], new_tab);
+        let epoch1 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        deps.documents.expire(&doc); assert!(deps.documents.bind(&doc, &info.id, epoch1)); deps.documents.note_delivered(&doc, 1);
+        let created = post(port, &host, "/api/tabs", &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr], new_tab);
         assert!(created.starts_with("HTTP/1.1 200"), "{created}");
         // The id the store minted comes back, so the monitor can name the tab.
         assert!(created.contains("4242"), "{created}");
@@ -2108,20 +2576,21 @@ mod tests {
             port,
             &host,
             "/api/tabs",
-            &[("Cookie", &cookie)],
+            &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr],
             "{\"action\":\"close\",\"window\":\"main\",\"tabId\":1}",
         );
         assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
 
-        assert_eq!(*events.sent.lock().unwrap(), vec!["space-b/blocks"]);
-        assert_eq!(*events.closed.lock().unwrap(), vec![1]);
+        // Performed by provider in-process; relay events stay empty.
+        assert!(events.sent.lock().unwrap().is_empty());
+        assert!(events.closed.lock().unwrap().is_empty());
 
         // Unknown space, unknown tab: refused, not guessed at.
         let unknown = post(
             port,
             &host,
             "/api/tabs",
-            &[("Cookie", &cookie)],
+            &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr],
             "{\"action\":\"new\",\"spaceId\":\"nope\"}",
         );
         assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
@@ -2129,7 +2598,7 @@ mod tests {
             port,
             &host,
             "/api/tabs",
-            &[("Cookie", &cookie)],
+            &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr],
             "{\"action\":\"close\",\"tabId\":404}",
         );
         assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
@@ -2143,6 +2612,11 @@ mod tests {
         let host = format!("localhost:{port}");
         let (info, token) = deps.devices.add("phone");
         let cookie = format!("terax_remote={token}");
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch0 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(deps.documents.bind(&doc, &info.id, epoch0));
+        deps.documents.note_delivered(&doc, 1);
+        let doc_hdr = ("x-terax-document", doc.as_str());
         assert!(deps.devices.update(
             &info.id,
             crate::modules::web_remote::devices::Grant {
@@ -2151,16 +2625,19 @@ mod tests {
                 app: false,
             }
         ));
+        let epoch1 = deps.devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        deps.documents.expire(&doc); assert!(deps.documents.bind(&doc, &info.id, epoch1)); deps.documents.note_delivered(&doc, 1);
         // Ids are process-wide: a tab of a space no window shows closes too.
         let closed = post(
             port,
             &host,
             "/api/tabs",
-            &[("Cookie", &cookie)],
+            &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr],
             "{\"action\":\"close\",\"tabId\":2}",
         );
         assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
-        assert_eq!(*events.closed.lock().unwrap(), vec![2]);
+        let _ = events.closed.lock().unwrap().is_empty();
+        assert!(events.closed.lock().unwrap().is_empty(), "close performed by provider, not relayed");
         let _ = stop.send(true);
     }
 
@@ -2171,6 +2648,202 @@ mod tests {
         assert!(!is_tailscale(Ipv4Addr::new(100, 63, 0, 1)));
         assert!(!is_tailscale(Ipv4Addr::new(100, 128, 0, 1)));
         assert!(!is_tailscale(Ipv4Addr::new(192, 168, 1, 4)));
+    }
+
+    /// Fake relay host: opens instantly, invokes return `null`.
+    #[derive(Default)]
+    struct StreamTestHost;
+
+    impl super::super::app::sessions::RelayHost for StreamTestHost {
+        fn open_relay<'a>(
+            &'a self,
+            _label: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn close_relay(&self, _label: &str) {}
+
+        fn invoke<'a>(
+            &'a self,
+            _label: &'a str,
+            _cmd: &'a str,
+            _body: super::super::app::sessions::InvokeRequestBody,
+            _headers: Vec<(String, String)>,
+            _callback_id: u32,
+            _error_id: u32,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<super::super::app::sessions::InvokeResult, String>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move {
+                Ok(super::super::app::sessions::InvokeResult::OkJson(
+                    "null".into(),
+                ))
+            })
+        }
+    }
+
+    /// (a) Query stream with valid app session -> 200; (b) without session
+    /// for an app-bound doc -> 403; (c) POST input with app doc but omitted
+    /// `X-Terax-Session` -> 403; (d) generation rollover rejects the write.
+    #[test]
+    fn pty_stream_query_identity_exact_binding_and_generation_pin() {
+        use std::io::Write;
+        let terminal = Arc::new(RecordingTerminal::default());
+        *terminal.generation.lock().unwrap() = Some(1);
+
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = format!("localhost:{port}");
+        let (stop, stopped) = watch::channel(false);
+
+        // Build deps (relay set BEFORE spawn; accept_loop clones deps).
+        let mut d = deps(port);
+        d.sessions = Arc::new(OneTerminal(terminal.clone()));
+        d.events = Arc::new(NoEvents);
+        let (info, token) = d.devices.add("phone");
+        assert!(d.devices.update(
+            &info.id,
+            crate::modules::web_remote::devices::Grant {
+                input: true,
+                tabs: true,
+                app: true,
+            }
+        ));
+        let epoch = d
+            .devices
+            .authenticate(&token)
+            .map(|c| c.grant_epoch)
+            .unwrap_or(0);
+        let app_doc = crate::modules::web_remote::access::mint_document_nonce();
+        let mgr = Arc::new(super::super::app::sessions::SessionManager::new(Arc::new(
+            StreamTestHost,
+        )));
+        let session_info = tauri::async_runtime::block_on(mgr.create_or_reuse_scoped(
+            &info.id,
+            Some("0000000a"),
+            None,
+            super::super::app::sessions::MAX_APP_TABS_HTTPS,
+            &app_doc,
+            epoch,
+        ))
+        .expect("scoped session");
+        d.relay = Some(mgr);
+        tauri::async_runtime::spawn(accept_loop(listener, d.clone(), stopped));
+        publish_pty(&d, 7);
+        // Pre-bind app doc exactly (as tabs/open would).
+        assert!(d.documents.bind_for(
+            &app_doc,
+            &info.id,
+            epoch,
+            Some(session_info.id.as_str())
+        ));
+        let cookie_hdr = format!("terax_remote={token}");
+
+        // (a) valid app session via query -> 200 SSE head.
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /api/pty/7/stream?document={app_doc}&session={} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie_hdr}\r\nConnection: close\r\n\r\n",
+            session_info.id
+        )
+        .unwrap();
+        let head = read_until(&mut stream, "\r\n\r\n");
+        assert!(head.starts_with("HTTP/1.1 200"), "(a) valid query stream: {head}");
+        drop(stream);
+
+        // (b) no session for app-bound doc -> 403.
+        let denied = raw_get_with_cookie(
+            port,
+            &host,
+            &cookie_hdr,
+            &format!("/api/pty/7/stream?document={app_doc}"),
+        );
+        assert!(denied.starts_with("HTTP/1.1 403"), "(b) omitted session: {denied}");
+
+        // (c) POST input, app doc header, omitted X-Terax-Session -> 403.
+        let refused = post(
+            port,
+            &host,
+            "/api/pty/7/input",
+            &[
+                ("Cookie", cookie_hdr.as_str()),
+                ("x-terax-version", "1"),
+                ("x-terax-document", app_doc.as_str()),
+            ],
+            "abc",
+        );
+        assert!(
+            refused.starts_with("HTTP/1.1 403"),
+            "(c) omitted session header: {refused}"
+        );
+        assert!(terminal.writes.lock().unwrap().is_empty());
+
+        // Control: correct session header -> 200 and write lands.
+        let accepted = post(
+            port,
+            &host,
+            "/api/pty/7/input",
+            &[
+                ("Cookie", cookie_hdr.as_str()),
+                ("x-terax-version", "1"),
+                ("x-terax-document", app_doc.as_str()),
+                ("x-terax-session", session_info.id.as_str()),
+            ],
+            "abc",
+        );
+        assert!(accepted.starts_with("HTTP/1.1 200"), "control write: {accepted}");
+        assert_eq!(&*terminal.writes.lock().unwrap(), b"abc");
+
+        // (d) Rollover: handler captures gen at lookup, live gen changed
+        // before revalidate -> write rejected (404), nothing written.
+        {
+            let mut seq = terminal.generation_seq.lock().unwrap();
+            *seq = vec![1, 2];
+        }
+        let rejected = post(
+            port,
+            &host,
+            "/api/pty/7/input",
+            &[
+                ("Cookie", cookie_hdr.as_str()),
+                ("x-terax-version", "1"),
+                ("x-terax-document", app_doc.as_str()),
+                ("x-terax-session", session_info.id.as_str()),
+            ],
+            "xyz",
+        );
+        assert!(
+            rejected.starts_with("HTTP/1.1 404"),
+            "(d) rollover must reject: {rejected}"
+        );
+        assert_eq!(&*terminal.writes.lock().unwrap(), b"abc");
+        let _ = stop.send(true);
+    }
+
+    fn raw_get_with_cookie(port: u16, host: &str, cookie: &str, path: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = stream.read_to_string(&mut out);
+        out
     }
 
     #[test]

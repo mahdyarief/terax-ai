@@ -301,6 +301,21 @@ pub struct StateHub {
     inner: Mutex<Inner>,
 }
 
+impl StateHub {
+    /// Current retained global value for a topic, if any.
+    pub fn value(&self, topic: &str) -> Option<Value> {
+        let inner = self.inner.lock().unwrap();
+        match inner.topics.get(topic)? {
+            TopicValue::Object(map) => {
+                let obj: serde_json::Map<String, Value> =
+                    map.iter().map(|(k, v)| (k.clone(), (**v).clone())).collect();
+                Some(Value::Object(obj))
+            }
+            TopicValue::Other(value) => Some((**value).clone()),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     topics: HashMap<String, TopicValue>,

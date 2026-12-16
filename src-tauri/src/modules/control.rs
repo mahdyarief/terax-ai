@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -15,10 +15,13 @@ use terax_control_protocol::askpass::{ENV_ASKPASS};
 use terax_control_protocol::{
     ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest, FrontendResponse,
     OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_HOOK, METHOD_IDENTIFY,
-    METHOD_OPEN, METHOD_PING, PROTOCOL_VERSION, SERVER_RESPONSE_ID,
+    METHOD_OPEN, METHOD_PING, METHOD_REMOTE_ASSIGN, METHOD_REMOTE_INVENTORY, PROTOCOL_VERSION,
+    SERVER_RESPONSE_ID,
 };
 
 use crate::modules::agent_events::{self, AgentHost, HookState, TauriAgentHost};
+use crate::modules::web_remote::WebRemoteState;
+use crate::modules::workspace_state::WorkspaceService;
 use crate::modules::{fs, workspace};
 
 const CONTROL_EVENT: &str = "terax:control-request";
@@ -584,11 +587,21 @@ fn route_request(
     app: &tauri::AppHandle,
     state: &ControlState,
 ) -> ControlResponse {
-    if let Err(response) = authenticate(&request, state, &TauriAgentHost(app)) {
-        return response;
-    }
+    let credential = match authenticate(&request, state, &TauriAgentHost(app)) {
+        Ok(credential) => credential,
+        Err(response) => return response,
+    };
 
     match request.method.as_str() {
+        METHOD_REMOTE_INVENTORY | METHOD_REMOTE_ASSIGN => {
+            if let Err(response) = require_remote_owner(credential, &request.id) {
+                return response;
+            }
+            match local_remote_admin(&request, app) {
+                Ok(result) => ControlResponse::success(request.id, result),
+                Err((code, message)) => ControlResponse::failure(request.id, code, message),
+            }
+        }
         METHOD_PING => ControlResponse::success(
             request.id,
             json!({
@@ -633,6 +646,150 @@ fn route_request(
             }
         }
         _ => ControlResponse::failure(request.id, "unknown_method", "unknown control method"),
+    }
+}
+
+/// Remote device administration is owner-only: the runtime control descriptor
+/// authenticates as `Ok(None)`, while pane/hook credentials authenticate as
+/// `Ok(Some(pty_id))` and must never mint scopes.
+fn require_remote_owner(
+    credential: Option<u32>,
+    request_id: &str,
+) -> Result<(), ControlResponse> {
+    match credential {
+        None => Ok(()),
+        Some(_) => Err(ControlResponse::failure(
+            request_id,
+            "forbidden",
+            "remote administration requires the local owner descriptor credential",
+        )),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteAssignParams {
+    device_id: String,
+    expected_epoch: u64,
+    space_ids: Vec<String>,
+}
+
+fn local_remote_admin(
+    request: &ControlRequest,
+    app: &tauri::AppHandle,
+) -> Result<Value, (String, String)> {
+    let state = app.try_state::<WebRemoteState>().ok_or_else(|| {
+        (
+            "internal_error".to_string(),
+            "remote access state is unavailable".to_string(),
+        )
+    })?;
+    match request.method.as_str() {
+        METHOD_REMOTE_INVENTORY => {
+            let devices = state.devices().inventory();
+            let spaces = app
+                .try_state::<WorkspaceService>()
+                .ok_or_else(|| {
+                    (
+                        "workspace_unavailable".to_string(),
+                        "workspace service is unavailable".to_string(),
+                    )
+                })?
+                .remote_inventory()
+                .map_err(|message| ("workspace_unavailable".to_string(), message))?;
+            let spaces: Vec<Value> = spaces
+                .iter()
+                .map(|space| {
+                    json!({
+                        "id": space.id,
+                        "name": space.name,
+                        "root": space.root,
+                    })
+                })
+                .collect();
+            Ok(json!({ "devices": devices, "spaces": spaces }))
+        }
+        METHOD_REMOTE_ASSIGN => {
+            let params: RemoteAssignParams =
+                serde_json::from_value(request.params.clone()).map_err(|error| {
+                    (
+                        "invalid_params".to_string(),
+                        format!("invalid remote.assign parameters: {error}"),
+                    )
+                })?;
+            if params.device_id.trim().is_empty() {
+                return Err((
+                    "invalid_params".to_string(),
+                    "deviceId must not be blank".to_string(),
+                ));
+            }
+            let store = state.devices();
+            if !store.inventory().iter().any(|device| device.id == params.device_id) {
+                return Err((
+                    "unknown_device".to_string(),
+                    format!("no paired device has id {}", params.device_id),
+                ));
+            }
+            for space in &params.space_ids {
+                if space.trim().is_empty() {
+                    return Err((
+                        "invalid_params".to_string(),
+                        "spaceIds must not contain blank IDs".to_string(),
+                    ));
+                }
+            }
+            let live = app
+                .try_state::<WorkspaceService>()
+                .ok_or_else(|| {
+                    (
+                        "workspace_unavailable".to_string(),
+                        "workspace service is unavailable".to_string(),
+                    )
+                })?
+                .remote_inventory()
+                .map_err(|message| ("workspace_unavailable".to_string(), message))?;
+            let live_ids: HashSet<&str> =
+                live.iter().map(|space| space.id.as_str()).collect();
+            let mut requested = BTreeSet::new();
+            for space in params.space_ids {
+                if !live_ids.contains(space.as_str()) {
+                    return Err((
+                        "unknown_space".to_string(),
+                        format!("no live space has id {space}"),
+                    ));
+                }
+                requested.insert(space);
+            }
+            let assignment = store
+                .assign_checked(&params.device_id, params.expected_epoch, requested)
+                .map_err(|error| match error.split_once(": ") {
+                    Some((code, message))
+                        if matches!(
+                            code,
+                            "unknown_device"
+                                | "stale_epoch"
+                                | "persist_failed"
+                                | "epoch_exhausted"
+                                | "invalid_params"
+                        ) =>
+                    {
+                        (code.to_string(), message.to_string())
+                    }
+                    _ => ("invalid_params".to_string(), error),
+                })?;
+            if assignment.grant_epoch != params.expected_epoch {
+                state.documents.invalidate_device(&params.device_id);
+                if let Some(relay) = state.relay_sessions() {
+                    relay.close_for_device(&params.device_id);
+                }
+            }
+            serde_json::to_value(assignment)
+                .map_err(|error| ("internal_error".to_string(), error.to_string()))
+        }
+        _ => Err((
+            "unknown_method".to_string(),
+            "unknown remote administration method".to_string(),
+        )),
     }
 }
 

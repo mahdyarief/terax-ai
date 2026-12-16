@@ -43,6 +43,28 @@ pub struct DeviceInfo {
     pub last_seen: u64,
 }
 
+/// The result of an explicit space assignment.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assignment {
+    pub id: String,
+    pub grant_epoch: u64,
+    pub space_ids: std::collections::BTreeSet<String>,
+}
+
+/// Owner-admin inventory row: enough to match a device against `/api/me`
+/// without exposing token hashes or cookies.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInventoryEntry {
+    pub id: String,
+    pub name: String,
+    pub last_seen: u64,
+    pub grant: Grant,
+    pub grant_epoch: u64,
+    pub space_ids: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Device {
@@ -193,6 +215,27 @@ impl DeviceStore {
         list
     }
 
+    /// Exact scope status: `None` when current, otherwise the access error
+    /// code (`unauthenticated`, `grant_changed`, `unassigned`).
+    pub fn scope_error(
+        &self,
+        id: &str,
+        epoch: u64,
+        space_ids: &std::collections::BTreeSet<String>,
+    ) -> Option<&'static str> {
+        let devices = self.devices.lock().unwrap();
+        let Some(device) = devices.iter().find(|device| device.id == id) else {
+            return Some("unauthenticated");
+        };
+        if device.grant_epoch != epoch || device.space_ids != *space_ids {
+            return Some("grant_changed");
+        }
+        if space_ids.is_empty() {
+            return Some("unassigned");
+        }
+        None
+    }
+
     /// True when `id` is still paired and its current grant epoch equals
     /// `epoch`. A grant change bumps the epoch, so older scopes die.
     pub fn device_epoch_ok(&self, id: &str, epoch: u64) -> bool {
@@ -203,54 +246,169 @@ impl DeviceStore {
             .any(|d| d.id == id && d.grant_epoch == epoch)
     }
 
+    /// Owner-admin view of every paired device, sorted like [`Self::list`].
+    pub fn inventory(&self) -> Vec<DeviceInventoryEntry> {
+        let mut entries: Vec<_> = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|device| DeviceInventoryEntry {
+                id: device.id.clone(),
+                name: device.name.clone(),
+                last_seen: device.last_seen,
+                grant: device.grant,
+                grant_epoch: device.grant_epoch,
+                space_ids: device.space_ids.clone(),
+            })
+            .collect();
+        // Keep the same stable order as `list`: created_at is not carried on
+        // the inventory row, so sort by id for deterministic output.
+        entries.sort_by(|left, right| left.id.cmp(&right.id));
+        entries
+    }
+
+    /// Owner-only checked replacement of one device's admitted spaces.
+    ///
+    /// The expected epoch and replacement set are validated under the device
+    /// lock; the persisted candidate is written atomically before the
+    /// in-memory list and revision notification change.
+    pub fn assign_checked(
+        &self,
+        id: &str,
+        expected_epoch: u64,
+        ids: std::collections::BTreeSet<String>,
+    ) -> Result<Assignment, String> {
+        if id.trim().is_empty() {
+            return Err("invalid_params: device ID must not be blank".into());
+        }
+        if ids.iter().any(|space| space.trim().is_empty()) {
+            return Err("invalid_params: space ID must not be blank".into());
+        }
+        self.replace_spaces(id, Some(expected_epoch), ids)
+    }
+
     /// Set the spaces a device is admitted to. Trusted desktop state
     /// only (never request data); bumps the epoch so older scopes die.
     pub fn set_space_ids(&self, id: &str, space_ids: std::collections::BTreeSet<String>) -> bool {
-        let mut devices = self.devices.lock().unwrap();
-        let Some(device) = devices.iter_mut().find(|device| device.id == id) else {
-            return false;
-        };
-        if device.space_ids == space_ids {
-            return true;
+        match self.replace_spaces(id, None, space_ids) {
+            Ok(_) => true,
+            Err(error) => {
+                log::warn!("could not set remote device spaces: {error}");
+                false
+            }
         }
-        device.space_ids = space_ids;
-        device.grant_epoch += 1;
+    }
+
+    fn replace_spaces(
+        &self,
+        id: &str,
+        expected_epoch: Option<u64>,
+        space_ids: std::collections::BTreeSet<String>,
+    ) -> Result<Assignment, String> {
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let index = devices
+            .iter()
+            .position(|device| device.id == id)
+            .ok_or_else(|| format!("unknown_device: no paired device has id {id}"))?;
+        if let Some(expected) = expected_epoch {
+            if devices[index].grant_epoch != expected {
+                return Err(format!(
+                    "stale_epoch: expected epoch {expected}, device is at epoch {}",
+                    devices[index].grant_epoch
+                ));
+            }
+        }
+        if devices[index].space_ids == space_ids {
+            return Ok(Assignment {
+                id: devices[index].id.clone(),
+                grant_epoch: devices[index].grant_epoch,
+                space_ids: devices[index].space_ids.clone(),
+            });
+        }
+        let next_epoch = devices[index]
+            .grant_epoch
+            .checked_add(1)
+            .ok_or_else(|| "epoch_exhausted: grant epoch overflow".to_string())?;
+        let mut candidate = devices.clone();
+        candidate[index].space_ids = space_ids;
+        candidate[index].grant_epoch = next_epoch;
+        self.persist_candidate(&candidate)?;
+        let assignment = Assignment {
+            id: candidate[index].id.clone(),
+            grant_epoch: next_epoch,
+            space_ids: candidate[index].space_ids.clone(),
+        };
+        *devices = candidate;
         drop(devices);
-        self.revision.send_modify(|r| *r += 1);
-        self.save();
-        true
+        self.revision.send_modify(|revision| *revision += 1);
+        Ok(assignment)
     }
 
     pub fn update(&self, id: &str, grant: Grant) -> bool {
-        let mut devices = self.devices.lock().unwrap();
-        let Some(device) = devices.iter_mut().find(|device| device.id == id) else {
-            return false;
-        };
-        if device.grant == grant {
-            return true;
+        match self.update_checked(id, grant) {
+            Ok(changed) => changed,
+            Err(error) => {
+                log::warn!("could not update remote device: {error}");
+                false
+            }
         }
-        device.grant = grant;
-        device.grant_epoch = device.grant_epoch.saturating_add(1).max(1);
+    }
+
+    /// Checked grant update: persists the candidate before publishing it and
+    /// reports a write failure so callers never claim success.
+    pub fn update_checked(&self, id: &str, grant: Grant) -> Result<bool, String> {
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(index) = devices.iter().position(|device| device.id == id) else {
+            return Ok(false);
+        };
+        if devices[index].grant == grant {
+            return Ok(true);
+        }
+        let mut candidate = devices.clone();
+        let next_epoch = candidate[index].grant_epoch.saturating_add(1).max(1);
+        candidate[index].grant = grant;
+        candidate[index].grant_epoch = next_epoch;
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
         drop(devices);
-        self.save();
         self.revision.send_modify(|version| *version += 1);
-        true
+        Ok(true)
     }
 
     /// A revoked device's streams end at once: the revision changes and each
     /// stream re-checks that its device still exists.
     pub fn revoke(&self, id: &str) -> bool {
-        let removed = {
-            let mut devices = self.devices.lock().unwrap();
-            let before = devices.len();
-            devices.retain(|device| device.id != id);
-            before != devices.len()
-        };
-        if removed {
-            self.save();
-            self.revision.send_modify(|version| *version += 1);
+        match self.revoke_checked(id) {
+            Ok(removed) => removed,
+            Err(error) => {
+                log::warn!("could not revoke remote device: {error}");
+                false
+            }
         }
-        removed
+    }
+
+    pub fn revoke_checked(&self, id: &str) -> Result<bool, String> {
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !devices.iter().any(|device| device.id == id) {
+            return Ok(false);
+        }
+        let mut candidate = devices.clone();
+        candidate.retain(|device| device.id != id);
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|version| *version += 1);
+        Ok(true)
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -284,43 +442,50 @@ impl DeviceStore {
     }
 
     fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let file = File {
-            version: 1,
-            devices: self.devices.lock().unwrap().clone(),
-        };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let write = || -> std::io::Result<()> {
-            let bytes = serde_json::to_vec_pretty(&file).unwrap_or_default();
-            write_private(path, &bytes)
-        };
-        if let Err(error) = write() {
+        let devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if let Err(error) = self.persist_candidate(&devices) {
             log::warn!("could not save remote devices: {error}");
         }
     }
+
+    fn persist_candidate(&self, devices: &[Device]) -> Result<(), String> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let file = File {
+            version: 1,
+            devices: devices.to_vec(),
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!("persist_failed: create remote device directory: {error}")
+            })?;
+        }
+        let bytes = serde_json::to_vec_pretty(&file)
+            .map_err(|error| format!("persist_failed: serialize remote devices: {error}"))?;
+        write_private_atomic(path, &bytes)
+            .map_err(|error| format!("persist_failed: write remote devices: {error}"))
+    }
 }
 
-/// Writes owner-only on Unix; other platforms use the account's defaults.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Commits a private temp file in the target directory before replacing the
+/// live store, so a failed write never leaves a truncated device list.
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, bytes)
-    }
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn hash_token(token: &str) -> String {
@@ -790,6 +955,86 @@ mod tests {
         assert_eq!(caller.space_ids, spaces);
         let reloaded = DeviceStore::load(Some(path));
         assert_eq!(reloaded.authenticate(&token).expect("paired").space_ids, spaces);
+    }
+
+    #[test]
+    fn assign_checked_validates_epoch_is_idempotent_and_persists() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let (info, token) = store.add("phone");
+        let initial = store.authenticate(&token).unwrap();
+        assert_eq!(initial.grant_epoch, 1);
+        assert!(initial.space_ids.is_empty());
+
+        let spaces: std::collections::BTreeSet<String> =
+            ["default".to_string(), "work".to_string()].into_iter().collect();
+        let stale = store
+            .assign_checked(&info.id, 0, spaces.clone())
+            .expect_err("stale epoch must fail");
+        assert!(stale.starts_with("stale_epoch:"));
+        assert_eq!(store.authenticate(&token).unwrap().grant_epoch, 1);
+
+        let assignment = store
+            .assign_checked(&info.id, 1, spaces.clone())
+            .expect("assign spaces");
+        assert_eq!(assignment.id, info.id);
+        assert_eq!(assignment.grant_epoch, 2);
+        assert_eq!(assignment.space_ids, spaces);
+        let revisions = store.subscribe();
+        let again = store
+            .assign_checked(&info.id, 2, spaces.clone())
+            .expect("identical set is idempotent");
+        assert_eq!(again.grant_epoch, 2);
+        assert_eq!(again.space_ids, spaces);
+        assert!(!revisions.has_changed().unwrap());
+
+        let reloaded = DeviceStore::load(Some(path));
+        let caller = reloaded.authenticate(&token).expect("persisted");
+        assert_eq!(caller.grant_epoch, 2);
+        assert_eq!(caller.space_ids, spaces);
+
+        let cleared = reloaded
+            .assign_checked(&info.id, 2, std::collections::BTreeSet::new())
+            .expect("clear spaces");
+        assert_eq!(cleared.grant_epoch, 3);
+        assert!(cleared.space_ids.is_empty());
+
+        assert!(reloaded
+            .assign_checked("missing", 1, spaces.clone())
+            .expect_err("unknown device")
+            .starts_with("unknown_device:"));
+        let blank: std::collections::BTreeSet<String> =
+            [" ".to_string()].into_iter().collect();
+        assert!(reloaded
+            .assign_checked(&info.id, 3, blank)
+            .expect_err("blank space")
+            .starts_with("invalid_params:"));
+        assert!(reloaded
+            .assign_checked(&info.id, 3, ["".to_string()].into_iter().collect())
+            .is_err());
+    }
+
+    #[test]
+    fn assign_checked_persist_failure_leaves_state_and_epoch_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let blocker = directory.path().join("blocker");
+        fs::write(&blocker, b"not a directory").unwrap();
+        let path = blocker.join("remote-devices.json");
+        let store = DeviceStore::load(Some(path));
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        let revisions = store.subscribe();
+        let spaces: std::collections::BTreeSet<String> =
+            ["default".to_string()].into_iter().collect();
+        let error = store
+            .assign_checked(&info.id, before.grant_epoch, spaces.clone())
+            .expect_err("write must fail");
+        assert!(error.starts_with("persist_failed:"), "{error}");
+        let after = store.authenticate(&token).unwrap();
+        assert_eq!(after.grant_epoch, before.grant_epoch);
+        assert!(after.space_ids.is_empty());
+        assert!(!revisions.has_changed().unwrap());
     }
 
     #[test]

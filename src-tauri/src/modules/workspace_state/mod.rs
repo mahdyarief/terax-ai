@@ -4,17 +4,23 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
 use tauri::{AppHandle, Manager, Webview};
 use terax_state::settings_store::SettingsStore;
 use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseTarget};
 use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
 use terax_state::workspace::{
-    BootId, DurableSpaceId, HostId, LifecycleError, OpenTab, PaneKey, PaneProjection, PaneStatus,
-    PtyInstanceId, SessionId, Stamp, TabId, TabKind, Target, Workspace, WorkspaceCommand,
-    WorkspaceEnv,
+    BootId, DurableSpaceId, LifecycleError, OpenTab, PaneKey, PaneProjection, PaneStatus,
+    SpaceMeta, Stamp, TabId, TabKind, Target, Workspace,
+    WorkspaceCommand, WorkspaceEnv,
 };
 
+use crate::modules::web_remote::access::{AccessError, AccessScope};
+use crate::modules::web_remote::tabs::{
+    RemotePane, RemoteTab, RemoteTabEntry, RemoteWorkspace,
+};
 use crate::modules::{fs, pty::PtyState, state_stream::StateStream, workspace};
 use crate::{LaunchInbox, LaunchOwner};
 
@@ -37,14 +43,42 @@ struct Session {
     stamp: Stamp,
 }
 
-#[derive(Default)]
 struct Inner {
     session: Mutex<Option<Session>>,
     last_write: Mutex<Option<Vec<u8>>>,
+    invalidation: watch::Sender<u64>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let (invalidation, _rx) = watch::channel(0u64);
+        Self {
+            session: Mutex::new(None),
+            last_write: Mutex::new(None),
+            invalidation,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct WorkspaceService(Arc<Inner>);
+
+fn env_key(env: &WorkspaceEnv) -> RemoteWorkspace {
+    match env {
+        WorkspaceEnv::Local => RemoteWorkspace {
+            key: "local".into(),
+            label: "Local".into(),
+        },
+        WorkspaceEnv::Wsl { distro } => RemoteWorkspace {
+            key: format!("wsl:{distro}"),
+            label: format!("WSL: {distro}"),
+        },
+        WorkspaceEnv::Ssh { host } => RemoteWorkspace {
+            key: format!("ssh:{host}"),
+            label: format!("SSH: {host}"),
+        },
+    }
+}
 
 fn now() -> f64 {
     SystemTime::now()
@@ -240,6 +274,484 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
 }
 
 impl WorkspaceService {
+    pub(crate) fn subscribe_invalidation(&self) -> watch::Receiver<u64> {
+        self.0.invalidation.subscribe()
+    }
+
+    pub(crate) fn notify_invalidated(&self) {
+        self.0.invalidation.send_modify(|version| *version += 1);
+    }
+
+    /// Live space metadata for owner-side `remote.inventory`; never cached.
+    /// Sanitized space meta for remote projections: no host labels,
+    /// returnTo, host window or raw view state (contract).
+    fn scoped_space_json(meta: &SpaceMeta) -> serde_json::Value {
+        let mut env = serde_json::to_value(&meta.env).unwrap_or(serde_json::json!({"kind":"local"}));
+        if meta.env.is_ssh() {
+            // Omit host label; kind alone carries the remote nature.
+            env = serde_json::json!({"kind":"ssh"});
+        }
+        let mut out = serde_json::json!({
+            "id": meta.id,
+            "name": meta.name,
+            "root": meta.root,
+            "env": env,
+            "createdAt": meta.created_at,
+            "updatedAt": meta.updated_at,
+        });
+        if let Some(color) = meta.color {
+            out["color"] = serde_json::json!(color);
+        }
+        out
+    }
+
+    /// Scoped `workspace` topic projection. Selection is session-local:
+    /// `selected_space` wins when granted+live, else the global active
+    /// space when granted, else the first granted space. Never mutates
+    /// the global activeId.
+    pub(crate) fn remote_workspace_view(
+        &self,
+        scope: &AccessScope,
+        selected_space: Option<&str>,
+    ) -> Result<serde_json::Value, AccessError> {
+        self.with_session_access(|session| {
+            let stamp = session.stamp.clone();
+            let allowed: Vec<&SpaceMeta> = session
+                .model
+                .spaces()
+                .iter()
+                .map(|space| &space.meta)
+                .filter(|meta| scope.space_ids.contains(&meta.id))
+                .collect();
+            if allowed.is_empty() {
+                return Err(AccessError::unassigned());
+            }
+            let active_id = selected_space
+                .filter(|id| allowed.iter().any(|m| m.id.as_str() == *id))
+                .map(str::to_string)
+                .or_else(|| {
+                    session
+                        .model
+                        .active_id()
+                        .filter(|id| allowed.iter().any(|m| m.id.as_str() == *id))
+                        .map(str::to_string)
+                })
+                .or_else(|| allowed.first().map(|m| m.id.to_string()));
+            let allowed_ids: std::collections::HashSet<&str> =
+                allowed.iter().map(|m| m.id.as_str()).collect();
+            let space_mru: Vec<String> = session
+                .model
+                .spaces()
+                .iter()
+                .map(|space| space.meta.id.to_string())
+                .filter(|id| allowed_ids.contains(id.as_str()))
+                .collect();
+            // Order MRU: active first, then model space order.
+            let mut ordered_mru = space_mru;
+            if let Some(active) = &active_id {
+                ordered_mru.retain(|id| id != active);
+                ordered_mru.insert(0, active.clone());
+            }
+            Ok(serde_json::json!({
+                "spaces": allowed.iter().map(|m| Self::scoped_space_json(m)).collect::<Vec<_>>(),
+                "activeId": active_id,
+                "spaceMru": ordered_mru,
+                "stamp": stamp,
+            }))
+        })
+    }
+
+    /// Scoped `space:<id>` topic projection: authorized non-private
+    /// terminal tabs only, session-local focused tab when supplied.
+    pub(crate) fn remote_space_view(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        focused_tab: Option<u32>,
+    ) -> Result<serde_json::Value, AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("No such space."));
+        }
+        let result = self.with_session_access(|session| {
+            let space = session
+                .model
+                .spaces()
+                .iter()
+                .find(|space| space.meta.id.as_str() == space_id)
+                .ok_or_else(|| AccessError::not_found("No such space."))?;
+            let tabs: Vec<serde_json::Value> = space
+                .tabs
+                .iter()
+                .filter_map(|tab| match &tab.kind {
+                    TabKind::Terminal(terminal) if !terminal.private => {
+                        Some(serde_json::json!(tab))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let tab_ids: Vec<u32> = space
+                .tabs
+                .iter()
+                .filter_map(|tab| match &tab.kind {
+                    TabKind::Terminal(terminal) if !terminal.private => Some(tab.id),
+                    _ => None,
+                })
+                .collect();
+            let active_tab_id = focused_tab
+                .filter(|id| tab_ids.contains(id))
+                .or_else(|| space.active_tab_id.filter(|id| tab_ids.contains(id)))
+                .or_else(|| tab_ids.first().copied());
+            let tab_mru: Vec<u32> = {
+                let mut mru: Vec<u32> = space
+                    .tab_mru
+                    .iter()
+                    .copied()
+                    .filter(|id| tab_ids.contains(id))
+                    .collect();
+                for id in &tab_ids {
+                    if !mru.contains(id) {
+                        mru.push(*id);
+                    }
+                }
+                mru
+            };
+            Ok(serde_json::json!({
+                "tabs": tabs,
+                "activeTabId": active_tab_id,
+                "tabMru": tab_mru,
+            }))
+        });
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Current workspace stamp for scoped base checks.
+    pub(crate) fn remote_stamp(&self) -> Result<Stamp, AccessError> {
+        self.with_session_access(|session| Ok(session.stamp.clone()))
+    }
+
+    /// Live metadata for one granted space (explorer confinement anchor).
+    pub(crate) fn remote_space_meta(
+        &self,
+        space_id: &str,
+    ) -> Result<Option<SpaceMeta>, AccessError> {
+        self.with_session_access(|session| {
+            Ok(session
+                .model
+                .spaces()
+                .iter()
+                .find(|space| space.meta.id.as_str() == space_id)
+                .map(|space| space.meta.clone()))
+        })
+    }
+
+    pub(crate) fn remote_inventory(&self) -> Result<Vec<SpaceMeta>, String> {
+        self.with_session(|session| {
+            Ok(session
+                .model
+                .spaces()
+                .iter()
+                .map(|space| space.meta.clone())
+                .collect())
+        })
+    }
+
+    /// Scoped monitor snapshot: real space names/colors, env, tab titles,
+    /// modes, cwd and pane projections in one workspace-lock capture.
+    pub(crate) fn remote_snapshot(
+        &self,
+        scope: &AccessScope,
+    ) -> Result<(Stamp, Vec<RemoteTabEntry>), AccessError> {
+        self.with_session(|session| {
+            session
+                .model
+                .ensure_pane_ids()
+                .map_err(|e| format!("{e:?}"))?;
+            let mut entries = Vec::new();
+            for space in session.model.spaces() {
+                if !scope.space_ids.contains(&space.meta.id) {
+                    continue;
+                }
+                let workspace = env_key(&space.meta.env);
+                for tab in &space.tabs {
+                    let (kind, title, mode, cwd, panes) = match &tab.kind {
+                        TabKind::Terminal(terminal) => {
+                            if terminal.private {
+                                continue;
+                            }
+                            let mut panes = Vec::new();
+                            collect_remote_panes(
+                                &terminal.tree,
+                                terminal.active_leaf_id,
+                                &terminal.cwd,
+                                &space.meta.root,
+                                &mut panes,
+                            );
+                            let active_cwd = panes
+                                .iter()
+                                .find(|(active, _, _)| *active)
+                                .and_then(|(_, cwd, _)| cwd.clone())
+                                .or_else(|| terminal.cwd.clone())
+                                .or_else(|| space.meta.root.clone());
+                            let panes = panes
+                                .into_iter()
+                                .map(|(active, _, pane)| RemotePane {
+                                    leaf_id: pane.leaf_id,
+                                    pty_id: pane.pty_id,
+                                    active,
+                                })
+                                .collect();
+                            (
+                                "terminal",
+                                tab.title.clone(),
+                                Some(if terminal.blocks {
+                                    "blocks".to_string()
+                                } else {
+                                    "terminal".to_string()
+                                }),
+                                active_cwd,
+                                panes,
+                            )
+                        }
+                        TabKind::Editor { .. } => (
+                            "editor",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                        TabKind::Preview { .. } => (
+                            "preview",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                        TabKind::Markdown { .. } => (
+                            "markdown",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                        TabKind::AiDiff { .. } => (
+                            "ai-diff",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                        TabKind::GitDiff { .. } => (
+                            "git-diff",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                        TabKind::GitHistory { .. } => (
+                            "git-history",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                        TabKind::GitCommitFile { .. } => (
+                            "git-commit-file",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
+                    };
+                    entries.push(RemoteTabEntry {
+                        window: "main".into(),
+                        tab: RemoteTab {
+                            id: tab.id,
+                            title,
+                            kind: kind.into(),
+                            space_id: Some(space.meta.id.clone()),
+                            workspace: Some(workspace.clone()),
+                            space_name: Some(space.meta.name.clone()),
+                            space_color: space.meta.color,
+                            cwd,
+                            mode,
+                            panes,
+                            agent: None,
+                        },
+                    });
+                }
+            }
+            entries.sort_by(|left, right| {
+                left.tab
+                    .space_id
+                    .cmp(&right.tab.space_id)
+                    .then(left.tab.id.cmp(&right.tab.id))
+            });
+            Ok((session.stamp.clone(), entries))
+        })
+        .map_err(|error| {
+            if error == "workspace has not booted" {
+                AccessError::workspace_unavailable(&error)
+            } else {
+                AccessError::new("workspace_unavailable", &error)
+            }
+        })
+    }
+
+    pub(crate) fn remote_open_tab(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: &str,
+        mode: &str,
+        expected_stamp: &Stamp,
+    ) -> Result<u32, AccessError> {
+        if mode != "terminal" && mode != "blocks" {
+            return Err(AccessError::invalid_request("Unknown tab mode."));
+        }
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("No such workspace."));
+        }
+        let service = self.clone();
+        self.with_session_access(|session| {
+            // Device/grant validated by caller BEFORE this lock; membership checked here on locked model.
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let space = session
+                .model
+                .spaces()
+                .iter()
+                .find(|space| space.meta.id == space_id)
+                .ok_or_else(|| AccessError::not_found("No such workspace."))?;
+            let cwd = space.meta.root.clone();
+            let before = view_bytes(&session.model);
+            let result = session
+                .model
+                .apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: space_id.to_string(),
+                        activate: false,
+                        tab: OpenTab::Terminal {
+                            cwd,
+                            blocks: mode == "blocks",
+                            private: false,
+                            shell: None,
+                        },
+                    },
+                    now(),
+                )
+                .map_err(|e| AccessError::new("workspace_unavailable", &format!("{e:?}")))?;
+            let tab_id = result
+                .ok_or_else(|| AccessError::new("workspace_unavailable", "Tab was not created"))?;
+            if session
+                .commit_publish(
+                    &app.state::<StateStream>(),
+                    &[space_id.to_string()],
+                    &before,
+                )
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(tab_id)
+        })
+    }
+
+    pub(crate) fn remote_close_tab(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: Option<&str>,
+        tab_id: u32,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let service = self.clone();
+        let ptys = app.state::<PtyState>();
+        let policy = app.state::<SettingsStore>().read_settings(|settings| ClosePolicy {
+            confirm_running_terminal: settings.confirm_close_running_terminal,
+        });
+        let dispose = self
+            .with_session_access(|session| {
+                if &session.stamp != expected_stamp {
+                    return Err(AccessError::stale_revision("Workspace changed."));
+                }
+                let actual_space = session
+                    .model
+                    .space_for_tab(tab_id)
+                    .map(|space| space.meta.id.clone())
+                    .ok_or_else(|| AccessError::not_found("No such tab."))?;
+                if let Some(requested) = space_id {
+                    if requested != actual_space {
+                        return Err(AccessError::not_found("No such tab."));
+                    }
+                }
+                if !scope.space_ids.contains(&actual_space) {
+                    return Err(AccessError::not_found("No such tab."));
+                }
+                let private = session
+                    .model
+                    .space_for_tab(tab_id)
+                    .and_then(|space| space.tabs.iter().find(|tab| tab.id == tab_id))
+                    .is_some_and(|tab| matches!(&tab.kind, TabKind::Terminal(t) if t.private));
+                if private {
+                    return Err(AccessError::not_found("No such tab."));
+                }
+                let plan = session
+                    .model
+                    .close_plan(CloseTarget::Tab { tab_id }, policy, |leaf| {
+                        ptys.pane_has_process("main", leaf)
+                    })
+                    .map_err(|e| match e {
+                        terax_state::workspace::WorkspaceError::UnknownTab
+                        | terax_state::workspace::WorkspaceError::UnknownSpace => {
+                            AccessError::not_found("No such tab.")
+                        }
+                        terax_state::workspace::WorkspaceError::LastTab => {
+                            AccessError::denied("Closing the last tab would close the window.")
+                        }
+                        other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
+                    })?;
+                if plan.requires_confirmation() {
+                    return Err(AccessError::confirmation_required(
+                        "The tab needs local confirmation to close.",
+                    ));
+                }
+                if plan.close_window {
+                    return Err(AccessError::denied(
+                        "Closing the window is not allowed remotely.",
+                    ));
+                }
+                let before = view_bytes(&session.model);
+                let outcome = session
+                    .model
+                    .apply_close(plan, policy, |leaf| ptys.pane_has_process("main", leaf))
+                    .map_err(|e| AccessError::new("workspace_unavailable", &format!("{e:?}")))?;
+                if outcome.close_window {
+                    return Err(AccessError::denied(
+                        "Closing the window is not allowed remotely.",
+                    ));
+                }
+                if session
+                    .commit_publish(
+                        &app.state::<StateStream>(),
+                        &outcome.affected_space_ids,
+                        &before,
+                    )
+                    .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+                {
+                    service.changed(session);
+                }
+                Ok(outcome.dispose_leaf_ids)
+            })?;
+        for leaf in dispose {
+            ptys.stop_leaf("main", leaf);
+        }
+        Ok(())
+    }
+
     fn with_session<T>(
         &self,
         action: impl FnOnce(&mut Session) -> Result<T, String>,
@@ -248,10 +760,22 @@ impl WorkspaceService {
         action(slot.as_mut().ok_or("workspace has not booted")?)
     }
 
+    fn with_session_access<T>(
+        &self,
+        action: impl FnOnce(&mut Session) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        let mut slot = self.0.session.lock().unwrap();
+        let session = slot
+            .as_mut()
+            .ok_or_else(|| AccessError::workspace_unavailable("workspace has not booted"))?;
+        action(session)
+    }
+
     /// Persisted layout change: schedule a flush and invalidate stale
     /// projections (single bump for this transaction). `no_bump` marks
     /// autosave bookkeeping without a model change.
     fn changed(&self, session: &mut Session) {
+        self.notify_invalidated();
         session.generation += 1;
         session.deadline = Instant::now() + DEBOUNCE;
         if session.scheduled {
@@ -837,7 +1361,7 @@ impl WorkspaceService {
                     bump_stamp(session)?;
                     // Publish before returning so projections never lag the
                     // mutation, then schedule persistence via changed().
-                    session.publish(&app.state::<StateStream>(), &[space_id.clone()]);
+                    session.publish(&app.state::<StateStream>(), std::slice::from_ref(&space_id));
                     self.changed(session);
                     Ok(session.stamp.clone())
                 }
@@ -901,6 +1425,22 @@ impl WorkspaceService {
             .flatten()
     }
 
+    /// (root, env) of a space, for a main-owned shell spawn.
+    pub(crate) fn space_root_env(
+        &self,
+        space_id: &str,
+    ) -> Option<(Option<String>, WorkspaceEnv)> {
+        self.with_session(|s| {
+            Ok(s.model
+                .spaces()
+                .iter()
+                .find(|space| space.meta.id == space_id)
+                .map(|space| (space.meta.root.clone(), space.meta.env.clone())))
+        })
+        .ok()
+        .flatten()
+    }
+
     pub(crate) fn leaf_session_space_id(&self, pty_id: u32) -> Option<String> {
         self.with_session(|s| {
             for space in s.model.spaces() {
@@ -937,6 +1477,49 @@ pub(crate) fn mark_session_ending() {
 fn parse_stamp(error: &str) -> Option<Stamp> {
     let start = error.find('{')?;
     serde_json::from_str(&error[start..]).ok()
+}
+
+fn collect_remote_panes(
+    node: &terax_state::workspace::PaneNode,
+    active_leaf: u32,
+    tab_cwd: &Option<String>,
+    space_root: &Option<String>,
+    out: &mut Vec<(bool, Option<String>, RemotePane)>,
+) {
+    match node {
+        terax_state::workspace::PaneNode::Leaf {
+            id,
+            cwd,
+            pane_id,
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } => {
+            let _ = pane_id;
+            let has_target = host_id.is_some()
+                && session_id.is_some()
+                && pty_instance.is_some()
+                && pty_id.is_some();
+            let live_pty = if has_target { *pty_id } else { None };
+            let leaf_cwd = cwd
+                .clone()
+                .or_else(|| tab_cwd.clone())
+                .or_else(|| space_root.clone());
+            let pane = RemotePane {
+                leaf_id: *id,
+                pty_id: live_pty,
+                active: *id == active_leaf,
+            };
+            out.push((*id == active_leaf, leaf_cwd, pane));
+        }
+        terax_state::workspace::PaneNode::Split { children, .. } => {
+            for child in children {
+                collect_remote_panes(child, active_leaf, tab_cwd, space_root, out);
+            }
+        }
+    }
 }
 
 fn collect_pane_projections(

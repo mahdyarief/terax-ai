@@ -1,5 +1,17 @@
-import { createSignal, onCleanup, type Accessor } from "solid-js";
-import { documentQuery, newDocumentNonce } from "./api";
+import {
+  commands,
+  renderedWorkspaceStamp,
+  type Stamp,
+  type WorkspaceCommand_Deserialize,
+} from "@/core/commands";
+import type { RemoteContext } from "@/core/remoteWorkspace";
+import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  documentQuery,
+  newDocumentNonce,
+  RemoteError,
+  requestTabAction,
+} from "./api";
 
 export type RemotePane = {
   leafId: number;
@@ -24,7 +36,52 @@ export type RemoteTab = {
 
 export type TabSnapshot = { version: number; tabs: RemoteTab[] };
 
-export type TabsStatus = "connecting" | "live" | "reconnecting" | "revoked" | "denied";
+/** Both shapes: api.ts `RemoteError` (status+code) and plain wire object `{code,version}` from runtime/internals.ts. */
+export function isStaleRevisionError(error: unknown): boolean {
+  if (error instanceof RemoteError)
+    return error.status === 409 && error.code === "stale_revision";
+  if (error && typeof error === "object") {
+    const e = error as { code?: unknown; status?: unknown };
+    if (e.code === "stale_revision")
+      return e.status === undefined || e.status === 409;
+  }
+  return false;
+}
+export function isConflictError(error: unknown): boolean {
+  if (error instanceof RemoteError) return error.status === 409;
+  if (error && typeof error === "object") {
+    const e = error as { code?: unknown; status?: unknown };
+    return e.status === 409 || e.code === "stale_revision";
+  }
+  return false;
+}
+
+export type TabsStatus =
+  | "connecting"
+  | "live"
+  | "reconnecting"
+  | "unassigned"
+  | "revoked"
+  | "denied";
+
+export type TabsSnapshotController = {
+  snapshot: Accessor<TabSnapshot | null>;
+  status: Accessor<TabsStatus>;
+  nonce: Accessor<string>;
+  /** Reconnect within the same document/epoch, keeping the nonce. */
+  refresh: () => void;
+  /** Explicit retry after epoch change/unassigned: fresh nonce/session. */
+  retry: () => void;
+};
+
+export type TabsSnapshotOptions = {
+  /** App pages bind their session; the monitor omits it. */
+  session?: string;
+  /** Supplied document nonce; minted fresh when absent. */
+  documentNonce?: string;
+};
+
+/** Last delivered snapshot version, or null before the first frame. */
 
 /** A safe-integer snapshot version, or null for malformed frames. */
 export function parseSnapshot(data: string): TabSnapshot | null {
@@ -43,83 +100,164 @@ export function parseSnapshot(data: string): TabSnapshot | null {
   }
 }
 
+const MAX_EXPIRED_REOPENS = 2;
+
+/** Bounded stale-revision recovery: 1 initial attempt + this many retries. */
+export const MAX_STALE_RETRIES = 3;
+const STALE_RETRY_WAIT_MS = 3000;
+
 /**
  * The registry's whole snapshot over SSE, as Solid signals.
  * A fresh document nonce binds this page's stream; the nonce is resent
  * on mutations (see api.ts). Hidden tabs give the connection back.
  * A closed stream is probed once against /api/me: 401 surfaces as
  * `revoked` (caller clears state and returns to pairing); an
- * authenticated session whose stream is denied (403 / empty scope)
- * surfaces as stable `denied` — no reload, no reconnect loop.
+ * authenticated session with `assigned: false` surfaces as stable
+ * `unassigned`; an authenticated session whose stream expired (410)
+ * reopens a bounded number of times with a fresh nonce; any other
+ * authenticated denial is stable `denied` — no reload, no reconnect loop.
  */
-export function createTabsSnapshot(): {
-  snapshot: Accessor<TabSnapshot | null>;
-  status: Accessor<TabsStatus>;
-  nonce: Accessor<string>;
-  refresh: () => void;
-} {
+export function createTabsSnapshot(
+  options: TabsSnapshotOptions = {},
+): TabsSnapshotController {
   const [snapshot, setSnapshot] = createSignal<TabSnapshot | null>(null);
   const [status, setStatus] = createSignal<TabsStatus>("connecting");
-  const [nonce] = createSignal(newDocumentNonce());
+  // Keep the current value in a plain variable too: a fresh nonce must be
+  // used by the very next connect() call, before a reactive write settles.
+  let currentNonce = options.documentNonce ?? newDocumentNonce();
+  const [nonce, setNonce] = createSignal(currentNonce);
+  const session = options.session;
   let source: EventSource | null = null;
   let generation = 0;
   let probingGeneration = -1;
+  let expiredReopens = 0;
+
+  function closeSource() {
+    source?.close();
+    source = null;
+  }
 
   function connect(gen: number) {
-    const next = new EventSource(`/api/tabs${documentQuery(nonce())}`, {
-      withCredentials: true,
-    });
+    const next = new EventSource(
+      `/api/tabs${documentQuery(currentNonce, session)}`,
+      { withCredentials: true },
+    );
     source = next;
     next.addEventListener("tabs", (event) => {
       if (gen !== generation) return;
       const parsed = parseSnapshot((event as MessageEvent<string>).data);
       if (!parsed) return;
+      expiredReopens = 0;
       setSnapshot(parsed);
       setStatus("live");
     });
     next.addEventListener("open", () => {
       if (gen === generation) setStatus("live");
     });
+    next.addEventListener("access", (event) => {
+      if (gen !== generation) return;
+      let code = "";
+      try {
+        const parsed = JSON.parse(
+          (event as MessageEvent<string>).data ?? "{}",
+        ) as { code?: unknown };
+        code = typeof parsed.code === "string" ? parsed.code : "";
+      } catch {
+        code = "";
+      }
+      setSnapshot(null);
+      closeSource();
+      generation += 1;
+      const nextGen = generation;
+      if (code === "unauthenticated") {
+        setStatus("revoked");
+        return;
+      }
+      // grant_changed: probe once for the current grant state.
+      probe(nextGen);
+    });
     next.addEventListener("error", () => {
       if (gen !== generation) return;
       if (next.readyState === (EventSource.CLOSED ?? 2)) {
         // Server refused the stream. Probe the session once: 401 means
-        // unpaired/revoked; any authenticated (or unknown) result is a
-        // stable denial — authenticated 403 with an empty scope must
-        // never reload/reconnect in a loop.
+        // unpaired/revoked; assigned=false means owner guidance; anything
+        // else is a stable denial — never reload/reconnect in a loop.
         setSnapshot(null);
-        if (probingGeneration === gen) return;
-        probingGeneration = gen;
-        setStatus("reconnecting");
-        void fetch("/api/me", { credentials: "same-origin" })
-          .then((response) => {
-            if (gen !== generation) return;
-            setStatus(response.status === 401 ? "revoked" : "denied");
-          })
-          .catch(() => {
-            if (gen === generation) setStatus("denied");
-          });
+        probe(gen);
       } else {
         setStatus("reconnecting");
       }
     });
   }
 
+  function reopenWithFreshNonce() {
+    generation += 1;
+    const gen = generation;
+    closeSource();
+    setSnapshot(null);
+    currentNonce = newDocumentNonce();
+    setNonce(currentNonce);
+    setStatus("connecting");
+    if (document.visibilityState !== "hidden") connect(gen);
+  }
+
+  function probe(gen: number) {
+    if (probingGeneration === gen) return;
+    probingGeneration = gen;
+    setStatus("reconnecting");
+    void fetch("/api/me", { credentials: "same-origin" })
+      .then(async (response) => {
+        if (gen !== generation) return;
+        if (response.status === 401)
+          return void (setSnapshot(null), setStatus("revoked"));
+        let body: { assigned?: unknown } | null = null;
+        try {
+          body =
+            typeof response.json === "function" ? await response.json() : null;
+        } catch {
+          body = null;
+        }
+        if (gen !== generation) return;
+        if (body?.assigned === false)
+          return void (setSnapshot(null), setStatus("unassigned"));
+        if (body?.assigned === true && expiredReopens < MAX_EXPIRED_REOPENS) {
+          expiredReopens += 1;
+          reopenWithFreshNonce();
+          return;
+        }
+        setSnapshot(null);
+        setStatus("denied");
+      })
+      .catch(() => {
+        if (gen === generation) setStatus("denied");
+      });
+  }
+
   function refresh(): void {
     generation += 1;
-    source?.close();
-    source = null;
+    const gen = generation;
+    closeSource();
     setSnapshot(null);
     setStatus("connecting");
-    if (document.visibilityState !== "hidden") connect(generation);
+    if (document.visibilityState !== "hidden") connect(gen);
+  }
+
+  function retry(): void {
+    expiredReopens = 0;
+    probingGeneration = -1;
+    reopenWithFreshNonce();
   }
 
   const onVisibility = () => {
     if (document.visibilityState === "hidden") {
       generation += 1;
-      source?.close();
-      source = null;
-    } else if (!source && status() !== "denied" && status() !== "revoked") {
+      closeSource();
+    } else if (
+      !source &&
+      status() !== "denied" &&
+      status() !== "revoked" &&
+      status() !== "unassigned"
+    ) {
       generation += 1;
       connect(generation);
     }
@@ -130,11 +268,10 @@ export function createTabsSnapshot(): {
   onCleanup(() => {
     generation += 1;
     document.removeEventListener("visibilitychange", onVisibility);
-    source?.close();
-    source = null;
+    closeSource();
   });
 
-  return { snapshot, status, nonce, refresh };
+  return { snapshot, status, nonce, refresh, retry };
 }
 
 export function panes(tab: RemoteTab): RemotePane[] {
@@ -144,4 +281,194 @@ export function panes(tab: RemoteTab): RemotePane[] {
 export function activePane(tab: RemoteTab): RemotePane | null {
   const list = panes(tab);
   return list.find((pane) => pane.active) ?? list[0] ?? null;
+}
+
+/** True when the tabs SSE snapshot shows a PTY target for `tabId`. */
+export function hasPtyInSnapshot(
+  tabs: Pick<TabsSnapshotController, "snapshot">,
+  tabId: number,
+): boolean {
+  const entry = tabs
+    .snapshot()
+    ?.tabs.find((candidate) => candidate.id === tabId);
+  return (entry?.panes ?? []).some((pane) => pane.ptyId !== null);
+}
+
+/**
+ * Remote tab mutations go through POST /api/tabs bound to the last delivered
+ * snapshot version; a returned tabId selects the tab once the scoped space
+ * view delivers it.
+ */
+export function createRemoteTabActions(
+  tabs: TabsSnapshotController,
+  context: RemoteContext,
+  spaceId: () => string | undefined,
+  tabIds: () => readonly number[],
+  reportError: (error: unknown) => void,
+  version: () => number | null = () => tabs.snapshot()?.version ?? null,
+  /** The live workspace stamp, read at dispatch; null before first publish. */
+  stamp: () => Stamp | null = () => renderedWorkspaceStamp(),
+  /**
+   * Whether a tab id currently has a PTY target in the rendered workspace
+   * snapshot. Optional because App.tsx already wires the workspace view
+   * elsewhere; when absent, terminal focus uses a bounded timeout on the
+   * tabs snapshot (`ptyId` there) instead of the workspace projection.
+   */
+  /** Defaults to the tabs snapshot (`ptyId` there); injectable for tests. */
+  hasPty: (tabId: number) => boolean = (tabId) => hasPtyInSnapshot(tabs, tabId),
+) {
+  const [pending, setPending] = createSignal<number | null>(null);
+  const pendingMode = { current: null as "terminal" | "blocks" | null };
+  createEffect(
+    () => [pending(), tabIds(), tabs.snapshot()] as const,
+    ([id, ids]) => {
+      if (id === null || !ids.includes(id)) return;
+      if (pendingMode.current === "terminal" && !hasPty(id)) return;
+      setPending(null);
+      pendingMode.current = null;
+      workspaceAction({ kind: "focusTab", tabId: id });
+    },
+  );
+  // Bounded fallback: a terminal tab whose PTY never arrives still focuses
+  // (best effort) instead of leaving the pending focus dangling forever.
+  createEffect(
+    () => pending(),
+    (id) => {
+      if (id === null || pendingMode.current !== "terminal") return;
+      const timer = setTimeout(() => {
+        if (pending() !== id) return;
+        setPending(null);
+        pendingMode.current = null;
+        workspaceAction({ kind: "focusTab", tabId: id });
+      }, STALE_RETRY_WAIT_MS);
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
+  // Wait until a refreshed snapshot delivers a version newer than the one
+  // that just went stale, so the retry carries the latest stamp.
+  function waitFreshVersion(stale: number | null): Promise<number | null> {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + STALE_RETRY_WAIT_MS;
+      const poll = () => {
+        const current = version();
+        if (current !== null && current !== stale) return resolve(current);
+        if (Date.now() >= deadline) return resolve(current);
+        setTimeout(poll, 25);
+      };
+      poll();
+    });
+  }
+  function markPending(tabId: number | null, mode: "terminal" | "blocks") {
+    if (tabId === null) return;
+    pendingMode.current = mode;
+    setPending(tabId);
+  }
+  function action(
+    payload: Parameters<typeof requestTabAction>[0],
+    select = false,
+  ) {
+    const id = spaceId();
+    if (!id) return;
+    const body = { ...payload, spaceId: id };
+    const mode = payload.action === "new" ? payload.mode : "blocks";
+    // Always stamp with the latest delivered snapshot version at dispatch.
+    let base = version();
+    void requestTabAction(body, base, tabs.nonce(), context.session.id)
+      .then((tabId) => {
+        if (tabId !== null && select) markPending(tabId, mode);
+      })
+      .catch(async (error: unknown) => {
+        // Bounded multi-revision recovery: the backend may publish several
+        // successive revisions (e.g. open_tab then PTY attach), so retry
+        // up to MAX_STALE_RETRIES times, each with a strictly newer version.
+        for (let attempt = 0; attempt < MAX_STALE_RETRIES; attempt += 1) {
+          if (!isConflictError(error)) break;
+          tabs.refresh();
+          const fresh = await waitFreshVersion(base);
+          if (fresh === null || fresh === base) break;
+          base = fresh;
+          try {
+            const tabId = await requestTabAction(
+              body,
+              base,
+              tabs.nonce(),
+              context.session.id,
+            );
+            if (tabId !== null && select) markPending(tabId, mode);
+            return;
+          } catch (retryError) {
+            error = retryError;
+          }
+        }
+        reportError(error);
+      });
+  }
+  // Wait for the next workspace revision, so a stale command retries against
+  // a stamp the host has already published.
+  function waitFreshStamp(stale: Stamp | null): Promise<Stamp | null> {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + STALE_RETRY_WAIT_MS;
+      const poll = () => {
+        const current = stamp();
+        if (
+          current &&
+          (!stale ||
+            current.rev !== stale.rev ||
+            current.bootId !== stale.bootId)
+        )
+          return resolve(current);
+        if (Date.now() >= deadline) return resolve(current);
+        setTimeout(poll, 25);
+      };
+      poll();
+    });
+  }
+  function workspaceAction(
+    command: WorkspaceCommand_Deserialize,
+    attempt = 0,
+  ): void {
+    const base = stamp();
+    if (!base) {
+      reportError(new Error("workspace stamp is not available yet"));
+      return;
+    }
+    void commands
+      .workspaceCommand(command, base)
+      .catch(async (error: unknown) => {
+        // Bounded multi-revision recovery: new terminal tabs publish two
+        // successive revs (open_tab, then PTY attach), so a single retry
+        // still races. Retry up to MAX_STALE_RETRIES times (4 attempts max),
+        // each waiting for a strictly newer rendered stamp.
+        if (attempt < MAX_STALE_RETRIES && isStaleRevisionError(error)) {
+          const fresh = await waitFreshStamp(base);
+          if (
+            fresh &&
+            (fresh.rev !== base.rev || fresh.bootId !== base.bootId)
+          ) {
+            workspaceAction(command, attempt + 1);
+            return;
+          }
+        }
+        reportError(error);
+      });
+  }
+  return {
+    focusTab(tabId: number) {
+      workspaceAction({ kind: "focusTab", tabId });
+    },
+    switchSpace(spaceId: string) {
+      workspaceAction({ kind: "switchSpace", spaceId });
+    },
+    newTab(mode: "terminal" | "blocks") {
+      action({ action: "new", spaceId: spaceId() ?? "", mode }, true);
+    },
+    closeTab(tabId: number) {
+      action({
+        action: "close",
+        window: "main",
+        spaceId: spaceId() ?? "",
+        tabId,
+      });
+    },
+  };
 }

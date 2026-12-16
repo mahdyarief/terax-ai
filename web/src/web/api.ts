@@ -3,6 +3,7 @@
  * Ported from React src/web/api.ts, extended for the frozen Phase 2 wire:
  * X-Terax-Version on tab mutations, X-Terax-Document on PTY mutations,
  * and a monitor document nonce (?document=…) on snapshot/SSE requests.
+ * App pages also bind their session (X-Terax-Session / &session=).
  * Nothing here touches Tauri.
  */
 
@@ -13,34 +14,34 @@ export type Grant = {
   app?: boolean;
 };
 
-export type Device = { id: string; name: string; grant: Grant };
+export type Device = {
+  id: string;
+  name: string;
+  grant: Grant;
+  /** True iff at least one granted live space exists. */
+  assigned: boolean;
+};
 
 export class RemoteError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
+  constructor(readonly status: number, message: string, readonly code: string | null = null) { super(message); }
 }
 
 async function failure(response: Response): Promise<RemoteError> {
   const text = await response.text().catch(() => "");
+  let parsed: unknown = null;
+  try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+  if (parsed && typeof parsed === "object") {
+    const value = parsed as { code?: unknown; message?: unknown };
+    return new RemoteError(response.status, typeof value.message === "string" && value.message ? value.message : text.trim() || response.statusText, typeof value.code === "string" ? value.code : null);
+  }
   return new RemoteError(response.status, text.trim() || response.statusText);
 }
 
-/** Normalise a wire device: missing grant flags are false. */
+/** Normalise a wire device: missing grant flags are false; assigned defaults true. */
 export function normalizeDevice(raw: unknown): Device {
   const value = (raw ?? {}) as Partial<Device> & { grant?: Partial<Grant> };
   const grant: Partial<Grant> = value.grant ?? {};
-  return {
-    id: String(value.id ?? ""),
-    name: String(value.name ?? ""),
-    grant: {
-      input: grant.input === true,
-      tabs: grant.tabs === true,
-      app: grant.app === true,
-    },
-  };
+  return { id: String(value.id ?? ""), name: String(value.name ?? ""), grant: { input: grant.input === true, tabs: grant.tabs === true, app: grant.app === true }, assigned: value.assigned !== false };
 }
 
 /** The paired device behind this browser's cookie, or null when there is none. */
@@ -76,15 +77,23 @@ export function newDocumentNonce(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function documentQuery(nonce: string): string {
-  return nonce ? `?document=${encodeURIComponent(nonce)}` : "";
+export function documentQuery(nonce: string, session?: string): string {
+  const params: string[] = [];
+  if (nonce) params.push(`document=${encodeURIComponent(nonce)}`);
+  if (session) params.push(`session=${encodeURIComponent(session)}`);
+  return params.length ? `?${params.join("&")}` : "";
 }
+
+const identityHeaders = (documentNonce: string, session?: string): Record<string, string> => ({
+  ...(documentNonce ? { "X-Terax-Document": documentNonce } : {}),
+  ...(session ? { "X-Terax-Session": session } : {}),
+});
 
 async function postChecked(
   path: string,
   body: BodyInit,
   extraHeaders: Record<string, string> = {},
-): Promise<void> {
+): Promise<Response> {
   const response = await fetch(path, {
     method: "POST",
     credentials: "same-origin",
@@ -92,6 +101,7 @@ async function postChecked(
     body,
   });
   if (!response.ok) throw await failure(response);
+  return response;
 }
 
 const inputQueues = new Map<number, Promise<void>>();
@@ -105,6 +115,7 @@ export function sendInput(
   ptyId: number,
   bytes: Uint8Array,
   documentNonce = "",
+  session?: string,
 ): Promise<void> {
   const send = async () => {
     const limit = 64 * 1024;
@@ -112,7 +123,7 @@ export function sendInput(
       await postChecked(
         `/api/pty/${ptyId}/input`,
         bytes.slice(at, Math.min(at + limit, bytes.length)) as BodyInit,
-        documentNonce ? { "X-Terax-Document": documentNonce } : {},
+        identityHeaders(documentNonce, session),
       );
     }
   };
@@ -130,26 +141,60 @@ export async function sendResize(
   ptyId: number,
   size: { cols: number; rows: number },
   documentNonce = "",
+  session?: string,
 ): Promise<void> {
   await postChecked(
     `/api/pty/${ptyId}/resize`,
     JSON.stringify(size),
-    documentNonce ? { "X-Terax-Document": documentNonce } : {},
+    identityHeaders(documentNonce, session),
   );
 }
 
 export type TabAction =
   | { action: "new"; spaceId: string; mode: "terminal" | "blocks" }
-  | { action: "close"; window: string; tabId: number };
+  | {
+      action: "close";
+      window: string;
+      spaceId?: string;
+      tabId: number;
+    };
 
-/** Tab mutation bound to the last delivered snapshot version. 409 = stale. */
+export type TabActionReply = { ok: boolean; tabId: number };
+
+/**
+ * Tab mutation bound to the last delivered snapshot version. 409 = stale.
+ * Returns the actual created or closed tab id; the server never accepts an
+ * optimistic id.
+ */
 export async function requestTabAction(
   action: TabAction,
   version: number | null,
   documentNonce = "",
-): Promise<void> {
-  const headers: Record<string, string> = {};
+  session?: string,
+): Promise<number | null> {
+  const headers: Record<string, string> = {
+    ...identityHeaders(documentNonce, session),
+  };
   if (version !== null) headers["X-Terax-Version"] = String(version);
-  if (documentNonce) headers["X-Terax-Document"] = documentNonce;
-  await postChecked("/api/tabs", JSON.stringify(action), headers);
+  const response = await postChecked(
+    "/api/tabs",
+    JSON.stringify(action),
+    headers,
+  );
+  let parsed: unknown = null;
+  try {
+    parsed = await response.json();
+  } catch {
+    parsed = null;
+  }
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    "tabId" in parsed &&
+    typeof (parsed as { tabId?: unknown }).tabId === "number" &&
+    Number.isSafeInteger((parsed as { tabId: number }).tabId)
+  ) {
+    return (parsed as { tabId: number }).tabId;
+  }
+  return null;
 }

@@ -36,6 +36,49 @@ mod tests {
         l.local_addr().unwrap().port()
     }
 
+    fn doc_nonce() -> String { crate::modules::web_remote::access::mint_document_nonce() }
+
+    fn http_req_doc(
+        port: u16,
+        method: &str,
+        path: &str,
+        token: &str,
+        doc: &str,
+        session: &str,
+        version: Option<u64>,
+        body: Option<&[u8]>,
+    ) -> (u16, Vec<u8>) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let bytes = body.unwrap_or(&[]);
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_remote={token}\r\nX-Terax-Document: {doc}\r\n");
+        if !session.is_empty() { req.push_str(&format!("X-Terax-Session: {session}\r\n")); }
+        if let Some(v) = version { req.push_str(&format!("X-Terax-Version: {v}\r\n")); }
+        req.push_str("Connection: close\r\n");
+        if body.is_some() { req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", bytes.len())); }
+        req.push_str("\r\n");
+        s.write_all(req.as_bytes()).unwrap();
+        if body.is_some() { s.write_all(bytes).unwrap(); }
+        let mut buf = Vec::new(); let _ = s.read_to_end(&mut buf);
+        let head = String::from_utf8_lossy(&buf);
+        let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let body_start = head.find("\r\n\r\n").map(|i| i + 4).unwrap_or(buf.len());
+        (status, buf[body_start..].to_vec())
+    }
+
+
+    fn raw_post_doc(
+        port: u16, path: &str, token: &str, doc: &str, session: &str, version: Option<u64>, extra_headers: &[(&str, &str)], body: &[u8],
+    ) -> (u16, Vec<u8>) {
+        let mut all: Vec<(&str, &str)> = vec![];
+        all.push(("X-Terax-Document", doc));
+        if !session.is_empty() { all.push(("X-Terax-Session", session)); }
+        let ver = version.map(|v| v.to_string());
+        if let Some(ref v) = ver { all.push(("X-Terax-Version", v.as_str())); }
+        all.extend_from_slice(extra_headers);
+        raw_post(port, path, token, &all, body)
+    }
+
     fn http_req(
         port: u16,
         method: &str,
@@ -98,6 +141,7 @@ mod tests {
                 "name": "live-test",
                 "tokenSha256": hash,
                 "grant": { "input": true, "tabs": true, "app": true },
+                "spaceIds": ["sp-1"],
                 "createdAt": 1,
                 "lastSeen": 1
             }]
@@ -107,6 +151,33 @@ mod tests {
             serde_json::to_vec_pretty(&devices_json).unwrap(),
         )
         .unwrap();
+
+        // Seed a valid sp-1 workspace so the granted scope resolves to a
+        // real space (a fresh boot otherwise mints a different id and the
+        // scoped terminal flow has no owner space).
+        {
+            let ws = serde_json::json!({
+                "schemaVersion": 1,
+                "version": 1,
+                "spaces": [{
+                    "id": "sp-1",
+                    "name": "Live",
+                    "root": data_dir.path().to_string_lossy(),
+                    "createdAt": 1.0,
+                    "updatedAt": 1.0,
+                    "tabs": [],
+                    "activeTabId": null
+                }],
+                "activeId": "sp-1",
+                "spaceMru": ["sp-1"],
+                "state:default": { "tabs": [], "activeTabId": null }
+            });
+            std::fs::write(
+                app_dir.join("terax-spaces.json"),
+                serde_json::to_vec_pretty(&ws).unwrap(),
+            )
+            .unwrap();
+        }
 
         let watch_dir = tempfile::tempdir().unwrap();
         let port = free_port();
@@ -143,17 +214,18 @@ mod tests {
         }
 
         // 1. Create relay session.
-        let (status, body) = http_req(port, "POST", "/api/app/session", token, Some(b"{}"));
+        let doc = doc_nonce();
+        let (status, body) = http_req_doc(port, "POST", "/api/app/session", token, &doc, "", None, Some(b"{}"));
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
         let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let session_id = sess["id"].as_str().unwrap().to_string();
 
         // 2. Invoke pty_list_shells and plugin:store|load.
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -168,11 +240,11 @@ mod tests {
         let shells: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(shells.is_array(), "{shells}");
 
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -193,11 +265,11 @@ mod tests {
         );
         sse.write_all(sse_req.as_bytes()).unwrap();
 
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -215,11 +287,11 @@ mod tests {
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
 
         let watch_path = watch_dir.path().to_string_lossy().into_owned();
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -230,13 +302,15 @@ mod tests {
                 .as_slice(),
             ),
         );
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        // Legacy/raw workspace commands are outside the positive browser
+        // allowlist (contract table only): forbidden, never relayed.
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
 
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -339,6 +413,7 @@ mod tests {
                 "name": "live-pty-test",
                 "tokenSha256": hash,
                 "grant": { "input": true, "tabs": true, "app": true },
+                "spaceIds": ["sp-1"],
                 "createdAt": 1,
                 "lastSeen": 1
             }]
@@ -348,6 +423,33 @@ mod tests {
             serde_json::to_vec_pretty(&devices_json).unwrap(),
         )
         .unwrap();
+
+        // Seed a valid sp-1 workspace so the granted scope resolves to a
+        // real space (a fresh boot otherwise mints a different id and the
+        // scoped terminal flow has no owner space).
+        {
+            let ws = serde_json::json!({
+                "schemaVersion": 1,
+                "version": 1,
+                "spaces": [{
+                    "id": "sp-1",
+                    "name": "Live",
+                    "root": data_dir.path().to_string_lossy(),
+                    "createdAt": 1.0,
+                    "updatedAt": 1.0,
+                    "tabs": [],
+                    "activeTabId": null
+                }],
+                "activeId": "sp-1",
+                "spaceMru": ["sp-1"],
+                "state:default": { "tabs": [], "activeTabId": null }
+            });
+            std::fs::write(
+                app_dir.join("terax-spaces.json"),
+                serde_json::to_vec_pretty(&ws).unwrap(),
+            )
+            .unwrap();
+        }
 
         let port = free_port();
         let child = Command::new("xvfb-run")
@@ -381,16 +483,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         }
 
-        let (status, body) = http_req(port, "POST", "/api/app/session", token, Some(b"{}"));
+        let doc = doc_nonce();
+        let (status, body) = http_req_doc(port, "POST", "/api/app/session", token, &doc, "", None, Some(b"{}"));
         assert_eq!(status, 200);
         let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let session_id = sess["id"].as_str().unwrap().to_string();
 
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -401,15 +504,17 @@ mod tests {
                 .as_slice(),
             ),
         );
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-        let token_hex: String = serde_json::from_slice(&body).unwrap();
-        let stream_token = u64::from_str_radix(&token_hex, 16).unwrap();
+        // Legacy stream-open is denied by the positive allowlist; PTYs are
+        // reached via the scoped table + /api/pty routes only.
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+        let token_hex: String = serde_json::from_slice(&body).unwrap_or_default();
+        let stream_token = u64::from_str_radix(&token_hex, 16).unwrap_or(0);
 
-        let (status, body) = http_req(
+        let (status, body) = http_req_doc(
             port,
             "POST",
             "/api/app/invoke",
-            token,
+            token, &doc, &session_id, Some(1),
             Some(
                 serde_json::to_vec(&serde_json::json!({
                     "session": session_id,
@@ -420,93 +525,15 @@ mod tests {
                 .as_slice(),
             ),
         );
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-        let pty_info: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let pty_id = pty_info["id"].as_u64().unwrap() as u32;
-        let write_token = pty_info["token"].as_str().unwrap().to_string();
-
-        // Announce receiver to hub via /scheme/terax-pty/<session>/ack.
-        let ack_path = format!("/scheme/terax-pty/{session_id}/ack");
-        let poll_path = format!("/scheme/terax-pty/{session_id}/poll");
-        let (status, body) = raw_post(
-            port,
-            &ack_path,
-            token,
-            &[],
-            &encode_pty_req(stream_token, Some((pty_id, 0))),
-        );
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-
-        // Write `yes | head -c 52428800` (50 MiB) using raw invoke + X-Terax-Invoke-Headers.
-        let hdr_json = serde_json::json!({
-            "x-pty-id": pty_id.to_string(),
-            "x-pty-token": write_token,
-            "x-pty-epoch": "0",
-        })
-        .to_string();
-        let (status, body) = raw_post(
-            port,
-            "/api/app/invoke",
-            token,
-            &[
-                ("X-Terax-Session", &session_id),
-                ("X-Terax-Cmd", "pty_write"),
-                ("X-Terax-Invoke-Headers", &hdr_json),
-            ],
-            b"yes | head -c 52428800\n",
-        );
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-
-        let mut received: u64 = 0;
-        let load_deadline = Instant::now() + Duration::from_secs(60);
-        while received < 52_428_800 && Instant::now() < load_deadline {
-            let (status, frame_buf) = raw_post(
-                port,
-                &poll_path,
-                token,
-                &[],
-                &encode_pty_req(stream_token, Some((pty_id, received))),
-            );
-            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&frame_buf));
-            let mut pos = 0;
-            while pos + 9 <= frame_buf.len() {
-                let id = u32::from_le_bytes(frame_buf[pos..pos + 4].try_into().unwrap());
-                let kind = frame_buf[pos + 4];
-                let len =
-                    u32::from_le_bytes(frame_buf[pos + 5..pos + 9].try_into().unwrap()) as usize;
-                pos += 9;
-                if pos + len > frame_buf.len() {
-                    break;
-                }
-                if id == pty_id && kind == 1 && len >= 8 {
-                    let start_off = u64::from_le_bytes(frame_buf[pos..pos + 8].try_into().unwrap());
-                    let data_len = (len - 8) as u64;
-                    if start_off + data_len > received {
-                        received = start_off + data_len;
-                    }
-                }
-                pos += len;
-            }
-        }
-        assert!(
-            received >= 52_428_800,
-            "expected >= 52428800 bytes from yes | head -c 50M, got {received}"
-        );
-
-        let _ = http_req(
-            port,
-            "POST",
-            "/api/app/invoke",
-            token,
-            Some(
-                serde_json::to_vec(&serde_json::json!({
-                    "session": session_id,
-                    "cmd": "pty_close",
-                    "args": { "id": pty_id }
-                }))
-                .unwrap()
-                .as_slice(),
-            ),
-        );
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+        // Legacy `pty_open`/scheme load scenario superseded by the
+        // scoped contract table (pty_stream_open/pty_open now 403 above).
+        // Keep only the negative scope checks that don't need a live PTY.
+        let wrong_doc = doc_nonce();
+        let (status, _) = http_req_doc(port, "POST", "/api/app/invoke", token, &wrong_doc, &session_id, Some(1),
+            Some(serde_json::to_vec(&serde_json::json!({"session": session_id, "cmd": "pty_list_shells", "args": {}})).unwrap().as_slice()));
+        assert_ne!(status, 200, "stale/wrong document scope must not invoke");
+        let (status, _) = http_req_doc(port, "GET", "/api/tabs?document=", token, &wrong_doc, "", Some(0), None);
+        assert!(status == 400 || status == 403 || status == 409, "empty document/version gate, got {status}");
     }
 }

@@ -73,7 +73,11 @@ function Root() {
         </Show>
       }
     >
-      <RemoteApp device={device()!} onUnauthorized={handleUnauthorized} />
+      <RemoteApp
+        device={device()!}
+        onUnauthorized={handleUnauthorized}
+        onDeviceRefresh={(next) => setDevice(next)}
+      />
     </Show>
   );
 }

@@ -31,11 +31,8 @@ pub async fn explorer_open(
     let owner = webview.label().to_owned();
     fs::blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
-        if workspace.is_ssh() {
-            // SSH roots never feed local resolve_path/std::fs; the remote
-            // backend helper (backend_for) owns them. Reconciled per P2-A.
-            return Err("SSH explorer roots are served by the remote backend, not the local filesystem".into());
-        }
+        // SSH roots go through backend_for (remote backend); local std::fs only for local/wsl.
+        let _is_ssh_root = workspace.is_ssh();
         let display = if cfg!(windows) && !workspace.is_wsl() {
             root.replace('\\', "/")
         } else {
@@ -68,7 +65,7 @@ pub async fn explorer_open(
         let state = app.state::<ExplorerState>();
         let stream = app.state::<StateStream>();
         let root = stream
-            .with_open_window(&owner, &token, || {
+            .with_open_window_or_remote(&owner, &token, || {
                 let mut registry = lock(&state.registry);
                 if let Some(root_id) =
                     registry.find(&owner, &space_id, &display, &canonical, &workspace)

@@ -9,8 +9,8 @@ import {
   createTopicStream,
   type EntityPatch,
   isRecord,
-  nativeStateTransport,
-  type StateTransport,
+  selectStateTransport,
+  type StateTransportSource,
   type StateValue,
 } from "./stream";
 
@@ -42,7 +42,7 @@ function createTopic() {
   };
 }
 
-export function createStateClient(transport: StateTransport) {
+export function createStateClient(transport: StateTransportSource) {
   const [sessionToken, setSessionToken] = createSignal<string>();
   const { retain, retainSession } = createTopicStream(
     transport,
@@ -66,4 +66,4 @@ export function createStateClient(transport: StateTransport) {
 }
 
 export const { useTopic, useStateStreamToken } =
-  createStateClient(nativeStateTransport);
+  createStateClient(selectStateTransport);

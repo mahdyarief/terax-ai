@@ -36,6 +36,8 @@ default = ["native-vt"]
 # the bench-only commands in modules/bench.rs and refuses to run under the product identifier.
 bench = ["native-vt"]
 native-vt = ["dep:terax-vt"]
+# Live integration tests for the web remote app (needs a running app).
+web-remote-live-tests = []
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary

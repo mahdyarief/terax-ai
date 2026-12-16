@@ -4,12 +4,18 @@ import {
   type TerminalFontMetrics,
 } from "@/features/terminal/ghostty/gpu/terminalVisuals";
 import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
+import type { Tab_Serialize } from "@/core/commands";
+import type { RemoteContext } from "@/core/remoteWorkspace";
+import { subscribeRemoteContext } from "@/core/remoteWorkspace";
+import type { RemoteTab } from "@/web/tabs";
 import { WebGlCellRenderer, type WebGlRendererProfile } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
 import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
 import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import {
   createEffect,
+  createMemo,
   createSignal,
+  Loading,
   onCleanup,
   Show,
 } from "solid-js";
@@ -80,6 +86,8 @@ export function RemoteTerminal(props: {
   typing?: boolean;
   canResize?: boolean;
   documentNonce?: string;
+  /** App pages bind their session on HTTP and SSE; the monitor omits it. */
+  session?: string;
 }) {
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
   const [status, setStatus] = createSignal<Status>("loading");
@@ -105,7 +113,7 @@ export function RemoteTerminal(props: {
   } | null>(null);
 
   let viewport: HTMLDivElement | undefined;
-  let host: HTMLDivElement | undefined;
+  const [hostEl, setHostEl] = createSignal<HTMLDivElement | null>(null);
   let modelRef: AdaptedGhosttyTerminalModel | null = null;
   let scale = 1;
   let cellWidth = 0;
@@ -177,7 +185,12 @@ export function RemoteTerminal(props: {
         beforeFit = { ptyId: props.ptyId, size: { cols: model.cols, rows: model.rows } };
       }
       lastSent = next;
-      void sendResize(props.ptyId, next, props.documentNonce ?? "").catch(() => {
+      void sendResize(
+        props.ptyId,
+        next,
+        props.documentNonce ?? "",
+        props.session,
+      ).catch(() => {
         lastSent = null;
       });
     }, 150);
@@ -190,15 +203,23 @@ export function RemoteTerminal(props: {
     const before = beforeFit;
     beforeFit = null;
     if (before?.ptyId !== props.ptyId) return;
-    void sendResize(props.ptyId, before.size, props.documentNonce ?? "").catch(() => undefined);
+    void sendResize(
+      props.ptyId,
+      before.size,
+      props.documentNonce ?? "",
+      props.session,
+    ).catch(() => undefined);
   });
 
-  createEffect(() => host, () => {
-    void startFeed();
-  });
+  createEffect(
+    () => [hostEl(), props.ptyId] as const,
+    ([hostEl, ptyId]) => {
+      if (!hostEl) return;
+      return startFeed(hostEl, ptyId);
+    },
+  );
 
-  async function startFeed() {
-    const hostEl = host!;
+  function startFeed(hostEl: HTMLDivElement, ptyId: number): () => void {
     let disposed = false;
     let source: EventSource | null = null;
     let renderer: WebGlCellRenderer | null = null;
@@ -206,16 +227,48 @@ export function RemoteTerminal(props: {
     let m: TerminalFontMetrics | null = null;
     let theme = fallbackTheme();
     let frame = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribeContext: (() => void) | null = null;
+    let onVisibility: (() => void) | null = null;
+    let connect: () => void = () => undefined;
+    let unsubDamage: (() => void) | null = null;
+    let exited = false;
     lastSent = null;
+    setStatus("loading");
+    setMessage(null);
 
-    onCleanup(() => {
+    function cancelReconnect() {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    }
+
+    function dispose() {
+      if (disposed) return;
       disposed = true;
+      unsubscribeContext?.();
+      unsubscribeContext = null;
+      cancelReconnect();
       modelRef = null;
       source?.close();
+      source = null;
+      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
       if (frame) cancelAnimationFrame(frame);
+      unsubDamage?.();
+      unsubDamage = null;
+      setBlockSurface(null);
       model?.dispose();
       renderer?.dispose();
-    });
+    }
+
+    function reconnectLater() {
+      cancelReconnect();
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed) connect();
+      }, 1000);
+    }
 
     const paint = () => {
       frame = 0;
@@ -261,9 +314,10 @@ export function RemoteTerminal(props: {
       setMessage(error.message);
     };
 
-    try {
-      const core = await loadGhosttyCore();
-      if (disposed) return;
+    void (async () => {
+      try {
+        const core = await loadGhosttyCore();
+        if (disposed) return;
       let controller: GhosttyBlocks | null = null;
       model = createRemoteModel(core, 80, 24, (event) => controller?.handle(event, ""));
       if (props.blocks) controller = new GhosttyBlocks(model);
@@ -278,16 +332,18 @@ export function RemoteTerminal(props: {
       renderer = new WebGlCellRenderer();
       renderer.configure(initial, schedule, failed);
       renderer.attach(hostEl);
-      const unsubDamage = model.subscribeDamage(schedule);
-      onCleanup(unsubDamage);
+      unsubDamage = model.subscribeDamage(schedule);
+      if (disposed) return;
       modelRef = model;
       const feed = new RemoteTerminalFeed(model);
       // No reply sink: replayed output (and live output) sends no replies.
       model.setReplySink(null);
-      let exited = false;
-      const connect = () => {
+      connect = () => {
         const events = new EventSource(
-          `/api/pty/${props.ptyId}/stream${documentQuery(props.documentNonce ?? "")}`,
+          `/api/pty/${ptyId}/stream${documentQuery(
+            props.documentNonce ?? "",
+            props.session,
+          )}`,
           { withCredentials: true },
         );
         source = events;
@@ -339,6 +395,7 @@ export function RemoteTerminal(props: {
         events.addEventListener("exit", (event) => {
           if (disposed) return;
           exited = true;
+          cancelReconnect();
           try {
             feed.exit(JSON.parse((event as MessageEvent<string>).data));
           } catch { /* keep closed state */ }
@@ -347,14 +404,30 @@ export function RemoteTerminal(props: {
           if (source === events) source = null;
           schedule();
         });
+        events.addEventListener("access", () => {
+          if (disposed) return;
+          setStatus((prev) => (prev === "closed" ? prev : "error"));
+          setMessage("Access to this terminal was revoked.");
+          dispose();
+        });
         events.addEventListener("error", () => {
           if (disposed) return;
+          const closed =
+            events.readyState === (globalThis.EventSource?.CLOSED ?? 2);
+          if (closed) {
+            setStatus((prev) => (prev === "closed" ? prev : "error"));
+            setMessage("The terminal stream was refused.");
+            dispose();
+            return;
+          }
           setStatus((prev) => (prev === "closed" ? prev : "reconnecting"));
+          reconnectLater();
         });
       };
-      const onVisibility = () => {
+      onVisibility = () => {
         if (disposed) return;
         if (document.visibilityState === "hidden") {
+          cancelReconnect();
           source?.close();
           source = null;
         } else if (!source && !exited) {
@@ -362,22 +435,25 @@ export function RemoteTerminal(props: {
         }
       };
       document.addEventListener("visibilitychange", onVisibility);
-      onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
+      unsubscribeContext = subscribeRemoteContext(() => { if (!disposed) dispose(); });
       if (document.visibilityState !== "hidden") connect();
-      return;
-    } catch (error) {
-      if (disposed) return;
-      setStatus("error");
-      setMessage(error instanceof Error ? error.message : String(error));
-    }
+      } catch (error) {
+        if (disposed) return;
+        setStatus("error");
+        setMessage(error instanceof Error ? error.message : String(error));
+      }
+    })();
+    return dispose;
   }
 
   const sendBytes = (bytes: Uint8Array) => {
-    if (feedIsReplaying()) return;
-    void sendInput(props.ptyId, bytes, props.documentNonce ?? "").catch(() => undefined);
+    void sendInput(
+      props.ptyId,
+      bytes,
+      props.documentNonce ?? "",
+      props.session,
+    ).catch(() => undefined);
   };
-  // Replay gate kept explicit for tests/callers: live typing is never replay.
-  const feedIsReplaying = () => false;
 
   const handleKeyDown = (event: KeyboardEvent) => {
     const model = modelRef;
@@ -499,7 +575,7 @@ export function RemoteTerminal(props: {
                 "transform-origin": "top left",
               }}
             >
-              <div ref={host} class="absolute inset-0 overflow-hidden" />
+              <div ref={setHostEl} class="absolute inset-0 overflow-hidden" />
               <Show when={blockSurface()}>
                 {(surface) => (
                   <RemoteBlockOverlay
@@ -618,5 +694,82 @@ export function RemoteTerminal(props: {
         </div>
       </Show>
     </div>
+  );
+}
+
+type RemoteTabsApi = typeof import("@/web/tabs");
+type ScopedTabs = ReturnType<RemoteTabsApi["createTabsSnapshot"]>;
+
+/**
+ * Remote terminal: matched by `(spaceId, tabId)` against the live scoped tabs
+ * snapshot, never by title. No PTY yet renders a pending/disconnected message;
+ * input/resize follow the grant matrix.
+ */
+export function RemoteTerminalView(props: {
+  tab: () => Tab_Serialize | undefined;
+  spaceId: () => string | null;
+  tabs?: RemoteTabsApi;
+  scopedTabs?: ScopedTabs;
+  context: RemoteContext | null;
+  grant: RemoteContext["grant"];
+}) {
+  const liveTab = createMemo<RemoteTab | undefined>(() => {
+    const current = props.tab();
+    const id = props.spaceId();
+    if (!current || current.kind !== "terminal" || !id) return undefined;
+    return props.scopedTabs
+      ?.snapshot()
+      ?.tabs.find(
+        (entry) =>
+          entry.kind === "terminal" &&
+          entry.spaceId === id &&
+          entry.id === current.id,
+      );
+  });
+  const pane = createMemo(() => {
+    const live = liveTab();
+    if (!live) return null;
+    const current = props.tab();
+    const leafId =
+      current?.kind === "terminal" ? current.activeLeafId : undefined;
+    return (
+      (live.panes ?? []).find((entry) => entry.leafId === leafId) ??
+      props.tabs?.activePane(live)
+    );
+  });
+  const ptyId = createMemo(() => pane()?.ptyId ?? null);
+  return (
+    <Show
+      when={liveTab()}
+      fallback={
+        <p class="p-4 text-sm text-muted-foreground">
+          No live terminal is available for this tab.
+        </p>
+      }
+    >
+      <Show
+        when={ptyId() !== null}
+        fallback={
+          <p class="p-4 text-sm text-muted-foreground">
+            This terminal is pending or disconnected.
+          </p>
+        }
+      >
+        <Show when={ptyId()} keyed>
+          {(id) => (
+            <Loading>
+              <RemoteTerminal
+                ptyId={id}
+                blocks={liveTab()?.mode === "blocks"}
+                typing={props.grant.input}
+                canResize={props.grant.input}
+                documentNonce={props.context?.documentNonce ?? ""}
+                session={props.context?.session.id}
+              />
+            </Loading>
+          )}
+        </Show>
+      </Show>
+    </Show>
   );
 }

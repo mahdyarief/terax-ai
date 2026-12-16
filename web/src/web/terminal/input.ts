@@ -21,10 +21,25 @@ export function encodeKeydown(
   if (key === undefined) {
     return event.key.length === 1 ? encoder.encode(event.key) : null;
   }
+  // A DOM KeyboardEvent keeps key/code/modifiers on the prototype, so a
+  // spread would drop them. Copy every field the encoder reads explicitly.
   const source: KeyboardEvent = {
     ...event,
-    ctrlKey: event.ctrlKey || options.ctrl === true,
+    key: event.key,
+    code: event.code,
     altKey: event.altKey || options.alt === true,
+    ctrlKey: event.ctrlKey || options.ctrl === true,
+    metaKey: event.metaKey,
+    shiftKey: event.shiftKey,
+    repeat: event.repeat,
+    isComposing: event.isComposing,
+    location: event.location,
+    keyCode: event.keyCode,
+    which: event.which,
+    getModifierState: (name: string) =>
+      typeof event.getModifierState === "function"
+        ? event.getModifierState(name)
+        : false,
   };
   const flags = model.kittyKeyboardFlags();
   const data = buildKeyEvent(

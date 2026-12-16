@@ -607,7 +607,7 @@ impl Workspace {
         validate_time(now)?;
         let active = self.space_index(space_id)?;
         let terminal = self.fresh_terminal(Some(resolved_home), false, false, false, None)?;
-        if let Some(raw) = self.retained.raw_env.remove(&space_id.to_owned()) {
+        if let Some(raw) = self.retained.raw_env.remove(space_id) {
             let _ = raw;
         }
         let id = terminal.id;

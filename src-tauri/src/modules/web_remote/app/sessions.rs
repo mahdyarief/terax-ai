@@ -27,6 +27,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use tokio::sync::{broadcast, oneshot, watch};
 
+use super::super::access::AccessError;
 use super::super::devices::DeviceStore;
 
 pub const MAX_RELAY_SESSIONS: usize = 3;
@@ -357,6 +358,9 @@ pub struct SessionManager {
     /// their callback stream can say so instead of reconnecting.
     superseded: Mutex<VecDeque<String>>,
     next_callback_id: AtomicU32,
+    /// Called with each retired label so scoped documents and explorer
+    /// roots bound to that relay release with the session.
+    on_retired: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
 }
 
 impl SessionManager {
@@ -367,6 +371,17 @@ impl SessionManager {
             label_to_id: Arc::new(Mutex::new(HashMap::new())),
             superseded: Mutex::new(VecDeque::new()),
             next_callback_id: AtomicU32::new(100),
+            on_retired: Mutex::new(None),
+        }
+    }
+
+    pub fn set_on_retired(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+        *self.on_retired.lock().unwrap() = Some(hook);
+    }
+
+    fn note_retired(&self, label: &str) {
+        if let Some(hook) = self.on_retired.lock().unwrap().as_ref() {
+            hook(label);
         }
     }
 
@@ -403,10 +418,8 @@ impl SessionManager {
             let mut guard = self.sessions.lock().unwrap();
             if let Some(entry) = guard.get_mut(req_id) {
                 if entry.device_id == device_id
-                    && (entry.grant_epoch == 0 || entry.grant_epoch == grant_epoch)
-                    && (entry.document_id.is_empty()
-                        || document_id.is_empty()
-                        || entry.document_id == document_id)
+                    && entry.grant_epoch == grant_epoch
+                    && entry.document_id == document_id
                 {
                     entry.last_activity = Instant::now();
                     return Ok(SessionInfo {
@@ -563,6 +576,32 @@ impl SessionManager {
             .any(|id| id == session_id)
     }
 
+    /// Exact scoped lookup: device, document and epoch must all match.
+    /// No epoch-zero wildcard (contract). Empty `document` matches only a
+    /// session bound without a document (legacy monitor path).
+    pub fn lookup_scoped(
+        &self,
+        session_id: &str,
+        device_id: &str,
+        document_id: &str,
+        grant_epoch: u64,
+    ) -> Result<String, AccessError> {
+        let guard = self.sessions.lock().unwrap();
+        let Some(entry) = guard.get(session_id) else {
+            return Err(AccessError::not_found("Session not found."));
+        };
+        if entry.device_id != device_id {
+            return Err(AccessError::not_found("Session not found."));
+        }
+        if entry.grant_epoch != grant_epoch {
+            return Err(AccessError::grant_changed());
+        }
+        if entry.document_id != document_id {
+            return Err(AccessError::not_found("Session not found."));
+        }
+        Ok(entry.label.clone())
+    }
+
     pub fn lookup(&self, session_id: &str, device_id: &str) -> Option<String> {
         let guard = self.sessions.lock().unwrap();
         guard
@@ -700,6 +739,7 @@ impl SessionManager {
     /// back. Never called with a `sessions` guard held: it awaits.
     pub async fn retire(&self, label: &str) {
         retire_label(self.host.clone(), &self.label_to_id, label).await;
+        self.note_retired(label);
     }
 
     /// The sync form of [`Self::retire_device`], for the revoke commands and
@@ -709,9 +749,18 @@ impl SessionManager {
     pub fn close_for_device(&self, device_id: &str) {
         let labels = self.take_device_labels(device_id);
         let discard = self.discard_device(device_id);
+        let hook = self.on_retired.lock().unwrap().clone();
         let host = self.host.clone();
         let label_map = self.label_to_id.clone();
         tauri::async_runtime::spawn(async move {
+            for label in &labels {
+                if label_map.lock().unwrap().contains_key(label) {
+                    continue;
+                }
+                if let Some(hook) = &hook {
+                    hook(label);
+                }
+            }
             retire_labels(host, &label_map, labels, discard).await;
         });
     }
@@ -739,6 +788,11 @@ impl SessionManager {
     pub(crate) async fn retire_device(&self, device_id: &str) {
         let discard = self.discard_device(device_id);
         let labels = self.take_device_labels(device_id);
+        for label in &labels {
+            if !self.label_to_id.lock().unwrap().contains_key(label) {
+                self.note_retired(label);
+            }
+        }
         retire_labels(self.host.clone(), &self.label_to_id, labels, discard).await;
     }
 
@@ -757,6 +811,9 @@ impl SessionManager {
             label_map.clear();
             guard.drain().map(|(_, e)| e.label).collect()
         };
+        for label in &labels {
+            self.note_retired(label);
+        }
         let host = self.host.clone();
         let label_map = self.label_to_id.clone();
         tauri::async_runtime::spawn(async move {
@@ -814,6 +871,7 @@ async fn retire_label(host: Arc<dyn RelayHost>, label_map: &LabelMap, label: &st
     host.close_relay(label);
     host.release_relay(label);
 }
+
 
 /// Retires every label. With `discard` (a revoked device on a headless host)
 /// the shells of all that device's tabs are closed first; otherwise they keep

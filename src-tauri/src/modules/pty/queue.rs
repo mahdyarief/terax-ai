@@ -444,8 +444,9 @@ impl OutputQueue {
         native.signaled = false;
         native.full = false;
         let end = state.credit.sent_bytes() + bytes.len() as u64;
+        // Presentation frames are delivery payloads, never replay content: web
+        // viewers consume the replay log as raw PTY output.
         if !bytes.is_empty() {
-            { let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner()); r.seq += bytes.len() as u64; r.bytes.extend_from_slice(&bytes); const CAP: usize = 2*1024*1024; if r.bytes.len() > CAP { let dn = r.bytes.len()-CAP; r.bytes.drain(..dn); r.base_seq += dn as u64; } let _ = self.replay_watch.send(r.seq); }
             state.pending = bytes;
             state.head = 0;
             state.pending_since = Some(now);
@@ -453,6 +454,24 @@ impl OutputQueue {
         drop(state);
         self.poke();
         Some(end)
+    }
+
+    /// Raw PTY bytes for replay. Kept separate from `state.pending`, which in
+    /// native mode carries TVT presentation frames.
+    pub fn record_raw(&self, bytes: &[u8]) {
+        if self.is_closed() || bytes.is_empty() {
+            return;
+        }
+        let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
+        r.seq += bytes.len() as u64;
+        r.bytes.extend_from_slice(bytes);
+        const CAP: usize = 2 * 1024 * 1024;
+        if r.bytes.len() > CAP {
+            let drop_n = r.bytes.len() - CAP;
+            r.bytes.drain(..drop_n);
+            r.base_seq += drop_n as u64;
+        }
+        let _ = self.replay_watch.send(r.seq);
     }
 
     pub fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { let r = self.replay.lock().unwrap_or_else(|e| e.into_inner()); (r.base_seq, r.seq, r.bytes.clone()) }

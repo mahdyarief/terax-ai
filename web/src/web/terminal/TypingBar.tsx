@@ -51,11 +51,11 @@ export function TypingBar(props: {
   };
 
   return (
-    <div class="border-t border-border bg-card">
+    <div class="min-w-0 border-t border-border bg-card">
       <div
         role="toolbar"
         aria-label="Terminal keys"
-        class="flex touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain px-1 py-1"
+        class="flex min-w-0 flex-wrap items-center gap-1 px-1 py-1"
       >
         <For each={ROW}>
           {(button) => (
@@ -66,8 +66,8 @@ export function TypingBar(props: {
               }
               class={
                 button.kind === "mod" && props.mods[button.mod]
-                  ? "h-9 shrink-0 rounded bg-primary px-2 text-xs text-primary-foreground"
-                  : "h-9 shrink-0 rounded bg-muted px-2 text-xs text-foreground hover:bg-accent"
+                  ? "h-9 min-w-0 rounded bg-primary px-1.5 text-xs text-primary-foreground"
+                  : "h-9 min-w-0 rounded bg-muted px-1.5 text-xs text-foreground hover:bg-accent"
               }
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => {
@@ -85,7 +85,10 @@ export function TypingBar(props: {
           )}
         </For>
       </div>
-      <div class="flex items-start gap-2 px-2 pb-2">
+      <div
+        class="flex min-w-0 items-start gap-2 px-2 pb-2"
+        style={{ "padding-bottom": "max(0.5rem, env(safe-area-inset-bottom))" }}
+      >
         <textarea
           ref={area}
           value={text()}
@@ -109,7 +112,7 @@ export function TypingBar(props: {
             else if (action.kind === "char") props.onChar(action.char);
             else props.onKey(action.code);
           }}
-          class="min-h-9 w-full resize-none rounded border border-border bg-background px-2 py-2 font-mono text-xs outline-none focus:border-primary"
+          class="min-h-9 min-w-0 flex-1 resize-none rounded border border-border bg-background px-2 py-2 font-mono text-xs outline-none focus:border-primary"
         />
         <button
           type="button"

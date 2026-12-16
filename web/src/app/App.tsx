@@ -17,9 +17,11 @@ import {
   type AgentEntity_Serialize,
   type AgentsSummary_Serialize,
   type Attachment,
+  type CloseTarget,
   commands,
   type OpenTab_Deserialize,
   type PaneAction_Deserialize,
+  renderedWorkspaceStamp,
   type ShellInfo,
   type Settings_Serialize,
   type Tab_Serialize,
@@ -27,6 +29,10 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { KEY_SEP } from "@/core/platform";
+import {
+  getRemoteContext,
+  isRemoteWorkspace,
+} from "@/core/remoteWorkspace";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
@@ -96,6 +102,12 @@ const LspStatusPill = lazy(loadLspStatusPill, {
   export: "LspStatusPill",
 });
 
+// Remote terminal pulls in the adapted ghostty model; keep it out of the
+// native startup graph.
+const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
+  export: "RemoteTerminalView",
+});
+
 const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
 const AgentLauncherPopover = lazy(() => import("@/ui/AnchoredPopover"));
 const ChatSurface = lazy(loadChatSurface);
@@ -121,12 +133,21 @@ async function runPaneAction(action: () => void | Promise<void>) {
 export function App(props: {
   registry?: PaneContentRegistry;
   terminals?: typeof createTerminalFeature;
+  tabs?: typeof import("@/web/tabs");
   completeInline?: InlineCompletionProvider;
   reviewWrite?: (approvalId: string, approved: boolean) => Promise<void>;
 }) {
-  const native = isTauri();
-  const { workspace, space } = workspaceTopics(native);
+  const remote = isRemoteWorkspace();
+  const remoteContext = remote ? getRemoteContext() : null;
+  const native = isTauri() && !remote;
+  const workspaceAvailable = native || remote;
+  const { workspace, space } = workspaceTopics(workspaceAvailable);
   installThemeEditing({ native, workspace, space, reportError });
+  const scopedTabs =
+    remote && remoteContext && props.tabs
+      ? props.tabs.createTabsSnapshot({ session: remoteContext.session.id, documentNonce: remoteContext.documentNonce })
+      : undefined;
+  const remoteGrant = remoteContext?.grant ?? { input: false, tabs: false, app: false };
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
@@ -150,15 +171,19 @@ export function App(props: {
   );
   const environmentKey = createMemo(() => {
     const env = meta()?.env;
-    return env?.kind === "wsl" ? `wsl:${env.distro}` : env?.kind;
+    if (env?.kind === "wsl") return `wsl:${env.distro}`;
+    if (env?.kind === "ssh") return `ssh:${env.host}`;
+    return env?.kind;
   });
   const environment = createMemo<WorkspaceEnv | undefined>(() => {
     const key = environmentKey();
     return key === "local"
       ? { kind: "local" }
-      : key
-        ? { kind: "wsl", distro: key.slice(4) }
-        : undefined;
+      : key === undefined
+        ? undefined
+        : key.startsWith("wsl:")
+          ? { kind: "wsl", distro: key.slice(4) }
+          : { kind: "ssh", host: key.slice(4) };
   });
   const active = createMemo(() =>
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
@@ -178,7 +203,7 @@ export function App(props: {
   const blockTab = () => !!activeTerminal()?.blocks;
   const [home, setHome] = createSignal<string | null>(null);
   const [zen, setZen] = createSignal(false);
-  const streamToken = native ? useStateStreamToken() : undefined;
+  const streamToken = workspaceAvailable ? useStateStreamToken() : undefined;
   createAgentDecisionReadiness(
     () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
   );
@@ -376,15 +401,33 @@ export function App(props: {
     void commands.workspaceCommand(command).catch(reportError);
   };
   const pane = (action: PaneAction_Deserialize) => {
+    if (remote) return;
     const tab = active();
     if (tab?.kind === "terminal")
       void commands.workspacePane(tab.id, action).catch(reportError);
   };
+  const remoteTabs =
+    remote && scopedTabs && remoteContext
+      ? props.tabs?.createRemoteTabActions(
+          scopedTabs,
+          remoteContext,
+          () => meta()?.id,
+          () => (space()?.tabs ?? []).map((tab) => tab.id),
+          reportError,
+          () => scopedTabs.snapshot()?.version ?? null,
+          () => renderedWorkspaceStamp(),
+        )
+      : undefined;
   function open(tab: OpenTab_Deserialize) {
+    if (remote) return;
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
   function terminal(blocks = false, privateTab = false) {
+    if (remote) {
+      remoteTabs?.newTab(blocks ? "blocks" : "terminal");
+      return;
+    }
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
   }
   function activateAgent(tabId: number, leafId: number) {
@@ -406,6 +449,18 @@ export function App(props: {
       else if (notification.tabId != null)
         activateAgent(notification.tabId, notification.leafId);
     },
+  });
+  // Remote mode never calls the native close planner: tab closes go through
+  // POST /api/tabs; other targets are unsupported from the browser.
+  function requestClose(target: CloseTarget) {
+    if (!remote) return void close.request(target);
+    const tab = target.kind === "tab" ? target.tabId : active()?.kind === "terminal" ? active()!.id : null;
+    if (tab != null && (target.kind === "tab" || target.kind === "leaf" || target.kind === "exitedLeaf")) remoteTabs?.closeTab(tab);
+  }
+  const explorerKey = createMemo(() => {
+    const id = meta()?.id;
+    const path = root();
+    return id && path ? `${id}|${environmentKey() ?? ""}|${path}` : null;
   });
   const editorSpaces = createMemo(
     () =>
@@ -510,7 +565,9 @@ export function App(props: {
       : undefined,
   });
   const switcher = createTabSwitcher(space, (tabId) =>
-    act({ kind: "focusTab", tabId }),
+    remote && remoteTabs
+      ? remoteTabs.focusTab(tabId)
+      : act({ kind: "focusTab", tabId }),
   );
   const activeSurface = () =>
     surface.querySelector<HTMLElement>('[data-active-panel="true"]');
@@ -541,6 +598,7 @@ export function App(props: {
     },
   );
   const settings = (section: string | null = null) => {
+    if (remote) return;
     void commands.openSettingsWindow(section).catch(reportError);
   };
   const shellHandlers: ShortcutHandlers = {
@@ -552,7 +610,7 @@ export function App(props: {
     "tab.close": () => {
       const tab = active();
       if (tab)
-        void close.request(
+        requestClose(
           tab.kind === "terminal" && tab.tree.kind === "split"
             ? { kind: "leaf", leafId: tab.activeLeafId }
             : { kind: "tab", tabId: tab.id },
@@ -735,53 +793,54 @@ export function App(props: {
       </Show>
     );
   }
+  const RemoteTerminalSurface = () => (
+    <RemoteTerminalView tab={() => active()} spaceId={() => meta()?.id ?? null} tabs={props.tabs} scopedTabs={scopedTabs} context={remoteContext} grant={remoteGrant} />
+  );
   const views: PaneContentRegistry = {
     explorer: (p) => (
-      <AfterFirstShow visible={p.visible && native}>
+      <AfterFirstShow visible={p.visible && workspaceAvailable}>
         <Loading>
-          <FileExplorer
-            visible={p.visible}
-            rootPath={root()}
-            spaceId={meta()?.id ?? null}
-            workspace={environment()}
-            preferences={{
-              showHidden: prefs?.value?.showHidden ?? false,
-              gitDecorations: prefs?.value?.explorerGitDecorations ?? true,
-            }}
-            activeFilePath={explorerActiveFile()}
-            onOpenFile={openFile}
-            onRevealInTerminal={openTerminal}
-            onOpenInSourceControl={(path) =>
-              void pinRepository(path).catch(reportError)
+          <Show
+            when={explorerKey()}
+            keyed
+            fallback={
+              <div class="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                <div class="text-xs text-muted-foreground">
+                  No folder for this space
+                </div>
+              </div>
             }
-            onOpenGitHistory={(path) =>
-              void openGitHistory(path).catch(reportError)
-            }
-            onPathRenamed={(from, to, env) =>
-              act({
-                kind: "retargetPath",
-                from,
-                to,
-                env: env ?? { kind: "local" },
-              })
-            }
-            onPathsDeleted={closeDeleted}
-            canReplacePath={canReplace}
-            pathDropTarget={p.pathDrop}
-            onAttachToAgent={attachFile}
-            register={(handle) => {
-              explorer = handle;
-              if (handle && pendingFocus) {
-                pendingFocus = false;
-                handle.focus();
-              }
-              if (handle && pendingSearch) {
-                pendingSearch = false;
-                handle.focusSearch();
-              }
-            }}
-            onError={reportError}
-          />
+          >
+            {(_key) => (
+              <FileExplorer
+                visible={p.visible}
+                rootPath={root() ?? null}
+                spaceId={meta()?.id ?? null}
+                workspace={environment()}
+                preferences={
+                  remote
+                    ? { showHidden: false, gitDecorations: false }
+                    : { showHidden: prefs?.value?.showHidden ?? false, gitDecorations: prefs?.value?.explorerGitDecorations ?? true }
+                }
+                activeFilePath={explorerActiveFile()}
+                onOpenFile={remote ? () => {} : openFile}
+                onRevealInTerminal={remote ? undefined : openTerminal}
+                onOpenInSourceControl={remote ? undefined : (path) => void pinRepository(path).catch(reportError)}
+                onOpenGitHistory={remote ? undefined : (path) => void openGitHistory(path).catch(reportError)}
+                onPathRenamed={remote ? undefined : (from, to, env) => act({ kind: "retargetPath", from, to, env: env ?? { kind: "local" } })}
+                onPathsDeleted={remote ? undefined : closeDeleted}
+                canReplacePath={remote ? undefined : canReplace}
+                pathDropTarget={remote ? undefined : p.pathDrop}
+                onAttachToAgent={remote ? undefined : attachFile}
+                register={(handle) => {
+                  explorer = handle;
+                  if (handle && pendingFocus) { pendingFocus = false; handle.focus(); }
+                  if (handle && pendingSearch) { pendingSearch = false; handle.focusSearch(); }
+                }}
+                onError={reportError}
+              />
+            )}
+          </Show>
         </Loading>
       </AfterFirstShow>
     ),
@@ -838,6 +897,7 @@ export function App(props: {
     "git-diff": DiffView,
     "git-commit-file": DiffView,
     get terminal() {
+      if (remote) return RemoteTerminalSurface;
       return prefs?.value && environment()
         ? terminalFeature?.Terminal
         : undefined;
@@ -907,7 +967,7 @@ export function App(props: {
               root={root()}
               agents={entities?.value}
               shortcut={shortcut("space.overview")}
-              onClose={close.request}
+              onClose={requestClose}
             />
           }
           renderTabs={(compact) => (
@@ -918,7 +978,9 @@ export function App(props: {
               spaces={workspace()?.spaces ?? []}
               agents={entities?.value}
               compact={compact()}
-              onClose={close.request}
+              onClose={requestClose}
+              onNewTab={(mode) => remoteTabs?.newTab(mode)}
+              onFocusTab={(tabId) => remoteTabs?.focusTab(tabId)}
               terminalCwd={root()}
               shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
               onNewEditor={() => setDialog({ kind: "editor" })}
@@ -1134,7 +1196,7 @@ export function App(props: {
       </Show>
       {native && <UpdaterNotice />}
       <TabSwitcherHud view={space()} controller={switcher} />
-      <Show when={palette()}>
+      <Show when={native ? palette() : null}>
         {(mode) => (
           <Loading>
             <WorkspacePalette
@@ -1153,8 +1215,16 @@ export function App(props: {
                     env,
                   });
               }}
-              switchSpace={(spaceId) => act({ kind: "switchSpace", spaceId })}
-              switchTab={(tabId) => act({ kind: "focusTab", tabId })}
+              switchSpace={(spaceId) =>
+                remote && remoteTabs
+                  ? remoteTabs.switchSpace(spaceId)
+                  : act({ kind: "switchSpace", spaceId })
+              }
+              switchTab={(tabId) =>
+                remote && remoteTabs
+                  ? remoteTabs.focusTab(tabId)
+                  : act({ kind: "focusTab", tabId })
+              }
               spaces={workspace()?.spaces ?? []}
               activeSpaceId={meta()?.id}
               tabs={space()?.tabs ?? []}

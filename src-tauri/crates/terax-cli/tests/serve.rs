@@ -42,19 +42,17 @@ fn serve_flag_matrix_through_public_api() {
             public_host: None,
         })
     );
-    assert_eq!(
-        parse_serve_args(args(&["--remote-serve", "--no-https"]))
+    assert!(
+        !parse_serve_args(args(&["--remote-serve", "--no-https"]))
             .unwrap()
             .unwrap()
-            .https,
-        false
+            .https
     );
-    assert_eq!(
+    assert!(
         parse_serve_args(args(&["--remote-serve", "--https"]))
             .unwrap()
             .unwrap()
-            .https,
-        true
+            .https
     );
     for bad in [
         &["--remote-serve", "--port", "0"][..],

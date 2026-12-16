@@ -4,20 +4,21 @@ import type {
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { setRenderedWorkspaceStamp } from "@/core/commands";
+import { keyedTopic } from "@/core/keyedTopic";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { createEffect, createMemo } from "solid-js";
 
-export function workspaceTopics(native: boolean) {
-  const workspace: { value?: WorkspaceView_Serialize } = native
+export function workspaceTopics(enabled: boolean) {
+  const workspace: { value?: WorkspaceView_Serialize } = enabled
     ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
     : {};
   const activeId = createMemo(() => workspace.value?.activeId);
-  const space = createMemo(() => {
-    const id = activeId();
-    return id
-      ? (useTopic(`space:${id}`) as { value?: SpaceView_Serialize })
-      : undefined;
-  });
+  const space = keyedTopic<{ value?: SpaceView_Serialize }>(
+    () => (enabled ? activeId() : undefined),
+    (id) => useTopic(`space:${id}`) as { value?: SpaceView_Serialize },
+  );
   const activeDiff = createMemo(() => {
+    if (isRemoteWorkspace()) return undefined;
     const view = space()?.value;
     const tab = view?.tabs.find((tab) => tab.id === view.activeTabId);
     return tab?.kind === "ai-diff" ? tab.id : undefined;

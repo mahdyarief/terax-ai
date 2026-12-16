@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::Manager;
 use tokio::sync::{mpsc, watch};
 
 /// Mirror of Solid `pty::terminal_colors::TerminalColors` (that module is
@@ -72,6 +71,12 @@ pub(crate) trait Terminal: Send + Sync {
     fn replay_after(&self, checkpoint: u64) -> Result<Vec<ReplayEvent>, ReplayError>;
     fn exit_code(&self) -> Option<i32>;
     fn theme(&self) -> Option<TerminalColors>;
+    /// Spawn generation of the underlying session; `None` for fakes that
+    /// cannot distinguish a recycled numeric id. Callers pin this at open
+    /// and revalidate before every write/resize/stream chunk.
+    fn generation(&self) -> Option<u64> {
+        None
+    }
     /// Typing shares the session's ordered writer queue with the desktop; it
     /// never takes the attachment lease.
     fn write_remote<'a>(
@@ -108,6 +113,7 @@ impl Terminal for SolidTerminal {
         Ok(if slice.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes: slice.to_vec() }] })
     }
     fn exit_code(&self) -> Option<i32> { self.session.exit_code_now() }
+    fn generation(&self) -> Option<u64> { Some(self.session.generation) }
     fn theme(&self) -> Option<TerminalColors> {
         self.session.colors_now().map(|c| TerminalColors {
             foreground: rgb3(c.foreground), background: rgb3(c.background), cursor: rgb3(c.cursor),
@@ -122,7 +128,7 @@ impl Terminal for SolidTerminal {
         self.session.resize(portable_pty::PtySize { cols, rows, pixel_width: 0, pixel_height: 0 })
     }
 }
-fn rgb3(rgb: crate::modules::pty::terminal_colors::Rgb) -> [u8; 3] { rgb.into() }
+fn rgb3(rgb: crate::modules::pty::terminal_colors::Rgb) -> [u8; 3] { rgb }
 
 impl PtySessions for AppSessions {
     fn terminal(&self, id: u32) -> Option<Arc<dyn Terminal>> {
@@ -198,6 +204,20 @@ pub(crate) async fn run(
     device_id: String,
     _slot: StreamSlot,
 ) {
+    run_scoped(terminal, resume, tx, devices, device_id, _slot, None).await
+}
+
+/// Scoped variant: `revalidate` is checked immediately before every
+/// snapshot/drain chunk; `None` keeps the legacy device-revocation check.
+pub(crate) async fn run_scoped(
+    terminal: Arc<dyn Terminal>,
+    resume: Option<u64>,
+    tx: mpsc::Sender<Item>,
+    devices: Arc<DeviceStore>,
+    device_id: String,
+    _slot: StreamSlot,
+    revalidate: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) {
     let mut notices = terminal.subscribe();
     let mut device_updates = devices.subscribe();
     let mut ticker = tokio::time::interval(IDLE_POLL);
@@ -212,6 +232,12 @@ pub(crate) async fn run(
     let mut started = false;
     let mut failed_at: Option<u64> = None;
     loop {
+        // Revalidate immediately before every chunk (removal during replay).
+        if let Some(check) = &revalidate {
+            if !check() {
+                break;
+            }
+        }
         if !started {
             started = true;
             match resume_from.take() {

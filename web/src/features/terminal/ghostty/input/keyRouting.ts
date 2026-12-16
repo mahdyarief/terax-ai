@@ -23,8 +23,13 @@ export type KeyboardLike = Pick<
   | "repeat"
   | "isComposing"
   | "defaultPrevented"
-  | "getModifierState"
->;
+> & { getModifierState?: KeyboardEvent["getModifierState"] };
+
+function modifierState(event: KeyboardLike, name: string): boolean {
+  return typeof event.getModifierState === "function"
+    ? event.getModifierState(name)
+    : false;
+}
 
 export type KeyContext = {
   readonly isMac: boolean;
@@ -93,7 +98,7 @@ const IME_SAFE_KEY =
  * letters between keys.
  */
 function isAltGraph(event: KeyboardLike, ctx: KeyContext): boolean {
-  if (event.getModifierState("AltGraph")) return true;
+  if (modifierState(event, "AltGraph")) return true;
   if (!ctx.isWindows || !event.ctrlKey || !event.altKey) return false;
   const { key } = event;
   if (key.length !== 1 || /^[a-z]$/i.test(key)) return false;
@@ -289,8 +294,8 @@ export function keyModifiers(event: KeyboardLike, kittyFlags: number): Mods {
   if (event.metaKey) result |= Mods.SUPER;
   if (kittyFlags !== 0 && (kittyFlags & KITTY_REPORT_ALL_KEYS) === 0)
     return result;
-  if (event.getModifierState("CapsLock")) result |= Mods.CAPSLOCK;
-  if (event.getModifierState("NumLock")) result |= Mods.NUMLOCK;
+  if (modifierState(event, "CapsLock")) result |= Mods.CAPSLOCK;
+  if (modifierState(event, "NumLock")) result |= Mods.NUMLOCK;
   return result;
 }
 

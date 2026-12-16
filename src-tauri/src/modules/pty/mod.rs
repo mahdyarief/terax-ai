@@ -34,6 +34,7 @@ use std::thread;
 
 use portable_pty::PtySize;
 use tauri::Manager;
+use tokio::sync::watch;
 
 use crate::modules::control::ControlState;
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
@@ -69,6 +70,12 @@ pub struct PtyState {
     views: view::ViewRegistry,
     /// Trusted pane -> target owner records for reconcile/stop.
     reconcile: reconcile::ReconcileState,
+    invalidation: watch::Sender<u64>,
+    _invalidation_keepalive: watch::Receiver<u64>,
+    /// Verified hosted endpoints with their listings. Empty by default
+    /// (fail-closed): a persisted hosted pane only reattaches when an
+    /// endpoint here reattaches it via `hosted::reattach_verified`.
+    hosted_endpoints: RwLock<Vec<(hosted::VerifiedEndpoint, Vec<hosted::PtyInfo>)>>,
 }
 
 struct PendingOpen {
@@ -78,6 +85,7 @@ struct PendingOpen {
 
 impl Default for PtyState {
     fn default() -> Self {
+        let (invalidation, keepalive) = watch::channel(0u64);
         Self {
             sessions: RwLock::new(HashMap::new()),
             pending_opens: Mutex::new(HashMap::new()),
@@ -86,16 +94,28 @@ impl Default for PtyState {
             origins: OnceLock::new(),
             views: view::ViewRegistry::new(),
             reconcile: reconcile::ReconcileState::new(),
+            invalidation,
+            _invalidation_keepalive: keepalive,
+            hosted_endpoints: RwLock::new(Vec::new()),
         }
     }
 }
 
 impl PtyState {
+    pub(crate) fn subscribe_invalidation(&self) -> watch::Receiver<u64> {
+        self.invalidation.subscribe()
+    }
+
+    pub(crate) fn notify_invalidated(&self) {
+        self.invalidation.send_modify(|version| *version += 1);
+    }
+
     /// Removes a session from the registry and from the hub's delivery set.
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
         let session = self.sessions.write().unwrap().remove(&id);
         if session.is_some() {
             self.hub.submit(Command::Unregister { id });
+            self.notify_invalidated();
         }
         session
     }
@@ -132,6 +152,8 @@ impl PtyState {
         let mut sessions = self.sessions.write().unwrap();
         publish();
         sessions.insert(id, session.clone());
+        drop(sessions);
+        self.notify_invalidated();
         Ok(())
     }
 
@@ -206,6 +228,26 @@ impl PtyState {
             let _ = session;
             Err("Terminal scrollback requires native terminal support".into())
         }
+    }
+
+    /// Stops every live session owned by `owner` for exactly this leaf.
+    pub(crate) fn stop_leaf(&self, owner: &str, pane_id: u32) {
+        let ids: Vec<u32> = self
+            .sessions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, session)| {
+                session.owner.as_ref() == owner && session.pane_id == Some(pane_id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(session) = self.take(id) {
+                reap(id, session, "remote-close");
+            }
+        }
+        self.notify_invalidated();
     }
 
     pub(crate) fn close_owned_pane(&self, owner: &str, pane_id: u32) {
@@ -300,7 +342,68 @@ impl PtyState {
             .collect()
     }
     pub(crate) fn host_generations(&self) -> Vec<(String, u64)> {
+        // Hosted generations are tracked per endpoint in reconcile registry;
+        // local-only builds report none. Verified hosted inventory is queried
+        // in reconcile_app via HostedClient::inventory when an endpoint is configured.
         Vec::new()
+    }
+    /// shortcut: hosted generations map (empty in local builds)
+    pub(crate) fn hosted_generations_map(&self) -> Vec<(String, u64)> { self.host_generations() }
+    /// Register a verified hosted endpoint + listing for reconcile.
+    /// `reconcile_app` reattaches ONLY via `hosted::reattach_verified`.
+    pub(crate) fn set_hosted_endpoints(
+        &self,
+        endpoints: Vec<(hosted::VerifiedEndpoint, Vec<hosted::PtyInfo>)>,
+    ) {
+        *self.hosted_endpoints.write().unwrap() = endpoints;
+    }
+    pub(crate) fn hosted_endpoints(&self) -> Vec<(hosted::VerifiedEndpoint, Vec<hosted::PtyInfo>)> {
+        self.hosted_endpoints.read().unwrap().clone()
+    }
+    /// Discover a hosted endpoint from operator config
+    /// (`TERAX_HOSTED_SOCKET`, optional `TERAX_HOSTED_PROFILE` /
+    /// `TERAX_HOSTED_GENERATION`), verify its instance against the
+    /// sibling `control.json`, and register its listing so
+    /// `reconcile_app` can call `hosted::reattach_verified`. Fail-closed:
+    /// no config or any verification error leaves the list empty.
+    pub(crate) fn discover_hosted_endpoints(&self) {
+        let Ok(socket) = std::env::var("TERAX_HOSTED_SOCKET") else {
+            return;
+        };
+        if socket.trim().is_empty() {
+            return;
+        }
+        let profile = std::env::var("TERAX_HOSTED_PROFILE")
+            .unwrap_or_else(|_| "hosted".to_string());
+        let generation: u64 = std::env::var("TERAX_HOSTED_GENERATION")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|g| *g > 0)
+            .unwrap_or(1);
+        let instance = match hosted::control_instance_at(std::path::Path::new(&socket)) {
+            Ok(instance) => instance,
+            Err(e) => {
+                log::warn!("hosted endpoint discovery failed closed: {e}");
+                return;
+            }
+        };
+        let endpoint = hosted::VerifiedEndpoint {
+            profile,
+            socket_path: socket,
+            instance,
+            generation,
+        };
+        match hosted::HostedTransport::connect(endpoint.clone()) {
+            Ok(transport) => match transport.list() {
+                Ok(wire) => {
+                    let listing: Vec<hosted::PtyInfo> =
+                        wire.iter().map(hosted::PtyInfo::from_wire).collect();
+                    self.set_hosted_endpoints(vec![(endpoint, listing)]);
+                }
+                Err(e) => log::warn!("hosted endpoint listing failed closed: {e}"),
+            },
+            Err(e) => log::warn!("hosted endpoint connect failed closed: {e}"),
+        }
     }
     pub(crate) fn owner_panes(&self) -> Vec<reconcile::PaneKey> {
         self.reconcile.owner_panes()
@@ -1111,7 +1214,7 @@ pub async fn pty_open_view(
         request.shell.clone(),
         Some(PtyPane::InTab { leaf_id, tab_id }),
         request.presentation.clone(),
-        request.colors.clone(),
+        request.colors,
     )
     .await;
     let spawned_id = match spawned {

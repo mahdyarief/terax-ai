@@ -28,17 +28,27 @@ declare global {
 async function start(root: HTMLElement) {
   // Remote browser context: never issue native boot/discovery commands.
   // Wait for the relay runtime to be ready (no swallowed failure), then
-  // fall through to render the authorized app below. A readiness failure
-  // throws so the caller's catch shows a recoverable error instead of a
-  // blank page from an early return.
+  // resolve the remote context and render the authorized app below. A
+  // readiness failure throws so the caller's catch shows a recoverable
+  // error instead of a blank page from an early return.
   if (typeof window !== "undefined" && window.__TERAX_REMOTE__) {
+    // The runtime keeps this pending while unassigned and resolves it
+    // only after a Retry actually gains assigned spaces, so awaiting it
+    // mounts the app right after a successful grant — no manual reload.
     await window.__TERAX_REMOTE_READY__;
+    if ((globalThis as { __TERAX_UNASSIGNED__?: boolean }).__TERAX_UNASSIGNED__)
+      return;
   }
+  const remoteContext =
+    typeof window !== "undefined" && window.__TERAX_REMOTE__
+      ? await (await import("@/core/remoteResolve")).resolveRemoteWorkspace()
+      : null;
+  const remote = remoteContext !== null;
   if (__TERAX_BENCH__) {
     const { installBenchEarly } = await import("@/features/bench");
     await installBenchEarly();
   }
-  const native = isTauri();
+  const native = isTauri() && !remote;
   if (native) {
     void migratePalette().catch((error) =>
       console.error("Could not migrate palette and updater history", error),
@@ -52,10 +62,13 @@ async function start(root: HTMLElement) {
   const terminals = native
     ? (await loadTerminalFeature()).createTerminalFeature
     : undefined;
+  // Remote monitoring pulls the tabs snapshot module; keep it out of the
+  // native startup graph.
+  const tabs = remote ? await import("@/web/tabs") : undefined;
   render(
     () => (
       <ThemeProvider mainWindow>
-        <App terminals={terminals} />
+        <App terminals={terminals} tabs={tabs} />
         <Toaster position="bottom-right" />
       </ThemeProvider>
     ),
@@ -71,7 +84,7 @@ if (root) {
       root.textContent = `Could not open workspace. ${String(error)}`;
     })
     .finally(() => {
-      if (!isTauri()) return;
+      if (!isTauri() || globalThis.__TERAX_REMOTE__) return;
       const show = () => void getCurrentWindow().show().catch(console.error);
       setTimeout(show, 50);
       setTimeout(show, 500);

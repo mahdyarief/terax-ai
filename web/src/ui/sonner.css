@@ -1,4 +1,5 @@
 .terax-toaster {
+  pointer-events: none;
   position: fixed;
   z-index: 999999999;
   width: 356px;
@@ -36,6 +37,7 @@
 }
 
 .terax-toast {
+  pointer-events: auto;
   position: absolute;
   inset-inline: 0;
   z-index: var(--toast-order);

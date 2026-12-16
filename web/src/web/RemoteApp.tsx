@@ -1,7 +1,24 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { requestTabAction, type Device, type Grant } from "./api";
-import { activePane, panes, createTabsSnapshot, type RemotePane, type RemoteTab } from "./tabs";
+import {
+  fetchDevice,
+  normalizeDevice,
+  RemoteError,
+  requestTabAction,
+  type Device,
+  type Grant,
+} from "./api";
+import {
+  activePane,
+  panes,
+  createTabsSnapshot,
+  type RemotePane,
+  type RemoteTab,
+  type TabsSnapshotController,
+} from "./tabs";
 import { RemoteTerminal } from "./terminal/RemoteTerminal";
+
+export const UNASSIGNED_MESSAGE =
+  "No spaces assigned. Ask the desktop owner to grant access.";
 
 const STATE_LABEL: Record<string, string> = {
   working: "running",
@@ -413,8 +430,13 @@ export function MonitorAppSwitch(props: { grant: Grant }) {
  * Grant matrix: input gates typing/resize; tabs gates new/close;
  * app gates the full-app link. On a phone the list is a drawer.
  */
-export default function RemoteApp(props: { device: Device; onUnauthorized?: () => void }) {
-  const tabs = createTabsSnapshot();
+export default function RemoteApp(props: {
+  device: Device;
+  onUnauthorized?: () => void;
+  tabs?: TabsSnapshotController;
+  onDeviceRefresh?: (device: Device) => void;
+}) {
+  const tabs = props.tabs ?? createTabsSnapshot();
   const initial = readStorage();
   const [selectedKey, setSelectedKey] = createSignal<string | null>(initial.selection);
   const [leafByTab, setLeafByTab] = createSignal<Record<string, number>>({});
@@ -425,16 +447,90 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
   const [query, setQuery] = createSignal("");
   const [notifyOn, setNotifyOn] = createSignal(false);
   const [notifyBlocked, setNotifyBlocked] = createSignal(false);
+  const [pendingSelect, setPendingSelect] = createSignal<{
+    spaceId: string | null;
+    tabId: number;
+  } | null>(null);
   let previousTabs: readonly RemoteTab[] = [];
   const manageTabs = () => props.device.grant.tabs;
+  const unassigned = () =>
+    tabs.status() === "unassigned" ||
+    tabs.status() === "denied" ||
+    props.device.assigned === false;
 
   const act = (action: Parameters<typeof requestTabAction>[0]) => {
     setActionError(null);
-    void requestTabAction(action, tabs.snapshot()?.version ?? null, tabs.nonce()).catch((error: unknown) => {
-      setActionError(error instanceof Error ? error.message : String(error));
-      // Stale version: refresh before the next try.
-      tabs.refresh();
-    });
+    // Stamp with the latest delivered snapshot version at dispatch time.
+    const base = tabs.snapshot()?.version ?? null;
+    const applyResult = (tabId: number | null) => {
+      if (tabId === null) return;
+      if (action.action === "new") {
+        setPendingSelect({ spaceId: action.spaceId, tabId });
+      } else if (action.action === "close") {
+        const key = action.spaceId
+          ? `${action.spaceId}:${action.tabId}`
+          : null;
+        if (key && key === selectedKey()) setSelectedKey(null);
+      }
+    };
+    void requestTabAction(action, base, tabs.nonce())
+      .then(applyResult)
+      .catch(async (error: unknown) => {
+        const status = error instanceof RemoteError ? error.status : 0;
+        if (status === 401) {
+          setActionError(error instanceof Error ? error.message : String(error));
+          props.onUnauthorized?.();
+          return;
+        }
+        if (status === 403) {
+          setActionError(error instanceof Error ? error.message : String(error));
+          tabs.refresh();
+          return;
+        }
+        if (status === 409) {
+          // Stale stamp: refresh once, wait for a newer snapshot version,
+          // then retry the mutation exactly once with the fresh stamp.
+          tabs.refresh();
+          const deadline = Date.now() + 3000;
+          let fresh: number | null = null;
+          while (Date.now() < deadline) {
+            const current = tabs.snapshot()?.version ?? null;
+            if (current !== null && current !== base) {
+              fresh = current;
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          if (fresh !== null) {
+            try {
+              applyResult(
+                await requestTabAction(action, fresh, tabs.nonce()),
+              );
+              return;
+            } catch (retryError) {
+              error = retryError;
+            }
+          }
+        }
+        setActionError(error instanceof Error ? error.message : String(error));
+      });
+  };
+
+  const retryAccess = () => {
+    setActionError(null);
+    void fetchDevice()
+      .then((me) => {
+        if (!me) {
+          props.onUnauthorized?.();
+          return;
+        }
+        props.onDeviceRefresh?.(normalizeDevice(me));
+        if (!me.assigned) return;
+        tabs.retry();
+      })
+      .catch((error: unknown) => {
+        setActionError(error instanceof Error ? error.message : String(error));
+      });
   };
 
   const groups = createMemo(() =>
@@ -491,9 +587,31 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
   createEffect(tabs.status, (status) => {
     if (status === "revoked") {
       setSelectedKey(null);
+      setLeafByTab({});
+      setPendingSelect(null);
       props.onUnauthorized?.();
     }
   });
+
+  // Select the actual tab id delivered by POST /api/tabs once it appears.
+  createEffect(
+    () => [tabs.snapshot(), pendingSelect()] as const,
+    ([snapshot, pending]) => {
+      if (!pending) return;
+      const list = snapshot?.tabs ?? [];
+      const match = list.find(
+        (tab) =>
+          tab.kind === "terminal" &&
+          tab.id === pending.tabId &&
+          (pending.spaceId === null || tab.spaceId === pending.spaceId),
+      );
+      if (!match) return;
+      const next = tabKey(match);
+      setSelectedKey(next);
+      saveSelection(next);
+      setPendingSelect(null);
+    },
+  );
 
   createEffect(actionError, (error) => {
     if (!error) return;
@@ -523,7 +641,7 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
           groups={filtered()}
           currentKey={key()}
           onSelect={select}
-          onClose={manageTabs() ? (tab) => act({ action: "close", window: tab.window, tabId: tab.id }) : null}
+          onClose={manageTabs() ? (tab) => act({ action: "close", window: tab.window, spaceId: tab.spaceId, tabId: tab.id }) : null}
           onNew={manageTabs() ? (group) => { if (group.spaceId) act({ action: "new", spaceId: group.spaceId, mode: "terminal" }); } : null}
         />
       </Show>
@@ -577,11 +695,11 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
       <Show when={tabs.status() === "reconnecting"}>
         <p role="status" class="border-b border-border/60 px-3 py-1 text-[11px] text-muted-foreground">Reconnecting…</p>
       </Show>
-      <Show when={tabs.status() === "denied"}>
-        <p role="alert" class="border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
-          Access denied: this device has no authorized spaces. Ask the desktop owner to allow access.{" "}
-          <button type="button" class="underline" onClick={() => tabs.refresh()}>
-            Retry once
+      <Show when={unassigned()}>
+        <p role="alert" class="flex flex-wrap items-center gap-2 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+          {UNASSIGNED_MESSAGE}{" "}
+          <button type="button" class="underline" onClick={retryAccess}>
+            Retry
           </button>
         </p>
       </Show>
@@ -590,7 +708,7 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
         <nav aria-label="Tabs" class="hidden w-64 shrink-0 overflow-y-auto border-r border-border md:block">
           <Show
             when={groups().length > 0}
-            fallback={<p class="p-3 text-xs text-muted-foreground">{tabs.status() === "denied" ? "Access denied: this device has no authorized spaces. Ask the desktop owner to allow access, then retry." : tabs.status() === "live" ? "No terminal tabs are open on the desktop." : "Looking for terminals…"}</p>}
+            fallback={<p class="p-3 text-xs text-muted-foreground">{unassigned() ? "" : tabs.status() === "live" ? "No terminal tabs are open on the desktop." : "Looking for terminals…"}</p>}
           >
             {list()}
           </Show>
@@ -611,7 +729,7 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
               <Show when={notifyBlocked()}>
                 <p role="status" class="px-3 py-1 text-[10px] text-amber-600">The browser blocked notifications.</p>
               </Show>
-              <Show when={groups().length > 0} fallback={<p class="p-3 text-xs text-muted-foreground">No terminal tabs yet.</p>}>
+              <Show when={groups().length > 0} fallback={<p class="p-3 text-xs text-muted-foreground">{tabs.status() === "live" && !unassigned() ? "No terminal tabs are open on the desktop." : "No terminal tabs yet."}</p>}>
                 {list()}
               </Show>
             </div>
@@ -626,16 +744,23 @@ export default function RemoteApp(props: { device: Device; onUnauthorized?: () =
             onSelect={(next) => { if (key()) setLeafByTab((map) => ({ ...map, [key()!]: next.leafId })); }}
           />
           <Show
-            when={ptyId() !== null && current()}
-            fallback={<p class="p-4 text-sm text-muted-foreground">{tabs.status() === "denied" ? "Access denied: this device has no authorized spaces. Ask the desktop owner to allow access, then retry." : tabs.status() === "live" ? "This tab has no live terminal yet." : "Connecting to Terax…"}</p>}
+            when={ptyId()}
+            keyed
+            fallback={<p class="p-4 text-sm text-muted-foreground">{unassigned() ? "" : tabs.status() === "live" ? "This tab has no live terminal yet." : "Connecting to Terax…"}</p>}
           >
-            <RemoteTerminal
-              ptyId={ptyId()!}
-              blocks={current()!.mode === "blocks"}
-              typing={typing() && props.device.grant.input}
-              canResize={fit() && props.device.grant.input}
-              documentNonce={tabs.nonce()}
-            />
+            {(id) => (
+              <Show when={current()}>
+                {(tab) => (
+                  <RemoteTerminal
+                    ptyId={id}
+                    blocks={tab().mode === "blocks"}
+                    typing={typing() && props.device.grant.input}
+                    canResize={fit() && props.device.grant.input}
+                    documentNonce={tabs.nonce()}
+                  />
+                )}
+              </Show>
+            )}
           </Show>
         </section>
       </div>

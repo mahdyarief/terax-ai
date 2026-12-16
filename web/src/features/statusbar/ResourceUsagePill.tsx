@@ -1,4 +1,5 @@
 import { commands, type FolderSize, type ResourceUsage_Serialize, type WorkspaceEnv } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { Icon } from "@/ui/Icon";
 import { formatDisk, formatFolderSize, formatResourceUsage, type ResourceUsage } from "./lib/resourceUsage";
 import { Activity01Icon } from "@hugeicons/core-free-icons";
@@ -30,14 +31,20 @@ export function ResourceUsagePill(props: {
 
   const isLocalFolder = () => {
     const env = props.environment;
-    return !props.folder ? false : !env || env.kind === "local";
+    return !props.folder || isRemoteWorkspace()
+      ? false
+      : !env || env.kind === "local";
   };
 
   const poll = async () => {
     const gen = ++generation;
     try {
       const [u, f] = await Promise.all([
-        commands.sysResourceUsage(),
+        // Remote workspace: sys_resource_usage is a Read command, but the
+        // pill is local-host chrome — never call either probe remotely.
+        isRemoteWorkspace()
+          ? Promise.resolve(null)
+          : commands.sysResourceUsage(),
         untrack(isLocalFolder)
           ? commands.sysFolderSize(props.folder!)
           : Promise.resolve(null),

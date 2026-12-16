@@ -123,6 +123,7 @@ impl NativeModel {
     }
 
     pub fn feed(&mut self, bytes: &[u8], output: &OutputQueue) -> Vec<u8> {
+        output.record_raw(bytes);
         self.terminal.write(bytes);
         let now = Instant::now();
         let was_held = self.held_until.is_some();

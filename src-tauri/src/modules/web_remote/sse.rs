@@ -87,10 +87,8 @@ pub fn last_event_id(headers: &hyper::header::HeaderMap) -> Option<u64> {
         .and_then(|value| value.trim().parse().ok())
 }
 
-pub(crate) fn send(tx: &mpsc::Sender<Item>, bytes: Bytes) {
-    // A viewer that cannot keep up is disconnected, not queued forever; the
-    // browser reconnects and resumes from its last event id.
-    let _ = tx.try_send(Ok(Frame::data(bytes)));
+pub(crate) fn send(tx: &mpsc::Sender<Item>, bytes: Bytes) -> bool {
+    tx.try_send(Ok(Frame::data(bytes))).is_ok()
 }
 
 #[cfg(test)]

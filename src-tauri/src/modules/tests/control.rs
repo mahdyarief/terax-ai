@@ -136,6 +136,17 @@ fn launcher_cleanup_preserves_live_pids_and_expires_other_stale_entries() {
 }
 
 #[test]
+fn remote_admin_requires_the_owner_descriptor_credential() {
+    assert!(require_remote_owner(None, "owner").is_ok());
+    for method in [METHOD_REMOTE_INVENTORY, METHOD_REMOTE_ASSIGN] {
+        assert!(METHODS.contains(&method));
+        let response = require_remote_owner(Some(7), "pane").expect_err("pane credential");
+        assert!(!response.ok);
+        assert_eq!(response.error.expect("error").code, "forbidden");
+    }
+}
+
+#[test]
 fn stale_pid_launcher_directories_are_removed() {
     let temp = tempfile::tempdir().expect("temp directory");
     let descriptor = temp.path().join("control.json");
@@ -326,6 +337,33 @@ mod hook_end_to_end {
         assert!(authenticate(&request, &server.state, server.host.as_ref()).is_err());
         request.token = TOKEN.into();
         request.method = METHOD_PING.into();
+        assert_eq!(
+            authenticate(&request, &server.state, server.host.as_ref()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn pane_credentials_authenticate_for_remote_methods_but_route_rejects_them() {
+        let server = serve();
+        let mut request = ControlRequest {
+            protocol: PROTOCOL_VERSION,
+            id: "remote-pane".into(),
+            token: server.token.clone(),
+            method: METHOD_REMOTE_INVENTORY.into(),
+            params: json!({}),
+            caller: terax_control_protocol::CallerContext { pane_id: Some(3) },
+        };
+        assert_eq!(
+            authenticate(&request, &server.state, server.host.as_ref()).unwrap(),
+            Some(9)
+        );
+        request.method = METHOD_REMOTE_ASSIGN.into();
+        assert_eq!(
+            authenticate(&request, &server.state, server.host.as_ref()).unwrap(),
+            Some(9)
+        );
+        request.token = TOKEN.into();
         assert_eq!(
             authenticate(&request, &server.state, server.host.as_ref()).unwrap(),
             None

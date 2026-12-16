@@ -11,6 +11,8 @@ pub const METHOD_CAPABILITIES: &str = "capabilities";
 pub const METHOD_IDENTIFY: &str = "identify";
 pub const METHOD_OPEN: &str = "open";
 pub const METHOD_HOOK: &str = "hook";
+pub const METHOD_REMOTE_INVENTORY: &str = "remote.inventory";
+pub const METHOD_REMOTE_ASSIGN: &str = "remote.assign";
 pub const SERVER_RESPONSE_ID: &str = "server";
 pub const METHODS: &[&str] = &[
     METHOD_PING,
@@ -18,6 +20,8 @@ pub const METHODS: &[&str] = &[
     METHOD_IDENTIFY,
     METHOD_OPEN,
     METHOD_HOOK,
+    METHOD_REMOTE_INVENTORY,
+    METHOD_REMOTE_ASSIGN,
 ];
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -182,7 +186,15 @@ mod tests {
     fn methods_catalog_matches_the_wire_literals() {
         assert_eq!(
             METHODS,
-            &["ping", "capabilities", "identify", "open", "hook"]
+            &[
+                "ping",
+                "capabilities",
+                "identify",
+                "open",
+                "hook",
+                "remote.inventory",
+                "remote.assign",
+            ]
         );
     }
 

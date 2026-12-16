@@ -72,6 +72,73 @@ fn help_is_the_default() {
 }
 
 #[test]
+fn parses_remote_inventory_and_assign_requests() {
+    let config = parse_args(args(&["--json", "remote", "inventory"])).expect("parse inventory");
+    assert!(config.json);
+    assert_eq!(
+        config.action,
+        Action::Request {
+            method: METHOD_REMOTE_INVENTORY,
+            params: json!({}),
+        }
+    );
+
+    let config = parse_args(args(&[
+        "remote", "assign", "--device", "dev1", "--epoch", "0", "--space", "default", "--space",
+        "work", "--json",
+    ]))
+    .expect("parse assign");
+    assert!(config.json);
+    assert_eq!(
+        config.action,
+        Action::Request {
+            method: METHOD_REMOTE_ASSIGN,
+            params: json!({
+                "deviceId": "dev1",
+                "expectedEpoch": 0,
+                "spaceIds": ["default", "work"],
+            }),
+        }
+    );
+
+    let config = parse_args(args(&[
+        "remote", "assign", "--device=dev1", "--epoch=3", "--clear",
+    ]))
+    .expect("parse clear");
+    assert_eq!(
+        config.action,
+        Action::Request {
+            method: METHOD_REMOTE_ASSIGN,
+            params: json!({
+                "deviceId": "dev1",
+                "expectedEpoch": 3,
+                "spaceIds": [],
+            }),
+        }
+    );
+}
+
+#[test]
+fn remote_assign_rejects_ambiguous_or_missing_flags() {
+    for values in [
+        vec!["remote", "assign", "--device", "dev1", "--epoch", "1"],
+        vec![
+            "remote", "assign", "--device", "dev1", "--epoch", "1", "--space", "default",
+            "--clear",
+        ],
+        vec!["remote", "assign", "--epoch", "1", "--space", "default"],
+        vec!["remote", "assign", "--device", "dev1", "--space", "default"],
+        vec!["remote", "assign", "--device", "dev1", "--epoch", "x", "--space", "default"],
+        vec!["remote", "assign", "--device", "dev1", "--epoch", "1", "--space", " "],
+        vec!["remote", "inventory", "extra"],
+        vec!["remote", "unknown"],
+    ] {
+        let error = parse_args(args(&values)).expect_err("reject invalid remote args");
+        assert_eq!(error.exit, EXIT_USAGE, "{values:?}");
+    }
+}
+
+#[test]
 fn request_ids_are_safe_ascii() {
     let id = request_id();
     assert!(id.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-'));

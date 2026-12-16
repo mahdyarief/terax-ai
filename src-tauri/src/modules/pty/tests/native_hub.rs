@@ -1,4 +1,35 @@
 use super::*;
+use crate::modules::pty::native::NativeModel;
+
+#[test]
+fn native_replay_carries_raw_pty_bytes_with_zero_tvt_framing() {
+    let mut model = NativeModel::new(80, 24, None, false).unwrap();
+    let queue = OutputQueue::new(None);
+    queue.enable_native();
+    queue.set_native_visible(true, Instant::now());
+
+    let raw = b"echo MONITOR_OK\r\nMONITOR_OK\r\n";
+    assert!(model.feed(raw, &queue).is_empty());
+
+    // Deliver a presentation frame through the native path; it must never
+    // reach the replay log.
+    let ticket = queue.begin_native_capture(true, Instant::now()).unwrap();
+    let frame = vec![0xA5u8; 64];
+    assert!(queue.commit_native(ticket, frame.clone(), Instant::now()).is_some());
+
+    let (_base, seq, replay) = queue.replay_snapshot();
+    assert_eq!(seq, raw.len() as u64);
+    assert_eq!(replay.as_slice(), &raw[..], "replay is raw PTY output only");
+    assert_ne!(replay, frame, "TVT frame bytes leaked into replay");
+    assert!(
+        !replay.windows(2).any(|w| w == b"\x1b["),
+        "replay must contain no ANSI/TVT escape framing"
+    );
+    assert!(
+        replay.len() < 4 || replay[..4] != (replay.len() as u32).to_le_bytes(),
+        "replay must not begin with a TVT length prefix"
+    );
+}
 
 fn register_native(harness: &mut Harness, class: PresentationClass) -> Arc<OutputQueue> {
     let queue = Arc::new(OutputQueue::new(None));

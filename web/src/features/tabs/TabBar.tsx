@@ -5,6 +5,7 @@ import type {
   SpaceMeta_Serialize,
   Tab_Serialize,
 } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import {
   finishTabPointerGesture,
   type TabPointerGesture,
@@ -59,6 +60,9 @@ export function TabBar(props: {
   agents?: TabAgents;
   compact?: boolean;
   onClose: (target: CloseTarget) => void;
+  /** Remote mode: create a terminal through POST /api/tabs. */
+  onNewTab?: (mode: "terminal" | "blocks") => void;
+  onFocusTab?: (tabId: number) => void;
   terminalCwd?: string | null;
   /**
    * Installed shells for the Terminal submenu (shell menu, row 73). Items
@@ -73,6 +77,7 @@ export function TabBar(props: {
   onOpenNewTabMenu?: () => void;
   shortcut?: (id: ShortcutId) => string;
 }) {
+  const remote = isRemoteWorkspace();
   const menuId = createUniqueId();
   let newTabButton!: HTMLButtonElement;
   let scroll!: HTMLDivElement;
@@ -166,14 +171,23 @@ export function TabBar(props: {
   });
 
   function activate(tabId: number) {
-    if (props.activeId !== tabId)
-      void workspaceAction({ kind: "focusTab", tabId });
+    if (props.activeId === tabId) return;
+    if (remote && props.onFocusTab) {
+      props.onFocusTab(tabId);
+      return;
+    }
+    void workspaceAction({ kind: "focusTab", tabId });
   }
   function closeTab(tabId: number) {
     props.onClose({ kind: "tab", tabId });
   }
   function openTab(tab: OpenTab_Deserialize) {
     if (props.spaceId === null) return;
+    if (remote) {
+      if (tab.kind !== "terminal" || tab.private) return;
+      props.onNewTab?.(tab.blocks ? "blocks" : "terminal");
+      return;
+    }
     if (tab.kind === "terminal") tab.cwd = props.terminalCwd ?? null;
     void workspaceAction({
       kind: "openTab",
@@ -235,7 +249,7 @@ export function TabBar(props: {
       return;
     }
     const index = props.tabs.findIndex((tab) => tab.id === commit.tabId);
-    if (index >= 0 && gap !== index && gap !== index + 1)
+    if (!remote && index >= 0 && gap !== index && gap !== index + 1)
       void workspaceAction({
         kind: "reorderTabByGap",
         tabId: commit.tabId,
@@ -326,11 +340,12 @@ export function TabBar(props: {
     const index = props.tabs.findIndex((entry) => entry.id === tab.id);
     const actions: MenuAction[] = [];
     if (tab.kind === "terminal") {
-      actions.push({
-        label: "Rename",
-        icon: PencilEdit02Icon,
-        select: () => setEditing(tab.id),
-      });
+      if (!remote)
+        actions.push({
+          label: "Rename",
+          icon: PencilEdit02Icon,
+          select: () => setEditing(tab.id),
+        });
       if (props.tabs.length > 1)
         actions.push(
           { label: "Close actions", kind: "separator" },
@@ -397,27 +412,35 @@ export function TabBar(props: {
     ];
   }
   const newActions = (): MenuAction[] => [
-        {
+    {
       label: "Terminal",
       shortcut: props.shortcut?.("tab.new"),
       icon: ComputerTerminal02Icon,
-      submenu: props.shells?.length
-        ? props.shells.map((shell) => ({
-            label: shell.name,
-            detail: shell.path,
-            disabled: !props.onPickShell,
-            select: () => props.onPickShell?.(shell.path),
-          }))
-        : undefined,
+      submenu: remote
+        ? undefined
+        : props.shells?.length
+          ? props.shells.map((shell) => ({
+              label: shell.name,
+              detail: shell.path,
+              disabled: !props.onPickShell,
+              select: () => props.onPickShell?.(shell.path),
+            }))
+          : undefined,
       select: () =>
-        openTab({ kind: "terminal", blocks: false, private: false }),
+        remote && props.onNewTab
+          ? props.onNewTab("terminal")
+          : openTab({ kind: "terminal", blocks: false, private: false }),
     },
     {
       label: "Blocks",
       shortcut: props.shortcut?.("tab.newBlock"),
       icon: ComputerTerminal02Icon,
-      select: () => openTab({ kind: "terminal", blocks: true, private: false }),
+      select: () =>
+        remote && props.onNewTab
+          ? props.onNewTab("blocks")
+          : openTab({ kind: "terminal", blocks: true, private: false }),
     },
+    ...(remote ? [] : [
     {
       label: "Agents",
       icon: AiBrowserIcon,
@@ -453,6 +476,7 @@ export function TabBar(props: {
       disabled: !props.onNewGitGraph,
       select: () => props.onNewGitGraph?.(),
     },
+    ]),
   ];
   const showGap = (gap: number) => {
     const target = drop();
@@ -682,11 +706,12 @@ export function TabBar(props: {
                           label="Rename tab"
                           class="w-28"
                           onCommit={(title) => {
-                            void workspaceAction({
-                              kind: "renameTab",
-                              tabId: tab().id,
-                              title,
-                            });
+                            if (!remote)
+                              void workspaceAction({
+                                kind: "renameTab",
+                                tabId: tab().id,
+                                title,
+                              });
                             setEditing(undefined);
                           }}
                           onCancel={() => setEditing(undefined)}

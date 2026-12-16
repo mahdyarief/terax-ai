@@ -103,6 +103,9 @@ pub(super) struct OutputDiagnostics {
 }
 
 pub struct Session {
+    /// Monotonic spawn generation: distinguishes a recycled numeric PTY id
+    /// from the original session that used it (remote stream/write pinning).
+    pub generation: u64,
     #[cfg(unix)]
     reader_control: Arc<super::unix_reader::ReaderControl>,
     // Drop the Windows job before pipe handles. The waiter retains the master
@@ -674,7 +677,9 @@ pub(super) fn spawn_with(
         armed: true,
     };
 
+    static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let session = Arc::new(Session {
+        generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         #[cfg(unix)]
         reader_control: reader_control.clone(),
         #[cfg(windows)]

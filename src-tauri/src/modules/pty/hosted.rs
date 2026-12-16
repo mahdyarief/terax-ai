@@ -890,3 +890,27 @@ mod tests {
         let _ = agent.join();
     }
 }
+
+/// Verified hosted reattach: inventory row must match endpoint instance AND pane.
+pub(crate) fn reattach_verified(
+    endpoint: &VerifiedEndpoint,
+    claimed_instance: &str,
+    claimed_pane: u32,
+    listing: &[PtyInfo],
+) -> Option<u64> {
+    if !instance_matches(endpoint, claimed_instance) { return None; }
+    listing.iter().find(|r| r.id as u64 == claimed_pane as u64 && r.exit.is_none()).map(|r| r.id)
+}
+
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+    #[test]
+    fn reattach_requires_instance_and_open_pane() {
+        let endpoint = VerifiedEndpoint { profile: "p".into(), socket_path: "/s".into(), instance: "inst-1".into(), generation: 1 };
+        let listing = vec![PtyInfo { id: 7, started_ms: 1, exit: None }];
+        assert_eq!(reattach_verified(&endpoint, "inst-1", 7, &listing), Some(7));
+        assert_eq!(reattach_verified(&endpoint, "wrong", 7, &listing), None, "instance mismatch fails closed, no ghost");
+        assert_eq!(reattach_verified(&endpoint, "inst-1", 999, &listing), None, "unknown pane fails closed");
+    }
+}

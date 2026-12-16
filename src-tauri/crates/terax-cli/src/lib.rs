@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use terax_control_protocol::{
     CallerContext, ControlDescriptor, ControlRequest, ControlResponse, OpenParams,
     MAX_MESSAGE_BYTES, METHOD_CAPABILITIES, METHOD_IDENTIFY, METHOD_OPEN, METHOD_PING,
-    PROTOCOL_VERSION, SERVER_RESPONSE_ID,
+    METHOD_REMOTE_ASSIGN, METHOD_REMOTE_INVENTORY, PROTOCOL_VERSION, SERVER_RESPONSE_ID,
 };
 
 pub mod hook;
@@ -162,6 +162,7 @@ fn parse_args(mut args: Vec<OsString>) -> Result<Config, CliError> {
         Some("capabilities") => request_without_params(args, METHOD_CAPABILITIES)?,
         Some("identify") => request_without_params(args, METHOD_IDENTIFY)?,
         Some("open") => parse_open(args)?,
+        Some("remote") => parse_remote(args)?,
         Some("--") => {
             args.insert(0, command);
             parse_open(args)?
@@ -287,6 +288,123 @@ fn parse_open(args: Vec<OsString>) -> Result<Action, CliError> {
         method: METHOD_OPEN,
         params,
     })
+}
+
+fn parse_remote(args: Vec<OsString>) -> Result<Action, CliError> {
+    let mut args = args.into_iter();
+    let Some(subcommand) = args.next() else {
+        return Err(usage_error("remote requires inventory or assign"));
+    };
+    match subcommand.to_str() {
+        Some("inventory") => {
+            if args.next().is_some() {
+                return Err(usage_error("remote inventory accepts no arguments"));
+            }
+            Ok(Action::Request {
+                method: METHOD_REMOTE_INVENTORY,
+                params: json!({}),
+            })
+        }
+        Some("assign") => parse_remote_assign(args.collect()),
+        _ => Err(usage_error("unknown remote command; expected inventory or assign")),
+    }
+}
+
+fn parse_remote_assign(args: Vec<OsString>) -> Result<Action, CliError> {
+    let mut device: Option<String> = None;
+    let mut epoch: Option<u64> = None;
+    let mut spaces: Vec<String> = Vec::new();
+    let mut clear = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index]
+            .to_str()
+            .ok_or_else(|| usage_error("remote assign arguments must be valid UTF-8"))?;
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg, None),
+        };
+        match flag {
+            "--device" => {
+                if device.is_some() {
+                    return Err(usage_error("--device may only be given once"));
+                }
+                let parsed = option_value(&args, &mut index, inline, "--device")?;
+                if parsed.trim().is_empty() {
+                    return Err(usage_error("--device requires a nonempty device ID"));
+                }
+                device = Some(parsed);
+            }
+            "--epoch" => {
+                if epoch.is_some() {
+                    return Err(usage_error("--epoch may only be given once"));
+                }
+                let raw = option_value(&args, &mut index, inline, "--epoch")?;
+                let parsed = raw
+                    .parse::<u64>()
+                    .map_err(|_| usage_error("--epoch requires a non-negative integer"))?;
+                epoch = Some(parsed);
+            }
+            "--space" => {
+                let parsed = option_value(&args, &mut index, inline, "--space")?;
+                if parsed.trim().is_empty() {
+                    return Err(usage_error("--space requires a nonempty space ID"));
+                }
+                if !spaces.iter().any(|existing| existing == &parsed) {
+                    spaces.push(parsed);
+                }
+            }
+            "--clear" => {
+                if inline.is_some() {
+                    return Err(usage_error("--clear does not take a value"));
+                }
+                if clear {
+                    return Err(usage_error("--clear may only be given once"));
+                }
+                clear = true;
+            }
+            _ => return Err(usage_error(format!("unknown remote assign option '{arg}'"))),
+        }
+        index += 1;
+    }
+    let device = device.ok_or_else(|| usage_error("remote assign requires --device ID"))?;
+    let expected_epoch =
+        epoch.ok_or_else(|| usage_error("remote assign requires --epoch N"))?;
+    if clear && !spaces.is_empty() {
+        return Err(usage_error("--clear cannot be combined with --space"));
+    }
+    if !clear && spaces.is_empty() {
+        return Err(usage_error("remote assign requires --space ID or --clear"));
+    }
+    let space_ids = if clear { Vec::new() } else { spaces };
+    Ok(Action::Request {
+        method: METHOD_REMOTE_ASSIGN,
+        params: json!({
+            "deviceId": device,
+            "expectedEpoch": expected_epoch,
+            "spaceIds": space_ids,
+        }),
+    })
+}
+
+fn option_value(
+    args: &[OsString],
+    index: &mut usize,
+    inline: Option<&str>,
+    name: &str,
+) -> Result<String, CliError> {
+    if let Some(value) = inline {
+        if value.is_empty() {
+            return Err(usage_error(format!("{name} requires a value")));
+        }
+        return Ok(value.to_string());
+    }
+    *index += 1;
+    args.get(*index)
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| usage_error(format!("{name} requires a value")))
 }
 
 fn usage_error(message: impl Into<String>) -> CliError {
@@ -574,7 +692,7 @@ fn print_result(method: &str, result: Value, as_json: bool) {
 fn print_help() {
     println!(
         "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
+Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
 The app must be running. Commands launched in a Terax pane target that pane's space."
     );
 }

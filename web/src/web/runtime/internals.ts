@@ -1,4 +1,10 @@
 import { isSessionLost } from "./sessionRecovery";
+export interface RemoteGrantState {
+  input: boolean;
+  tabs: boolean;
+  app: boolean;
+}
+
 export interface RemoteSessionState {
   id: string;
   label: string;
@@ -8,6 +14,8 @@ export interface RemoteSessionState {
   headless?: boolean;
   /** The paired device's name, for the space a browser session creates. */
   deviceName?: string;
+  /** The paired device's grant matrix, as the scoped app session reports it. */
+  grant?: RemoteGrantState;
 }
 
 export interface TauriInternalsLike {
@@ -110,14 +118,24 @@ export async function fetchRetryingRateLimit(
   return response;
 }
 
+function errorCodeOf(body: unknown): string | null {
+  return body && typeof body === "object" && "code" in body
+    ? String((body as { code?: unknown }).code ?? "")
+    : null;
+}
+
 export function createTauriInternals(options: {
   getSession: () => RemoteSessionState;
   waitForSession: () => Promise<RemoteSessionState>;
   fetchFn?: typeof fetch;
   /** Waits between rate-limit retries; injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** The fixed 32-hex nonce for this document, sent on every request. */
+  documentNonce?: () => string;
   /** A command was refused because this page's session no longer exists. */
   onSessionLost?: () => void;
+  /** A command was refused because the grant or session changed. */
+  onAccessLost?: (code: string) => void;
 }): {
   tauriInternals: TauriInternalsLike;
   eventPluginInternals: TauriEventPluginInternalsLike;
@@ -212,6 +230,9 @@ export function createTauriInternals(options: {
     if (LOCAL_NOOP_COMMANDS.has(cmd)) {
       return null;
     }
+    if (cmd === "plugin:event|listen" || cmd === "plugin:event|unlisten") {
+      return null;
+    }
     if (cmd === "plugin:opener|open_url") {
       const url =
         args && typeof args === "object" && "url" in args
@@ -224,7 +245,9 @@ export function createTauriInternals(options: {
     }
 
     const session = await options.waitForSession();
+    const documentNonce = options.documentNonce?.() ?? "";
     const extraHeaders: Record<string, string> = {};
+    if (documentNonce) extraHeaders["X-Terax-Document"] = documentNonce;
     if (invokeOptions?.headers) {
       extraHeaders["X-Terax-Invoke-Headers"] = JSON.stringify(
         invokeOptions.headers,
@@ -275,10 +298,28 @@ export function createTauriInternals(options: {
 
     const contentType = response.headers.get("content-type") ?? "";
     if (!response.ok) {
-      if (contentType.includes("application/json")) {
-        throw await response.json();
+      // Preserve JSON error objects (`{ code, message }`) so callers can
+      // classify stale/expired/denied results without losing the code.
+      const text = await response.text().catch(() => "");
+      let parsed: unknown;
+      try {
+        parsed = text ? (JSON.parse(text) as unknown) : null;
+      } catch {
+        parsed = null;
       }
-      const text = await response.text();
+      if (parsed !== null && typeof parsed === "object") {
+        const code = errorCodeOf(parsed);
+        if (
+          response.status === 401 ||
+          code === "unauthenticated" ||
+          code === "session_superseded"
+        ) {
+          options.onSessionLost?.();
+        } else if (code === "grant_changed" || code === "unassigned") {
+          options.onAccessLost?.(code);
+        }
+        throw parsed;
+      }
       if (isSessionLost(response.status, text)) options.onSessionLost?.();
       throw new Error(text || `${cmd} failed (HTTP ${response.status})`);
     }

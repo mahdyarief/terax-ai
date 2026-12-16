@@ -66,8 +66,12 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "host_status" | "host_detached" => Some(CommandClass::Read),
         "host_set_enabled" | "host_stop_all" => Some(CommandClass::Control),
 
-        // Host resource usage for the status bar.
-        "sys_resource_usage" | "sys_folder_size" => Some(CommandClass::Read),
+        // Host resource usage: desktop-only status bar (ResourceUsagePill
+        // is non-remote gated). Removed from browser allowlist — a remote
+        // browser must not probe host resources via raw or JSON invoke.
+        "sys_resource_usage" => Some(CommandClass::Native),
+        // Walks arbitrary local paths; desktop only, never the relay.
+        "sys_folder_size" => Some(CommandClass::Native),
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => Some(CommandClass::Write),
         "pty_open" | "pty_write" | "pty_view" | "pty_view_drop" | "pty_resync" | "pty_resize"
         | "pty_close" | "pty_close_all" | "pty_paste_image" => Some(CommandClass::Control),
@@ -172,6 +176,13 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "remote_state" | "remote_log" | "remote_ssh_hosts" | "remote_home"
         | "remote_browse_dirs" => Some(CommandClass::Read),
         "remote_connect" | "remote_disconnect" => Some(CommandClass::Control),
+
+        // Scoped Solid remote table (contract): routed directly to
+        // SolidAccess::app_invoke, never to the generic relay.
+        "state_stream_open" | "state_subscribe" | "state_unsubscribe" | "state_poll"
+        | "explorer_open" | "explorer_set_expanded" | "explorer_refresh"
+        | "explorer_set_preferences" => Some(CommandClass::Read),
+        "workspace_command" => Some(CommandClass::Control),
 
         // Workspace
         "wsl_list_distros" | "wsl_default_distro" | "wsl_home" | "workspace_current_dir" => {
@@ -469,9 +480,12 @@ mod tests {
 
     #[test]
     fn a_browser_on_app_reads_the_hosts_resource_usage() {
-        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Read));
-        assert_eq!(class("sys_folder_size"), Some(CommandClass::Read));
-        assert!(allowed("sys_resource_usage", true, Transport::PlainRemote));
+        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Native));
+        assert_eq!(class("sys_folder_size"), Some(CommandClass::Native));
+        assert!(!allowed("sys_folder_size", true, Transport::Https));
+        assert!(!allowed("sys_resource_usage", true, Transport::PlainRemote));
+        assert!(!allowed("sys_resource_usage", true, Transport::Https));
+        assert!(!allowed("sys_resource_usage", true, Transport::Loopback));
     }
 
     #[test]

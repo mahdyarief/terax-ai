@@ -5,6 +5,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { useStateStreamToken, useTopic } from "@/core/state";
+import { keyedTopic } from "@/core/keyedTopic";
 import {
   createEffect,
   createMemo,
@@ -38,12 +39,29 @@ export function useExplorer(
   // Reopening and updating preferences both write the native root.
   let pending = Promise.resolve();
 
+  const envKey = () => {
+    const env = props.workspace;
+    if (!env) return null;
+    if (env.kind === "wsl") return `wsl:${env.distro}`;
+    if (env.kind === "ssh") return `ssh:${env.host}`;
+    return env.kind;
+  };
+
   createEffect(
-    () => [isVisible(), token(), retryCount()] as const,
+    () =>
+      [
+        isVisible(),
+        token(),
+        retryCount(),
+        props.spaceId,
+        props.rootPath,
+        envKey(),
+      ] as const,
     ([visible, session]) => {
       current = undefined;
       setId(undefined);
       setOpeningError("");
+      appliedPreferences = undefined;
       if (!visible || !session) return;
       let live = true;
       pending = pending
@@ -71,14 +89,10 @@ export function useExplorer(
       };
     },
   );
-  const stores = createMemo(() => {
-    const rootId = id();
-    if (!rootId) return;
-    return {
-      tree: useTopic(`explorer:${rootId}`),
-      meta: useTopic(`explorer:${rootId}:meta`),
-    };
-  });
+  const stores = keyedTopic(id, (rootId) => ({
+    tree: useTopic(`explorer:${rootId}`),
+    meta: useTopic(`explorer:${rootId}:meta`),
+  }));
 
   createEffect(
     () =>

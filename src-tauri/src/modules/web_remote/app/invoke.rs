@@ -155,12 +155,28 @@ pub(crate) async fn handle_session(deps: &Deps, request: Request<ReqBody>) -> Re
     } else {
         MAX_APP_TABS_HTTP
     };
+    // Assigned check: access provider injected via Deps must have >=1 live space.
+    {
+        let probe = crate::modules::web_remote::access::AccessScope {
+            device_id: caller.id.clone(), tab: String::new(), session_id: String::new(),
+            document_id: String::new(), grant_epoch: caller.grant_epoch,
+            space_ids: caller.space_ids.clone(),
+        };
+        if !deps.access.assigned(&probe) {
+            return super::super::server::access_error_response(
+                crate::modules::web_remote::access::AccessError::unassigned(), 0);
+        }
+    }
     let doc_hdr = request
         .headers()
         .get(crate::modules::web_remote::http_rules::DOCUMENT_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    if !crate::modules::web_remote::access::valid_document_nonce(&doc_hdr) {
+        return super::super::server::access_error_response(
+            crate::modules::web_remote::access::AccessError::invalid_request("missing or invalid document"), 0);
+    }
     let body = match read_limited(request.into_body(), 4096).await {
         Ok(b) => b,
         Err(resp) => return *resp,
@@ -192,6 +208,7 @@ pub(crate) async fn handle_session(deps: &Deps, request: Request<ReqBody>) -> Re
                 // Nobody is at the host: the browser takes over its spaces.
                 "headless": super::super::is_headless(),
                 "deviceName": caller.name,
+                "grant": {"app": caller.grant.app, "input": caller.grant.input, "tabs": caller.grant.tabs},
             }),
         )),
         Err(err) => refused_session(err),
@@ -212,7 +229,14 @@ fn default_args() -> serde_json::Value {
 
 use crate::modules::web_remote::server::ReqBody;
 
-pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
+pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) -> Response<Body> {
+    let doc_hdr_early = request
+        .headers()
+        .get(crate::modules::web_remote::http_rules::DOCUMENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let _ = &mut request;
     let caller = match app_caller(deps, request.headers()) {
         Ok(caller) => caller,
         Err(response) => return *response,
@@ -246,6 +270,13 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Res
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
+    // Reject ALL raw relay invocations (header-form / InvokeBody::Raw)
+    // for remote browser sessions: the positive allowlist must never
+    // admit a raw body. WS reaches this same handler via ws::carry/respond,
+    // so both transports get 403 ("No raw command ... fallback").
+    if header_cmd.is_some() && header_session.is_some() {
+        return secure(text(StatusCode::FORBIDDEN, "403 forbidden"));
+    }
     let (session_id, cmd, class, body) =
         if let (Some(cmd), Some(session_id)) = (header_cmd, header_session) {
             let Some(class) = policy::class(&cmd) else {
@@ -287,6 +318,9 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Res
             )
         };
 
+    if matches!(body, InvokeRequestBody::Raw(_)) {
+        return secure(text(StatusCode::FORBIDDEN, "403 forbidden"));
+    }
     // Views bypass the per-device budget; see `handoff_exempt`.
     if !super::audit::admits(deps.rate_limit.as_deref(), &caller.id, &cmd) {
         return secure(text(
@@ -297,6 +331,74 @@ pub(crate) async fn handle_invoke(deps: &Deps, request: Request<ReqBody>) -> Res
 
     if let Some(audit) = &deps.audit {
         audit.record(&caller.id, &caller.name, &cmd, class);
+    }
+
+    // Mandatory scoped binding before ANY dispatch, raw or JSON, scoped
+    // or relayed: the session must be live for (device, document, epoch).
+    if let Err(e) = relay.lookup_scoped(&session_id, &caller.id, &doc_hdr_early, caller.grant_epoch) {
+        return super::super::server::access_error_response(e, 0);
+    }
+
+    // Positive allowlist: only the scoped contract table and explicitly
+    // safe read-only UI commands reach the app. Everything else —legacy
+    // fs/workspace/explorer commands, `pty_stream_open`, `pty_view_drop`,
+    // raw generic relay forwarding — is denied by default.
+    const RELAY_ALLOWLIST: &[&str] = &[
+        "host_detached",
+        "host_status",
+        "pty_diagnostics",
+        "pty_has_foreground_job",
+        "pty_has_foreground_process",
+        "pty_instance_id",
+        "pty_list_shells",
+        "pty_session_shell",
+        "pty_shell_name",
+        "spaces_load",
+        "spaces_rev",
+    ];
+    if !super::scoped::SCOPED_COMMANDS.contains(&cmd.as_str())
+        && !RELAY_ALLOWLIST.contains(&cmd.as_str())
+    {
+        return super::super::server::access_error_response(
+            crate::modules::web_remote::access::AccessError::denied(
+                "command not permitted for browser sessions",
+            ),
+            0,
+        );
+    }
+
+    // Scoped Solid table: routed directly to the access provider, never to
+    // the generic relay. Exact HTTP codes via `access_error_response`.
+    if super::scoped::SCOPED_COMMANDS.contains(&cmd.as_str()) {
+        // Mandatory scoped binding already verified above for every
+        // invoke; this branch only routes to the access provider.
+        let args = match &body {
+            InvokeRequestBody::Json(v) => v.clone(),
+            InvokeRequestBody::Raw(b) => match serde_json::from_slice::<serde_json::Value>(b) {
+                Ok(v) => v,
+                Err(_) => {
+                    return super::super::server::access_error_response(
+                        crate::modules::web_remote::access::AccessError::invalid_request(
+                            "args must be JSON",
+                        ),
+                        0,
+                    )
+                }
+            },
+        };
+        let doc_hdr = doc_hdr_early.clone();
+        let scope = crate::modules::web_remote::access::AccessScope {
+            device_id: caller.id.clone(),
+            tab: String::new(),
+            session_id: session_id.clone(),
+            document_id: doc_hdr,
+            grant_epoch: caller.grant_epoch,
+            space_ids: caller.space_ids.clone(),
+        };
+        return match deps.access.app_invoke(scope, cmd.clone(), args).await {
+            Ok(value) => secure(json(StatusCode::OK, &value)),
+            Err(error) => super::super::server::access_error_response(error, 0),
+        };
     }
 
     match relay
@@ -334,6 +436,14 @@ async fn read_limited(body: ReqBody, limit: usize) -> Result<Vec<u8>, Box<Respon
     Ok(collected.to_bytes().to_vec())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+struct AllowAllAccess;
+impl crate::modules::web_remote::access::AccessProvider for AllowAllAccess {
+    fn current(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
+    fn assigned(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
+    fn snapshot(&self, _s: &crate::modules::web_remote::access::AccessScope) -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> { Ok(crate::modules::web_remote::tabs::TabSnapshot{version:1,tabs:vec![]}) }
+    fn authorize_pty(&self, _s: &crate::modules::web_remote::access::AccessScope, _p: u32) -> Result<(), crate::modules::web_remote::access::AccessError> { Ok(()) }
+}
 #[cfg(test)]
 mod tests {
     use std::future::Future;
@@ -473,6 +583,7 @@ mod tests {
         let relay = Arc::new(SessionManager::new(host.clone()));
         let sessions = relay.clone();
         let (_stop_tx, stop_rx) = watch::channel(false);
+        let documents = Arc::new(crate::modules::web_remote::access::DocumentRegistry::default());
 
         let deps = Deps {
             assets: Arc::new(NoAssets),
@@ -491,14 +602,14 @@ mod tests {
             audit: None,
             rate_limit: None,
             transfers: None,
-            access: Arc::new(crate::modules::web_remote::access::DenyAllAccess),
-            documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
+            access: Arc::new(AllowAllAccess),
+            documents: documents.clone(),
             qa_pairing_code: None,
             qa_space_ids: Default::default(),
         };
         tokio::spawn(accept_loop(listener, deps, stop_rx));
 
-        let client = reqwest_free_post(port, &token);
+        let client = reqwest_free_post(port, &token); let _ = &client;
 
         // No app grant -> 403
         let (status, _) = client("/api/app/session", &[], b"{}").await;
@@ -513,8 +624,11 @@ mod tests {
                 app: true,
             }
         ));
-        let (status, body) = client("/api/app/session", &[], b"{}").await;
-        assert_eq!(status, 200);
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch = devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(documents.bind(&doc, &info.id, epoch));
+        let (status, body) = client("/api/app/session", &[("x-terax-document", doc.as_str())], b"{}").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
         let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let session_id = sess["id"].as_str().unwrap().to_string();
         let tab = sess["tab"].as_str().unwrap().to_string();
@@ -530,7 +644,7 @@ mod tests {
         });
         let (status, _) = client(
             "/api/app/invoke",
-            &[],
+            &[("x-terax-document", doc.as_str())],
             serde_json::to_vec(&native_body).unwrap().as_slice(),
         )
         .await;
@@ -544,7 +658,7 @@ mod tests {
         });
         let (status, body) = client(
             "/api/app/invoke",
-            &[],
+            &[("x-terax-document", doc.as_str())],
             serde_json::to_vec(&ok_body).unwrap().as_slice(),
         )
         .await;
@@ -559,39 +673,57 @@ mod tests {
         });
         let (status, body) = client(
             "/api/app/invoke",
-            &[],
+            &[("x-terax-document", doc.as_str())],
             serde_json::to_vec(&err_body).unwrap().as_slice(),
         )
         .await;
         assert_eq!(status, 400);
         assert_eq!(body, b"\"boom\"");
 
-        // Raw invoke -> 200 raw bytes
-        let (status, body) = client(
+        // Raw invoke -> 403 (ALL raw rejected, HTTP; WS shares handler)
+        for raw_cmd in ["pty_list_shells", "sys_resource_usage", "fs_read_dir"] {
+            let (status, _) = client(
+                "/api/app/invoke",
+                &[
+                    ("x-terax-document", doc.as_str()),
+                    ("X-Terax-Session", &session_id),
+                    ("X-Terax-Cmd", raw_cmd),
+                ],
+                b"\x01\x02\x03",
+            )
+            .await;
+            assert_eq!(status, 403, "raw {raw_cmd} must be 403");
+        }
+
+        // Raw filesystem command -> positive allowlist deny (403)
+        let (status, _) = client(
             "/api/app/invoke",
             &[
+                ("x-terax-document", doc.as_str()),
                 ("X-Terax-Session", &session_id),
                 ("X-Terax-Cmd", "fs_write_file"),
             ],
             b"\x01\x02\x03",
         )
         .await;
-        assert_eq!(status, 200);
-        assert_eq!(body, b"\x01\x02\x03");
+        assert_eq!(status, 403);
 
         // The tab id comes back on a reload; a second tab gets its own.
         let reload = serde_json::json!({ "tab": tab });
         let (status, body) = client(
             "/api/app/session",
-            &[],
+            &[("x-terax-document", doc.as_str())],
             serde_json::to_vec(&reload).unwrap().as_slice(),
         )
         .await;
         assert_eq!(status, 200);
         let reloaded: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(reloaded["tab"], serde_json::json!(tab));
-        let (status, body) = client("/api/app/session", &[], b"{}").await;
-        assert_eq!(status, 200);
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch = devices.authenticate(&token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(documents.bind(&doc, &info.id, epoch));
+        let (status, body) = client("/api/app/session", &[("x-terax-document", doc.as_str())], b"{}").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
         let second: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_ne!(second["tab"], serde_json::json!(tab));
 
@@ -602,7 +734,7 @@ mod tests {
         let _b = sessions
             .subscribe(second["id"].as_str().unwrap(), &info.id, None)
             .unwrap();
-        let (status, body) = client("/api/app/session", &[], b"{}").await;
+        let (status, body) = client("/api/app/session", &[("x-terax-document", doc.as_str())], b"{}").await;
         assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
     }
 

@@ -29,11 +29,40 @@ fn configure_sidecar() {
     } else {
         ""
     };
+    println!("cargo:rerun-if-changed=crates/terax-cli/src");
+    println!("cargo:rerun-if-changed=crates/terax-cli/Cargo.toml");
     let path = std::path::PathBuf::from("binaries").join(format!("terax-cli-{target}{extension}"));
-    let valid =
-        std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
-    if valid {
+    // A stale sidecar (built before the CLI gained e.g. `remote`) must
+    // never pass: Tauri copies it over target/<profile>/terax-cli, and
+    // building `-p terax` then overwrites the real CLI. Refresh from the
+    // newest cargo artifact when the crate sources are newer.
+    let src_newest = newest_cli_src_mtime();
+    let sidecar_fresh = std::fs::metadata(&path).is_ok_and(|m| {
+        m.is_file()
+            && m.len() > 0
+            && src_newest.is_none_or(|newest| {
+                m.modified().is_ok_and(|modified| modified >= newest)
+            })
+    });
+    if sidecar_fresh {
         return;
+    }
+    if let Some(artifact) = newest_cli_artifact(extension) {
+        if std::fs::copy(&artifact, &path).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &path,
+                    std::fs::Permissions::from_mode(0o755),
+                );
+            }
+            println!(
+                "cargo:warning=refreshed stale terax-cli sidecar from {}",
+                artifact.display()
+            );
+            return;
+        }
     }
     if std::env::var("PROFILE").as_deref() == Ok("release") {
         panic!(
@@ -50,4 +79,57 @@ fn configure_sidecar() {
         "TAURI_CONFIG",
         serde_json::to_string(&config).expect("serialize TAURI_CONFIG"),
     );
+}
+
+/// Newest `terax-cli` cargo artifact (bin output or build-script OUT_DIR
+/// copy), so a `-p terax` build stages the real CLI, not a stale sidecar.
+/// Newest mtime across ALL `.rs` files under `crates/terax-cli/src/`
+/// (recursive) — not just `lib.rs`/`main.rs`.
+fn newest_cli_src_mtime() -> Option<std::time::SystemTime> {
+    fn walk(dir: &std::path::Path, newest: &mut Option<std::time::SystemTime>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, newest);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+                    if newest.is_none_or(|n| modified > n) { *newest = Some(modified); }
+                }
+            }
+        }
+    }
+    let mut newest = None;
+    walk(std::path::Path::new("crates/terax-cli/src"), &mut newest);
+    newest
+}
+
+fn newest_cli_artifact(extension: &str) -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    // Match active Cargo PROFILE only: release->target/release, debug->target/debug. Never mix.
+    let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
+    for profile in [profile.as_str()] {
+        let base = std::path::PathBuf::from("target").join(profile);
+        candidates.push(base.join(format!("terax-cli{extension}")));
+        if let Ok(build) = std::fs::read_dir(base.join("build")) {
+            for entry in build.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("terax-cli") {
+                    candidates.push(
+                        entry
+                            .path()
+                            .join("out")
+                            .join(format!("terax_cli{extension}")),
+                    );
+                }
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|p| p.is_file())
+        .max_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        })
 }

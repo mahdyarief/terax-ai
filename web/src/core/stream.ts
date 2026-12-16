@@ -26,6 +26,28 @@ export interface StateTransport {
   poll(token: string, since: number): Promise<unknown>;
 }
 
+export type StateTransportSource = StateTransport | (() => StateTransport);
+
+/** Remote hooks registered by remoteResolve only in the /app/ bundle. */
+export interface RemoteStateHooks {
+  key(): string;
+  subscribe(listener: () => void): () => void;
+  select(): StateTransport;
+}
+let remoteHooks: RemoteStateHooks | undefined;
+const pendingRemoteListeners: Array<() => void> = [];
+export function registerRemoteStateHooks(hooks: RemoteStateHooks): void {
+  remoteHooks = hooks;
+  for (const listener of pendingRemoteListeners.splice(0))
+    hooks.subscribe(listener);
+}
+function remoteKey(): string {
+  return remoteHooks ? remoteHooks.key() : "";
+}
+
+import { AccessDenied, InvalidTopic, StreamExpired } from "./streamErrors";
+export { AccessDenied, InvalidTopic, StreamExpired };
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -76,9 +98,6 @@ function decodePoll(body: unknown, since: number): PollResponse | undefined {
   return body as PollResponse;
 }
 
-class StreamExpired extends Error {}
-class InvalidTopic extends Error {}
-
 const retryDelay = () =>
   new Promise<void>((resolve) => setTimeout(resolve, 500));
 
@@ -88,23 +107,40 @@ interface Sink {
 }
 
 export function createTopicStream<T extends Sink>(
-  transport: StateTransport,
+  source: StateTransportSource,
   makeSink: (name: string) => T,
   onTokenChange?: (token: string | undefined) => void,
 ) {
+  const provider = typeof source === "function" ? source : undefined;
+  const fixed = typeof source === "function" ? undefined : source;
+  const transportFor = (): StateTransport =>
+    provider ? provider() : (fixed as StateTransport);
+
   const topics = new Map<
     string,
     { sink: T; count: number; invalid: boolean }
   >();
   const subscriptions = new Set<string>();
   let token: string | undefined;
+  let transport: StateTransport | undefined;
   let sessionUsers = 0;
   let since = 0;
   let polling = false;
   let syncing = false;
+  let denied = false;
+  let deniedKey = "";
+
+  function deny() {
+    denied = true;
+    deniedKey = remoteKey();
+    expire();
+    for (const topic of topics.values())
+      if (topic.count > 0) topic.sink.replace(undefined);
+  }
 
   async function open() {
     if (token === undefined) {
+      transport = transportFor();
       token = await transport.open();
       onTokenChange?.(token);
     }
@@ -113,6 +149,7 @@ export function createTopicStream<T extends Sink>(
 
   function expire() {
     token = undefined;
+    transport = undefined;
     onTokenChange?.(undefined);
     since = 0;
     subscriptions.clear();
@@ -122,11 +159,18 @@ export function createTopicStream<T extends Sink>(
     if (polling) return;
     polling = true;
     try {
-      while (token !== undefined && subscriptions.size > 0) {
+      while (
+        token !== undefined &&
+        subscriptions.size > 0 &&
+        !denied &&
+        transport !== undefined
+      ) {
         const activeToken = token;
+        const activeTransport = transport;
         try {
-          const body = await transport.poll(activeToken, since);
-          if (token !== activeToken) continue;
+          const body = await activeTransport.poll(activeToken, since);
+          // Ignore late responses from a previous session or epoch.
+          if (token !== activeToken || transport !== activeTransport) continue;
           const response = decodePoll(body, since);
           if (!response) {
             if (since === 0) await retryDelay();
@@ -155,11 +199,15 @@ export function createTopicStream<T extends Sink>(
           }
           since = response.rev;
         } catch (error) {
-          if (token !== activeToken) continue;
+          if (token !== activeToken || transport !== activeTransport) continue;
+          if (error instanceof AccessDenied) {
+            deny();
+            return;
+          }
           since = 0;
           if (error instanceof StreamExpired) expire();
           await retryDelay();
-          if (token === undefined) void syncSubscriptions();
+          if (token === undefined && !denied) void syncSubscriptions();
         }
       }
     } finally {
@@ -172,13 +220,22 @@ export function createTopicStream<T extends Sink>(
     syncing = true;
     try {
       for (;;) {
+        if (denied) {
+          if (remoteKey() === deniedKey) return;
+          denied = false;
+          deniedKey = "";
+        }
         // Commands are serialized so a rapid unmount/remount cannot leave
         // the server unsubscribed while the client still has a consumer.
         let retry = false;
         if (sessionUsers && token === undefined) {
           try {
             await open();
-          } catch {
+          } catch (error) {
+            if (error instanceof AccessDenied) {
+              deny();
+              return;
+            }
             await retryDelay();
             continue;
           }
@@ -186,7 +243,7 @@ export function createTopicStream<T extends Sink>(
         for (const [name, topic] of topics) {
           try {
             if (topic.count === 0 && subscriptions.has(name) && token) {
-              await transport.unsubscribe(name, token);
+              await transport?.unsubscribe(name, token);
               subscriptions.delete(name);
             }
             if (topic.count === 0) {
@@ -194,12 +251,15 @@ export function createTopicStream<T extends Sink>(
             } else if (!topic.invalid && !subscriptions.has(name)) {
               const activeToken = await open();
               if (topic.count === 0) continue;
-              await transport.subscribe(name, activeToken);
+              await transport?.subscribe(name, activeToken);
               if (token === activeToken) subscriptions.add(name);
             }
           } catch (error) {
             if (error instanceof InvalidTopic) {
               topic.invalid = true;
+            } else if (error instanceof AccessDenied) {
+              deny();
+              return;
             } else if (error instanceof StreamExpired) {
               expire();
               retry = true;
@@ -209,6 +269,7 @@ export function createTopicStream<T extends Sink>(
             }
           }
         }
+        if (denied) return;
         void poll();
         if (retry) {
           await retryDelay();
@@ -253,6 +314,21 @@ export function createTopicStream<T extends Sink>(
     };
   }
 
+  // A new remote context (fresh nonce/session after an epoch change) invalidates
+  // the old token and resubscribes under the new one. Connections through a
+  // caller-supplied fixed transport keep their own lifecycle.
+  if (provider) {
+    const onRemote = () => {
+      expire();
+      denied = false;
+      deniedKey = "";
+      if (sessionUsers || [...topics.values()].some((t) => t.count > 0))
+        void syncSubscriptions();
+    };
+    if (remoteHooks) remoteHooks.subscribe(onRemote);
+    else pendingRemoteListeners.push(onRemote);
+  }
+
   return { retain, retainSession };
 }
 
@@ -270,7 +346,11 @@ async function setSubscription(
   }
 }
 
-// Each window's webview runs its own copy of this module.
+/** Choose native or remote at open time from the ready remote context. */
+export function selectStateTransport(): StateTransport {
+  return remoteHooks ? remoteHooks.select() : nativeStateTransport;
+}
+
 export const nativeStateTransport: StateTransport = {
   open: commands.stateStreamOpen,
   subscribe: (topic, token) =>

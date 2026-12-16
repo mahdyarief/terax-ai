@@ -9,7 +9,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 /// The port used when `--port` is absent (brief deliverable 4 default).
@@ -172,6 +172,12 @@ where
                 port = Some(parse_port(OsStr::new(&text["--port=".len()..]))?);
             }
             _ => {
+                // Non-serve subcommands (remote inventory, ping, ...) reach
+                // this parser before normal CLI routing; leave them alone
+                // unless --remote-serve was already seen.
+                if !marked {
+                    return Ok(None);
+                }
                 return Err(format!("unknown serve flag '{text}'"));
             }
         }
@@ -309,7 +315,7 @@ fn is_self(app: &Path) -> bool {
     // Canonical compare when both sides resolve (catches symlinks).
     if let (Ok(a), Ok(b)) = (
         std::fs::canonicalize(app),
-        std::env::current_exe().and_then(|p| std::fs::canonicalize(p)),
+        std::env::current_exe().and_then(std::fs::canonicalize),
     ) {
         return a == b;
     }
@@ -320,9 +326,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a == b
 }
 
-pub(crate) fn app_path_buf(app: &Path) -> PathBuf {
-    app.to_path_buf()
-}
 
 #[cfg(test)]
 mod unit_tests {
@@ -339,6 +342,19 @@ mod unit_tests {
             parse_serve_args(args(&["--port", "9000"])).unwrap(),
             None,
             "options without the marker are not a serve launch"
+        );
+    }
+
+    #[test]
+    fn subcommands_route_past_the_serve_parser() {
+        assert_eq!(
+            parse_serve_args(args(&["remote", "inventory", "--json"])).unwrap(),
+            None
+        );
+        assert_eq!(parse_serve_args(args(&["ping"])).unwrap(), None);
+        assert_eq!(
+            parse_serve_args(args(&["--remote-serve", "--bogus"])).unwrap_err(),
+            "unknown serve flag '--bogus'"
         );
     }
 

@@ -40,7 +40,7 @@ use tokio::sync::watch;
 
 pub use devices::{DeviceInfo, Grant};
 pub use server::{RemoteAccessInfo, RemoteBind};
-pub use tabs::{RemoteTab, TabRegistry, TabSnapshot};
+pub use tabs::{TabRegistry, TabSnapshot};
 
 use devices::{DeviceStore, Pairing, PAIRING_TTL};
 use server::{Deps, Running};
@@ -55,6 +55,7 @@ pub struct WebRemoteState {
     devices: Mutex<Arc<DeviceStore>>,
     pairing: Arc<Pairing>,
     relay_sessions: Mutex<Option<Arc<app::sessions::SessionManager>>>,
+    retire_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     pub(crate) reported_ports: app::proxy::ReportedPorts,
     pub(crate) access_provider: Mutex<Option<Arc<dyn access::AccessProvider>>>,
     pub(crate) documents: Arc<access::DocumentRegistry>,
@@ -73,6 +74,7 @@ impl Default for WebRemoteState {
             devices: Mutex::new(Arc::new(DeviceStore::memory())),
             pairing: Arc::new(Pairing::default()),
             relay_sessions: Mutex::new(None),
+            retire_hook: Mutex::new(None),
             access_provider: Mutex::new(None),
             documents: Arc::new(access::DocumentRegistry::default()),
             scoped_snapshot: Mutex::new(None),
@@ -113,6 +115,16 @@ impl WebRemoteState {
     /// default is fail-closed (`DenyAllAccess`).
     pub fn attach_access(&self, provider: Arc<dyn access::AccessProvider>) {
         *self.access_provider.lock().unwrap() = Some(provider);
+    }
+    /// Runs `hook` with each relay label a session teardown closes.
+    pub fn hook_sessions_on_retire(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(hook);
+        if let Some(relay) = self.relay_sessions() {
+            relay.set_on_retired(hook);
+        } else {
+            // Listener not started yet: the start path installs it instead.
+            *self.retire_hook.lock().unwrap() = Some(hook);
+        }
     }
     pub fn access(&self) -> Arc<dyn access::AccessProvider> {
         self.access_provider
@@ -338,6 +350,9 @@ pub async fn start_listener(
     if let Some(old_relay) = state.relay_sessions.lock().unwrap().replace(relay.clone()) {
         old_relay.close_all();
     }
+    if let Some(hook) = state.retire_hook.lock().unwrap().clone() {
+        relay.set_on_retired(hook);
+    }
     app::sessions::spawn_reaper(relay.clone(), state.devices(), stopped.clone());
     let staging_base = app
         .path()
@@ -494,15 +509,17 @@ pub fn remote_device_update(
     id: String,
     grant: Grant,
 ) -> Result<(), String> {
-    if state.devices().update(&id, grant) {
-        if !grant.app {
-            if let Some(relay) = state.relay_sessions() {
-                relay.close_for_device(&id);
+    match state.devices().update_checked(&id, grant) {
+        Ok(true) => {
+            if !grant.app {
+                if let Some(relay) = state.relay_sessions() {
+                    relay.close_for_device(&id);
+                }
             }
+            Ok(())
         }
-        Ok(())
-    } else {
-        Err("No such device.".into())
+        Ok(false) => Err("No such device.".into()),
+        Err(error) => Err(error),
     }
 }
 
@@ -512,13 +529,15 @@ pub fn remote_device_revoke(
     state: tauri::State<'_, WebRemoteState>,
     id: String,
 ) -> Result<(), String> {
-    if state.devices().revoke(&id) {
-        if let Some(relay) = state.relay_sessions() {
-            relay.close_for_device(&id);
+    match state.devices().revoke_checked(&id) {
+        Ok(true) => {
+            if let Some(relay) = state.relay_sessions() {
+                relay.close_for_device(&id);
+            }
+            Ok(())
         }
-        Ok(())
-    } else {
-        Err("No such device.".into())
+        Ok(false) => Err("No such device.".into()),
+        Err(error) => Err(error),
     }
 }
 

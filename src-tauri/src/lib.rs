@@ -647,6 +647,9 @@ pub fn run() {
                 _app.state::<modules::web_remote::WebRemoteState>().attach_device_store(devices_path);
             }
             modules::remote_access::attach(_app.handle());
+            // Wire verified hosted endpoint (if configured) so reconcile
+            // reattaches via hosted::reattach_verified; fail-closed else.
+            _app.state::<pty::PtyState>().discover_hosted_endpoints();
             if serve_opts_for_setup.is_some() {
                 let app_h = _app.handle().clone();
                 tauri::async_runtime::spawn(async move {

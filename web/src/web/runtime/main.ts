@@ -4,6 +4,7 @@ import {
   fetchRetryingRateLimit,
   type RemoteSessionState,
 } from "./internals";
+import { newDocumentNonce } from "../api";
 import { installSocketTransport } from "../transport/install";
 import { createSessionRecovery, watchSchemeFetch } from "./sessionRecovery";
 import {
@@ -18,6 +19,9 @@ const BANNER_ID = "terax-remote-reconnect-banner";
 const NOTICE_ID = "terax-remote-notice";
 
 let currentSession: RemoteSessionState = { id: "", label: "remote-0" };
+// One fresh 32-hex nonce for this document, minted before the session
+// request and kept across reconnects within this document and epoch.
+let documentNonce = newDocumentNonce();
 let resolveSession!: (s: RemoteSessionState) => void;
 const sessionPromise = new Promise<RemoteSessionState>((resolve) => {
   resolveSession = resolve;
@@ -41,7 +45,11 @@ globalThis.fetch = watchSchemeFetch(
 const { tauriInternals, eventPluginInternals } = createTauriInternals({
   getSession: () => currentSession,
   waitForSession: () => sessionPromise,
+  documentNonce: () => documentNonce,
   onSessionLost: recoverSession,
+  // Grant/access loss uses the same single disposal path (reload into a
+  // fresh session and nonce) so no stale relay state survives.
+  onAccessLost: recoverSession,
 });
 
 (globalThis as { __TERAX_REMOTE__?: boolean }).__TERAX_REMOTE__ = true;
@@ -104,7 +112,7 @@ function setReconnectBanner(visible: boolean): void {
 }
 
 /** A blocking notice: this page cannot use Terax until it reloads. */
-function showNotice(text: string, action: string): void {
+function showNotice(text: string, action: string, onAction?: () => void): void {
   if (typeof document === "undefined" || !document.body) return;
   setReconnectBanner(false);
   if (document.getElementById(NOTICE_ID)) return;
@@ -139,7 +147,7 @@ function showNotice(text: string, action: string): void {
     fontWeight: "600",
     cursor: "pointer",
   });
-  button.addEventListener("click", () => window.location.reload());
+  button.addEventListener("click", onAction ?? (() => window.location.reload()));
   overlay.append(message, button);
   // This page's terminal streams are gone too; their "could not process
   // output" toasts would sit above the overlay and say nothing new.
@@ -163,6 +171,31 @@ function readStoredTab(): string | null {
   }
 }
 
+/** Clean unassigned state: one message, one Retry that mints a fresh
+ * document nonce and re-runs bootstrap (401 falls back to pairing). */
+function showUnassignedNotice(): void {
+  documentNonce = newDocumentNonce();
+  showNotice(
+    "No spaces assigned. Ask the desktop owner to grant access.",
+    "Retry",
+    () => {
+      document.getElementById(NOTICE_ID)?.remove();
+      void bootstrap()
+        .then(() => {
+          // Assigned now: clear the flag and release the app mount that
+          // has been waiting on __TERAX_REMOTE_READY__ (no reload loop).
+          (globalThis as { __TERAX_UNASSIGNED__?: boolean }).__TERAX_UNASSIGNED__ = false;
+          resolveReady?.(readyState());
+        })
+        .catch((err) => {
+          if (!(err instanceof UnassignedError)) console.error(err);
+        });
+    },
+  );
+}
+
+class UnassignedError extends Error {}
+
 async function bootstrap(): Promise<void> {
   // Every page load opens a new session, never the previous page's. Its
   // relay still holds that page's event listeners, and callback ids restart
@@ -184,6 +217,7 @@ async function bootstrap(): Promise<void> {
       method: "POST",
       headers: {
         "X-Terax-Remote": "1",
+        "X-Terax-Document": documentNonce,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(tab ? { tab } : {}),
@@ -191,10 +225,26 @@ async function bootstrap(): Promise<void> {
   );
   if (!res.ok) {
     const reason = (await res.text().catch(() => "")).trim();
+    let code = "";
+    try {
+      code = (JSON.parse(reason) as { code?: string }).code ?? "";
+    } catch {
+      // Plain-text refusals carry no code; the message above is shown as-is.
+    }
+    if (res.status === 403 && (code === "unassigned" || /unassigned/i.test(reason))) {
+      (globalThis as { __TERAX_UNASSIGNED__?: boolean }).__TERAX_UNASSIGNED__ = true;
+      showUnassignedNotice();
+      throw new UnassignedError("unassigned");
+    }
     showNotice(reason || `Terax refused this tab (${res.status}).`, "Reload");
     throw new Error(`Failed to open remote session: ${res.status}`);
   }
   const session = (await res.json()) as RemoteSessionState;
+  session.grant = {
+    input: session.grant?.input === true,
+    tabs: session.grant?.tabs === true,
+    app: session.grant?.app === true,
+  };
   if (session.tab) {
     try {
       sessionStorage.setItem(TAB_STORAGE_KEY, session.tab);
@@ -272,21 +322,47 @@ async function bootstrap(): Promise<void> {
 }
 
 // Published synchronously: a reader right after import already sees the
-// promise (never undefined). It resolves with the session identity.
-const readyPromise: Promise<{ id: string; label: string; tab: string }> =
-  bootstrap()
-    .then(() => ({
-      id: currentSession.id,
-      label: currentSession.label,
-      tab: currentSession.tab ?? "",
-    }))
-    .catch((err) => {
+// promise (never undefined). It resolves with the session identity, the
+// grant matrix, and this document's nonce.
+interface RemoteReadyState {
+  id: string;
+  label: string;
+  tab: string;
+  grant: { app: boolean; input: boolean; tabs: boolean };
+  documentNonce: string;
+}
+const readyGrant = () => ({
+  app: currentSession.grant?.app === true,
+  input: currentSession.grant?.input === true,
+  tabs: currentSession.grant?.tabs === true,
+});
+const readyState = (): RemoteReadyState => ({
+  id: currentSession.id,
+  label: currentSession.label,
+  tab: currentSession.tab ?? "",
+  grant: readyGrant(),
+  documentNonce,
+});
+// Deferred: stays pending while unassigned (app/main.tsx is awaiting it),
+// resolves only once a session with assigned spaces exists — initial
+// bootstrap success or a successful Retry. Other bootstrap failures
+// resolve with the empty state, as before, so the app shows its error.
+let resolveReady: ((state: RemoteReadyState) => void) | null = null;
+const readyPromise: Promise<RemoteReadyState> = new Promise((resolve) => {
+  resolveReady = resolve;
+});
+void bootstrap()
+  .then(() => resolveReady?.(readyState()))
+  .catch((err) => {
+    if (!(err instanceof UnassignedError)) {
       console.error("remote-runtime bootstrap failed", err);
-      return { id: currentSession.id, label: currentSession.label, tab: currentSession.tab ?? "" };
-    });
+      resolveReady?.(readyState());
+    }
+    // UnassignedError: leave pending; Retry resolves it after the grant.
+  });
 (
   globalThis as {
-    __TERAX_REMOTE_READY__?: Promise<{ id: string; label: string; tab: string }>;
+    __TERAX_REMOTE_READY__?: Promise<RemoteReadyState>;
   }
 ).__TERAX_REMOTE_READY__ = readyPromise;
 export { readyPromise };
