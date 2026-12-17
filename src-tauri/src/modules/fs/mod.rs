@@ -8,6 +8,7 @@ pub mod index;
 #[cfg(windows)]
 mod local_file;
 pub mod mutate;
+pub mod preview;
 pub mod project_memory;
 pub mod read_policy;
 pub use read_policy::{readable_in, readable_in_workspace};

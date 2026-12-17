@@ -9,6 +9,9 @@ import {
 } from "@/features/editor/document";
 import { saveFailure } from "@/features/editor/lib/saveFailure";
 import { FileMedia } from "@/features/editor/FileMedia";
+import { CsvHeadPreview } from "@/features/editor/CsvHeadPreview";
+import { TextHeadPreview } from "@/features/editor/TextHeadPreview";
+import { isDelimitedPath } from "@/features/editor/lib/csvPreview";
 import { mediaPreviewKind } from "@/features/editor/lib/mediaPreview";
 import type { PaneContentData } from "@/features/panes";
 import { toast } from "@/ui/toast";
@@ -223,6 +226,28 @@ export function FilePane(props: FilePaneProps) {
             state() as Extract<DocumentState, { kind: "binary" | "toolarge" }>;
           const canForce = () =>
             file().kind === "toolarge" && file().size <= FORCE_READ_LIMIT;
+          const isToolarge = file().kind === "toolarge";
+          const canForceLocal = canForce();
+          if (isToolarge && isDelimitedPath(path())) {
+            return (
+              <CsvHeadPreview
+                path={path()}
+                sizeLabel={formatBytes(file().size)}
+                workspace={props.workspace ?? null}
+                onOpenAnyway={canForceLocal ? () => void doc?.load(false, true) : undefined}
+              />
+            );
+          }
+          if (isToolarge) {
+            return (
+              <TextHeadPreview
+                path={path()}
+                sizeLabel={formatBytes(file().size)}
+                workspace={props.workspace ?? null}
+                onOpenAnyway={canForceLocal ? () => void doc?.load(false, true) : undefined}
+              />
+            );
+          }
           return (
             <div class="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
               <div class="text-sm text-foreground">

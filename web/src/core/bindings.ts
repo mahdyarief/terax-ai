@@ -171,10 +171,14 @@ export const commands = {
 	 */
 	fsReadDir: (path: string, showHidden: boolean, gitDecorations: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<DirEntry[]>("fs_read_dir", { path, showHidden, gitDecorations, workspace }, options),
 	fsReadFile: (path: string, workspace: WorkspaceEnv | null, force: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ReadResult>("fs_read_file", { path, workspace, force }, options),
+	fsReadBinary: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ReadResultWithBytes>("fs_read_binary", { path, workspace }, options),
+	fsReadHead: (path: string, workspace: WorkspaceEnv | null, maxBytes: number | null, partialLine: boolean | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<HeadResult_Serialize>("fs_read_head", { path, workspace, maxBytes, partialLine, offset }, options),
 	aiReadFile: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ReadResult>("ai_read_file", { path, workspace }, options),
 	aiReadDir: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<DirEntry[]>("ai_read_dir", { path, workspace }, options),
 	aiGrep: (pattern: string, root: string, glob: string[] | null, caseInsensitive: boolean | null, maxResults: number | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GrepResponse>("ai_grep", { pattern, root, glob, caseInsensitive, maxResults, workspace }, options),
 	aiGlob: (pattern: string, root: string, maxResults: number | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GlobResponse>("ai_glob", { pattern, root, maxResults, workspace }, options),
+	fsPublishHtml: (html: string, scripts: boolean | null, trusted: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("fs_publish_html", { html, scripts, trusted }, options),
+	fsDropHtml: (token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_drop_html", { token }, options),
 	assetGrant: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("asset_grant", { path, workspace }, options),
 	assetRevoke: (token: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("asset_revoke", { token }, options),
 	fsReadProjectMemory: (root: string, checkedPath: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("fs_read_project_memory", { root, checkedPath, workspace }, options),
@@ -201,6 +205,7 @@ export const commands = {
 	fsDeleteBatch: (paths: string[], root: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<FsDeleteBatchResult>("fs_delete_batch", { paths, root, workspace }, options),
 	/**  Saves exported bytes as a new file beside a document. Desktop only. */
 	fsSaveExport: (root: string, path: string, data: number[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("fs_save_export", { root, path, data, workspace }, options),
+	fsUploadFile: (dir: string, name: string, data: number[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("fs_upload_file", { dir, name, data, workspace }, options),
 	fsCopy: (sources: string[], destDir: string, root: string, workspace: WorkspaceEnv | null, renameOnConflict: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<CopyResult>("fs_copy", { sources, destDir, root, workspace, renameOnConflict }, options),
 	fsClipboardPaths: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("fs_clipboard_paths", undefined, options),
 	fsWatchAdd: (paths: string[], files: string[] | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_watch_add", { paths, files, workspace }, options),
@@ -1594,6 +1599,26 @@ export type GrepResponse = {
 	cancelled: boolean,
 };
 
+export type HeadResult = HeadResult_Serialize | HeadResult_Deserialize;
+
+export type HeadResult_Deserialize = {
+	content: string,
+	/**  The file continues past `content`. */
+	truncated: boolean,
+	size: number,
+	/**  Byte offset the next chunk starts at. */
+	nextOffset?: number | null,
+};
+
+export type HeadResult_Serialize = {
+	content: string,
+	/**  The file continues past `content`. */
+	truncated: boolean,
+	size: number,
+	/**  Byte offset the next chunk starts at. */
+	nextOffset: number | null,
+};
+
 export type HookDecision = HookDecision_Serialize | HookDecision_Deserialize;
 
 export type HookDecision_Deserialize = { behavior: "allow";
@@ -2319,6 +2344,8 @@ export type QueuedEdit_Serialize = {
 export type ReadResult = { kind: "text"; content: string; size: number; mtime: number } | { kind: "binary"; size: number } |
 /**  File exceeds MAX_READ_BYTES. UI decides whether to offer "open anyway". */
 { kind: "toolarge"; size: number; limit: number };
+
+export type ReadResultWithBytes = { kind: "binary"; content: string; size: number } | { kind: "toolarge"; size: number; limit: number };
 
 export type RefreshMode = "focus" | "local" | "auto" | "always";
 
