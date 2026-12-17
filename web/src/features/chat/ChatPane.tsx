@@ -39,7 +39,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { ChatComposer, type Draft } from "./ChatComposer";
+import { AiComposerInput as ChatComposer, type Draft } from "./AiComposerInput";
+import { PlanDiffReview } from "./bridges/PlanDiffReview";
 import { ChatContext } from "./ChatContext";
 import type { InsertCommand } from "./ChatMarkdown";
 import { ChatMessages } from "./ChatMessages";
@@ -1219,6 +1220,18 @@ function ChatSession(
                 }
               : undefined
           }
+        />
+      </Show>
+      <Show when={!review()}>
+        <PlanDiffReview
+          queue={plan}
+          busy={decisionBusy()}
+          onRemove={(id) => {
+            const edit = plan().find((item) => item.id === id);
+            if (edit) void reviewEdits([edit], false);
+          }}
+          onClear={() => void reviewEdits(plan(), false)}
+          onApply={() => void reviewEdits(plan(), true)}
         />
       </Show>
     </>

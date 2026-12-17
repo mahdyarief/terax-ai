@@ -38,6 +38,14 @@ import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
 import { loadBenchBridge } from "@/features/bench";
 import { loadChatIntegrations, loadChatSurface } from "@/features/chat";
+import {
+  AgentRunBridge,
+  LocalAgentNotificationsBridge,
+} from "@/features/chat/bridges";
+import { AiMiniWindow } from "@/features/chat/AiMiniWindow";
+import { AiStatusBarControls } from "@/features/chat/AiStatusBarControls";
+import { SelectionAskAi } from "@/features/chat/SelectionAskAi";
+import { useSelectionAskAi } from "@/features/chat/useSelectionAskAi";
 import { installControlBridge } from "@/features/control";
 import type { InlineCompletionProvider } from "@/features/editor";
 import { editorRegistry } from "@/features/editor";
@@ -82,6 +90,7 @@ import {
 } from "@/features/ssh/connections";
 import { dyPrefs } from "@/core/dyPrefs";
 import { useCoarsePointer, useNarrowViewport } from "@/core/useNarrowViewport";
+import { usePresence } from "@/lib/usePresence";
 import {
   remoteScmSummarySignal,
   useRemoteScm,
@@ -548,6 +557,48 @@ export function App(props: {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
+  function openAiDiffTab(input: {
+    path: string;
+    originalContent: string;
+    proposedContent: string;
+    approvalId: string;
+    isNewFile: boolean;
+  }): number | null {
+    const spaceId = meta()?.id;
+    if (!spaceId) return null;
+    void commands
+      .workspaceCommand({
+        kind: "openTab",
+        spaceId,
+        tab: {
+          kind: "aiDiff",
+          path: input.path,
+          originalContent: input.originalContent,
+          proposedContent: input.proposedContent,
+          approvalId: input.approvalId,
+          isNewFile: input.isNewFile,
+        },
+        activate: true,
+      })
+      .catch(reportError);
+    return null;
+  }
+  function closeAiDiffTab(approvalId: string) {
+    const tab = space()?.tabs.find(
+      (entry) =>
+        entry.kind === "ai-diff" &&
+        (entry as { approvalId?: string }).approvalId === approvalId,
+    );
+    if (tab) requestClose({ kind: "tab", tabId: tab.id });
+    else
+      void commands
+        .workspaceCommand({
+          kind: "setAiDiffStatus",
+          approvalId,
+          status: "approved",
+        })
+        .catch(reportError);
+  }
   function terminal(blocks = false, privateTab = false) {
     if (remote) {
       remoteTabs?.newTab(
@@ -780,6 +831,23 @@ export function App(props: {
     }
     void commands.openSettingsWindow(section).catch(reportError);
   };
+  function askFromSelection() {
+    if (privateTerminal() || !canOpenAssistant()) return;
+    const text = activeSelection();
+    if (!text?.trim()) return;
+    setSelection({
+      kind: "selection",
+      source: active()?.kind === "terminal" ? "terminal" : "editor",
+      text,
+    });
+    setAssistantVisible(true);
+  }
+  const { askPopup, setAskPopup, onAskFromSelection } = useSelectionAskAi({
+    captureActiveSelection: activeSelection,
+    askFromSelection,
+  });
+  const askPresence = usePresence(() => Boolean(askPopup()), 120);
+  const miniPresence = usePresence(() => mini(), 200);
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -847,17 +915,7 @@ export function App(props: {
     "commandPalette.content": () => setPalette("content"),
     "ai.toggle": !remote ? toggleAssistant : undefined,
     "ai.toggleMini": toggleMini,
-    "ai.askSelection": () => {
-      if (privateTerminal() || !canOpenAssistant()) return;
-      const text = activeSelection();
-      if (!text?.trim()) return;
-      setSelection({
-        kind: "selection",
-        source: active()?.kind === "terminal" ? "terminal" : "editor",
-        text,
-      });
-      setAssistantVisible(true);
-    },
+    "ai.askSelection": onAskFromSelection,
     "agent.focusAttention": () => {
       const id = summary?.value?.nextWaiting;
       const agent = id != null ? entities?.value?.[id] : undefined;
@@ -1508,15 +1566,12 @@ export function App(props: {
             !remote && assistantVisible() && providers.configured() ? (
               <div class="flex items-center gap-1">
                 {controlsHost}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  title="Close AI panel"
-                  aria-label="Close AI panel"
-                  onClick={() => setAssistantVisible(false)}
-                >
-                  {shortcut("ai.toggle")}
-                </Button>
+                <AiStatusBarControls
+                  onClosePanel={() => setAssistantVisible(false)}
+                  onToggleMini={toggleMini}
+                  miniOpen={mini()}
+                  toggleHint={shortcut("ai.toggle")}
+                />
                 <Button
                   size="icon-xs"
                   variant="ghost"
@@ -1570,6 +1625,58 @@ export function App(props: {
         <Loading>
           <BrowserFolderPicker />
         </Loading>
+      </Show>
+      <AgentRunBridge
+        openAiDiffTab={openAiDiffTab}
+        closeAiDiffTab={closeAiDiffTab}
+      />
+      <LocalAgentNotificationsBridge onActivate={openConversation} />
+      <Show when={askPresence.mounted()}>
+        <SelectionAskAi
+          state={askPresence.state()}
+          x={askPopup()?.x ?? 0}
+          y={askPopup()?.y ?? 0}
+          onAsk={onAskFromSelection}
+          onDismiss={() => setAskPopup(null)}
+          shortcut={shortcut("ai.askSelection")}
+        />
+      </Show>
+      <Show when={miniPresence.mounted()}>
+        <AiMiniWindow state={miniPresence.state()}>
+          <ChatSurface
+            visible={true}
+            mini={mini()}
+            expand={openAssistant}
+            onOpenConversation={() => setMini(true)}
+            settings={prefs?.value}
+            cwd={privateTerminal() ? null : cwd()}
+            workspaceRoot={meta()?.root}
+            activeFile={filePath(active())}
+            terminalPrivate={privateTerminal()}
+            workspace={environment()}
+            selection={selection()}
+            onSelectionConsumed={() => setSelection(undefined)}
+            onRunInTerminal={
+              !privateTerminal()
+                ? paneRuntime.terminal()?.insertCommand
+                : undefined
+            }
+            controlsHost={assistantVisible() && !zen() ? controlsHost : undefined}
+            providerAvailable={providers.available}
+            onApprovalPending={openConversation}
+            onAgentStatus={setAgentStatus}
+            attachmentPath={undefined}
+            onAttachmentConsumed={() => {}}
+            onReviewEdit={async (sessionId, edit) => {
+              const id = meta()?.id;
+              if (!id) throw new Error("The review workspace is unavailable");
+              await (await review()).open(id, sessionId, edit);
+              setMini(false);
+            }}
+            onClose={() => setMini(false)}
+            onOpenSettings={(section = "models") => settings(section)}
+          />
+        </AiMiniWindow>
       </Show>
       <TabSwitcherHud view={space()} controller={switcher} />
       <Show when={workspaceAvailable ? palette() : null}>
