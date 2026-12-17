@@ -308,6 +308,12 @@ export const commands = {
 	getLaunchDir: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_launch_dir", undefined, options),
 	getLaunchFiles: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("get_launch_files", undefined, options),
 	openSettingsWindow: (tab: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_settings_window", { tab }, options),
+	/**
+	 *  Opens (or focuses) the window dedicated to one space. Idempotent so a
+	 *  double click can't spawn two windows for the same space.
+	 */
+	openSpaceWindow: (spaceId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_space_window", { spaceId }, options),
+	focusSpaceWindow: (spaceId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("focus_space_window", { spaceId }, options),
 	agentEnableHooks: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_enable_hooks", { agent }, options),
 	agentDisableHooks: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_disable_hooks", { agent }, options),
 	/**  What installing or removing would change, for a diff preview. */

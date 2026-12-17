@@ -24,7 +24,7 @@ const HOST_ONLY: &[(&str, usize, &str)] = &[
     ("fs/ai.rs", 10, "the host AI path walkers remain beside the server branches that go through the backend"),
     ("fs/ai/mutation.rs", 12, "AI mutation helpers write host files; server workspaces use the backend mutate path instead"),
     ("fs/copy.rs", 16, "host copy staging and rename-no-replace fall back on this machine's file system by design"),
-    ("fs/file.rs", 5, "the host editor save stages through this machine's file system before publishing"),
+    ("fs/file.rs", 12, "the host editor save and binary/head reads stay on this machine's file system; server workspaces use the backend branches"),
     ("fs/grep.rs", 1, "the host search walk runs in-process; server search goes through the workspace backend"),
     ("fs/index.rs", 1, "the file-list index runs on the host engine, keyed by host canonical paths"),
     ("fs/local_file.rs", 1, "opens files the user picked on this machine (dialogs, clipboard)"),

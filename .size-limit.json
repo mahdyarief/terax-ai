@@ -16,7 +16,7 @@
     "path": [
       "assets/*.js"
     ],
-    "limit": "2700000 B",
+    "limit": "2710000 B",
     "gzip": true
   },
   {

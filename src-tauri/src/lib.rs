@@ -835,8 +835,7 @@ pub fn run() {
             }
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
-                | "pty_write" | "remote_devices_inventory" | "remote_device_set_spaces"
-                | "workspace_pick_folder"
+                | "pty_write" | "remote_devices_inventory"                 | "remote_device_set_spaces"
                 | "remote_audit_log"
                 | "remote_report_ports"
                 | "fs_download_grant" => {
@@ -850,6 +849,9 @@ pub fn run() {
                 | "ai_transcribe_voice" => chat_handler(invoke),
                 "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
                     settings_handler(invoke)
+                }
+                "workspace_pick_folder" => {
+                    raw_handler(invoke)
                 }
                 "fs_read_bytes" => {
                     raw_handler(invoke)
