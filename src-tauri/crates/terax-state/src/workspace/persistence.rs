@@ -96,6 +96,8 @@ struct TerminalDisk {
     custom_title: Option<String>,
     #[serde(default)]
     shell: Option<String>,
+    #[serde(default)]
+    private: bool,
 }
 
 fn object(value: &Value) -> Result<&Map<String, Value>, PersistenceError> {
@@ -443,6 +445,7 @@ fn hydrate_disk_tab(
             "preview",
             "id",
             "local",
+            "private",
         ],
     );
     let deferred_extras = if tab_extras.is_empty() { None } else { Some(tab_extras) };
@@ -490,6 +493,9 @@ fn hydrate_disk_tab(
                 .expect("hydrated pane has a leaf");
             let cwd = marked_cwd.or(first_cwd);
             let title = terminal.custom_title.clone().unwrap_or_else(|| {
+                if terminal.private {
+                    return "private".to_owned();
+                }
                 match cwd.as_deref().filter(|c| !c.is_empty()) {
                     Some(c) => super::basename(c).to_owned(),
                     None if terminal.blocks => "blocks".to_owned(),
@@ -513,7 +519,7 @@ fn hydrate_disk_tab(
                     tree,
                     active_leaf_id,
                     blocks: terminal.blocks,
-                    private: false,
+                    private: terminal.private,
                     custom_title: terminal.custom_title,
                     cwd,
                     shell: None,
@@ -776,8 +782,10 @@ fn visit_leaves(node: &PaneNode, visit: &mut impl FnMut(u32, Option<&str>)) {
 
 fn is_persisted(tab: &Tab) -> bool {
     match &tab.kind {
-        TabKind::Terminal(terminal) => !terminal.private,
-        TabKind::Editor { dirty: false, .. }
+        // Private tabs persist too, flagged, so their hosted shell reattaches
+        // after a restart and the assistant still cannot read it (owner, 2026-12-17).
+        TabKind::Terminal(_)
+        | TabKind::Editor { dirty: false, .. }
         | TabKind::Preview { .. }
         | TabKind::Markdown { .. } => true,
         _ => false,
@@ -906,6 +914,9 @@ fn tab_value(tab: &Tab, workspace: &Workspace) -> Option<Value> {
             map.insert("kind".into(), Value::String("terminal".into()));
             if terminal.blocks {
                 map.insert("blocks".into(), Value::Bool(true));
+            }
+            if terminal.private {
+                map.insert("private".into(), Value::Bool(true));
             }
             if let Some(title) = &terminal.custom_title {
                 map.insert("customTitle".into(), Value::String(title.clone()));

@@ -205,17 +205,13 @@ fn skips_corrupted_tabs_and_collapses_empty_and_singleton_splits() {
 }
 
 #[test]
-fn private_and_transient_tabs_do_not_replace_the_previous_disk_selection() {
+fn transient_tabs_do_not_replace_the_previous_disk_selection() {
     let mut workspace = load_workspace(V090).unwrap();
     let preview_id = workspace.spaces[0].tabs[3].id;
     workspace.spaces[0].remember_tab(preview_id);
     let saved = active_tab_ids(&workspace);
     assert_eq!(saved, [("default".to_owned(), Some(preview_id))]);
-    let private = workspace
-        .fresh_terminal(Some("/private".into()), false, true, true, None)
-        .unwrap();
     let original_ed = workspace.spaces[0].tabs[1].id;
-    let private_id = private.id;
     let diff = Tab {
         id: workspace.alloc_tab_id().unwrap(),
         title: "diff".into(),
@@ -230,20 +226,46 @@ fn private_and_transient_tabs_do_not_replace_the_previous_disk_selection() {
     };
     let diff_id = diff.id;
     let space = &mut workspace.spaces[0];
-    space.tabs.insert(0, private);
-    space.tabs.push(diff);
-    space.tabs.swap(1, 4);
-    space.remember_tab(private_id);
+    space.tabs.insert(0, diff);
+    space.remember_tab(diff_id);
     record_saved_active_tab_ids(&mut workspace, saved);
     let disk = disk_value(&workspace);
-    assert_eq!(disk["state:default"]["activeTabIndex"], 0);
+    assert_eq!(disk["state:default"]["activeTabIndex"], 3);
     let tabs = disk["state:default"]["tabs"].as_array().unwrap();
     assert_eq!(tabs.len(), 4);
     assert_eq!(tabs[1]["kind"], "editor");
-    workspace.spaces[0].remember_tab(diff_id);
-    assert_eq!(disk_value(&workspace), disk);
     workspace.spaces[0].remember_tab(original_ed);
     assert_eq!(disk_value(&workspace)["state:default"]["activeTabIndex"], 1);
+}
+
+#[test]
+fn private_terminal_tabs_round_trip_and_stay_private() {
+    let mut workspace = load_workspace(V090).unwrap();
+    let private = workspace
+        .fresh_terminal(Some("/private".into()), false, true, true, None)
+        .unwrap();
+    let private_id = private.id;
+    workspace.spaces[0].tabs.insert(0, private);
+    workspace.spaces[0].remember_tab(private_id);
+    let disk = disk_value(&workspace);
+    let tabs = disk["state:default"]["tabs"].as_array().unwrap();
+    assert_eq!(tabs.len(), 5);
+    assert_eq!(tabs[0]["kind"], "terminal");
+    assert_eq!(tabs[0]["private"], true);
+    assert!(tabs[0].get("local").is_none(), "never the React window-local marker");
+    assert_eq!(disk["state:default"]["activeTabIndex"], 0);
+
+    let restored = from_json(disk.clone());
+    let TabKind::Terminal(terminal) = &restored.spaces[0].tabs[0].kind else {
+        panic!("a terminal");
+    };
+    assert!(terminal.private);
+    assert_eq!(restored.spaces[0].tabs[0].title, "private");
+    let TabKind::Terminal(plain) = &restored.spaces[0].tabs[1].kind else {
+        panic!("a terminal");
+    };
+    assert!(!plain.private);
+    assert_eq!(disk_value(&restored), disk);
 }
 
 #[test]
