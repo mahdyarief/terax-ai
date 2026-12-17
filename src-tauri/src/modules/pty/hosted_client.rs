@@ -177,11 +177,11 @@ pub(super) struct Open {
 /// same ones `shell_init` sets on a local shell (React passed the host's
 /// socket instead, which nothing in the app follows).
 fn control_env(control: Option<&ShellControlEnv>) -> Vec<(String, String)> {
-    let Some(control) = control else {
-        return Vec::new();
-    };
+        let Some(control) = control else { return Vec::new(); };
+    let Ok(config) = config() else { return Vec::new(); };
+    let address = config.spec.socket.with_file_name("control.sock");
     let mut env = vec![
-        ("TERAX_CONTROL_ADDR".to_string(), control.address.clone()),
+        ("TERAX_CONTROL_ADDR".to_string(), address.to_string_lossy().into_owned()),
         ("TERAX_CONTROL_TOKEN".to_string(), control.token.clone()),
         ("TERAX_PANE_ID".to_string(), control.pane_id.to_string()),
     ];
@@ -199,6 +199,38 @@ fn control_env(control: Option<&ShellControlEnv>) -> Vec<(String, String)> {
     env
 }
 
+/// Tells the host which pty a pane token belongs to, over its control socket.
+#[cfg(unix)]
+fn grant(wire: u64, token: &str) {
+    let Ok(config) = config() else {
+        return;
+    };
+    let descriptor_path = config.spec.socket.with_file_name("control.json");
+    let Ok(bytes) = std::fs::read(&descriptor_path) else {
+        return;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return;
+    };
+    let Some(host_token) = body.get("token").and_then(|value| value.as_str()) else {
+        return;
+    };
+    let address = config.spec.socket.with_file_name("control.sock");
+    use std::io::Write;
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&address) else {
+        return;
+    };
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": "grant",
+        "token": host_token,
+        "method": "grant",
+        "params": { "pty": wire, "token": token },
+    });
+    let _ = stream.write_all(format!("{request}\n").as_bytes());
+    let _ = stream.flush();
+}
+
 /// Opens a shell in the host and runs it through the app's session, like
 /// a local one. The host mints the id: `pending` (the local id `pty_open`
 /// reserved) is re-keyed to the hosted app id, which is returned.
@@ -214,6 +246,10 @@ pub(super) fn open(state: &PtyState, pending: u32, request: Open) -> Result<u32,
             blocks: request.blocks,
         })
         .map_err(|error| format!("the terminal host did not open a shell: {error}"))?;
+    #[cfg(unix)]
+    if let Some(control) = &request.control {
+        grant(wire, &control.token);
+    }
     let id = match hosted_ids::app_id(wire) {
         Ok(id) => id,
         Err(error) => {

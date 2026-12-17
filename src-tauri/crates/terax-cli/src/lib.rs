@@ -70,6 +70,88 @@ const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
     io: IO_TIMEOUT,
 };
 
+enum ControlConnection {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
+
+impl Read for ControlConnection {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            ControlConnection::Tcp(stream) => stream.read(buf),
+            #[cfg(unix)]
+            ControlConnection::Unix(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for ControlConnection {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            ControlConnection::Tcp(stream) => stream.write(buf),
+            #[cfg(unix)]
+            ControlConnection::Unix(stream) => stream.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            ControlConnection::Tcp(stream) => stream.flush(),
+            #[cfg(unix)]
+            ControlConnection::Unix(stream) => stream.flush(),
+        }
+    }
+}
+
+impl ControlConnection {
+    fn set_read_timeout(&self, duration: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            ControlConnection::Tcp(stream) => stream.set_read_timeout(duration),
+            #[cfg(unix)]
+            ControlConnection::Unix(stream) => stream.set_read_timeout(duration),
+        }
+    }
+    fn set_write_timeout(&self, duration: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            ControlConnection::Tcp(stream) => stream.set_write_timeout(duration),
+            #[cfg(unix)]
+            ControlConnection::Unix(stream) => stream.set_write_timeout(duration),
+        }
+    }
+}
+
+fn connect_control(address: &str, timeouts: &Timeouts) -> Result<ControlConnection, CliError> {
+    if let Ok(addr) = address.parse::<SocketAddr>() {
+        if !addr.ip().is_loopback() {
+            return Err(CliError::new(
+                "invalid_endpoint",
+                "Terax control address must be loopback-only",
+                EXIT_PROTOCOL,
+            ));
+        }
+        let stream = TcpStream::connect_timeout(&addr, timeouts.connect).map_err(io_error)?;
+        stream.set_read_timeout(Some(timeouts.io)).ok();
+        stream.set_write_timeout(Some(timeouts.io)).ok();
+        return Ok(ControlConnection::Tcp(stream));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        let stream = UnixStream::connect(address).map_err(io_error)?;
+        stream.set_read_timeout(Some(timeouts.io)).ok();
+        stream.set_write_timeout(Some(timeouts.io)).ok();
+        return Ok(ControlConnection::Unix(stream));
+    }
+    #[cfg(not(unix))]
+    {
+        Err(CliError::new(
+            "invalid_endpoint",
+            "Terax control address is not a loopback socket",
+            EXIT_PROTOCOL,
+        ))
+    }
+}
+
 pub fn main_entry() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "hook") {
@@ -476,7 +558,7 @@ fn validate_endpoint(
             EXIT_PROTOCOL,
         ));
     }
-    if descriptor.token.len() != 64
+    if !(descriptor.token.len() == 32 || descriptor.token.len() == 64)
         || !descriptor
             .token
             .bytes()
@@ -488,7 +570,7 @@ fn validate_endpoint(
             EXIT_PROTOCOL,
         ));
     }
-    parse_loopback_address(&descriptor.address)?;
+    validate_control_address(&descriptor.address)?;
     if require_live_process && !process_is_alive(descriptor.pid) {
         return Err(CliError::new(
             "invalid_endpoint",
@@ -535,20 +617,34 @@ fn send_request(
     request: &ControlRequest,
     timeouts: Timeouts,
 ) -> Result<ControlResponse, CliError> {
-    let address = parse_loopback_address(address)?;
-    let mut stream = TcpStream::connect_timeout(&address, timeouts.connect).map_err(|error| {
-        CliError::new(
-            "app_unavailable",
-            format!("could not connect to Terax: {error}"),
-            EXIT_UNAVAILABLE,
-        )
-    })?;
-    stream.set_read_timeout(Some(timeouts.io)).ok();
-    stream.set_write_timeout(Some(timeouts.io)).ok();
+    let mut stream = connect_control(address, &timeouts)?;
     write_request(&mut stream, request)?;
-
     let mut reader = BufReader::new(stream);
     read_response(&mut reader, request)
+}
+
+fn validate_control_address(address: &str) -> Result<(), CliError> {
+    if let Ok(addr) = address.parse::<SocketAddr>() {
+        if !addr.ip().is_loopback() {
+            return Err(CliError::new(
+                "invalid_endpoint",
+                "Terax control address must be loopback-only",
+                EXIT_PROTOCOL,
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        if !address.is_empty() && !address.contains('\n') {
+            return Ok(());
+        }
+    }
+    Err(CliError::new(
+        "invalid_endpoint",
+        "invalid Terax control address",
+        EXIT_PROTOCOL,
+    ))
 }
 
 fn parse_loopback_address(address: &str) -> Result<SocketAddr, CliError> {

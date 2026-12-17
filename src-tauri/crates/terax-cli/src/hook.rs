@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::io::{BufReader, IsTerminal, Read, Write};
-use std::net::TcpStream;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -19,7 +18,7 @@ use terax_control_protocol::{
 };
 
 use crate::{
-    io_error, parse_loopback_address, read_response, request_id, validate_endpoint, write_request,
+    connect_control, io_error, read_response, request_id, validate_endpoint, write_request,
     CliError, Timeouts,
 };
 
@@ -165,9 +164,11 @@ fn exchange(
     request: &ControlRequest,
     decision_wait: Option<Duration>,
 ) -> Result<ControlResponse, CliError> {
-    let address = parse_loopback_address(address)?;
-    let mut stream =
-        TcpStream::connect_timeout(&address, OBSERVE_TIMEOUTS.connect).map_err(io_error)?;
+    let timeouts = Timeouts {
+        connect: OBSERVE_TIMEOUTS.connect,
+        io: OBSERVE_TIMEOUTS.io,
+    };
+    let mut stream = connect_control(address, &timeouts)?;
     stream.set_read_timeout(Some(FIRST_RESPONSE)).ok();
     stream.set_write_timeout(Some(OBSERVE_TIMEOUTS.io)).ok();
     write_request(&mut stream, request)?;

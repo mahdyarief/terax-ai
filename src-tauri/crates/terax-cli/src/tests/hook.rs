@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::io::{BufRead, Cursor};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
 
 fn lookup(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
