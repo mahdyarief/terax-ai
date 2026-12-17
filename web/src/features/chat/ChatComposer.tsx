@@ -5,7 +5,6 @@ import { Icon } from "@/ui/Icon";
 import {
   Add01Icon,
   ArrowUp01Icon,
-  Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
 import {
@@ -19,6 +18,7 @@ import {
   Show,
 } from "solid-js";
 import { composerTrigger, createComposerPicker } from "./composerPicker";
+import { Chip } from "./Chip";
 import type { ProviderId } from "./config";
 
 const VoiceInput = lazy(() => import("./VoiceInput"));
@@ -240,7 +240,7 @@ export function ChatComposer(props: {
           <For each={props.draft.paths}>
             {(path) => (
               <Chip
-                label={path}
+                children={path}
                 onRemove={() =>
                   props.onDraft({
                     ...props.draft,
@@ -253,7 +253,7 @@ export function ChatComposer(props: {
           <For each={props.draft.attachments}>
             {(item) => (
               <Chip
-                label={
+                children={
                   item.kind === "selection"
                     ? `${item.source} selection`
                     : item.name
@@ -488,23 +488,6 @@ export function ChatComposer(props: {
   }
 }
 
-function Chip(props: { label: string; onRemove: () => void }) {
-  return (
-    <span class="inline-flex min-w-0 items-center gap-1 rounded-md border border-border/60 bg-muted/40 px-1.5 text-[10.5px] text-muted-foreground">
-      <span class="max-w-36 truncate" title={props.label}>
-        {props.label}
-      </span>
-      <button
-        type="button"
-        title={`Remove ${props.label}`}
-        aria-label={`Remove ${props.label}`}
-        onClick={props.onRemove}
-      >
-        <Icon icon={Cancel01Icon} size={10} strokeWidth={2} />
-      </button>
-    </span>
-  );
-}
 
 async function readAttachment(file: File): Promise<Attachment> {
   const allowed = checkReadable(file.webkitRelativePath || file.name);
