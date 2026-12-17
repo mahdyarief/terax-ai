@@ -653,6 +653,8 @@ pub fn run() {
             // Wire verified hosted endpoint (if configured) so reconcile
             // reattaches via hosted::reattach_verified; fail-closed else.
             _app.state::<pty::PtyState>().discover_hosted_endpoints();
+            // Shells open in the terminal host (found or started on first use).
+            pty::hosted_client::remember(_app.handle());
             if serve_opts_for_setup.is_some() {
                 let app_h = _app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -794,6 +796,10 @@ pub fn run() {
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
                     modules::workspace_state::mark_session_ending();
+                    // Hosted shells outlive the app: let go, never close.
+                    if let Some(state) = app.try_state::<pty::PtyState>() {
+                        pty::hosted_client::detach_all(&state);
+                    }
                     if let Err(e) = app
                         .state::<modules::workspace_state::WorkspaceService>()
                         .flush()

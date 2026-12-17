@@ -106,8 +106,9 @@ pub struct Session {
     /// Monotonic spawn generation: distinguishes a recycled numeric PTY id
     /// from the original session that used it (remote stream/write pinning).
     pub generation: u64,
+    /// `None` for a hosted shell: its reader is a channel, not a PTY fd.
     #[cfg(unix)]
-    reader_control: Arc<super::unix_reader::ReaderControl>,
+    reader_control: Option<Arc<super::unix_reader::ReaderControl>>,
     // Drop the Windows job before pipe handles. The waiter retains the master
     // and closes ConPTY while the reader drains the final output through EOF.
     #[cfg(windows)]
@@ -115,6 +116,9 @@ pub struct Session {
     /// PID of the shell process. 0 means unknown; callers must skip checks when 0.
     pub shell_pid: u32,
     pub shell_program: String,
+    /// The shell belongs to the terminal host (`terax-agent host`): it
+    /// outlives this process, and only an explicit stop ends it.
+    pub hosted: bool,
     /// Frontend pane (leaf) this terminal belongs to, when it reported one.
     pub pane_id: Option<u32>,
     /// Agent state shared with the control server's structured hooks.
@@ -143,7 +147,7 @@ struct NativePane {
     output: Arc<OutputQueue>,
     killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
     #[cfg(unix)]
-    reader_control: Arc<super::unix_reader::ReaderControl>,
+    reader_control: Option<Arc<super::unix_reader::ReaderControl>>,
 }
 
 #[cfg(feature = "native-vt")]
@@ -172,7 +176,9 @@ impl NativePane {
         self.output.fail_native();
         drop(slot);
         #[cfg(unix)]
-        self.reader_control.cancel();
+        if let Some(control) = &self.reader_control {
+            control.cancel();
+        }
         log::warn!(
             "native terminal {operation} failed for PTY id={}: {error}",
             self.id
@@ -203,7 +209,9 @@ impl Drop for Session {
         self.output.close();
         self.close_agent();
         #[cfg(unix)]
-        self.reader_control.cancel();
+        if let Some(control) = &self.reader_control {
+            control.cancel();
+        }
     }
 }
 
@@ -234,7 +242,9 @@ impl Session {
     pub(super) fn close_output(&self) {
         self.output.close();
         #[cfg(unix)]
-        self.reader_control.cancel();
+        if let Some(control) = &self.reader_control {
+            control.cancel();
+        }
     }
 
     pub(super) fn close_agent(&self) {
@@ -509,6 +519,39 @@ pub fn spawn(
     tab_id: Option<u32>,
     native_vt: bool,
 ) -> Result<Arc<Session>, String> {
+    let host = app_host(
+        id, app, owner, hub, class, cols, rows, blocks, colors, pane_id, tab_id, native_vt,
+    )?;
+    spawn_with(
+        host,
+        PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        },
+        move || shell_init::build_command(cwd, workspace, blocks, shell, control),
+    )
+}
+
+/// Everything a terminal of this app needs besides its shell: agent and
+/// notification events, the open commit and the reap. Shared by local
+/// shells and shells held by the terminal host.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn app_host(
+    id: u32,
+    app: AppHandle,
+    owner: Arc<str>,
+    hub: Hub,
+    class: PresentationClass,
+    cols: u16,
+    rows: u16,
+    blocks: bool,
+    colors: Option<TerminalColors>,
+    pane_id: Option<u32>,
+    tab_id: Option<u32>,
+    native_vt: bool,
+) -> Result<Host, String> {
     #[cfg(feature = "native-vt")]
     let native = if native_vt {
         Some(init_native(|| {
@@ -524,8 +567,11 @@ pub fn spawn(
         None
     };
     #[cfg(not(feature = "native-vt"))]
-    if native_vt {
-        return Err(native_init_error("support is unavailable in this build"));
+    {
+        let _ = (cols, rows, blocks);
+        if native_vt {
+            return Err(native_init_error("support is unavailable in this build"));
+        }
     }
     let emitter = app.clone();
     let registrar = app.clone();
@@ -539,49 +585,40 @@ pub fn spawn(
             agent_state::pty_closed(&closer, id);
         }
     });
-    spawn_with(
-        Host {
-            id,
-            owner,
-            hub,
-            class,
-            signal: Arc::new(move |transition| {
-                let (kind, agent) = model_signal(&transition);
-                agent_state::signal(&emitter, id, kind, agent, &signal_link);
-                let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
-            }),
-            notify: Arc::new(move |notification| {
-                let _ = notifier.emit(NOTIFICATION_EVENT, notification);
-            }),
-            pane_id,
-            link,
-            close_agent: Some(close_agent),
-            commit_open: Some(Box::new(move |session| {
-                registrar
-                    .state::<super::PtyState>()
-                    .finish_open(id, session, || {
-                        agent_state::pty_opened(&registrar, id, &session.owner, pane_id, tab_id);
-                    })
-            })),
-            reap: Box::new(move || {
-                if let Some(state) = app.try_state::<super::PtyState>() {
-                    if let Some(s) = state.take(id) {
-                        drop_session(s);
-                    }
+    Ok(Host {
+        id,
+        owner,
+        hub,
+        class,
+        signal: Arc::new(move |transition| {
+            let (kind, agent) = model_signal(&transition);
+            agent_state::signal(&emitter, id, kind, agent, &signal_link);
+            let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
+        }),
+        notify: Arc::new(move |notification| {
+            let _ = notifier.emit(NOTIFICATION_EVENT, notification);
+        }),
+        pane_id,
+        link,
+        close_agent: Some(close_agent),
+        commit_open: Some(Box::new(move |session| {
+            registrar
+                .state::<super::PtyState>()
+                .finish_open(id, session, || {
+                    agent_state::pty_opened(&registrar, id, &session.owner, pane_id, tab_id);
+                })
+        })),
+        reap: Box::new(move || {
+            if let Some(state) = app.try_state::<super::PtyState>() {
+                if let Some(s) = state.take(id) {
+                    drop_session(s);
                 }
-            }),
-            colors,
-            #[cfg(feature = "native-vt")]
-            native,
-        },
-        PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        },
-        move || shell_init::build_command(cwd, workspace, blocks, shell, control),
-    )
+            }
+        }),
+        colors,
+        #[cfg(feature = "native-vt")]
+        native,
+    })
 }
 
 #[cfg(feature = "native-vt")]
@@ -595,6 +632,19 @@ fn native_init_error(error: impl std::fmt::Display) -> String {
     format!("{NATIVE_INIT_FAILURE} {error}")
 }
 
+/// A terminal's pieces: this machine's PTY (`spawn_with`) or a shell held
+/// by the terminal host (`hosted_session.rs`), run by the same pipeline.
+pub(super) struct Parts {
+    pub master: Box<dyn MasterPty + Send>,
+    pub child: Box<dyn portable_pty::Child + Send + Sync>,
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+    pub shell_program: String,
+    #[cfg(unix)]
+    pub reader_control: Option<Arc<super::unix_reader::ReaderControl>>,
+    pub hosted: bool,
+}
+
 pub(super) fn spawn_with(
     host: Host,
     size: PtySize,
@@ -603,6 +653,45 @@ pub(super) fn spawn_with(
     #[cfg(windows)]
     let _spawn_guard = lock_lifecycle(&CONPTY_LIFECYCLE_LOCK);
 
+    let pty_system = native_pty_system();
+    let pair = pty_system.openpty(size).map_err(|e| e.to_string())?;
+
+    let mut cmd = build_command()?;
+    let shell_program = super::shell_init::launched_shell(&mut cmd);
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    drop(pair.slave);
+
+    // Kill the child if any of the pipe setup below fails so the spawned shell
+    // can't outlive an aborted pty_open.
+    let mut guard = ChildKillGuard::new(child.clone_killer());
+    #[cfg(windows)]
+    let reader: Box<dyn Read + Send> = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let (reader, reader_control) =
+        super::unix_reader::UnixPtyReader::new(pair.master.as_ref()).map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    guard.disarm();
+    run(
+        host,
+        Parts {
+            master: pair.master,
+            child,
+            #[cfg(windows)]
+            reader,
+            #[cfg(unix)]
+            reader: Box::new(reader),
+            writer,
+            shell_program,
+            #[cfg(unix)]
+            reader_control: Some(reader_control),
+            hosted: false,
+        },
+    )
+}
+
+/// Runs a terminal's pieces: the output queue, and the writer, reader and
+/// waiter threads.
+pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
     let Host {
         id,
         owner,
@@ -619,24 +708,23 @@ pub(super) fn spawn_with(
         #[cfg(feature = "native-vt")]
         native,
     } = host;
-    let pty_system = native_pty_system();
-    let pair = pty_system.openpty(size).map_err(|e| e.to_string())?;
-
-    let mut cmd = build_command()?;
-    let shell_program = super::shell_init::launched_shell(&mut cmd);
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-    drop(pair.slave);
-
-    // Kill the child if any of the pipe setup below fails so the spawned shell
-    // can't outlive an aborted pty_open.
-    let mut guard = ChildKillGuard::new(child.clone_killer());
+    let Parts {
+        master,
+        mut child,
+        mut reader,
+        mut writer,
+        shell_program,
+        #[cfg(unix)]
+        reader_control,
+        hosted,
+    } = parts;
+    // Kill the child if any of the setup below fails so the spawned shell
+    // can't outlive an aborted pty_open. A hosted shell is not ours to kill
+    // here: dropping its child detaches it (`hosted_session::RemoteChild`).
+    let mut guard = ChildKillGuard {
+        killer: (!hosted).then(|| child.clone_killer()),
+    };
     let killer = child.clone_killer();
-    #[cfg(windows)]
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    let (mut reader, reader_control) =
-        super::unix_reader::UnixPtyReader::new(pair.master.as_ref()).map_err(|e| e.to_string())?;
-    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let shell_pid = child.process_id().unwrap_or(0);
 
     #[cfg(windows)]
@@ -692,13 +780,14 @@ pub(super) fn spawn_with(
         _job: job,
         shell_pid,
         shell_program,
+        hosted,
         pane_id,
         link: link.clone(),
         close_agent: close_agent.clone(),
         owner,
         killer,
         input: input.clone(),
-        master: Arc::new(Mutex::new(Some(pair.master))),
+        master: Arc::new(Mutex::new(Some(master))),
         output: output.clone(),
         colors: color_state.clone(),
         #[cfg(feature = "native-vt")]
@@ -839,7 +928,9 @@ pub(super) fn spawn_with(
             // Arm before ConPTY close and the join: both can depend on credit.
             output_e.begin_exit(EXIT_ACK_TIMEOUT);
             #[cfg(unix)]
-            reader_control.finish();
+            if let Some(control) = &reader_control {
+                control.finish();
+            }
             #[cfg(windows)]
             {
                 // Closing ConPTY can emit a final frame. Keep the reader alive until EOF.

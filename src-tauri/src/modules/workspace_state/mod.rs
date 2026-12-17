@@ -12,7 +12,8 @@ use terax_state::workspace::close::{CloseOutcome, ClosePlan, ClosePolicy, CloseT
 use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::persistence::{self, BootOptions, WORKSPACE_STORE_NAME};
 use terax_state::workspace::{
-    BootId, DurableSpaceId, LifecycleError, OpenTab, PaneKey, PaneProjection, PaneStatus,
+    BootId, DurableSpaceId, HostId, LifecycleError, OpenTab, PaneKey, PaneProjection, PaneStatus,
+    SessionId,
     SpaceMeta, Stamp, TabId, TabKind, Target, Workspace,
     WorkspaceCommand, WorkspaceEnv,
 };
@@ -21,6 +22,7 @@ use crate::modules::web_remote::access::{AccessError, AccessScope};
 use crate::modules::web_remote::tabs::{
     RemotePane, RemoteTab, RemoteTabEntry, RemoteWorkspace,
 };
+use crate::modules::pty::hosted_client::{HostedShells, HOSTED_HOST};
 use crate::modules::{fs, pty::PtyState, state_stream::StateStream, workspace};
 use crate::{LaunchInbox, LaunchOwner};
 
@@ -1117,11 +1119,13 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         inbox.owner = LaunchOwner::Native;
         inbox.pending = Default::default();
     }
-    // Local shells die with the previous process, and host-less (React-era)
-    // identities cannot be reattached: drop both so the pane becomes `New`
-    // and reopens a fresh shell in the saved cwd. Hosted targets are
-    // preserved (their shell may still live).
-    clear_local_pane_targets(&mut model);
+    // Local shells die with the previous process: drop their durable target
+    // identities so the pane becomes `New` and reopens a fresh shell in the
+    // saved cwd. Hosted targets are kept while the host holds their shell.
+    let hosted = crate::modules::pty::hosted_client::open_shells()
+        .inspect_err(|error| log::warn!("terminal host unavailable at boot: {error}"))
+        .ok();
+    clear_local_pane_targets(&mut model, hosted.as_ref());
     for (env, cwd) in persistence::restored_cwds(&model) {
         let _ = registry.authorize(workspace::resolve_path(&cwd, &workspace::core_env(&env)));
     }
@@ -1147,6 +1151,15 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     });
     session.publish(&app.state::<StateStream>(), &ids);
     service.changed(session);
+    let saved = if hosted.is_some() {
+        hosted_leaves(&session.model)
+    } else {
+        Vec::new()
+    };
+    drop(slot);
+    // Join every saved hosted shell now, so /app/ and every window see it
+    // before a pane mounts.
+    crate::modules::pty::adopt_saved(app, saved);
     Ok(())
 }
 
@@ -1632,7 +1645,10 @@ fn is_local_host(host_id: &Option<terax_state::workspace::HostId>) -> bool {
         .unwrap_or(false)
 }
 
-fn clear_local_pane_targets_in_tree(node: &mut terax_state::workspace::PaneNode) {
+fn clear_local_pane_targets_in_tree(
+    node: &mut terax_state::workspace::PaneNode,
+    hosted: Option<&HostedShells>,
+) {
     match node {
         terax_state::workspace::PaneNode::Leaf {
             host_id,
@@ -1641,9 +1657,31 @@ fn clear_local_pane_targets_in_tree(node: &mut terax_state::workspace::PaneNode)
             pty_id,
             ..
         } => {
-            // No host at all is a React-era partial identity: nothing in this
-            // build can reattach it, so it reopens fresh like a local shell.
-            if is_local_host(host_id) || host_id.is_none() {
+            let hosted_shell = pty_id.and_then(crate::modules::pty::hosted_ids::wire_id).is_some()
+                && pty_instance.is_some()
+                && (host_id.is_none()
+                    || host_id.as_ref().is_some_and(|h| h.as_str() == HOSTED_HOST));
+            if hosted_shell {
+                let gone = hosted.is_some_and(|shells| {
+                    pty_instance.as_ref().map(|p| p.as_str()) != Some(shells.instance.as_str())
+                        || !pty_id.is_some_and(|id| shells.ids.contains(&id))
+                });
+                if gone {
+                    // The host no longer holds it: reopen fresh in the saved cwd.
+                    *host_id = None;
+                    *session_id = None;
+                    *pty_instance = None;
+                    *pty_id = None;
+                } else {
+                    // Still held (or the host is unreachable, and a Retry
+                    // joins it later). A React-era leaf saved only the
+                    // instance and id: complete it into a hosted target.
+                    *host_id = Some(HostId(HOSTED_HOST.to_string()));
+                    if session_id.is_none() {
+                        *session_id = pty_id.map(|id| SessionId(format!("host-{id}")));
+                    }
+                }
+            } else if is_local_host(host_id) {
                 *host_id = None;
                 *session_id = None;
                 *pty_instance = None;
@@ -1652,19 +1690,113 @@ fn clear_local_pane_targets_in_tree(node: &mut terax_state::workspace::PaneNode)
         }
         terax_state::workspace::PaneNode::Split { children, .. } => {
             for child in children {
-                clear_local_pane_targets_in_tree(child);
+                clear_local_pane_targets_in_tree(child, hosted);
             }
         }
     }
 }
 
-pub(crate) fn clear_local_pane_targets(model: &mut Workspace) {
+/// Local shells die with the previous process: their targets are cleared.
+/// Hosted targets stay while the host (`hosted`, `None` when unreachable)
+/// still holds their shell.
+pub(crate) fn clear_local_pane_targets(model: &mut Workspace, hosted: Option<&HostedShells>) {
     for space in model.spaces_mut() {
         for tab in &mut space.tabs {
             if let TabKind::Terminal(terminal) = &mut tab.kind {
-                clear_local_pane_targets_in_tree(&mut terminal.tree);
+                clear_local_pane_targets_in_tree(&mut terminal.tree, hosted);
             }
         }
+    }
+}
+
+/// A saved pane whose shell lives in the terminal host, and where it shows.
+pub(crate) struct HostedLeaf {
+    pub target: Target,
+    pub tab_id: TabId,
+    pub leaf_id: u32,
+    pub blocks: bool,
+}
+
+pub(crate) fn hosted_leaves(model: &Workspace) -> Vec<HostedLeaf> {
+    let mut out = Vec::new();
+    for space in model.spaces() {
+        for tab in &space.tabs {
+            let TabKind::Terminal(terminal) = &tab.kind else {
+                continue;
+            };
+            let mut panes = Vec::new();
+            collect_pane_projections(space.meta.id.as_str(), tab.id, &terminal.tree, &mut panes);
+            out.extend(panes.into_iter().filter_map(|pane| {
+                let target = pane.target?;
+                (target.host_id.as_str() == HOSTED_HOST).then_some(HostedLeaf {
+                    target,
+                    tab_id: tab.id,
+                    leaf_id: pane.leaf_id,
+                    blocks: terminal.blocks,
+                })
+            }));
+        }
+    }
+    out
+}
+
+fn clear_target_into(node: &mut terax_state::workspace::PaneNode, target: &Target) -> bool {
+    match node {
+        terax_state::workspace::PaneNode::Leaf {
+            pane_id,
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } => {
+            if pane_id.as_ref() != Some(&target.pane.pane_id) || *pty_id != Some(target.pty_id) {
+                return false;
+            }
+            *host_id = None;
+            *session_id = None;
+            *pty_instance = None;
+            *pty_id = None;
+            true
+        }
+        terax_state::workspace::PaneNode::Split { children, .. } => {
+            children.iter_mut().any(|child| clear_target_into(child, target))
+        }
+    }
+}
+
+impl WorkspaceService {
+    /// Where a saved hosted pane shows, to join its shell.
+    pub(crate) fn hosted_leaf(&self, pane: &PaneKey) -> Option<HostedLeaf> {
+        self.with_session(|session| Ok(hosted_leaves(&session.model)))
+            .ok()?
+            .into_iter()
+            .find(|leaf| &leaf.target.pane == pane)
+    }
+
+    /// Forgets a pane's target whose shell is gone, so the pane is `New` and
+    /// opens a fresh shell.
+    pub(crate) fn clear_target(&self, app: &AppHandle, target: &Target) -> Result<(), String> {
+        let space_id = target.pane.space_id.0.clone();
+        self.with_session(|session| {
+            let mut cleared = false;
+            for space in session.model.spaces_mut() {
+                if space.meta.id != space_id {
+                    continue;
+                }
+                for tab in &mut space.tabs {
+                    if let TabKind::Terminal(terminal) = &mut tab.kind {
+                        cleared |= clear_target_into(&mut terminal.tree, target);
+                    }
+                }
+            }
+            if cleared {
+                bump_stamp(session)?;
+                session.publish(&app.state::<StateStream>(), std::slice::from_ref(&space_id));
+                self.changed(session);
+            }
+            Ok(())
+        })
     }
 }
 

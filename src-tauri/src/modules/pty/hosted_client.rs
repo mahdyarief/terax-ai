@@ -1,0 +1,358 @@
+//! The app as a client of the local terminal host (React `hosted.rs`,
+//! abdf861b): every new shell opens in `terax-agent host`, found at its
+//! default socket (`$XDG_RUNTIME_DIR/terax/host-<identifier>.sock`) or
+//! started from a copy of the agent (`host_install`), so shells outlive the
+//! app. A host that cannot be reached leaves terminals in-process, said
+//! once per run. Dropping the app's view of a shell detaches it; only an
+//! explicit stop (`reap`) closes it.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use portable_pty::PtySize;
+use tauri::{AppHandle, Manager};
+use terax_remote_protocol::client::RemoteWorkspace;
+use terax_remote_protocol::message::{PtyEvent as WireEvent, PtySpec};
+
+use super::{host_install, hosted_ids, hosted_session, session, PresentationClass, PtyState};
+use crate::modules::control::ShellControlEnv;
+
+/// The `hostId` a pane target names when its shell lives in the host.
+pub const HOSTED_HOST: &str = "terax-host";
+
+/// No shells and no client for this long, and the host exits by itself.
+const IDLE_EXIT: Duration = Duration::from_secs(600);
+
+struct Config {
+    spec: terax_remote_protocol::host::start::StartSpec,
+    version: String,
+    sha256: Option<String>,
+}
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static CONFIG: OnceLock<Config> = OnceLock::new();
+static CONNECTION: Mutex<Option<Arc<RemoteWorkspace>>> = Mutex::new(None);
+static SAID: AtomicBool = AtomicBool::new(false);
+
+/// Called from `setup`: discovery, start and attach need the app.
+pub fn remember(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+}
+
+fn config() -> Result<&'static Config, String> {
+    let app = APP.get().ok_or("the app is not set up yet")?;
+    Ok(CONFIG.get_or_init(|| resolve(app)))
+}
+
+fn resolve(app: &AppHandle) -> Config {
+    let socket = terax_remote_protocol::host::runtime_dir()
+        .join(format!("host-{}.sock", app.config().identifier));
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    // A copy is only needed to start a host; finding a running one needs
+    // none, so a missing agent fails at start, not at connect.
+    let copy = app.path().app_data_dir().ok().and_then(|data| {
+        let resources = app.path().resource_dir().ok();
+        let source = host_install::source(
+            resources.as_deref(),
+            crate::modules::remote_agent::dev_root(),
+        )?;
+        host_install::ensure(&data, &version, &source)
+            .inspect_err(|error| log::warn!("terminal host copy failed: {error}"))
+            .ok()
+    });
+    let spec = terax_remote_protocol::host::start::StartSpec {
+        program: copy
+            .as_ref()
+            .map(|copy| copy.path.clone())
+            .unwrap_or_else(|| PathBuf::from(host_install::binary_name())),
+        log: Some(socket.with_file_name("host.log")),
+        socket,
+        idle_exit: IDLE_EXIT,
+        app: std::env::current_exe().ok(),
+    };
+    Config {
+        spec,
+        version,
+        sha256: copy.map(|copy| copy.sha256),
+    }
+}
+
+/// The one connection to the host, started if nothing is listening.
+pub(super) fn connection() -> Result<Arc<RemoteWorkspace>, String> {
+    let mut slot = CONNECTION.lock().unwrap();
+    if let Some(ws) = slot.as_ref().filter(|ws| !ws.is_closed()) {
+        return Ok(ws.clone());
+    }
+    #[cfg(unix)]
+    {
+        use terax_remote_protocol::host::find;
+        let config = config()?;
+        let (ws, launched) =
+            find::connect_workspace(&config.spec, find::WAIT, vec!["/".to_string()])
+                .map_err(|error| format!("the terminal host did not answer: {error}"))?;
+        if let Some(launched) = launched {
+            record(config, launched);
+        }
+        let ws = Arc::new(ws);
+        *slot = Some(ws.clone());
+        Ok(ws)
+    }
+    #[cfg(not(unix))]
+    {
+        Err("the terminal host needs a Unix socket".into())
+    }
+}
+
+fn record(config: &Config, launched: terax_remote_protocol::host::start::Launched) {
+    use terax_remote_protocol::host::start::Launched;
+    let Some(data) = APP.get().and_then(|app| app.path().app_data_dir().ok()) else {
+        return;
+    };
+    let (pid, unit) = match launched {
+        Launched::Detached { pid } => (Some(pid), None),
+        Launched::Systemd { unit } => (None, Some(unit)),
+    };
+    let sha = config.sha256.as_deref().unwrap_or_default();
+    let started = host_install::started_for(&config.spec.socket, sha, pid, unit);
+    if let Err(error) = host_install::record_started(&data, &config.version, &started) {
+        log::warn!("terminal host started but not recorded: {error}");
+    }
+}
+
+/// The host's PTY instance (from `control.json` beside its socket): saved
+/// panes match on it, so a restart reattaches instead of spawning.
+pub(crate) fn instance() -> Option<String> {
+    super::hosted::control_instance_at(&config().ok()?.spec.socket).ok()
+}
+
+/// Says once per run why a shell opened in-process instead.
+pub(super) fn note_once(reason: &str) {
+    if !SAID.swap(true, Ordering::SeqCst) {
+        log::warn!("terminal host unavailable, using in-process terminals: {reason}");
+    }
+}
+
+/// The shells the host holds open right now, as app ids, with its instance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostedShells {
+    pub instance: String,
+    pub ids: HashSet<u32>,
+}
+
+/// Connects (starting the host if needed) and lists its open shells.
+pub(crate) fn open_shells() -> Result<HostedShells, String> {
+    let ws = connection()?;
+    let instance = instance().ok_or("the terminal host names no instance")?;
+    let ids = ws
+        .host_list()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|shell| shell.exit.is_none())
+        .filter_map(|shell| hosted_ids::app_id(shell.id).ok())
+        .collect();
+    Ok(HostedShells { instance, ids })
+}
+
+/// What a new hosted shell needs from `pty_open`.
+pub(super) struct Open {
+    pub app: AppHandle,
+    pub owner: Arc<str>,
+    pub class: PresentationClass,
+    pub cols: u16,
+    pub rows: u16,
+    pub cwd: Option<String>,
+    pub blocks: bool,
+    pub shell: Option<String>,
+    pub control: Option<ShellControlEnv>,
+    pub colors: Option<super::TerminalColors>,
+    pub pane_id: Option<u32>,
+    pub tab_id: Option<u32>,
+    pub native_vt: bool,
+}
+
+/// The variables a hosted shell gets for the app's control server: the
+/// same ones `shell_init` sets on a local shell (React passed the host's
+/// socket instead, which nothing in the app follows).
+fn control_env(control: Option<&ShellControlEnv>) -> Vec<(String, String)> {
+    let Some(control) = control else {
+        return Vec::new();
+    };
+    let mut env = vec![
+        ("TERAX_CONTROL_ADDR".to_string(), control.address.clone()),
+        ("TERAX_CONTROL_TOKEN".to_string(), control.token.clone()),
+        ("TERAX_PANE_ID".to_string(), control.pane_id.to_string()),
+    ];
+    if let Some(cli) = &control.cli_path {
+        env.push(("TERAX_CLI".to_string(), cli.clone()));
+    }
+    if let Some(bin_dir) = &control.cli_bin_dir {
+        let path = std::env::var_os("PATH");
+        let paths = std::iter::once(bin_dir.clone())
+            .chain(path.iter().flat_map(std::env::split_paths));
+        if let Ok(path) = std::env::join_paths(paths) {
+            env.push(("PATH".to_string(), path.to_string_lossy().into_owned()));
+        }
+    }
+    env
+}
+
+/// Opens a shell in the host and runs it through the app's session, like
+/// a local one. The host mints the id: `pending` (the local id `pty_open`
+/// reserved) is re-keyed to the hosted app id, which is returned.
+pub(super) fn open(state: &PtyState, pending: u32, request: Open) -> Result<u32, String> {
+    let ws = connection()?;
+    let (wire, program, events) = ws
+        .pty_open(PtySpec {
+            cwd: request.cwd,
+            cols: request.cols,
+            rows: request.rows,
+            command: request.shell.map(|shell| vec![shell]),
+            env: control_env(request.control.as_ref()),
+            blocks: request.blocks,
+        })
+        .map_err(|error| format!("the terminal host did not open a shell: {error}"))?;
+    let id = match hosted_ids::app_id(wire) {
+        Ok(id) => id,
+        Err(error) => {
+            let _ = ws.pty_close(wire);
+            return Err(error);
+        }
+    };
+    let size = PtySize {
+        cols: request.cols,
+        rows: request.rows,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let host = session::app_host(
+        id,
+        request.app,
+        request.owner,
+        state.hub.clone(),
+        request.class,
+        request.cols,
+        request.rows,
+        request.blocks,
+        request.colors,
+        request.pane_id,
+        request.tab_id,
+        request.native_vt,
+    )
+    .inspect_err(|_| {
+        let _ = ws.pty_close(wire);
+    })?;
+    if let Err(error) = state.rekey_open(pending, id) {
+        let _ = ws.pty_close(wire);
+        return Err(error);
+    }
+    if let Err(error) = session::run(
+        host,
+        hosted_session::parts(ws.clone(), wire, events, Vec::new(), size, program),
+    ) {
+        let _ = ws.pty_close(wire);
+        // Hand the reservation back so the in-process fallback can use it.
+        let _ = state.rekey_open(id, pending);
+        return Err(error);
+    }
+    log::info!("pty opened in the terminal host id={id} wire={wire}");
+    Ok(id)
+}
+
+/// Joins a shell the host already owns, from its replay log, as `owner`'s
+/// terminal for `pane_id`. Already joined: nothing to do.
+pub(crate) fn attach(
+    state: &PtyState,
+    app: &AppHandle,
+    owner: &str,
+    id: u32,
+    pane_id: Option<u32>,
+    tab_id: Option<u32>,
+    blocks: bool,
+) -> Result<(), String> {
+    let wire =
+        hosted_ids::wire_id(id).ok_or_else(|| format!("terminal {id} is not a hosted terminal"))?;
+    if state.session_handle(id).is_some() {
+        return Ok(());
+    }
+    let ws = connection()?;
+    let events = ws
+        .pty_attach_events(wire)
+        .map_err(|error| format!("the terminal host did not attach terminal {id}: {error}"))?;
+    let snapshot = match ws.pty_attach(wire, 0) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let _ = ws.pty_detach(wire);
+            return Err(format!("the terminal host did not replay terminal {id}: {error}"));
+        }
+    };
+    let first: Vec<u8> = snapshot
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            WireEvent::Output { bytes } => Some(bytes.as_slice()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let _ = ws.pty_credit(wire, first.len() as u64);
+    let owner: Arc<str> = Arc::from(owner);
+    state.begin_open(id, owner.clone(), pane_id, || true)?;
+    let host = session::app_host(
+        id,
+        app.clone(),
+        owner,
+        state.hub.clone(),
+        PresentationClass::default(),
+        snapshot.cols,
+        snapshot.rows,
+        blocks,
+        None,
+        pane_id,
+        tab_id,
+        cfg!(feature = "native-vt"),
+    );
+    let size = PtySize {
+        cols: snapshot.cols,
+        rows: snapshot.rows,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let result = match host {
+        // The parts' child detaches when the run fails; without them, say so here.
+        Err(error) => {
+            let _ = ws.pty_detach(wire);
+            Err(error)
+        }
+        Ok(host) => session::run(
+            host,
+            hosted_session::parts(
+                ws.clone(),
+                wire,
+                events,
+                first,
+                size,
+                super::shell_init::detect_shell_name(),
+            ),
+        ),
+    };
+    state.cancel_open(id);
+    result?;
+    log::info!("pty attached in the terminal host id={id} wire={wire}");
+    Ok(())
+}
+
+/// Lets go of every hosted shell this process shows, without ending any:
+/// they keep running in the host for the next start.
+pub(crate) fn detach_all(state: &PtyState) {
+    let Some(ws) = CONNECTION.lock().unwrap().clone() else {
+        return;
+    };
+    for id in state.pty_ids() {
+        if let Some(wire) = hosted_ids::wire_id(id) {
+            let _ = ws.pty_detach(wire);
+        }
+    }
+}

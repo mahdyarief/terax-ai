@@ -436,7 +436,7 @@ impl super::view::Transport for HostedTransport {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::{PipeReader, PipeWriter};
     use std::time::Duration;
@@ -449,7 +449,7 @@ mod tests {
         decode, encode, Call, Envelope, PtyExitInfo, Reply, WireError,
     };
 
-    const HOST_CAPS: [&str; 5] = [
+    pub(in super::super) const HOST_CAPS: [&str; 5] = [
         CAP_WORKSPACE,
         CAP_PTY,
         CAP_HOST,
@@ -457,13 +457,13 @@ mod tests {
         CAP_HOST_EXIT_MEMORY,
     ];
 
-    struct Agent {
+    pub(in super::super) struct Agent {
         from_client: PipeReader,
         to_client: PipeWriter,
     }
 
     impl Agent {
-        fn recv(&mut self) -> Envelope {
+        pub(in super::super) fn recv(&mut self) -> Envelope {
             let frame = read_frame(&mut self.from_client, MAX_FRAME).expect("client frame").expect("client frame present");
             decode(&frame).expect("client envelope")
         }
@@ -517,7 +517,10 @@ mod tests {
     /// Connect a real client to a scripted agent over pipes and settle
     /// the handshake + SetRoots. `required` empty lets the capability
     /// gate be exercised at `build` instead of at negotiate.
-    fn connect_agent(caps: &[&str], required: &[&str]) -> (Arc<RemoteWorkspace>, Agent) {
+    pub(in super::super) fn connect_agent(
+        caps: &[&str],
+        required: &[&str],
+    ) -> (Arc<RemoteWorkspace>, Agent) {
         let caps: Vec<String> = caps.iter().map(|c| c.to_string()).collect();
         let required: Vec<String> = required.iter().map(|c| c.to_string()).collect();
         let (client_read, mut agent_write) = io::pipe().unwrap();

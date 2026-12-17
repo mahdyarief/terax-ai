@@ -13,7 +13,7 @@ pub(super) const HOST_ID_BASE: u32 = RESUME_FLAG >> 1;
 
 /// Checked wire -> app id. Rejects wire ids that overflow `u32`, reach the
 /// hosted base, or would land at/above the resume flag.
-pub(super) fn app_id(wire: u64) -> Result<u32, String> {
+pub(crate) fn app_id(wire: u64) -> Result<u32, String> {
     let wire32 = u32::try_from(wire)
         .ok()
         .filter(|w| *w < HOST_ID_BASE)
@@ -28,7 +28,7 @@ pub(super) fn app_id(wire: u64) -> Result<u32, String> {
 }
 
 /// App -> wire, only for ids inside the hosted range.
-pub(super) fn wire_id(id: u32) -> Option<u64> {
+pub(crate) fn wire_id(id: u32) -> Option<u64> {
     (id >= HOST_ID_BASE && id < RESUME_FLAG).then(|| u64::from(id - HOST_ID_BASE))
 }
 

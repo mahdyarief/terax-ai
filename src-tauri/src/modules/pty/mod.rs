@@ -2,8 +2,11 @@ pub(crate) mod agent_detect;
 mod da_filter;
 mod foreground;
 mod gate;
+mod host_install;
 mod hosted;
-mod hosted_ids;
+pub(crate) mod hosted_client;
+pub(crate) mod hosted_ids;
+mod hosted_session;
 mod hosted_unsupported;
 mod hub;
 mod native;
@@ -132,6 +135,16 @@ impl PtyState {
             return Err("PTY owner is unavailable".into());
         }
         pending.insert(id, PendingOpen { owner, pane_id });
+        Ok(())
+    }
+
+    /// Moves a reserved open to the id the terminal host minted.
+    fn rekey_open(&self, from: u32, to: u32) -> Result<(), String> {
+        let mut pending = self.pending_opens.lock().unwrap();
+        let open = pending
+            .remove(&from)
+            .ok_or("PTY owner was destroyed during open")?;
+        pending.insert(to, open);
         Ok(())
     }
 
@@ -589,6 +602,36 @@ pub async fn pty_open(
             cwd.as_deref(),
             &workspace,
         );
+        // Every local shell opens in the terminal host first, so it
+        // survives the app (React parity); in-process is the fallback.
+        if workspace.is_local() {
+            let state = app.state::<PtyState>();
+            match hosted_client::open(
+                &state,
+                id,
+                hosted_client::Open {
+                    app: app.clone(),
+                    owner: owner.clone(),
+                    class,
+                    cols,
+                    rows,
+                    cwd: cwd.clone(),
+                    blocks,
+                    shell: shell.clone(),
+                    control: control_env.clone(),
+                    colors,
+                    pane_id,
+                    tab_id,
+                    native_vt,
+                },
+            ) {
+                Ok(hosted) => return Ok(hosted),
+                Err(error) if error.starts_with(session::NATIVE_INIT_FAILURE) => {
+                    return Err(error)
+                }
+                Err(error) => hosted_client::note_once(&error),
+            }
+        }
         session::spawn(
             id,
             app,
@@ -607,10 +650,11 @@ pub async fn pty_open(
             tab_id,
             native_vt,
         )
+        .map(|_| id)
     })
     .await;
     state.cancel_open(id);
-    result
+    let id = result
         .map_err(|e| {
             log::error!("pty_open join failed: {e}");
             e.to_string()
@@ -621,6 +665,7 @@ pub async fn pty_open(
                 log::error!("pty_open failed: {error}");
             }
         })?;
+    state.cancel_open(id);
     if let Some(env) = credential {
         control.activate_shell(
             &env,
@@ -1052,11 +1097,25 @@ pub struct AttachmentDto {
 
 #[tauri::command]
 #[specta::specta]
-pub fn pty_attach(
-    state: tauri::State<PtyState>,
+pub async fn pty_attach(
+    state: tauri::State<'_, PtyState>,
     webview: tauri::Webview,
     target: reconcile::Target,
 ) -> Result<AttachmentDto, reconcile::LifecycleError> {
+    // A saved hosted pane this run has not joined yet (a Retry, or a host
+    // that was down at boot): join it now, or free the pane when its shell
+    // is gone so it reopens fresh. Host IO stays off the async workers.
+    if state.reconcile.owner(&target.pane).is_none()
+        && target.host_id.0 == hosted_client::HOSTED_HOST
+    {
+        let app = webview.app_handle().clone();
+        let wanted = target.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            adopt_hosted(&app, &app.state::<PtyState>(), &wanted)
+        })
+        .await
+        .map_err(|error| reconcile::LifecycleError::io(error.to_string()))??;
+    }
     // Authorize against the trusted owner record first; never spawn here.
     let Some(owner) = state.reconcile.owner(&target.pane) else {
         return Err(reconcile::LifecycleError::stale(
@@ -1071,6 +1130,70 @@ pub fn pty_attach(
         .views
         .attach(&transport, target.pty_id, webview.label(), owner.generation);
     Ok(AttachmentDto { target, view_id })
+}
+
+/// Joins a saved hosted pane's shell and records its owner, or clears the
+/// pane's target when the host no longer holds that shell (the pane then
+/// opens fresh).
+fn adopt_hosted(
+    app: &tauri::AppHandle,
+    state: &PtyState,
+    target: &reconcile::Target,
+) -> Result<(), reconcile::LifecycleError> {
+    use reconcile::LifecycleError;
+    let service = app.state::<crate::modules::workspace_state::WorkspaceService>();
+    let shells = hosted_client::open_shells().map_err(LifecycleError::io)?;
+    if shells.instance != target.pty_instance.0 || !shells.ids.contains(&target.pty_id) {
+        service
+            .clear_target(app, target)
+            .map_err(LifecycleError::io)?;
+        return Err(LifecycleError::disconnected(
+            "the terminal host no longer holds this shell; it reopens fresh",
+        ));
+    }
+    let leaf = service
+        .hosted_leaf(&target.pane)
+        .filter(|leaf| leaf.target == *target)
+        .ok_or_else(|| LifecycleError::stale("the pane no longer names this shell"))?;
+    adopt(app, state, &leaf).map_err(LifecycleError::io)
+}
+
+fn adopt(
+    app: &tauri::AppHandle,
+    state: &PtyState,
+    leaf: &crate::modules::workspace_state::HostedLeaf,
+) -> Result<(), String> {
+    hosted_client::attach(
+        state,
+        app,
+        "main",
+        leaf.target.pty_id,
+        Some(leaf.leaf_id),
+        Some(leaf.tab_id),
+        leaf.blocks,
+    )?;
+    state
+        .reconcile
+        .record_target(reconcile::OwnerRecord {
+            target: leaf.target.clone(),
+            generation: 0,
+            exited: false,
+        })
+        .map_err(|error| error.message)
+}
+
+/// Joins the saved hosted shells at boot (the main window owns them, as it
+/// owns every workspace terminal). A failure leaves the pane for a Retry.
+pub(crate) fn adopt_saved(
+    app: &tauri::AppHandle,
+    leaves: Vec<crate::modules::workspace_state::HostedLeaf>,
+) {
+    let state = app.state::<PtyState>();
+    for leaf in leaves {
+        if let Err(error) = adopt(app, &state, &leaf) {
+            log::warn!("could not join hosted terminal {}: {error}", leaf.target.pty_id);
+        }
+    }
 }
 
 #[tauri::command]
@@ -1236,12 +1359,21 @@ pub async fn pty_open_view(
             return Err(reconcile::LifecycleError::io(error));
         }
     };
-    let target = reconcile::Target {
-        pane: request.pane.clone(),
-        host_id: reconcile::HostId("local".into()),
-        session_id: reconcile::SessionId(format!("sess-{spawned_id}")),
-        pty_instance: reconcile::PtyInstanceId(format!("local-{spawned_id}")),
-        pty_id: spawned_id,
+    let target = match hosted_ids::wire_id(spawned_id).and(hosted_client::instance()) {
+        Some(instance) => reconcile::Target {
+            pane: request.pane.clone(),
+            host_id: reconcile::HostId(hosted_client::HOSTED_HOST.into()),
+            session_id: reconcile::SessionId(format!("host-{spawned_id}")),
+            pty_instance: reconcile::PtyInstanceId(instance),
+            pty_id: spawned_id,
+        },
+        None => reconcile::Target {
+            pane: request.pane.clone(),
+            host_id: reconcile::HostId("local".into()),
+            session_id: reconcile::SessionId(format!("sess-{spawned_id}")),
+            pty_instance: reconcile::PtyInstanceId(format!("local-{spawned_id}")),
+            pty_id: spawned_id,
+        },
     };
     // Record in WorkspaceService before replying; on failure quarantine, no duplicate spawn.
     let fresh = app

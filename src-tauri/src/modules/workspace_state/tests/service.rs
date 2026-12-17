@@ -528,7 +528,7 @@ fn local_pane_target_is_cleared_at_boot_and_projects_as_new() {
         }
     }
 
-    clear_local_pane_targets(&mut model);
+    clear_local_pane_targets(&mut model, None);
 
     let space = &model.spaces()[0];
     let tab = space
@@ -565,8 +565,8 @@ fn local_pane_target_is_cleared_at_boot_and_projects_as_new() {
     assert!(projections[0].target.is_none());
 }
 
-#[test]
-fn hostless_partial_identity_is_cleared_at_boot() {
+/// A leaf with a React-era partial identity: instance and pty id, no host.
+fn react_era_leaf(pty_id: u32) -> Workspace {
     use terax_state::workspace::{PaneId, PtyInstanceId};
 
     let mut model = Workspace::new();
@@ -582,45 +582,108 @@ fn hostless_partial_identity_is_cleared_at_boot() {
         },
     )
     .unwrap();
-
-    // React-era leaf: an agent instance and pty id, but no host.
-    fn leaf(model: &mut Workspace) -> &mut terax_state::workspace::PaneNode {
-        let tab = model.spaces_mut()[0]
-            .tabs
-            .iter_mut()
-            .find(|t| matches!(t.kind, TabKind::Terminal(_)))
-            .unwrap();
-        match &mut tab.kind {
-            TabKind::Terminal(term) => &mut term.tree,
-            _ => unreachable!(),
-        }
-    }
     if let terax_state::workspace::PaneNode::Leaf {
         pane_id,
         host_id,
         pty_instance,
-        pty_id,
+        pty_id: id,
         ..
-    } = leaf(&mut model)
+    } = first_leaf(&mut model)
     {
         *pane_id = Some(PaneId::new("pane_1".to_string()).unwrap());
         *host_id = None;
         *pty_instance = Some(PtyInstanceId::new("ec65510ff1a06e47".to_string()).unwrap());
-        *pty_id = Some(3);
+        *id = Some(pty_id);
     }
+    model
+}
 
-    clear_local_pane_targets(&mut model);
+fn first_leaf(model: &mut Workspace) -> &mut terax_state::workspace::PaneNode {
+    let tab = model.spaces_mut()[0]
+        .tabs
+        .iter_mut()
+        .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+        .unwrap();
+    match &mut tab.kind {
+        TabKind::Terminal(term) => &mut term.tree,
+        _ => unreachable!(),
+    }
+}
 
-    let terax_state::workspace::PaneNode::Leaf {
-        pty_instance,
-        pty_id,
-        ..
-    } = leaf(&mut model)
-    else {
-        panic!("expected a leaf");
-    };
-    assert!(pty_instance.is_none());
-    assert!(pty_id.is_none());
+fn leaf_identity(model: &mut Workspace) -> (Option<String>, Option<String>, Option<String>, Option<u32>) {
+    match first_leaf(model) {
+        terax_state::workspace::PaneNode::Leaf {
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } => (
+            host_id.as_ref().map(|h| h.as_str().to_string()),
+            session_id.as_ref().map(|s| s.as_str().to_string()),
+            pty_instance.as_ref().map(|p| p.as_str().to_string()),
+            *pty_id,
+        ),
+        _ => panic!("expected a leaf"),
+    }
+}
+
+const HOSTED_ID: u32 = 1_073_741_948;
+
+fn shells(instance: &str, ids: &[u32]) -> crate::modules::pty::hosted_client::HostedShells {
+    crate::modules::pty::hosted_client::HostedShells {
+        instance: instance.to_string(),
+        ids: ids.iter().copied().collect(),
+    }
+}
+
+#[test]
+fn hostless_non_hosted_identity_is_kept_at_boot() {
+    // Reverted from 8086a916: a host-less identity that names no hosted
+    // shell is left as it was (it projects disconnected), never cleared.
+    let mut model = react_era_leaf(3);
+    clear_local_pane_targets(&mut model, Some(&shells("ec65510ff1a06e47", &[])));
+    assert_eq!(
+        leaf_identity(&mut model),
+        (None, None, Some("ec65510ff1a06e47".into()), Some(3))
+    );
+}
+
+#[test]
+fn react_era_hosted_identity_becomes_a_hosted_target_while_the_host_holds_it() {
+    let mut model = react_era_leaf(HOSTED_ID);
+    clear_local_pane_targets(&mut model, Some(&shells("ec65510ff1a06e47", &[HOSTED_ID])));
+    assert_eq!(
+        leaf_identity(&mut model),
+        (
+            Some(HOSTED_HOST.into()),
+            Some(format!("host-{HOSTED_ID}")),
+            Some("ec65510ff1a06e47".into()),
+            Some(HOSTED_ID)
+        )
+    );
+    let leaves = hosted_leaves(&model);
+    assert_eq!(leaves.len(), 1, "the boot joins it");
+    assert_eq!(leaves[0].target.pty_id, HOSTED_ID);
+}
+
+#[test]
+fn hosted_identity_the_host_no_longer_holds_reopens_fresh() {
+    for alive in [shells("ec65510ff1a06e47", &[]), shells("another-instance", &[HOSTED_ID])] {
+        let mut model = react_era_leaf(HOSTED_ID);
+        clear_local_pane_targets(&mut model, Some(&alive));
+        assert_eq!(leaf_identity(&mut model), (None, None, None, None));
+        assert!(hosted_leaves(&model).is_empty());
+    }
+}
+
+#[test]
+fn hosted_identity_is_kept_when_the_host_is_unreachable() {
+    // A Retry joins it once the host answers.
+    let mut model = react_era_leaf(HOSTED_ID);
+    clear_local_pane_targets(&mut model, None);
+    assert_eq!(leaf_identity(&mut model).0.as_deref(), Some(HOSTED_HOST));
+    assert_eq!(leaf_identity(&mut model).3, Some(HOSTED_ID));
 }
 
 #[test]

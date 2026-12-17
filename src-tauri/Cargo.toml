@@ -74,6 +74,7 @@ terax-remote-protocol = { path = "crates/terax-remote-protocol", features = ["sp
 terax-workspace-core = { path = "crates/terax-workspace-core", features = ["specta"] }
 terax-vt = { path = "crates/terax-vt", optional = true }
 portable-pty = "0.9"
+anyhow = "1"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server", "tokio"] }
 http-body-util = "0.1"
