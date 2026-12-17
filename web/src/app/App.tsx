@@ -38,6 +38,9 @@ import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
 import { loadBenchBridge } from "@/features/bench";
 import { loadChatIntegrations, loadChatSurface } from "@/features/chat";
+import { AiMiniWindow } from "@/features/chat/AiMiniWindow";
+import { SelectionAskAi } from "@/features/chat/SelectionAskAi";
+import { useSelectionAskAi } from "@/features/chat/useSelectionAskAi";
 import { installControlBridge } from "@/features/control";
 import type { InlineCompletionProvider } from "@/features/editor";
 import { editorRegistry } from "@/features/editor";
@@ -82,6 +85,7 @@ import {
 } from "@/features/ssh/connections";
 import { dyPrefs } from "@/core/dyPrefs";
 import { useCoarsePointer, useNarrowViewport } from "@/core/useNarrowViewport";
+import { usePresence } from "@/lib/usePresence";
 import {
   remoteScmSummarySignal,
   useRemoteScm,
@@ -780,6 +784,23 @@ export function App(props: {
     }
     void commands.openSettingsWindow(section).catch(reportError);
   };
+  function askFromSelection() {
+    if (privateTerminal() || !canOpenAssistant()) return;
+    const text = activeSelection();
+    if (!text?.trim()) return;
+    setSelection({
+      kind: "selection",
+      source: active()?.kind === "terminal" ? "terminal" : "editor",
+      text,
+    });
+    setAssistantVisible(true);
+  }
+  const { askPopup, setAskPopup, onAskFromSelection } = useSelectionAskAi({
+    captureActiveSelection: activeSelection,
+    askFromSelection,
+  });
+  const askPresence = usePresence(() => Boolean(askPopup()), 120);
+  const miniPresence = usePresence(() => mini(), 200);
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -847,17 +868,7 @@ export function App(props: {
     "commandPalette.content": () => setPalette("content"),
     "ai.toggle": !remote ? toggleAssistant : undefined,
     "ai.toggleMini": toggleMini,
-    "ai.askSelection": () => {
-      if (privateTerminal() || !canOpenAssistant()) return;
-      const text = activeSelection();
-      if (!text?.trim()) return;
-      setSelection({
-        kind: "selection",
-        source: active()?.kind === "terminal" ? "terminal" : "editor",
-        text,
-      });
-      setAssistantVisible(true);
-    },
+    "ai.askSelection": onAskFromSelection,
     "agent.focusAttention": () => {
       const id = summary?.value?.nextWaiting;
       const agent = id != null ? entities?.value?.[id] : undefined;
@@ -1570,6 +1581,21 @@ export function App(props: {
         <Loading>
           <BrowserFolderPicker />
         </Loading>
+      </Show>
+      {/* Mount slots for worker-created bridges in web/src/features/chat/bridges/ (create when available):
+          AgentRunBridge, LocalAgentNotificationsBridge, PlanDiffReview */}
+      <Show when={askPresence.mounted()}>
+        <SelectionAskAi
+          state={askPresence.state()}
+          x={askPopup()?.x ?? 0}
+          y={askPopup()?.y ?? 0}
+          onAsk={onAskFromSelection}
+          onDismiss={() => setAskPopup(null)}
+          shortcut={shortcut("ai.askSelection")}
+        />
+      </Show>
+      <Show when={miniPresence.mounted()}>
+        <AiMiniWindow state={miniPresence.state()} />
       </Show>
       <TabSwitcherHud view={space()} controller={switcher} />
       <Show when={workspaceAvailable ? palette() : null}>

@@ -22,3 +22,7 @@ export { isValidHandle, newSnippetId, normalizeHandle } from "./lib/snippets";
 
 export const loadChatSurface = () => import("./ChatSurface");
 export const loadChatIntegrations = () => import("./nativeIntegrations");
+export { AiMiniWindow } from "./AiMiniWindow";
+export { SelectionAskAi } from "./SelectionAskAi";
+export { useSelectionAskAi } from "./useSelectionAskAi";
+export { useMiniWindowGeometry } from "./lib/useMiniWindowGeometry";
