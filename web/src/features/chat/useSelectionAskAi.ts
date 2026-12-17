@@ -1,5 +1,5 @@
 import { isTerminalSurfaceTarget } from "@/core/terminalSurfaceTarget";
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 
 export type AskPopup = { x: number; y: number };
@@ -14,7 +14,7 @@ export function useSelectionAskAi(params: {
 } {
   const [askPopup, setAskPopup] = createSignal<AskPopup | null>(null);
 
-  createEffect(() => true, () => {
+  onSettled(() => {
     const isInsideAi = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;
       if (!el) return false;
@@ -48,10 +48,10 @@ export function useSelectionAskAi(params: {
 
     document.addEventListener("mousedown", onDown);
     document.addEventListener("mouseup", onUp);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("mouseup", onUp);
-    });
+    };
   });
 
   const onAskFromSelection = () => {
