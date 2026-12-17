@@ -1,5 +1,8 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { openExternalUrl } from "@/core/external-link";
+import { liveServerUrl, useLiveServerStore } from "@/features/live-server/liveServer";
+import { openUrlInPreview } from "@/features/preview/lib/navigator";
+import { toast } from "@/ui/toast";
 import { checkReadable } from "@/core/pathReadPolicy";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { isPreviewTrusted, trustPreview } from "@/features/editor/lib/htmlPreviewTrust";
@@ -154,7 +157,17 @@ export function HtmlPreview(props: Props) {
 
   const serveLive = () => {
     if (!props.path) return;
-    void openExternalUrl(props.path);
+    const path = props.path;
+    void useLiveServerStore
+      .getState()
+      .start(path, { workspace: workspaceRef ?? undefined })
+      .then((server) => {
+        const url = liveServerUrl(server, path);
+        if (!openUrlInPreview(url)) void openExternalUrl(url);
+      })
+      .catch((error: unknown) => {
+        toast.error("Live Server", { description: String(error) });
+      });
   };
 
   return (

@@ -458,6 +458,7 @@ pub async fn fs_write_file(
     index: tauri::State<'_, FileIndexState>,
 ) -> Result<u64, String> {
     let index = index.inner().clone();
+    let written_in = WorkspaceEnv::from_option(workspace.clone());
     let (path, mtime) = blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         if workspace.is_ssh() {
@@ -484,6 +485,10 @@ pub async fn fs_write_file(
         Ok((path, mtime))
     })
     .await?;
+    // A live server of the folder reloads its pages, also on a server where
+    // nothing else watches the folder.
+    app.state::<crate::modules::live_server::LiveServers>()
+        .note_written(&path, &written_in);
     let _ = app.emit("fs:file-written", FileWrittenEvent { path, source });
 
     Ok(mtime)
@@ -623,6 +628,7 @@ pub async fn fs_save_editor_file(
     workspace: Option<WorkspaceEnv>,
     app: tauri::AppHandle,
 ) -> Result<EditorSaveResult, String> {
+    let written_in = WorkspaceEnv::from_option(workspace.clone());
     let handle = app.clone();
     let (path, result) = blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
@@ -649,6 +655,9 @@ pub async fn fs_save_editor_file(
     })
     .await?;
     if matches!(&result, EditorSaveResult::Saved { .. }) {
+        // A live server of the folder reloads its pages on save.
+        app.state::<crate::modules::live_server::LiveServers>()
+            .note_written(&path, &written_in);
         let _ = app.emit(
             "fs:file-written",
             FileWrittenEvent {
@@ -669,6 +678,9 @@ pub async fn fs_save_file_as(
     workspace: Option<WorkspaceEnv>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let written_in = WorkspaceEnv::from_option(workspace.clone());
+    let app_for_live = app.clone();
+    let path_for_live = path.clone();
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         let registry = app.state::<WorkspaceRegistry>();
@@ -689,7 +701,11 @@ pub async fn fs_save_file_as(
         note_changed(&app.state::<FileIndexState>(), &target);
         Ok(())
     })
-    .await
+    .await?;
+    app_for_live
+        .state::<crate::modules::live_server::LiveServers>()
+        .note_written(&path_for_live, &written_in);
+    Ok(())
 }
 
 fn write_new_file(
