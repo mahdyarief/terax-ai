@@ -38,7 +38,12 @@ import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
 import { loadBenchBridge } from "@/features/bench";
 import { loadChatIntegrations, loadChatSurface } from "@/features/chat";
+import {
+  AgentRunBridge,
+  LocalAgentNotificationsBridge,
+} from "@/features/chat/bridges";
 import { AiMiniWindow } from "@/features/chat/AiMiniWindow";
+import { AiStatusBarControls } from "@/features/chat/AiStatusBarControls";
 import { SelectionAskAi } from "@/features/chat/SelectionAskAi";
 import { useSelectionAskAi } from "@/features/chat/useSelectionAskAi";
 import { installControlBridge } from "@/features/control";
@@ -1519,15 +1524,12 @@ export function App(props: {
             !remote && assistantVisible() && providers.configured() ? (
               <div class="flex items-center gap-1">
                 {controlsHost}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  title="Close AI panel"
-                  aria-label="Close AI panel"
-                  onClick={() => setAssistantVisible(false)}
-                >
-                  {shortcut("ai.toggle")}
-                </Button>
+                <AiStatusBarControls
+                  onClosePanel={() => setAssistantVisible(false)}
+                  onToggleMini={toggleMini}
+                  miniOpen={mini()}
+                  toggleHint={shortcut("ai.toggle")}
+                />
                 <Button
                   size="icon-xs"
                   variant="ghost"
@@ -1582,8 +1584,8 @@ export function App(props: {
           <BrowserFolderPicker />
         </Loading>
       </Show>
-      {/* Mount slots for worker-created bridges in web/src/features/chat/bridges/ (create when available):
-          AgentRunBridge, LocalAgentNotificationsBridge, PlanDiffReview */}
+      <AgentRunBridge />
+      <LocalAgentNotificationsBridge onActivate={openConversation} />
       <Show when={askPresence.mounted()}>
         <SelectionAskAi
           state={askPresence.state()}
@@ -1595,7 +1597,41 @@ export function App(props: {
         />
       </Show>
       <Show when={miniPresence.mounted()}>
-        <AiMiniWindow state={miniPresence.state()} />
+        <AiMiniWindow state={miniPresence.state()}>
+          <ChatSurface
+            visible={true}
+            mini={mini()}
+            expand={openAssistant}
+            onOpenConversation={() => setMini(true)}
+            settings={prefs?.value}
+            cwd={privateTerminal() ? null : cwd()}
+            workspaceRoot={meta()?.root}
+            activeFile={filePath(active())}
+            terminalPrivate={privateTerminal()}
+            workspace={environment()}
+            selection={selection()}
+            onSelectionConsumed={() => setSelection(undefined)}
+            onRunInTerminal={
+              !privateTerminal()
+                ? paneRuntime.terminal()?.insertCommand
+                : undefined
+            }
+            controlsHost={assistantVisible() && !zen() ? controlsHost : undefined}
+            providerAvailable={providers.available}
+            onApprovalPending={openConversation}
+            onAgentStatus={setAgentStatus}
+            attachmentPath={undefined}
+            onAttachmentConsumed={() => {}}
+            onReviewEdit={async (sessionId, edit) => {
+              const id = meta()?.id;
+              if (!id) throw new Error("The review workspace is unavailable");
+              await (await review()).open(id, sessionId, edit);
+              setMini(false);
+            }}
+            onClose={() => setMini(false)}
+            onOpenSettings={(section = "models") => settings(section)}
+          />
+        </AiMiniWindow>
       </Show>
       <TabSwitcherHud view={space()} controller={switcher} />
       <Show when={workspaceAvailable ? palette() : null}>

@@ -39,7 +39,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { ChatComposer, type Draft } from "./ChatComposer";
+import { AiComposerInput as ChatComposer, type Draft } from "./AiComposerInput";
 import { ChatContext } from "./ChatContext";
 import type { InsertCommand } from "./ChatMarkdown";
 import { ChatMessages } from "./ChatMessages";
