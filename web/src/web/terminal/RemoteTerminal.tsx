@@ -96,6 +96,9 @@ export function RemoteTerminal(props: {
    * and shows the desktop's one-row key bar. The monitor keeps the host's
    * colors and its composer. */
   app?: boolean;
+  /** /app/: the desktop's cursor setting, as React's browser app used. */
+  cursorStyle?: "block" | "underline" | "bar";
+  cursorBlink?: boolean;
 }) {
   const [background, setBackground] = createSignal<string | undefined>();
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
@@ -134,6 +137,16 @@ export function RemoteTerminal(props: {
   let beforeFit: { ptyId: number; size: GridSize } | null = null;
   let pinch: { distance: number; zoom: number } | null = null;
 
+  const cursorModel = (model: AdaptedGhosttyTerminalModel) => {
+    if (props.app && props.cursorStyle)
+      model.setCursorOptions(props.cursorStyle, props.cursorBlink ?? false);
+  };
+  createEffect(
+    () => [props.cursorStyle, props.cursorBlink, metrics()] as const,
+    () => {
+      if (modelRef) cursorModel(modelRef);
+    },
+  );
   const fits = () => props.canResize === true;
   const fitScale = () =>
     fits() ? fittedScale(box(), natural()) : readingScale(box().width, natural().width, zoom());
@@ -355,6 +368,7 @@ export function RemoteTerminal(props: {
       model = createRemoteModel(core, 80, 24, (event) => controller?.handle(event, ""));
       if (props.blocks) controller = new GhosttyBlocks(model);
       colorModel();
+      cursorModel(model);
       m = await measureTerminalFont(WEB_TERMINAL_FONT);
       if (disposed) return;
       setMetrics(m);
@@ -777,6 +791,8 @@ export function RemoteTerminalView(props: {
   context: RemoteContext | null;
   grant: RemoteContext["grant"];
   typingBar?: boolean;
+  cursorStyle?: "block" | "underline" | "bar";
+  cursorBlink?: boolean;
   /** A restored pane no window has opened yet: asks the host to open it. */
   onPending?: (tabId: number) => void;
 }) {
@@ -840,6 +856,8 @@ export function RemoteTerminalView(props: {
                 documentNonce={props.context?.documentNonce ?? ""}
                 session={props.context?.session.id}
                 app
+                cursorStyle={props.cursorStyle}
+                cursorBlink={props.cursorBlink}
               />
             </Loading>
           )}

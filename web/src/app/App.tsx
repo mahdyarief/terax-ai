@@ -984,6 +984,8 @@ export function App(props: {
       grant={remoteGrant}
       typingBar={remoteGrant.input && (drawerMode() || coarse())}
       onPending={(tabId) => remoteTabs?.focusTab(tabId)}
+      cursorStyle={remotePrefs?.value?.terminalCursorStyle}
+      cursorBlink={remotePrefs?.value?.terminalCursorBlink}
     />
   );
   const views: PaneContentRegistry = {
