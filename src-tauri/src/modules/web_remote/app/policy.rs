@@ -31,9 +31,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "remote_access_status" | "remote_devices_list" | "remote_audit_log" => {
             Some(CommandClass::Read)
         }
-        // Pairing issuance is native-only in Solid (brief): a browser may
-        // not mint codes. Desktop issues codes; browser only presents one.
-        "remote_pairing_start" => Some(CommandClass::Native),
+        // A browser with full app access may pair another device, as the
+        // React app allowed; grants and revoking stay on the desktop.
+        "remote_pairing_start" => Some(CommandClass::Control),
         // Desktop only. Managing remote access from a browser would let a
         // paired device widen its own grants or move the listener; reporting
         // ports would let it aim /proxy/ at any local service.
@@ -141,7 +141,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "task_worktree_list"
         | "task_worktree_disk_usage"
         | "git_checkpoint_list"
-        | "git_upstream_info" => Some(CommandClass::Read),
+        | "git_upstream_info"
+        | "git_history_page"
+        | "git_history_remote_web" => Some(CommandClass::Read),
         "git_watch" | "git_unwatch" => Some(CommandClass::Write),
         "git_stage"
         | "git_unstage"
@@ -187,6 +189,30 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "sys_resource_snapshot" | "scm_open_scoped" | "git_diff_scoped"
         | "fs_list_dirs_scoped" => Some(CommandClass::Read),
         "workspace_command" => Some(CommandClass::Control),
+
+        // Settings in /app/: the same store the desktop writes.
+        "settings_assistant_library" => Some(CommandClass::Read),
+        "settings_update"
+        | "settings_edit_endpoint"
+        | "settings_reset"
+        | "settings_set_lsp_activation"
+        | "themes_custom_save"
+        | "themes_custom_delete" => Some(CommandClass::Write),
+
+        // Command palette in /app/.
+        "palette_query" => Some(CommandClass::Read),
+        "palette_record_use" | "palette_record_recent_file" => Some(CommandClass::Write),
+
+        // Explorer actions on roots the browser's own document opened; the
+        // explorer service confines every path to its root.
+        "explorer_relative_path" | "explorer_plan_move" => Some(CommandClass::Read),
+        "explorer_clipboard_set" => Some(CommandClass::Write),
+        "explorer_create" | "explorer_delete" | "explorer_move" | "explorer_rename"
+        | "explorer_copy" | "explorer_paste" => Some(CommandClass::Control),
+
+        // Editor documents.
+        "fs_read_editor_file" | "lsp_probe" => Some(CommandClass::Read),
+        "fs_save_editor_file" | "fs_save_file_as" => Some(CommandClass::Control),
 
         // Workspace
         "wsl_list_distros" | "wsl_default_distro" | "wsl_home" | "workspace_current_dir" => {
@@ -463,18 +489,61 @@ mod tests {
     }
 
     #[test]
-    fn pairing_issuance_is_native_only() {
-        assert_eq!(class("remote_pairing_start"), Some(CommandClass::Native));
+    fn pairing_needs_the_app_grant() {
+        // The owner opened Settings > Remote to /app/ (2026-12-17): a device
+        // with the app grant may pair another one; anything less may not.
+        assert_eq!(class("remote_pairing_start"), Some(CommandClass::Control));
         for transport in [
             Transport::Loopback,
             Transport::Https,
             Transport::PlainRemote,
         ] {
-            assert!(
-                !allowed("remote_pairing_start", true, transport),
-                "{transport:?}"
-            );
+            assert!(allowed("remote_pairing_start", true, transport), "{transport:?}");
+            assert!(!allowed("remote_pairing_start", false, transport), "{transport:?}");
         }
+    }
+
+    #[test]
+    fn app_parity_commands_need_the_app_grant() {
+        let opened = [
+            ("settings_update", CommandClass::Write),
+            ("settings_edit_endpoint", CommandClass::Write),
+            ("settings_reset", CommandClass::Write),
+            ("settings_set_lsp_activation", CommandClass::Write),
+            ("settings_assistant_library", CommandClass::Read),
+            ("themes_custom_save", CommandClass::Write),
+            ("themes_custom_delete", CommandClass::Write),
+            ("palette_query", CommandClass::Read),
+            ("palette_record_use", CommandClass::Write),
+            ("palette_record_recent_file", CommandClass::Write),
+            ("explorer_relative_path", CommandClass::Read),
+            ("explorer_plan_move", CommandClass::Read),
+            ("explorer_clipboard_set", CommandClass::Write),
+            ("explorer_create", CommandClass::Control),
+            ("explorer_delete", CommandClass::Control),
+            ("explorer_move", CommandClass::Control),
+            ("explorer_rename", CommandClass::Control),
+            ("explorer_copy", CommandClass::Control),
+            ("explorer_paste", CommandClass::Control),
+            ("fs_read_editor_file", CommandClass::Read),
+            ("lsp_probe", CommandClass::Read),
+            ("fs_save_editor_file", CommandClass::Control),
+            ("fs_save_file_as", CommandClass::Control),
+        ];
+        for (cmd, expected) in opened {
+            assert_eq!(class(cmd), Some(expected), "{cmd}");
+            assert!(allowed(cmd, true, Transport::PlainRemote), "{cmd}");
+            for transport in [
+                Transport::Loopback,
+                Transport::Https,
+                Transport::PlainRemote,
+            ] {
+                assert!(!allowed(cmd, false, transport), "{cmd} without grant");
+            }
+        }
+        // Settings may set a key, but only over loopback or HTTPS, and never read one back.
+        assert!(!allowed("secrets_set", true, Transport::PlainRemote));
+        assert!(!allowed("secrets_get", true, Transport::Https));
     }
 
     #[test]

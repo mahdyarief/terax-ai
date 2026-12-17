@@ -10,6 +10,7 @@ import {
   type RemoteBindChoice,
   writeRemoteOptions,
 } from "@/features/web-remote/lastOptions";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { Button } from "@/ui/button";
 import { AlertDialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -155,8 +156,11 @@ export function RemoteSection() {
       toast.success(`Deleted ${device.name}`);
     });
 
+  // A paired browser may pair another device, but the listener and the
+  // grants stay on the desktop (policy: Native).
+  const browser = isRemoteWorkspace();
   const running = () => info()?.running === true;
-  const locked = () => running() || busy();
+  const locked = () => browser || running() || busy();
   const grantSwitch = (
     device: DeviceInfo_Serialize,
     key: keyof Grant_Serialize,
@@ -167,6 +171,7 @@ export function RemoteSection() {
       <Switch
         aria-label={`${device.name} ${label}`}
         checked={device.grant[key]}
+        disabled={browser}
         onCheckedChange={(next) =>
           void update(device, { ...device.grant, [key]: next })
         }
@@ -198,7 +203,7 @@ export function RemoteSection() {
           <Switch
             aria-label="Remote access"
             checked={running()}
-            disabled={busy()}
+            disabled={browser || busy()}
             onCheckedChange={(next) => void (next ? start() : stop())}
           />
         </SettingRow>
@@ -339,6 +344,7 @@ export function RemoteSection() {
                   <Button
                     size="sm"
                     variant="ghost"
+                    disabled={browser}
                     onClick={() => setPendingDelete(device)}
                   >
                     Delete

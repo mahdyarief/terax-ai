@@ -361,8 +361,8 @@ impl WorkspaceService {
         })
     }
 
-    /// Scoped `space:<id>` topic projection: authorized non-private
-    /// terminal tabs only, session-local focused tab when supplied.
+    /// Scoped `space:<id>` topic projection: the tabs [`remote_visible`]
+    /// lets `/app/` see, session-local focused tab when supplied.
     pub(crate) fn remote_space_view(
         &self,
         scope: &AccessScope,
@@ -382,20 +382,14 @@ impl WorkspaceService {
             let tabs: Vec<serde_json::Value> = space
                 .tabs
                 .iter()
-                .filter_map(|tab| match &tab.kind {
-                    TabKind::Terminal(terminal) if !terminal.private => {
-                        Some(serde_json::json!(tab))
-                    }
-                    _ => None,
-                })
+                .filter(|tab| remote_visible(&tab.kind))
+                .map(|tab| serde_json::json!(tab))
                 .collect();
             let tab_ids: Vec<u32> = space
                 .tabs
                 .iter()
-                .filter_map(|tab| match &tab.kind {
-                    TabKind::Terminal(terminal) if !terminal.private => Some(tab.id),
-                    _ => None,
-                })
+                .filter(|tab| remote_visible(&tab.kind))
+                .map(|tab| tab.id)
                 .collect();
             let active_tab_id = focused_tab
                 .filter(|id| tab_ids.contains(id))
@@ -1816,3 +1810,44 @@ mod tests;
 
 pub(crate) mod assistant;
 pub(crate) mod remote_spaces;
+
+/// Tabs `/app/` sees: non-private terminals, and the editor, Markdown,
+/// preview and Git graph tabs it may open itself (owner decision
+/// 2026-12-17). Private terminals, agent groups, AI and Git diffs stay on
+/// the desktop.
+pub(crate) fn remote_visible(kind: &TabKind) -> bool {
+    match kind {
+        TabKind::Terminal(terminal) => !terminal.private,
+        TabKind::Editor { .. }
+        | TabKind::Markdown { .. }
+        | TabKind::Preview { .. }
+        | TabKind::GitHistory { .. }
+        | TabKind::GitCommitFile { .. } => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod remote_visible_tests {
+    use super::*;
+
+    #[test]
+    fn app_sees_the_tabs_it_may_open_and_no_diffs() {
+        let editor = TabKind::Editor {
+            path: "/w/a.rs".into(),
+            dirty: false,
+            preview: false,
+            override_language: None,
+        };
+        assert!(remote_visible(&editor));
+        assert!(remote_visible(&TabKind::Preview { url: "http://localhost:3000".into() }));
+        assert!(remote_visible(&TabKind::GitHistory { repo_root: "/w".into() }));
+        assert!(!remote_visible(&TabKind::GitDiff {
+            path: "/w/a.rs".into(),
+            repo_root: "/w".into(),
+            mode: terax_state::workspace::GitDiffMode::Worktree,
+            original_path: None,
+            preview: false,
+        }));
+    }
+}

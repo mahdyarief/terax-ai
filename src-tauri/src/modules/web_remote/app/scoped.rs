@@ -129,10 +129,16 @@ pub fn mint_token() -> String {
     super::super::access::mint_document_nonce()
 }
 
+/// Global topics `/app/` may read besides the workspace: Settings and the
+/// custom themes it lists.
+pub const GLOBAL_APP_TOPICS: &[&str] = &["settings", "settings:assistant-library", "themes:custom"];
+
 /// Legal scoped topics: `workspace`, `space:<id>`, `explorer:<rootId>`,
-/// `explorer:<rootId>:meta`. Anything else is `invalid_topic`.
+/// `explorer:<rootId>:meta`, and [`GLOBAL_APP_TOPICS`]. Anything else is
+/// `invalid_topic`.
+
 pub fn legal_topic(topic: &str) -> bool {
-    if topic == "workspace" {
+    if topic == "workspace" || GLOBAL_APP_TOPICS.contains(&topic) {
         return true;
     }
     if let Some(id) = topic.strip_prefix("space:") {
@@ -152,6 +158,8 @@ pub fn legal_topic(topic: &str) -> bool {
 pub fn topic_kind(topic: &str) -> &'static str {
     if topic == "workspace" {
         "workspace"
+    } else if GLOBAL_APP_TOPICS.contains(&topic) {
+        "global"
     } else if topic.starts_with("space:") {
         "space"
     } else if topic.starts_with("git:") {
@@ -297,7 +305,11 @@ mod tests {
         assert!(legal_topic("space:default"));
         assert!(legal_topic("explorer:7"));
         assert!(legal_topic("explorer:7:meta"));
-        assert!(!legal_topic("settings"));
+        assert!(legal_topic("settings"));
+        assert!(legal_topic("settings:assistant-library"));
+        assert!(legal_topic("themes:custom"));
+        assert!(!legal_topic("settings:other"));
+        assert!(!legal_topic("agents"));
         assert!(!legal_topic("space:"));
         assert!(!legal_topic("explorer:"));
         assert!(!legal_topic("workspace-diff:3"));

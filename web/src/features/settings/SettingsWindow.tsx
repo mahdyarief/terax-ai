@@ -15,6 +15,7 @@ import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
+  createEffect,
   createSignal,
   dynamicComponent,
   For,
@@ -106,13 +107,26 @@ function findTab(input: string | null) {
   return tabs.find((t) => t.id === id);
 }
 
-export function SettingsWindow() {
+/** `initialTab` and `onClose` render it as the `/app/` overlay. */
+export function SettingsWindow(props: {
+  initialTab?: string | null;
+  onClose?: () => void;
+} = {}) {
   const [active, setActive] = createSignal(
-    findTab(new URL(location.href).searchParams.get("tab")) ?? tabs[0],
+    findTab(
+      props.initialTab ?? new URL(location.href).searchParams.get("tab"),
+    ) ?? tabs[0],
+  );
+  createEffect(
+    () => props.initialTab,
+    (tab) => {
+      const found = tab ? findTab(tab) : undefined;
+      if (found) setActive(found);
+    },
   );
   const Section = dynamicComponent(() => active().section);
   onSettled(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || props.onClose) return;
     const stop = getCurrentWebviewWindow().listen<string>(
       "terax:settings-tab",
       ({ payload }) => {
@@ -184,7 +198,17 @@ export function SettingsWindow() {
             </For>
           </div>
         </div>
-        {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
+        {props.onClose ? (
+          <button
+            type="button"
+            onClick={() => props.onClose?.()}
+            class="mr-3 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            Close
+          </button>
+        ) : (
+          USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />
+        )}
       </header>
       <main class="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div

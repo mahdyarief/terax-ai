@@ -14,10 +14,11 @@ use super::sessions::{
 };
 use crate::modules::web_remote::devices::Caller;
 
-/// Positive allowlist: only the scoped contract table and explicitly
-/// safe read-only UI commands reach the app. Everything else —legacy
-/// fs/workspace/explorer commands, `pty_stream_open`, `pty_view_drop`,
-/// raw generic relay forwarding — is denied by default.
+/// Positive allowlist: only the scoped contract table and the commands
+/// listed here reach the app; each still passes `policy::allowed` (app
+/// grant, Secret only over loopback/HTTPS, never Native). Everything else
+/// — `pty_stream_open`, `pty_view_drop`, raw generic relay forwarding — is
+/// denied by default.
 pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "host_detached",
     "host_status",
@@ -30,6 +31,64 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "pty_shell_name",
     "spaces_load",
     "spaces_rev",
+    // Full /app/ (parity with the React app, owner decision 2026-12-17):
+    // Settings, the palette, explorer writes and the editor. Each still
+    // needs the app grant and passes `policy::allowed` first.
+    // Settings.
+    "settings_update",
+    "settings_edit_endpoint",
+    "settings_reset",
+    "settings_set_lsp_activation",
+    "settings_assistant_library",
+    "themes_custom_save",
+    "themes_custom_delete",
+    "lsp_detect",
+    "fs_stat",
+    "lm_ping",
+    "secrets_set",
+    "secrets_delete",
+    "secrets_has",
+    "remote_devices_list",
+    "remote_access_status",
+    "remote_pairing_start",
+    // Command palette.
+    "palette_query",
+    "palette_record_use",
+    "palette_record_recent_file",
+    // Explorer actions.
+    "explorer_create",
+    "explorer_delete",
+    "explorer_move",
+    "explorer_rename",
+    "explorer_copy",
+    "explorer_paste",
+    "explorer_plan_move",
+    "explorer_clipboard_set",
+    "explorer_relative_path",
+    "explorer_extract_zip",
+    "fs_search",
+    // Editor and Markdown.
+    "fs_read_file",
+    "fs_read_editor_file",
+    "fs_save_editor_file",
+    "fs_save_file_as",
+    "lsp_probe",
+    "asset_grant",
+    "asset_revoke",
+    "fs_watch_add",
+    "fs_watch_remove",
+    "fs_read_dir",
+    "fs_canonicalize",
+    // Git graph: read-only, plus the watch that refreshes it.
+    "git_resolve_repo",
+    "git_history_page",
+    "git_history_remote_web",
+    "git_commit_files",
+    "git_commit_file_diff",
+    "git_diff_content",
+    "git_show_commit",
+    "git_watch",
+    "git_unwatch",
 ];
 
 const MAX_READ_BYTES: usize = 64 * 1024;
@@ -502,6 +561,25 @@ mod tests {
                     }
                 }
             })
+        }
+    }
+
+    #[test]
+    fn every_relayed_command_is_classified_and_never_native() {
+        for cmd in RELAY_ALLOWLIST {
+            let class = super::super::policy::class(cmd);
+            assert!(class.is_some(), "{cmd} has no policy class");
+            assert_ne!(
+                class,
+                Some(super::super::policy::CommandClass::Native),
+                "{cmd} is native-only"
+            );
+        }
+        for cmd in ["secrets_get", "secrets_get_all", "remote_access_start", "remote_device_revoke"] {
+            assert!(!RELAY_ALLOWLIST.contains(&cmd), "{cmd} must not be relayed");
+        }
+        for cmd in ["settings_update", "palette_query", "explorer_create", "fs_save_editor_file"] {
+            assert!(RELAY_ALLOWLIST.contains(&cmd), "{cmd} is part of /app/ parity");
         }
     }
 

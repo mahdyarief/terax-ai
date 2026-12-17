@@ -183,8 +183,10 @@ export function TabBar(props: {
   }
   function openTab(tab: OpenTab_Deserialize) {
     if (props.spaceId === null) return;
-    if (remote) {
-      if (tab.kind !== "terminal" || tab.private) return;
+    // /app/ starts terminals through the tab feed; other kinds go through
+    // the scoped workspace_command like on the desktop.
+    if (remote && tab.kind === "terminal") {
+      if (tab.private) return;
       props.onNewTab?.(tab.blocks ? "blocks" : "terminal");
       return;
     }
@@ -469,7 +471,6 @@ export function TabBar(props: {
       label: "Preview",
       shortcut: props.shortcut?.("tab.newPreview"),
       icon: Globe02Icon,
-      disabled: remote,
       select: () => openTab({ kind: "preview", url: "" }),
     },
     {

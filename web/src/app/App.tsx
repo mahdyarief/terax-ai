@@ -115,6 +115,7 @@ import {
   For,
   Loading,
   lazy,
+  onCleanup,
   Show,
 } from "solid-js";
 
@@ -128,11 +129,11 @@ const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
   export: "RemoteTerminalView",
 });
 
+const RemoteSettings = lazy(() => import("@/features/settings"), {
+  export: "SettingsWindow",
+});
 // The four remote-only panels share one chunk (`panels.ts`) so their dialog
 // chrome is compressed once; each entry still lazy-loads only when used.
-const RemoteFileViewer = lazy(() => import("@/features/web-remote/panels"), {
-  export: "RemoteFileViewer",
-});
 const RemoteStatusControls = lazy(
   () => import("@/features/web-remote/panels"),
   { export: "RemoteStatusControls" },
@@ -276,10 +277,6 @@ export function App(props: {
     return tab?.kind === "terminal" ? tab : undefined;
   };
   const blockTab = () => !!activeTerminal()?.blocks;
-  const [remoteFile, setRemoteFile] = createSignal<{
-    spaceId: string;
-    path: string;
-  } | null>(null);
   const [home, setHome] = createSignal<string | null>(null);
   const [zen, setZen] = createSignal(false);
   const streamToken = workspaceAvailable ? useStateStreamToken() : undefined;
@@ -538,8 +535,9 @@ export function App(props: {
           () => renderedWorkspaceStamp(),
         )
       : undefined;
+  // In /app/ this reaches the scoped workspace_command, which opens editor,
+  // Markdown, preview and Git graph tabs inside a granted space.
   function open(tab: OpenTab_Deserialize) {
-    if (remote) return;
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
@@ -751,8 +749,26 @@ export function App(props: {
       return () => document.documentElement.style.removeProperty("--app-zoom");
     },
   );
+  // /app/ shows Settings over the page, addressed by `#settings/<tab>` as
+  // the React build did, so Back closes it.
+  const settingsHash = () => {
+    const hash = location.hash;
+    if (!hash.startsWith("#settings")) return null;
+    return hash.slice("#settings".length).replace(/^\//, "") || "general";
+  };
+  const [remoteSettings, setRemoteSettings] = createSignal<string | null>(
+    remote ? settingsHash() : null,
+  );
+  if (remote) {
+    const onHash = () => setRemoteSettings(settingsHash());
+    window.addEventListener("hashchange", onHash);
+    onCleanup(() => window.removeEventListener("hashchange", onHash));
+  }
   const settings = (section: string | null = null) => {
-    if (remote) return;
+    if (remote) {
+      location.hash = section ? `#settings/${section}` : "#settings";
+      return;
+    }
     void commands.openSettingsWindow(section).catch(reportError);
   };
   const shellHandlers: ShortcutHandlers = {
@@ -807,7 +823,7 @@ export function App(props: {
         .settingsUpdate({ showHidden: !prefs?.value?.showHidden }, null)
         .catch(reportError);
     },
-    "settings.open": !remote ? () => settings() : undefined,
+    "settings.open": () => settings(),
     "search.focus": () => {
       const editor = paneRuntime.editor();
       if (editor?.openSearch) editor.openSearch();
@@ -817,9 +833,9 @@ export function App(props: {
     "view.zoomOut": () => zoom(-0.1),
     "view.zoomReset": () => zoom(0),
     "view.zenMode": () => setZen((v) => !v),
-    "commandPalette.open": !remote ? () => setPalette("commands") : undefined,
-    "commandPalette.files": !remote ? () => setPalette("files") : undefined,
-    "commandPalette.content": !remote ? () => setPalette("content") : undefined,
+    "commandPalette.open": () => setPalette("commands"),
+    "commandPalette.files": () => setPalette("files"),
+    "commandPalette.content": () => setPalette("content"),
     "ai.toggle": !remote ? toggleAssistant : undefined,
     "ai.toggleMini": toggleMini,
     "ai.askSelection": () => {
@@ -991,17 +1007,10 @@ export function App(props: {
                       }
                 }
                 activeFilePath={explorerActiveFile()}
-                onOpenFile={
-                  !remote
-                    ? openFile
-                    : (path) => {
-                        const id = meta()?.id;
-                        if (id) {
-                          setRemoteFile({ spaceId: id, path });
-                          setDrawer(false);
-                        }
-                      }
-                }
+                onOpenFile={(path) => {
+                  openFile(path);
+                  setDrawer(false);
+                }}
                 onPickFolder={
                   !remote
                     ? pickFolderAsSpace
@@ -1029,10 +1038,8 @@ export function App(props: {
                     ? undefined
                     : (path) => void pinRepository(path).catch(reportError)
                 }
-                onOpenGitHistory={
-                  remote
-                    ? undefined
-                    : (path) => void openGitHistory(path).catch(reportError)
+                onOpenGitHistory={(path) =>
+                  void openGitHistory(path).catch(reportError)
                 }
                 onPathRenamed={
                   remote
@@ -1301,10 +1308,8 @@ export function App(props: {
           onToggleSidebar={() =>
             drawerMode() ? setDrawer((open) => !open) : sidebar.toggle()
           }
-          onOpenCommandPalette={
-            !remote ? () => setPalette("commands") : undefined
-          }
-          onOpenSettings={!remote ? () => settings() : undefined}
+          onOpenCommandPalette={() => setPalette("commands")}
+          onOpenSettings={() => settings()}
           onActivateAgent={activateAgent}
           onActivateLocalAgent={openConversation}
           agents={summary?.value}
@@ -1343,18 +1348,12 @@ export function App(props: {
               }}
               terminalCwd={root()}
               shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
-              onNewEditor={
-                !remote ? () => setDialog({ kind: "editor" }) : undefined
-              }
+              onNewEditor={() => setDialog({ kind: "editor" })}
               onLaunchAgents={!remote ? launchAgents : undefined}
               onOpenNewTabMenu={() => {
                 if (agentLaunchDialog()?.anchor) setDialog(null);
               }}
-              onNewGitGraph={
-                !remote
-                  ? () => void openGitHistory().catch(reportError)
-                  : undefined
-              }
+              onNewGitGraph={() => void openGitHistory().catch(reportError)}
               shells={!remote ? shells() : undefined}
               onPickShell={
                 !remote
@@ -1541,24 +1540,27 @@ export function App(props: {
       <Loading>
         <SshDialogs />
       </Loading>
+      <Show when={remoteSettings()} keyed>
+        {(tab) => (
+          <div class="fixed inset-0 z-50 bg-background">
+            <Loading>
+              <RemoteSettings
+                initialTab={tab}
+                onClose={() => {
+                  location.hash = "";
+                }}
+              />
+            </Loading>
+          </div>
+        )}
+      </Show>
       <Show when={remote}>
         <Loading>
           <BrowserFolderPicker />
         </Loading>
       </Show>
       <TabSwitcherHud view={space()} controller={switcher} />
-      <Show when={remoteFile()}>
-        {(f) => (
-          <Loading>
-            <RemoteFileViewer
-              spaceId={f().spaceId}
-              path={f().path}
-              onClose={() => setRemoteFile(null)}
-            />
-          </Loading>
-        )}
-      </Show>
-      <Show when={native ? palette() : null}>
+      <Show when={workspaceAvailable ? palette() : null}>
         {(mode) => (
           <Loading>
             <WorkspacePalette

@@ -210,6 +210,83 @@ impl WorkspaceService {
         );
         Ok((space_id, assignment.grant_epoch))
     }
+
+    /// Opens a tab in a granted space for `/app/`, as the desktop's `+`
+    /// menu does. The caller has already checked the grant and the path.
+    pub(crate) fn remote_open_scoped_tab(
+        &self,
+        app: &AppHandle,
+        space_id: &str,
+        tab: terax_state::workspace::OpenTab,
+        activate: bool,
+        expected_stamp: &Stamp,
+    ) -> Result<Option<u32>, AccessError> {
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let before = view_bytes(&session.model);
+            let id = session
+                .model
+                .apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: space_id.to_string(),
+                        tab,
+                        activate,
+                    },
+                    now(),
+                )
+                .map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(id)
+        })
+    }
+
+    /// Applies a per-tab edit from `/app/` (dirty flag, preview URL,
+    /// Markdown view, language, pin) to a tab it can see in a granted space.
+    pub(crate) fn remote_edit_tab(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        tab_id: u32,
+        command: WorkspaceCommand,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let space_id = session
+                .model
+                .spaces()
+                .iter()
+                .filter(|space| scope.space_ids.contains(space.meta.id.as_str()))
+                .find(|space| {
+                    space
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.id == tab_id && super::remote_visible(&tab.kind))
+                })
+                .map(|space| space.meta.id.to_string())
+                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+            let before = view_bytes(&session.model);
+            session.model.apply(command, now()).map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[space_id], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]

@@ -65,6 +65,31 @@ pub fn attach(app: &tauri::AppHandle) {
     let workspace = app.state::<WorkspaceService>().subscribe_invalidation();
     let pty = app.state::<PtyState>().subscribe_invalidation();
     let devices = state.devices().subscribe();
+    // Settings change outside the workspace model; a cheap fingerprint of
+    // the global topics wakes /app/ polls when the desktop edits them.
+    let settings_access = access.clone();
+    let settings_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut last: Option<u64> = None;
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            tick.tick().await;
+            let stream = settings_app.state::<StateStream>();
+            use std::hash::{Hash as _, Hasher as _};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            for topic in scoped::GLOBAL_APP_TOPICS {
+                stream
+                    .topic_value(topic)
+                    .map(|value| value.to_string())
+                    .hash(&mut hasher);
+            }
+            let print = hasher.finish();
+            if last.is_some_and(|previous| previous != print) {
+                settings_access.touch();
+            }
+            last = Some(print);
+        }
+    });
     tauri::async_runtime::spawn(async move {
         let mut workspace = workspace;
         let mut pty = pty;
@@ -310,6 +335,11 @@ impl SolidAccess {
             "workspace" => self
                 .workspace_service()
                 .remote_workspace_view(scope, doc.selected_space.as_deref()),
+            _ if scoped::GLOBAL_APP_TOPICS.contains(&topic) => Ok(self
+                .app
+                .state::<StateStream>()
+                .topic_value(topic)
+                .unwrap_or(serde_json::Value::Null)),
             _ if topic.starts_with("space:") => {
                 let space_id = topic.strip_prefix("space:").unwrap_or_default();
                 self.workspace_service()
@@ -876,9 +906,90 @@ impl SolidAccess {
                     "grantEpoch": grant_epoch,
                 }));
             }
+            "openTab" => {
+                let space_id = command
+                    .get("spaceId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
+                if !scope.space_ids.contains(space_id) {
+                    return Err(AccessError::not_found("space not granted"));
+                }
+                let tab: terax_state::workspace::OpenTab = command
+                    .get("tab")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .ok_or_else(|| AccessError::invalid_request("invalid tab"))?;
+                let activate = command
+                    .get("activate")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let tab = self.remote_tab(scope, space_id, tab)?;
+                let id = self
+                    .workspace_service()
+                    .remote_open_scoped_tab(&self.app, space_id, tab, activate, &stamp)?;
+                if let (true, Some(tab_id)) = (activate, id) {
+                    let tokens = self.scoped_doc_tokens(scope)?;
+                    let mut docs = self.documents.lock().unwrap();
+                    for token in &tokens {
+                        if let Some(doc) = docs.get_mut(token) {
+                            doc.selected_space = Some(space_id.to_string());
+                            doc.focused_tab = Some(tab_id);
+                            doc.needs_snapshot = true;
+                            doc.bump();
+                        }
+                    }
+                }
+                self.touch();
+                return Ok(serde_json::json!(id));
+            }
+            "setEditorDirty" | "setPreviewUrl" | "setMarkdownView" | "setOverrideLanguage"
+            | "pinTab" => {
+                let tab_id = command
+                    .get("tabId")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| AccessError::invalid_request("missing tabId"))?;
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid tab edit"))?;
+                self.workspace_service()
+                    .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
+            }
             _ => return Err(AccessError::invalid_request("unknown workspace command")),
         }
         Ok(serde_json::Value::Null)
+    }
+
+    /// The tabs `/app/` may open from its `+` menu: an editor, Markdown or
+    /// Git graph inside the space's own folder, or a preview URL the browser
+    /// loads itself. Terminals and agent groups come through the tab feed,
+    /// which starts their shells on the host.
+    fn remote_tab(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        tab: terax_state::workspace::OpenTab,
+    ) -> Result<terax_state::workspace::OpenTab, AccessError> {
+        use terax_state::workspace::OpenTab;
+        let inside = |path: &str| -> Result<(), AccessError> {
+            let (display, canonical) = self.granted_local_root(scope, space_id)?;
+            scoped::confine(&display, &canonical, path)
+                .map(|_| ())
+                .map_err(|_| AccessError::denied("path is outside this space"))
+        };
+        match &tab {
+            OpenTab::Editor { path, .. } | OpenTab::Markdown { path } => inside(path)?,
+            OpenTab::GitHistory { repo_root, .. } | OpenTab::GitCommitFile { repo_root, .. } => {
+                inside(repo_root)?
+            }
+            OpenTab::Preview { .. } => {}
+            _ => {
+                return Err(AccessError::invalid_request(
+                    "this tab opens through the tab feed",
+                ))
+            }
+        }
+        Ok(tab)
     }
 
     fn explorer_prefs(

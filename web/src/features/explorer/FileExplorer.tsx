@@ -312,7 +312,7 @@ function Explorer(props: Props & { scope: Scope }) {
   }
 
   function beginCreate(path: string, directory: boolean) {
-    if (remote || !enabled() || (path !== root() && !isDirectory(path))) return;
+    if (!enabled() || (path !== root() && !isDirectory(path))) return;
     setEdit({ path, kind: directory ? "dir" : "file" });
     if (path !== root() && !expanded().has(path)) expand(path, true);
     scrollTo(path, true);
@@ -322,7 +322,7 @@ function Explorer(props: Props & { scope: Scope }) {
     const editing = edit();
     setEdit(null);
     focusTree();
-    if (remote || !editing || !name) return;
+    if (!editing || !name) return;
     if (editing.kind === "rename") {
       perform(async (id) => {
         const to = await commands.explorerRename(id, editing.path, name);
@@ -476,7 +476,7 @@ function Explorer(props: Props & { scope: Scope }) {
   }
 
   const drag = createExplorerDrag({
-    enabled: () => enabled() && !remote && !query().trim() && !edit(),
+    enabled: () => enabled() && !query().trim() && !edit(),
     viewport: () => viewport,
     target: ({ path }) =>
       path
@@ -790,17 +790,19 @@ function Explorer(props: Props & { scope: Scope }) {
             perform(() => revealItemInDir(revealPath), "Could not reveal path"),
           );
       }
-      if (!menu.search && !remote) {
+      if (!menu.search) {
         separator("File operations");
         const destination = directory ? path : parentDir(path, windows, root());
         item("New File", () => beginCreate(destination, false));
         item("New Folder", () => beginCreate(destination, true));
-                if (menu.target)
+        if (menu.target)
           item("Rename", () => setEdit({ path, kind: "rename" }));
         if (menu.paths.length === 1) item("Duplicate", () => duplicateSelected(menu));
         if (!menu.search && isZipPath(path))
           item("Extract Here", () => extractSelected(path));
-        if (directory) item("Serve with Live Server", () => liveServer(path));
+        // Live Server binds a port on the host; the browser cannot reach it.
+        if (directory && !remote)
+          item("Serve with Live Server", () => liveServer(path));
         item("Paste",
           () => paste(menu.target?.path ?? null),
           IS_MAC ? "⌘V" : "Ctrl+V",
@@ -816,7 +818,7 @@ function Explorer(props: Props & { scope: Scope }) {
           }, "Could not copy relative path"),
         );
     }
-    if (!remote && !menu.search && menu.paths.length)
+    if (!menu.search && menu.paths.length)
       item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () => {
         perform(
           (id) => commands.explorerClipboardSet(id, menu.paths),
@@ -839,7 +841,7 @@ function Explorer(props: Props & { scope: Scope }) {
       item("Attach to Agent", () => props.onAttachToAgent?.(path));
     }
     if (!menu.target) item("Refresh", refresh);
-    if (!remote && !menu.search && menu.paths.length) {
+    if (!menu.search && menu.paths.length) {
       separator("Delete actions");
       const confirming = confirmDelete();
       actions.push({
@@ -901,7 +903,6 @@ function Explorer(props: Props & { scope: Scope }) {
       !event.altKey &&
       !event.shiftKey
     ) {
-      if (remote) return;
       if (key === "v") {
         event.preventDefault();
         paste(path);
@@ -957,7 +958,7 @@ function Explorer(props: Props & { scope: Scope }) {
         else props.onOpenFile(row.path);
         break;
       case "F2":
-        if (remote || !row || selected().size > 1) return;
+        if (!row || selected().size > 1) return;
         setEdit({ path: row.path, kind: "rename" });
         scrollTo(row.path);
         break;
@@ -1048,7 +1049,7 @@ function Explorer(props: Props & { scope: Scope }) {
               else props.onOpenFile(row.path);
             }}
             onDblClick={() => {
-              if (!remote && !directory() && selected().size === 1)
+              if (!directory() && selected().size === 1)
                 setEdit({ path: row.path, kind: "rename" });
             }}
             class={[
@@ -1155,43 +1156,41 @@ function Explorer(props: Props & { scope: Scope }) {
             <Icon icon={Folder01Icon} size={13} strokeWidth={2} />
           </Button>
         </Show>
-        <Show when={!remote}>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="size-6 text-muted-foreground hover:text-foreground"
-            title="Search files"
-            aria-label="Search files"
-            onClick={() => {
-              if (search()) closeSearch();
-              else setSearch(true);
-            }}
-          >
-            <Icon icon={Search01Icon} size={13} strokeWidth={2} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="size-6 text-muted-foreground hover:text-foreground"
-            title="New file"
-            aria-label="New file"
-            disabled={!enabled()}
-            onClick={() => beginCreate(root(), false)}
-          >
-            <Icon icon={FileAddIcon} size={13} strokeWidth={2} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="size-6 text-muted-foreground hover:text-foreground"
-            title="New folder"
-            aria-label="New folder"
-            disabled={!enabled()}
-            onClick={() => beginCreate(root(), true)}
-          >
-            <Icon icon={FolderAddIcon} size={13} strokeWidth={2} />
-          </Button>
-        </Show>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-6 text-muted-foreground hover:text-foreground"
+          title="Search files"
+          aria-label="Search files"
+          onClick={() => {
+            if (search()) closeSearch();
+            else setSearch(true);
+          }}
+        >
+          <Icon icon={Search01Icon} size={13} strokeWidth={2} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-6 text-muted-foreground hover:text-foreground"
+          title="New file"
+          aria-label="New file"
+          disabled={!enabled()}
+          onClick={() => beginCreate(root(), false)}
+        >
+          <Icon icon={FileAddIcon} size={13} strokeWidth={2} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-6 text-muted-foreground hover:text-foreground"
+          title="New folder"
+          aria-label="New folder"
+          disabled={!enabled()}
+          onClick={() => beginCreate(root(), true)}
+        >
+          <Icon icon={FolderAddIcon} size={13} strokeWidth={2} />
+        </Button>
         <Button
           variant="ghost"
           size="icon"
@@ -1203,7 +1202,7 @@ function Explorer(props: Props & { scope: Scope }) {
           <Icon icon={Refresh01Icon} size={12} strokeWidth={2} />
         </Button>
       </div>
-      <Show when={search() && !remote}>
+      <Show when={search()}>
         <ExplorerSearch
           root={root()}
           workspace={workspace}

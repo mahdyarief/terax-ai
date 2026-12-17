@@ -113,15 +113,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("remote /app/ shows palette and settings idle and the four sidebar views", async () => {
+it("remote /app/ opens palette and settings and shows the four sidebar views", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
 
-  // Shown as in the React app, but idle: the browser policy runs neither.
+  // As in the React app: the palette opens, Settings opens as #settings.
   const palette = view.getByRole("button", { name: "Command palette" });
   const settings = view.getByRole("button", { name: "Settings" });
-  expect((palette as HTMLButtonElement).disabled).toBe(true);
-  expect((settings as HTMLButtonElement).disabled).toBe(true);
+  expect((palette as HTMLButtonElement).disabled).toBe(false);
+  expect((settings as HTMLButtonElement).disabled).toBe(false);
+  settings.click();
+  expect(location.hash).toBe("#settings");
+  location.hash = "";
 
   const files = view.getByRole("button", { name: "Files" });
   const git = view.getByRole("button", { name: "Git" });
