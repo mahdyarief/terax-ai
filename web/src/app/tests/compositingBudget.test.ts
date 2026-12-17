@@ -40,6 +40,10 @@ const ALLOWED: Record<string, { allows: string[]; why: string }> = {
     allows: ["backdrop filter"],
     why: "CodeMirror tooltip, exists only while shown",
   },
+  "features/chat/bridges/PlanDiffReview.tsx": {
+    allows: ["backdrop filter"],
+    why: "plan diff review panel, mounted only while review is open",
+  },
 };
 
 // The terminal renderer owns its canvases (see its own budget); tests and the
