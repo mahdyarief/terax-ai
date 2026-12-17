@@ -850,6 +850,16 @@ enum TabActionRequest {
         space_id: String,
         #[serde(default)]
         mode: String,
+        #[serde(default)]
+        shell: Option<String>,
+    },
+    /// An agent group: needs the input grant too, since it types `command`.
+    Agents {
+        #[serde(rename = "spaceId")]
+        space_id: String,
+        title: String,
+        instances: u8,
+        command: String,
     },
     Close {
         /// Accepted for one release: ids are process-wide now, so the window
@@ -1072,7 +1082,21 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
         return secure(text(StatusCode::BAD_REQUEST, "Unknown tab action."));
     };
     match action {
-        TabActionRequest::New { space_id, mode } => {
+        TabActionRequest::New {
+            space_id,
+            shell: Some(shell),
+            ..
+        } => match deps
+            .access
+            .open_shell_tab(&scope, &space_id, &shell, expected_version)
+        {
+            Ok(tab_id) => secure(json(
+                StatusCode::OK,
+                &serde_json::json!({ "ok": true, "tabId": tab_id }),
+            )),
+            Err(error) => access_error_response(error, current.version),
+        },
+        TabActionRequest::New { space_id, mode, .. } => {
             let mode = if mode == "blocks" {
                 "blocks"
             } else {
@@ -1094,6 +1118,33 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
                 Ok(None) => secure(text(
                     StatusCode::NOT_FOUND,
                     "No window shows that workspace.",
+                )),
+                Err(error) => access_error_response(error, current.version),
+            }
+        }
+        TabActionRequest::Agents {
+            space_id,
+            title,
+            instances,
+            command,
+        } => {
+            if !caller.grant.input {
+                return secure(text(
+                    StatusCode::FORBIDDEN,
+                    "This device may watch but not type.",
+                ));
+            }
+            match deps.access.launch_agents(
+                &scope,
+                &space_id,
+                &title,
+                instances,
+                &command,
+                expected_version,
+            ) {
+                Ok(tab_id) => secure(json(
+                    StatusCode::OK,
+                    &serde_json::json!({ "ok": true, "tabId": tab_id }),
                 )),
                 Err(error) => access_error_response(error, current.version),
             }

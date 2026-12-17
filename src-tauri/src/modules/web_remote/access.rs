@@ -105,6 +105,33 @@ pub trait AccessProvider: Send + Sync {
         let _ = (scope, action, space_id, tab_id, mode, expected_version);
         Err(AccessError::denied("access provider not wired"))
     }
+    /// A terminal tab running one of the host's installed shells (the
+    /// Terminal submenu), only a shell `pty_list_shells` reports.
+    fn open_shell_tab(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        shell: &str,
+        expected_version: u64,
+    ) -> Result<u32, AccessError> {
+        let _ = (scope, space_id, shell, expected_version);
+        Err(AccessError::denied("access provider not wired"))
+    }
+    /// Opens an agent group in a granted space and types `command` into each
+    /// of its shells, as the desktop's Agents launcher does.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_agents(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        title: &str,
+        instances: u8,
+        command: &str,
+        expected_version: u64,
+    ) -> Result<u32, AccessError> {
+        let _ = (scope, space_id, title, instances, command, expected_version);
+        Err(AccessError::denied("access provider not wired"))
+    }
     /// Scoped Solid app commands (state stream, workspace command, explorer).
     fn app_invoke<'a>(
         &'a self,

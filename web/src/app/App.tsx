@@ -227,6 +227,11 @@ export function App(props: {
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
+  // /app/ reads the agent start commands for its launcher; nothing else of
+  // the desktop's settings applies to the browser page.
+  const remotePrefs = remote
+    ? (useTopic("settings") as { value?: Settings_Serialize })
+    : undefined;
   if (native && terminalDiagnosticsEnabled()) {
     void loadTerminalDiagnostics()
       .then(({ installTerminalDiagnostics }) =>
@@ -333,7 +338,7 @@ export function App(props: {
   };
   // Installed shells for the TabBar Terminal submenu (row 73).
   const [shells, setShells] = createSignal<readonly ShellInfo[]>([]);
-  if (native) {
+  if (workspaceAvailable) {
     void commands
       .ptyListShells()
       .then(setShells)
@@ -471,7 +476,9 @@ export function App(props: {
     createEffect(
       () => meta()?.root ?? cwd() ?? null,
       (path) => {
-        const match = path?.replaceAll("\\", "/").match(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/);
+        const match = path
+          ?.replaceAll("\\", "/")
+          .match(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/);
         setHome(match ? match[1] : null);
       },
     );
@@ -1349,15 +1356,16 @@ export function App(props: {
               terminalCwd={root()}
               shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
               onNewEditor={() => setDialog({ kind: "editor" })}
-              onLaunchAgents={!remote ? launchAgents : undefined}
+              onLaunchAgents={launchAgents}
               onOpenNewTabMenu={() => {
                 if (agentLaunchDialog()?.anchor) setDialog(null);
               }}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
-              shells={!remote ? shells() : undefined}
+              shells={shells()}
               onPickShell={
-                !remote
-                  ? (shell) =>
+                remote
+                  ? (shell) => remoteTabs?.newTab("terminal", shell)
+                  : (shell) =>
                       open({
                         kind: "terminal",
                         cwd: root(),
@@ -1365,7 +1373,6 @@ export function App(props: {
                         private: false,
                         shell,
                       })
-                  : undefined
               }
             />
           )}
@@ -1640,7 +1647,29 @@ export function App(props: {
                     spaceId={s().id}
                     cwd={root()}
                     env={environment()}
-                    commands={prefs?.value?.agentLaunchCommands}
+                    commands={
+                      (prefs ?? remotePrefs)?.value?.agentLaunchCommands
+                    }
+                    onRemoteLaunch={
+                      remote
+                        ? (title, request) => {
+                            closeLauncher();
+                            // Hooks first, so the agent finds them on start.
+                            const hooks = request.hooks
+                              ? commands
+                                  .agentEnableHooks(request.agent)
+                                  .catch(() => undefined)
+                              : Promise.resolve();
+                            void hooks.then(() =>
+                              remoteTabs?.launchAgents(
+                                title,
+                                request.instances,
+                                request.command,
+                              ),
+                            );
+                          }
+                        : undefined
+                    }
                     onBack={() => {
                       closeLauncher();
                       launch.back?.();

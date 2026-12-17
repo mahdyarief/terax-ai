@@ -54,6 +54,8 @@ export function AgentLauncher(props: {
   commands?: AgentLaunchCommands;
   onBack(): void;
   onLaunched(tabId: number, request: AgentLaunchRequest, spaceId: string): void;
+  /** /app/: the host opens the group and starts the agents itself. */
+  onRemoteLaunch?(title: string, request: AgentLaunchRequest): void;
 }) {
   const inputId = createUniqueId();
   // Commands edited in the older launcher become the CLI Agents profiles once.
@@ -147,7 +149,9 @@ export function AgentLauncher(props: {
     const a = agent();
     const v = validation();
     if (!a || !v.ok) return;
-    saveAgentSettings(setWorkspaceCommand(agentSettings(), a, scope(), v.command));
+    saveAgentSettings(
+      setWorkspaceCommand(agentSettings(), a, scope(), v.command),
+    );
   }
 
   async function submit(event: SubmitEvent) {
@@ -158,6 +162,19 @@ export function AgentLauncher(props: {
     if (!command) return;
     const count = instances();
     const { spaceId, cwd, onLaunched } = props;
+    const title = count === 1 ? selected.label : `${selected.label} × ${count}`;
+    const hooks = selected.integration;
+    const request: AgentLaunchRequest = {
+      agent:
+        hooks ?? (isAgentLauncherId(selected.id) ? selected.id : "opencode"),
+      command,
+      instances: count,
+      hooks: hooks !== null,
+    };
+    if (props.onRemoteLaunch) {
+      props.onRemoteLaunch(title, request);
+      return;
+    }
     launching = true;
     setPending(true);
     try {
@@ -167,23 +184,12 @@ export function AgentLauncher(props: {
         activate: true,
         tab: {
           kind: "agentGroup",
-          title: count === 1 ? selected.label : `${selected.label} × ${count}`,
+          title,
           instances: count,
           cwd,
         },
       });
-      const hooks = selected.integration;
-      if (id != null)
-        onLaunched(
-          id,
-          {
-            agent: hooks ?? (isAgentLauncherId(selected.id) ? selected.id : "opencode"),
-            command,
-            instances: count,
-            hooks: hooks !== null,
-          },
-          spaceId,
-        );
+      if (id != null) onLaunched(id, request, spaceId);
     } finally {
       launching = false;
       if (!disposed) setPending(false);
@@ -296,8 +302,7 @@ export function AgentLauncher(props: {
             onClick={resetCommand}
             disabled={
               unavailable() ||
-              (!scoped() &&
-                (!defaultCommand() || value() === defaultCommand()))
+              (!scoped() && (!defaultCommand() || value() === defaultCommand()))
             }
             class="ml-auto flex items-center gap-1 rounded-md px-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
             title={

@@ -69,7 +69,11 @@ export function TabBar(props: {
    * stay disabled until integration wires `onPickShell` through the
    * workspace open-tab command, which has no shell field yet.
    */
-  shells?: readonly { readonly name: string; readonly path: string; readonly integrated: boolean }[];
+  shells?: readonly {
+    readonly name: string;
+    readonly path: string;
+    readonly integrated: boolean;
+  }[];
   onPickShell?: (path: string) => void;
   onNewEditor?: () => void;
   onNewGitGraph?: () => void;
@@ -251,7 +255,7 @@ export function TabBar(props: {
       return;
     }
     const index = props.tabs.findIndex((tab) => tab.id === commit.tabId);
-    if (!remote && index >= 0 && gap !== index && gap !== index + 1)
+    if (index >= 0 && gap !== index && gap !== index + 1)
       void workspaceAction({
         kind: "reorderTabByGap",
         tabId: commit.tabId,
@@ -342,12 +346,11 @@ export function TabBar(props: {
     const index = props.tabs.findIndex((entry) => entry.id === tab.id);
     const actions: MenuAction[] = [];
     if (tab.kind === "terminal") {
-      if (!remote)
-        actions.push({
-          label: "Rename",
-          icon: PencilEdit02Icon,
-          select: () => setEditing(tab.id),
-        });
+      actions.push({
+        label: "Rename",
+        icon: PencilEdit02Icon,
+        select: () => setEditing(tab.id),
+      });
       if (props.tabs.length > 1)
         actions.push(
           { label: "Close actions", kind: "separator" },
@@ -418,16 +421,14 @@ export function TabBar(props: {
       label: "Terminal",
       shortcut: props.shortcut?.("tab.new"),
       icon: ComputerTerminal02Icon,
-      submenu: remote
-        ? undefined
-        : props.shells?.length
-          ? props.shells.map((shell) => ({
-              label: shell.name,
-              detail: shell.path,
-              disabled: !props.onPickShell,
-              select: () => props.onPickShell?.(shell.path),
-            }))
-          : undefined,
+      submenu: props.shells?.length
+        ? props.shells.map((shell) => ({
+            label: shell.name,
+            detail: shell.path,
+            disabled: !props.onPickShell,
+            select: () => props.onPickShell?.(shell.path),
+          }))
+        : undefined,
       select: () =>
         remote && props.onNewTab
           ? props.onNewTab("terminal")
@@ -708,12 +709,11 @@ export function TabBar(props: {
                           label="Rename tab"
                           class="w-28"
                           onCommit={(title) => {
-                            if (!remote)
-                              void workspaceAction({
-                                kind: "renameTab",
-                                tabId: tab().id,
-                                title,
-                              });
+                            void workspaceAction({
+                              kind: "renameTab",
+                              tabId: tab().id,
+                              title,
+                            });
                             setEditing(undefined);
                           }}
                           onCancel={() => setEditing(undefined)}

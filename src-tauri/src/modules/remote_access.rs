@@ -174,6 +174,20 @@ impl SolidAccess {
         tab_id: u32,
         blocks: bool,
     ) {
+        self.open_vacant_leaves(workspace, space_id, tab_id, blocks, None, None);
+    }
+
+    /// Opens every new pane of `tab_id` at 80x24 and, for an agent group,
+    /// types `command` into each shell once it is open.
+    fn open_vacant_leaves(
+        &self,
+        workspace: &WorkspaceService,
+        space_id: &str,
+        tab_id: u32,
+        blocks: bool,
+        command: Option<String>,
+        shell: Option<String>,
+    ) {
         let app = self.app.clone();
         let space_id = space_id.to_string();
         let (cwd, env) = workspace.space_root_env(&space_id).unwrap_or_default();
@@ -182,30 +196,53 @@ impl SolidAccess {
                 return;
             };
             let service = app.state::<WorkspaceService>();
-            let Ok((stamp, panes)) = service.pane_snapshot() else {
-                return;
-            };
-            let Some(proj) = panes.iter().find(|p| {
-                p.tab_id == tab_id
-                    && p.pane.space_id.as_str() == space_id
-                    && p.status == terax_state::workspace::PaneStatus::New
-            }) else {
-                return;
-            };
-            let request = super::pty::OpenViewRequest {
-                base: stamp,
-                pane: proj.pane.clone(),
-                cols: 80,
-                rows: 24,
-                cwd,
-                workspace: Some(env),
-                blocks: Some(blocks),
-                shell: None,
-                presentation: None,
-                colors: None,
-            };
-            let state = app.state::<PtyState>();
-            let _ = super::pty::pty_open_view(window.as_ref().clone(), state, request).await;
+            let mut tried = Vec::new();
+            // One pane at a time: each open publishes a new stamp.
+            loop {
+                let Ok((stamp, panes)) = service.pane_snapshot() else {
+                    return;
+                };
+                let Some(proj) = panes.iter().find(|p| {
+                    p.tab_id == tab_id
+                        && p.pane.space_id.as_str() == space_id
+                        && p.status == terax_state::workspace::PaneStatus::New
+                        && !tried.contains(&p.pane)
+                }) else {
+                    return;
+                };
+                tried.push(proj.pane.clone());
+                let request = super::pty::OpenViewRequest {
+                    base: stamp,
+                    pane: proj.pane.clone(),
+                    cols: 80,
+                    rows: 24,
+                    cwd: cwd.clone(),
+                    workspace: Some(env.clone()),
+                    blocks: Some(blocks),
+                    shell: shell.clone(),
+                    presentation: None,
+                    colors: None,
+                };
+                let state = app.state::<PtyState>();
+                let Ok(attached) =
+                    super::pty::pty_open_view(window.as_ref().clone(), state, request).await
+                else {
+                    continue;
+                };
+                if let Some(command) = &command {
+                    // The shell reads it as type-ahead once its prompt is up.
+                    let state = app.state::<PtyState>();
+                    let bytes = format!("{command}\r").into_bytes();
+                    if let Err(error) =
+                        super::pty::write_session(&state, attached.target.pty_id, bytes).await
+                    {
+                        log::warn!(
+                            "agent launch into pty {} failed: {error}",
+                            attached.target.pty_id
+                        );
+                    }
+                }
+            }
         });
     }
 
@@ -942,16 +979,35 @@ impl SolidAccess {
                 self.touch();
                 return Ok(serde_json::json!(id));
             }
-            "setEditorDirty" | "setPreviewUrl" | "setMarkdownView" | "setOverrideLanguage"
-            | "pinTab" => {
+            "reorderTabByGap" => {
                 let tab_id = command
                     .get("tabId")
                     .and_then(|v| v.as_u64())
                     .and_then(|v| u32::try_from(v).ok())
                     .ok_or_else(|| AccessError::invalid_request("missing tabId"))?;
-                let parsed: terax_state::workspace::WorkspaceCommand =
+                let gap = command
+                    .get("gap")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(|| AccessError::invalid_request("missing gap"))?;
+                self.workspace_service()
+                    .remote_reorder_tab(&self.app, scope, tab_id, gap, &stamp)?;
+            }
+            "setEditorDirty" | "setPreviewUrl" | "setMarkdownView" | "setOverrideLanguage"
+            | "pinTab" | "renameTab" => {
+                let tab_id = command
+                    .get("tabId")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| AccessError::invalid_request("missing tabId"))?;
+                let mut parsed: terax_state::workspace::WorkspaceCommand =
                     serde_json::from_value(command.clone())
                         .map_err(|_| AccessError::invalid_request("invalid tab edit"))?;
+                if let terax_state::workspace::WorkspaceCommand::RenameTab { title, .. } =
+                    &mut parsed
+                {
+                    *title = crate::modules::workspace_state::remote_spaces::remote_name(title)?;
+                }
                 self.workspace_service()
                     .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
             }
@@ -1972,6 +2028,60 @@ impl AccessProvider for SolidAccess {
         Ok(())
     }
 
+    fn open_shell_tab(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        shell: &str,
+        expected_version: u64,
+    ) -> Result<u32, AccessError> {
+        if !super::pty::pty_list_shells().iter().any(|s| s.path == shell) {
+            return Err(AccessError::invalid_request("Unknown shell."));
+        }
+        let (snapshot, stamp) = self.cached_snapshot(scope)?;
+        if expected_version != snapshot.version {
+            return Err(AccessError::stale_revision("Tab snapshot is stale."));
+        }
+        self.check_device(scope)?;
+        let workspace = self.app.state::<WorkspaceService>();
+        let tab_id = workspace.remote_open_tab(
+            &self.app,
+            scope,
+            space_id,
+            "terminal",
+            Some(shell.to_string()),
+            &stamp,
+        )?;
+        self.open_vacant_leaves(&workspace, space_id, tab_id, false, None, Some(shell.to_string()));
+        Ok(tab_id)
+    }
+
+    fn launch_agents(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        title: &str,
+        instances: u8,
+        command: &str,
+        expected_version: u64,
+    ) -> Result<u32, AccessError> {
+        let command = agent_command(command)?;
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 64 || title.chars().any(char::is_control) {
+            return Err(AccessError::invalid_request("Invalid agent title."));
+        }
+        let (snapshot, stamp) = self.cached_snapshot(scope)?;
+        if expected_version != snapshot.version {
+            return Err(AccessError::stale_revision("Tab snapshot is stale."));
+        }
+        self.check_device(scope)?;
+        let workspace = self.app.state::<WorkspaceService>();
+        let tab_id = workspace
+            .remote_open_agent_group(&self.app, scope, space_id, title, instances, &stamp)?;
+        self.open_vacant_leaves(&workspace, space_id, tab_id, false, Some(command), None);
+        Ok(tab_id)
+    }
+
     fn tab_action(
         &self,
         scope: &AccessScope,
@@ -1990,7 +2100,8 @@ impl AccessProvider for SolidAccess {
             "new" => {
                 let space_id = space_id.ok_or_else(|| AccessError::invalid_request("Missing spaceId."))?;
                 self.check_device(scope)?;
-                let tab_id = workspace.remote_open_tab(&self.app, scope, space_id, mode, &stamp)?;
+                let tab_id =
+                    workspace.remote_open_tab(&self.app, scope, space_id, mode, None, &stamp)?;
                 // Newly created vacant leaf: one main-owned open at 80x24.
                 // pty_open_view records the target and notifies subscribers
                 // (record_target publishes); disconnected panes never spawn.
@@ -2022,6 +2133,16 @@ impl AccessProvider for SolidAccess {
     }
 }
 
+/// The start command an agent group types into its shells: one line, as
+/// the desktop launcher's `validateAgentLaunchCommand` allows.
+fn agent_command(command: &str) -> Result<String, AccessError> {
+    let command = command.trim();
+    if command.is_empty() || command.chars().count() > 256 || command.chars().any(char::is_control) {
+        return Err(AccessError::invalid_request("Invalid agent command."));
+    }
+    Ok(command.to_string())
+}
+
 /// Scoped snapshot helper.
 pub fn scoped_snapshot(
     app: &tauri::AppHandle,
@@ -2038,6 +2159,16 @@ pub fn spaces_for_scope(spaces: &[String]) -> BTreeSet<String> {
 mod tests {
     use super::*;
     use std::future::Future;
+
+    #[test]
+    fn agent_command_is_one_short_line() {
+        assert_eq!(agent_command("  claude --resume ").unwrap(), "claude --resume");
+        assert!(agent_command("").is_err());
+        assert!(agent_command("claude\nrm -rf ~").is_err());
+        assert!(agent_command("a\u{1b}[2J").is_err());
+        assert!(agent_command(&"x".repeat(257)).is_err());
+        assert!(agent_command(&"x".repeat(256)).is_ok());
+    }
 
     /// A waiting poll parked at `rev` must, once the doc is bumped by a
     /// switchSpace-style mutation, answer with a single-`rev` snapshot

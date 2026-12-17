@@ -600,6 +600,7 @@ impl WorkspaceService {
         scope: &AccessScope,
         space_id: &str,
         mode: &str,
+        shell: Option<String>,
         expected_stamp: &Stamp,
     ) -> Result<u32, AccessError> {
         if mode != "terminal" && mode != "blocks" {
@@ -632,7 +633,7 @@ impl WorkspaceService {
                             cwd,
                             blocks: mode == "blocks",
                             private: false,
-                            shell: None,
+                            shell,
                         },
                     },
                     now(),

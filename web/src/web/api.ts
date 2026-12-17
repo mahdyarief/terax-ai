@@ -151,7 +151,19 @@ export async function sendResize(
 }
 
 export type TabAction =
-  | { action: "new"; spaceId: string; mode: "terminal" | "blocks" }
+  | {
+      action: "new";
+      spaceId: string;
+      mode: "terminal" | "blocks";
+      shell?: string;
+    }
+  | {
+      action: "agents";
+      spaceId: string;
+      title: string;
+      instances: number;
+      command: string;
+    }
   | {
       action: "close";
       window: string;

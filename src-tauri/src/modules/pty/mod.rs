@@ -633,6 +633,18 @@ pub async fn pty_open(
     Ok(id)
 }
 
+/// Types into a shell this process opened (the agent launch from /app/).
+pub(crate) async fn write_session(state: &PtyState, id: u32, bytes: Vec<u8>) -> Result<(), String> {
+    let session = state
+        .sessions
+        .read()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "no session".to_string())?;
+    session.write(bytes).await
+}
+
 // Input is the latency-critical path: raw body + id header skips JSON
 // serialization of every keystroke on both sides of the IPC boundary.
 #[tauri::command]

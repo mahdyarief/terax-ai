@@ -12,6 +12,16 @@ use crate::modules::state_stream::StateStream;
 use crate::modules::web_remote::access::{AccessError, AccessScope};
 use crate::modules::web_remote::WebRemoteState;
 
+/// The gap among all of a space's tabs for a gap among the ones `/app/`
+/// sees (`visible`, in order, as indexes into the full list).
+pub(crate) fn full_gap(visible: &[usize], gap: usize) -> Option<usize> {
+    match visible.get(gap) {
+        Some(&index) => Some(index),
+        None if gap == visible.len() => visible.last().map(|&last| last + 1),
+        None => None,
+    }
+}
+
 /// `1..=64` chars after trim, no control characters.
 pub(crate) fn remote_name(name: &str) -> Result<String, AccessError> {
     let trimmed = name.trim();
@@ -248,6 +258,97 @@ impl WorkspaceService {
         })
     }
 
+    /// Opens an agent group at the space root for `/app/`'s Agents launcher.
+    pub(crate) fn remote_open_agent_group(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: &str,
+        title: &str,
+        instances: u8,
+        expected_stamp: &Stamp,
+    ) -> Result<u32, AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("No such workspace."));
+        }
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let cwd = session
+                .model
+                .spaces()
+                .iter()
+                .find(|space| space.meta.id == space_id)
+                .ok_or_else(|| AccessError::not_found("No such workspace."))?
+                .meta
+                .root
+                .clone();
+            let before = view_bytes(&session.model);
+            let id = session
+                .model
+                .apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: space_id.to_string(),
+                        activate: true,
+                        tab: terax_state::workspace::OpenTab::AgentGroup {
+                            cwd,
+                            title: title.to_string(),
+                            instances,
+                        },
+                    },
+                    now(),
+                )
+                .map_err(apply_error)?
+                .ok_or_else(|| AccessError::new("workspace_unavailable", "Tab was not created"))?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(id)
+        })
+    }
+
+    /// Moves a tab within its space for `/app/`, whose gap counts only the
+    /// tabs it sees.
+    pub(crate) fn remote_reorder_tab(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        tab_id: u32,
+        gap: usize,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let full = self.with_session_access(|session: &mut Session| {
+            let space = session
+                .model
+                .spaces()
+                .iter()
+                .filter(|space| scope.space_ids.contains(space.meta.id.as_str()))
+                .find(|space| space.tabs.iter().any(|tab| tab.id == tab_id))
+                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+            let visible: Vec<usize> = space
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| super::remote_visible(&tab.kind))
+                .map(|(index, _)| index)
+                .collect();
+            full_gap(&visible, gap).ok_or_else(|| AccessError::invalid_request("invalid gap"))
+        })?;
+        let gap = i32::try_from(full).map_err(|_| AccessError::invalid_request("invalid gap"))?;
+        self.remote_edit_tab(
+            app,
+            scope,
+            tab_id,
+            WorkspaceCommand::ReorderTabByGap { tab_id, gap },
+            expected_stamp,
+        )
+    }
+
     /// Applies a per-tab edit from `/app/` (dirty flag, preview URL,
     /// Markdown view, language, pin) to a tab it can see in a granted space.
     pub(crate) fn remote_edit_tab(
@@ -292,6 +393,17 @@ impl WorkspaceService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_gap_maps_past_hidden_tabs() {
+        // Full list: 0 visible, 1 private, 2 visible, 3 private.
+        let visible = [0, 2];
+        assert_eq!(full_gap(&visible, 0), Some(0));
+        assert_eq!(full_gap(&visible, 1), Some(2));
+        assert_eq!(full_gap(&visible, 2), Some(3));
+        assert_eq!(full_gap(&visible, 3), None);
+        assert_eq!(full_gap(&[], 0), None);
+    }
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()

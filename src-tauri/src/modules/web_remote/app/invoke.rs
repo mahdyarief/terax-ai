@@ -79,6 +79,9 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "fs_watch_remove",
     "fs_read_dir",
     "fs_canonicalize",
+    // Agents launcher: the PATH hint and the agent's notification hooks.
+    "agent_command_available",
+    "agent_enable_hooks",
     // Git graph: read-only, plus the watch that refreshes it.
     "git_resolve_repo",
     "git_history_page",
