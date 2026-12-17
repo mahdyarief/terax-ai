@@ -665,6 +665,13 @@ fn on_path(program: &str) -> std::ffi::OsString {
 /// terminals (no control endpoint: the app is not on this machine).
 fn command(spec: &PtySpec, cwd: &str, home: Option<&str>) -> io::Result<(CommandBuilder, String)> {
     let (mut cmd, program) = match &spec.command {
+        // A single program is the Terminal submenu's chosen shell: run it
+        // with Terax's integration (OSC prompt marks, cwd) instead of as a
+        // bare command, matching the default login shell.
+        Some(argv) if argv.len() == 1 => {
+            let program = argv[0].clone();
+            shell_with_integration(&program, home)
+        }
         Some(argv) => {
             let program = argv.first().cloned().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "an empty terminal command")
@@ -719,7 +726,33 @@ fn login_shell(home: Option<&str>) -> (CommandBuilder, String) {
     (cmd, path)
 }
 
+#[cfg(unix)]
+fn shell_with_integration(shell_path: &str, home: Option<&str>) -> (CommandBuilder, String) {
+    let path = shell_path.to_string();
+    let mut cmd = CommandBuilder::new(on_path(&path));
+    match home {
+        Some(home) => {
+            let zdotdir = std::env::var("ZDOTDIR").ok();
+            let setup = integration::setup(&path, home, zdotdir.as_deref());
+            match integration::write(&setup) {
+                Ok(()) => setup.apply(&mut cmd),
+                Err(error) => log::warn!("shell integration for {path} disabled: {error}"),
+            }
+        }
+        None => log::warn!("shell integration for {path} disabled: no home directory"),
+    }
+    (cmd, path)
+}
+
 /// The agent runs on Windows only in tests; its shell has no integration.
+#[cfg(windows)]
+fn shell_with_integration(shell_path: &str, _home: Option<&str>) -> (CommandBuilder, String) {
+    (
+        CommandBuilder::new(on_path(shell_path)),
+        shell_path.to_string(),
+    )
+}
+
 #[cfg(windows)]
 fn login_shell(_home: Option<&str>) -> (CommandBuilder, String) {
     let path = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
