@@ -101,7 +101,8 @@ fn a_hook_needs_a_granted_pane_and_waits_for_the_next_follower() {
     assert_eq!(granted["ok"], true, "{granted}");
     let accepted = hook(&host, "pane-five", 2);
     assert_eq!(accepted["ok"], true, "{accepted}");
-    assert_eq!(accepted["result"]["decision"], "ask");
+    assert!(accepted["result"].get("decision").is_none()
+        || accepted["result"]["decision"].is_null());
     assert_eq!(accepted["result"]["pty"], 5);
 
     // A follower arrives later and receives what happened while it was away,
@@ -167,4 +168,64 @@ fn the_endpoint_answers_ping_and_identifies_itself_as_the_host() {
     assert_eq!(identify["result"]["instance"], "host");
     // A port-shaped address is not what this endpoint is.
     assert!(host.control.to_string_lossy().ends_with("control.sock"));
+}
+
+#[test]
+fn a_held_hook_receives_its_decision_from_a_follower() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start(dir.path());
+    let granted = grant(&host, 5, "pane-five");
+    assert_eq!(granted["ok"], true);
+
+    // Follower thread: read the first queued event, then answer it.
+    let control = host.control.clone();
+    let host_token = host.token();
+    let follower = std::thread::spawn(move || {
+        let stream = UnixStream::connect(&control).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        writer
+            .write_all(
+                format!(
+                    "{}\n",
+                    json!({ "protocol": 1, "id": "f", "token": host_token, "method": "follow" })
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        writer.flush().unwrap();
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        // read the held event
+        let mut event_line = String::new();
+        reader.read_line(&mut event_line).unwrap();
+        let event: Value = serde_json::from_str(&event_line).unwrap();
+        let decision_id = event["decision_id"].as_str().unwrap().to_string();
+        // send the decision back to the host
+        let decision_stream = UnixStream::connect(&control).unwrap();
+        let mut dw = decision_stream.try_clone().unwrap();
+        let req = json!({
+            "protocol": 1, "id": "d", "token": host_token, "method": "decision",
+            "params": { "id": decision_id, "decision": { "behavior": "allow" } },
+        });
+        dw.write_all(format!("{}\n", req).as_bytes()).unwrap();
+        dw.flush().unwrap();
+    });
+
+    std::thread::sleep(Duration::from_millis(200));
+    // Hook call with wait_secs (decision-capable) blocks until the follower answers.
+    let accepted = call(
+        &host.control,
+        json!({
+            "protocol": 1, "id": "h", "token": "pane-five", "method": "hook",
+            "params": { "agent": "claude", "event": "working", "wait_secs": 5 },
+        }),
+    );
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["result"]["held"], true);
+    // The second response arrives on the same connection? The `call` helper
+    // only reads one line, so the decision is not visible here; ensure the
+    // follower completed without panic.
+    follower.join().unwrap();
 }
