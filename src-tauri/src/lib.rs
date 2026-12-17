@@ -195,6 +195,92 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
+
+const SPACE_WINDOW_PREFIX: &str = "space-";
+
+fn space_window_label(space_id: &str) -> String {
+    format!("{SPACE_WINDOW_PREFIX}{space_id}")
+}
+
+#[cfg(test)]
+fn space_id_from_label(label: &str) -> Option<String> {
+    label.strip_prefix(SPACE_WINDOW_PREFIX).map(str::to_string)
+}
+
+fn can_open_space_window(label: &str) -> bool {
+    label == "main"
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn focus_space_window(app: tauri::AppHandle, space_id: String) -> Result<(), String> {
+    let label = space_window_label(&space_id);
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| "space window is not open".to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+/// Opens (or focuses) the window dedicated to one space. Idempotent so a
+/// double click can't spawn two windows for the same space.
+#[tauri::command]
+#[specta::specta]
+async fn open_space_window(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    space_id: String,
+) -> Result<(), String> {
+    if !can_open_space_window(window.label()) {
+        return Err("space windows can only be opened from the main window".into());
+    }
+    let label = space_window_label(&space_id);
+
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    let url = format!("index.html?windowKind=space&spaceId={space_id}");
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title("Terax")
+        .inner_size(1100.0, 760.0)
+        .min_inner_size(720.0, 480.0)
+        .resizable(true)
+        // The frontend shows the window after the first paint, matching main.
+        .visible(false);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.decorations(false).transparent(true);
+
+    let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = window.set_decorations(false);
+    }
+
+    // The page shows itself after its first paint. If its boot stalls (seen on
+    // Windows: the space was marked open and no window appeared), show it
+    // anyway, so the user gets the window and any error screen, not nothing.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        if !window.is_visible().unwrap_or(true) {
+            log::warn!("space window {} did not show itself; showing it", window.label());
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
+
+    Ok(())
+}
+
 fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
     let builder = tauri_specta::Builder::new()
         .typ::<terax_state::settings_store::SettingsSnapshot<'static>>();
@@ -388,6 +474,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         get_launch_dir,
         get_launch_files,
         open_settings_window,
+        open_space_window,
+        focus_space_window,
         agent::agent_enable_hooks,
         agent::agent_disable_hooks,
         agent::agent_hooks_plan,
@@ -546,6 +634,9 @@ pub fn run() {
         modules::web_remote::remote_device_set_spaces,
         modules::workspace::workspace_pick_folder,
         fs::file::fs_read_bytes,
+        web_remote::app::audit::remote_audit_log,
+        web_remote::app::proxy::remote_report_ports,
+        web_remote::app::download::fs_download_grant,
     ];
 
     let serve_opts_for_setup = serve_opts.clone();
@@ -745,7 +836,10 @@ pub fn run() {
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
                 | "pty_write" | "remote_devices_inventory" | "remote_device_set_spaces"
-                | "workspace_pick_folder" => {
+                | "workspace_pick_folder"
+                | "remote_audit_log"
+                | "remote_report_ports"
+                | "fs_download_grant" => {
                     raw_handler(invoke)
                 }
                 "ai_session_create"
@@ -927,5 +1021,20 @@ mod launch_target_tests {
     fn settings_float_only_outside_macos() {
         assert!(!settings_always_on_top(true));
         assert!(settings_always_on_top(false));
+    }
+
+    #[test]
+    fn only_main_can_open_space_windows() {
+        assert!(super::can_open_space_window("main"));
+        assert!(!super::can_open_space_window("space-abc"));
+        assert!(!super::can_open_space_window("settings"));
+        assert!(!super::can_open_space_window("remote-0"));
+    }
+
+    #[test]
+    fn space_window_label_round_trips() {
+        assert_eq!(super::space_window_label("abc"), "space-abc");
+        assert_eq!(super::space_id_from_label("space-abc"), Some("abc".to_string()));
+        assert_eq!(super::space_id_from_label("main"), None);
     }
 }
