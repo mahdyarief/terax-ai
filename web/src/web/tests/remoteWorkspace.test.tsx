@@ -685,12 +685,13 @@ describe("stage 4 QA fixes (B4)", () => {
     expect(css).toMatch(/\.terax-toast \{[^}]*pointer-events: auto/);
   });
 
-  it("SpaceList remote pointer-up activates the pressed row (drag-reorder stays native)", () => {
+  it("SpaceList reorders spaces remotely and keeps tab drag native-only", () => {
     const src = read("web/src/features/spaces/SpaceList.tsx");
-    expect(src).toContain("if (remote) {");
-    expect(src).toContain("activate?.();");
-    // native reorder commands must remain behind the remote guard
-    expect(src.indexOf("reorderSpaces")).toBeGreaterThan(src.indexOf("if (remote) {"));
+    // §5.3: space drag is enabled when caps.spaces.reorder (true remotely);
+    // tab drag stays native because /app/ has no moveTab.
+    expect(src).toContain('if (source.kind === "tab" && remote) return;');
+    expect(src).toContain('kind: "reorderSpaces"');
+    expect(src).not.toContain("remote ? activate?.() : undefined");
   });
 
   it("TabBar remote activation goes through onFocusTab; pending new tab selects on delivery", () => {

@@ -80,9 +80,8 @@ it("copies command and native output, restores prompt focus, and forwards attach
   flush();
 
   await chooseAction("Copy command and output");
-  await waitFor(() =>
-    expect(mocks.copy).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
-  );
+  await waitFor(() => expect(mocks.copy).toHaveBeenCalled());
+  expect(await mocks.copy.mock.calls[0][0]).toBe("$ ls\nfoo\nbar");
   expect(mocks.state.focus).toHaveBeenCalledOnce();
 
   await chooseAction("Attach to AI chat");

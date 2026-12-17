@@ -27,4 +27,15 @@ describe("GitBranchPill", () => {
     const { getByLabelText } = render(() => <GitBranchPill summary={{ ...summary, isLoading: false }} workspace={null} />);
     expect(getByLabelText("Git branch").getAttribute("title")).toContain("up to date with origin/main");
   });
+  it("readOnly renders a label with no popover and never lists branches", () => {
+    const { getByLabelText, queryByRole } = render(() => (
+      <GitBranchPill summary={{ ...summary, isLoading: false }} workspace={null} readOnly />
+    ));
+    const label = getByLabelText("Git branch");
+    expect(label.tagName).toBe("SPAN");
+    expect(label.getAttribute("aria-haspopup")).toBeNull();
+    expect(label.textContent).toContain("main");
+    expect(queryByRole("button", { name: "Git branch" })).toBeNull();
+    expect(native.gitListBranches).not.toHaveBeenCalled();
+  });
 });

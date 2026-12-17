@@ -38,7 +38,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 use tokio::sync::watch;
 
-pub use devices::{DeviceInfo, Grant};
+pub use devices::{Assignment, DeviceInfo, DeviceInventoryEntry, Grant};
 pub use server::{RemoteAccessInfo, RemoteBind};
 pub use tabs::{TabRegistry, TabSnapshot};
 
@@ -500,6 +500,29 @@ pub fn remote_pairing_start(
 #[specta::specta]
 pub fn remote_devices_list(state: tauri::State<'_, WebRemoteState>) -> Vec<DeviceInfo> {
     state.devices().list()
+}
+
+/// Owner inventory: id, name, lastSeen, grant, grantEpoch, spaceIds.
+/// Native-only, raw handler, no specta (bindings.ts stays byte-identical).
+#[tauri::command]
+pub fn remote_devices_inventory(
+    state: tauri::State<'_, WebRemoteState>,
+) -> Vec<DeviceInventoryEntry> {
+    state.devices().inventory()
+}
+
+/// Owner-only CAS replacement of a device's spaces. Bumps epoch (kills older
+/// scopes). Native-only, raw handler, no specta.
+#[tauri::command]
+pub fn remote_device_set_spaces(
+    state: tauri::State<'_, WebRemoteState>,
+    id: String,
+    expected_epoch: u64,
+    space_ids: Vec<String>,
+) -> Result<Assignment, String> {
+    state
+        .devices()
+        .assign_checked(&id, expected_epoch, space_ids.into_iter().collect())
 }
 
 #[tauri::command]

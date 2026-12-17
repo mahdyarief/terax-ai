@@ -1059,3 +1059,64 @@ mod tests {
         assert!(!store.set_space_ids("missing", spaces));
     }
 }
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    #[test]
+    fn set_spaces_cas_stale_epoch_rejected() {
+        let store = DeviceStore::memory();
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        let mut spaces = std::collections::BTreeSet::new();
+        spaces.insert("sp-a".to_string());
+        store
+            .assign_checked(&info.id, before.grant_epoch, spaces.clone())
+            .unwrap();
+        let err = store
+            .assign_checked(&info.id, before.grant_epoch, spaces)
+            .unwrap_err();
+        assert!(err.starts_with("stale_epoch:"), "{err}");
+    }
+
+    #[test]
+    fn set_spaces_bumps_epoch_and_old_scope_dies() {
+        let store = DeviceStore::memory();
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        let mut spaces = std::collections::BTreeSet::new();
+        spaces.insert("sp-a".to_string());
+        let assigned = store
+            .assign_checked(&info.id, before.grant_epoch, spaces.clone())
+            .unwrap();
+        assert_eq!(assigned.grant_epoch, before.grant_epoch + 1);
+        assert_eq!(assigned.space_ids, spaces);
+        assert_eq!(
+            store.scope_error(&info.id, before.grant_epoch, &before.space_ids),
+            Some("grant_changed")
+        );
+        assert_eq!(
+            store.scope_error(&info.id, assigned.grant_epoch, &assigned.space_ids),
+            None
+        );
+    }
+
+    #[test]
+    fn inventory_has_no_token_hash() {
+        let store = DeviceStore::memory();
+        let (info, _token) = store.add("phone");
+        let entries = store.inventory();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, info.id);
+        let json = serde_json::to_value(&entries[0]).unwrap();
+        let obj = json.as_object().unwrap();
+        for key in ["tokenSha256", "token", "cookie"] {
+            assert!(!obj.keys().any(|k| k.contains(key)), "{key} leaked");
+        }
+        assert!(obj.keys().all(|k| matches!(
+            k.as_str(),
+            "id" | "name" | "lastSeen" | "grant" | "grantEpoch" | "spaceIds"
+        )));
+    }
+}

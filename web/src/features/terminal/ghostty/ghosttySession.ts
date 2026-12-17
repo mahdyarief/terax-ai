@@ -24,7 +24,10 @@ import {
 import { PtyResizeDelivery } from "@/features/terminal/lib/ptyResizeDelivery";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { createPtyBridge, PtySession } from "../lib/ptyBridge";
-import { writeTerminalClipboard } from "../lib/terminalClipboard";
+import {
+  type PasteSnapshot,
+  writeTerminalClipboard,
+} from "../lib/terminalClipboard";
 import { loadAdaptedCore } from "./adaptedCore";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
 import type { TerminalLinkHit } from "./core/terminalLinks";
@@ -156,6 +159,7 @@ export type GhosttySessionPreferences = {
 
 type GhosttySessionServices = {
   getPreferences(): GhosttySessionPreferences;
+  showCopyFailure(): void;
   openPty: ReturnType<typeof createPtyBridge>;
   isAgentActive(ptyId: number): boolean;
   pasteImage(): Promise<string | null>;
@@ -391,6 +395,8 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
         ),
       );
   if (accepted) {
+    // The next command must not receive text requested by the old prompt.
+    session.input?.cancelPendingPastes();
     session.commandTracked = false;
     const blocks = ghosttyBlocks(leafId);
     if (blocks) {
@@ -404,7 +410,9 @@ export function submitToGhosttySession(leafId: number, text: string): boolean {
 
 export function interruptGhosttySession(leafId: number): boolean {
   const session = sessions.get(leafId);
-  return session?.writer.enqueue(Uint8Array.of(3), true) ?? false;
+  if (!session?.writer.enqueue(Uint8Array.of(3), true)) return false;
+  session.input?.cancelPendingPastes();
+  return true;
 }
 
 export function clearGhosttySession(leafId: number): boolean {
@@ -414,6 +422,14 @@ export function clearGhosttySession(leafId: number): boolean {
   session.model.clear();
   focusGhosttySession(leafId);
   return true;
+}
+
+export function queuePromptPaste(
+  leafId: number,
+  text: PasteSnapshot,
+  insert: (text: string) => void,
+): boolean {
+  return sessions.get(leafId)?.input?.deferPaste(text, insert) ?? false;
 }
 
 export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
@@ -431,6 +447,10 @@ export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
 
 export function ghosttySelectionForLeaf(leafId: number): string | null {
   return sessions.get(leafId)?.surface?.getSelection() ?? null;
+}
+
+export function copyNativeSelectionForLeaf(leafId: number): boolean {
+  return sessions.get(leafId)?.input?.copyNativeSelection?.() ?? false;
 }
 
 export function ghosttyCwdForLeaf(leafId: number): string | null {
@@ -682,11 +702,6 @@ async function initializeSessionGeneration(
     onClipboard: (text) => {
       oscClipboard.enqueue(text);
     },
-    onOverflow: (dropped) => {
-      console.warn(
-        `[terax] Ghostty semantic event queue dropped ${dropped} event(s)`,
-      );
-    },
     onPromptEnd: (reportsCommandStart) => {
       session.commandTracked = reportsCommandStart;
     },
@@ -824,12 +839,7 @@ async function initializeSessionGeneration(
     );
     if (!surface) return;
   }
-  if (webGpuError) {
-    console.warn(
-      "[terax] WebGPU initialization failed; preserving the Ghostty session with WebGL:",
-      webGpuError.message,
-    );
-  }
+
   if (!alive()) {
     surface.dispose();
     return;
@@ -872,10 +882,6 @@ async function initializeSessionGeneration(
       }
       if (!surface) return;
       webGpuFallbackStarted = true;
-      console.warn(
-        "[terax] WebGPU surface attachment failed; preserved the Ghostty session with WebGL:",
-        toError(error).message,
-      );
     }
   }
   session.callbacks.onSearchReady?.(surface.searchController());
@@ -964,10 +970,13 @@ function createGhosttyInput(
   model: GhosttyTerminalModelApi,
   surface: GhosttySurface,
 ): GhosttyInputController {
-  const insertPromptText = (text: string): boolean => {
+  const insertPromptText = (
+    text: PasteSnapshot,
+    source?: "paste" | "type",
+  ): boolean => {
     const blocks = ghosttyBlocks(session.leafId);
-    if (blocks?.getMode() !== "prompt" || !blocks.paste) return false;
-    blocks.paste(text);
+    if (blocks?.getMode() !== "prompt") return false;
+    blocks.paste?.(text, source);
     return true;
   };
   return new GhosttyInputController({
@@ -996,7 +1005,7 @@ function createGhosttyInput(
         blocks?.getMode() === "prompt" && (blocks.keyDown?.(event) ?? false)
       );
     },
-    onText: insertPromptText,
+    onText: (text) => insertPromptText(text, "type"),
     onPaste: insertPromptText,
     smartCopyPaste: () => session.services.getPreferences().smartCopyPaste,
     // An agent in this terminal reads the clipboard's image itself on
@@ -1006,19 +1015,11 @@ function createGhosttyInput(
     onPasteImage: () => session.services.pasteImage(),
     getSelection: () => surface.getSelection(),
     onCopy: () => {
-      const nativeText =
-        model.selectionTextAsync && surface.getSelectionAsync();
-      if (nativeText) {
-        void nativeText
-          .then((text) => {
-            if (text) return writeTerminalClipboard(text);
-          })
-          .catch(() => {});
-        return true;
-      }
-      const text = surface.getSelection();
+      const text =
+        (model.selectionTextAsync && surface.getSelectionAsync()) ??
+        surface.getSelection();
       if (!text) return false;
-      void writeTerminalClipboard(text).catch(() => {});
+      void writeTerminalClipboard(text).catch(session.services.showCopyFailure);
       return true;
     },
   });
@@ -1081,9 +1082,9 @@ function applyBlockInputMode(
   const blocks = ghosttyBlocks(session.leafId);
   if (!input || !blocks) return;
   const prompt = blocks.getMode() === "prompt";
-  const changed =
-    input.getAttribute("data-terax-block-prompt") !== String(prompt);
-  if (!changed) return;
+  const previous = input.getAttribute("data-terax-block-prompt");
+  if (previous === String(prompt)) return;
+  if (previous !== null) session.input?.cancelPendingPastes();
   input.setAttribute("data-terax-block-prompt", String(prompt));
   surface?.setCursorEnabled(!prompt);
   if (session.visible && session.focused) focusSessionSurface(session, surface);
@@ -1249,15 +1250,19 @@ function sessionFailure(session: GhosttySession): GhosttySessionFailure | null {
 }
 
 function logSurfaceError(backend: GhosttyBackend, error: Error): void {
-  console.error(
-    `[terax] ${backend} surface failed:`,
-    error.message,
-    error.stack ?? error,
-  );
+  console.error(`[terax] ${backend} surface failed:`, error);
 }
 
-function toError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
+export function toError(e: unknown): Error {
+  if (e instanceof Error) return e;
+  const m = (e as { message?: unknown })?.message;
+  return new Error(
+    typeof m === "string"
+      ? m
+      : typeof e === "string"
+        ? e
+        : JSON.stringify(m ?? e) ?? String(m ?? e),
+  );
 }
 
 function createStartupTimings(): GhosttyStartupTimings {

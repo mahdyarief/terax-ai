@@ -1,19 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { render } from "@solidjs/web";
-import { ModeSwitcher, monitorHref } from "../ModeSwitcher";
-import { otherWindowTabs } from "../DesktopTabsPanel";
+import { ModeSwitcher } from "../ModeSwitcher";
 import { normalizeRemoteOptions, readRemoteOptions, writeRemoteOptions } from "../lastOptions";
 import { readOtherHosts, addOtherHost, normalizeHostOrigin } from "../otherHosts";
 import { formatBytes, formatTransfer } from "../transfers/format";
 import { planFromFiles } from "../transfers/uploadPlan";
 import { uploadFile } from "../transfers/upload";
 import { downloadFile } from "../transfers/download";
-import type { TabSnapshot } from "@/web/tabs";
 
-describe("ModeSwitcher + monitor href", () => {
-  it("monitor return is /monitor", () => {
-    expect(monitorHref()).toBe("/monitor");
-  });
+describe("ModeSwitcher", () => {
   it("renders both modes and reports changes", () => {
     const onModeChange = vi.fn();
     const host = document.createElement("div");
@@ -22,21 +17,6 @@ describe("ModeSwitcher + monitor href", () => {
     expect(buttons).toHaveLength(2);
     buttons[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(onModeChange).toHaveBeenCalledWith("desktop");
-  });
-});
-
-describe("otherWindowTabs", () => {
-  it("excludes own window", () => {
-    const snapshot = {
-      version: 1,
-      tabs: [
-        { window: "main", id: 1, title: "a", kind: "terminal" },
-        { window: "remote-0", id: 2, title: "b", kind: "terminal" },
-      ],
-    } as unknown as TabSnapshot;
-    const entries = otherWindowTabs(snapshot, "remote-0");
-    expect(entries.map((e) => e.tab.title)).toEqual(["a"]);
-    expect(otherWindowTabs(null, "x")).toEqual([]);
   });
 });
 
@@ -90,14 +70,5 @@ describe("transfers (session-scoped)", () => {
       ({ ok: false, status: 401, blob: async () => new Blob([]) }) as Response,
     ) as unknown as typeof fetch;
     await expect(downloadFile("f.txt", "sess-1", denied)).rejects.toThrow("401");
-  });
-});
-
-describe("feature modules import no native APIs", () => {
-  it("DesktopTabsPanel takes injected bridges", async () => {
-    const { readFileSync } = await import("node:fs");
-    const panel = readFileSync("web/src/features/web-remote/DesktopTabsPanel.tsx", "utf8");
-    expect(panel).not.toContain("@tauri-apps");
-    expect(panel).not.toContain("from \"@/core/bindings\"");
   });
 });

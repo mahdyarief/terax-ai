@@ -46,7 +46,6 @@ function remoteKey(): string {
 }
 
 import { AccessDenied, InvalidTopic, StreamExpired } from "./streamErrors";
-export { AccessDenied, InvalidTopic, StreamExpired };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -296,7 +295,11 @@ export function createTopicStream<T extends Sink>(
     }
     const topic = entry;
     topic.count++;
-    if (topic.count === 1) void syncSubscriptions();
+    if (topic.count === 1) {
+      // Re-acquiring a topic that failed earlier retries the subscription.
+      topic.invalid = false;
+      void syncSubscriptions();
+    }
     return {
       sink: topic.sink,
       release() {

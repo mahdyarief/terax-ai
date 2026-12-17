@@ -174,6 +174,8 @@ impl ReconcileState {
 
     /// Recheck stamp + owner after IO, before committing projections.
     /// On conflict the caller retries from a fresh snapshot.
+    /// A pane with a stored target but no trusted owner is a disconnected
+    /// boot residue, not a race error.
     pub fn recheck(
         &self,
         expected: &Stamp,
@@ -187,9 +189,10 @@ impl ReconcileState {
             if let Some(target) = &pane.target {
                 match self.owners.lock().unwrap().get(&pane.pane) {
                     Some(owner) if owner.target == *target && !owner.exited => {}
-                    _ => {
+                    Some(_) => {
                         return Err(LifecycleError::stale("owner changed during reconcile"));
                     }
+                    None => {}
                 }
             }
         }
@@ -462,5 +465,23 @@ mod tests {
             .rev,
             "2"
         );
+    }
+
+    #[test]
+    fn boot_with_stored_target_pty_id_is_disconnected_not_error() {
+        // After a restart, a pane may carry a stored target (with ptyId)
+        // but no trusted owner in memory. Reconcile must project it as
+        // Disconnected and recheck must not abort the boot.
+        let s = ReconcileState::new();
+        let probe = pane("sp1", "p1", None);
+        let t = target(&probe.pane, "local", 42);
+        let stored = pane("sp1", "p1", Some(t.clone()));
+        let out = s.classify(&[stored.clone()], &HashMap::new(), &HashMap::new());
+        assert_eq!(out[0].status, PaneStatus::Disconnected);
+        let stamp = Stamp {
+            boot_id: BootId("b1".into()),
+            rev: "0".into(),
+        };
+        assert!(s.recheck(&stamp, &stamp, &[stored]).is_ok());
     }
 }

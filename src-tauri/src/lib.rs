@@ -537,6 +537,9 @@ pub fn run() {
         net::ai_http_stream,
         modules::ai_sessions::ai_session_load,
         modules::ai_sessions::ai_session_save,
+        modules::web_remote::remote_devices_inventory,
+        modules::web_remote::remote_device_set_spaces,
+        modules::workspace::workspace_pick_folder,
     ];
 
     let serve_opts_for_setup = serve_opts.clone();
@@ -731,7 +734,10 @@ pub fn run() {
             }
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
-                | "pty_write" => raw_handler(invoke),
+                | "pty_write" | "remote_devices_inventory" | "remote_device_set_spaces"
+                | "workspace_pick_folder" => {
+                    raw_handler(invoke)
+                }
                 "ai_session_create"
                 | "ai_generate_commit_message"
                 | "ai_cancel_inline"

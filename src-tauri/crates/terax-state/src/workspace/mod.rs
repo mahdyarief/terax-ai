@@ -451,6 +451,20 @@ impl Workspace {
         self.retained.needs_migration
     }
 
+    pub fn root_migration_done(&self) -> bool {
+        self.retained
+            .root_unknown
+            .get("rootMigrationV1")
+            == Some(&serde_json::Value::Bool(true))
+    }
+
+    pub fn mark_root_migration_done(&mut self) {
+        self.retained
+            .root_unknown
+            .insert("rootMigrationV1".into(), serde_json::Value::Bool(true));
+    }
+
+
     /// A space whose saved env is not representable in the local model
     /// (e.g. ssh) is preserved raw. It must never be treated as local for
     /// execution or path authorization.

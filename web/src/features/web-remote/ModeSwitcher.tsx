@@ -1,5 +1,5 @@
-import { Show } from "solid-js";
 import { cn } from "@/core/utils";
+import { leaveToMonitor } from "./leaveToMonitor";
 
 /** Which surface the remote device sees; mirrors the desktop pill geometry. */
 export type RemoteMode = "desktop" | "monitor";
@@ -45,12 +45,19 @@ export function ModeSwitcher(props: {
       >
         Monitor
       </button>
-      <Show when={false}><span /></Show>
     </div>
   );
 }
 
-/** Return target for leaving the full app back to the monitor page. */
-export function monitorHref(): string {
-  return "/monitor";
+/** Remote footer controls: the App/Monitor pill replaces the native AI button. */
+export function RemoteStatusControls() {
+  return (
+    <ModeSwitcher
+      mode="desktop"
+      onModeChange={(mode) => {
+        if (mode === "monitor") void leaveToMonitor();
+      }}
+      isCoarsePointer={typeof matchMedia === "function" ? matchMedia("(pointer: coarse)").matches : false}
+    />
+  );
 }

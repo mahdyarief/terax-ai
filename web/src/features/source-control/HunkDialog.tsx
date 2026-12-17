@@ -6,6 +6,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { notifyRepositoryChanged } from "@/core/gitChanges";
+import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
@@ -48,7 +49,7 @@ export function HunkDialog(props: {
     } catch (cause) {
       if (active) {
         setDiff(undefined);
-        setError(String(cause));
+        setError(errorMessage(cause));
       }
     } finally {
       if (active) setLoading(false);

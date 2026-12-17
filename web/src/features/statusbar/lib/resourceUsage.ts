@@ -1,40 +1,37 @@
 // Rows 161/113: host resources formatting. Ported from React resourceUsage.ts.
 import type { FolderSize, ResourceUsage_Serialize } from "@/core/commands";
+import type { ScopedResourceSnapshot } from "@/web/remoteApi";
 
 export type ResourceUsage = ResourceUsage_Serialize;
+/** Scoped remote snapshot → the same form as the native host probe (§3.2). */
+export function scopedResourceUsage(s: ScopedResourceSnapshot): ResourceUsage {
+  return {
+    cpuPercent: s.cpuPercent,
+    cpuCount: s.cpuCount,
+    memUsedBytes: s.memUsedBytes,
+    memTotalBytes: s.memTotalBytes,
+    hostName: null,
+    disks: [],
+    teraxBytes: 0,
+    load1: null,
+  } as ResourceUsage;
+}
 export type { FolderSize };
-export type UsageLevel = "calm" | "warm" | "busy";
-export const WARM_PERCENT = 70;
-export const BUSY_CPU_PERCENT = 85;
-export const BUSY_MEMORY_PERCENT = 90;
-export const BUSY_DISK_PERCENT = 90;
+type UsageLevel = "calm" | "warm" | "busy";
+const WARM_PERCENT = 70;
+const BUSY_CPU_PERCENT = 85;
+const BUSY_MEMORY_PERCENT = 90;
+const BUSY_DISK_PERCENT = 90;
 const MIB = 1024 ** 2, GIB = 1024 ** 3, TIB = 1024 ** 4;
 const scaled = (v: number, u: string) => (v < 10 ? `${v.toFixed(1)}${u}` : `${Math.round(v)}${u}`);
-export function formatBytes(bytes: number): string {
+function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0M";
   if (bytes < GIB) return `${Math.round(bytes / MIB)}M`;
   if (bytes < 1000 * GIB) return scaled(bytes / GIB, "G");
   return scaled(bytes / TIB, "T");
 }
 export function formatSize(bytes: number): string { return formatBytes(bytes).replace(/([MGT])$/, " $1B"); }
-function normalizePath(path: string): string {
-  const f = path.replace(/\\/g, "/");
-  const w = /^[a-z]:/i.test(f);
-  const t = f.length > 1 ? f.replace(/\/+$/, "") : f;
-  return w ? t.toLowerCase() : t || "/";
-}
 export type DiskInfo = ResourceUsage_Serialize["disks"][number];
-export function diskFor(path: string | null, disks: readonly DiskInfo[]): DiskInfo | null {
-  if (!path) return null;
-  const target = normalizePath(path);
-  let best: DiskInfo | null = null, bestLen = -1;
-  for (const d of disks) {
-    const m = normalizePath(d.mountPoint);
-    const holds = m === "/" || target === m || target.startsWith(m.endsWith("/") ? m : `${m}/`);
-    if (holds && m.length > bestLen) { best = d; bestLen = m.length; }
-  }
-  return best;
-}
 export type ShownDisk = { label: string; percent: number; level: UsageLevel; used: string; total: string };
 const clamp = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
 function level(p: number, busy: number): UsageLevel { return p >= busy ? "busy" : p >= WARM_PERCENT ? "warm" : "calm"; }
@@ -62,10 +59,4 @@ export function formatResourceUsage(u: ResourceUsage): Shown {
     terax: formatSize(u.teraxBytes),
     load: u.load1 === null || u.load1 === undefined ? null : u.load1.toFixed(2),
   };
-}
-/** Row 161: folder shown in the card. One selected dir, else explorer root. */
-export function focusedFolder(root: string | null, selected: ReadonlySet<string>, isDir: (p: string) => boolean): string | null {
-  if (!root) return null;
-  if (selected.size === 1) { const [only] = selected; if (only && isDir(only)) return only; }
-  return root;
 }

@@ -164,3 +164,24 @@ describe("RemoteTerminal stream lifecycle", () => {
     expect(FakeEventSource.instances).toHaveLength(1);
   });
 });
+
+describe("RemoteTerminal typing bar", () => {
+  it("typingBar=false renders no TypingBar even when typing is true", async () => {
+    stubDom();
+    const { queryByRole, unmount } = render(() => (
+      <RemoteTerminal ptyId={1} typing typingBar={false} />
+    ));
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    expect(queryByRole("toolbar", { name: "Terminal keys" })).toBeNull();
+    unmount();
+  });
+
+  it("typingBar overrides typing when true", async () => {
+    stubDom();
+    const { findByRole, unmount } = render(() => (
+      <RemoteTerminal ptyId={1} typing={false} typingBar />
+    ));
+    expect(await findByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
+    unmount();
+  });
+});

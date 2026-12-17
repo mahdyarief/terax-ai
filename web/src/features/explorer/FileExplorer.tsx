@@ -7,6 +7,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
+import { errorMessage } from "@/core/errorMessage";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
@@ -174,7 +175,7 @@ function Explorer(props: Props & { scope: Scope }) {
   const windows = IS_WINDOWS && workspace?.kind !== "wsl";
   const reportError = (error: unknown) => {
     if (props.onError) props.onError(error);
-    else toast.error(String(error));
+    else toast.error(errorMessage(error));
   };
   const explorer = useExplorer(
     {
@@ -292,7 +293,7 @@ function Explorer(props: Props & { scope: Scope }) {
     if (!id || !explorer.isCurrent(id)) return;
     void run(id).catch((error) => {
       if (explorer.isCurrent(id))
-        reportError(message ? `${message}: ${String(error)}` : error);
+        reportError(message ? `${message}: ${errorMessage(error)}` : error);
     });
   }
 
@@ -816,7 +817,7 @@ function Explorer(props: Props & { scope: Scope }) {
           "Could not copy files",
         );
       });
-    if (!remote && props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
+    if (props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
     if (props.transfer && showsUploadItems(isRemote(), menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null))
       item("Upload…", () => triggerUpload(menu));
     if (props.transfer && menu.paths.length) {

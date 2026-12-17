@@ -27,6 +27,21 @@ pub struct ScmTopics {
     files_topic: String,
 }
 
+impl ScmTopics {
+    pub(crate) fn repo_id(&self) -> &str {
+        &self.repo_id
+    }
+    pub(crate) fn repo_root(&self) -> &str {
+        &self.repo_root
+    }
+    pub(crate) fn summary_topic(&self) -> &str {
+        &self.summary_topic
+    }
+    pub(crate) fn files_topic(&self) -> &str {
+        &self.files_topic
+    }
+}
+
 #[derive(Default)]
 pub struct ScmState {
     active_repos: AtomicUsize,
@@ -765,6 +780,29 @@ pub async fn scm_open(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Scoped counterpart of `scm_open`: a remote document token (not a native
+/// window token) opens a Local repository at `cwd`.
+pub(crate) fn open_for_remote(
+    app: &AppHandle,
+    label: &str,
+    token: &str,
+    cwd: String,
+) -> Result<Option<ScmTopics>, String> {
+    let stream = app.state::<StateStream>();
+    stream.with_open_window_or_remote(label, token, || ())?;
+    let registry = app.state::<WorkspaceRegistry>();
+    let workspace = WorkspaceEnv::Local;
+    let info = operations::resolve_repo(&registry, &cwd, &workspace).map_err(String::from)?;
+    stream.with_open_window_or_remote(label, token, || {
+        let Some(info) = info else {
+            return Ok(None);
+        };
+        app.state::<ScmState>()
+            .register(app, info, workspace, label, false)
+            .map(|repo| Some(repo.topics.clone()))
+    })?
 }
 
 #[tauri::command]

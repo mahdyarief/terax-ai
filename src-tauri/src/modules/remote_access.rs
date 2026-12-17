@@ -9,12 +9,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
 use tokio::sync::watch;
 
 use super::explorer;
 use super::pty::PtyState;
+use super::sysmon;
 use super::state_stream::{StateStream, TopicDemand};
 use super::web_remote::access::{AccessError, AccessProvider, AccessScope};
 use super::web_remote::app::scoped;
@@ -92,7 +94,31 @@ pub struct SolidAccess {
     documents: crate::modules::web_remote::app::scoped::DocumentMap,
     /// Relay labels already created, so cloning sessions reuse them.
     labels: Mutex<HashMap<String, String>>,
+    /// Scoped resource snapshot throttle (per device sample, per space walk).
+    resources: Arc<Mutex<ResourceCache>>,
 }
+
+/// Per-device system samples (>=5 s apart) and per-space folder walks
+/// (>=60 s apart, one walk in flight, detached). `sampledAt` is ms since epoch.
+#[derive(Default)]
+struct ResourceCache {
+    samples: HashMap<String, (super::sysmon::ResourceUsage, u64)>,
+    walks: HashMap<String, FolderWalk>,
+}
+
+struct FolderWalk {
+    started: std::time::Instant,
+    done: bool,
+    bytes: Option<u64>,
+    truncated: bool,
+}
+
+/// 5 s between real system samples; inside the window the cached one is reused.
+const RESOURCE_SAMPLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+/// 60 s between folder walks for the same space.
+const RESOURCE_WALK_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// Largest file `fs_read_file_scoped` returns.
+const MAX_SCOPED_READ: u64 = 2 * 1024 * 1024;
 
 impl SolidAccess {
     fn new(app: tauri::AppHandle) -> Self {
@@ -104,6 +130,7 @@ impl SolidAccess {
             _changes_keepalive: keepalive,
             documents: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
+            resources: Arc::new(Mutex::new(ResourceCache::default())),
         }
     }
 
@@ -267,7 +294,7 @@ impl SolidAccess {
         let Some(label) = label else { return };
         let app = &self.app as &dyn TopicDemand;
         for topic in topics {
-            if topic.starts_with("explorer:") {
+            if topic.starts_with("explorer:") || topic.starts_with("git:") {
                 let _ = app.set_demand(label, topic, false);
             }
         }
@@ -301,6 +328,15 @@ impl SolidAccess {
                     .topic_value(topic)
                     .ok_or_else(|| AccessError::not_found("explorer topic unavailable"))
             }
+            _ if topic.starts_with("git:") => {
+                if !doc.scm_repos.contains_key(scoped::git_topic_repo(topic)) {
+                    return Err(AccessError::not_found("repository not owned"));
+                }
+                let stream = self.app.state::<StateStream>();
+                stream
+                    .topic_value(topic)
+                    .ok_or_else(|| AccessError::not_found("git topic unavailable"))
+            }
             _ => Err(scoped::invalid_topic(topic)),
         }
     }
@@ -330,6 +366,11 @@ impl SolidAccess {
             "explorer_set_expanded" | "explorer_refresh" | "explorer_set_preferences" => {
                 self.explorer_action(scope, cmd, args).await
             }
+            "sys_resource_snapshot" => self.sys_resource_snapshot(scope, args).await,
+            "fs_read_file_scoped" => self.fs_read_file_scoped(scope, args),
+            "scm_open_scoped" => self.scm_open_scoped(scope, args),
+            "git_diff_scoped" => self.git_diff_scoped(scope, args).await,
+            "fs_list_dirs_scoped" => self.fs_list_dirs_scoped(scope, args),
             _ => Err(AccessError::invalid_request("unknown scoped command")),
         }
     }
@@ -379,10 +420,16 @@ impl SolidAccess {
                     return Err(AccessError::not_found("explorer root not owned"));
                 }
             }
+            if topic.starts_with("git:") {
+                owned_repo_root(doc, scoped::git_topic_repo(topic), "")?;
+            }
             if let Some(label) = &label {
                 let app = &self.app as &dyn TopicDemand;
                 if topic.starts_with("explorer:") && !app.set_demand(label, topic, true) {
                     return Err(AccessError::not_found("explorer root unavailable"));
+                }
+                if topic.starts_with("git:") && !app.set_demand(label, topic, true) {
+                    return Err(AccessError::not_found("repository unavailable"));
                 }
             }
             let was_new = doc.subscriptions.insert(topic.to_string());
@@ -392,26 +439,14 @@ impl SolidAccess {
         } else {
             if let Some(label) = &label {
                 let app = &self.app as &dyn TopicDemand;
-                if topic.starts_with("explorer:") {
+                if topic.starts_with("explorer:") || topic.starts_with("git:") {
                     let _ = app.set_demand(label, topic, false);
                 }
             }
-            if topic.starts_with("explorer:") {
-                let root_id = topic
-                    .strip_prefix("explorer:")
-                    .map(|rest| rest.strip_suffix(":meta").unwrap_or(rest))
-                    .unwrap_or("");
-                doc.subscriptions.retain(|t| {
-                    let r = t
-                        .strip_prefix("explorer:")
-                        .map(|rest| rest.strip_suffix(":meta").unwrap_or(rest))
-                        .unwrap_or("");
-                    r != root_id
-                });
-                doc.explorer_roots.remove(root_id);
-            } else {
-                doc.subscriptions.remove(topic);
-            }
+            // Keep `explorer_roots` even for `explorer:*`: a remount
+            // unsubscribes `:meta` then resubscribes without reopening, and
+            // must still own its root.
+            doc.subscriptions.remove(topic);
             doc.needs_snapshot = true;
         }
         doc.bump();
@@ -463,7 +498,16 @@ impl SolidAccess {
          -> Result<Vec<serde_json::Value>, AccessError> {
             let mut out = Vec::new();
             for topic in doc.subscriptions.iter() {
-                let data = access.scoped_topic_frame(scope, doc, topic)?;
+                // A failed explorer read is not fatal to the poll: hand the
+                // browser a null replace so it can remount instead of the
+                // whole stream dying (`stream.ts` treats null as "reload").
+                let data = match access.scoped_topic_frame(scope, doc, topic) {
+                    Ok(data) => data,
+                    Err(_) if topic.starts_with("explorer:") || topic.starts_with("git:") => {
+                        serde_json::Value::Null
+                    }
+                    Err(err) => return Err(err),
+                };
                 out.push(serde_json::json!({
                     "topic": topic,
                     "rev": doc.rev,
@@ -642,7 +686,7 @@ impl SolidAccess {
     fn drop_outstanding_keyed(&self, _key: &str, label: &str, doc: &scoped::RemoteDocument) {
         let app = &self.app as &dyn TopicDemand;
         for topic in &doc.subscriptions {
-            if topic.starts_with("explorer:") {
+            if topic.starts_with("explorer:") || topic.starts_with("git:") {
                 let _ = app.set_demand(label, topic, false);
             }
         }
@@ -758,6 +802,80 @@ impl SolidAccess {
                 }
                 self.touch();
             }
+            "renameSpace" => {
+                let space_id = command
+                    .get("spaceId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
+                let name = command
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing name"))?;
+                self.workspace_service()
+                    .remote_rename_space(&self.app, scope, space_id, name, &stamp)?;
+            }
+            "reorderSpaces" => {
+                let ordered_ids = command
+                    .get("orderedIds")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| AccessError::invalid_request("missing orderedIds"))?
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| AccessError::invalid_request("invalid orderedIds"))?;
+                self.workspace_service()
+                    .remote_reorder_spaces(&self.app, scope, &ordered_ids, &stamp)?;
+            }
+            "createSpace" => {
+                let name = command
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing name"))?;
+                let root = command
+                    .get("root")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing root"))?;
+                let env: WorkspaceEnv = command
+                    .get("env")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .ok_or_else(|| {
+                        AccessError::invalid_request(
+                            "remote space creation requires a local folder",
+                        )
+                    })?;
+                if !matches!(env, WorkspaceEnv::Local) {
+                    return Err(AccessError::invalid_request(
+                        "remote space creation requires a local folder",
+                    ));
+                }
+                let matched = scope.space_ids.iter().find_map(|sid| {
+                    let (display, canonical) = self.granted_local_root(scope, sid).ok()?;
+                    scoped::confine(&display, &canonical, root)
+                        .ok()
+                        .map(|_| canonical)
+                });
+                let canonical =
+                    matched.ok_or_else(|| AccessError::denied("folder is outside the spaces this device can use"))?;
+                // Store the verified canonical root, never the caller's alias:
+                // a symlink retargeted later must not re-canonicalize elsewhere.
+                let verified = std::fs::canonicalize(root)
+                    .ok()
+                    .filter(|path| path.is_dir() && path.starts_with(&canonical))
+                    .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
+                let app = &self.app;
+                if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
+                    let _ = registry.authorize(&verified);
+                }
+                let verified = crate::modules::fs::to_canon(&verified);
+                let (space_id, grant_epoch) = self
+                    .workspace_service()
+                    .remote_create_space(&self.app, scope, name, &verified, &stamp)?;
+                return Ok(serde_json::json!({
+                    "spaceId": space_id,
+                    "grantEpoch": grant_epoch,
+                }));
+            }
             _ => return Err(AccessError::invalid_request("unknown workspace command")),
         }
         Ok(serde_json::Value::Null)
@@ -823,8 +941,13 @@ impl SolidAccess {
         }
         let _ = &workspace;
         let anchor = meta.root.clone().unwrap_or_else(|| root.to_string());
-        let canonical_root = std::fs::canonicalize(&anchor)
-            .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?;
+        let canonical_root = if meta.env.is_local() {
+            let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
+            trusted_root(&registry, &anchor)?
+        } else {
+            std::fs::canonicalize(&anchor)
+                .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?
+        };
         let confined = scoped::confine(&anchor, &canonical_root, root)?;
         let prefs = Self::explorer_prefs(args)?;
         let label = self.relay_label_of(scope)?;
@@ -838,6 +961,8 @@ impl SolidAccess {
             }
         }
         let webview = scoped::relay_webview(&self.app, &label)?;
+        // Idempotent: reopening the same space+root returns the existing id,
+        // so a remount that races its own unsubscribe reuses the root record.
         let root_id = explorer::explorer_open(
             self.app.clone(),
             webview,
@@ -849,19 +974,33 @@ impl SolidAccess {
         )
         .await
         .map_err(|e| AccessError::invalid_request(&e))?;
-        {
+        let (evicted, label_to_release) = {
             let mut docs = self.documents.lock().unwrap();
-            if let Some(doc) = docs.get_mut(token) {
-                doc.explorer_roots.insert(
-                    root_id.clone(),
-                    scoped::ExplorerRootRec {
-                        space_id: space_id.to_string(),
-                        canonical: canonical_root,
-                        display: root.to_string(),
-                        env_kind: Self::explorer_env_kind(&effective_env).to_string(),
-                    },
-                );
-                doc.bump();
+            let Some(doc) = docs.get_mut(token) else {
+                return Err(scoped::stream_expired("scoped document expired"));
+            };
+            if !doc.explorer_roots.contains_key(&root_id) {
+                doc.explorer_order.push_back(root_id.clone());
+            }
+            doc.explorer_roots.insert(
+                root_id.clone(),
+                scoped::ExplorerRootRec {
+                    space_id: space_id.to_string(),
+                    canonical: canonical_root,
+                    display: root.to_string(),
+                    env_kind: Self::explorer_env_kind(&effective_env).to_string(),
+                },
+            );
+            let mut order = std::mem::take(&mut doc.explorer_order);
+            let evicted = scoped::evict_explorer_roots(doc, &mut order);
+            doc.explorer_order = order;
+            doc.bump();
+            (evicted, label.clone())
+        };
+        if !evicted.is_empty() {
+            let app = &self.app as &dyn TopicDemand;
+            for id in &evicted {
+                let _ = app.set_demand(&label_to_release, &format!("explorer:{id}:meta"), false);
             }
         }
         self.touch();
@@ -1017,6 +1156,656 @@ impl SolidAccess {
             TabSnapshot { version, tabs: entries },
             stamp,
         ))
+    }
+}
+
+impl SolidAccess {
+    /// Granted, live, LOCAL space root: (display, canonical).
+    fn granted_local_root(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+    ) -> Result<(String, std::path::PathBuf), AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let meta = self
+            .workspace_service()
+            .remote_space_meta(space_id)?
+            .ok_or_else(|| AccessError::not_found("No such space."))?;
+        // Local only is deliberate: `confine` canonicalises on the local
+        // disk and cannot vouch for SSH paths.
+        if !meta.env.is_local() {
+            return Err(AccessError::invalid_request("unavailable for non-local spaces"));
+        }
+        let root = meta
+            .root
+            .ok_or_else(|| AccessError::not_found("space has no folder"))?;
+        let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
+        let canonical = trusted_root(&registry, &root)?;
+        Ok((root, canonical))
+    }
+
+    /// `{spaceId}` only; any other key is a caller bug.
+    fn snapshot_space_id(args: &serde_json::Value) -> Result<String, AccessError> {
+        only_string_arg(args, "spaceId")
+    }
+
+    async fn sys_resource_snapshot(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let space_id = Self::snapshot_space_id(args)?;
+        let (_display, canonical) = self.granted_local_root(scope, &space_id)?;
+        let (usage, sampled_at) = self.resource_sample(&scope.device_id).await;
+        let (folder_bytes, folder_truncated) = self.folder_walk(&space_id, canonical.clone());
+        Ok(snapshot_payload(
+            &usage,
+            sampled_at,
+            sysmon::disk_for(&canonical, &usage.disks),
+            (folder_bytes, folder_truncated),
+        ))
+    }
+
+    /// Per-device sample, at most once every 5 s. The caller gets the same
+    /// `sampledAt` inside the window; never an error.
+    async fn resource_sample(&self, device_id: &str) -> (sysmon::ResourceUsage, u64) {
+        let cached = self
+            .resources
+            .lock()
+            .unwrap()
+            .samples
+            .get(device_id)
+            .map(|(u, a)| (u.clone(), *a));
+        if let Some(hit) = cached.and_then(|(usage, at)| {
+            let age = now_ms().saturating_sub(at);
+            (age < RESOURCE_SAMPLE_WINDOW.as_millis() as u64).then_some((usage, at))
+        }) {
+            return hit;
+        }
+        let app = self.app.clone();
+        let sampled = tauri::async_runtime::spawn_blocking(move || {
+            sysmon::sample_for_remote(&app.state::<sysmon::SysMonState>())
+        })
+            .await
+            .unwrap_or_else(|_| super::sysmon::ResourceUsage {
+                cpu_percent: 0.0,
+                mem_used_bytes: 0,
+                mem_total_bytes: 0,
+                terax_bytes: 0,
+                load1: None,
+                cpu_count: 0,
+                host_name: None,
+                disks: Vec::new(),
+            });
+        let at = now_ms();
+        self.resources
+            .lock()
+            .unwrap()
+            .samples
+            .insert(device_id.to_string(), (sampled.clone(), at));
+        (sampled, at)
+    }
+
+    /// Per-space folder walk: cached for 60 s, one walk in flight, detached.
+    /// Returns `(bytes, truncated)`; `(None, false)` before the first result.
+    fn folder_walk(&self, space_id: &str, canonical: std::path::PathBuf) -> (Option<u64>, bool) {
+        let known: BTreeSet<String> = self
+            .workspace_service()
+            .remote_inventory()
+            .map(|spaces| spaces.into_iter().map(|s| s.id).collect())
+            .unwrap_or_default();
+        {
+            let mut cache = self.resources.lock().unwrap();
+            // Unknown spaces drop out here; the cache is only touched by
+            // live commands, so this is the prune point.
+            cache.walks.retain(|id, _| known.contains(id));
+            if let Some(hit) = folder_walk_hit(&cache.walks, space_id) {
+                return hit;
+            }
+            cache.walks.insert(
+                space_id.to_string(),
+                FolderWalk { started: Instant::now(), done: false, bytes: None, truncated: false },
+            );
+        }
+        let shared = Arc::clone(&self.resources);
+        let key = space_id.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = sysmon::folder_size(
+                &canonical,
+                Instant::now() + sysmon::FOLDER_WALK_LIMIT,
+            );
+            let mut cache = shared.lock().unwrap();
+            if let Some(walk) = cache.walks.get_mut(&key) {
+                walk.done = true;
+                if let Ok(size) = result {
+                    walk.bytes = Some(size.bytes);
+                    walk.truncated = !size.complete || size.unreadable > 0;
+                }
+            }
+        });
+        (None, false)
+    }
+
+    /// `{spaceId, path}`; confined under the granted local root.
+    fn fs_read_file_scoped(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let values = string_args(args, &["spaceId", "path"])?;
+        let (display, canonical) = self.granted_local_root(scope, &values[0])?;
+        read_scoped_path(&display, &canonical, &values[1])
+    }
+
+    /// `{token, spaceId}` only: the repository is the granted root, never a
+    /// caller-supplied path.
+    fn scm_open_scoped(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let values = string_args(args, &["token", "spaceId"])?;
+        let (token, space_id) = (values[0].as_str(), values[1].as_str());
+        let (display, canonical) = self.granted_local_root(scope, space_id)?;
+        let label = self.relay_label_of(scope)?;
+        if !self.doc_matches(token, scope) {
+            return Err(scoped::stream_expired("scoped document expired"));
+        }
+        let topics = super::scm::open_for_remote(&self.app, &label, token, display)
+            .map_err(|e| AccessError::invalid_request(&e))?;
+        let Some(topics) = topics else {
+            return Ok(serde_json::Value::Null);
+        };
+        let repo_root = match scm_root_within(&canonical, topics.repo_root()) {
+            Ok(root) => root,
+            Err(unavailable) => return Ok(unavailable),
+        };
+        let repo_id = topics.repo_id().to_string();
+        {
+            let mut docs = self.documents.lock().unwrap();
+            let Some(doc) = docs.get_mut(token) else {
+                return Err(scoped::stream_expired("scoped document expired"));
+            };
+            if !doc.matches_scope(scope) {
+                return Err(scoped::stream_expired("scoped document expired"));
+            }
+            doc.scm_repos.insert(
+                repo_id.clone(),
+                scoped::ScmRepoRec {
+                    space_id: space_id.to_string(),
+                    repo_root,
+                },
+            );
+            doc.bump();
+        }
+        self.touch();
+        Ok(serde_json::json!({
+            "repoId": repo_id,
+            "summaryTopic": topics.summary_topic(),
+            "filesTopic": topics.files_topic(),
+        }))
+    }
+
+    /// `{spaceId, repoId, path, staged}`; `path` is repo-relative.
+    async fn git_diff_scoped(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        // `staged` is optional but must be a bool when present.
+        let (space_id, repo_id, path, staged) = git_diff_args(args)?;
+        let (_display, granted) = self.granted_local_root(scope, &space_id)?;
+        let repo_root = {
+            let tokens = self.scoped_doc_tokens(scope)?;
+            let docs = self.documents.lock().unwrap();
+            tokens
+                .iter()
+                .filter_map(|t| docs.get(t))
+                .find_map(|d| owned_repo_root(d, &repo_id, &space_id).ok())
+                .ok_or_else(|| AccessError::not_found("repository not owned"))?
+        };
+        let joined = repo_relative_path(&repo_root, &granted, &path)?;
+        let app = self.app.clone();
+        let display_root = repo_root.to_string_lossy().into_owned();
+        let display_path = joined.to_string_lossy().into_owned();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let registry = app.state::<super::workspace::WorkspaceRegistry>();
+            super::git::operations::diff_content(
+                &registry,
+                &display_root,
+                &display_path,
+                staged,
+                None,
+                &WorkspaceEnv::Local,
+            )
+        })
+        .await
+        .map_err(|_| AccessError::invalid_request("diff failed"))?
+        .map_err(|e| AccessError::invalid_request(&e.to_string()))?;
+        Ok(git_diff_payload(result))
+    }
+
+    /// `{spaceId, path?}`; lists the directories below a granted root.
+    fn fs_list_dirs_scoped(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let obj = args
+            .as_object()
+            .ok_or_else(|| AccessError::invalid_request("unexpected argument"))?;
+        if obj
+            .keys()
+            .any(|k| k != "spaceId" && k != "path")
+        {
+            return Err(AccessError::invalid_request("unexpected argument"));
+        }
+        let space_id = obj
+            .get("spaceId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
+        let path = match obj.get("path") {
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            Some(serde_json::Value::Null) | None => None,
+            _ => return Err(AccessError::invalid_request("invalid path")),
+        };
+        let (display, canonical) = self.granted_local_root(scope, space_id)?;
+        list_scoped_dirs(&display, &canonical, path)
+    }
+}
+
+/// A repo owned by this document; `space_id` empty skips the space check.
+fn owned_repo_root(
+    doc: &scoped::RemoteDocument,
+    repo_id: &str,
+    space_id: &str,
+) -> Result<std::path::PathBuf, AccessError> {
+    let Some(rec) = doc.scm_repos.get(repo_id) else {
+        return Err(AccessError::not_found("repository not owned"));
+    };
+    if !space_id.is_empty() && rec.space_id != space_id {
+        return Err(AccessError::not_found("repository not owned"));
+    }
+    Ok(rec.repo_root.clone())
+}
+
+/// Canonical repository root when it lies inside the granted space; a repo
+/// above the space root would expose files outside the grant through `:files`.
+fn scm_root_within(
+    granted: &std::path::Path,
+    repo_root: &str,
+) -> Result<std::path::PathBuf, serde_json::Value> {
+    let canonical = std::fs::canonicalize(repo_root)
+        .map_err(|_| serde_json::json!({ "unavailable": "repository root is unavailable" }))?;
+    if canonical.starts_with(granted) {
+        Ok(canonical)
+    } else {
+        Err(serde_json::json!({
+            "unavailable": "repository root is outside this space",
+        }))
+    }
+}
+
+/// `{spaceId, repoId, path, staged}` with `staged` defaulting to false.
+fn git_diff_args(args: &serde_json::Value) -> Result<(String, String, String, bool), AccessError> {
+    let obj = args
+        .as_object()
+        .ok_or_else(|| AccessError::invalid_request("unexpected argument"))?;
+    if obj
+        .keys()
+        .any(|k| !matches!(k.as_str(), "spaceId" | "repoId" | "path" | "staged"))
+    {
+        return Err(AccessError::invalid_request("unexpected argument"));
+    }
+    let get = |key: &str| {
+        obj.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| AccessError::invalid_request(&format!("missing {key}")))
+    };
+    let staged = match obj.get("staged") {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Null) | None => false,
+        _ => return Err(AccessError::invalid_request("invalid staged")),
+    };
+    Ok((get("spaceId")?, get("repoId")?, get("path")?, staged))
+}
+
+/// The canonical spelling of a stored space root, which must still be a
+/// directory. A root is stored canonical at create time; when the alias it
+/// was created from has since been retargeted, canonicalization resolves
+/// elsewhere and the registry no longer covers the folder, so the caller is
+/// denied instead of silently following the new target.
+fn trusted_root(
+    registry: &super::workspace::WorkspaceRegistry,
+    root: &str,
+) -> Result<std::path::PathBuf, AccessError> {
+    let canonical = std::fs::canonicalize(root)
+        .map_err(|_| AccessError::not_found("space folder unavailable"))?;
+    if !canonical.is_dir() {
+        return Err(AccessError::not_found("space folder unavailable"));
+    }
+    // A stored root is canonical: following a retargeted symlink (or any
+    // other alias) must not resolve to a different folder, even when that
+    // folder is still covered by the registry (e.g. HOME).
+    if crate::modules::fs::to_canon(&canonical) != root {
+        return Err(AccessError::invalid_request("space folder is not authorized"));
+    }
+    if !registry.covers(
+        &super::workspace::core_env(&WorkspaceEnv::Local),
+        &crate::modules::fs::to_canon(&canonical),
+    ) {
+        return Err(AccessError::invalid_request("space folder is not authorized"));
+    }
+    Ok(canonical)
+}
+
+/// Joins a repo-relative `path` to `repo_root` and confines the result under
+/// the granted canonical root: absolute paths, `..` and empty are rejected
+/// before any I/O.
+fn repo_relative_path(
+    repo_root: &std::path::Path,
+    granted: &std::path::Path,
+    path: &str,
+) -> Result<std::path::PathBuf, AccessError> {
+    let rel = std::path::Path::new(path);
+    if path.is_empty() || rel.is_absolute() || rel.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AccessError::invalid_request("path must be repository-relative"));
+    }
+    let joined = repo_root.join(rel);
+    let real = match std::fs::canonicalize(&joined) {
+        Ok(real) => real,
+        // A deleted file (its diff still comes from index/HEAD): validate the
+        // nearest existing ancestor and re-attach the missing tail.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            resolve_deleted_path(repo_root, &joined)?
+        }
+        Err(_) => return Err(AccessError::not_found("file not found")),
+    };
+    if !real.starts_with(repo_root) || !real.starts_with(granted) {
+        return Err(AccessError::invalid_request("path escapes space root"));
+    }
+    Ok(real)
+}
+
+/// The spelling a deleted path resolves to: its deepest existing ancestor,
+/// canonicalized, with the missing components re-attached.
+fn resolve_deleted_path(
+    repo_root: &std::path::Path,
+    joined: &std::path::Path,
+) -> Result<std::path::PathBuf, AccessError> {
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = joined;
+    loop {
+        let Some(name) = cursor.file_name() else {
+            return Err(AccessError::invalid_request("path must be repository-relative"));
+        };
+        let Some(parent) = cursor.parent() else {
+            return Err(AccessError::invalid_request("path must be repository-relative"));
+        };
+        tail.push(name);
+        match std::fs::canonicalize(parent) {
+            Ok(canonical_parent) => {
+                if !canonical_parent.starts_with(repo_root) {
+                    return Err(AccessError::invalid_request("path escapes space root"));
+                }
+                let mut resolved = canonical_parent;
+                for component in tail.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => cursor = parent,
+            Err(_) => return Err(AccessError::not_found("file not found")),
+        }
+    }
+}
+
+/// `GitDiffContentResult` JSON, with contents blanked once both sides exceed
+/// the scoped read cap.
+fn git_diff_payload(result: super::git::types::GitDiffContentResult) -> serde_json::Value {
+    let total = result.original_content.len() + result.modified_content.len();
+    let too_large = total as u64 > MAX_SCOPED_READ;
+    serde_json::json!({
+        "originalContent": if too_large { String::new() } else { result.original_content },
+        "modifiedContent": if too_large { String::new() } else { result.modified_content },
+        "isBinary": result.is_binary,
+        "fallbackPatch": result.fallback_patch,
+        "truncated": result.truncated || too_large,
+    })
+}
+
+/// Cap on one directory listing; `truncated` says the rest was dropped.
+const MAX_DIR_ENTRIES: usize = 500;
+
+/// Lists the immediate subdirectories of `root` (or of a confined `path`):
+/// dotdirs and symlinks leaving the granted root are skipped, names are
+/// sorted case-insensitively and `parent` is `null` at the root.
+fn list_scoped_dirs(
+    display: &str,
+    canonical: &std::path::Path,
+    path: Option<&str>,
+) -> Result<serde_json::Value, AccessError> {
+    let display_root = display.trim_end_matches('/');
+    let dir_display = path.unwrap_or(display_root).trim_end_matches('/');
+    let dir_display = if dir_display.is_empty() { display_root } else { dir_display };
+    if dir_display != display_root {
+        scoped::confine(display_root, canonical, dir_display)?;
+    }
+    let real = std::fs::canonicalize(dir_display)
+        .map_err(|_| AccessError::not_found("folder not found"))?;
+    if !real.starts_with(canonical) {
+        return Err(AccessError::invalid_request("path escapes space root"));
+    }
+    let meta = std::fs::metadata(&real)
+        .map_err(|_| AccessError::not_found("folder not found"))?;
+    if !meta.is_dir() {
+        return Err(AccessError::invalid_request("not a folder"));
+    }
+    let entries = std::fs::read_dir(&real)
+        .map_err(|_| AccessError::not_found("folder not found"))?;
+    let mut dirs: Vec<(String, String)> = Vec::new();
+    let mut truncated = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let entry_path = entry.path();
+        let Ok(link_meta) = std::fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        let is_dir = if link_meta.is_symlink() {
+            // Symlinks are followed only when they stay inside the grant.
+            match std::fs::canonicalize(&entry_path) {
+                Ok(target) => {
+                    target.starts_with(canonical)
+                        && std::fs::metadata(&target).is_ok_and(|m| m.is_dir())
+                }
+                Err(_) => false,
+            }
+        } else {
+            link_meta.is_dir()
+        };
+        if !is_dir {
+            continue;
+        }
+        if dirs.len() >= MAX_DIR_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let child_display = if dir_display == display_root {
+            format!("{display_root}/{name}")
+        } else {
+            format!("{dir_display}/{name}")
+        };
+        dirs.push((name, child_display));
+    }
+    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    let parent = (dir_display != display_root).then(|| {
+        std::path::Path::new(dir_display)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| p.starts_with(&format!("{display_root}/")))
+            .unwrap_or_else(|| display_root.to_string())
+    });
+    Ok(serde_json::json!({
+        "path": dir_display,
+        "parent": parent,
+        "dirs": dirs.into_iter()
+            .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))
+            .collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
+fn read_scoped_path(
+    display: &str,
+    canonical: &std::path::Path,
+    path: &str,
+) -> Result<serde_json::Value, AccessError> {
+    scoped::confine(display, canonical, path)?;
+    let real = std::fs::canonicalize(path)
+        .map_err(|_| AccessError::not_found("file not found"))?;
+    if !real.starts_with(canonical) {
+        return Err(AccessError::invalid_request("path escapes space root"));
+    }
+    let meta = std::fs::metadata(&real)
+        .map_err(|_| AccessError::not_found("file not found"))?;
+    if !meta.is_file() {
+        return Err(AccessError::invalid_request("not a file"));
+    }
+    let size = meta.len();
+    if size > MAX_SCOPED_READ {
+        return Ok(serde_json::json!({
+            "kind": "tooLarge",
+            "path": path,
+            "size": size,
+            "limit": MAX_SCOPED_READ,
+        }));
+    }
+    // Read the resolved path, never the caller's string: the final
+    // component may have been swapped to a symlink after `confine`.
+    let mut bytes = Vec::with_capacity(size as usize);
+    {
+        use std::io::Read as _;
+        let file = std::fs::File::open(&real)
+            .map_err(|_| AccessError::not_found("file not found"))?;
+        file.take(MAX_SCOPED_READ + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| AccessError::invalid_request("file unreadable"))?;
+    }
+    let size = bytes.len() as u64;
+    if size > MAX_SCOPED_READ {
+        return Ok(serde_json::json!({
+            "kind": "tooLarge",
+            "path": path,
+            "size": size,
+            "limit": MAX_SCOPED_READ,
+        }));
+    }
+    let head = &bytes[..bytes.len().min(8192)];
+    let is_text = !head.contains(&0) && std::str::from_utf8(&bytes).is_ok();
+    if !is_text {
+        return Ok(serde_json::json!({
+            "kind": "binary",
+            "path": path,
+            "size": size,
+            "mime": scoped_mime(path),
+        }));
+    }
+    let content = String::from_utf8(bytes).unwrap_or_default();
+    let language = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    Ok(serde_json::json!({
+        "kind": "text",
+        "path": path,
+        "size": size,
+        "content": content,
+        "language": language,
+    }))
+}
+
+/// Cached walk younger than the window, else nothing (caller starts a walk).
+fn folder_walk_hit(walks: &HashMap<String, FolderWalk>, space_id: &str) -> Option<(Option<u64>, bool)> {
+    let walk = walks.get(space_id)?;
+    (walk.started.elapsed() < RESOURCE_WALK_WINDOW).then_some((walk.bytes, walk.truncated))
+}
+
+/// Redacted wire payload: never `hostName` or the disk list.
+fn snapshot_payload(
+    usage: &sysmon::ResourceUsage,
+    sampled_at: u64,
+    disk: Option<(u64, u64)>,
+    (folder_bytes, folder_truncated): (Option<u64>, bool),
+) -> serde_json::Value {
+    serde_json::json!({
+        "sampledAt": sampled_at,
+        "cpuPercent": usage.cpu_percent,
+        "cpuCount": usage.cpu_count,
+        "memUsedBytes": usage.mem_used_bytes,
+        "memTotalBytes": usage.mem_total_bytes,
+        "disk": disk.map(|(used, total)| serde_json::json!({
+            "usedBytes": used,
+            "totalBytes": total,
+        })),
+        "folderBytes": folder_bytes,
+        "folderTruncated": folder_truncated,
+    })
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Args object with exactly the allowed string keys; anything else is a
+/// caller bug, per the scoped contract.
+fn string_args(
+    args: &serde_json::Value,
+    keys: &[&str],
+) -> Result<Vec<String>, AccessError> {
+    let obj = args
+        .as_object()
+        .ok_or_else(|| AccessError::invalid_request("unexpected argument"))?;
+    if obj.keys().any(|k| !keys.contains(&k.as_str())) {
+        return Err(AccessError::invalid_request("unexpected argument"));
+    }
+    keys.iter()
+        .map(|key| {
+            obj.get(*key)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| AccessError::invalid_request(&format!("missing {key}")))
+        })
+        .collect()
+}
+
+/// Exactly one allowed key, `spaceId`.
+fn only_string_arg(args: &serde_json::Value, key: &str) -> Result<String, AccessError> {
+    string_args(args, &[key]).map(|mut values| values.remove(0))
+}
+
+fn scoped_mime(path: &str) -> &'static str {
+    match std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
     }
 }
 
@@ -1248,4 +2037,393 @@ mod tests {
         });
     }
 
+    #[test]
+    fn snapshot_args_reject_extra_and_missing_keys() {
+        let err = only_string_arg(&serde_json::json!({"spaceId":"s","path":"/etc"}), "spaceId")
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        assert_eq!(
+            only_string_arg(&serde_json::json!({}), "spaceId")
+                .unwrap_err()
+                .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            only_string_arg(&serde_json::json!({"spaceId":"sp-1"}), "spaceId").unwrap(),
+            "sp-1"
+        );
+        let both = string_args(
+            &serde_json::json!({"spaceId":"sp-1","path":"/tmp/x"}),
+            &["spaceId", "path"],
+        )
+        .unwrap();
+        assert_eq!(both, vec!["sp-1".to_string(), "/tmp/x".to_string()]);
+    }
+
+    #[test]
+    fn snapshot_payload_has_no_host_name_or_disks() {
+        let usage = sysmon::ResourceUsage {
+            cpu_percent: 12.5,
+            mem_used_bytes: 1,
+            mem_total_bytes: 2,
+            terax_bytes: 3,
+            load1: Some(0.5),
+            cpu_count: 8,
+            host_name: Some("secret-host".into()),
+            disks: vec![sysmon::DiskInfo {
+                mount_point: "/".into(),
+                name: "sda".into(),
+                used_bytes: 4,
+                total_bytes: 5,
+                removable: false,
+            }],
+        };
+        let value = snapshot_payload(&usage, 1234, Some((4, 5)), (Some(7), false));
+        let obj = value.as_object().unwrap();
+        assert!(!obj.keys().any(|k| k == "hostName" || k == "disks"));
+        assert!(!value.to_string().contains("secret-host"));
+        assert_eq!(value["sampledAt"], 1234);
+        assert_eq!(value["cpuPercent"], 12.5);
+        assert_eq!(value["disk"]["usedBytes"], 4);
+        assert_eq!(value["folderBytes"], 7);
+        assert_eq!(value["folderTruncated"], false);
+    }
+
+    #[test]
+    fn folder_walk_is_cached_inside_60s() {
+        let mut walks = HashMap::new();
+        assert!(folder_walk_hit(&walks, "sp-1").is_none());
+        walks.insert(
+            "sp-1".to_string(),
+            FolderWalk { started: Instant::now(), done: true, bytes: Some(42), truncated: false },
+        );
+        assert_eq!(folder_walk_hit(&walks, "sp-1"), Some((Some(42), false)));
+        assert_eq!(folder_walk_hit(&walks, "sp-2"), None);
+        walks.insert(
+            "sp-1".to_string(),
+            FolderWalk {
+                started: Instant::now() - RESOURCE_WALK_WINDOW - Duration::from_secs(1),
+                done: true,
+                bytes: Some(42),
+                truncated: true,
+            },
+        );
+        assert_eq!(folder_walk_hit(&walks, "sp-1"), None);
+    }
+
+    #[test]
+    fn scoped_read_confines_and_classifies() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let display = root_path.to_string_lossy().into_owned();
+        let text = root_path.join("main.rs");
+        std::fs::write(&text, b"fn main() {}").unwrap();
+        let text_s = text.to_string_lossy().into_owned();
+        let value = read_scoped_path(&display, &root_path, &text_s).unwrap();
+        assert_eq!(value["kind"], "text");
+        assert_eq!(value["content"], "fn main() {}");
+        assert_eq!(value["language"], "rs");
+
+        let binary = root_path.join("blob.png");
+        std::fs::write(&binary, [0u8, 1, 2, 3]).unwrap();
+        let binary_s = binary.to_string_lossy().into_owned();
+        let value = read_scoped_path(&display, &root_path, &binary_s).unwrap();
+        assert_eq!(value["kind"], "binary");
+        assert_eq!(value["mime"], "image/png");
+
+        let big = root_path.join("big.txt");
+        std::fs::write(&big, vec![b'a'; MAX_SCOPED_READ as usize + 1]).unwrap();
+        let big_s = big.to_string_lossy().into_owned();
+        let value = read_scoped_path(&display, &root_path, &big_s).unwrap();
+        assert_eq!(value["kind"], "tooLarge");
+        assert_eq!(value["limit"], MAX_SCOPED_READ);
+
+        // Directory, outside-root, `..` and symlink-out all fail.
+        let err = read_scoped_path(&display, &root_path, &display).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        let err = read_scoped_path(&display, &root_path, "/etc/passwd").unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        let escape = root_path.join("..").join("escape.txt");
+        let err = read_scoped_path(&display, &root_path, escape.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, b"secret").unwrap();
+            let link = root_path.join("link.txt");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let err = read_scoped_path(&display, &root_path, link.to_str().unwrap()).unwrap_err();
+            assert_eq!(err.code, "invalid_request");
+        }
+    }
+
+    fn doc_with_repo(root: &std::path::Path, space_id: &str) -> scoped::RemoteDocument {
+        let scope = AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "sess".into(),
+            document_id: "doc".into(),
+            grant_epoch: 1,
+            space_ids: [space_id.to_string()].into_iter().collect(),
+        };
+        let mut doc = scoped::RemoteDocument::new(&scope);
+        doc.scm_repos.insert(
+            "repo1".into(),
+            scoped::ScmRepoRec {
+                space_id: space_id.to_string(),
+                repo_root: root.to_path_buf(),
+            },
+        );
+        doc
+    }
+
+    #[test]
+    fn scm_open_scoped_no_path_arg() {
+        // The command takes only {token, spaceId}; a caller-supplied path
+        // (or any other key) is rejected before any I/O.
+        let err = string_args(
+            &serde_json::json!({"token":"t","spaceId":"sp","path":"/tmp"}),
+            &["token", "spaceId"],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        assert!(string_args(
+            &serde_json::json!({"token":"t","spaceId":"sp"}),
+            &["token", "spaceId"]
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn scm_open_scoped_repo_above_space_unavailable() {
+        let space = tempfile::tempdir().unwrap();
+        let granted = std::fs::canonicalize(space.path()).unwrap();
+        let inside = granted.join("sub");
+        std::fs::create_dir(&inside).unwrap();
+        assert!(scm_root_within(&granted, inside.to_str().unwrap()).is_ok());
+        // A monorepo root above the space root must not be exposed.
+        let parent = granted.parent().unwrap();
+        let value = scm_root_within(&granted, parent.to_str().unwrap()).unwrap_err();
+        assert_eq!(value["unavailable"], "repository root is outside this space");
+    }
+
+    #[test]
+    fn git_topic_requires_owned_repo() {
+        let root = tempfile::tempdir().unwrap();
+        let doc = doc_with_repo(root.path(), "sp-1");
+        assert!(owned_repo_root(&doc, "repo1", "sp-1").is_ok());
+        // Unknown repo and a foreign space both read as not owned.
+        assert_eq!(
+            owned_repo_root(&doc, "nope", "sp-1").unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            owned_repo_root(&doc, "repo1", "sp-2").unwrap_err().code,
+            "not_found"
+        );
+    }
+
+    #[test]
+    fn git_diff_scoped_rejects_abs_and_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let granted = std::fs::canonicalize(root.path()).unwrap();
+        for bad in ["/etc/passwd", "../escape", "", "a/../../b"] {
+            let err = repo_relative_path(&granted, &granted, bad).unwrap_err();
+            assert_eq!(err.code, "invalid_request", "{bad:?}");
+        }
+        let file = granted.join("src").join("main.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        assert!(repo_relative_path(&granted, &granted, "src/main.rs").is_ok());
+    }
+
+    #[test]
+    fn explorer_anchors_at_space_root_and_rejects_foreign_cwd() {
+        // #3: the client may open the explorer at its launch cwd. The server
+        // always anchors at the space root, so a cwd outside the root cannot
+        // widen the scope; the client falls back to this root on that error.
+        let space = tempfile::tempdir().unwrap();
+        let anchor = std::fs::canonicalize(space.path()).unwrap();
+        let display = anchor.to_string_lossy().into_owned();
+        assert!(scoped::confine(&display, &anchor, &display).is_ok());
+        let inside = anchor.join("sub");
+        std::fs::create_dir(&inside).unwrap();
+        assert!(scoped::confine(&display, &anchor, inside.to_str().unwrap()).is_ok());
+        let err = scoped::confine(&display, &anchor, "/home/dy").unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+    }
+
+    #[test]
+    fn deleted_path_confines_through_ancestor() {
+        let root = tempfile::tempdir().unwrap();
+        let granted = std::fs::canonicalize(root.path()).unwrap();
+        std::fs::create_dir_all(granted.join("src")).unwrap();
+        // A removed file resolves via its deepest existing ancestor.
+        let resolved = repo_relative_path(&granted, &granted, "src/gone.txt").unwrap();
+        assert_eq!(resolved, granted.join("src/gone.txt"));
+        // A removed subtree still lands under the granted root.
+        let resolved = repo_relative_path(&granted, &granted, "a/b/c/gone.txt").unwrap();
+        assert_eq!(resolved, granted.join("a/b/c/gone.txt"));
+        // An escaping ancestor is refused, and an empty tail never resolves.
+        let err = resolve_deleted_path(&granted, &granted.join("..").join("x")).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+    }
+
+    #[test]
+    fn trusted_root_rejects_retargeted_symlink() {
+        let space = tempfile::tempdir().unwrap();
+        let granted = std::fs::canonicalize(space.path()).unwrap();
+        let registry = super::super::workspace::WorkspaceRegistry::default();
+        registry.authorize(&granted).unwrap();
+        // A stored canonical root passes the identity + grant check.
+        let canon = crate::modules::fs::to_canon(&granted);
+        assert_eq!(trusted_root(&registry, &canon).unwrap(), granted);
+
+        #[cfg(unix)]
+        {
+            let alias_parent = tempfile::tempdir().unwrap();
+            let alias = alias_parent.path().join("space");
+            std::os::unix::fs::symlink(&granted, &alias).unwrap();
+            let alias_s = alias.to_string_lossy().into_owned();
+            // An alias is not the stored canonical root: rejected even before
+            // it is retargeted.
+            let err = trusted_root(&registry, &alias_s).unwrap_err();
+            assert_eq!(err.code, "invalid_request");
+            // Retargeting keeps it rejected.
+            let outsider = tempfile::tempdir().unwrap();
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(outsider.path(), &alias).unwrap();
+            let err = trusted_root(&registry, &alias_s).unwrap_err();
+            assert_eq!(err.code, "invalid_request");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn trusted_root_rejects_retargeted_proj_symlink() {
+        let home = tempfile::tempdir().unwrap();
+        let home_canon = std::fs::canonicalize(home.path()).unwrap();
+        let registry = super::super::workspace::WorkspaceRegistry::default();
+        registry.authorize(&home_canon).unwrap();
+        let proj = home.path().join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        let sub = proj.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let root = std::fs::canonicalize(&sub).unwrap();
+        let root_s = crate::modules::fs::to_canon(&root);
+        assert_eq!(trusted_root(&registry, &root_s).unwrap(), root);
+
+        let private = home.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::create_dir(private.join("sub")).unwrap();
+        std::fs::remove_dir_all(&proj).unwrap();
+        std::os::unix::fs::symlink(&private, &proj).unwrap();
+        let err = trusted_root(&registry, &root_s).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+    }
+
+    #[test]
+    fn git_diff_scoped_rejects_foreign_repoId() {
+        let root = tempfile::tempdir().unwrap();
+        let doc = doc_with_repo(root.path(), "sp-1");
+        assert_eq!(
+            owned_repo_root(&doc, "repo1", "sp-2").unwrap_err().code,
+            "not_found"
+        );
+        // `staged` must be a bool and unknown keys are refused.
+        assert_eq!(
+            git_diff_args(&serde_json::json!({
+                "spaceId":"sp-1","repoId":"repo1","path":"a","staged":"yes"
+            }))
+            .unwrap_err()
+            .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            git_diff_args(&serde_json::json!({
+                "spaceId":"sp-1","repoId":"repo1","path":"a","root":"/"
+            }))
+            .unwrap_err()
+            .code,
+            "invalid_request"
+        );
+        let ok = git_diff_args(&serde_json::json!({
+            "spaceId":"sp-1","repoId":"repo1","path":"a"
+        }))
+        .unwrap();
+        assert!(!ok.3);
+    }
+
+    #[test]
+    fn list_dirs_parent_null_at_root() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let display = canonical.to_string_lossy().into_owned();
+        std::fs::create_dir(canonical.join("src")).unwrap();
+        let value = list_scoped_dirs(&display, &canonical, None).unwrap();
+        assert_eq!(value["parent"], serde_json::Value::Null);
+        assert_eq!(value["dirs"][0]["name"], "src");
+        assert_eq!(value["dirs"][0]["path"], format!("{display}/src"));
+        let child = list_scoped_dirs(&display, &canonical, Some(&format!("{display}/src"))).unwrap();
+        assert_eq!(child["parent"], display);
+        assert_eq!(child["path"], format!("{display}/src"));
+    }
+
+    #[test]
+    fn list_dirs_rejects_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let display = canonical.to_string_lossy().into_owned();
+        for bad in ["/etc", "../up", "relative/path"] {
+            let err = list_scoped_dirs(&display, &canonical, Some(bad)).unwrap_err();
+            assert_eq!(err.code, "invalid_request", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn list_dirs_skips_symlink_out_and_dotdirs() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let display = canonical.to_string_lossy().into_owned();
+        std::fs::create_dir(canonical.join("keep")).unwrap();
+        std::fs::create_dir(canonical.join(".hidden")).unwrap();
+        std::fs::write(canonical.join("file.txt"), b"x").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), canonical.join("escape")).unwrap();
+            std::fs::create_dir(canonical.join("target")).unwrap();
+            std::os::unix::fs::symlink(canonical.join("target"), canonical.join("inside")).unwrap();
+        }
+        let value = list_scoped_dirs(&display, &canonical, None).unwrap();
+        let names: Vec<&str> = value["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"keep"));
+        assert!(!names.contains(&".hidden"));
+        assert!(!names.contains(&"file.txt"));
+        #[cfg(unix)]
+        {
+            assert!(!names.contains(&"escape"), "symlink out is skipped");
+            assert!(names.contains(&"inside"), "symlink in is kept");
+        }
+    }
+
+    #[test]
+    fn list_dirs_caps_500() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let display = canonical.to_string_lossy().into_owned();
+        for i in 0..(MAX_DIR_ENTRIES + 5) {
+            std::fs::create_dir(canonical.join(format!("d{i:04}"))).unwrap();
+        }
+        let value = list_scoped_dirs(&display, &canonical, None).unwrap();
+        assert_eq!(value["dirs"].as_array().unwrap().len(), MAX_DIR_ENTRIES);
+        assert_eq!(value["truncated"], true);
+    }
 }

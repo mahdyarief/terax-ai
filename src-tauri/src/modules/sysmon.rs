@@ -188,8 +188,36 @@ fn sample(system: &mut System) -> ResourceUsage {
     }
 }
 
+/// Scoped variant of `sys_resource_usage`: same sample, no error path, so a
+/// browser card degrades to zeros instead of failing when sysinfo is absent.
+pub(crate) fn sample_for_remote(state: &SysMonState) -> ResourceUsage {
+    let mut guard = state.system.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_mut() {
+        Some(system) => sample(system),
+        None => ResourceUsage {
+            cpu_percent: 0.0,
+            mem_used_bytes: 0,
+            mem_total_bytes: 0,
+            terax_bytes: 0,
+            load1: None,
+            cpu_count: 0,
+            host_name: None,
+            disks: Vec::new(),
+        },
+    }
+}
+
+/// The one disk whose mount point is the longest prefix of `path`.
+pub(crate) fn disk_for(path: &Path, disks: &[DiskInfo]) -> Option<(u64, u64)> {
+    disks
+        .iter()
+        .filter(|disk| path.starts_with(&disk.mount_point))
+        .max_by_key(|disk| disk.mount_point.len())
+        .map(|disk| (disk.used_bytes, disk.total_bytes))
+}
+
 /// How long a folder may be walked before the answer is "at least this".
-const FOLDER_WALK_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const FOLDER_WALK_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -409,5 +437,42 @@ mod tests {
         }
         assert!(!usage.disks.is_empty(), "the disk this test runs from");
         assert!(usage.disks.iter().all(|d| d.used_bytes <= d.total_bytes));
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    fn disk(mount: &str, used: u64, total: u64) -> DiskInfo {
+        DiskInfo {
+            name: mount.into(),
+            mount_point: mount.into(),
+            used_bytes: used,
+            total_bytes: total,
+            removable: false,
+        }
+    }
+
+    #[test]
+    fn disk_for_picks_longest_mount_prefix() {
+        let disks = vec![
+            disk("/", 10, 100),
+            disk("/home", 20, 200),
+            disk("/home/u", 30, 300),
+        ];
+        assert_eq!(disk_for(Path::new("/home/u/proj"), &disks), Some((30, 300)));
+        assert_eq!(disk_for(Path::new("/home/x"), &disks), Some((20, 200)));
+        assert_eq!(disk_for(Path::new("/etc"), &disks), Some((10, 100)));
+        // Prefix by path component, not raw string.
+        assert_eq!(disk_for(Path::new("/homework"), &disks), Some((10, 100)));
+    }
+
+    #[test]
+    fn sample_for_remote_never_fails_on_a_supported_host() {
+        let state = SysMonState::default();
+        let usage = sample_for_remote(&state);
+        assert!(usage.mem_total_bytes > 0);
+        assert!((0.0..=100.0).contains(&usage.cpu_percent));
     }
 }

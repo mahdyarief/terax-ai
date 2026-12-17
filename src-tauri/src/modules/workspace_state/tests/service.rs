@@ -329,3 +329,377 @@ fn timed_remote_tab_open_close_no_deadlock() {
     });
     rx.recv_timeout(std::time::Duration::from_secs(2)).expect("timed out: deadlock in remote tab path");
 }
+
+#[test]
+fn boot_authorizes_saved_space_roots_but_not_remote_ones() {
+    // A space saved at a root outside HOME and the launch dir must be
+    // trusted after restore, or SCM/explorer reject it (#4). SSH spaces are
+    // not host paths and must stay untrusted.
+    let saved = tempfile::tempdir().unwrap();
+    let saved_root = std::fs::canonicalize(saved.path()).unwrap();
+    let mut model = session("unused".into()).model;
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Saved".into(),
+                root: Some(saved_root.to_string_lossy().into_owned()),
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Remote".into(),
+                root: Some("/srv/remote".into()),
+                env: WorkspaceEnv::Ssh {
+                    host: terax_state::workspace::SshHost::try_from("h1".to_string()).unwrap(),
+                },
+            },
+            3.0,
+        )
+        .unwrap();
+    let registry = crate::modules::workspace::WorkspaceRegistry::default();
+    assert!(!registry.is_authorized(&saved_root));
+    authorize_saved_space_roots(&registry, &mut model);
+    assert!(registry.is_authorized(&saved_root));
+    assert!(registry.is_authorized(&saved_root.join("src")));
+    assert!(!registry.is_authorized(std::path::Path::new("/srv/remote")));
+}
+
+#[test]
+#[cfg(unix)]
+fn alias_root_migrates_once_then_stays_stable_after_retarget() {
+    use crate::modules::web_remote::devices::{DeviceStore, Grant};
+    // Legacy alias root is migrated to canonical once. On a later boot the
+    // alias may be retargeted, but the stored canonical root must not change
+    // and must not be re-authorized as the retargeted location.
+    let target = tempfile::tempdir().unwrap();
+    let target_canon = std::fs::canonicalize(target.path()).unwrap();
+    let alias_parent = tempfile::tempdir().unwrap();
+    let alias = alias_parent.path().join("space");
+    std::os::unix::fs::symlink(&target_canon, &alias).unwrap();
+    let alias_s = alias.to_string_lossy().into_owned();
+
+    let mut model = session("unused".into()).model;
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Alias".into(),
+                root: Some(alias_s.clone()),
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    let space_id = model.spaces().last().unwrap().meta.id.clone();
+
+    // Simulate a paired device that was granted this space before migration.
+    let devices = DeviceStore::memory();
+    let (device, _token) = devices.add_with_grant_and_spaces(
+        "phone",
+        Grant::ALL,
+        std::collections::BTreeSet::from([space_id.clone()]),
+    );
+    assert!(devices.inventory()[0].space_ids.contains(&space_id));
+
+    let registry = crate::modules::workspace::WorkspaceRegistry::default();
+    let changed = authorize_saved_space_roots(&registry, &mut model);
+    assert_eq!(changed, vec![space_id.clone()]);
+    let migrated_root = model.spaces().last().unwrap().meta.root.clone().unwrap();
+    assert_eq!(migrated_root, crate::modules::fs::to_canon(&target_canon));
+    assert!(model.root_migration_done());
+    assert!(registry.is_authorized(&target_canon));
+
+    // First migration revokes the remote grant for the changed space.
+    revoke_remote_space_grants(&devices, &changed);
+    let inv = devices.inventory();
+    assert_eq!(inv.len(), 1);
+    assert_eq!(inv[0].id, device.id);
+    assert!(!inv[0].space_ids.contains(&space_id));
+
+    // Retarget alias to an outsider, then run boot authorization again.
+    let outsider = tempfile::tempdir().unwrap();
+    let outsider_canon = std::fs::canonicalize(outsider.path()).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(outsider.path(), &alias).unwrap();
+
+    let registry2 = crate::modules::workspace::WorkspaceRegistry::default();
+    let changed2 = authorize_saved_space_roots(&registry2, &mut model);
+    assert!(changed2.is_empty(), "migration must not run again");
+    let root_after = model.spaces().last().unwrap().meta.root.clone().unwrap();
+    assert_eq!(root_after, migrated_root, "retargeted alias must not rewrite root");
+    assert!(registry2.is_authorized(&target_canon));
+    assert!(
+        !registry2.is_authorized(&outsider_canon),
+        "retargeted outsider must not be authorized"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn canonical_root_retargeted_after_migration_is_not_reauthorized() {
+    // After migration marker is set, a stored canonical root whose path now
+    // resolves somewhere else (parent replaced by symlink) must not be
+    // rewritten and must not be authorized.
+    let home = tempfile::tempdir().unwrap();
+    let proj = home.path().join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    let sub = proj.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let root = std::fs::canonicalize(&sub).unwrap();
+    let root_s = crate::modules::fs::to_canon(&root);
+
+    let mut model = session("unused".into()).model;
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "P".into(),
+                root: Some(root_s.clone()),
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    // Mark migration as already done (simulates post-migration boot state).
+    model.mark_root_migration_done();
+
+    // Retarget proj -> private/sub.
+    let private = home.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::create_dir(private.join("sub")).unwrap();
+    std::fs::remove_dir_all(&proj).unwrap();
+    std::os::unix::fs::symlink(&private, &proj).unwrap();
+
+    let registry = crate::modules::workspace::WorkspaceRegistry::default();
+    let changed = authorize_saved_space_roots(&registry, &mut model);
+    assert!(changed.is_empty());
+    let root_after = model.spaces().last().unwrap().meta.root.clone().unwrap();
+    assert_eq!(root_after, root_s, "canonical root must not be rewritten");
+    assert!(
+        !registry.is_authorized(&root),
+        "retargeted canonical root must not be authorized"
+    );
+}
+
+#[test]
+fn local_pane_target_is_cleared_at_boot_and_projects_as_new() {
+    use terax_state::workspace::{HostId, PaneId, PaneStatus, PtyInstanceId, SessionId};
+
+    let mut model = Workspace::new();
+    persistence::boot_workspace(
+        &mut model,
+        BootOptions {
+            explicit_launch_dir: Some("/launch".into()),
+            launch_dir: None,
+            home: None,
+            restored_home: None,
+            default_env: WorkspaceEnv::Local,
+            now: 1.0,
+        },
+    )
+    .unwrap();
+
+    // Simulate a stale local target persisted from a previous run.
+    {
+        let space = &mut model.spaces_mut()[0];
+        let tab = space
+            .tabs
+            .iter_mut()
+            .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+            .unwrap();
+        if let TabKind::Terminal(term) = &mut tab.kind {
+            if let terax_state::workspace::PaneNode::Leaf {
+                pane_id,
+                host_id,
+                session_id,
+                pty_instance,
+                pty_id,
+                ..
+            } = &mut term.tree
+            {
+                *pane_id = Some(PaneId::new("pane_1".to_string()).unwrap());
+                *host_id = Some(HostId::new("local".to_string()).unwrap());
+                *session_id = Some(SessionId::new("sess-1".to_string()).unwrap());
+                *pty_instance = Some(PtyInstanceId::new("local-1".to_string()).unwrap());
+                *pty_id = Some(7);
+            }
+        }
+    }
+
+    clear_local_pane_targets(&mut model);
+
+    let space = &model.spaces()[0];
+    let tab = space
+        .tabs
+        .iter()
+        .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+        .unwrap();
+    if let TabKind::Terminal(term) = &tab.kind {
+        if let terax_state::workspace::PaneNode::Leaf {
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } = &term.tree
+        {
+            assert!(host_id.is_none());
+            assert!(session_id.is_none());
+            assert!(pty_instance.is_none());
+            assert!(pty_id.is_none());
+        }
+    }
+
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(Session {
+        model,
+        stamp: terax_state::workspace::Stamp::new(terax_state::workspace::BootId("test-boot".into())),
+        ..session("unused".into())
+    });
+
+    let (_stamp, projections) = service.pane_snapshot().unwrap();
+    assert_eq!(projections.len(), 1);
+    assert_eq!(projections[0].status, PaneStatus::New);
+    assert!(projections[0].target.is_none());
+}
+
+#[test]
+fn target_recorded_after_boot_stays_available_after_pane_snapshot() {
+    use terax_state::workspace::{HostId, PaneId, PaneStatus, PtyInstanceId, SessionId};
+
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(session("unused".into()));
+
+    service
+        .with_session(|s| {
+            let space = &mut s.model.spaces_mut()[0];
+            let tab = space
+                .tabs
+                .iter_mut()
+                .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+                .unwrap();
+            if let TabKind::Terminal(term) = &mut tab.kind {
+                if let terax_state::workspace::PaneNode::Leaf {
+                    pane_id,
+                    host_id,
+                    session_id,
+                    pty_instance,
+                    pty_id,
+                    ..
+                } = &mut term.tree
+                {
+                    *pane_id = Some(PaneId::new("pane_1".to_string()).unwrap());
+                    *host_id = Some(HostId::new("local".to_string()).unwrap());
+                    *session_id = Some(SessionId::new("sess-1".to_string()).unwrap());
+                    *pty_instance = Some(PtyInstanceId::new("local-1".to_string()).unwrap());
+                    *pty_id = Some(7);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let (_stamp, projections) = service.pane_snapshot().unwrap();
+    assert_eq!(projections.len(), 1);
+    assert_eq!(projections[0].status, PaneStatus::Available);
+    assert!(projections[0].target.is_some());
+}
+
+#[test]
+fn hosted_pane_target_survives_boot_projection() {
+    use terax_state::workspace::{HostId, PaneId, PaneStatus, PtyInstanceId, SessionId};
+
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(session("unused".into()));
+
+    service
+        .with_session(|s| {
+            let space = &mut s.model.spaces_mut()[0];
+            let tab = space
+                .tabs
+                .iter_mut()
+                .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+                .unwrap();
+            if let TabKind::Terminal(term) = &mut tab.kind {
+                if let terax_state::workspace::PaneNode::Leaf {
+                    pane_id,
+                    host_id,
+                    session_id,
+                    pty_instance,
+                    pty_id,
+                    ..
+                } = &mut term.tree
+                {
+                    *pane_id = Some(PaneId::new("pane_1".to_string()).unwrap());
+                    *host_id = Some(HostId::new("hosted-1".to_string()).unwrap());
+                    *session_id = Some(SessionId::new("sess-2".to_string()).unwrap());
+                    *pty_instance = Some(PtyInstanceId::new("hosted-2".to_string()).unwrap());
+                    *pty_id = Some(9);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let (_stamp, projections) = service.pane_snapshot().unwrap();
+    assert_eq!(projections.len(), 1);
+    assert_eq!(projections[0].status, PaneStatus::Available);
+    assert!(projections[0].target.is_some());
+
+    service
+        .with_session(|s| {
+            let space = &s.model.spaces()[0];
+            let tab = space
+                .tabs
+                .iter()
+                .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+                .unwrap();
+            if let TabKind::Terminal(term) = &tab.kind {
+                if let terax_state::workspace::PaneNode::Leaf {
+                    host_id,
+                    session_id,
+                    pty_instance,
+                    pty_id,
+                    ..
+                } = &term.tree
+                {
+                    assert_eq!(host_id.as_ref().unwrap().as_str(), "hosted-1");
+                    assert_eq!(session_id.as_ref().unwrap().as_str(), "sess-2");
+                    assert_eq!(pty_instance.as_ref().unwrap().as_str(), "hosted-2");
+                    assert_eq!(*pty_id, Some(9));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn wsl_space_root_stays_authorized_after_boot() {
+    use terax_state::workspace::WorkspaceEnv;
+
+    let saved = tempfile::tempdir().unwrap();
+    let saved_root = std::fs::canonicalize(saved.path()).unwrap();
+
+    let mut model = session("unused".into()).model;
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Wsl".into(),
+                root: Some(saved_root.to_string_lossy().into_owned()),
+                env: WorkspaceEnv::Wsl {
+                    distro: "Ubuntu".into(),
+                },
+            },
+            2.0,
+        )
+        .unwrap();
+
+    let registry = crate::modules::workspace::WorkspaceRegistry::default();
+    assert!(!registry.is_authorized(&saved_root));
+    authorize_saved_space_roots(&registry, &mut model);
+    assert!(registry.is_authorized(&saved_root));
+    assert!(registry.is_authorized(&saved_root.join("src")));
+}

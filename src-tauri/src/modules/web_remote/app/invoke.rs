@@ -14,6 +14,24 @@ use super::sessions::{
 };
 use crate::modules::web_remote::devices::Caller;
 
+/// Positive allowlist: only the scoped contract table and explicitly
+/// safe read-only UI commands reach the app. Everything else —legacy
+/// fs/workspace/explorer commands, `pty_stream_open`, `pty_view_drop`,
+/// raw generic relay forwarding — is denied by default.
+pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
+    "host_detached",
+    "host_status",
+    "pty_diagnostics",
+    "pty_has_foreground_job",
+    "pty_has_foreground_process",
+    "pty_instance_id",
+    "pty_list_shells",
+    "pty_session_shell",
+    "pty_shell_name",
+    "spaces_load",
+    "spaces_rev",
+];
+
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_CONTROL_BYTES: usize = 8 * 1024 * 1024;
@@ -339,23 +357,6 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
         return super::super::server::access_error_response(e, 0);
     }
 
-    // Positive allowlist: only the scoped contract table and explicitly
-    // safe read-only UI commands reach the app. Everything else —legacy
-    // fs/workspace/explorer commands, `pty_stream_open`, `pty_view_drop`,
-    // raw generic relay forwarding — is denied by default.
-    const RELAY_ALLOWLIST: &[&str] = &[
-        "host_detached",
-        "host_status",
-        "pty_diagnostics",
-        "pty_has_foreground_job",
-        "pty_has_foreground_process",
-        "pty_instance_id",
-        "pty_list_shells",
-        "pty_session_shell",
-        "pty_shell_name",
-        "spaces_load",
-        "spaces_rev",
-    ];
     if !super::scoped::SCOPED_COMMANDS.contains(&cmd.as_str())
         && !RELAY_ALLOWLIST.contains(&cmd.as_str())
     {

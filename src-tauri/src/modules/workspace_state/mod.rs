@@ -971,6 +971,100 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// A saved space root is a user-chosen trusted root: explorers and SCM must
+/// reopen it after a restart without the user re-picking the folder. Remote
+/// (SSH) roots are never local paths, so they stay untrusted.
+///
+/// Legacy roots stored as a symlink alias are migrated once to their canonical
+/// target here, so a later retarget of that alias no longer widens access.
+fn authorize_saved_space_roots(
+    registry: &workspace::WorkspaceRegistry,
+    model: &mut Workspace,
+) -> Vec<String> {
+    // A migration marker in the retained state file makes the one-time alias
+    // migration run exactly once. After that, a root that no longer spells its
+    // canonical form is left untouched and unauthorized, so `trusted_root`
+    // rejects a retargeted alias.
+    let migrated = model.root_migration_done();
+    let remote_preserved: std::collections::HashSet<String> = model
+        .spaces()
+        .iter()
+        .filter(|space| model.is_remote_preserved_space(&space.meta.id, &space.meta.env))
+        .map(|space| space.meta.id.clone())
+        .collect();
+
+    let mut changed = Vec::new();
+    if !migrated {
+        for space in model.spaces_mut() {
+            if remote_preserved.contains(&space.meta.id) {
+                continue;
+            }
+            if !space.meta.env.is_local() {
+                continue;
+            }
+            if let Some(root) = space.meta.root.clone() {
+                if let Ok(canon_path) = std::fs::canonicalize(&root) {
+                    let canon = fs::to_canon(&canon_path);
+                    if canon != root {
+                        changed.push(space.meta.id.clone());
+                    }
+                    space.meta.root = Some(canon);
+                }
+            }
+        }
+    }
+
+    let spaces: Vec<(String, Option<String>, terax_state::workspace::WorkspaceEnv)> = model
+        .spaces()
+        .iter()
+        .map(|space| (space.meta.id.clone(), space.meta.root.clone(), space.meta.env.clone()))
+        .collect();
+    for (id, root, env) in spaces {
+        if remote_preserved.contains(&id) {
+            continue;
+        }
+        let Some(root) = root else { continue };
+        if env.is_ssh() {
+            // SSH roots are server paths, not host paths.
+            continue;
+        }
+        if env.is_local() {
+            // Only authorize a root that still spells its canonical form. A
+            // retargeted alias (or any other non-canonical root) stays
+            // unauthorized and is rejected later by `trusted_root`.
+            let Ok(canon_path) = std::fs::canonicalize(&root) else {
+                continue;
+            };
+            if fs::to_canon(&canon_path) != root {
+                continue;
+            }
+        }
+        // WSL roots are not local canonical host paths, but they are still
+        // trusted space roots and must remain authorized after restart.
+        let _ = registry.authorize(workspace::resolve_path(&root, &workspace::core_env(&env)));
+    }
+
+    model.mark_root_migration_done();
+    changed
+}
+
+/// Revoke remote device grants for the spaces whose root changed during the
+/// one-time alias migration. Devices keep their other grants; only the
+/// affected space IDs are removed.
+pub fn revoke_remote_space_grants(
+    devices: &crate::modules::web_remote::devices::DeviceStore,
+    space_ids: &[String],
+) {
+    for space_id in space_ids {
+        for device in devices.inventory() {
+            let mut ids = device.space_ids.clone();
+            if ids.remove(space_id) {
+                let _ = devices.set_space_ids(&device.id, ids);
+            }
+        }
+    }
+}
+
 fn boot(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
     let mut slot = service.0.session.lock().unwrap();
@@ -1038,8 +1132,16 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         inbox.owner = LaunchOwner::Native;
         inbox.pending = Default::default();
     }
+    // Local shells die with the previous process: drop their durable target
+    // identities so the pane becomes `New` and reopens a fresh shell in the
+    // saved cwd. Hosted targets are preserved (their shell may still live).
+    clear_local_pane_targets(&mut model);
     for (env, cwd) in persistence::restored_cwds(&model) {
         let _ = registry.authorize(workspace::resolve_path(&cwd, &workspace::core_env(&env)));
+    }
+    let changed_space_roots = authorize_saved_space_roots(&registry, &mut model);
+    if let Some(remote) = app.try_state::<crate::modules::web_remote::WebRemoteState>() {
+        revoke_remote_space_grants(&remote.devices(), &changed_space_roots);
     }
     let ids = model
         .spaces()
@@ -1107,6 +1209,21 @@ pub(crate) async fn workspace_command(
             check_base(&s.stamp, &base)?;
             let mut affected = s.model.affected_spaces(&command);
             let create = matches!(command, WorkspaceCommand::CreateSpace { .. });
+            // Store a canonical root for locally-created spaces, so a symlink
+            // alias picked in the UI cannot be retargeted later.
+            let command = match command {
+                WorkspaceCommand::CreateSpace { name, root, env }
+                    if env.is_local() =>
+                {
+                    let root = root.map(|r| {
+                        std::fs::canonicalize(&r)
+                            .map(|p| crate::modules::fs::to_canon(&p))
+                            .unwrap_or(r)
+                    });
+                    WorkspaceCommand::CreateSpace { name, root, env }
+                }
+                other => other,
+            };
             let before = view_bytes(&s.model);
             let result = s
                 .model
@@ -1522,6 +1639,47 @@ fn collect_remote_panes(
     }
 }
 
+fn is_local_host(host_id: &Option<terax_state::workspace::HostId>) -> bool {
+    host_id
+        .as_ref()
+        .map(|host| host.as_str() == "local")
+        .unwrap_or(false)
+}
+
+fn clear_local_pane_targets_in_tree(node: &mut terax_state::workspace::PaneNode) {
+    match node {
+        terax_state::workspace::PaneNode::Leaf {
+            host_id,
+            session_id,
+            pty_instance,
+            pty_id,
+            ..
+        } => {
+            if is_local_host(host_id) {
+                *host_id = None;
+                *session_id = None;
+                *pty_instance = None;
+                *pty_id = None;
+            }
+        }
+        terax_state::workspace::PaneNode::Split { children, .. } => {
+            for child in children {
+                clear_local_pane_targets_in_tree(child);
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_local_pane_targets(model: &mut Workspace) {
+    for space in model.spaces_mut() {
+        for tab in &mut space.tabs {
+            if let TabKind::Terminal(terminal) = &mut tab.kind {
+                clear_local_pane_targets_in_tree(&mut terminal.tree);
+            }
+        }
+    }
+}
+
 fn collect_pane_projections(
     space_id: &str,
     tab_id: TabId,
@@ -1657,3 +1815,4 @@ fn write_target_into(node: &mut terax_state::workspace::PaneNode, target: &Targe
 mod tests;
 
 pub(crate) mod assistant;
+pub(crate) mod remote_spaces;

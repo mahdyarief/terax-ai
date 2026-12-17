@@ -1,3 +1,7 @@
+import { openExternalUrl } from "@/core/external-link";
+import { writeClipboardText } from "@/core/textClipboard";
+import { cn } from "@/core/utils";
+import type { HastNode } from "@/features/markdown/lib/assetPath";
 import { buttonVariants } from "@/ui/button";
 import {
   ArrowRight01Icon,
@@ -5,9 +9,6 @@ import {
   CopyIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
-import { openExternalUrl } from "@/core/external-link";
-import { cn } from "@/core/utils";
-import type { HastNode } from "@/features/markdown/lib/assetPath";
 import { classifyImage, classifyLink } from "./markdownContent";
 import { downloadImage } from "./markdownDownloads";
 import { codeIcon, previewIcon } from "./markdownIcons";
@@ -221,17 +222,9 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   copy.append(codeIcon(CopyIcon, 16));
   const copied = feedback(copy, options.signal);
   copy.addEventListener("click", () => {
-    void (async () => {
-      // Success means a non-empty write actually completed; failures and
-      // empty text never flip the button to its copied state.
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        copied(codeIcon(CheckmarkCircle01Icon, 16));
-      } catch {
-        /* clipboard unavailable: keep the source copy affordance */
-      }
-    })();
+    void writeClipboardText(text)
+      .then(() => copied(codeIcon(CheckmarkCircle01Icon, 16)))
+      .catch(() => {});
   });
 
   if (prompt) {

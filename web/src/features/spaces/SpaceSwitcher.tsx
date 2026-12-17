@@ -15,7 +15,9 @@ import {
   Show,
 } from "solid-js";
 
-const SpaceList = lazy(() => import("./SpaceList"));
+const SpaceList = lazy(() => import("@/features/web-remote/panels"), {
+  export: "SpaceList",
+});
 
 export type SpaceSwitcherProps = {
   open: boolean;

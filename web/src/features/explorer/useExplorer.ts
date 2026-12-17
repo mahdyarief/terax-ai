@@ -5,6 +5,7 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { useStateStreamToken, useTopic } from "@/core/state";
+import { errorMessage } from "@/core/errorMessage";
 import { keyedTopic } from "@/core/keyedTopic";
 import {
   createEffect,
@@ -81,7 +82,7 @@ export function useExplorer(
           setId(rootId);
         })
         .catch((error) => {
-          if (live) setOpeningError(String(error));
+          if (live) setOpeningError(errorMessage(error));
         });
       return () => {
         live = false;

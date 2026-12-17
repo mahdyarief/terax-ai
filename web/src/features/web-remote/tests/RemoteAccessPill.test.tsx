@@ -1,0 +1,170 @@
+// Rows 175-190: native remote-access pill lifecycle + device admin.
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const tauriInvoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }));
+
+import {
+  RemoteAccessPill,
+  type RemoteAccessBridge,
+  type RemoteAccessInfo,
+} from "../RemoteAccessPill";
+
+type Device = {
+  id: string;
+  name: string;
+  lastSeen: number;
+  grant: { input: boolean; tabs: boolean; app: boolean };
+  grantEpoch: number;
+  spaceIds: string[];
+};
+
+const device = (overrides: Partial<Device> = {}): Device => ({
+  id: "dev-1",
+  name: "Phone",
+  lastSeen: 1_700_000_000,
+  grant: { input: true, tabs: true, app: false },
+  grantEpoch: 4,
+  spaceIds: ["a"],
+  ...overrides,
+});
+
+function makeBridge(
+  initial: RemoteAccessInfo = { running: false, viewers: 0, https: false, urls: [] },
+) {
+  const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+  let info = initial;
+  const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    calls.push({ cmd, args });
+    if (cmd === "remote_access_status") return info;
+    if (cmd === "remote_access_start") {
+      info = { running: true, viewers: 0, https: true, urls: ["https://phone"] };
+      return info;
+    }
+    if (cmd === "remote_access_stop") {
+      info = { ...info, running: false, viewers: 0 };
+      return null;
+    }
+    if (cmd === "remote_device_update") return null;
+    if (cmd === "remote_device_revoke") return null;
+    return null;
+  });
+  const unlisten = vi.fn();
+  const bridge: RemoteAccessBridge = {
+    invoke: invoke as RemoteAccessBridge["invoke"],
+    listen: vi.fn(async () => unlisten),
+    openSettings: vi.fn(),
+  };
+  return { bridge, invoke, calls, unlisten };
+}
+
+afterEach(() => {
+  cleanup();
+  tauriInvoke.mockReset();
+});
+
+describe("RemoteAccessPill", () => {
+  it("starts with the port/bind/plain-lan/https arguments and all camelCase keys", async () => {
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => (
+      <RemoteAccessPill
+        bridge={bridge}
+        bind="tailscale"
+        port={8443}
+        allowPlainLan={true}
+        https={true}
+      />
+    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const toggle = await view.findByRole("switch", { name: "Toggle remote access" });
+    fireEvent.change(toggle, { target: { checked: true } });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("remote_access_start", {
+        bind: "tailscale",
+        port: 8443,
+        allowPlainLan: true,
+        https: true,
+      }),
+    );
+    expect(await view.findByText("Remote")).toBeTruthy();
+  });
+
+  it("toggling a grant calls remote_device_update", async () => {
+    tauriInvoke.mockResolvedValue([device()]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const appGrant = await view.findByRole("checkbox", { name: "Phone app" });
+    fireEvent.change(appGrant, { target: { checked: true } });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("remote_device_update", {
+        id: "dev-1",
+        grant: { input: true, tabs: true, app: true },
+      }),
+    );
+  });
+
+  it("assigning a space sends expectedEpoch and the merged space ids", async () => {
+    tauriInvoke.mockResolvedValue([device()]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => (
+      <RemoteAccessPill
+        bridge={bridge}
+        spaces={[
+          { id: "a", name: "Alpha" },
+          { id: "b", name: "Beta" },
+        ]}
+      />
+    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const beta = await view.findByRole("checkbox", { name: "Phone space Beta" });
+    fireEvent.change(beta, { target: { checked: true } });
+    await vi.waitFor(() =>
+      expect(tauriInvoke).toHaveBeenCalledWith("remote_device_set_spaces", {
+        id: "dev-1",
+        expectedEpoch: 4,
+        spaceIds: ["a", "b"],
+      }),
+    );
+  });
+
+  it("opens the popover upward with a scrollable height cap", async () => {
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const dialog = await view.findByRole("dialog", { name: "Remote access" });
+    const classes = dialog.getAttribute("class") ?? "";
+    expect(classes).toContain("bottom-full");
+    expect(classes).not.toContain("top-full");
+    expect(classes).toContain("max-h-[70vh]");
+    expect(classes).toContain("overflow-y-auto");
+  });
+
+  it("stale_epoch refetches devices and shows the retry notice", async () => {
+    tauriInvoke.mockResolvedValueOnce([device()]);
+    tauriInvoke.mockRejectedValueOnce(new Error("stale_epoch"));
+    tauriInvoke.mockResolvedValueOnce([device({ grantEpoch: 5 })]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => (
+      <RemoteAccessPill bridge={bridge} spaces={[{ id: "a", name: "Alpha" }]} />
+    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const alpha = await view.findByRole("checkbox", { name: "Phone space Alpha" });
+    fireEvent.change(alpha, { target: { checked: false } });
+    await vi.waitFor(() => expect(tauriInvoke).toHaveBeenCalledTimes(3));
+    expect(tauriInvoke).toHaveBeenNthCalledWith(1, "remote_devices_inventory");
+    expect(tauriInvoke).toHaveBeenNthCalledWith(2, "remote_device_set_spaces", {
+      id: "dev-1",
+      expectedEpoch: 4,
+      spaceIds: [],
+    });
+    expect(tauriInvoke).toHaveBeenNthCalledWith(3, "remote_devices_inventory");
+    expect(await view.findByText("Device changed, try again")).toBeTruthy();
+  });
+});

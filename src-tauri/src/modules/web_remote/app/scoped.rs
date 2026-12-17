@@ -5,7 +5,7 @@
 //! It never holds locks across await and is cancelled when device or
 //! session scope stops being current.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -16,6 +16,19 @@ use super::super::access::{AccessError, AccessScope};
 
 /// Poll budget for `state_poll` (contract: up to 15 s).
 pub const POLL_WAIT: Duration = Duration::from_secs(15);
+
+/// Bound on one document's explorer roots. Roots survive unsubscribe (so a
+/// remount's `explorer:*` meta is still owned); the first ones opened are
+/// evicted once this many are held.
+pub const MAX_EXPLORER_ROOTS_PER_DOC: usize = 16;
+
+/// One scoped Git repository: `repo_root` is the canonical root of the open
+/// repository, `space_id` the granted space it was opened under.
+#[derive(Clone, Debug)]
+pub struct ScmRepoRec {
+    pub space_id: String,
+    pub repo_root: PathBuf,
+}
 
 #[derive(Clone, Debug)]
 pub struct ExplorerRootRec {
@@ -38,6 +51,10 @@ pub struct RemoteDocument {
     pub focused_tab: Option<u32>,
     pub rev: u64,
     pub explorer_roots: HashMap<String, ExplorerRootRec>,
+    /// Owned scoped Git repositories, keyed by `scm::ScmTopics::repo_id`.
+    pub scm_repos: HashMap<String, ScmRepoRec>,
+    /// Open order of `explorer_roots` (oldest first) for bounded eviction.
+    pub explorer_order: VecDeque<String>,
     /// Full scoped snapshot is owed before the next poll frame batch.
     pub needs_snapshot: bool,
     /// A long poll is currently in flight for this token.
@@ -56,6 +73,8 @@ impl RemoteDocument {
             focused_tab: None,
             rev: 1,
             explorer_roots: HashMap::new(),
+            scm_repos: HashMap::new(),
+            explorer_order: VecDeque::new(),
             needs_snapshot: true,
             poll_in_flight: false,
         }
@@ -75,6 +94,37 @@ impl RemoteDocument {
 
 pub type DocumentMap = Mutex<HashMap<String, RemoteDocument>>;
 
+/// Evicts oldest explorer roots until `explorer_roots` holds at most
+/// `MAX_EXPLORER_ROOTS_PER_DOC`, never touching roots with a live `explorer:*`
+/// or `explorer:*:meta` subscription. Evicted ids are returned so the caller
+/// can release relay demand for them.
+pub fn evict_explorer_roots(
+    doc: &mut RemoteDocument,
+    order: &mut VecDeque<String>,
+) -> Vec<String> {
+    let subscribed: BTreeSet<String> = doc
+        .subscriptions
+        .iter()
+        .filter_map(|t| {
+            t.strip_prefix("explorer:")
+                .map(|rest| rest.strip_suffix(":meta").unwrap_or(rest).to_string())
+        })
+        .collect();
+    let mut evicted = Vec::new();
+    let mut idx = 0;
+    while doc.explorer_roots.len() > MAX_EXPLORER_ROOTS_PER_DOC && idx < order.len() {
+        let id = order[idx].clone();
+        if subscribed.contains(&id) || !doc.explorer_roots.contains_key(&id) {
+            idx += 1;
+            continue;
+        }
+        order.remove(idx);
+        doc.explorer_roots.remove(&id);
+        evicted.push(id);
+    }
+    evicted
+}
+
 pub fn mint_token() -> String {
     super::super::access::mint_document_nonce()
 }
@@ -92,6 +142,10 @@ pub fn legal_topic(topic: &str) -> bool {
         let root = rest.strip_suffix(":meta").unwrap_or(rest);
         return !root.is_empty() && !root.contains('/') && !root.contains(':');
     }
+    if let Some(rest) = topic.strip_prefix("git:") {
+        let repo = rest.strip_suffix(":files").unwrap_or(rest);
+        return !repo.is_empty() && !repo.contains(':') && !repo.contains('/');
+    }
     false
 }
 
@@ -100,11 +154,23 @@ pub fn topic_kind(topic: &str) -> &'static str {
         "workspace"
     } else if topic.starts_with("space:") {
         "space"
+    } else if topic.starts_with("git:") {
+        if topic.ends_with(":files") {
+            "git-files"
+        } else {
+            "git"
+        }
     } else if topic.ends_with(":meta") {
         "explorer-meta"
     } else {
         "explorer"
     }
+}
+
+/// `repoId` carried by a legal `git:<repoId>` or `git:<repoId>:files` topic.
+pub fn git_topic_repo(topic: &str) -> &str {
+    let rest = topic.strip_prefix("git:").unwrap_or("");
+    rest.strip_suffix(":files").unwrap_or(rest)
 }
 
 /// Confines `path` under `root`: absolute paths only, `..` components
@@ -173,6 +239,11 @@ pub const SCOPED_COMMANDS: &[&str] = &[
     "explorer_set_expanded",
     "explorer_refresh",
     "explorer_set_preferences",
+    "sys_resource_snapshot",
+    "fs_read_file_scoped",
+    "scm_open_scoped",
+    "git_diff_scoped",
+    "fs_list_dirs_scoped",
 ];
 
 /// Canonical decimal-string rev for a poll `since` argument.
@@ -242,6 +313,116 @@ mod tests {
         assert!(confine(&root_s, &root, "/etc/passwd").is_err());
         assert!(confine(&root_s, &root, "../escape").is_err());
         assert!(confine(&root_s, &root, "relative").is_err());
+    }
+
+    fn doc() -> RemoteDocument {
+        let scope = AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "sess".into(),
+            document_id: "doc".into(),
+            grant_epoch: 1,
+            space_ids: BTreeSet::new(),
+        };
+        RemoteDocument::new(&scope)
+    }
+
+    fn add_root(doc: &mut RemoteDocument, id: &str) {
+        doc.explorer_order.push_back(id.to_string());
+        doc.explorer_roots.insert(
+            id.to_string(),
+            ExplorerRootRec {
+                space_id: "sp-1".into(),
+                canonical: PathBuf::from("/tmp"),
+                display: "/tmp".into(),
+                env_kind: "local".into(),
+            },
+        );
+    }
+
+    #[test]
+    fn evict_keeps_subscribed_roots() {
+        let mut doc = doc();
+        for i in 0..MAX_EXPLORER_ROOTS_PER_DOC {
+            add_root(&mut doc, &format!("r{i}"));
+        }
+        doc.subscriptions.insert("explorer:r0:meta".into());
+        doc.subscriptions.insert("explorer:r1".into());
+        add_root(&mut doc, "extra");
+        let mut order = std::mem::take(&mut doc.explorer_order);
+        let evicted = evict_explorer_roots(&mut doc, &mut order);
+        doc.explorer_order = order;
+        assert_eq!(evicted, vec!["r2".to_string()]);
+        assert!(doc.explorer_roots.contains_key("r0"));
+        assert!(doc.explorer_roots.contains_key("r1"));
+        assert!(!doc.explorer_roots.contains_key("r2"));
+        assert!(doc.explorer_roots.contains_key("extra"));
+        assert!(doc.explorer_roots.len() <= MAX_EXPLORER_ROOTS_PER_DOC);
+    }
+
+    #[test]
+    fn evict_drops_unsubscribed_oldest_first() {
+        let mut doc = doc();
+        for i in 0..MAX_EXPLORER_ROOTS_PER_DOC {
+            add_root(&mut doc, &format!("r{i}"));
+        }
+        add_root(&mut doc, "n1");
+        add_root(&mut doc, "n2");
+        let mut order = std::mem::take(&mut doc.explorer_order);
+        let evicted = evict_explorer_roots(&mut doc, &mut order);
+        assert_eq!(evicted, vec!["r0".to_string(), "r1".to_string()]);
+        assert_eq!(order.len(), MAX_EXPLORER_ROOTS_PER_DOC);
+    }
+
+    #[test]
+    fn unsubscribe_keeps_the_root_record() {
+        // A remount re-subscribes `explorer:<id>[(:meta)]` without reopening;
+        // unsubscribe only drops the topic, never the owned root.
+        let mut doc = doc();
+        add_root(&mut doc, "7");
+        doc.subscriptions.insert("explorer:7".into());
+        doc.subscriptions.insert("explorer:7:meta".into());
+        doc.subscriptions.remove("explorer:7:meta");
+        assert!(doc.explorer_roots.contains_key("7"));
+        assert!(doc.subscriptions.contains("explorer:7"));
+        doc.subscriptions.remove("explorer:7");
+        assert!(doc.explorer_roots.contains_key("7"), "record survives unsubscribe");
+        doc.subscriptions.insert("explorer:7:meta".into());
+        assert!(legal_topic("explorer:7:meta"));
+    }
+
+    #[test]
+    fn legal_topic_git_forms() {
+        assert!(legal_topic("git:abc123"));
+        assert!(legal_topic("git:abc123:files"));
+        assert!(!legal_topic("git:"));
+        assert!(!legal_topic("git::files"));
+        assert!(!legal_topic("git:a:b"));
+        assert!(!legal_topic("git:a/b"));
+        assert_eq!(topic_kind("git:abc123"), "git");
+        assert_eq!(topic_kind("git:abc123:files"), "git-files");
+        assert_eq!(git_topic_repo("git:abc123:files"), "abc123");
+        assert_eq!(git_topic_repo("git:abc123"), "abc123");
+    }
+
+    #[test]
+    fn no_mutating_git_in_scoped_or_relay() {
+        // P2-A is read-only: no mutating git/scm command may be reachable.
+        let forbidden = [
+            "git_stage",
+            "git_commit",
+            "git_push",
+            "git_checkout_branch",
+            "scm_refresh",
+            "git_list_branches",
+        ];
+        for cmd in forbidden {
+            assert!(!SCOPED_COMMANDS.contains(&cmd), "{cmd} in SCOPED_COMMANDS");
+            assert!(
+                !super::super::invoke::RELAY_ALLOWLIST.contains(&cmd),
+                "{cmd} in RELAY_ALLOWLIST"
+            );
+        }
     }
 
     #[test]

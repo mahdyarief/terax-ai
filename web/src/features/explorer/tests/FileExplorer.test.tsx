@@ -617,3 +617,10 @@ it("requires a fresh Space press to confirm trash", async () => {
   fireEvent.keyDown(confirm, { key: " ", code: "Space" });
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
 });
+
+it("shows the IPC rejection message, not [object Object], when the explorer fails to open", async () => {
+  ipc.explorerOpen.mockRejectedValueOnce({ code: "forbidden", message: "path outside space root" });
+  const view = mount();
+  expect(await view.findByText("path outside space root")).toBeTruthy();
+  expect(view.queryByText("[object Object]")).toBeNull();
+});

@@ -7,17 +7,17 @@ export const FileExplorer = lazy(() =>
   })),
 );
 export const SourceControlPanel = lazy(() =>
-  import("@/features/source-control").then((m) => ({
+  import("@/app/repositoryPanels").then((m) => ({
     default: m.SourceControlPanel,
   })),
 );
 export const GitHistoryPane = lazy(() =>
-  import("@/features/git-history").then((m) => ({
+  import("@/app/repositoryPanels").then((m) => ({
     default: m.GitHistoryPane,
   })),
 );
 export const GitDiffPane = lazy(() =>
-  import("@/features/git-diff").then((m) => ({
+  import("@/app/repositoryPanels").then((m) => ({
     default: m.GitDiffPane,
   })),
 );

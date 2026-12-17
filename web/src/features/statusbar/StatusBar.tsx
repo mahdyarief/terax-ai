@@ -24,10 +24,14 @@ export function StatusBar(props: {
   environment?: WorkspaceEnv | null;
   onWorkspaceChange?: (env: WorkspaceEnv) => void;
   privateActive: boolean;
+  /** Active space id, for scoped remote probes (§3.2). */
+  spaceId?: string | null;
   diagnostics?: Diagnostics;
   lspStatus?: Element;
   agentControls?: Element;
   composerControls?: Element;
+  /** Remote access pill, rendered first in the right cluster (§4.2). */
+  remoteAccess?: Element;
   onOpenAi: () => void;
   aiShortcut?: string;
   /** Row 149: SCM summary for the active space/workspace (from I's wiring). */
@@ -37,47 +41,74 @@ export function StatusBar(props: {
   sshStatus?: SshStatus | null;
   onOpenDevUrl?(url: string): void;
   onError?(error: unknown): void;
+  /** /app/ on a phone: name chip, CPU, branch only (§8.2). */
+  compact?: boolean;
+  /** /app/: branch label only, no branch popover (§7.3). */
+  gitReadOnly?: boolean;
+  spaceName?: string | null;
 }) {
   return (
-    <footer class="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
+    <footer
+      class={`flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]${props.compact ? " overflow-hidden" : ""}`}
+    >
       <div class="flex min-w-0 flex-1 items-center gap-2">
-        {IS_WINDOWS && (
-          <Show when={props.onWorkspaceChange}>
-            {(onSelect) => (
-              <WorkspaceEnvSelector
-                environment={props.environment}
-                onSelect={(env) => onSelect()(env)}
-              />
-            )}
-          </Show>
-        )}
-        <CwdBreadcrumb
-          cwd={props.cwd}
-          filePath={props.filePath}
-          home={props.home}
-          showHidden={props.showHidden}
-          environment={props.environment}
-          onCd={props.onCd}
-        />
-        <Show when={props.scmSummary}>
-          {(summary) => (
-            <GitBranchPill summary={summary()} workspace={props.environment} onError={props.onError} />
+        <Show when={!props.compact && IS_WINDOWS && props.onWorkspaceChange}>
+          {(onSelect) => (
+            <WorkspaceEnvSelector
+              environment={props.environment}
+              onSelect={(env) => onSelect()(env)}
+            />
           )}
         </Show>
-        <ResourceUsagePill folder={props.cwd} environment={props.environment} />
-        <DevServersPill devServers={props.devServers} onOpenUrl={props.onOpenDevUrl} onError={props.onError} />
-        <SshStatusPill status={props.sshStatus} onError={props.onError} />
-        {props.lspStatus}
-        <Show when={props.diagnostics}>
-          {(counts) => <DiagnosticsBadge counts={counts()} />}
+        <Show when={props.compact}>
+          <span class="min-w-0 max-w-12 shrink-0 truncate font-medium" title={props.spaceName ?? undefined}>
+            {props.spaceName ?? ""}
+          </span>
         </Show>
-        <Show when={props.privateActive}>
-          <Loading>
-            <PrivateBadge />
-          </Loading>
+        <Show when={!props.compact}>
+          <div class="min-w-0 shrink">
+            <CwdBreadcrumb
+              cwd={props.cwd}
+              filePath={props.filePath}
+              home={props.home}
+              showHidden={props.showHidden}
+              environment={props.environment}
+              onCd={props.onCd}
+            />
+          </div>
+        </Show>
+        <Show when={props.scmSummary}>
+          {(summary) => (
+            <GitBranchPill
+              summary={summary()}
+              workspace={props.environment}
+              onError={props.onError}
+              readOnly={props.gitReadOnly}
+            />
+          )}
+        </Show>
+        <ResourceUsagePill
+          folder={props.cwd}
+          environment={props.environment}
+          spaceId={props.spaceId}
+          compact={props.compact}
+        />
+        <Show when={!props.compact}>
+          <DevServersPill devServers={props.devServers} onOpenUrl={props.onOpenDevUrl} onError={props.onError} />
+          <SshStatusPill status={props.sshStatus} onError={props.onError} />
+          {props.lspStatus}
+          <Show when={props.diagnostics}>
+            {(counts) => <DiagnosticsBadge counts={counts()} />}
+          </Show>
+          <Show when={props.privateActive}>
+            <Loading>
+              <PrivateBadge />
+            </Loading>
+          </Show>
         </Show>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
+        {props.remoteAccess}
         {props.agentControls}
         {props.composerControls ?? (
           <button

@@ -41,6 +41,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "remote_access_stop"
         | "remote_device_update"
         | "remote_device_revoke"
+        | "remote_devices_inventory"
+        | "remote_device_set_spaces"
         | "remote_report_ports"
         | "remote_relay_push" => Some(CommandClass::Native),
 
@@ -181,7 +183,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // SolidAccess::app_invoke, never to the generic relay.
         "state_stream_open" | "state_subscribe" | "state_unsubscribe" | "state_poll"
         | "explorer_open" | "explorer_set_expanded" | "explorer_refresh"
-        | "explorer_set_preferences" => Some(CommandClass::Read),
+        | "explorer_set_preferences" | "fs_read_file_scoped"
+        | "sys_resource_snapshot" | "scm_open_scoped" | "git_diff_scoped"
+        | "fs_list_dirs_scoped" => Some(CommandClass::Read),
         "workspace_command" => Some(CommandClass::Control),
 
         // Workspace
@@ -436,6 +440,8 @@ mod tests {
             "remote_access_stop",
             "remote_device_update",
             "remote_device_revoke",
+            "remote_devices_inventory",
+            "remote_device_set_spaces",
             "remote_report_ports",
         ] {
             assert_eq!(class(cmd), Some(CommandClass::Native), "{cmd}");
@@ -486,6 +492,34 @@ mod tests {
         assert!(!allowed("sys_resource_usage", true, Transport::PlainRemote));
         assert!(!allowed("sys_resource_usage", true, Transport::Https));
         assert!(!allowed("sys_resource_usage", true, Transport::Loopback));
+    }
+
+    #[test]
+    fn workspace_pick_folder_is_native_and_registered() {
+        // Native folder picker: desktop only, and reachable through the raw
+        // handler (never the relay).
+        assert_eq!(class("workspace_pick_folder"), Some(CommandClass::Native));
+        assert!(!allowed("workspace_pick_folder", true, Transport::Loopback));
+        let lib_rs = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src").join("lib.rs"),
+        )
+        .unwrap();
+        assert!(lib_rs.contains("modules::workspace::workspace_pick_folder"));
+        assert!(lib_rs.contains("\"workspace_pick_folder\" =>"));
+    }
+
+    #[test]
+    fn policy_sys_star_still_native() {
+        // Raw `sys_*` stays desktop-only; the scoped command is a separate
+        // Read candidate on the positive allowlist.
+        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Native));
+        assert_eq!(class("sys_resource_snapshot"), Some(CommandClass::Read));
+        assert!(allowed("sys_resource_snapshot", true, Transport::PlainRemote));
+        assert!(!allowed("sys_resource_snapshot", false, Transport::PlainRemote));
+        assert_eq!(class("fs_read_file_scoped"), Some(CommandClass::Read));
+        assert!(allowed("fs_read_file_scoped", true, Transport::Https));
+        assert_eq!(class("fs_write_file"), Some(CommandClass::Control));
+        assert!(!allowed("fs_write_file", false, Transport::Https));
     }
 
     #[test]

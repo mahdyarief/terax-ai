@@ -73,6 +73,27 @@ it("restores persisted view, collapse and width; saves only user width changes",
   expect(localStorage.getItem("terax.sidebar.width")).toBe("480");
 });
 
+it("normalizes a stale stored view (panels/problems) to explorer", async () => {
+  for (const stale of ["panels", "problems", "other"]) {
+    localStorage.setItem("terax.sidebar.view", stale);
+    let controller!: ReturnType<typeof createSidebar>;
+    const ui = render(() => {
+      controller = createSidebar();
+      return (
+        <Sidebar
+          controller={controller}
+          renderView={(view) => <div data-testid="view">{view}</div>}
+        >
+          <div>Workspace</div>
+        </Sidebar>
+      );
+    });
+    flush();
+    expect(ui.getByTestId("view").textContent).toBe("explorer");
+    cleanup();
+  }
+});
+
 it("reveals Files and restores the preceding focus on repeated explorer focus", async () => {
   localStorage.setItem("terax.sidebar.collapsed", "1");
   localStorage.setItem("terax.sidebar.view", "source-control");

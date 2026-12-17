@@ -81,7 +81,7 @@ const root = document.getElementById("root");
 if (root) {
   void start(root)
     .catch((error: unknown) => {
-      root.textContent = `Could not open workspace. ${String(error)}`;
+      root.textContent = `Could not open workspace. ${(error as { message?: unknown })?.message ?? String(error)}`;
     })
     .finally(() => {
       if (!isTauri() || globalThis.__TERAX_REMOTE__) return;

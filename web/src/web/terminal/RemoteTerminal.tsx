@@ -84,6 +84,8 @@ export function RemoteTerminal(props: {
   ptyId: number;
   blocks?: boolean;
   typing?: boolean;
+  /** Show the mobile key bar; defaults to `typing` (§8.2). */
+  typingBar?: boolean;
   canResize?: boolean;
   documentNonce?: string;
   /** App pages bind their session on HTTP and SSE; the monitor omits it. */
@@ -643,7 +645,7 @@ export function RemoteTerminal(props: {
         </div>
       </Show>
 
-      <Show when={props.typing}>
+      <Show when={props.typingBar ?? props.typing}>
         <TypingBar
           onKey={sendKey}
           onChar={sendChar}
@@ -712,6 +714,7 @@ export function RemoteTerminalView(props: {
   scopedTabs?: ScopedTabs;
   context: RemoteContext | null;
   grant: RemoteContext["grant"];
+  typingBar?: boolean;
 }) {
   const liveTab = createMemo<RemoteTab | undefined>(() => {
     const current = props.tab();
@@ -762,6 +765,7 @@ export function RemoteTerminalView(props: {
                 ptyId={id}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
+                typingBar={props.typingBar}
                 canResize={props.grant.input}
                 documentNonce={props.context?.documentNonce ?? ""}
                 session={props.context?.session.id}

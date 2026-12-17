@@ -5,6 +5,10 @@ import type {
   TabEdge,
 } from "@/core/commands";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
+import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
+import { pathBasename } from "@/core/pathParent";
+import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
 import { InlineRename } from "@/ui/InlineRename";
 import { type TabAgents, TabIcon, tabLabel } from "@/features/tabs";
@@ -16,6 +20,7 @@ import {
   ArrowRight01Icon,
   Cancel01Icon,
   Delete02Icon,
+  Folder01Icon,
   PencilEdit02Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
@@ -122,8 +127,39 @@ export default function SpaceList(props: {
     state.onOpenChange(false);
   }
 
+  function addSpace(root: string) {
+    const action = workspaceAction({
+      kind: "createSpace",
+      name: remote
+        ? `Space ${state.spaces.length + 1}`
+        : pathBasename(root, IS_WINDOWS) || `Space ${state.spaces.length + 1}`,
+      root,
+      env: { kind: "local" },
+    }) as Promise<unknown>;
+    if (remote)
+      void action.then((result) => {
+        const id = (result as { spaceId?: string } | null)?.spaceId;
+        if (!id) return;
+        try {
+          sessionStorage.setItem("terax.remote.switchTo", id);
+        } catch {}
+        window.location.reload();
+      });
+  }
   function createSpace() {
-    if (remote) return;
+    if (remote) {
+      const id = state.activeId;
+      if (!id) return;
+      const start = state.spaces.find((s) => s.id === id)?.root;
+      if (!start) return;
+      close();
+      void pickRemoteFolder(id, start)
+        .then((picked) => {
+          if (picked) addSpace(picked);
+        })
+        .catch(() => {});
+      return;
+    }
     const space = state.spaces.find((entry) => entry.id === state.activeId);
     if (!space) return;
     const active = state.activeView?.tabs.find(
@@ -139,6 +175,17 @@ export default function SpaceList(props: {
       env: space.env,
     });
   }
+  function openFolder() {
+    if (remote) return;
+    // Close the spaces popover before the native folder picker opens so it
+    // cannot stay in front of the picker on narrow screens.
+    close();
+    void workspacePickFolder(state.root ?? null)
+      .then((picked) => {
+        if (picked) addSpace(picked);
+      })
+      .catch(() => {});
+  }
   function setActive(id: string) {
     void workspaceAction({ kind: "switchSpace", spaceId: id });
     close();
@@ -150,6 +197,8 @@ export default function SpaceList(props: {
 
   function start(event: PointerEvent, source: Source) {
     if (event.button !== 0 || drag) return;
+    // Tab moves use server commands /app/ refuses; tabs stay native-only.
+    if (source.kind === "tab" && remote) return;
     drag = {
       source,
       pointer: event.pointerId,
@@ -204,12 +253,7 @@ export default function SpaceList(props: {
     setOverlay(undefined);
     if (event.type !== "pointerup") return;
     if (!active) {
-      activate?.();
-      return;
-    }
-    // Remote: drag-reorder is disabled, so a pointer-up that crossed the
-    // drag threshold still counts as a click on the pressed row.
-    if (remote) {
+      // Remote tabs cannot drag (no remote moveTab); a press just activates.
       activate?.();
       return;
     }
@@ -222,6 +266,8 @@ export default function SpaceList(props: {
         return;
       result.splice(index + (target.edge === "after" ? 1 : 0), 0, source.id);
       if (result.some((id, index) => id !== state.spaces[index]?.id))
+        // Remote lists only granted spaces, which is exactly what the server
+        // requires: orderedIds == granted space ids.
         void workspaceAction({ kind: "reorderSpaces", orderedIds: result });
     } else if (source.kind === "tab" && target?.kind === "tab") {
       void workspaceAction({
@@ -366,31 +412,36 @@ export default function SpaceList(props: {
                             <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50 group-focus-within:hidden group-hover:hidden">
                               {tabs().length}
                             </span>
-                            <Show when={!remote}>
+                            <Show when={true}>
                               <div class="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
-                                <RowAction
-                                  icon={PencilEdit02Icon}
-                                  label="Rename space"
-                                  onClick={() => setEditing(id)}
-                                />
-                                <RowAction
-                                  icon={PlusSignIcon}
-                                  label="New tab"
-                                  onClick={() =>
-                                    void workspaceAction({
-                                      kind: "openTab",
-                                      spaceId: id,
-                                      activate: false,
-                                      tab: {
-                                        kind: "terminal",
-                                        cwd: space().root,
-                                        blocks: false,
-                                        private: false,
-                                      },
-                                    })
-                                  }
-                                />
-                                <Show when={state.spaces.length > 1}>
+                                <Show when={true}>
+                                  <RowAction
+                                    icon={PencilEdit02Icon}
+                                    label="Rename space"
+                                    onClick={() => setEditing(id)}
+                                  />
+                                </Show>
+                                {/* openTab is refused by the server in /app/. */}
+                                <Show when={!remote}>
+                                  <RowAction
+                                    icon={PlusSignIcon}
+                                    label="New tab"
+                                    onClick={() =>
+                                      void workspaceAction({
+                                        kind: "openTab",
+                                        spaceId: id,
+                                        activate: false,
+                                        tab: {
+                                          kind: "terminal",
+                                          cwd: space().root,
+                                          blocks: false,
+                                          private: false,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Show>
+                                <Show when={!remote && state.spaces.length > 1}>
                                   <RowAction
                                     icon={Delete02Icon}
                                     label="Delete space"
@@ -459,6 +510,18 @@ export default function SpaceList(props: {
             <div class="mt-1.5 border-t border-border/60 pt-1.5">
               <button
                 type="button"
+                onClick={openFolder}
+                class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+              >
+                <Icon icon={Folder01Icon} size={14} strokeWidth={1.75} />
+                <span>Open folder…</span>
+              </button>
+            </div>
+          </Show>
+          <Show when={true}>
+            <div class="mt-1.5 border-t border-border/60 pt-1.5">
+              <button
+                type="button"
                 onClick={createSpace}
                 class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
               >
@@ -466,6 +529,11 @@ export default function SpaceList(props: {
                 <span>New space</span>
               </button>
             </div>
+          </Show>
+          <Show when={remote}>
+            <p class="mt-1 px-2 text-[10.5px] text-muted-foreground/60">
+              Deleting spaces is desktop-only
+            </p>
           </Show>
         </div>
       </Panel>

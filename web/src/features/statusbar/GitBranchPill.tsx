@@ -17,6 +17,8 @@ export function GitBranchPill(props: {
   summary?: ScmSummary_Serialize | null;
   workspace?: WorkspaceEnv | null;
   onError?(error: unknown): void;
+  /** Remote /app/: label only, no popover and no branch commands (§7.3). */
+  readOnly?: boolean;
 }) {
   const view = createMemo(() => {
     const s = props.summary;
@@ -54,10 +56,46 @@ export function GitBranchPill(props: {
     return f ? list.filter((b) => b.name.toLowerCase().includes(f)) : list;
   });
   const createName = createMemo(() => newBranchName(filter(), branches() ?? []));
+  const label = (v: NonNullable<ReturnType<typeof gitBranchView>>) => (
+    <>
+      <Icon icon={GitBranchIcon} size={12} />
+      <span class="max-w-28 truncate font-medium">{v.label}</span>
+      <Show when={v.changed === null}>
+        <span class="text-[10px]">…</span>
+      </Show>
+      <Show when={(v.changed ?? 0) > 0}>
+        <span aria-label="dirty">*</span>
+      </Show>
+      <Show when={v.ahead === null || v.behind === null}>
+        <span class="text-[10px] opacity-70">sync ?</span>
+      </Show>
+      <Show when={v.ahead !== null && (v.ahead ?? 0) > 0}>
+        <span class="flex items-center text-[10px]"><Icon icon={ArrowUp01Icon} size={9} />{v.ahead}</span>
+      </Show>
+      <Show when={v.behind !== null && (v.behind ?? 0) > 0}>
+        <span class="flex items-center text-[10px]"><Icon icon={ArrowDown01Icon} size={9} />{v.behind}</span>
+      </Show>
+      <Show when={v.detached}>
+        <span class="rounded bg-muted px-1 text-[9px] uppercase">detached</span>
+      </Show>
+    </>
+  );
 
   return (
     <Show when={view()} fallback={null}>
       {(v) => (
+        <Show
+          when={!props.readOnly}
+          fallback={
+            <span
+              aria-label="Git branch"
+              title={gitBranchTitle(v())}
+              class="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground"
+            >
+              {label(v())}
+            </span>
+          }
+        >
         <DropdownMenu
           class="w-64" side="top"
           align="start"
@@ -72,26 +110,7 @@ export function GitBranchPill(props: {
               onClick={toggle} onKeyDown={onKeyDown}
               class="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              <Icon icon={GitBranchIcon} size={12} />
-              <span class="max-w-28 truncate font-medium">{v().label}</span>
-              <Show when={v().changed === null}>
-                <span class="text-[10px]">…</span>
-              </Show>
-              <Show when={(v().changed ?? 0) > 0}>
-                <span aria-label="dirty">*</span>
-              </Show>
-              <Show when={v().ahead === null || v().behind === null}>
-                <span class="text-[10px] opacity-70">sync ?</span>
-              </Show>
-              <Show when={v().ahead !== null && (v().ahead ?? 0) > 0}>
-                <span class="flex items-center text-[10px]"><Icon icon={ArrowUp01Icon} size={9} />{v().ahead}</span>
-              </Show>
-              <Show when={v().behind !== null && (v().behind ?? 0) > 0}>
-                <span class="flex items-center text-[10px]"><Icon icon={ArrowDown01Icon} size={9} />{v().behind}</span>
-              </Show>
-              <Show when={v().detached}>
-                <span class="rounded bg-muted px-1 text-[9px] uppercase">detached</span>
-              </Show>
+              {label(v())}
             </button>
           )}
         >
@@ -141,6 +160,7 @@ export function GitBranchPill(props: {
             </>
           )}
         </DropdownMenu>
+        </Show>
       )}
     </Show>
   );

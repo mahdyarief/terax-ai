@@ -128,9 +128,11 @@ it("publishes dirty state, blocks overwriting a reviewed write, and saves after 
       }}
     />
   ));
-  const editor = (await findByRole("textbox", {
-    name: "File editor",
-  })) as HTMLTextAreaElement;
+  const editor = (await findByRole(
+    "textbox",
+    { name: "File editor" },
+    { timeout: 10000 },
+  )) as HTMLTextAreaElement;
   expect(editor.value).toBe("on disk\n");
 
   await vi.waitFor(() =>

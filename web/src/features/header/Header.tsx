@@ -13,12 +13,12 @@ import {
   SidebarLeftIcon,
 } from "@hugeicons/core-free-icons";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
-import { type Accessor, createSignal, type Element, onSettled } from "solid-js";
+import { type Accessor, createSignal, type Element, onSettled, Show } from "solid-js";
 
 type Props = {
   onToggleSidebar: () => void;
-  onOpenCommandPalette: () => void;
-  onOpenSettings: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenSettings?: () => void;
   onActivateAgent: (tabId: number, leafId: number) => void;
   onActivateLocalAgent: () => void;
   agents?: AgentsSummary;
@@ -71,16 +71,20 @@ export function Header(props: Props) {
         >
           <Icon icon={SidebarLeftIcon} size={18} strokeWidth={1.75} />
         </Button>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          onClick={() => props.onOpenCommandPalette()}
-          title="Command palette"
-          aria-label="Command palette"
-          class="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <Icon icon={CommandIcon} size={14} strokeWidth={1.75} />
-        </Button>
+        <Show when={props.onOpenCommandPalette}>
+          {(open) => (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => open()()}
+              title="Command palette"
+              aria-label="Command palette"
+              class="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <Icon icon={CommandIcon} size={14} strokeWidth={1.75} />
+            </Button>
+          )}
+        </Show>
         {!IS_MAC && notifications()}
       </div>
 
@@ -106,16 +110,20 @@ export function Header(props: Props) {
         registerFocus={props.registerSearchFocus}
       />
       {IS_MAC && notifications()}
-      <Button
-        variant="ghost"
-        size="icon"
-        class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        onClick={() => props.onOpenSettings()}
-        title="Settings"
-        aria-label="Settings"
-      >
-        <Icon icon={Settings01Icon} size={15} strokeWidth={1.75} />
-      </Button>
+      <Show when={props.onOpenSettings}>
+        {(open) => (
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => open()()}
+            title="Settings"
+            aria-label="Settings"
+          >
+            <Icon icon={Settings01Icon} size={15} strokeWidth={1.75} />
+          </Button>
+        )}
+      </Show>
       {USE_CUSTOM_WINDOW_CONTROLS && (
         <>
           <span class="ml-1 h-5 w-px shrink-0 bg-border/60" />

@@ -87,3 +87,28 @@ it("queries WSL distros on demand and routes workspace selection through the sup
     distro: "Debian",
   });
 });
+
+it("compact hides the breadcrumb and dev servers but keeps the resource pill", async () => {
+  native.listSubdirs.mockResolvedValue([]);
+  const view = render(() => (
+    <StatusBar
+      cwd="/home/dev/project"
+      home="/home/dev"
+      privateActive
+      compact
+      spaceName="Mobile app"
+      onCd={vi.fn()}
+      onOpenAi={vi.fn()}
+      devServers={[{ port: 3000, url: "http://localhost:3000", host: null }]}
+      environment={{ kind: "wsl", distro: "Debian" }}
+      onWorkspaceChange={vi.fn()}
+      diagnostics={{ errors: 1, warnings: 0 }}
+    />
+  ));
+  expect(view.getByText("Mobile app")).toBeDefined();
+  expect(view.queryByRole("button", { name: "project" })).toBeNull();
+  expect(view.queryByRole("button", { name: /Dev servers/ })).toBeNull();
+  expect(view.queryByRole("button", { name: "Workspace environment" })).toBeNull();
+  expect(view.queryByText("Private: hidden from AI")).toBeNull();
+  expect(await view.findByRole("button", { name: "Host resources" })).toBeDefined();
+});

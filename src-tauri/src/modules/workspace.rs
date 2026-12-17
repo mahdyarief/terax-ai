@@ -536,7 +536,10 @@ pub async fn workspace_pick_folder(
             }
         }
         let selected = dialog.pick_folder();
-        Ok(selected.map(|p| crate::modules::fs::to_canon(&p)))
+        Ok(selected.map(|p| {
+            let canonical = std::fs::canonicalize(&p).unwrap_or(p);
+            crate::modules::fs::to_canon(&canonical)
+        }))
     })
     .await
 }

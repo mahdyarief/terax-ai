@@ -1,0 +1,252 @@
+//! Scoped space management for a paired browser (`workspace_command`
+//! `renameSpace` / `reorderSpaces` / `createSpace`). Modelled on
+//! `remote_open_tab`: validate under the grant, apply, publish, autosave.
+
+use std::collections::BTreeSet;
+
+use tauri::{AppHandle, Manager as _};
+use terax_state::workspace::{Stamp, WorkspaceCommand, WorkspaceEnv, WorkspaceError};
+
+use super::{now, view_bytes, Session, WorkspaceService};
+use crate::modules::state_stream::StateStream;
+use crate::modules::web_remote::access::{AccessError, AccessScope};
+use crate::modules::web_remote::WebRemoteState;
+
+/// `1..=64` chars after trim, no control characters.
+pub(crate) fn remote_name(name: &str) -> Result<String, AccessError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
+        return Err(AccessError::invalid_request("invalid space name"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Full order from the granted subset: ungranted ids keep their slot,
+/// granted slots take the next requested id. `requested` must be exactly
+/// {granted ∩ live}, without duplicates.
+pub(crate) fn reorder_full(
+    live: &[String],
+    granted: &BTreeSet<String>,
+    requested: &[String],
+) -> Result<Vec<String>, AccessError> {
+    let granted_live: BTreeSet<&str> = live
+        .iter()
+        .map(String::as_str)
+        .filter(|id| granted.contains(*id))
+        .collect();
+    let requested_set: BTreeSet<&str> = requested.iter().map(String::as_str).collect();
+    if requested_set.len() != requested.len() || requested_set != granted_live {
+        return Err(AccessError::invalid_request(
+            "orderedIds must list exactly the granted spaces",
+        ));
+    }
+    let mut next = requested.iter();
+    Ok(live
+        .iter()
+        .map(|id| {
+            if granted.contains(id) {
+                next.next().cloned().unwrap_or_else(|| id.clone())
+            } else {
+                id.clone()
+            }
+        })
+        .collect())
+}
+
+fn apply_error(error: WorkspaceError) -> AccessError {
+    match error {
+        WorkspaceError::UnknownSpace | WorkspaceError::UnknownTab => {
+            AccessError::not_found("No such space.")
+        }
+        other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
+    }
+}
+
+impl WorkspaceService {
+    pub(crate) fn remote_rename_space(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: &str,
+        name: &str,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let name = remote_name(name)?;
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(
+                    WorkspaceCommand::RenameSpace {
+                        space_id: space_id.to_string(),
+                        name,
+                    },
+                    now(),
+                )
+                .map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn remote_reorder_spaces(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        ordered_ids: &[String],
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let live: Vec<String> = session
+                .model
+                .spaces()
+                .iter()
+                .map(|space| space.meta.id.clone())
+                .collect();
+            let full = reorder_full(&live, &scope.space_ids, ordered_ids)?;
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(
+                    WorkspaceCommand::ReorderSpaces {
+                        ordered_ids: full.clone(),
+                    },
+                    now(),
+                )
+                .map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &full, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
+
+    /// Applies `CreateSpace` at a root the caller has already confined under a
+    /// granted space, then adds the new space to the device's grants (CAS on
+    /// the caller's epoch; a success deliberately retires that scope).
+    pub(crate) fn remote_create_space(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        name: &str,
+        root: &str,
+        expected_stamp: &Stamp,
+    ) -> Result<(String, u64), AccessError> {
+        let name = remote_name(name)?;
+        let service = self.clone();
+        let space_id = self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let before_ids: BTreeSet<String> = session
+                .model
+                .spaces()
+                .iter()
+                .map(|space| space.meta.id.clone())
+                .collect();
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(
+                    WorkspaceCommand::CreateSpace {
+                        name,
+                        root: Some(root.to_string()),
+                        env: WorkspaceEnv::Local,
+                    },
+                    now(),
+                )
+                .map_err(apply_error)?;
+            let new_id = session
+                .model
+                .spaces()
+                .iter()
+                .map(|space| space.meta.id.clone())
+                .find(|id| !before_ids.contains(id))
+                .ok_or_else(|| AccessError::new("workspace_unavailable", "Space was not created"))?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[new_id.clone()], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(new_id)
+        })?;
+        let mut spaces = scope.space_ids.clone();
+        spaces.insert(space_id.clone());
+        let assignment = app
+            .state::<WebRemoteState>()
+            .devices()
+            .assign_checked(&scope.device_id, scope.grant_epoch, spaces)
+            .map_err(|error| {
+                if error.starts_with("stale_epoch") {
+                    AccessError::grant_changed()
+                } else {
+                    AccessError::new("workspace_unavailable", &error)
+                }
+            })?;
+        log::info!(
+            "remote createSpace device={} space={}",
+            scope.device_id,
+            space_id
+        );
+        Ok((space_id, assignment.grant_epoch))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn reorder_must_list_exactly_granted() {
+        let live = ids(&["a", "b", "c", "d"]);
+        let granted: BTreeSet<String> = ids(&["a", "c"]).into_iter().collect();
+        // Missing one granted, extra ungranted, duplicate -> all invalid.
+        let err = reorder_full(&live, &granted, &ids(&["a"])).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        let err = reorder_full(&live, &granted, &ids(&["a", "b", "c"])).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        let err = reorder_full(&live, &granted, &ids(&["a", "a"])).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+    }
+
+    #[test]
+    fn reorder_keeps_ungranted_slots() {
+        let live = ids(&["a", "b", "c", "d"]);
+        let granted: BTreeSet<String> = ids(&["a", "c"]).into_iter().collect();
+        let full = reorder_full(&live, &granted, &ids(&["c", "a"])).unwrap();
+        assert_eq!(full, ids(&["c", "b", "a", "d"]));
+    }
+
+    #[test]
+    fn remote_name_trims_and_rejects_bad_names() {
+        assert_eq!(remote_name("  Space 1 ").unwrap(), "Space 1");
+        for bad in ["", "   ", &"x".repeat(65), "bad\nname"] {
+            assert_eq!(remote_name(bad).unwrap_err().code, "invalid_request");
+        }
+        assert_eq!(remote_name(&"x".repeat(64)).unwrap().len(), 64);
+    }
+}

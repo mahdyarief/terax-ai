@@ -38,7 +38,17 @@ export const remoteStateTransport: StateTransport = {
     return token;
   },
   async subscribe(topic, token) {
-    await call("state_subscribe", { topic, token });
+    try {
+      await call("state_subscribe", { topic, token });
+    } catch (error) {
+      if (
+        topic.startsWith("explorer:") &&
+        error instanceof AccessDenied &&
+        error.code === "not_found"
+      )
+        throw new InvalidTopic();
+      throw error;
+    }
   },
   async unsubscribe(topic, token) {
     await call("state_unsubscribe", { topic, token });
