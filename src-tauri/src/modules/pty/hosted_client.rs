@@ -7,6 +7,7 @@
 //! explicit stop (`reap`) closes it.
 
 use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,6 +41,7 @@ static SAID: AtomicBool = AtomicBool::new(false);
 /// Called from `setup`: discovery, start and attach need the app.
 pub fn remember(app: &AppHandle) {
     let _ = APP.set(app.clone());
+    start_host_hook_follower(app.clone());
 }
 
 fn config() -> Result<&'static Config, String> {
@@ -391,4 +393,103 @@ pub(crate) fn detach_all(state: &PtyState) {
             let _ = ws.pty_detach(wire);
         }
     }
+}
+
+/// Follows the terminal host's control socket so hook events from hosted
+/// shells are displayed in the running app, mirroring the in-process path.
+static HOST_HOOK_FOLLOWER_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn start_host_hook_follower(app: AppHandle) {
+    if HOST_HOOK_FOLLOWER_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("terax-hosted-hook-follower".into())
+        .spawn(move || loop {
+            if let Err(error) = follow_host_hooks(&app) {
+                log::debug!("hosted hook follower: {error}");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        });
+}
+
+#[cfg(unix)]
+fn follow_host_hooks(app: &AppHandle) -> Result<(), String> {
+    use serde_json::Value;
+    use std::os::unix::net::UnixStream;
+
+    let config = config()?;
+    let descriptor_path = config.spec.socket.with_file_name("control.json");
+    let bytes = std::fs::read(&descriptor_path)
+        .map_err(|error| format!("read host control descriptor: {error}"))?;
+    let body: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("parse host control descriptor: {error}"))?;
+    let host_token = body
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or("host control descriptor has no token")?;
+    let control_socket = config.spec.socket.with_file_name("control.sock");
+
+    let stream = UnixStream::connect(&control_socket)
+        .map_err(|error| format!("connect host control socket: {error}"))?;
+    let mut writer = stream
+        .try_clone()
+        .map_err(|error| format!("clone host control stream: {error}"))?;
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": "follow",
+        "token": host_token,
+        "method": "follow",
+    });
+    writeln!(writer, "{}", request).map_err(|error| format!("write follow request: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("flush follow request: {error}"))?;
+
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|error| format!("clone host control reader: {error}"))?,
+    );
+    let mut first = String::new();
+    reader
+        .read_line(&mut first)
+        .map_err(|error| format!("read follow reply: {error}"))?;
+    let reply: Value = serde_json::from_str(&first)
+        .map_err(|error| format!("parse follow reply: {error}"))?;
+    if reply.get("ok") != Some(&serde_json::Value::Bool(true)) {
+        return Err("host control refused the follower".to_string());
+    }
+
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err("host control follower reached end of stream".to_string()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                let Some(wire) = value.get("pty").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let Some(event) = value.get("event").cloned() else {
+                    continue;
+                };
+                let Ok(app_id) = super::hosted_ids::app_id(wire) else {
+                    continue;
+                };
+                crate::modules::agent_events::handle_hosted(app, app_id, event);
+            }
+            Err(error) => return Err(format!("read hosted hook event: {error}")),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn follow_host_hooks(_app: &AppHandle) -> Result<(), String> {
+    Err("hosted hook follower needs a Unix socket".to_string())
 }
