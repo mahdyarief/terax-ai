@@ -4,20 +4,26 @@ import type {
   Tab_Serialize,
   TabEdge,
 } from "@/core/commands";
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
-import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
-import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
 import { pathBasename } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
-import { InlineRename } from "@/ui/InlineRename";
-import { type TabAgents, TabIcon, tabLabel } from "@/features/tabs";
-import { workspaceAction } from "@/features/tabs";
+import {
+  type TabAgents,
+  TabIcon,
+  tabLabel,
+  workspaceAction,
+} from "@/features/tabs";
+import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
+import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
+import Panel from "@/ui/AnchoredPopover";
 import { Icon } from "@/ui/Icon";
+import { InlineRename } from "@/ui/InlineRename";
 import { Kbd } from "@/ui/kbd";
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   Cancel01Icon,
   Delete02Icon,
   Folder01Icon,
@@ -25,11 +31,10 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
+import { invoke } from "@tauri-apps/api/core";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
-
-import Panel from "@/ui/AnchoredPopover";
-import { filterSpaces } from "./spaceSearch";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
+import { filterSpaces } from "./spaceSearch";
 
 type Source =
   | { kind: "space"; id: string }
@@ -438,6 +443,17 @@ export default function SpaceList(props: {
                                           private: false,
                                         },
                                       })
+                                    }
+                                  />
+                                </Show>
+                                <Show when={!remote}>
+                                  <RowAction
+                                    icon={ArrowUpRight01Icon}
+                                    label="Open in new window"
+                                    onClick={() =>
+                                      void invoke("open_space_window", {
+                                        spaceId: id,
+                                      }).catch(() => {})
                                     }
                                   />
                                 </Show>
