@@ -17,9 +17,18 @@ import { Input } from "@/ui/input";
 import { Select } from "@/ui/select";
 import { Switch } from "@/ui/switch";
 import { toast } from "@/ui/toast";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createSignal, type Element, For, onCleanup, Show } from "solid-js";
 import { describeError, SectionHeader, SettingRow } from "./form";
+
+type AuditEntry = {
+  timestampMs: number;
+  deviceId: string;
+  deviceName: string;
+  cmd: string;
+  class: string;
+};
 
 const BIND_LABEL: Record<RemoteBindChoice, string> = {
   loopback: "This computer only",
@@ -76,6 +85,7 @@ function CopyButton(props: { text: string; label: string }) {
 export function RemoteSection() {
   const [info, setInfo] = createSignal<RemoteAccessInfo_Serialize | null>(null);
   const [devices, setDevices] = createSignal<DeviceInfo_Serialize[]>([]);
+  const [audit, setAudit] = createSignal<AuditEntry[]>([]);
   const [pairing, setPairing] = createSignal<PairingInfo | null>(null);
   // The last start, so the form matches what the status bar would turn on.
   const last = readRemoteOptions();
@@ -90,12 +100,14 @@ export function RemoteSection() {
 
   const refresh = async () => {
     try {
-      const [status, list] = await Promise.all([
+      const [status, list, entries] = await Promise.all([
         commands.remoteAccessStatus(),
         commands.remoteDevicesList(),
+        invoke<AuditEntry[]>("remote_audit_log").catch(() => []),
       ]);
       setInfo(status);
       setDevices(list);
+      setAudit(entries);
       if (status.bind) setBind(status.bind as RemoteBindChoice);
       if (status.port) setPort(status.port);
     } catch (failure) {
@@ -382,6 +394,24 @@ export function RemoteSection() {
             </div>
           </AlertDialog>
         )}
+      </Show>
+
+      <Show when={audit().length > 0}>
+        <div class="flex flex-col gap-2">
+          <Label>Recent remote commands</Label>
+          <div class="max-h-44 overflow-y-auto rounded-md border border-border/60 bg-card/40 px-3 py-2 text-[11px]">
+            <For each={audit().slice(0, 50)}>
+              {(entry) => (
+                <div class="flex items-center justify-between gap-2 py-0.5 text-muted-foreground">
+                  <span class="truncate font-mono text-foreground">{entry.cmd}</span>
+                  <span class="shrink-0">
+                    {entry.deviceName} · {entry.class} · {new Date(entry.timestampMs).toLocaleString()}
+                  </span>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
       </Show>
     </div>
   );

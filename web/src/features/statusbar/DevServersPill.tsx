@@ -1,11 +1,13 @@
+import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { Icon } from "@/ui/Icon";
 import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { dedupeDevServers, type DevServer } from "./lib/devServers";
 import { Link01Icon } from "@hugeicons/core-free-icons";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
 /**
  * Row 162 + 113 portion: dev URLs are supplied by I (filtered from B's
@@ -20,6 +22,15 @@ export function DevServersPill(props: {
   onError?(error: unknown): void;
 }) {
   const servers = createMemo(() => dedupeDevServers(props.devServers ?? []));
+  // Report the local (non-SSH) ports to the backend so the remote proxy
+  // knows which ports /proxy/ may reach. Only the desktop does this.
+  createEffect(servers, (list) => {
+    if (isRemoteWorkspace()) return;
+    const ports = Array.from(
+      new Set(list.filter((s) => s.host === null).map((s) => s.port)),
+    );
+    void invoke("remote_report_ports", { ports }).catch(() => {});
+  });
   const [copied, setCopied] = createSignal<string | null>(null);
   const copy = (url: string) => {
     void writeText(url).then(() => setCopied(url), (e) => props.onError?.(e));
