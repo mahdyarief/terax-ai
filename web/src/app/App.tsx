@@ -557,6 +557,48 @@ export function App(props: {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
+  function openAiDiffTab(input: {
+    path: string;
+    originalContent: string;
+    proposedContent: string;
+    approvalId: string;
+    isNewFile: boolean;
+  }): number | null {
+    const spaceId = meta()?.id;
+    if (!spaceId) return null;
+    void commands
+      .workspaceCommand({
+        kind: "openTab",
+        spaceId,
+        tab: {
+          kind: "aiDiff",
+          path: input.path,
+          originalContent: input.originalContent,
+          proposedContent: input.proposedContent,
+          approvalId: input.approvalId,
+          isNewFile: input.isNewFile,
+        },
+        activate: true,
+      })
+      .catch(reportError);
+    return null;
+  }
+  function closeAiDiffTab(approvalId: string) {
+    const tab = space()?.tabs.find(
+      (entry) =>
+        entry.kind === "ai-diff" &&
+        (entry as { approvalId?: string }).approvalId === approvalId,
+    );
+    if (tab) requestClose({ kind: "tab", tabId: tab.id });
+    else
+      void commands
+        .workspaceCommand({
+          kind: "setAiDiffStatus",
+          approvalId,
+          status: "approved",
+        })
+        .catch(reportError);
+  }
   function terminal(blocks = false, privateTab = false) {
     if (remote) {
       remoteTabs?.newTab(
@@ -1584,7 +1626,10 @@ export function App(props: {
           <BrowserFolderPicker />
         </Loading>
       </Show>
-      <AgentRunBridge />
+      <AgentRunBridge
+        openAiDiffTab={openAiDiffTab}
+        closeAiDiffTab={closeAiDiffTab}
+      />
       <LocalAgentNotificationsBridge onActivate={openConversation} />
       <Show when={askPresence.mounted()}>
         <SelectionAskAi
