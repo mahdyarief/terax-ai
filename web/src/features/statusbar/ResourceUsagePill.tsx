@@ -11,13 +11,16 @@ import {
 } from "@/web/remoteApi";
 import { Icon } from "@/ui/Icon";
 import {
+  diskFor,
   formatDisk,
   formatFolderSize,
   formatResourceUsage,
   formatSize,
   scopedResourceUsage,
 } from "./lib/resourceUsage";
-import { Activity01Icon } from "@hugeicons/core-free-icons";
+import { DashboardSpeed01Icon } from "@hugeicons/core-free-icons";
+
+const BUSY_TEXT = "text-amber-600 dark:text-amber-400";
 import { Portal } from "@solidjs/web";
 import {
   createMemo,
@@ -126,6 +129,12 @@ export function ResourceUsagePill(props: {
     return `${s.folderBytes < 0 ? "≥ " : ""}${formatSize(Math.max(0, s.folderBytes))}${s.folderTruncated ? " (partial)" : ""}`;
   };
 
+  // The bar names the explorer folder's disk, else the largest one.
+  const barDisk = createMemo(() => {
+    const disks = usage()?.disks ?? [];
+    const disk = diskFor(props.folder, disks) ?? disks[0];
+    return disk ? formatDisk(disk) : null;
+  });
   const isLocalFolder = () => {
     const env = props.environment;
     return !props.folder || remote ? false : !env || env.kind === "local";
@@ -141,6 +150,7 @@ export function ResourceUsagePill(props: {
   });
 
   return (
+    <Show when={usage()}>
     <div
       class="relative shrink-0"
       onMouseEnter={() => {
@@ -179,15 +189,24 @@ export function ResourceUsagePill(props: {
           setOpen(true);
           focusOpened = true;
         }}
-        class="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        class="flex h-6 shrink-0 cursor-default items-center gap-2 tabular-nums text-muted-foreground"
       >
-        <Icon icon={Activity01Icon} size={12} />
-        <Show when={shown()} fallback={<span>resources —</span>}>
+        <Icon icon={DashboardSpeed01Icon} size={12} strokeWidth={2} />
+        <Show when={!props.compact && shown()}>
           {(s) => (
             <>
-              <span>{s().cpu.label}</span>
-              <Show when={!props.compact}>
-                <span class="opacity-70">{s().memory.label}</span>
+              <span class={s().cpu.level === "busy" ? BUSY_TEXT : undefined}>
+                {s().cpu.label}
+              </span>
+              <span class={s().memory.level === "busy" ? BUSY_TEXT : undefined}>
+                {s().memory.label}
+              </span>
+              <Show when={barDisk()}>
+                {(d) => (
+                  <span class={d().level === "busy" ? BUSY_TEXT : undefined}>
+                    {d().label}
+                  </span>
+                )}
               </Show>
             </>
           )}
@@ -289,5 +308,6 @@ export function ResourceUsagePill(props: {
         </Portal>
       </Show>
     </div>
+    </Show>
   );
 }

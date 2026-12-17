@@ -44,10 +44,11 @@ import { ResourceUsagePill } from "../ResourceUsagePill";
 
 describe("ResourceUsagePill", () => {
   it("shows pending then usage", async () => {
-    const { findByText, getByLabelText } = render(() => (
+    const { findByText, queryByLabelText } = render(() => (
       <ResourceUsagePill folder="/repo" environment={null} />
     ));
-    expect(getByLabelText("Host resources")).toBeTruthy();
+    // Hidden until the first sample, like the React pill.
+    expect(queryByLabelText("Host resources")).toBeNull();
     expect(await findByText(/CPU 12%/)).toBeTruthy();
   });
   it("remote folder does not call local sysFolderSize", async () => {
@@ -75,7 +76,7 @@ describe("ResourceUsagePill", () => {
         <ResourceUsagePill folder="/repo" environment={null} compact />
       </div>
     ));
-    await view.findByText(/CPU 12%/);
+    await view.findByLabelText("Host resources");
     view.getByLabelText("Host resources").click();
     // Portaled content lives outside `container`; the default queries only see it.
     await vi.waitFor(() =>
@@ -100,7 +101,7 @@ describe("ResourceUsagePill", () => {
     const view = render(() => (
       <ResourceUsagePill folder="/repo" environment={null} compact />
     ));
-    await view.findByText(/CPU 12%/);
+    await view.findByLabelText("Host resources");
     const button = view.getByLabelText("Host resources") as HTMLButtonElement;
     // Button near the left edge: right edge at 60px.
     button.getBoundingClientRect = () =>

@@ -14,6 +14,8 @@ import {
   Cancel01Icon,
   DashboardSquare01Icon,
   FileEditIcon,
+  Folder01Icon,
+  FolderAddIcon,
   FileSearchIcon,
   Globe02Icon,
   IncognitoIcon,
@@ -22,6 +24,7 @@ import {
   LayoutTwoRowIcon,
   PaintBoardIcon,
   Search01Icon,
+  ServerStack03Icon,
   Settings01Icon,
   SidebarLeftIcon,
   SourceCodeIcon,
@@ -59,6 +62,20 @@ const catalogue: Entry[] = [
     icon: KeyboardIcon,
   },
   {
+    id: "remote.connect",
+    title: "Connect to SSH Host...",
+    group: "General",
+    keywords: ["ssh", "remote", "server", "host", "connect"],
+    icon: ServerStack03Icon,
+  },
+  {
+    id: "workspace.openFolder",
+    title: "Open Folder...",
+    group: "General",
+    keywords: ["folder", "open", "directory", "workspace", "project"],
+    icon: Folder01Icon,
+  },
+  {
     id: "spaces.overview",
     title: "Spaces: Overview",
     group: "Spaces",
@@ -71,6 +88,13 @@ const catalogue: Entry[] = [
     group: "Spaces",
     keywords: ["space", "session", "workspace", "group", "create"],
     icon: DashboardSquare01Icon,
+  },
+  {
+    id: "spaces.openFolderAsSpace",
+    title: "Open Folder as New Space...",
+    group: "Spaces",
+    keywords: ["space", "new", "folder", "open", "workspace"],
+    icon: FolderAddIcon,
   },
   {
     id: "tab.new",
@@ -222,6 +246,8 @@ type Context = {
   openShortcuts(): void;
   newSpace(): void;
   openGit(): void;
+  connectSsh?(): void;
+  openFolder?(): void;
   saveAs?(): void;
   launchAgents?(): void;
   switchSpace(id: string): void;
@@ -252,6 +278,9 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     "search.focus": ctx.searchable ? undefined : "No searchable view",
     "pane.splitRight": splitReason,
     "pane.splitDown": splitReason,
+    "remote.connect": ctx.connectSsh ? undefined : "Unavailable here",
+    "workspace.openFolder": ctx.openFolder ? undefined : "Unavailable here",
+    "spaces.openFolderAsSpace": ctx.openFolder ? undefined : "Unavailable here",
   };
   const runShortcut = (id: ShortcutId) => () =>
     ctx.handlers[id]?.(new KeyboardEvent("keydown"));
@@ -265,6 +294,9 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     "spaces.new": ctx.newSpace,
     "spaces.overview": runShortcut("space.overview"),
     "git.graph": ctx.openGit,
+    "remote.connect": ctx.connectSsh ?? (() => {}),
+    "workspace.openFolder": ctx.openFolder ?? (() => {}),
+    "spaces.openFolderAsSpace": ctx.openFolder ?? (() => {}),
     "tab.newBlock": runShortcut("tab.newBlock"),
   };
   const actions: PaletteAction[] = catalogue.map((entry) => ({

@@ -23,19 +23,10 @@ export function ModeSwitcher(props: {
       data-remote-mode={props.mode}
       data-coarse={props.isCoarsePointer ? "true" : undefined}
       class={cn(
-        "flex items-center rounded-full bg-muted/60 p-0.5 text-[11px]",
+        "flex shrink-0 items-center rounded-full bg-muted/60 p-0.5 text-[11px]",
         props.class,
       )}
     >
-      <button
-        type="button"
-        role="radio"
-        aria-checked={props.mode === "desktop" ? "true" : "false"}
-        onClick={() => props.onModeChange("desktop")}
-        class={props.mode === "desktop" ? "rounded-full bg-background px-2 py-0.5 font-medium shadow-xs" : "rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground"}
-      >
-        App
-      </button>
       <button
         type="button"
         role="radio"
@@ -44,6 +35,15 @@ export function ModeSwitcher(props: {
         class={props.mode === "monitor" ? "rounded-full bg-background px-2 py-0.5 font-medium shadow-xs" : "rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground"}
       >
         Monitor
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={props.mode === "desktop" ? "true" : "false"}
+        onClick={() => props.onModeChange("desktop")}
+        class={props.mode === "desktop" ? "rounded-full bg-background px-2 py-0.5 font-medium shadow-xs" : "rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground"}
+      >
+        App
       </button>
     </div>
   );

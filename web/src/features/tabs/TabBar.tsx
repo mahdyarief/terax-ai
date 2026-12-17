@@ -333,7 +333,7 @@ export function TabBar(props: {
     openMenu({
       anchor: { trigger, initialFocus, align: "start" },
       actions: newActions,
-      class: "[--menu-content-min-width:11rem]",
+      class: "[--menu-content-min-width:15rem]",
     });
   }
   function actionsFor(tab: Tab_Serialize): MenuAction[] {
@@ -440,7 +440,7 @@ export function TabBar(props: {
           ? props.onNewTab("blocks")
           : openTab({ kind: "terminal", blocks: true, private: false }),
     },
-    ...(remote ? [] : [
+    // /app/ lists the same items; those the browser cannot open stay idle.
     {
       label: "Agents",
       icon: AiBrowserIcon,
@@ -455,6 +455,7 @@ export function TabBar(props: {
       label: "Privacy",
       shortcut: props.shortcut?.("tab.newPrivate"),
       icon: IncognitoIcon,
+      disabled: remote,
       select: () => openTab({ kind: "terminal", blocks: false, private: true }),
     },
     {
@@ -468,6 +469,7 @@ export function TabBar(props: {
       label: "Preview",
       shortcut: props.shortcut?.("tab.newPreview"),
       icon: Globe02Icon,
+      disabled: remote,
       select: () => openTab({ kind: "preview", url: "" }),
     },
     {
@@ -476,7 +478,6 @@ export function TabBar(props: {
       disabled: !props.onNewGitGraph,
       select: () => props.onNewGitGraph?.(),
     },
-    ]),
   ];
   const showGap = (gap: number) => {
     const target = drop();

@@ -68,9 +68,19 @@ import {
   shortcutLabel,
   tabDigit,
 } from "@/features/shortcuts";
-import { createSidebar, Sidebar } from "@/features/sidebar";
+import { createSidebar, Sidebar, type SidebarView } from "@/features/sidebar";
+import {
+  diagnosticsByPath,
+  problemCount,
+} from "@/features/editor/lib/diagnosticsStore";
 import { SpaceSwitcher } from "@/features/spaces";
 import { StatusBar } from "@/features/statusbar";
+import {
+  folderName,
+  openSshPicker,
+  setSshFolderHandler,
+} from "@/features/ssh/connections";
+import { dyPrefs } from "@/core/dyPrefs";
 import { useCoarsePointer, useNarrowViewport } from "@/core/useNarrowViewport";
 import {
   remoteScmSummarySignal,
@@ -136,8 +146,21 @@ const RemoteSourceControl = lazy(() => import("@/features/web-remote/panels"), {
 const RemoteDrawer = lazy(() => import("@/features/web-remote/panels"), {
   export: "RemoteDrawer",
 });
+const SshStatusItems = lazy(() => import("@/features/ssh/SshStatusItems"), {
+  export: "SshStatusItems",
+});
+const DesktopTabsPanel = lazy(() => import("@/features/web-remote/panels"), {
+  export: "DesktopTabsPanel",
+});
+const ProblemsPanel = lazy(() => import("@/features/web-remote/panels"), {
+  export: "ProblemsPanel",
+});
 const BrowserFolderPicker = lazy(() => import("@/features/web-remote/panels"), {
   export: "BrowserFolderPicker",
+});
+
+const SshDialogs = lazy(() => import("@/features/ssh/SshDialogs"), {
+  export: "SshDialogs",
 });
 
 const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
@@ -433,7 +456,10 @@ export function App(props: {
     cwd,
     tab: active,
     hasGitTab,
-    sidebar: sidebar.view,
+    sidebar: () => {
+      const view = sidebar.view();
+      return view === "explorer" || view === "source-control" ? view : "other";
+    },
     collapsed: sidebar.collapsed,
     decorations: () => prefs?.value?.explorerGitDecorations ?? true,
     showBranch: () => !!cwd() && (blockTab() || assistantVisible()),
@@ -441,8 +467,20 @@ export function App(props: {
   const repo = repository.summary;
   // Opened once per space in /app/, even while the panel is hidden (§7.3).
   if (remote) useRemoteScm(() => meta()?.id);
+  // shortcut: /app/ has no home-directory command, so the breadcrumb takes
+  // the user's folder from the space root (/home/<user>, /Users/<user>,
+  // /root); add a scoped home command if a host uses another layout.
+  if (remote)
+    createEffect(
+      () => meta()?.root ?? cwd() ?? null,
+      (path) => {
+        const match = path?.replaceAll("\\", "/").match(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/);
+        setHome(match ? match[1] : null);
+      },
+    );
   createEffect(environment, (env) => {
     let current = true;
+    if (remote) return;
     setHome(null);
     if (native && env) {
       const read =
@@ -511,6 +549,28 @@ export function App(props: {
       return;
     }
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
+  }
+  // A folder picked on an SSH server opens as a new space there.
+  setSshFolderHandler(async (host, path) => {
+    act({
+      kind: "createSpace",
+      name: folderName(path),
+      root: path,
+      env: { kind: "ssh", host },
+    });
+  });
+  function pickFolderAsSpace() {
+    void workspacePickFolder(root() ?? null)
+      .then((picked) => {
+        if (picked)
+          act({
+            kind: "createSpace",
+            name: pathBasename(picked, IS_WINDOWS) || "Space",
+            root: picked,
+            env: { kind: "local" },
+          });
+      })
+      .catch(reportError);
   }
   function activateAgent(tabId: number, leafId: number) {
     void commands
@@ -944,19 +1004,7 @@ export function App(props: {
                 }
                 onPickFolder={
                   !remote
-                    ? () =>
-                        void workspacePickFolder(root() ?? null)
-                          .then((picked) => {
-                            if (picked)
-                              act({
-                                kind: "createSpace",
-                                name:
-                                  pathBasename(picked, IS_WINDOWS) || "Space",
-                                root: picked,
-                                env: { kind: "local" },
-                              });
-                          })
-                          .catch(reportError)
+                    ? pickFolderAsSpace
                     : () => {
                         setDrawer(false);
                         const id = meta()?.id;
@@ -1125,24 +1173,53 @@ export function App(props: {
     ),
     ...props.registry,
   };
-  const renderSidebarView = (view: "explorer" | "source-control") => (
+  const renderSidebarView = (view: SidebarView) => (
     <div tabindex={-1} class="h-full min-h-0 terax-panel-in">
-      <PaneContent
-        content={
-          view === "explorer"
-            ? {
-                kind: view,
-                visible: drawer() || (!drawerMode() && !sidebar.collapsed()),
-                pathDrop: terminalFeature?.pathDrop,
-                registerSearch: registerExplorerSearch,
+      <Show
+        when={view === "explorer" || view === "source-control"}
+        fallback={
+          <Loading>
+            <Show
+              when={view === "desktop" && remote}
+              fallback={
+                <ProblemsPanel
+                  onOpenAt={(path, line) => {
+                    setDrawer(false);
+                    void openPaletteFile(path, line).catch(reportError);
+                  }}
+                />
               }
-            : {
-                kind: view,
-                visible: drawer() || (!drawerMode() && !sidebar.collapsed()),
-              }
+            >
+              <DesktopTabsPanel
+                space={meta()}
+                tabs={space()?.tabs ?? []}
+                activeTabId={space()?.activeTabId}
+                onOpen={(tabId) => {
+                  remoteTabs?.focusTab(tabId);
+                  setDrawer(false);
+                }}
+              />
+            </Show>
+          </Loading>
         }
-        registry={registry}
-      />
+      >
+        <PaneContent
+          content={
+            view === "explorer"
+              ? {
+                  kind: view,
+                  visible: drawer() || (!drawerMode() && !sidebar.collapsed()),
+                  pathDrop: terminalFeature?.pathDrop,
+                  registerSearch: registerExplorerSearch,
+                }
+              : {
+                  kind: "source-control",
+                  visible: drawer() || (!drawerMode() && !sidebar.collapsed()),
+                }
+          }
+          registry={registry}
+        />
+      </Show>
     </div>
   );
   const paneChildren = () => (
@@ -1295,7 +1372,7 @@ export function App(props: {
           )}
         />
       </Show>
-      <main class="zoom-content flex min-h-0 flex-1 flex-col">
+      <main class="zoom-content relative flex min-h-0 flex-1 flex-col">
         <Show
           when={!drawerMode()}
           fallback={
@@ -1311,6 +1388,7 @@ export function App(props: {
                     setDrawer(false);
                   }}
                   changedCount={repo()?.changedCount}
+                  problemCount={problemCount(diagnosticsByPath())}
                 >
                   {renderSidebarView(sidebar.view())}
                 </RemoteDrawer>
@@ -1321,6 +1399,8 @@ export function App(props: {
           <Sidebar
             controller={sidebar}
             changedCount={repo()?.changedCount}
+            problemCount={problemCount(diagnosticsByPath())}
+            desktop={remote}
             renderView={renderSidebarView}
           >
             {paneChildren()}
@@ -1368,6 +1448,12 @@ export function App(props: {
             (active() as Extract<Tab_Serialize, { kind: "terminal" }>).private
           }
           spaceId={meta()?.id}
+          sshItems={
+            <Loading>
+              <SshStatusItems />
+            </Loading>
+          }
+          showResources={dyPrefs().statusBarResourceUsage}
           showHidden={prefs?.value?.showHidden}
           remoteAccess={
             native ? (
@@ -1376,6 +1462,10 @@ export function App(props: {
                   bridge={remoteAccessBridge}
                   spaces={workspace()?.spaces}
                 />
+              </Loading>
+            ) : remote ? (
+              <Loading>
+                <RemoteStatusControls />
               </Loading>
             ) : undefined
           }
@@ -1404,11 +1494,7 @@ export function App(props: {
             </Show>
           }
           composerControls={
-            remote ? (
-              <Loading>
-                <RemoteStatusControls />
-              </Loading>
-            ) : assistantVisible() && providers.configured() ? (
+            !remote && assistantVisible() && providers.configured() ? (
               <div class="flex items-center gap-1">
                 {controlsHost}
                 <Button
@@ -1436,16 +1522,25 @@ export function App(props: {
               </div>
             ) : undefined
           }
-          scmSummary={remote ? remoteScmSummarySignal() : (repo() ?? null)}
+          scmSummary={
+            !dyPrefs().statusBarGitBranch
+              ? null
+              : remote
+                ? remoteScmSummarySignal()
+                : (repo() ?? null)
+          }
           gitReadOnly={remote}
           devServers={meta()?.id ? (devServers().get(meta()!.id) ?? []) : []}
           onOpenDevUrl={(url) => open({ kind: "preview", url })}
           onError={reportError}
           onOpenAi={openAssistant}
-          aiShortcut={shortcut("ai.toggle")}
+          aiShortcut={shortcut("ai.toggle").split(" ").join(KEY_SEP)}
         />
       </Show>
       {native && <UpdaterNotice />}
+      <Loading>
+        <SshDialogs />
+      </Loading>
       <Show when={remote}>
         <Loading>
           <BrowserFolderPicker />
@@ -1472,6 +1567,8 @@ export function App(props: {
               shortcut={shortcut}
               openShortcuts={() => settings("shortcuts")}
               openGit={() => void openGitHistory().catch(reportError)}
+              connectSsh={openSshPicker}
+              openFolder={!remote ? pickFolderAsSpace : undefined}
               newSpace={() => {
                 const env = environment();
                 if (env)
@@ -1540,6 +1637,7 @@ export function App(props: {
                   <AgentLauncher
                     spaceId={s().id}
                     cwd={root()}
+                    env={environment()}
                     commands={prefs?.value?.agentLaunchCommands}
                     onBack={() => {
                       closeLauncher();

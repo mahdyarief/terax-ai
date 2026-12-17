@@ -5,11 +5,17 @@ import {
   ResizablePanelGroup,
   type ResizablePanelHandle,
 } from "@/ui/resizable/Resizable";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
+import {
+  Alert02Icon,
+  ComputerIcon,
+  FolderGitTwoIcon,
+  FolderTreeIcon,
+} from "@hugeicons/core-free-icons";
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
-type SidebarView = "explorer" | "source-control";
+export type SidebarView = "explorer" | "source-control" | "problems" | "desktop";
+const VIEWS: readonly SidebarView[] = ["explorer", "source-control", "problems", "desktop"];
 type Explorer = { focus(): void; isFocused(): boolean };
 
 const widthKey = "terax.sidebar.width";
@@ -39,8 +45,9 @@ function clampWidth(width: number) {
 export function createSidebar(explorer?: () => Explorer | undefined) {
   const storedWidth = Number.parseInt(read(widthKey) ?? "", 10);
   let width = Number.isFinite(storedWidth) ? clampWidth(storedWidth) : 260;
+  const storedView = read(viewKey) as SidebarView | null;
   let currentView: SidebarView =
-    read(viewKey) === "source-control" ? "source-control" : "explorer";
+    storedView && VIEWS.includes(storedView) ? storedView : "explorer";
   let hidden = read(collapsedKey) === "1";
   const initialWidth = hidden ? 0 : width;
   const [view, setView] = createSignal(currentView);
@@ -127,11 +134,93 @@ export function createSidebar(explorer?: () => Explorer | undefined) {
 const views = [
   { id: "explorer", label: "Files", icon: FolderTreeIcon },
   { id: "source-control", label: "Git", icon: FolderGitTwoIcon },
+  { id: "problems", label: "Problems", icon: Alert02Icon },
+  { id: "desktop", label: "Desktop", icon: ComputerIcon },
 ] as const;
+
+/** The rail under the sidebar: Files, Git, Problems, and Desktop in a
+ * browser. Below 240px it keeps only the icons. */
+export function SidebarRail(props: {
+  view: SidebarView;
+  onSelect: (view: SidebarView) => void;
+  changedCount?: number;
+  problemCount?: number;
+  desktop?: boolean;
+}) {
+  const [compact, setCompact] = createSignal(false);
+  let rail!: HTMLDivElement;
+  onSettled(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) setCompact(entry.contentRect.width < 240);
+    });
+    observer.observe(rail);
+    return () => observer.disconnect();
+  });
+  const badge = (id: SidebarView) =>
+    id === "source-control"
+      ? (props.changedCount ?? 0)
+      : id === "problems"
+        ? (props.problemCount ?? 0)
+        : 0;
+  const text = (n: number) => (n > 99 ? "99+" : String(n));
+  return (
+    <div
+      ref={rail}
+      style={{ height: "36px" }}
+      class="flex shrink-0 items-stretch gap-0.5 border-t border-border/60 bg-foreground/[0.025] px-1 py-1"
+    >
+      <For each={views.filter((v) => v.id !== "desktop" || props.desktop)}>
+        {(view) => (
+          <button
+            type="button"
+            aria-label={view.label}
+            aria-pressed={view.id === props.view ? "true" : "false"}
+            title={view.label}
+            onClick={() => props.onSelect(view.id)}
+            class={[
+              "group relative flex flex-1 cursor-pointer items-center justify-center rounded-md text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-primary/40",
+              compact() ? "gap-0 px-0" : "gap-1.5 px-1",
+              view.id === props.view
+                ? "bg-foreground/[0.07] text-foreground dark:bg-foreground/[0.09]"
+                : "text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground",
+            ]}
+          >
+            <span class="relative inline-flex shrink-0">
+              <Icon
+                icon={view.icon}
+                size={14}
+                strokeWidth={view.id === props.view ? 2 : 1.75}
+                class="shrink-0 transition-[stroke-width] duration-[var(--dur-base)]"
+              />
+              <Show when={compact() && badge(view.id) > 0}>
+                <span class="absolute -right-1.5 -top-1 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full border border-border/60 bg-card px-0.5 text-[8px] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                  {text(badge(view.id))}
+                </span>
+              </Show>
+            </span>
+            <Show when={!compact()}>
+              <span class="truncate">{view.label}</span>
+            </Show>
+            <Show when={!compact() && badge(view.id) > 0}>
+              <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                {text(badge(view.id))}
+              </span>
+            </Show>
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
 
 export function Sidebar(props: {
   controller: ReturnType<typeof createSidebar>;
   changedCount?: number;
+  problemCount?: number;
+  /** A browser on `/app`: the Desktop panel joins the rail. */
+  desktop?: boolean;
   renderView: (view: SidebarView) => JSX.Element;
   children: JSX.Element;
 }) {
@@ -166,44 +255,13 @@ export function Sidebar(props: {
                 </div>
               )}
             </Show>
-            <div class="flex h-9 shrink-0 items-stretch gap-1 border-t border-border/60 bg-foreground/[0.025] px-1.5 py-1">
-              <For each={views}>
-                {(view) => (
-                  <button
-                    type="button"
-                    aria-label={view.label}
-                    aria-pressed={view.id === sidebar.view() ? "true" : "false"}
-                    onClick={() => sidebar.selectView(view.id)}
-                    class={[
-                      "group relative flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-primary/40",
-                      view.id === sidebar.view()
-                        ? "bg-foreground/[0.07] text-foreground dark:bg-foreground/[0.09]"
-                        : "text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground",
-                    ]}
-                  >
-                    <Icon
-                      icon={view.icon}
-                      size={14}
-                      strokeWidth={view.id === sidebar.view() ? 2 : 1.75}
-                      class="shrink-0 transition-[stroke-width] duration-[var(--dur-base)]"
-                    />
-                    <span>{view.label}</span>
-                    <Show
-                      when={
-                        view.id === "source-control" &&
-                        (props.changedCount ?? 0) > 0
-                      }
-                    >
-                      <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
-                        {(props.changedCount ?? 0) > 99
-                          ? "99+"
-                          : props.changedCount}
-                      </span>
-                    </Show>
-                  </button>
-                )}
-              </For>
-            </div>
+            <SidebarRail
+              view={sidebar.view()}
+              onSelect={sidebar.selectView}
+              changedCount={props.changedCount}
+              problemCount={props.problemCount}
+              desktop={props.desktop}
+            />
           </div>
         </div>
       </ResizablePanel>
@@ -211,7 +269,7 @@ export function Sidebar(props: {
         aria-label="Sidebar width"
         class="w-1 rounded-full bg-transparent transition-colors duration-[var(--dur-fast)] after:w-4 hover:bg-border"
       />
-      <ResizablePanel id="workspace" minSize="30%">
+      <ResizablePanel id="workspace" defaultSize="78%" minSize="30%">
         {props.children}
       </ResizablePanel>
     </ResizablePanelGroup>

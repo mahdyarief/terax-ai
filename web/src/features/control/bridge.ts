@@ -3,6 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffect } from "solid-js";
 import { createReadinessQueue } from "./lib/readiness";
+import {
+  AskpassParamsError,
+  askAskpass,
+  parseAskpassQuestion,
+} from "@/features/ssh/askpass";
+import { toast } from "@/ui/toast";
 
 type ControlContext = {
   window_id: "main";
@@ -64,6 +70,29 @@ function parseOpenRequest(params: unknown) {
   return { path, line, focus };
 }
 
+/** OpenSSH's question: shown in the askpass dialog, answered to the CLI. */
+async function answerAskpass(
+  request: ControlRequest,
+): Promise<FrontendResponse_Deserialize> {
+  let question: ReturnType<typeof parseAskpassQuestion>;
+  try {
+    question = parseAskpassQuestion(request.id, request.params);
+  } catch (error) {
+    if (error instanceof AskpassParamsError)
+      throw new RequestError("invalid_params", error.message);
+    throw error;
+  }
+  if (question.kind === "notice") {
+    // Information only (touch a security key): ssh ends it by itself.
+    toast(`SSH: ${question.host}`, { description: question.prompt.trim() });
+    return { ok: true, result: { answer: "", confirmed: false } };
+  }
+  const answer = await askAskpass(question);
+  return answer
+    ? { ok: true, result: answer }
+    : { ok: false, error: { code: "cancelled", message: "dismissed" } };
+}
+
 const setFrontendReady = createReadinessQueue((ready) =>
   commands.controlFrontendReady(ready),
 );
@@ -73,6 +102,7 @@ async function handleRequest(
   navigate: Options["navigate"],
 ): Promise<FrontendResponse_Deserialize> {
   const { method, params, context } = request;
+  if (method === "askpass") return answerAskpass(request);
   if (method === "identify") return { ok: true, result: context };
   if (method !== "open") {
     throw new RequestError(

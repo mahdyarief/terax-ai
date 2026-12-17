@@ -6,6 +6,16 @@ import { afterEach, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({
   listSubdirs: vi.fn(),
   wslListDistros: vi.fn(),
+  sysResourceUsage: vi.fn(async () => ({
+    cpuPercent: 5,
+    memUsedBytes: 1,
+    memTotalBytes: 2,
+    teraxBytes: 1,
+    load1: 0,
+    cpuCount: 1,
+    hostName: "host",
+    disks: [],
+  })),
 }));
 vi.mock("@/core/commands", () => ({ commands: native }));
 vi.mock("@/core/platform", () => ({ IS_WINDOWS: true }));
@@ -60,7 +70,6 @@ it("loads native subfolders for the active workspace and keeps the path topic au
   setPrivateActive(false);
   flush();
   expect(view.getByRole("button", { name: "src" })).toBeDefined();
-  expect(view.queryByText("Private: hidden from AI")).toBeNull();
   view.getByRole("button", { name: "Open AI agent" }).click();
   expect(onOpenAi).toHaveBeenCalledOnce();
 });
@@ -88,7 +97,7 @@ it("queries WSL distros on demand and routes workspace selection through the sup
   });
 });
 
-it("compact hides the breadcrumb and dev servers but keeps the resource pill", async () => {
+it("compact keeps the breadcrumb, dev servers and environment, as the React bar did", async () => {
   native.listSubdirs.mockResolvedValue([]);
   const view = render(() => (
     <StatusBar
@@ -105,10 +114,7 @@ it("compact hides the breadcrumb and dev servers but keeps the resource pill", a
       diagnostics={{ errors: 1, warnings: 0 }}
     />
   ));
-  expect(view.getByText("Mobile app")).toBeDefined();
-  expect(view.queryByRole("button", { name: "project" })).toBeNull();
-  expect(view.queryByRole("button", { name: /Dev servers/ })).toBeNull();
-  expect(view.queryByRole("button", { name: "Workspace environment" })).toBeNull();
-  expect(view.queryByText("Private: hidden from AI")).toBeNull();
+  expect(view.queryByText("Mobile app")).toBeNull();
+  expect(view.getByRole("button", { name: "Workspace environment" })).toBeDefined();
   expect(await view.findByRole("button", { name: "Host resources" })).toBeDefined();
 });

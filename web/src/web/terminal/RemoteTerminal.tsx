@@ -30,6 +30,7 @@ import {
   type StickyMods,
 } from "./namedKey";
 import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
+import { toast } from "@/ui/toast";
 import { TypingBar } from "./TypingBar";
 import {
   createRemoteModel,
@@ -90,7 +91,12 @@ export function RemoteTerminal(props: {
   documentNonce?: string;
   /** App pages bind their session on HTTP and SSE; the monitor omits it. */
   session?: string;
+  /** /app/: draws with the page's own terminal theme, as the desktop does,
+   * and shows the desktop's one-row key bar. The monitor keeps the host's
+   * colors and its composer. */
+  app?: boolean;
 }) {
+  const [background, setBackground] = createSignal<string | undefined>();
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
   const [status, setStatus] = createSignal<Status>("loading");
   const [message, setMessage] = createSignal<string | null>(null);
@@ -228,11 +234,24 @@ export function RemoteTerminal(props: {
     let model: AdaptedGhosttyTerminalModel | null = null;
     let m: TerminalFontMetrics | null = null;
     let theme = fallbackTheme();
+    if (props.app) setBackground(`rgb(${theme.background.join(" ")})`);
     let frame = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unsubscribeContext: (() => void) | null = null;
     let onVisibility: (() => void) | null = null;
     let connect: () => void = () => undefined;
+    let reapplyTheme: () => void = () => undefined;
+    // Theme switches rewrite the root's class and style.
+    const themeObserver =
+      props.app && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            if (!disposed) reapplyTheme();
+          })
+        : null;
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme"],
+    });
     let unsubDamage: (() => void) | null = null;
     let exited = false;
     lastSent = null;
@@ -249,6 +268,7 @@ export function RemoteTerminal(props: {
     function dispose() {
       if (disposed) return;
       disposed = true;
+      themeObserver?.disconnect();
       unsubscribeContext?.();
       unsubscribeContext = null;
       cancelReconnect();
@@ -350,12 +370,17 @@ export function RemoteTerminal(props: {
         );
         source = events;
         const applyTheme = () => {
-          const next = feed.theme ? gpuThemeFromRemote(feed.theme, theme) : theme;
+          const next = props.app
+            ? fallbackTheme()
+            : feed.theme
+              ? gpuThemeFromRemote(feed.theme, theme)
+              : theme;
           const changed =
             next.background.join() !== theme.background.join() ||
             next.foreground.join() !== theme.foreground.join() ||
             next.cursor.join() !== theme.cursor.join();
           theme = next;
+          if (props.app) setBackground(`rgb(${next.background.join(" ")})`);
           const nextProfile = profile();
           if (changed && nextProfile) {
             renderer?.configure(nextProfile, schedule, failed);
@@ -365,6 +390,7 @@ export function RemoteTerminal(props: {
         events.addEventListener("open", () => {
           if (!disposed) setStatus("live");
         });
+        reapplyTheme = applyTheme;
         events.addEventListener("meta", (event) => {
           if (disposed) return;
           try {
@@ -497,13 +523,15 @@ export function RemoteTerminal(props: {
 
   const copySelection = async () => {
     const model = modelRef;
-    if (!model) return;
+    if (!model) return false;
     const sel = model.trackedSelection();
-    if (!sel) return;
+    if (!sel) return false;
     try {
       await navigator.clipboard.writeText(model.selectionText(sel));
+      return true;
     } catch {
       // Clipboard unavailable; selection stays.
+      return null;
     }
   };
 
@@ -522,8 +550,11 @@ export function RemoteTerminal(props: {
       <div class="relative min-h-0 flex-1">
         <div
           ref={viewport}
-          class={fits() ? "h-full overflow-hidden bg-black" : "h-full overflow-auto bg-black"}
-          style={{ "touch-action": "pan-x" }}
+          class={[
+            fits() ? "h-full overflow-hidden" : "h-full overflow-auto",
+            !props.app && "bg-black",
+          ]}
+          style={{ "touch-action": "pan-x", background: props.app ? background() : undefined }}
           onPointerDown={fits() ? () => setActive((n) => n + 1) : undefined}
           onWheel={(event) => {
             const el = event.currentTarget;
@@ -659,6 +690,24 @@ export function RemoteTerminal(props: {
           }}
           mods={mods()}
           onMods={setMods}
+          keysOnly={props.app}
+          onPaste={async () => {
+            let text = "";
+            try {
+              text = await navigator.clipboard.readText();
+            } catch {
+              // Clipboard unreadable here; treated as empty.
+            }
+            const model = modelRef;
+            if (!text) toast.info("Nothing to paste");
+            else if (model) sendBytes(encodePaste(model, text));
+          }}
+          onCopy={async () => {
+            const copied = await copySelection();
+            if (copied === false) toast.info("Select text in the terminal first");
+            else if (copied === null) toast.error("Could not copy to the clipboard");
+            else toast.success("Copied");
+          }}
         />
       </Show>
 
@@ -769,6 +818,7 @@ export function RemoteTerminalView(props: {
                 canResize={props.grant.input}
                 documentNonce={props.context?.documentNonce ?? ""}
                 session={props.context?.session.id}
+                app
               />
             </Loading>
           )}

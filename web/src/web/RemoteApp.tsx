@@ -651,7 +651,7 @@ export default function RemoteApp(props: {
   return (
     <main class="flex h-dvh flex-col bg-background text-foreground">
       <header
-        class="flex items-center gap-2 border-b border-border px-3 py-2"
+        class="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2"
         style={{
           "padding-top": "max(0.5rem, env(safe-area-inset-top))",
           "padding-left": "max(0.75rem, env(safe-area-inset-left))",
@@ -659,34 +659,51 @@ export default function RemoteApp(props: {
         }}
       >
         <button type="button" class="rounded px-2 py-1 text-xs hover:bg-accent md:hidden" aria-label="Show tabs" onClick={() => setDrawer(true)}>☰</button>
+        <span
+          role="status"
+          aria-label={`Connection: ${tabs.status()}`}
+          title={`Connection: ${tabs.status()}`}
+          class={`size-1.5 shrink-0 rounded-full ${tabs.status() === "live" ? "bg-emerald-500" : "animate-pulse bg-amber-500"}`}
+        />
         <h1 class="min-w-0 flex-1 truncate text-sm font-semibold">
-          {current()?.title ?? "Terax"}
-          <Show when={waiting().length > 0}>
-            <span class="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-600">{waiting().length} waiting</span>
+          <Show when={current()?.spaceName}>
+            <span class="font-normal text-muted-foreground">{current()?.spaceName} / </span>
           </Show>
+          {current()?.title ?? "Terax Remote"}
         </h1>
+        <Show when={waiting().some((tab) => tabKey(tab) !== key())}>
+          <button
+            type="button"
+            onClick={() => {
+              const first = waiting().find((tab) => tabKey(tab) !== key());
+              if (first) select(first);
+            }}
+            class="terax-attention-pulse shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700"
+          >
+            {waiting().length} waiting
+          </button>
+        </Show>
         <MonitorAppSwitch grant={props.device.grant} />
         <Show when={props.device.grant.input}>
           <button
             type="button"
-            aria-pressed={typing() ? "true" : "false"}
-            onClick={() => setTyping((v) => !v)}
-            class={`rounded px-2 py-1 text-xs ${typing() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
-          >
-            Type
-          </button>
-        </Show>
-        <Show when={props.device.grant.input}>
-          <button
-            type="button"
+            title="Resize the terminal to this screen. Other views of it follow."
             aria-pressed={fit() ? "true" : "false"}
             onClick={() => { const next = !fit(); setFit(next); saveFit(next); }}
-            class={`rounded px-2 py-1 text-xs ${fit() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+            class={`shrink-0 rounded px-2 py-1 text-xs ${fit() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
           >
             Fit
           </button>
+          <button
+            type="button"
+            aria-pressed={typing() ? "true" : "false"}
+            onClick={() => setTyping((v) => !v)}
+            class={`shrink-0 rounded px-2 py-1 text-xs ${typing() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+          >
+            {typing() ? "Typing" : "Type"}
+          </button>
         </Show>
-        <span class="hidden min-w-0 max-w-40 truncate text-xs text-muted-foreground sm:block">{props.device.name}</span>
+        <span class="hidden max-w-40 shrink-0 truncate text-xs text-muted-foreground sm:inline">{props.device.name}</span>
       </header>
 
       <Show when={actionError()}>

@@ -2,12 +2,14 @@ import { WindowControls } from "@/app/WindowControls";
 import { Icon } from "@/ui/Icon";
 import {
   AiScanIcon,
+  ComputerTerminal02Icon,
   InformationCircleIcon,
   KeyboardIcon,
   PaintBoardIcon,
   Settings01Icon,
   SourceCodeIcon,
   UserMultiple02Icon,
+  SmartPhone01Icon,
 } from "@hugeicons/core-free-icons";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { isTauri } from "@tauri-apps/api/core";
@@ -70,6 +72,24 @@ const tabs = [
     icon: UserMultiple02Icon,
     section: lazy(() =>
       import("./AgentsSection").then((m) => ({ default: m.AgentsSection })),
+    ),
+  },
+  {
+    id: "cli-agents",
+    label: "CLI Agents",
+    icon: ComputerTerminal02Icon,
+    section: lazy(() =>
+      import("./CliAgentsSection").then((m) => ({
+        default: m.CliAgentsSection,
+      })),
+    ),
+  },
+  {
+    id: "remote",
+    label: "Remote",
+    icon: SmartPhone01Icon,
+    section: lazy(() =>
+      import("./RemoteSection").then((m) => ({ default: m.RemoteSection })),
     ),
   },
   {

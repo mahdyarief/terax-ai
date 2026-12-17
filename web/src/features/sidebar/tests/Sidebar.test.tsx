@@ -73,8 +73,8 @@ it("restores persisted view, collapse and width; saves only user width changes",
   expect(localStorage.getItem("terax.sidebar.width")).toBe("480");
 });
 
-it("normalizes a stale stored view (panels/problems) to explorer", async () => {
-  for (const stale of ["panels", "problems", "other"]) {
+it("normalizes a stale stored view (panels/other) to explorer", async () => {
+  for (const stale of ["panels", "other"]) {
     localStorage.setItem("terax.sidebar.view", stale);
     let controller!: ReturnType<typeof createSidebar>;
     const ui = render(() => {

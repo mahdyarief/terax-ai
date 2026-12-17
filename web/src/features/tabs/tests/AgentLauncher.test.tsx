@@ -1,9 +1,15 @@
 import { commands } from "@/core/commands";
-import { AgentLauncher } from "@/features/tabs/AgentLauncher";
+import {
+  agentSettings,
+  DEFAULT_AGENT_SETTINGS,
+  saveAgentSettings,
+} from "@/features/agents";
+import { AGENT_SETTINGS_KEY } from "@/features/agents/lib/agentStore";
 import { DEFAULT_AGENT_LAUNCH_COMMANDS } from "@/features/agents/lib/launcher";
+import { AgentLauncher } from "@/features/tabs/AgentLauncher";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: {
@@ -11,35 +17,46 @@ vi.mock("@/core/commands", () => ({
     workspaceCommand: vi.fn().mockResolvedValue(44),
   },
 }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(true),
+}));
+
+beforeEach(() => {
+  saveAgentSettings(DEFAULT_AGENT_SETTINGS);
+});
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  localStorage.removeItem(AGENT_SETTINGS_KEY);
 });
 
-it("uses the configured commands, prevents invalid input, saves edits, and creates the requested group", async () => {
-  const stored = {
-    ...DEFAULT_AGENT_LAUNCH_COMMANDS,
-    codex: "codex --profile dev",
-  };
+it("lists the enabled CLI agents, prevents invalid input, saves edits to the profile, and creates the group", async () => {
+  saveAgentSettings({
+    ...DEFAULT_AGENT_SETTINGS,
+    overrides: {
+      codex: { command: "codex --profile dev" },
+      grok: { enabled: false },
+    },
+  });
   const onLaunched = vi.fn();
   const onBack = vi.fn();
   const ui = render(() => (
     <AgentLauncher
       spaceId="a"
       cwd="/work"
-      commands={stored}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
       onLaunched={onLaunched}
       onBack={onBack}
     />
   ));
-  for (const name of ["Claude", "Codex", "Gemini", "Pi", "OpenCode", "Grok"]) {
+  for (const name of ["Claude", "Codex", "Antigravity", "Pi", "OpenCode"]) {
     expect(ui.getByRole("button", { name })).toBeDefined();
   }
+  // Turned off in Settings > CLI Agents.
+  expect(ui.queryByRole("button", { name: "Grok" })).toBeNull();
   expect(
-    ui
-      .getByRole("button", { name: "2 instances" })
-      .getAttribute("aria-pressed"),
+    ui.getByRole("button", { name: "1 instance" }).getAttribute("aria-pressed"),
   ).toBe("true");
   fireEvent.click(ui.getByRole("button", { name: "Codex" }));
   fireEvent.click(ui.getByRole("button", { name: "4 instances" }));
@@ -67,14 +84,12 @@ it("uses the configured commands, prevents invalid input, saves edits, and creat
       agent: "codex",
       command: "codex --profile local",
       instances: 4,
+      hooks: true,
     },
     "a",
   );
-  expect(commands.settingsUpdate).toHaveBeenCalledExactlyOnceWith(
-    {
-      agentLaunchCommands: { ...stored, codex: "codex --profile local" },
-    },
-    null,
+  expect(agentSettings().overrides.codex?.command).toBe(
+    "codex --profile local",
   );
   expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
     kind: "openTab",
@@ -86,7 +101,11 @@ it("uses the configured commands, prevents invalid input, saves edits, and creat
   expect(onBack).toHaveBeenCalledOnce();
 });
 
-it("waits for Rust settings before enabling controls, and resets a custom command", async () => {
+it("waits for Rust settings before enabling controls, and resets a changed command", async () => {
+  saveAgentSettings({
+    ...DEFAULT_AGENT_SETTINGS,
+    overrides: { claude: { command: "my-claude" } },
+  });
   const [prefs, setPrefs] =
     createSignal<typeof DEFAULT_AGENT_LAUNCH_COMMANDS>();
   const ui = render(() => (
@@ -99,19 +118,40 @@ it("waits for Rust settings before enabling controls, and resets a custom comman
   ));
   const input = ui.getByRole("textbox") as HTMLInputElement;
   expect(input.disabled).toBe(true);
-  setPrefs({ ...DEFAULT_AGENT_LAUNCH_COMMANDS, claude: "my-claude" });
+  setPrefs({ ...DEFAULT_AGENT_LAUNCH_COMMANDS });
   flush();
   expect(input.disabled).toBe(false);
   expect(input.value).toBe("my-claude");
   fireEvent.click(ui.getByRole("button", { name: "Reset" }));
   flush();
   expect(input.value).toBe("claude");
-  await waitFor(() =>
-    expect(commands.settingsUpdate).toHaveBeenCalledExactlyOnceWith(
-      {
-        agentLaunchCommands: DEFAULT_AGENT_LAUNCH_COMMANDS,
-      },
-      null,
-    ),
-  );
+  // Back to the built-in command: the override is dropped.
+  expect(agentSettings().overrides.claude?.command).toBeUndefined();
+});
+
+it("keeps a command for one workspace and resets back to the agent's own", () => {
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      env={{ kind: "wsl", distro: "Debian" }}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+    />
+  ));
+  const input = ui.getByRole("textbox") as HTMLInputElement;
+  fireEvent.input(input, { target: { value: "claude --wsl" } });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Set for WSL: Debian only" }));
+  flush();
+  expect(
+    agentSettings().overrides.claude?.workspaceCommands?.["wsl:Debian"],
+  ).toBe("claude --wsl");
+  expect(ui.getByText(/Set for WSL: Debian only\. Reset goes back to claude\./)).toBeDefined();
+  fireEvent.click(ui.getByRole("button", { name: "Reset" }));
+  flush();
+  expect(
+    agentSettings().overrides.claude?.workspaceCommands?.["wsl:Debian"],
+  ).toBeUndefined();
+  expect(input.value).toBe("claude");
 });

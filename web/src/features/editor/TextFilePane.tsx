@@ -1,4 +1,9 @@
 import { commands, type Settings_Serialize } from "@/core/commands";
+import {
+  clearDiagnostics,
+  type DiagnosticItem,
+  publishDiagnostics,
+} from "@/features/editor/lib/diagnosticsStore";
 import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
@@ -42,6 +47,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   onSettled,
   Show,
 } from "solid-js";
@@ -80,6 +86,7 @@ export function TextFilePane(props: TextFileProps) {
   const [previewMode, setPreviewMode] = createSignal(false);
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
+  onCleanup(() => clearDiagnostics(path()));
   createEffect(path, () => {
     setBuffer(props.text.content);
     setSplit(false);
@@ -249,7 +256,10 @@ export function TextFilePane(props: TextFileProps) {
 
   function viewChanged(next: EditorView | null) {
     view = next;
-    if (!next) setDiagnostics({ errors: 0, warnings: 0 });
+    if (!next) {
+      setDiagnostics({ errors: 0, warnings: 0 });
+      clearDiagnostics(path());
+    }
     if (!next) return;
     const pendingJump = props.takePendingJump();
     if (pendingJump)
@@ -267,10 +277,23 @@ export function TextFilePane(props: TextFileProps) {
       return;
     let errors = 0;
     let warnings = 0;
-    forEachDiagnostic(update.state, (diagnostic) => {
+    const items: DiagnosticItem[] = [];
+    const doc = update.state.doc;
+    forEachDiagnostic(update.state, (diagnostic, from) => {
       if (diagnostic.severity === "error") errors++;
       if (diagnostic.severity === "warning") warnings++;
+      const line = doc.lineAt(Math.min(from, doc.length));
+      items.push({
+        severity:
+          diagnostic.severity === "error" || diagnostic.severity === "warning"
+            ? diagnostic.severity
+            : "info",
+        message: diagnostic.message,
+        line: line.number,
+        column: from - line.from + 1,
+      });
     });
+    publishDiagnostics(path(), items);
     setDiagnostics((old) =>
       old.errors === errors && old.warnings === warnings
         ? old

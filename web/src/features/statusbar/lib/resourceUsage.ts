@@ -11,7 +11,10 @@ export function scopedResourceUsage(s: ScopedResourceSnapshot): ResourceUsage {
     memUsedBytes: s.memUsedBytes,
     memTotalBytes: s.memTotalBytes,
     hostName: null,
-    disks: [],
+    // The scoped probe reads the disk holding the space's folder.
+    disks: s.disk && s.disk.totalBytes > 0
+      ? [{ mountPoint: "/", name: "", usedBytes: s.disk.usedBytes, totalBytes: s.disk.totalBytes, removable: false }]
+      : [],
     teraxBytes: 0,
     load1: null,
   } as ResourceUsage;
@@ -35,6 +38,23 @@ export type DiskInfo = ResourceUsage_Serialize["disks"][number];
 export type ShownDisk = { label: string; percent: number; level: UsageLevel; used: string; total: string };
 const clamp = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
 function level(p: number, busy: number): UsageLevel { return p >= busy ? "busy" : p >= WARM_PERCENT ? "warm" : "calm"; }
+/** The disk holding `path`: the one with the longest mount point above it. */
+export function diskFor(path: string | null | undefined, disks: readonly DiskInfo[]): DiskInfo | null {
+  if (!path) return null;
+  const norm = (p: string) => {
+    const f = p.replace(/\\/g, "/");
+    const t = f.length > 1 ? f.replace(/\/+$/, "") : f;
+    return /^[a-z]:/i.test(f) ? t.toLowerCase() : t || "/";
+  };
+  const target = norm(path);
+  let best: DiskInfo | null = null;
+  for (const disk of disks) {
+    const mount = norm(disk.mountPoint);
+    const holds = mount === "/" || target === mount || target.startsWith(mount.endsWith("/") ? mount : `${mount}/`);
+    if (holds && mount.length > (best ? norm(best.mountPoint).length : -1)) best = disk;
+  }
+  return best;
+}
 export function formatDisk(disk: DiskInfo): ShownDisk {
   const pct = disk.totalBytes > 0 ? clamp((disk.usedBytes / disk.totalBytes) * 100) : 0;
   const used = formatBytes(disk.usedBytes), total = formatBytes(disk.totalBytes);

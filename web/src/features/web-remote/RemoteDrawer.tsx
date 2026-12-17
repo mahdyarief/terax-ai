@@ -1,7 +1,8 @@
+import { SidebarRail, type SidebarView } from "@/features/sidebar";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 
-type View = "explorer" | "source-control";
+type View = SidebarView;
 
 /** Left sheet for /app/ on a phone (§8.2). */
 export function RemoteDrawer(props: {
@@ -10,6 +11,7 @@ export function RemoteDrawer(props: {
   view: View;
   onView: (view: View) => void;
   changedCount?: number;
+  problemCount?: number;
   children: JSX.Element;
 }) {
   let sheet!: HTMLDivElement;
@@ -64,7 +66,7 @@ export function RemoteDrawer(props: {
 
   return (
     <Show when={props.open}>
-      <div class="fixed inset-0 z-40 flex">
+      <div class="absolute inset-0 z-30 flex">
         <div
           data-testid="remote-drawer-backdrop"
           class="absolute inset-0 bg-black/40"
@@ -76,40 +78,20 @@ export function RemoteDrawer(props: {
           aria-modal="true"
           aria-label="Sidebar"
           tabindex={-1}
-          class="relative flex h-full w-[min(85vw,320px)] flex-col border-r border-border bg-card shadow-lg outline-none"
+          style={{ "padding-left": "env(safe-area-inset-left)" }}
+          class="relative flex h-full w-[85vw] max-w-80 flex-col border-r border-border bg-frame pl-2 pr-0.5 shadow-xl outline-none"
         >
           <div class="min-h-0 flex-1">{props.children}</div>
-          <div class="flex shrink-0 items-stretch gap-1 border-t border-border/60 bg-foreground/[0.025] px-1.5 py-1">
-            <button
-              type="button"
-              aria-label="Files"
-              aria-pressed={props.view === "explorer" ? "true" : "false"}
-              onClick={() => {
-                props.onView("explorer");
-                props.onClose();
-              }}
-              class="flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-md text-[11px] font-medium"
-            >
-              Files
-            </button>
-            <button
-              type="button"
-              aria-label="Git"
-              aria-pressed={props.view === "source-control" ? "true" : "false"}
-              onClick={() => {
-                props.onView("source-control");
-                props.onClose();
-              }}
-              class="flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-md text-[11px] font-medium"
-            >
-              Git
-              <Show when={(props.changedCount ?? 0) > 0}>
-                <span class="ml-1 text-[9px] tabular-nums text-muted-foreground">
-                  {props.changedCount}
-                </span>
-              </Show>
-            </button>
-          </div>
+          <SidebarRail
+            view={props.view}
+            onSelect={(view) => {
+              props.onView(view);
+              props.onClose();
+            }}
+            changedCount={props.changedCount}
+            problemCount={props.problemCount}
+            desktop
+          />
         </div>
       </div>
     </Show>

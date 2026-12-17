@@ -7,7 +7,7 @@ import { SshStatusPill, type SshStatus } from "@/features/statusbar/SshStatusPil
 import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
-import { Alert02Icon, CancelCircleIcon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, BrainIcon, CancelCircleIcon } from "@hugeicons/core-free-icons";
 import { IS_WINDOWS } from "@/core/platform";
 import { type Element, lazy, Loading, Show } from "solid-js";
 
@@ -46,13 +46,22 @@ export function StatusBar(props: {
   /** /app/: branch label only, no branch popover (§7.3). */
   gitReadOnly?: boolean;
   spaceName?: string | null;
+  /** The SSH connections item, first on the left. */
+  sshItems?: Element;
+  /** Settings > General: resource usage in the status bar. */
+  showResources?: boolean;
 }) {
   return (
     <footer
-      class={`flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]${props.compact ? " overflow-hidden" : ""}`}
+      class="flex shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]"
+      // The bar stays 2rem tall above the home indicator, not squeezed into it.
+      style={{
+        height: "calc(2rem + env(safe-area-inset-bottom))",
+        "padding-bottom": "env(safe-area-inset-bottom)",
+      }}
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <Show when={!props.compact && IS_WINDOWS && props.onWorkspaceChange}>
+      <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <Show when={IS_WINDOWS && props.onWorkspaceChange}>
           {(onSelect) => (
             <WorkspaceEnvSelector
               environment={props.environment}
@@ -60,23 +69,15 @@ export function StatusBar(props: {
             />
           )}
         </Show>
-        <Show when={props.compact}>
-          <span class="min-w-0 max-w-12 shrink-0 truncate font-medium" title={props.spaceName ?? undefined}>
-            {props.spaceName ?? ""}
-          </span>
-        </Show>
-        <Show when={!props.compact}>
-          <div class="min-w-0 shrink">
-            <CwdBreadcrumb
-              cwd={props.cwd}
-              filePath={props.filePath}
-              home={props.home}
-              showHidden={props.showHidden}
-              environment={props.environment}
-              onCd={props.onCd}
-            />
-          </div>
-        </Show>
+        {props.sshItems}
+        <CwdBreadcrumb
+          cwd={props.cwd}
+          filePath={props.filePath}
+          home={props.home}
+          showHidden={props.showHidden}
+          environment={props.environment}
+          onCd={props.onCd}
+        />
         <Show when={props.scmSummary}>
           {(summary) => (
             <GitBranchPill
@@ -87,28 +88,29 @@ export function StatusBar(props: {
             />
           )}
         </Show>
-        <ResourceUsagePill
-          folder={props.cwd}
-          environment={props.environment}
-          spaceId={props.spaceId}
-          compact={props.compact}
-        />
-        <Show when={!props.compact}>
-          <DevServersPill devServers={props.devServers} onOpenUrl={props.onOpenDevUrl} onError={props.onError} />
-          <SshStatusPill status={props.sshStatus} onError={props.onError} />
-          {props.lspStatus}
-          <Show when={props.diagnostics}>
-            {(counts) => <DiagnosticsBadge counts={counts()} />}
-          </Show>
-          <Show when={props.privateActive}>
-            <Loading>
-              <PrivateBadge />
-            </Loading>
-          </Show>
+        <DevServersPill devServers={props.devServers} onOpenUrl={props.onOpenDevUrl} onError={props.onError} />
+        <SshStatusPill status={props.sshStatus} onError={props.onError} />
+        {props.lspStatus}
+        <Show when={props.diagnostics}>
+          {(counts) => <DiagnosticsBadge counts={counts()} />}
+        </Show>
+        <Show when={props.privateActive}>
+          <Loading>
+            <PrivateBadge />
+          </Loading>
         </Show>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
+        {/* The switcher goes first and never yields space to the others. */}
         {props.remoteAccess}
+        <Show when={props.showResources ?? true}>
+          <ResourceUsagePill
+            folder={props.cwd}
+            environment={props.environment}
+            spaceId={props.spaceId}
+            compact={props.compact}
+          />
+        </Show>
         {props.agentControls}
         {props.composerControls ?? (
           <button
@@ -116,10 +118,16 @@ export function StatusBar(props: {
             onClick={() => props.onOpenAi()}
             class="flex h-6 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground animate-in slide-in-from-top-2 duration-200 ease-out"
             title="Open AI agent"
+            aria-label={props.compact ? "Open AI agent" : undefined}
           >
-            <span>Open AI agent</span>
-            <Show when={props.aiShortcut}>
-              <Kbd class="h-4 min-w-4 px-1">{props.aiShortcut}</Kbd>
+            <Show
+              when={!props.compact}
+              fallback={<Icon icon={BrainIcon} size={13} strokeWidth={1.8} />}
+            >
+              <span>Open AI agent</span>
+              <Show when={props.aiShortcut}>
+                <Kbd class="h-4 min-w-4 px-1">{props.aiShortcut}</Kbd>
+              </Show>
             </Show>
           </button>
         )}

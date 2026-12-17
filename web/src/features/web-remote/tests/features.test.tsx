@@ -15,7 +15,9 @@ describe("ModeSwitcher", () => {
     render(() => <ModeSwitcher mode="monitor" onModeChange={onModeChange} isCoarsePointer />, host);
     const buttons = host.querySelectorAll("button");
     expect(buttons).toHaveLength(2);
-    buttons[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    // Monitor comes first, then App, as in the React switcher.
+    expect(buttons[0]?.textContent).toBe("Monitor");
+    buttons[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(onModeChange).toHaveBeenCalledWith("desktop");
   });
 });

@@ -81,7 +81,7 @@ export function useRemoteScm(spaceId: Accessor<string | undefined>) {
         if (stale) return;
         setRemoteScmOpen(
           result === null
-            ? { state: "unavailable", message: "This space is not a Git repository" }
+            ? { state: "unavailable", message: "The active workspace is not inside a Git repository." }
             : "unavailable" in result
               ? { state: "unavailable", message: result.unavailable }
               : { state: "open", ...result },

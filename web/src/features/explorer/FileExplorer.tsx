@@ -1,3 +1,4 @@
+import { dyPrefs } from "@/core/dyPrefs";
 import {
   type CopyResult,
   commands,
@@ -743,7 +744,12 @@ function Explorer(props: Props & { scope: Scope }) {
   function liveServer(path: string) {
     perform(
       async () => {
-        const info = await commands.liveServerStart(path, workspace ?? null, false, null);
+        const info = await commands.liveServerStart(
+          path,
+          workspace ?? null,
+          false,
+          dyPrefs().liveServerBasePort,
+        );
         clipboard(info.url);
         toast.message(`Live server: ${info.url}`);
       },
@@ -1137,6 +1143,18 @@ function Explorer(props: Props & { scope: Scope }) {
             } catch (e) { reportError(e); }
           }}
         />
+        <Show when={props.onPickFolder}>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-6 text-muted-foreground hover:text-foreground"
+            title="Open folder"
+            aria-label="Open folder"
+            onClick={() => props.onPickFolder?.()}
+          >
+            <Icon icon={Folder01Icon} size={13} strokeWidth={2} />
+          </Button>
+        </Show>
         <Show when={!remote}>
           <Button
             variant="ghost"

@@ -67,7 +67,7 @@ export function MenuItem(props: MenuItemProps) {
       <Show when={props.shortcut}>
         <span
           aria-hidden="true"
-          class="ml-auto text-xs tracking-widest text-muted-foreground group-focus/menu-item:text-accent-foreground"
+          class="ml-auto shrink-0 text-xs tracking-widest whitespace-nowrap text-muted-foreground group-focus/menu-item:text-accent-foreground"
         >
           {props.shortcut}
         </span>

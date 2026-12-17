@@ -45,6 +45,8 @@ export type AgentLaunchRequest = {
   agent: AgentLauncherId;
   command: string;
   instances: AgentInstanceCount;
+  /** Install the agent's hooks first; defaults to what the launcher supports. */
+  hooks?: boolean;
 };
 
 export const DEFAULT_AGENT_LAUNCH_COMMANDS: AgentLaunchCommands =

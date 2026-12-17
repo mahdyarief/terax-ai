@@ -1,6 +1,10 @@
 import type { GitChangedFile_Serialize, ScmSummary_Serialize } from "@/core/commands";
 import { remoteScmState, useDynamicTopic } from "./remoteScm";
 import { RemoteFileViewer } from "./RemoteFileViewer";
+import {
+  EmptyRepositoryHeader,
+  PanelCenter,
+} from "@/features/source-control/SourceControlPanel";
 
 
 import { createMemo, createSignal, For, Show } from "solid-js";
@@ -27,15 +31,22 @@ export function RemoteSourceControl(props: { spaceId?: string | null }) {
     <Show
       when={state().state === "open"}
       fallback={
-        <div class="p-4 text-xs text-muted-foreground">
-          <div class="font-medium">Source control</div>
-          <div class="mt-1">{
-            state().state === "unavailable"
-              ? (state() as { message: string }).message
-              : state().state === "error"
+        <div class="flex h-full min-h-0 flex-col">
+          <EmptyRepositoryHeader />
+          <PanelCenter
+            title={
+              state().state === "unavailable"
+                ? "No repository"
+                : state().state === "error"
+                  ? "Source control error"
+                  : "Loading repository"
+            }
+            body={
+              state().state === "unavailable" || state().state === "error"
                 ? (state() as { message: string }).message
-                : "Loading…"
-          }</div>
+                : undefined
+            }
+          />
         </div>
       }
     >

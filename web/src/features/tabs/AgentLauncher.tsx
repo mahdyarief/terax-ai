@@ -1,99 +1,166 @@
-import { type AgentLaunchCommands, commands as native } from "@/core/commands";
+import type { AgentLaunchCommands, WorkspaceEnv } from "@/core/commands";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
-import { toast } from "@/ui/toast";
 import {
   ArrowLeft01Icon,
   PlayIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
 import {
-  AGENT_LAUNCHERS,
   type AgentInstanceCount,
-  type AgentLauncherId,
   type AgentLaunchRequest,
-  DEFAULT_AGENT_LAUNCH_COMMANDS,
-  findAgentLauncher,
+  agentSettings,
+  builtinAgent,
+  checkAgentCommand,
+  commandForWorkspace,
+  enabledAgentProfiles,
+  isAgentLauncherId,
+  saveAgentSettings,
+  seedAgentSettings,
+  setWorkspaceCommand,
+  updateAgent,
   validateAgentLaunchCommand,
 } from "@/features/agents";
-import { createSignal, createUniqueId, For, onCleanup } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { AgentGlyph } from "./tabPresentation";
 import { workspaceAction } from "./workspaceAction";
 
 const counts = [1, 2, 3, 4] as const;
 
+function scopeKey(env: WorkspaceEnv | undefined) {
+  if (!env || env.kind === "local") return "local";
+  return env.kind === "wsl" ? `wsl:${env.distro}` : `ssh:${env.host}`;
+}
+
+function workspaceLabel(env: WorkspaceEnv | undefined) {
+  if (!env || env.kind === "local") return "this computer";
+  return env.kind === "wsl" ? `WSL: ${env.distro}` : `SSH: ${env.host}`;
+}
+
+/** The agents Settings > CLI Agents turns on; see agentStore. */
 export function AgentLauncher(props: {
   spaceId: string;
   cwd?: string | null;
+  env?: WorkspaceEnv;
   commands?: AgentLaunchCommands;
   onBack(): void;
   onLaunched(tabId: number, request: AgentLaunchRequest, spaceId: string): void;
 }) {
   const inputId = createUniqueId();
-  const [agent, setAgent] = createSignal<AgentLauncherId>("claude");
-  const [instances, setInstances] = createSignal<AgentInstanceCount>(2);
-  const [drafts, setDrafts] = createSignal<Partial<AgentLaunchCommands>>({});
+  // Commands edited in the older launcher become the CLI Agents profiles once.
+  createEffect(
+    () => props.commands,
+    (commands) => seedAgentSettings(commands),
+  );
+  const agents = createMemo(() => enabledAgentProfiles(agentSettings()));
+  const [picked, setPicked] = createSignal<string | null>(null);
+  const [instances, setInstances] = createSignal<AgentInstanceCount>(1);
   const [pending, setPending] = createSignal(false);
   let launching = false;
   let disposed = false;
   onCleanup(() => {
     disposed = true;
   });
-  let writes: Promise<void> = Promise.resolve();
-  const launcher = () => findAgentLauncher(agent());
-  const value = () =>
-    drafts()[agent()] ?? props.commands?.[agent()] ?? launcher().defaultCommand;
-  const validation = () => validateAgentLaunchCommand(value());
-  const hint = () => {
-    const result = validation();
-    return result.ok ? "Aliases and flags are supported." : result.error;
+  const agent = () =>
+    agents().find((a) => a.id === picked()) ?? agents()[0] ?? null;
+  const scope = () => scopeKey(props.env);
+  // A command set for this workspace wins over the agent's own.
+  const scoped = () => {
+    const a = agent();
+    return a ? a.workspaceCommands[scope()] !== undefined : false;
   };
-  const changed: Partial<AgentLaunchCommands> = {};
+  const storedCommand = () => {
+    const a = agent();
+    return a ? commandForWorkspace(a, scope()) : "";
+  };
+  const [draft, setDraft] = createSignal("");
+  // Show the stored command whenever another agent is picked, or it changes
+  // in Settings.
+  createEffect(storedCommand, (command) => {
+    setDraft(command);
+  });
+  const value = draft;
+  const validation = () => validateAgentLaunchCommand(value());
+  const defaultCommand = () => {
+    const a = agent();
+    return a ? builtinAgent(a.id)?.command : undefined;
+  };
+  const [found, setFound] = createSignal<boolean | null>(null);
+  createEffect(
+    () => {
+      const v = validation();
+      return v.ok ? v.command : "";
+    },
+    (command) => {
+      setFound(null);
+      if (!command || !props.commands) return;
+      const env = props.env ?? { kind: "local" as const };
+      void checkAgentCommand(
+        command,
+        env.kind === "ssh" ? { kind: "ssh", host: env.host } : env,
+      ).then((result) => {
+        if (!disposed) setFound(result);
+      });
+    },
+  );
 
-  function edit(id: AgentLauncherId, command: string) {
-    setDrafts((current) => ({ ...current, [id]: command }));
+  function persist(next: string): string | null {
+    const a = agent();
+    if (!a) return null;
+    const result = validateAgentLaunchCommand(next);
+    if (!result.ok) return null;
+    if (result.command !== storedCommand()) {
+      const settings = agentSettings();
+      saveAgentSettings(
+        scoped()
+          ? setWorkspaceCommand(settings, a, scope(), result.command)
+          : updateAgent(settings, a.id, { command: result.command }),
+      );
+    }
+    return result.command;
   }
 
-  function commit(id: AgentLauncherId, value: string) {
-    const verified = validateAgentLaunchCommand(value);
-    if (!verified.ok || !props.commands) return;
-    edit(id, verified.command);
-    if ((changed[id] ?? props.commands[id]) === verified.command) return;
-    changed[id] = verified.command;
-    const edits = { ...changed };
-    writes = writes.then(async () => {
-      try {
-        await native.settingsUpdate(
-          {
-            agentLaunchCommands: {
-              ...(props.commands ?? DEFAULT_AGENT_LAUNCH_COMMANDS),
-              ...edits,
-            },
-          },
-          null,
-        );
-      } catch (error) {
-        if (changed[id] === verified.command) delete changed[id];
-        toast.error("Could not save the agent command", {
-          description: String(error),
-        });
-      }
-    });
+  function resetCommand() {
+    const a = agent();
+    if (!a) return;
+    // A workspace's own command goes first, back to the agent's.
+    if (scoped()) {
+      saveAgentSettings(setWorkspaceCommand(agentSettings(), a, scope(), null));
+      return;
+    }
+    const fallback = defaultCommand();
+    if (!fallback) return;
+    setDraft(fallback);
+    persist(fallback);
+  }
+
+  function keepForWorkspace() {
+    const a = agent();
+    const v = validation();
+    if (!a || !v.ok) return;
+    saveAgentSettings(setWorkspaceCommand(agentSettings(), a, scope(), v.command));
   }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    const verified = validation();
-    if (launching || !props.commands || !verified.ok) return;
-    const selected = launcher();
+    const selected = agent();
+    if (launching || !props.commands || !selected) return;
+    const command = persist(value());
+    if (!command) return;
     const count = instances();
     const { spaceId, cwd, onLaunched } = props;
-    commit(selected.id, value());
     launching = true;
     setPending(true);
     try {
-      await writes;
       const id = await workspaceAction({
         kind: "openTab",
         spaceId,
@@ -105,13 +172,15 @@ export function AgentLauncher(props: {
           cwd,
         },
       });
+      const hooks = selected.integration;
       if (id != null)
         onLaunched(
           id,
           {
-            agent: selected.id,
-            command: verified.command,
+            agent: hooks ?? (isAgentLauncherId(selected.id) ? selected.id : "opencode"),
+            command,
             instances: count,
+            hooks: hooks !== null,
           },
           spaceId,
         );
@@ -148,29 +217,35 @@ export function AgentLauncher(props: {
           </div>
         </div>
       </div>
+      <Show when={agents().length === 0}>
+        <div class="mt-1 border-t border-border/60 px-1 pt-3 text-xs text-muted-foreground">
+          No agents are turned on. Turn one on, or add your own, in Settings.
+        </div>
+      </Show>
       <div class="mt-1 grid grid-cols-2 gap-1 border-t border-border/60 pt-1.5">
-        <For each={AGENT_LAUNCHERS}>
+        <For each={agents()}>
           {(option) => (
             <button
               type="button"
               disabled={unavailable()}
-              aria-pressed={option.id === agent() ? "true" : "false"}
+              aria-pressed={option.id === agent()?.id ? "true" : "false"}
+              title={option.command}
               onClick={() => {
-                commit(agent(), value());
-                setAgent(option.id);
+                persist(value());
+                setPicked(option.id);
               }}
               class={[
                 "flex min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:opacity-50",
-                option.id === agent()
+                option.id === agent()?.id
                   ? "border-primary/35 bg-primary/10 text-foreground"
                   : "border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-accent hover:text-foreground",
               ]}
             >
               <AgentGlyph
-                agent={option.id}
+                agent={option.icon}
                 size={16}
                 class={
-                  option.id === agent()
+                  option.id === agent()?.id
                     ? "text-primary"
                     : "text-muted-foreground"
                 }
@@ -218,10 +293,20 @@ export function AgentLauncher(props: {
           </label>
           <button
             type="button"
-            onClick={() => commit(agent(), launcher().defaultCommand)}
-            disabled={unavailable() || value() === launcher().defaultCommand}
+            onClick={resetCommand}
+            disabled={
+              unavailable() ||
+              (!scoped() &&
+                (!defaultCommand() || value() === defaultCommand()))
+            }
             class="ml-auto flex items-center gap-1 rounded-md px-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-            title={`Reset to ${launcher().defaultCommand}`}
+            title={
+              scoped()
+                ? `Use ${agent()?.command} here too`
+                : defaultCommand()
+                  ? `Reset to ${defaultCommand()}`
+                  : undefined
+            }
           >
             <Icon icon={Refresh01Icon} size={11} strokeWidth={1.75} />
             Reset
@@ -229,24 +314,54 @@ export function AgentLauncher(props: {
         </div>
         <Input
           id={inputId}
-          disabled={unavailable()}
+          disabled={unavailable() || !agent()}
           value={value()}
           spellcheck="false"
           autocapitalize="off"
           autocorrect="off"
           aria-invalid={validation().ok ? "false" : "true"}
-          onInput={(event) => edit(agent(), event.currentTarget.value)}
-          onBlur={(event) => commit(agent(), event.currentTarget.value)}
+          onInput={(event) => setDraft(event.currentTarget.value)}
+          onBlur={() => persist(value())}
           class="h-8 rounded-xl bg-input/40 px-2.5 font-mono text-xs"
-          placeholder={launcher().defaultCommand}
+          placeholder={defaultCommand()}
         />
         <div
           class={[
             "mt-1 min-h-4 text-[10px]",
-            validation().ok ? "text-muted-foreground" : "text-destructive",
+            !validation().ok
+              ? "text-destructive"
+              : found() === false
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground",
           ]}
         >
-          {hint()}
+          <Show
+            when={validation().ok}
+            fallback={(() => {
+              const v = validation();
+              return v.ok ? "" : v.error;
+            })()}
+          >
+            <Show
+              when={found() !== false}
+              fallback={`Not found on PATH (${workspaceLabel(props.env)}). An alias still works.`}
+            >
+              <Show
+                when={!scoped()}
+                fallback={`Set for ${workspaceLabel(props.env)} only. Reset goes back to ${agent()?.command}.`}
+              >
+                Aliases and flags are supported.{" "}
+                <button
+                  type="button"
+                  disabled={unavailable() || !agent()}
+                  onClick={keepForWorkspace}
+                  class="underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  Set for {workspaceLabel(props.env)} only
+                </button>
+              </Show>
+            </Show>
+          </Show>
         </div>
       </div>
 
@@ -254,7 +369,7 @@ export function AgentLauncher(props: {
         type="submit"
         size="sm"
         class="mt-1 w-full rounded-xl"
-        disabled={unavailable() || !validation().ok}
+        disabled={unavailable() || !agent() || !validation().ok}
       >
         <Icon icon={PlayIcon} size={13} strokeWidth={2} />
         Launch {instances()} {instances() === 1 ? "agent" : "agents"}

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { composerKeyAction } from "./composer";
 import { NO_MODS, type RowKeyCode, type StickyMods } from "./namedKey";
 
@@ -35,11 +35,17 @@ export function TypingBar(props: {
   onInterrupt: () => void;
   mods: StickyMods;
   onMods: (next: StickyMods) => void;
+  /** /app/: one scrolling row with Paste and Copy, as the desktop shows on a
+   * phone, and no composer. */
+  keysOnly?: boolean;
+  onPaste?: () => void;
+  onCopy?: () => void;
 }) {
   const [text, setText] = createSignal("");
   let area: HTMLTextAreaElement | undefined;
   createEffect(() => props.mods, () => {
-    area?.focus();
+    // The key row alone keeps focus in the terminal's own input.
+    if (!props.keysOnly) area?.focus();
   });
   const latched = () => props.mods.ctrl || props.mods.alt || props.mods.shift;
 
@@ -50,12 +56,30 @@ export function TypingBar(props: {
     area?.focus();
   };
 
+  const keyClass = (on: boolean) =>
+    props.keysOnly
+      ? `h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${on ? "bg-primary text-primary-foreground" : "bg-background hover:bg-accent"}`
+      : on
+        ? "h-9 min-w-0 rounded bg-primary px-1.5 text-xs text-primary-foreground"
+        : "h-9 min-w-0 rounded bg-muted px-1.5 text-xs text-foreground hover:bg-accent";
+
   return (
-    <div class="min-w-0 border-t border-border bg-card">
+    <div
+      class="min-w-0 border-t border-border bg-card"
+      style={
+        props.keysOnly
+          ? { "padding-bottom": "env(safe-area-inset-bottom)" }
+          : undefined
+      }
+    >
       <div
         role="toolbar"
         aria-label="Terminal keys"
-        class="flex min-w-0 flex-wrap items-center gap-1 px-1 py-1"
+        class={
+          props.keysOnly
+            ? "flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1"
+            : "flex min-w-0 flex-wrap items-center gap-1 px-1 py-1"
+        }
       >
         <For each={ROW}>
           {(button) => (
@@ -64,12 +88,9 @@ export function TypingBar(props: {
               aria-pressed={
                 button.kind === "mod" ? (props.mods[button.mod] ? "true" : "false") : undefined
               }
-              class={
-                button.kind === "mod" && props.mods[button.mod]
-                  ? "h-9 min-w-0 rounded bg-primary px-1.5 text-xs text-primary-foreground"
-                  : "h-9 min-w-0 rounded bg-muted px-1.5 text-xs text-foreground hover:bg-accent"
-              }
+              class={keyClass(button.kind === "mod" && props.mods[button.mod])}
               onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (button.kind === "mod") {
                   props.onMods({ ...props.mods, [button.mod]: !props.mods[button.mod] });
@@ -80,11 +101,38 @@ export function TypingBar(props: {
                 }
               }}
             >
-              {button.label}
+              {props.keysOnly && button.kind === "key" && button.code === "Enter"
+                ? "⏎"
+                : button.label}
             </button>
           )}
         </For>
+        <Show when={props.keysOnly}>
+          {/* Ctrl+V in a shell is a literal-next key, not paste. */}
+          <button
+            type="button"
+            title="Paste (Ctrl+V)"
+            class={keyClass(false)}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => props.onPaste?.()}
+          >
+            Paste
+          </button>
+          {/* A phone has no Ctrl+C, and a long press only selects a word. */}
+          <button
+            type="button"
+            title="Copy selection"
+            class={keyClass(false)}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => props.onCopy?.()}
+          >
+            Copy
+          </button>
+        </Show>
       </div>
+      <Show when={!props.keysOnly}>
       <div
         class="flex min-w-0 items-start gap-2 px-2 pb-2"
         style={{ "padding-bottom": "max(0.5rem, env(safe-area-inset-bottom))" }}
@@ -123,6 +171,7 @@ export function TypingBar(props: {
           Send
         </button>
       </div>
+      </Show>
     </div>
   );
 }

@@ -113,22 +113,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("remote /app/ hides palette and settings and mounts only the two sidebar views", async () => {
+it("remote /app/ shows palette and settings idle and the four sidebar views", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
 
-  expect(view.queryByRole("button", { name: "Command palette" })).toBeNull();
-  expect(view.queryByRole("button", { name: "Settings" })).toBeNull();
+  // Shown as in the React app, but idle: the browser policy runs neither.
+  const palette = view.getByRole("button", { name: "Command palette" });
+  const settings = view.getByRole("button", { name: "Settings" });
+  expect((palette as HTMLButtonElement).disabled).toBe(true);
+  expect((settings as HTMLButtonElement).disabled).toBe(true);
 
   const files = view.getByRole("button", { name: "Files" });
   const git = view.getByRole("button", { name: "Git" });
-  const labels = [...view.container.querySelectorAll("button[aria-pressed]")].map(
-    (button) => button.getAttribute("aria-label"),
-  );
-  expect(labels).toEqual(["Files", "Git"]);
+  const labels = [
+    ...view.container.querySelectorAll("button[aria-pressed]"),
+  ].map((button) => button.getAttribute("aria-label"));
+  expect(labels).toEqual(["Files", "Git", "Problems", "Desktop"]);
   expect(files.getAttribute("aria-pressed")).toBe("true");
   expect(git.getAttribute("aria-pressed")).toBe("false");
-  expect(view.queryByRole("button", { name: "Problems" })).toBeNull();
   expect(view.queryByRole("button", { name: "Panels" })).toBeNull();
 });
 
@@ -186,9 +188,9 @@ it("remote /app/ Git view renders the read-only notice instead of an empty panel
   await vi.dynamicImportSettled();
   fireEvent.click(view.getByRole("button", { name: "Git" }));
   flushSidebar(view);
-  expect(await view.findByText("Source control")).toBeTruthy();
+  expect(await view.findByText("Source Control")).toBeTruthy();
   expect(
-    await view.findByText("This space is not a Git repository"),
+    await view.findByText("The active workspace is not inside a Git repository."),
   ).toBeTruthy();
 });
 

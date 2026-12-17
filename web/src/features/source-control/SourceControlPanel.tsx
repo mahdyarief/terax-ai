@@ -67,7 +67,72 @@ type Props = {
   ): Promise<string>;
 };
 
-function PanelCenter(props: {
+/** The header the panel keeps while no repository is open: the same pill and
+ * actions as a repository, idle, and the Commit Graph row. */
+export function EmptyRepositoryHeader(props: {
+  onRefresh?: () => void;
+  onOpenHistory?: () => void;
+}) {
+  return (
+    <>
+      <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
+        <span class="inline-flex min-w-0 items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none">
+          <Icon
+            icon={FolderGitTwoIcon}
+            size={12}
+            class="shrink-0 text-muted-foreground"
+          />
+          <span class="truncate">Source Control</span>
+        </span>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Fetch from remote"
+            title="Fetch from remote"
+            disabled
+          >
+            <Icon icon={FolderCloudIcon} size={14} />
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Pull (fast-forward)"
+            title="No upstream configured"
+            disabled
+          >
+            <Icon icon={Download01Icon} size={14} />
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Refresh source control"
+            title="Refresh source control"
+            disabled={!props.onRefresh}
+            onClick={() => props.onRefresh?.()}
+          >
+            <Icon icon={Refresh01Icon} size={14} />
+          </Button>
+        </div>
+      </header>
+      <Show when={props.onOpenHistory}>
+        {(open) => (
+          <button
+            type="button"
+            class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
+            onClick={() => open()()}
+          >
+            <Icon icon={GitBranchIcon} size={13} />
+            <span class="flex-1 text-xs font-medium">Commit Graph</span>
+            <Icon icon={ArrowRight01Icon} size={12} class="opacity-50" />
+          </button>
+        )}
+      </Show>
+    </>
+  );
+}
+
+export function PanelCenter(props: {
   title: string;
   body?: string;
   onRetry?: () => void;
@@ -165,6 +230,15 @@ export function SourceControlPanel(props: Props) {
           when={props.topics}
           keyed
           fallback={
+            <>
+            <EmptyRepositoryHeader
+              onRefresh={props.onRetry}
+              onOpenHistory={
+                props.onOpenHistory
+                  ? () => void Promise.resolve(props.onOpenHistory?.()).catch(console.error)
+                  : undefined
+              }
+            />
             <PanelCenter
               title={
                 props.openError
@@ -181,6 +255,7 @@ export function SourceControlPanel(props: Props) {
               }
               onRetry={props.openError ? props.onRetry : undefined}
             />
+            </>
           }
         >
           {(topics) => (

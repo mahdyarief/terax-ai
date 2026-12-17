@@ -668,12 +668,12 @@ describe("stage 4b QA fixes (B5)", () => {
     expect(appMain).toContain("await window.__TERAX_REMOTE_READY__;");
   });
 
-  it("TypingBar quick keys wrap instead of scrolling horizontally", () => {
+  it("TypingBar quick keys wrap on the monitor and scroll in one row in /app/", () => {
     const src = read("web/src/web/terminal/TypingBar.tsx");
-    expect(src).toContain("flex-wrap");
-    expect(src).toContain("min-w-0");
-    expect(src).not.toContain("overflow-x-auto");
-    // Quick-key buttons shrink/wrap; the separate Send button may stay fixed.
+    expect(src).toContain("flex min-w-0 flex-wrap items-center");
+    // /app/ keeps the React desktop's single scrolling row (keysOnly).
+    expect(src).toContain("flex min-w-0 items-center gap-1 overflow-x-auto");
+    // Monitor quick-key buttons shrink/wrap; the separate Send button may stay fixed.
     expect(src).not.toContain("shrink-0 rounded bg-muted");
   });
 });

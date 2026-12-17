@@ -5,6 +5,7 @@ import {
   type ThemePref,
   type WslDistro,
 } from "@/core/commands";
+import { dyPrefs, setDyPref } from "@/core/dyPrefs";
 import { IS_MAC } from "@/core/platform";
 import { cn } from "@/core/utils";
 import type { OsNotificationResult } from "@/features/agents";
@@ -191,6 +192,52 @@ export function GeneralSection() {
           description="Tint changed files and dim gitignored entries in the file explorer."
           field="explorerGitDecorations"
         />
+        <SettingRow
+          label="Git branch in the status bar"
+          description="Show the repository's branch, commits to push and pull, and changed files. Click it to switch or create a branch. Keeps git status up to date while it is shown."
+        >
+          <Switch
+            checked={dyPrefs().statusBarGitBranch}
+            onCheckedChange={(v) => setDyPref("statusBarGitBranch", v)}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Resource usage in the status bar"
+          description="Show CPU and memory of the machine Terax runs on. Hover it for Terax's own memory and the load average. In a browser on /app it shows the host, not the browser's machine."
+        >
+          <Switch
+            checked={dyPrefs().statusBarResourceUsage}
+            onCheckedChange={(v) => setDyPref("statusBarResourceUsage", v)}
+          />
+        </SettingRow>
+      </SettingGroup>
+
+      <SettingGroup title="Live Server">
+        <SettingRow
+          label="Base port"
+          description="A served folder takes this port, or the next free one after it. A folder already served keeps its port."
+        >
+          <input
+            type="number"
+            min={1024}
+            max={65535}
+            step={1}
+            value={dyPrefs().liveServerBasePort}
+            aria-label="Live Server base port"
+            onChange={(e) => {
+              const n = Math.round(Number(e.currentTarget.value));
+              const port = Number.isFinite(n) && e.currentTarget.value.trim() !== ""
+                ? Math.min(65535, Math.max(1024, n))
+                : dyPrefs().liveServerBasePort;
+              e.currentTarget.value = String(port);
+              setDyPref("liveServerBasePort", port);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            class="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-right text-[12px] tabular-nums outline-none focus:border-foreground/40 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          />
+        </SettingRow>
       </SettingGroup>
 
       <SettingGroup title="Terminal">
