@@ -154,7 +154,7 @@ export type TabAction =
   | {
       action: "new";
       spaceId: string;
-      mode: "terminal" | "blocks";
+      mode: "terminal" | "blocks" | "private";
       shell?: string;
     }
   | {

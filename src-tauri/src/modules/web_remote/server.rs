@@ -1097,10 +1097,10 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
             Err(error) => access_error_response(error, current.version),
         },
         TabActionRequest::New { space_id, mode, .. } => {
-            let mode = if mode == "blocks" {
-                "blocks"
-            } else {
-                "terminal"
+            let mode = match mode.as_str() {
+                "blocks" => "blocks",
+                "private" => "private",
+                _ => "terminal",
             };
             let result = deps.access.tab_action(
                 &scope,

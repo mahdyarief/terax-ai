@@ -471,10 +471,8 @@ impl WorkspaceService {
                 let workspace = env_key(&space.meta.env);
                 for tab in &space.tabs {
                     let (kind, title, mode, cwd, panes) = match &tab.kind {
+                        // Private tabs show here too, as in React (owner, 2026-12-17).
                         TabKind::Terminal(terminal) => {
-                            if terminal.private {
-                                continue;
-                            }
                             let mut panes = Vec::new();
                             collect_remote_panes(
                                 &terminal.tree,
@@ -603,7 +601,7 @@ impl WorkspaceService {
         shell: Option<String>,
         expected_stamp: &Stamp,
     ) -> Result<u32, AccessError> {
-        if mode != "terminal" && mode != "blocks" {
+        if mode != "terminal" && mode != "blocks" && mode != "private" {
             return Err(AccessError::invalid_request("Unknown tab mode."));
         }
         if !scope.space_ids.contains(space_id) {
@@ -632,7 +630,7 @@ impl WorkspaceService {
                         tab: OpenTab::Terminal {
                             cwd,
                             blocks: mode == "blocks",
-                            private: false,
+                            private: mode == "private",
                             shell,
                         },
                     },
@@ -684,14 +682,6 @@ impl WorkspaceService {
                     }
                 }
                 if !scope.space_ids.contains(&actual_space) {
-                    return Err(AccessError::not_found("No such tab."));
-                }
-                let private = session
-                    .model
-                    .space_for_tab(tab_id)
-                    .and_then(|space| space.tabs.iter().find(|tab| tab.id == tab_id))
-                    .is_some_and(|tab| matches!(&tab.kind, TabKind::Terminal(t) if t.private));
-                if private {
                     return Err(AccessError::not_found("No such tab."));
                 }
                 let plan = session
@@ -1127,9 +1117,10 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         inbox.owner = LaunchOwner::Native;
         inbox.pending = Default::default();
     }
-    // Local shells die with the previous process: drop their durable target
-    // identities so the pane becomes `New` and reopens a fresh shell in the
-    // saved cwd. Hosted targets are preserved (their shell may still live).
+    // Local shells die with the previous process, and host-less (React-era)
+    // identities cannot be reattached: drop both so the pane becomes `New`
+    // and reopens a fresh shell in the saved cwd. Hosted targets are
+    // preserved (their shell may still live).
     clear_local_pane_targets(&mut model);
     for (env, cwd) in persistence::restored_cwds(&model) {
         let _ = registry.authorize(workspace::resolve_path(&cwd, &workspace::core_env(&env)));
@@ -1650,7 +1641,9 @@ fn clear_local_pane_targets_in_tree(node: &mut terax_state::workspace::PaneNode)
             pty_id,
             ..
         } => {
-            if is_local_host(host_id) {
+            // No host at all is a React-era partial identity: nothing in this
+            // build can reattach it, so it reopens fresh like a local shell.
+            if is_local_host(host_id) || host_id.is_none() {
                 *host_id = None;
                 *session_id = None;
                 *pty_instance = None;
@@ -1812,13 +1805,12 @@ mod tests;
 pub(crate) mod assistant;
 pub(crate) mod remote_spaces;
 
-/// Tabs `/app/` sees: non-private terminals, and the editor, Markdown,
-/// preview and Git graph tabs it may open itself (owner decision
-/// 2026-12-17). Private terminals, agent groups, AI and Git diffs stay on
-/// the desktop.
+/// Tabs `/app/` sees: every terminal (private ones too, as in React), and
+/// the editor, Markdown, preview and Git graph tabs it may open itself
+/// (owner decisions 2026-12-17). AI and Git diffs stay on the desktop.
 pub(crate) fn remote_visible(kind: &TabKind) -> bool {
     match kind {
-        TabKind::Terminal(terminal) => !terminal.private,
+        TabKind::Terminal(_) => true,
         TabKind::Editor { .. }
         | TabKind::Markdown { .. }
         | TabKind::Preview { .. }
@@ -1841,6 +1833,17 @@ mod remote_visible_tests {
             override_language: None,
         };
         assert!(remote_visible(&editor));
+        // Private terminals too, as in React (owner, 2026-12-17).
+        let private = TabKind::Terminal(terax_state::workspace::TerminalTab {
+            active_leaf_id: 1,
+            tree: terax_state::workspace::PaneNode::leaf(1, None),
+            cwd: None,
+            blocks: false,
+            private: true,
+            custom_title: None,
+            shell: None,
+        });
+        assert!(remote_visible(&private));
         assert!(remote_visible(&TabKind::Preview { url: "http://localhost:3000".into() }));
         assert!(remote_visible(&TabKind::GitHistory { repo_root: "/w".into() }));
         assert!(!remote_visible(&TabKind::GitDiff {

@@ -61,7 +61,7 @@ export function TabBar(props: {
   compact?: boolean;
   onClose: (target: CloseTarget) => void;
   /** Remote mode: create a terminal through POST /api/tabs. */
-  onNewTab?: (mode: "terminal" | "blocks") => void;
+  onNewTab?: (mode: "terminal" | "blocks" | "private") => void;
   onFocusTab?: (tabId: number) => void;
   terminalCwd?: string | null;
   /**
@@ -190,8 +190,9 @@ export function TabBar(props: {
     // /app/ starts terminals through the tab feed; other kinds go through
     // the scoped workspace_command like on the desktop.
     if (remote && tab.kind === "terminal") {
-      if (tab.private) return;
-      props.onNewTab?.(tab.blocks ? "blocks" : "terminal");
+      props.onNewTab?.(
+        tab.private ? "private" : tab.blocks ? "blocks" : "terminal",
+      );
       return;
     }
     if (tab.kind === "terminal") tab.cwd = props.terminalCwd ?? null;
@@ -458,7 +459,6 @@ export function TabBar(props: {
       label: "Privacy",
       shortcut: props.shortcut?.("tab.newPrivate"),
       icon: IncognitoIcon,
-      disabled: remote,
       select: () => openTab({ kind: "terminal", blocks: false, private: true }),
     },
     {

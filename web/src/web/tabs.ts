@@ -370,7 +370,8 @@ export function createRemoteTabActions(
     const id = spaceId();
     if (!id) return;
     const body = { ...payload, spaceId: id };
-    const mode = payload.action === "new" ? payload.mode : "terminal";
+    const mode =
+      payload.action === "new" && payload.mode === "blocks" ? "blocks" : "terminal";
     // Always stamp with the latest delivered snapshot version at dispatch.
     let base = version();
     void requestTabAction(body, base, tabs.nonce(), context.session.id)
@@ -459,7 +460,7 @@ export function createRemoteTabActions(
     switchSpace(spaceId: string) {
       workspaceAction({ kind: "switchSpace", spaceId });
     },
-    newTab(mode: "terminal" | "blocks", shell?: string) {
+    newTab(mode: "terminal" | "blocks" | "private", shell?: string) {
       action({ action: "new", spaceId: spaceId() ?? "", mode, shell }, true);
     },
     // The host opens the group and types the command into each shell.

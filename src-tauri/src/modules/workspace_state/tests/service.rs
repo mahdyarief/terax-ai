@@ -566,6 +566,64 @@ fn local_pane_target_is_cleared_at_boot_and_projects_as_new() {
 }
 
 #[test]
+fn hostless_partial_identity_is_cleared_at_boot() {
+    use terax_state::workspace::{PaneId, PtyInstanceId};
+
+    let mut model = Workspace::new();
+    persistence::boot_workspace(
+        &mut model,
+        BootOptions {
+            explicit_launch_dir: Some("/launch".into()),
+            launch_dir: None,
+            home: None,
+            restored_home: None,
+            default_env: WorkspaceEnv::Local,
+            now: 1.0,
+        },
+    )
+    .unwrap();
+
+    // React-era leaf: an agent instance and pty id, but no host.
+    fn leaf(model: &mut Workspace) -> &mut terax_state::workspace::PaneNode {
+        let tab = model.spaces_mut()[0]
+            .tabs
+            .iter_mut()
+            .find(|t| matches!(t.kind, TabKind::Terminal(_)))
+            .unwrap();
+        match &mut tab.kind {
+            TabKind::Terminal(term) => &mut term.tree,
+            _ => unreachable!(),
+        }
+    }
+    if let terax_state::workspace::PaneNode::Leaf {
+        pane_id,
+        host_id,
+        pty_instance,
+        pty_id,
+        ..
+    } = leaf(&mut model)
+    {
+        *pane_id = Some(PaneId::new("pane_1".to_string()).unwrap());
+        *host_id = None;
+        *pty_instance = Some(PtyInstanceId::new("ec65510ff1a06e47".to_string()).unwrap());
+        *pty_id = Some(3);
+    }
+
+    clear_local_pane_targets(&mut model);
+
+    let terax_state::workspace::PaneNode::Leaf {
+        pty_instance,
+        pty_id,
+        ..
+    } = leaf(&mut model)
+    else {
+        panic!("expected a leaf");
+    };
+    assert!(pty_instance.is_none());
+    assert!(pty_id.is_none());
+}
+
+#[test]
 fn target_recorded_after_boot_stays_available_after_pane_snapshot() {
     use terax_state::workspace::{HostId, PaneId, PaneStatus, PtyInstanceId, SessionId};
 

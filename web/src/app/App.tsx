@@ -550,7 +550,9 @@ export function App(props: {
   }
   function terminal(blocks = false, privateTab = false) {
     if (remote) {
-      remoteTabs?.newTab(blocks ? "blocks" : "terminal");
+      remoteTabs?.newTab(
+        privateTab ? "private" : blocks ? "blocks" : "terminal",
+      );
       return;
     }
     open({ kind: "terminal", cwd: root(), blocks, private: privateTab });
