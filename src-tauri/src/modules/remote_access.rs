@@ -853,9 +853,25 @@ impl SolidAccess {
                 let listed = view
                     .get("tabs")
                     .and_then(|v| v.as_array())
-                    .is_some_and(|tabs| tabs.iter().any(|t| t.get("id").and_then(|x| x.as_u64()) == Some(tab_id as u64)));
-                if !listed {
-                    return Err(AccessError::not_found("tab not in granted space"));
+                    .and_then(|tabs| {
+                        tabs.iter()
+                            .find(|t| t.get("id").and_then(|x| x.as_u64()) == Some(tab_id as u64))
+                    })
+                    .cloned()
+                    .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                // A restored pane in a space no window shows stays new; the
+                // browser looking at it opens it, as React's browser app did.
+                if listed.get("kind").and_then(|v| v.as_str()) == Some("terminal") {
+                    let shell = listed.get("shell").and_then(|v| v.as_str()).map(str::to_string);
+                    let blocks = listed.get("blocks").and_then(|v| v.as_bool()) == Some(true);
+                    self.open_vacant_leaves(
+                        &self.workspace_service(),
+                        &owned_space,
+                        tab_id,
+                        blocks,
+                        None,
+                        shell,
+                    );
                 }
                 {
                     let mut docs = self.documents.lock().unwrap();

@@ -764,6 +764,8 @@ export function RemoteTerminalView(props: {
   context: RemoteContext | null;
   grant: RemoteContext["grant"];
   typingBar?: boolean;
+  /** A restored pane no window has opened yet: asks the host to open it. */
+  onPending?: (tabId: number) => void;
 }) {
   const liveTab = createMemo<RemoteTab | undefined>(() => {
     const current = props.tab();
@@ -802,7 +804,13 @@ export function RemoteTerminalView(props: {
       <Show
         when={ptyId() !== null}
         fallback={
-          <p class="p-4 text-sm text-muted-foreground">
+          <p
+            ref={() => {
+              const id = liveTab()?.id;
+              if (id !== undefined) props.onPending?.(id);
+            }}
+            class="p-4 text-sm text-muted-foreground"
+          >
             This terminal is pending or disconnected.
           </p>
         }

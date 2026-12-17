@@ -983,6 +983,7 @@ export function App(props: {
       context={remoteContext}
       grant={remoteGrant}
       typingBar={remoteGrant.input && (drawerMode() || coarse())}
+      onPending={(tabId) => remoteTabs?.focusTab(tabId)}
     />
   );
   const views: PaneContentRegistry = {
