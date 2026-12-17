@@ -286,10 +286,14 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
         fs::file::fs_read_file,
+        fs::file::fs_read_binary,
+        fs::file::fs_read_head,
         fs::ai::ai_read_file,
         fs::ai::ai_read_dir,
         fs::ai::ai_grep,
         fs::ai::ai_glob,
+        fs::preview::fs_publish_html,
+        fs::preview::fs_drop_html,
         fs::assets::asset_grant,
         fs::assets::asset_revoke,
         fs::project_memory::fs_read_project_memory,
@@ -303,6 +307,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         fs::mutate::fs_delete,
         fs::mutate::fs_delete_batch,
         fs::mutate::fs_save_export,
+        fs::mutate::fs_upload_file,
         fs::copy::fs_copy,
         fs::clipboard::fs_clipboard_paths,
         fs::watch::fs_watch_add,
@@ -540,6 +545,7 @@ pub fn run() {
         modules::web_remote::remote_devices_inventory,
         modules::web_remote::remote_device_set_spaces,
         modules::workspace::workspace_pick_folder,
+        fs::file::fs_read_bytes,
     ];
 
     let serve_opts_for_setup = serve_opts.clone();
@@ -594,6 +600,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("terax-pty", pty::stream_protocol)
         .register_asynchronous_uri_scheme_protocol("terax-state", modules::state_stream::protocol)
         .register_asynchronous_uri_scheme_protocol("asset", fs::assets::serve)
+        .register_asynchronous_uri_scheme_protocol("terax-doc", fs::preview::serve)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 if let Some(state) = webview.try_state::<modules::state_stream::StateStream>() {
@@ -705,6 +712,7 @@ pub fn run() {
         .manage(secrets_state)
         .manage(fs::watch::FsWatchState::default())
         .manage(fs::assets::AssetGrants::default())
+        .manage(fs::preview::HtmlPreviews::default())
         .manage(git::watch::GitWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
@@ -748,6 +756,9 @@ pub fn run() {
                 | "ai_transcribe_voice" => chat_handler(invoke),
                 "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
                     settings_handler(invoke)
+                }
+                "fs_read_bytes" => {
+                    raw_handler(invoke)
                 }
                 "fs_read_editor_file" | "fs_save_editor_file" | "fs_save_file_as" | "lsp_probe" => {
                     editor_handler(invoke)

@@ -26,6 +26,7 @@ import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { LiveMarkdownPreview } from "@/features/markdown/MarkdownSourcePreview";
 import { BoundedPreview } from "@/features/editor/BoundedPreview";
+import { HtmlPreview } from "@/features/editor/HtmlPreview";
 import { toast } from "@/ui/toast";
 import { startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
@@ -496,7 +497,17 @@ export function TextFilePane(props: TextFileProps) {
         )}
       </Show>
       <Show when={previewMode()}>
-        <BoundedPreview path={path()} text={buffer()} visible={props.visible} />
+        <Show
+          when={/\.html?$/i.test(path())}
+          fallback={<BoundedPreview path={path()} text={buffer()} visible={props.visible} />}
+        >
+          <HtmlPreview
+            html={buffer()}
+            path={path()}
+            workspaceRoot={props.workspaceRoot ?? null}
+            workspace={props.workspace ?? null}
+          />
+        </Show>
       </Show>
       <div class="flex min-h-0 flex-1">
         <div class={split() ? "min-w-0 flex-1 border-r border-border/60" : "contents"}>

@@ -68,6 +68,8 @@ import {
   PaneTree,
 } from "@/features/panes";
 import { previewRegistry } from "@/features/preview";
+import { isAllowedPreviewUrl } from "@/features/preview/lib/previewUrl";
+import { setPreviewNavigator } from "@/features/preview/lib/navigator";
 import {
   installShortcuts,
   type ShortcutHandlers,
@@ -599,6 +601,19 @@ export function App(props: {
         })
         .catch(reportError);
   }
+
+  createEffect(() => undefined, () => {
+    setPreviewNavigator({
+      openUrl: (url) => {
+        if (!isAllowedPreviewUrl(url)) return false;
+        const id = meta()?.id;
+        if (!id) return false;
+        open({ kind: "preview", url });
+        return true;
+      },
+    });
+    onCleanup(() => setPreviewNavigator(null));
+  });
   function terminal(blocks = false, privateTab = false) {
     if (remote) {
       remoteTabs?.newTab(
