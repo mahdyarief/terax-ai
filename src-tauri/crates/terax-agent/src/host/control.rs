@@ -53,6 +53,7 @@ pub struct Control {
     panes: Mutex<HashMap<u32, String>>,
     queue: Mutex<VecDeque<String>>,
     followers: Mutex<Vec<Sender<String>>>,
+    decisions: Mutex<HashMap<String, Sender<Value>>>,
 }
 
 impl Control {
@@ -64,6 +65,7 @@ impl Control {
             panes: Mutex::new(HashMap::new()),
             queue: Mutex::new(VecDeque::new()),
             followers: Mutex::new(Vec::new()),
+            decisions: Mutex::new(HashMap::new()),
         })
     }
 
@@ -128,6 +130,30 @@ impl Control {
     /// Whether anyone is listening right now (for an honest reply).
     pub fn has_follower(&self) -> bool {
         !self.followers.lock().unwrap().is_empty()
+    }
+
+    /// Queues and forwards one already-formatted event line.
+    pub fn deliver_line(&self, line: String) {
+        self.deliver(line);
+    }
+
+    /// Registers a pending decision channel under `id`.
+    pub fn register_decision(&self, id: String, sender: Sender<Value>) {
+        self.decisions.lock().unwrap().insert(id, sender);
+    }
+
+    /// Resolves a pending decision. Returns false when `id` is unknown.
+    pub fn resolve_decision(&self, id: &str, decision: Value) -> bool {
+        if let Some(sender) = self.decisions.lock().unwrap().remove(id) {
+            sender.send(decision).is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Forgets a pending decision (timeout / disconnect).
+    pub fn discard_decision(&self, id: &str) {
+        self.decisions.lock().unwrap().remove(id);
     }
 }
 
@@ -239,6 +265,21 @@ fn serve(stream: UnixStream, control: Arc<Control>) -> io::Result<()> {
             stream_events(&mut writer, control.follow());
             return Ok(());
         }
+        if request.get("method").and_then(Value::as_str) == Some("hook") {
+            handle_hook(&mut writer, &request, &control)?;
+            continue;
+        }
+        if request.get("method").and_then(Value::as_str) == Some("decision") {
+            if !host_token_ok(&request, &control) {
+                reply(&mut writer, failure(&request, "unauthorized", "wrong host token"))?;
+                continue;
+            }
+            let id = request.pointer("/params/id").and_then(Value::as_str).unwrap_or("");
+            let decision = request.get("params").and_then(|p| p.get("decision")).cloned().unwrap_or(Value::Null);
+            let ok = control.resolve_decision(id, decision);
+            reply(&mut writer, success(&request, json!({ "resolved": ok })))?;
+            continue;
+        }
         reply(&mut writer, dispatch(&request, &control))?;
     }
     Ok(())
@@ -291,6 +332,55 @@ fn dispatch(request: &Value, control: &Control) -> Value {
 
 fn host_token_ok(request: &Value, control: &Control) -> bool {
     request.get("token").and_then(Value::as_str) == Some(control.token())
+}
+
+fn handle_hook(writer: &mut UnixStream, request: &Value, control: &Control) -> io::Result<()> {
+    use std::time::Duration;
+
+    let token = request.get("token").and_then(Value::as_str).unwrap_or("");
+    let pty = match control.pane(token) {
+        Some(pty) => pty,
+        None => return reply(writer, failure(request, "unauthorized", "this token is not a pane of this host")),
+    };
+    let event = request.get("params").cloned().unwrap_or(Value::Null);
+    let wait_secs = event.get("wait_secs").and_then(Value::as_u64);
+    let waiting = wait_secs.is_some() && control.has_follower();
+
+    let decision_id = if waiting {
+        Some(random_token()[..16].to_string())
+    } else {
+        None
+    };
+    let forwarded = if let Some(id) = &decision_id {
+        json!({ "pty": pty, "event": event, "decision_id": id })
+    } else {
+        json!({ "pty": pty, "event": event })
+    };
+    control.deliver_line(forwarded.to_string());
+
+    if !waiting {
+        return reply(
+            writer,
+            success(request, json!({ "accepted": true, "pty": pty })),
+        );
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let id = decision_id.clone().unwrap();
+    control.register_decision(id.clone(), tx);
+    reply(
+        writer,
+        success(request, json!({ "accepted": true, "held": true, "pty": pty })),
+    )?;
+
+    let wait = Duration::from_secs(wait_secs.unwrap().min(600));
+    let decision = rx.recv_timeout(wait).ok();
+    control.discard_decision(&id);
+    let final_decision = decision.unwrap_or_else(|| json!({ "behavior": "ask" }));
+    reply(
+        writer,
+        success(request, json!({ "accepted": true, "decision": final_decision, "pty": pty })),
+    )
 }
 
 fn stream_events(writer: &mut UnixStream, rx: Receiver<String>) {

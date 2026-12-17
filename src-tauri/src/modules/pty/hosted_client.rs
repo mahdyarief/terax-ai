@@ -7,6 +7,7 @@
 //! explicit stop (`reap`) closes it.
 
 use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,6 +41,7 @@ static SAID: AtomicBool = AtomicBool::new(false);
 /// Called from `setup`: discovery, start and attach need the app.
 pub fn remember(app: &AppHandle) {
     let _ = APP.set(app.clone());
+    start_host_hook_follower(app.clone());
 }
 
 fn config() -> Result<&'static Config, String> {
@@ -177,11 +179,11 @@ pub(super) struct Open {
 /// same ones `shell_init` sets on a local shell (React passed the host's
 /// socket instead, which nothing in the app follows).
 fn control_env(control: Option<&ShellControlEnv>) -> Vec<(String, String)> {
-    let Some(control) = control else {
-        return Vec::new();
-    };
+        let Some(control) = control else { return Vec::new(); };
+    let Ok(config) = config() else { return Vec::new(); };
+    let address = config.spec.socket.with_file_name("control.sock");
     let mut env = vec![
-        ("TERAX_CONTROL_ADDR".to_string(), control.address.clone()),
+        ("TERAX_CONTROL_ADDR".to_string(), address.to_string_lossy().into_owned()),
         ("TERAX_CONTROL_TOKEN".to_string(), control.token.clone()),
         ("TERAX_PANE_ID".to_string(), control.pane_id.to_string()),
     ];
@@ -199,6 +201,38 @@ fn control_env(control: Option<&ShellControlEnv>) -> Vec<(String, String)> {
     env
 }
 
+/// Tells the host which pty a pane token belongs to, over its control socket.
+#[cfg(unix)]
+fn grant(wire: u64, token: &str) {
+    let Ok(config) = config() else {
+        return;
+    };
+    let descriptor_path = config.spec.socket.with_file_name("control.json");
+    let Ok(bytes) = std::fs::read(&descriptor_path) else {
+        return;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return;
+    };
+    let Some(host_token) = body.get("token").and_then(|value| value.as_str()) else {
+        return;
+    };
+    let address = config.spec.socket.with_file_name("control.sock");
+    use std::io::Write;
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&address) else {
+        return;
+    };
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": "grant",
+        "token": host_token,
+        "method": "grant",
+        "params": { "pty": wire, "token": token },
+    });
+    let _ = stream.write_all(format!("{request}\n").as_bytes());
+    let _ = stream.flush();
+}
+
 /// Opens a shell in the host and runs it through the app's session, like
 /// a local one. The host mints the id: `pending` (the local id `pty_open`
 /// reserved) is re-keyed to the hosted app id, which is returned.
@@ -214,6 +248,10 @@ pub(super) fn open(state: &PtyState, pending: u32, request: Open) -> Result<u32,
             blocks: request.blocks,
         })
         .map_err(|error| format!("the terminal host did not open a shell: {error}"))?;
+    #[cfg(unix)]
+    if let Some(control) = &request.control {
+        grant(wire, &control.token);
+    }
     let id = match hosted_ids::app_id(wire) {
         Ok(id) => id,
         Err(error) => {
@@ -355,4 +393,171 @@ pub(crate) fn detach_all(state: &PtyState) {
             let _ = ws.pty_detach(wire);
         }
     }
+}
+
+/// Follows the terminal host's control socket so hook events from hosted
+/// shells are displayed in the running app, mirroring the in-process path.
+static HOST_HOOK_FOLLOWER_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn start_host_hook_follower(app: AppHandle) {
+    if HOST_HOOK_FOLLOWER_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("terax-hosted-hook-follower".into())
+        .spawn(move || loop {
+            if let Err(error) = follow_host_hooks(&app) {
+                log::debug!("hosted hook follower: {error}");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        });
+}
+
+#[cfg(unix)]
+fn follow_host_hooks(app: &AppHandle) -> Result<(), String> {
+    use serde_json::Value;
+    use std::os::unix::net::UnixStream;
+
+    let config = config()?;
+    let descriptor_path = config.spec.socket.with_file_name("control.json");
+    let bytes = std::fs::read(&descriptor_path)
+        .map_err(|error| format!("read host control descriptor: {error}"))?;
+    let body: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("parse host control descriptor: {error}"))?;
+    let host_token = body
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or("host control descriptor has no token")?;
+    let control_socket = config.spec.socket.with_file_name("control.sock");
+
+    let stream = UnixStream::connect(&control_socket)
+        .map_err(|error| format!("connect host control socket: {error}"))?;
+    let mut writer = stream
+        .try_clone()
+        .map_err(|error| format!("clone host control stream: {error}"))?;
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": "follow",
+        "token": host_token,
+        "method": "follow",
+    });
+    writeln!(writer, "{}", request).map_err(|error| format!("write follow request: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("flush follow request: {error}"))?;
+
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|error| format!("clone host control reader: {error}"))?,
+    );
+    let mut first = String::new();
+    reader
+        .read_line(&mut first)
+        .map_err(|error| format!("read follow reply: {error}"))?;
+    let reply: Value = serde_json::from_str(&first)
+        .map_err(|error| format!("parse follow reply: {error}"))?;
+    if reply.get("ok") != Some(&serde_json::Value::Bool(true)) {
+        return Err("host control refused the follower".to_string());
+    }
+
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err("host control follower reached end of stream".to_string()),
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                let Some(wire) = value.get("pty").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let Some(event) = value.get("event").cloned() else {
+                    continue;
+                };
+                let decision_id = value
+                    .get("decision_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                let Ok(app_id) = super::hosted_ids::app_id(wire) else {
+                    continue;
+                };
+                crate::modules::agent_events::handle_hosted(app, app_id, event, decision_id);
+            }
+            Err(error) => return Err(format!("read hosted hook event: {error}")),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn follow_host_hooks(_app: &AppHandle) -> Result<(), String> {
+    Err("hosted hook follower needs a Unix socket".to_string())
+}
+
+/// Maps an in-app broker request id to the host control decision id.
+static HOST_DECISIONS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+fn host_decisions() -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<String, String>>> {
+    let mut guard = HOST_DECISIONS.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(std::collections::HashMap::new());
+    }
+    guard
+}
+
+pub fn remember_host_decision(broker_id: String, host_id: String) {
+    host_decisions().as_mut().unwrap().insert(broker_id, host_id);
+}
+
+pub fn take_host_decision(broker_id: &str) -> Option<String> {
+    host_decisions().as_mut().unwrap().remove(broker_id)
+}
+
+pub fn send_host_decision(host_id: &str, decision: &terax_control_protocol::hook::HookDecision) {
+    // Remove any broker mapping that pointed at this host id.
+    {
+        let mut guard = host_decisions();
+        if let Some(map) = guard.as_mut() {
+            map.retain(|_, value| value != host_id);
+        }
+    }
+    let Ok(config) = config() else {
+        return;
+    };
+    let descriptor_path = config.spec.socket.with_file_name("control.json");
+    let Ok(bytes) = std::fs::read(&descriptor_path) else {
+        return;
+    };
+    let Ok(body): Result<serde_json::Value, _> = serde_json::from_slice(&bytes) else {
+        return;
+    };
+    let Some(host_token) = body.get("token").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    let control_socket = config.spec.socket.with_file_name("control.sock");
+    let Ok(stream) = std::os::unix::net::UnixStream::connect(&control_socket) else {
+        return;
+    };
+    let mut writer = match stream.try_clone() {
+        Ok(writer) => writer,
+        Err(_) => return,
+    };
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": "decision",
+        "token": host_token,
+        "method": "decision",
+        "params": {
+            "id": host_id,
+            "decision": decision,
+        },
+    });
+    use std::io::Write;
+    let _ = writeln!(writer, "{}", request);
+    let _ = writer.flush();
 }
