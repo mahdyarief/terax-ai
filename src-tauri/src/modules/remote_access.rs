@@ -2029,13 +2029,7 @@ impl AccessProvider for SolidAccess {
             });
             session_ok
                 && pty.owner_target(pane).is_some_and(|target| {
-                    target.pane.pane_id.0 == pane.pane_id.0
-                        && target.pty_id == pty_id
-                        && target.session_id.0 == format!("sess-{pty_id}")
-                        && target
-                            .pty_instance
-                            .0
-                            .ends_with(&format!("-{pty_id}"))
+                    target.pane.pane_id.0 == pane.pane_id.0 && target_names_pty(&target, pty_id)
                 })
         });
         if !live {
@@ -2149,6 +2143,20 @@ impl AccessProvider for SolidAccess {
     }
 }
 
+/// Whether a recorded target is the one `pty_id` was opened or joined as:
+/// a local shell (`sess-<id>`, instance `local-<id>`) or a shell held by the
+/// terminal host (`host-<id>` on the host).
+fn target_names_pty(target: &terax_state::workspace::Target, pty_id: u32) -> bool {
+    if target.pty_id != pty_id {
+        return false;
+    }
+    if target.host_id.0 == crate::modules::pty::hosted_client::HOSTED_HOST {
+        return target.session_id.0 == format!("host-{pty_id}");
+    }
+    target.session_id.0 == format!("sess-{pty_id}")
+        && target.pty_instance.0.ends_with(&format!("-{pty_id}"))
+}
+
 /// The start command an agent group types into its shells: one line, as
 /// the desktop launcher's `validateAgentLaunchCommand` allows.
 fn agent_command(command: &str) -> Result<String, AccessError> {
@@ -2175,6 +2183,34 @@ pub fn spaces_for_scope(spaces: &[String]) -> BTreeSet<String> {
 mod tests {
     use super::*;
     use std::future::Future;
+
+    #[test]
+    fn a_pty_is_streamed_only_as_the_target_it_was_opened_or_joined_as() {
+        use terax_state::workspace::{
+            DurableSpaceId, HostId, PaneId, PaneKey, PtyInstanceId, SessionId, Target,
+        };
+        let target = |host: &str, session: &str, instance: &str, id: u32| Target {
+            pane: PaneKey {
+                space_id: DurableSpaceId("s".into()),
+                pane_id: PaneId("pane_1".into()),
+            },
+            host_id: HostId(host.into()),
+            session_id: SessionId(session.into()),
+            pty_instance: PtyInstanceId(instance.into()),
+            pty_id: id,
+        };
+        assert!(target_names_pty(&target("local", "sess-7", "local-7", 7), 7));
+        assert!(!target_names_pty(&target("local", "sess-7", "local-7", 7), 8));
+        let hosted = 1_073_741_948;
+        assert!(target_names_pty(
+            &target("terax-host", &format!("host-{hosted}"), "ec65510ff1a06e47", hosted),
+            hosted
+        ));
+        assert!(!target_names_pty(
+            &target("terax-host", "host-1", "ec65510ff1a06e47", hosted),
+            hosted
+        ));
+    }
 
     #[test]
     fn agent_command_is_one_short_line() {
