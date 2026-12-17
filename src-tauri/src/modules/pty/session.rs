@@ -211,6 +211,12 @@ impl Session {
     pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
     pub(crate) fn replay_subscribe(&self) -> watch::Receiver<u64> { self.output.replay_subscribe() }
     pub(crate) fn colors_now(&self) -> Option<TerminalColors> { self.colors.snapshot() }
+    /// The shell's grid as the kernel has it, whoever resized it last.
+    pub(crate) fn size_now(&self) -> Option<(u16, u16)> {
+        let master = self.master.lock().unwrap();
+        let size = master.as_ref()?.get_size().ok()?;
+        Some((size.cols, size.rows))
+    }
     pub(crate) fn is_finished(&self) -> bool { self.finished.load(std::sync::atomic::Ordering::Acquire) }
     pub(crate) fn exit_code_now(&self) -> Option<i32> { self.output.summary().exit_code }
     pub(super) fn diagnostics(&self) -> OutputDiagnostics {

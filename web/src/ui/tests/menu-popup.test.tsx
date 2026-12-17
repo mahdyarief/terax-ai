@@ -55,6 +55,7 @@ function Actions(props: {
               actions={() => [
                 {
                   label: "More",
+                  shortcut: "Alt+M",
                   submenu: [
                     { label: "Unavailable", disabled: true },
                     {
@@ -117,6 +118,7 @@ it("opens a submenu by keyboard or pointer and returns focus with ArrowLeft and 
     const menu = await screen.findByRole("menu", { name: "Actions" });
     fireEvent.keyDown(menu, { key: "End" });
     const more = screen.getByRole("menuitem", { name: "More" });
+    expect(more.textContent).toContain("Alt+M");
     fireEvent.keyDown(more, { key: "ArrowRight" });
     const charlie = await screen.findByRole("menuitem", { name: "Charlie" });
     expect(document.activeElement).toBe(charlie);

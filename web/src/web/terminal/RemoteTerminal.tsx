@@ -1,6 +1,7 @@
 import { NO_TEXT_CONTRAST } from "@/features/terminal/ghostty/gpu/textContrast";
 import {
   measureTerminalFont,
+  rgbToInt,
   type TerminalFontMetrics,
 } from "@/features/terminal/ghostty/gpu/terminalVisuals";
 import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
@@ -241,6 +242,16 @@ export function RemoteTerminal(props: {
     let onVisibility: (() => void) | null = null;
     let connect: () => void = () => undefined;
     let reapplyTheme: () => void = () => undefined;
+    // /app/ cells use the page's default colors, as the desktop terminal does.
+    const colorModel = () => {
+      if (!props.app || !model) return;
+      model.setColors(
+        rgbToInt(theme.foreground),
+        rgbToInt(theme.background),
+        rgbToInt(theme.cursor),
+        theme.palette.map(rgbToInt),
+      );
+    };
     // Theme switches rewrite the root's class and style.
     const themeObserver =
       props.app && typeof MutationObserver !== "undefined"
@@ -343,6 +354,7 @@ export function RemoteTerminal(props: {
       let controller: GhosttyBlocks | null = null;
       model = createRemoteModel(core, 80, 24, (event) => controller?.handle(event, ""));
       if (props.blocks) controller = new GhosttyBlocks(model);
+      colorModel();
       m = await measureTerminalFont(WEB_TERMINAL_FONT);
       if (disposed) return;
       setMetrics(m);
@@ -381,6 +393,7 @@ export function RemoteTerminal(props: {
             next.cursor.join() !== theme.cursor.join();
           theme = next;
           if (props.app) setBackground(`rgb(${next.background.join(" ")})`);
+          if (changed) colorModel();
           const nextProfile = profile();
           if (changed && nextProfile) {
             renderer?.configure(nextProfile, schedule, failed);

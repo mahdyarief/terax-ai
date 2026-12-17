@@ -85,6 +85,10 @@ pub(crate) trait Terminal: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
     /// Fits the shell to a typing device's screen; no lease, like typing.
     fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String>;
+    /// The live grid, for terminals whose log carries no resize events.
+    fn size(&self) -> Option<(u16, u16)> {
+        None
+    }
 }
 
 /// Production terminal resolution is I's wiring: Solid `PtyState` has no
@@ -102,7 +106,8 @@ impl Terminal for SolidTerminal {
     fn subscribe(&self) -> watch::Receiver<u64> { self.session.replay_subscribe() }
     fn snapshot(&self) -> ReplaySnapshot {
         let (_base, seq, bytes) = self.session.replay_snapshot();
-        ReplaySnapshot { cols: 80, rows: 24, truncated: false, sequence: seq, events: if bytes.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes }] } }
+        let (cols, rows) = self.session.size_now().unwrap_or((80, 24));
+        ReplaySnapshot { cols, rows, truncated: false, sequence: seq, events: if bytes.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes }] } }
     }
     fn replay_after(&self, checkpoint: u64) -> Result<Vec<ReplayEvent>, ReplayError> {
         let (base, seq, bytes) = self.session.replay_snapshot();
@@ -127,6 +132,7 @@ impl Terminal for SolidTerminal {
     fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
         self.session.resize(portable_pty::PtySize { cols, rows, pixel_width: 0, pixel_height: 0 })
     }
+    fn size(&self) -> Option<(u16, u16)> { self.session.size_now() }
 }
 fn rgb3(rgb: crate::modules::pty::terminal_colors::Rgb) -> [u8; 3] { rgb }
 
@@ -192,6 +198,8 @@ struct Cursor {
     sequence: u64,
     /// Output bytes sent since the last snapshot, for the lag check.
     since_snapshot: usize,
+    /// Grid the viewer last heard about.
+    size: Option<(u16, u16)>,
 }
 
 /// Serves one viewer until it disconnects, its terminal exits or its device
@@ -226,6 +234,7 @@ pub(crate) async fn run_scoped(
     let mut cursor = Cursor {
         sequence: 0,
         since_snapshot: 0,
+        size: None,
     };
     // The first pass opens the stream: resume by id, or send a snapshot.
     let mut resume_from = resume;
@@ -243,6 +252,15 @@ pub(crate) async fn run_scoped(
             match resume_from.take() {
                 Some(sequence) => cursor.sequence = sequence,
                 None => send_snapshot(&terminal, &tx, &mut cursor),
+            }
+        }
+        // Another view resized the shell: the log has no event for it. Sent
+        // before the output, since the shell redraws its prompt after SIGWINCH.
+        if let Some(now) = terminal.size() {
+            if cursor.size != Some(now) {
+                cursor.size = Some(now);
+                let data = serde_json::json!({ "cols": now.0, "rows": now.1 }).to_string();
+                sse::send(&tx, sse::event(Some(cursor.sequence), "resize", &data));
             }
         }
         let before = cursor.sequence;
@@ -301,6 +319,7 @@ fn send_snapshot(terminal: &Arc<dyn Terminal>, tx: &mpsc::Sender<Item>, cursor: 
     sse::send(tx, sse::event(Some(snapshot.sequence), "snapshot", &data));
     cursor.sequence = snapshot.sequence;
     cursor.since_snapshot = 0;
+    cursor.size = Some((snapshot.cols, snapshot.rows));
 }
 
 /// Sends everything the log appended after the cursor. `Err` means the log
@@ -327,6 +346,7 @@ fn drain(
                     sse::send(tx, sse::event(Some(cursor.sequence), "data", &data));
                 }
                 ReplayEvent::Resize { cols, rows } => {
+                    cursor.size = Some((cols, rows));
                     let data = serde_json::json!({ "cols": cols, "rows": rows }).to_string();
                     sse::send(tx, sse::event(Some(cursor.sequence), "resize", &data));
                 }
@@ -361,6 +381,8 @@ mod tests {
         exit: StdMutex<Option<i32>>,
         dimensions: StdMutex<(u16, u16)>,
         writes: StdMutex<Vec<u8>>,
+        /// A grid changed outside the log, like a real PTY's.
+        live: StdMutex<Option<(u16, u16)>>,
     }
 
     impl FakeTerminal {
@@ -377,6 +399,7 @@ mod tests {
                 exit: StdMutex::new(None),
                 dimensions: StdMutex::new((cols, rows)),
                 writes: StdMutex::new(Vec::new()),
+                live: StdMutex::new(None),
             });
             if !initial.is_empty() {
                 terminal.push(initial);
@@ -518,6 +541,10 @@ mod tests {
         fn resize_remote(&self, _cols: u16, _rows: u16) -> Result<(), String> {
             Ok(())
         }
+
+        fn size(&self) -> Option<(u16, u16)> {
+            *self.live.lock().unwrap()
+        }
     }
 
     fn device() -> (Arc<DeviceStore>, String) {
@@ -554,6 +581,29 @@ mod tests {
         let terminal: Arc<dyn Terminal> = terminal;
         runtime.spawn(run(terminal.clone(), resume, tx, devices, device_id, slot));
         (runtime, rx)
+    }
+
+    #[test]
+    fn a_resize_outside_the_log_reaches_the_viewer_once() {
+        let terminal = FakeTerminal::new(80, 24, b"hi");
+        *terminal.live.lock().unwrap() = Some((80, 24));
+        let (runtime, mut rx) = start(terminal.clone(), None);
+        let wait = || runtime.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+        wait();
+        let first = collect(&mut rx);
+        assert!(first.contains("event: snapshot"), "{first}");
+        assert!(!first.contains("event: resize"), "size already in meta: {first}");
+
+        *terminal.live.lock().unwrap() = Some((140, 45));
+        terminal.push(b"!");
+        wait();
+        let next = collect(&mut rx);
+        assert_eq!(next.matches("event: resize").count(), 1, "{next}");
+        assert!(next.contains("\"cols\":140") && next.contains("\"rows\":45"), "{next}");
+
+        terminal.push(b"?");
+        wait();
+        assert!(!collect(&mut rx).contains("event: resize"));
     }
 
     #[test]

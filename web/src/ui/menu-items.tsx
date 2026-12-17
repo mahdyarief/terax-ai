@@ -108,6 +108,7 @@ function MenuSubmenu(props: {
   label: string;
   children: Element;
   icon?: ComponentProps<typeof Icon>["icon"];
+  shortcut?: string;
   disabled?: boolean;
   class?: string;
 }) {
@@ -152,7 +153,19 @@ function MenuSubmenu(props: {
         {(icon) => <Icon icon={icon()} strokeWidth={1.75} />}
       </Show>
       {props.label}
-      <Icon icon={ArrowRight01Icon} strokeWidth={2} class="ml-auto" />
+      <Show when={props.shortcut}>
+        <span
+          aria-hidden="true"
+          class="ml-auto shrink-0 text-xs tracking-widest whitespace-nowrap text-muted-foreground"
+        >
+          {props.shortcut}
+        </span>
+      </Show>
+      <Icon
+        icon={ArrowRight01Icon}
+        strokeWidth={2}
+        class={props.shortcut ? undefined : "ml-auto"}
+      />
     </button>
   );
 }
@@ -238,6 +251,7 @@ export function MenuActions(props: {
             <MenuSubmenu
               label={action().label}
               icon={action().icon}
+              shortcut={action().shortcut}
               disabled={action().disabled}
               class={cn(props.itemClass, action().class)}
             >
