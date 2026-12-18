@@ -10,6 +10,7 @@ import {
 } from "@/core/commands";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import {
+  refreshRemoteScm,
   remoteScmState,
   remoteScmSummarySignal,
 } from "@/features/web-remote/remoteScm";
@@ -215,7 +216,7 @@ export function repositorySummary(options: {
 }
 
 
-function remoteRepositorySummary(_options: {
+function remoteRepositorySummary(options: {
   native: boolean;
   spaceId(): string | undefined;
   env(): WorkspaceEnv | undefined;
@@ -228,6 +229,7 @@ function remoteRepositorySummary(_options: {
   decorations(): boolean;
   showBranch(): boolean;
 }) {
+  const token = useStateStreamToken();
   const state = () => remoteScmState();
   const topics = createMemo(() => {
     const current = state();
@@ -251,8 +253,24 @@ function remoteRepositorySummary(_options: {
       return current.message;
     return undefined;
   });
-  async function setTarget(_path: string | null) {
-    return false;
+  async function setTarget(path: string | null) {
+    const id = options.spaceId();
+    const session = token();
+    if (!id || !session) return false;
+    const repo = path
+      ? topics()?.repoRoot === path
+        ? topics()
+        : await commands.scmOpen(path, options.env() ?? null, session)
+      : null;
+    if (path && !repo) throw new Error("No Git repository at this path.");
+    await commands.scmSetTarget(
+      id,
+      "local",
+      repo?.repoId ?? null,
+      session,
+    );
+    refreshRemoteScm();
+    return true;
   }
   return {
     summary,
@@ -261,6 +279,6 @@ function remoteRepositorySummary(_options: {
     setTarget,
     fixed: () => true,
     graphPath: () => remoteScmSummarySignal()?.repoRoot ?? null,
-    retry: () => {},
+    retry: () => refreshRemoteScm(),
   };
 }
