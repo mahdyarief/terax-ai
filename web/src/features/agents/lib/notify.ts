@@ -3,6 +3,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 
 export type OsNotificationResult = "requested" | "denied" | "failed";
 
@@ -22,6 +23,21 @@ export async function osNotify(
   title: string,
   body: string,
 ): Promise<OsNotificationResult> {
+  if (isRemoteWorkspace()) {
+    try {
+      const WebNotif = globalThis.Notification;
+      if (!WebNotif) return "failed";
+      let perm = WebNotif.permission;
+      if (perm === "default") {
+        perm = await WebNotif.requestPermission();
+      }
+      if (perm !== "granted") return "denied";
+      new WebNotif(title, { body });
+      return "requested";
+    } catch {
+      return "failed";
+    }
+  }
   try {
     if (!(await ensurePermission())) return "denied";
     sendNotification({ title, body });
