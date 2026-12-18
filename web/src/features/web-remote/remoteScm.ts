@@ -23,11 +23,15 @@ const [remoteScmSummary, setRemoteScmSummary] =
   createSignal<ScmSummary_Serialize | null>(null);
 const [remoteScmOpen, setRemoteScmOpen] =
   createSignal<RemoteScm>({ state: "loading" });
+const [remoteScmRefresh, setRemoteScmRefresh] = createSignal(0);
 
 /** Status-bar branch pill source in /app/ (§7.3). */
 export const remoteScmSummarySignal = remoteScmSummary;
 /** Result of the single per-space scm_open_scoped owned by App.tsx. */
 export const remoteScmState = remoteScmOpen;
+export function refreshRemoteScm() {
+  setRemoteScmRefresh((value) => value + 1);
+}
 
 /**
  * Topic names only exist after the async open, and useTopic must run at setup,
@@ -64,7 +68,8 @@ export function useRemoteScm(spaceId: Accessor<string | undefined>) {
   const key = () => {
     const id = spaceId();
     const t = token();
-    return t && id ? `${t}\u0000${id}` : null;
+    const refresh = remoteScmRefresh();
+    return t && id ? `${t}\u0000${id}\u0000${refresh}` : null;
   };
   createEffect(key, () => {
     if (!key()) {

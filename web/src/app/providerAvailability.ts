@@ -10,12 +10,12 @@ import {
 import { createSignal, onCleanup } from "solid-js";
 
 export function providerAvailability(
-  native: boolean,
+  enabled: boolean,
   settings: () => Settings_Serialize | undefined,
   onError: (reason: unknown) => void,
 ) {
   const [keys, setKeys] = createSignal<ReadonlySet<ProviderId>>();
-  if (native) {
+  if (enabled) {
     const providers = PROVIDERS.filter(({ id }) => providerNeedsKey(id));
     let revision = 0;
     async function refresh() {
@@ -62,7 +62,7 @@ export function providerAvailability(
   }
   return {
     configured,
-    ready: () => !native || (!!settings() && keys() !== undefined),
+    ready: () => !enabled || (!!settings() && keys() !== undefined),
     available: (id: ProviderId) => !providerNeedsKey(id) || !!keys()?.has(id),
   };
 }

@@ -33,4 +33,4 @@ export { AiMiniWindow } from "./AiMiniWindow";
 export { SelectionAskAi } from "./SelectionAskAi";
 export { useSelectionAskAi } from "./useSelectionAskAi";
 export { useMiniWindowGeometry } from "./lib/useMiniWindowGeometry";
-export * from "./keyring";
+

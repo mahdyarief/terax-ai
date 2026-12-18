@@ -349,8 +349,8 @@ export function App(props: {
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
   const providers = providerAvailability(
-    native,
-    () => prefs?.value,
+    native || remote,
+    () => (native ? prefs?.value : remotePrefs?.value),
     reportError,
   );
   const [agentStatus, setAgentStatus] = createSignal<{
@@ -1056,13 +1056,20 @@ export function App(props: {
   async function closeDeleted(paths: string[], env: WorkspaceEnv | null) {
     if (remote) {
       const pathSet = new Set(paths);
-      for (const tab of space()?.tabs ?? []) {
-        if (
+      const affected = (space()?.tabs ?? []).filter(
+        (tab) =>
           (tab.kind === "editor" || tab.kind === "markdown") &&
-          pathSet.has(tab.path)
-        )
-          remoteTabs?.closeTab(tab.id);
-      }
+          pathSet.has(tab.path),
+      );
+      const dirty = affected.filter(
+        (tab) => tab.kind === "editor" && tab.dirty,
+      );
+      const clean = affected.filter(
+        (tab) => !(tab.kind === "editor" && tab.dirty),
+      );
+      for (const tab of clean) remoteTabs?.closeTab(tab.id);
+      if (dirty.length > 0 && window.confirm("Close unsaved files that were deleted?"))
+        for (const tab of dirty) remoteTabs?.closeTab(tab.id);
       return;
     }
     const target = {
@@ -1266,7 +1273,7 @@ export function App(props: {
           mini={mini()}
           expand={openAssistant}
           onOpenConversation={() => setMini(true)}
-          settings={prefs?.value}
+          settings={(native ? prefs?.value : remotePrefs?.value)}
           cwd={privateTerminal() ? null : cwd()}
           workspaceRoot={meta()?.root}
           activeFile={filePath(active())}
@@ -1696,7 +1703,7 @@ export function App(props: {
             mini={mini()}
             expand={openAssistant}
             onOpenConversation={() => setMini(true)}
-            settings={prefs?.value}
+            settings={(native ? prefs?.value : remotePrefs?.value)}
             cwd={privateTerminal() ? null : cwd()}
             workspaceRoot={meta()?.root}
             activeFile={filePath(active())}

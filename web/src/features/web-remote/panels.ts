@@ -1,5 +1,4 @@
 export { RemoteFileViewer } from "./RemoteFileViewer";
-export { RemoteSourceControl } from "./RemoteSourceControl";
 export { RemoteDrawer } from "./RemoteDrawer";
 export { BrowserFolderPicker } from "./BrowserFolderPicker";
 export { RemoteAccessPill } from "./RemoteAccessPill";
