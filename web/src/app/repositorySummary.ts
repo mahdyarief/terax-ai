@@ -18,6 +18,7 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 
 export function repositorySummary(options: {
   native: boolean;
+  remote: boolean;
   spaceId(): string | undefined;
   env(): WorkspaceEnv | undefined;
   root(): string | null;
@@ -29,7 +30,18 @@ export function repositorySummary(options: {
   decorations(): boolean;
   showBranch(): boolean;
 }) {
-  if (!options.native) return remoteRepositorySummary(options);
+  if (options.remote) return remoteRepositorySummary(options);
+  if (!options.native) {
+    return {
+      summary: () => undefined,
+      topics: () => undefined,
+      error: () => undefined,
+      setTarget: async () => false,
+      fixed: () => false,
+      graphPath: () => null,
+      retry: () => {},
+    };
+  }
   const token = useStateStreamToken();
   const workspaceKey = createMemo(() => {
     const env = options.env();
@@ -218,6 +230,7 @@ export function repositorySummary(options: {
 
 function remoteRepositorySummary(options: {
   native: boolean;
+  remote: boolean;
   spaceId(): string | undefined;
   env(): WorkspaceEnv | undefined;
   root(): string | null;
@@ -231,6 +244,24 @@ function remoteRepositorySummary(options: {
 }) {
   const token = useStateStreamToken();
   const state = () => remoteScmState();
+  const [pinned, setPinned] = createSignal<string | null>(null);
+  createEffect(
+    () => [options.spaceId(), token()] as const,
+    ([id, session]) => {
+      let current = true;
+      setPinned(null);
+      if (id && session)
+        void commands
+          .scmGetTarget(id, "local")
+          .then((root) => {
+            if (current) setPinned(root);
+          })
+          .catch(() => {});
+      return () => {
+        current = false;
+      };
+    },
+  );
   const topics = createMemo(() => {
     const current = state();
     if (current.state === "open") {
@@ -244,9 +275,7 @@ function remoteRepositorySummary(options: {
     }
     return current.state === "unavailable" ? null : undefined;
   });
-  const summary = createMemo(
-    () => remoteScmSummarySignal() ?? undefined,
-  );
+  const summary = createMemo(() => remoteScmSummarySignal() ?? undefined);
   const error = createMemo(() => {
     const current = state();
     if (current.state === "error" || current.state === "unavailable")
@@ -263,12 +292,8 @@ function remoteRepositorySummary(options: {
         : await commands.scmOpen(path, options.env() ?? null, session)
       : null;
     if (path && !repo) throw new Error("No Git repository at this path.");
-    await commands.scmSetTarget(
-      id,
-      "local",
-      repo?.repoId ?? null,
-      session,
-    );
+    await commands.scmSetTarget(id, "local", repo?.repoId ?? null, session);
+    setPinned(repo?.repoRoot ?? null);
     refreshRemoteScm();
     return true;
   }
@@ -277,7 +302,7 @@ function remoteRepositorySummary(options: {
     topics,
     error,
     setTarget,
-    fixed: () => true,
+    fixed: () => !!pinned(),
     graphPath: () => remoteScmSummarySignal()?.repoRoot ?? null,
     retry: () => refreshRemoteScm(),
   };

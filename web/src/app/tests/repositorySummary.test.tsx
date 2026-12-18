@@ -49,6 +49,7 @@ it("drops a late repository resolution and scopes pinning to the new workspace",
   render(() => {
     repo = repositorySummary({
       native: true,
+      remote: false,
       spaceId: scope,
       env: environment,
       root: () => `/${scope()}`,

@@ -112,7 +112,7 @@ import {
 } from "@/features/terminal";
 import { UpdaterNotice } from "@/features/updater";
 import { Button } from "@/ui/button";
-import { Dialog } from "@/ui/dialog";
+import { AlertDialog, Dialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import {
   AlertCircleIcon,
@@ -345,6 +345,9 @@ export function App(props: {
     setDialog({ kind: "agents", back, anchor });
   }
   const [assistantVisible, setAssistantVisible] = createSignal(false);
+  const [deletedCloseResolver, setDeletedCloseResolver] =
+    createSignal<((value: boolean) => void) | null>(null);
+  const [deletedCloseCount, setDeletedCloseCount] = createSignal(0);
   const [mini, setMini] = createSignal(false);
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
@@ -352,6 +355,7 @@ export function App(props: {
     native || remote,
     () => (native ? prefs?.value : remotePrefs?.value),
     reportError,
+    remote,
   );
   const [agentStatus, setAgentStatus] = createSignal<{
     label: string;
@@ -492,6 +496,7 @@ export function App(props: {
   );
   const repository = repositorySummary({
     native,
+    remote,
     spaceId: () => meta()?.id,
     env: environment,
     root,
@@ -695,9 +700,26 @@ export function App(props: {
     },
   });
   // Remote mode never calls the native close planner: tab closes go through
-  // POST /api/tabs; other targets are unsupported from the browser.
-  function requestClose(target: CloseTarget) {
+  // POST /api/tabs; space removal goes through the scoped workspace_command.
+  async function requestClose(target: CloseTarget) {
     if (!remote) return void close.request(target);
+    if (target.kind === "space") {
+      try {
+        const result = (await commands.workspaceCommand(
+          { kind: "removeSpace", spaceId: target.spaceId, confirmed: false } as never,
+        )) as { needsConfirm?: boolean; dirtyTabIds?: number[]; busyLeafIds?: number[] } | null;
+        if (result?.needsConfirm) {
+          const ok = window.confirm("Delete space? This will remove its tabs.");
+          if (ok)
+            await commands.workspaceCommand(
+              { kind: "removeSpace", spaceId: target.spaceId, confirmed: true } as never,
+            );
+        }
+      } catch (error) {
+        reportError(error);
+      }
+      return;
+    }
     const tab =
       target.kind === "tab"
         ? target.tabId
@@ -1055,11 +1077,15 @@ export function App(props: {
   }
   async function closeDeleted(paths: string[], env: WorkspaceEnv | null) {
     if (remote) {
-      const pathSet = new Set(paths);
+      const isDeleted = (path: string) =>
+        paths.some(
+          (deleted) =>
+            path === deleted || path.startsWith(`${deleted}/`),
+        );
       const affected = (space()?.tabs ?? []).filter(
         (tab) =>
           (tab.kind === "editor" || tab.kind === "markdown") &&
-          pathSet.has(tab.path),
+          isDeleted(tab.path),
       );
       const dirty = affected.filter(
         (tab) => tab.kind === "editor" && tab.dirty,
@@ -1068,8 +1094,13 @@ export function App(props: {
         (tab) => !(tab.kind === "editor" && tab.dirty),
       );
       for (const tab of clean) remoteTabs?.closeTab(tab.id);
-      if (dirty.length > 0 && window.confirm("Close unsaved files that were deleted?"))
-        for (const tab of dirty) remoteTabs?.closeTab(tab.id);
+      if (dirty.length > 0) {
+        const ok = await new Promise<boolean>((resolve) => {
+          setDeletedCloseCount(dirty.length);
+          setDeletedCloseResolver(() => resolve);
+        });
+        if (ok) for (const tab of dirty) remoteTabs?.closeTab(tab.id);
+      }
       return;
     }
     const target = {
@@ -1884,6 +1915,38 @@ export function App(props: {
         onCancel={close.cancel}
         onConfirm={close.confirm}
       />
+      <Show when={deletedCloseResolver()}>
+        <AlertDialog
+          title="Unsaved Changes"
+          description={`${deletedCloseCount()} unsaved ${deletedCloseCount() === 1 ? "file was" : "files were"} deleted. Close ${deletedCloseCount() === 1 ? "it" : "them"} anyway?`}
+          onDismiss={() => {
+            deletedCloseResolver()?.(false);
+            setDeletedCloseResolver(null);
+          }}
+        >
+          <div class="flex justify-end gap-2">
+            <Button
+              data-dialog-initial-focus
+              variant="ghost"
+              onClick={() => {
+                deletedCloseResolver()?.(false);
+                setDeletedCloseResolver(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                deletedCloseResolver()?.(true);
+                setDeletedCloseResolver(null);
+              }}
+            >
+              Close Anyway
+            </Button>
+          </div>
+        </AlertDialog>
+      </Show>
     </div>
   );
   return (
