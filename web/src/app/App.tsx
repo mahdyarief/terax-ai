@@ -356,6 +356,11 @@ export function App(props: {
     createSignal<((value: boolean) => void) | null>(null);
   const [deletedCloseCount, setDeletedCloseCount] = createSignal(0);
   const [pendingTabClose, setPendingTabClose] = createSignal<number | null>(null);
+  const pendingTabCloseTab = () =>
+    panels().find((t) => t.id === pendingTabClose()) ??
+    (space()?.tabs ?? []).find((t) => t.id === pendingTabClose());
+  const pendingTabCloseIsTerminal = () =>
+    pendingTabCloseTab()?.kind === "terminal";
   const [mini, setMini] = createSignal(false);
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
@@ -1137,13 +1142,13 @@ export function App(props: {
       const clean = affected.filter(
         (tab) => !(tab.kind === "editor" && tab.dirty),
       );
-      for (const tab of clean) remoteTabs?.closeTab(tab.id);
+      for (const tab of clean) void remoteTabs?.closeTab(tab.id).catch(reportError);
       if (dirty.length > 0) {
         const ok = await new Promise<boolean>((resolve) => {
           setDeletedCloseCount(dirty.length);
           setDeletedCloseResolver(() => resolve);
         });
-        if (ok) for (const tab of dirty) remoteTabs?.closeTab(tab.id, true);
+        if (ok) for (const tab of dirty) void remoteTabs?.closeTab(tab.id, true).catch(reportError);
       }
       return;
     }
@@ -1968,8 +1973,14 @@ export function App(props: {
       />
       <Show when={pendingTabClose() !== null}>
         <AlertDialog
-          title="Close Tab?"
-          description="A process is running or the tab has unsaved changes. Close anyway?"
+          title={pendingTabCloseIsTerminal() ? "Close Terminal?" : "Unsaved Changes"}
+          description={
+            pendingTabCloseIsTerminal()
+              ? "A process is running. Closing this tab will terminate it."
+              : pendingTabCloseTab()?.title
+                ? `"${pendingTabCloseTab()!.title}" has unsaved changes. Close anyway?`
+                : "This file has unsaved changes. Close anyway?"
+          }
           onDismiss={() => setPendingTabClose(null)}
         >
           <div class="flex justify-end gap-2">
@@ -1985,7 +1996,7 @@ export function App(props: {
               onClick={() => {
                 const id = pendingTabClose();
                 setPendingTabClose(null);
-                if (id != null) void remoteTabs?.closeTab(id, true);
+                if (id != null) void remoteTabs?.closeTab(id, true).catch(reportError);
               }}
             >
               Close Anyway

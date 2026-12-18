@@ -47,7 +47,18 @@ export function isStaleRevisionError(error: unknown): boolean {
   }
   return false;
 }
+export function isConfirmationRequiredError(error: unknown): boolean {
+  if (error instanceof RemoteError)
+    return error.status === 409 && error.code === "confirmation_required";
+  if (error && typeof error === "object") {
+    const e = error as { code?: unknown; status?: unknown };
+    if (e.code === "confirmation_required")
+      return e.status === undefined || e.status === 409;
+  }
+  return false;
+}
 export function isConflictError(error: unknown): boolean {
+  if (isConfirmationRequiredError(error)) return false;
   if (error instanceof RemoteError) return error.status === 409;
   if (error && typeof error === "object") {
     const e = error as { code?: unknown; status?: unknown };
@@ -366,24 +377,27 @@ export function createRemoteTabActions(
   function action(
     payload: Parameters<typeof requestTabAction>[0],
     select = false,
-  ) {
+    propagate = false,
+  ): Promise<number | null> {
     const id = spaceId();
-    if (!id) return;
+    if (!id) return Promise.resolve(null);
     const body = { ...payload, spaceId: id };
     const mode =
       payload.action === "new" && payload.mode === "blocks" ? "blocks" : "terminal";
     // Always stamp with the latest delivered snapshot version at dispatch.
     let base = version();
-    void requestTabAction(body, base, tabs.nonce(), context.session.id)
-      .then((tabId) => {
+    const run = async (): Promise<number | null> => {
+      try {
+        const tabId = await requestTabAction(body, base, tabs.nonce(), context.session.id);
         if (tabId !== null && select) markPending(tabId, mode);
-      })
-      .catch(async (error: unknown) => {
+        return tabId;
+      } catch (error: unknown) {
+        let current = error;
         // Bounded multi-revision recovery: the backend may publish several
         // successive revisions (e.g. open_tab then PTY attach), so retry
         // up to MAX_STALE_RETRIES times, each with a strictly newer version.
         for (let attempt = 0; attempt < MAX_STALE_RETRIES; attempt += 1) {
-          if (!isConflictError(error)) break;
+          if (!isConflictError(current)) break;
           tabs.refresh();
           const fresh = await waitFreshVersion(base);
           if (fresh === null || fresh === base) break;
@@ -396,13 +410,17 @@ export function createRemoteTabActions(
               context.session.id,
             );
             if (tabId !== null && select) markPending(tabId, mode);
-            return;
+            return tabId;
           } catch (retryError) {
-            error = retryError;
+            current = retryError;
           }
         }
-        reportError(error);
-      });
+        if (propagate) throw current;
+        reportError(current);
+        return null;
+      }
+    };
+    return run();
   }
   // Wait for the next workspace revision, so a stale command retries against
   // a stamp the host has already published.
@@ -461,11 +479,11 @@ export function createRemoteTabActions(
       workspaceAction({ kind: "switchSpace", spaceId });
     },
     newTab(mode: "terminal" | "blocks" | "private", shell?: string) {
-      action({ action: "new", spaceId: spaceId() ?? "", mode, shell }, true);
+      void action({ action: "new", spaceId: spaceId() ?? "", mode, shell }, true).catch(() => {});
     },
     // The host opens the group and types the command into each shell.
     launchAgents(title: string, instances: number, command: string) {
-      action(
+      void action(
         {
           action: "agents",
           spaceId: spaceId() ?? "",
@@ -474,16 +492,20 @@ export function createRemoteTabActions(
           command,
         },
         true,
-      );
+      ).catch(() => {});
     },
     closeTab(tabId: number, confirmed = false) {
-      action({
-        action: "close",
-        window: "main",
-        spaceId: spaceId() ?? "",
-        tabId,
-        confirmed,
-      });
+      return action(
+        {
+          action: "close",
+          window: "main",
+          spaceId: spaceId() ?? "",
+          tabId,
+          confirmed,
+        },
+        false,
+        true,
+      );
     },
   };
 }
