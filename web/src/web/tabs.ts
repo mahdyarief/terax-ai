@@ -476,12 +476,13 @@ export function createRemoteTabActions(
         true,
       );
     },
-    closeTab(tabId: number) {
+    closeTab(tabId: number, confirmed = false) {
       action({
         action: "close",
         window: "main",
         spaceId: spaceId() ?? "",
         tabId,
+        confirmed,
       });
     },
   };

@@ -355,6 +355,7 @@ export function App(props: {
   const [deletedCloseResolver, setDeletedCloseResolver] =
     createSignal<((value: boolean) => void) | null>(null);
   const [deletedCloseCount, setDeletedCloseCount] = createSignal(0);
+  const [pendingTabClose, setPendingTabClose] = createSignal<number | null>(null);
   const [mini, setMini] = createSignal(false);
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
@@ -750,8 +751,21 @@ export function App(props: {
       (target.kind === "tab" ||
         target.kind === "leaf" ||
         target.kind === "exitedLeaf")
-    )
-      remoteTabs?.closeTab(tab);
+    ) {
+      try {
+        await remoteTabs?.closeTab(tab);
+      } catch (error) {
+        const code =
+          typeof error === "object" && error !== null
+            ? (error as { code?: unknown }).code
+            : null;
+        if (code === "confirmation_required") {
+          setPendingTabClose(tab);
+        } else {
+          reportError(error);
+        }
+      }
+    }
   }
   const explorerKey = createMemo(() => {
     const id = meta()?.id;
@@ -1129,7 +1143,7 @@ export function App(props: {
           setDeletedCloseCount(dirty.length);
           setDeletedCloseResolver(() => resolve);
         });
-        if (ok) for (const tab of dirty) remoteTabs?.closeTab(tab.id);
+        if (ok) for (const tab of dirty) remoteTabs?.closeTab(tab.id, true);
       }
       return;
     }
@@ -1952,6 +1966,33 @@ export function App(props: {
           await close.confirm(optOut);
         }}
       />
+      <Show when={pendingTabClose() !== null}>
+        <AlertDialog
+          title="Close Tab?"
+          description="A process is running or the tab has unsaved changes. Close anyway?"
+          onDismiss={() => setPendingTabClose(null)}
+        >
+          <div class="flex justify-end gap-2">
+            <Button
+              data-dialog-initial-focus
+              variant="ghost"
+              onClick={() => setPendingTabClose(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const id = pendingTabClose();
+                setPendingTabClose(null);
+                if (id != null) void remoteTabs?.closeTab(id, true);
+              }}
+            >
+              Close Anyway
+            </Button>
+          </div>
+        </AlertDialog>
+      </Show>
       <Show when={deletedCloseResolver()}>
         <AlertDialog
           title="Unsaved Changes"
