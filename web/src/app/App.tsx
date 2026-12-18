@@ -142,6 +142,7 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
   export: "RemoteTerminalView",
 });
+import { createRemoteTerminalFileDrop } from "@/web/terminal/remoteFileDrop";
 
 const RemoteSettings = lazy(() => import("@/features/settings"), {
   export: "SettingsWindow",
@@ -792,6 +793,10 @@ export function App(props: {
     if (tabId != null && paletteRoot && env)
       await commands.paletteRecordRecentFile(paletteRoot, path, env);
   }
+  const remotePathDrop = remote ? createRemoteTerminalFileDrop() : undefined;
+  const RemoteBlockPrompt = remote
+    ? lazy(() => import("@/features/terminal/BlockPrompt"))
+    : undefined;
   const terminalFeature = props.terminals?.({
     space,
     spaceId: () => meta()?.id,
@@ -1380,7 +1385,7 @@ export function App(props: {
               ? {
                   kind: view,
                   visible: drawer() || (!drawerMode() && !sidebar.collapsed()),
-                  pathDrop: terminalFeature?.pathDrop,
+                  pathDrop: remote ? remotePathDrop : terminalFeature?.pathDrop,
                   registerSearch: registerExplorerSearch,
                 }
               : {
@@ -1443,7 +1448,11 @@ export function App(props: {
           cwd={cwd()}
           home={home()}
           branch={repo()?.branch}
-          prompt={terminalFeature?.Prompt}
+          prompt={
+            (remote
+              ? RemoteBlockPrompt
+              : terminalFeature?.Prompt) as any
+          }
           leafId={activeTerminal()?.activeLeafId}
           shortcut={shortcut("terminal.toggleInput")}
           attachment={attachment()}

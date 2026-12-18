@@ -1,4 +1,5 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { runScopeHandlers } from "@codemirror/view";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { completeShellPath } from "@/features/terminal/block/lib/completeShellPath";
@@ -17,6 +18,7 @@ import {
   writeTerminalClipboard,
 } from "@/features/terminal/lib/terminalClipboard";
 import { toast } from "@/ui/toast";
+import { interruptRemoteCommand, submitRemoteCommand } from "@/web/terminal/remoteFileDrop";
 import {
   copyNativeSelectionForLeaf,
   focusGhosttySession,
@@ -76,6 +78,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       environment: {
         windows: () => IS_WINDOWS && props.environment?.kind === "local",
         paths(token, cwd) {
+          if (isRemoteWorkspace() || !cwd) return Promise.resolve(null);
           const env = props.environment;
           const windows = IS_WINDOWS && env?.kind === "local";
           return completeShellPath(
@@ -89,7 +92,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         },
       },
       commandNames: () => names,
-      getCwd: () => ghosttyCwdForLeaf(leaf),
+      getCwd: () => (isRemoteWorkspace() ? null : ghosttyCwdForLeaf(leaf)),
       suggest: (line) => commands.historySuggest(line).catch(() => null),
       historyList: (query, limit = 200) =>
         commands.historyList(query, limit).catch(() => []),
@@ -103,11 +106,13 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         const first = text.trim().split(/\s+/)[0];
         if (first && !names.includes(first))
           names = [first, ...names.slice(0, 1999)];
-        submitToGhosttySession(leaf, text);
+        if (isRemoteWorkspace()) submitRemoteCommand(leaf, text);
+        else submitToGhosttySession(leaf, text);
       },
       onInterrupt: () => {
         pasteRevision++;
-        interruptGhosttySession(leaf);
+        if (isRemoteWorkspace()) interruptRemoteCommand(leaf);
+        else interruptGhosttySession(leaf);
       },
       onEscape: () => state.controller?.clearSelection() ?? false,
     });
@@ -290,7 +295,9 @@ function LeafPrompt(props: PromptProps) {
         <button
           type="button"
           class="text-sm text-muted-foreground hover:text-foreground"
-          onClick={() => focusGhosttySession(props.leafId)}
+          onClick={() => {
+            if (!isRemoteWorkspace()) focusGhosttySession(props.leafId);
+          }}
         >
           Type directly in the terminal
         </button>
