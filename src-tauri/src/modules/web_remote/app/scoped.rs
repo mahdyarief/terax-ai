@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn confinement_rejects_dangling_symlink_escape() {
-        let root = std::env::temp_dir().join("terax-confine-test");
+        let root = std::env::temp_dir().join(format!("terax-confine-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&root);
         let link = root.join("escape-link");
         let _ = std::fs::remove_file(&link);
@@ -420,6 +420,69 @@ mod tests {
         assert!(confine(&root_s, &root_canon, link.to_str().unwrap()).is_err());
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir(&root);
+    }
+
+    #[test]
+    fn confinement_accepts_valid_symlink_inside_root_opened_via_alias() {
+        let base = std::env::temp_dir().join(format!("terax-confine-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.txt"), b"x").unwrap();
+        let ok = real.join("ok");
+        let _ = std::fs::remove_file(&ok);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(real.join("a.txt"), &ok).unwrap();
+        let alias = base.join("alias");
+        let _ = std::fs::remove_file(&alias);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let root_canon = std::fs::canonicalize(&real).unwrap();
+        let root_display = alias.to_string_lossy().into_owned();
+        let path = alias.join("ok").to_string_lossy().into_owned();
+        assert!(confine(&root_display, &root_canon, &path).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn confinement_rejects_dangling_symlink_through_symlinked_outside_folder() {
+        let base = std::env::temp_dir().join(format!("terax-confine-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let sub = real.join("sub");
+        let _ = std::fs::remove_file(&sub);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(base.join("out"), &sub).unwrap();
+        let via = real.join("via");
+        let _ = std::fs::remove_file(&via);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("sub/missing", &via).unwrap();
+        let root_canon = std::fs::canonicalize(&real).unwrap();
+        let root_display = real.to_string_lossy().into_owned();
+        let path = via.to_string_lossy().into_owned();
+        assert!(confine(&root_display, &root_canon, &path).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn confinement_accepts_valid_symlink() {
+        let base = std::env::temp_dir().join(format!("terax-confine-valid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.txt"), b"x").unwrap();
+        let link = real.join("link");
+        let _ = std::fs::remove_file(&link);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(real.join("a.txt"), &link).unwrap();
+        let root_canon = std::fs::canonicalize(&real).unwrap();
+        let root_display = real.to_string_lossy().into_owned();
+        let path = link.to_string_lossy().into_owned();
+        assert!(confine(&root_display, &root_canon, &path).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn doc() -> RemoteDocument {
