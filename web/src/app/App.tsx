@@ -972,7 +972,7 @@ export function App(props: {
     "commandPalette.open": () => setPalette("commands"),
     "commandPalette.files": () => setPalette("files"),
     "commandPalette.content": () => setPalette("content"),
-    "ai.toggle": !remote ? toggleAssistant : undefined,
+    "ai.toggle": toggleAssistant,
     "ai.toggleMini": toggleMini,
     "ai.askSelection": onAskFromSelection,
     "agent.focusAttention": () => {
@@ -1192,11 +1192,9 @@ export function App(props: {
                           .catch(reportError);
                       }
                 }
-                onRevealInTerminal={remote ? undefined : openTerminal}
+                onRevealInTerminal={openTerminal}
                 onOpenInSourceControl={
-                  remote
-                    ? undefined
-                    : (path) => void pinRepository(path).catch(reportError)
+                  (path) => void pinRepository(path).catch(reportError)
                 }
                 onOpenGitHistory={(path) =>
                   void openGitHistory(path).catch(reportError)
@@ -1210,8 +1208,8 @@ export function App(props: {
                   })
                 }
                 onPathsDeleted={closeDeleted}
-                canReplacePath={remote ? undefined : canReplace}
-                pathDropTarget={remote ? undefined : p.pathDrop}
+                canReplacePath={canReplace}
+                pathDropTarget={p.pathDrop}
                 onAttachToAgent={attachFile}
                 transfer={transferBridge}
                 register={(handle) => {
@@ -1642,7 +1640,7 @@ export function App(props: {
             </Show>
           }
           composerControls={
-            !remote && assistantVisible() && providers.configured() ? (
+            assistantVisible() && providers.configured() ? (
               <div class="flex items-center gap-1">
                 {controlsHost}
                 <AiStatusBarControls
@@ -1768,7 +1766,7 @@ export function App(props: {
               openShortcuts={() => settings("shortcuts")}
               openGit={() => void openGitHistory().catch(reportError)}
               connectSsh={openSshPicker}
-              openFolder={!remote ? pickFolderAsSpace : undefined}
+              openFolder={pickFolderAsSpace}
               newSpace={() => {
                 const env = environment();
                 if (env)
