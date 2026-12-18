@@ -19,10 +19,10 @@ afterEach(() => {
 
 it("real click: delete space calls onClose with space target (no dialog)", async () => {
   const [open, setOpen] = createSignal(true);
-  const [spaces, setSpaces] = createSignal([space("a", "First"), space("b", "Second")]);
+  const [spaces] = createSignal([space("a", "First"), space("b", "Second")]);
   const onClose = vi.fn();
-  const ui = render(() => (
-    <SpaceSwitcher open={open()} onOpenChange={setOpen} spaces={spaces()} activeId="a" onClose={onClose} />
+  render(() => (
+          <SpaceSwitcher open={open()} onOpenChange={setOpen} spaces={spaces() as any} activeId="a" onClose={onClose} />
   ));
   flush();
   const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
@@ -33,10 +33,10 @@ it("real click: delete space calls onClose with space target (no dialog)", async
 it("real click: delete space rejected by server surfaces error (no crash)", async () => {
   vi.mocked(commands.workspaceCommand).mockRejectedValueOnce("space not granted");
   const [open, setOpen] = createSignal(true);
-  const [spaces, setSpaces] = createSignal([space("a", "First"), space("b", "Second")]);
+  const [spaces] = createSignal([space("a", "First"), space("b", "Second")]);
   const onClose = vi.fn();
-  const ui = render(() => (
-    <SpaceSwitcher open={open()} onOpenChange={setOpen} spaces={spaces()} activeId="a" onClose={onClose} />
+  render(() => (
+          <SpaceSwitcher open={open()} onOpenChange={setOpen} spaces={spaces() as any} activeId="a" onClose={onClose} />
   ));
   flush();
   const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
