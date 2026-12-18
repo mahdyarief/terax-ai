@@ -18,7 +18,7 @@ import {
   untrack,
 } from "solid-js";
 import { PreviewAddressBar } from "./PreviewAddressBar";
-import { isAllowedPreviewUrl } from "./previewUrl";
+import { isAllowedPreviewUrl, remoteProxyUrl } from "./previewUrl";
 
 export function PreviewPane(props: {
   url: string;
@@ -137,7 +137,7 @@ export function PreviewPane(props: {
           <Match when={frame()} keyed>
             {(entry) => (
               <iframe
-                src={entry.url}
+                src={remoteProxyUrl(entry.url)}
                 title="Preview"
                 class="h-full w-full border-0"
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
