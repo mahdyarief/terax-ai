@@ -2266,6 +2266,20 @@ impl AccessProvider for SolidAccess {
         roots
     }
 
+    fn granted_ssh_space_roots(&self, scope: &AccessScope) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for space_id in &scope.space_ids {
+            let Some((root, env)) = self.workspace_service().space_root_env(space_id) else {
+                continue;
+            };
+            let (Some(root), WorkspaceEnv::Ssh { host }) = (root, env) else {
+                continue;
+            };
+            out.push((host.to_string(), root));
+        }
+        out
+    }
+
     fn open_shell_tab(
         &self,
         scope: &AccessScope,

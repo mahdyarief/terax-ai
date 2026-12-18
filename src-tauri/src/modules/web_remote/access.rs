@@ -165,6 +165,11 @@ pub trait AccessProvider: Send + Sync {
     fn granted_space_roots(&self, _scope: &AccessScope) -> Vec<PathBuf> {
         Vec::new()
     }
+
+    /// SSH space roots (host, root path) granted to this scope.
+    fn granted_ssh_space_roots(&self, _scope: &AccessScope) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Fail-closed provider used until I attaches the real one.
