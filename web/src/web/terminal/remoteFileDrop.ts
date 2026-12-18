@@ -16,16 +16,30 @@ type RemotePty = {
   bracketedPaste?: () => boolean;
   focus?: () => void;
   onSubmit?: (text: string) => void;
+  token: number;
 };
 
 const leaves = new Map<number, RemotePty>();
+const models = new Map<number, AdaptedGhosttyTerminalModel>();
+const focuses = new Map<number, () => void>();
+let nextToken = 0;
 
-export function registerRemotePty(leafId: number, info: RemotePty): () => void {
+export function registerRemotePty(
+  leafId: number,
+  info: Omit<RemotePty, "token">,
+): () => void {
+  const token = ++nextToken;
   const prev = leaves.get(leafId);
-  leaves.set(leafId, { ...prev, ...info });
+  leaves.set(leafId, {
+    ...prev,
+    ...info,
+    token,
+    model: models.get(leafId) ?? prev?.model,
+    focus: focuses.get(leafId) ?? prev?.focus,
+  });
   return () => {
     const current = leaves.get(leafId);
-    if (current && current.ptyId === info.ptyId) leaves.delete(leafId);
+    if (current && current.token === token) leaves.delete(leafId);
   };
 }
 
@@ -59,7 +73,8 @@ export function createRemoteTerminalFileDrop() {
     // Remote shells are server-side; quote for POSIX. (Windows remote shells
     // would need shell detection; none exist today.)
     const text = formatDroppedPaths(paths, "posix");
-    const bracketedPaste = pty.model?.mode(2004) ?? false;
+    const model = pty.model ?? models.get(leaf);
+    const bracketedPaste = model?.mode(2004) ?? false;
     const encoded = encodeTerminalPaste(text, bracketedPaste);
     const bytes = new TextEncoder().encode(encoded);
     void sendInput(pty.ptyId, bytes, pty.documentNonce, pty.session).catch(
@@ -76,23 +91,27 @@ export function setRemotePtyModel(
   leafId: number,
   model: AdaptedGhosttyTerminalModel,
 ): void {
+  models.set(leafId, model);
   const pty = leaves.get(leafId);
   if (pty) pty.model = model;
 }
 
 export function setRemotePtyFocus(leafId: number, focus: () => void): void {
+  focuses.set(leafId, focus);
   const pty = leaves.get(leafId);
   if (pty) pty.focus = focus;
 }
 
 export function focusRemoteTerminal(leafId: number): void {
-  leaves.get(leafId)?.focus?.();
+  const focus = focuses.get(leafId) ?? leaves.get(leafId)?.focus;
+  focus?.();
 }
 
 export function submitRemoteCommand(leafId: number, text: string): void {
   const pty = leaves.get(leafId);
   if (!pty) return;
-  const bracketedPaste = pty.model?.mode(2004) ?? false;
+  const model = pty.model ?? models.get(leafId);
+  const bracketedPaste = model?.mode(2004) ?? false;
   const data = encodeTerminalSubmission(text, bracketedPaste);
   void sendInput(
     pty.ptyId,
