@@ -1,4 +1,6 @@
 import { commands, type PaneNode, type Tab } from "@/core/commands";
+import { homeRelativePath } from "@/core/homeRelativePath";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/core/platform";
 import { PaneContent, type PaneContentRegistry } from "@/features/panes";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
@@ -9,8 +11,6 @@ import {
   GitBranchIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
-import { homeRelativePath } from "@/core/homeRelativePath";
-import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/core/platform";
 import type { JSX } from "@solidjs/web";
 import {
   type Component,
@@ -125,7 +125,12 @@ function ModeButton(props: {
 
 export function WorkspaceInputBar(props: {
   native: boolean;
-  prompt?: Component<{ leafId: number; focused: boolean; shortcut: string }>;
+  prompt?: Component<{
+    leafId: number;
+    focused: boolean;
+    shortcut: string;
+    cwd?: string | null;
+  }>;
   leafId?: number;
   shortcut?: string;
   attachment?: string;
@@ -270,6 +275,7 @@ export function WorkspaceInputBar(props: {
                             leafId={prompt().leaf}
                             focused={!assistant()}
                             shortcut={props.shortcut ?? ""}
+                            cwd={props.cwd}
                           />
                         </div>
                       );
