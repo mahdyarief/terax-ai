@@ -29,6 +29,17 @@ pub fn web_remote_state() -> WebRemoteState {
     WebRemoteState::default()
 }
 
+fn bump_docs_for_topic(docs: &mut std::collections::HashMap<String, scoped::RemoteDocument>, topic: &str) -> bool {
+    let mut touched = false;
+    for doc in docs.values_mut() {
+        if doc.subscriptions.contains(topic) {
+            doc.bump();
+            touched = true;
+        }
+    }
+    touched
+}
+
 impl super::state_stream::RemoteDocuments for SolidAccess {
     fn owns(&self, label: &str, token: &str) -> bool {
         let docs = self.documents.lock().unwrap();
@@ -303,15 +314,11 @@ impl SolidAccess {
     /// Wake only docs subscribed to `topic`. Other docs keep their rev unchanged
     /// so their poll loops continue waiting.
     pub(crate) fn touch_topic(&self, _label: &str, topic: &str) {
-        let mut touched = false;
-        if let Ok(mut docs) = self.documents.lock() {
-            for doc in docs.values_mut() {
-                if doc.subscriptions.contains(topic) {
-                    doc.bump();
-                    touched = true;
-                }
-            }
-        }
+        let touched = if let Ok(mut docs) = self.documents.lock() {
+            bump_docs_for_topic(&mut docs, topic)
+        } else {
+            false
+        };
         if touched {
             self.changes.send_modify(|version| *version += 1);
         }
@@ -2311,6 +2318,33 @@ pub fn spaces_for_scope(spaces: &[String]) -> BTreeSet<String> {
 mod tests {
     use super::*;
     use std::future::Future;
+
+    #[test]
+    fn ai_turn_touch_bumps_only_subscribed_doc() {
+        use super::scoped::RemoteDocument;
+        use crate::modules::web_remote::access::AccessScope;
+        let scope = AccessScope {
+            session_id: "s1".into(),
+            device_id: "d1".into(),
+            document_id: "doc1".into(),
+            grant_epoch: 1,
+            tab: "tab1".into(),
+            space_ids: ["sp1".to_string()].into_iter().collect(),
+        };
+        let mut owner = RemoteDocument::new(&scope);
+        owner.subscriptions.insert("ai:turn:42".into());
+        let mut other = RemoteDocument::new(&scope);
+        other.subscriptions.insert("workspace".into());
+        let owner_rev = owner.rev;
+        let other_rev = other.rev;
+        let mut docs = std::collections::HashMap::new();
+        docs.insert("t1".into(), owner);
+        docs.insert("t2".into(), other);
+        assert!(super::bump_docs_for_topic(&mut docs, "ai:turn:42"));
+        assert!(docs["t1"].rev > owner_rev);
+        assert_eq!(docs["t2"].rev, other_rev, "unrelated doc must not be bumped");
+        assert!(!super::bump_docs_for_topic(&mut docs, "ai:turn:nope"));
+    }
 
     #[test]
     fn a_pty_is_streamed_only_as_the_target_it_was_opened_or_joined_as() {
