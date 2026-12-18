@@ -200,27 +200,59 @@ pub fn confine(root_display: &str, root_canonical: &Path, path: &str) -> Result<
     // Symlink confinement. When the target exists, canonicalize it. When it
     // does not exist yet (new file), walk up to the nearest existing ancestor
     // and canonicalize that, so a symlink in any parent folder is still caught.
-    let to_check = if p.exists() {
+    // A dangling symlink (target missing) is itself metadata we can inspect;
+    // resolve its link target lexically so an out-of-root target is rejected.
+    let to_check = if p.is_symlink() {
+        Some(p.to_path_buf())
+    } else if p.exists() {
         Some(p.to_path_buf())
     } else {
         let mut ancestor = p.to_path_buf();
-        while !ancestor.exists() {
+        while !ancestor.exists() && !ancestor.is_symlink() {
             match ancestor.parent() {
                 Some(parent) if parent != ancestor => ancestor = parent.to_path_buf(),
                 _ => break,
             }
         }
-        if ancestor.exists() {
+        if ancestor.exists() || ancestor.is_symlink() {
             Some(ancestor)
         } else {
             None
         }
     };
     if let Some(target) = to_check {
-        if let Ok(canon) = std::fs::canonicalize(target) {
-            if !canon.starts_with(root_canonical) {
-                return Err(AccessError::invalid_request("path escapes explorer root"));
+        match std::fs::canonicalize(&target) {
+            Ok(canon) => {
+                if !canon.starts_with(root_canonical) {
+                    return Err(AccessError::invalid_request("path escapes explorer root"));
+                }
             }
+            Err(_) if target.is_symlink() => {
+                if let Ok(link) = std::fs::read_link(&target) {
+                    let base = target.parent().unwrap_or_else(|| Path::new(""));
+                    let resolved = if link.is_absolute() {
+                        link
+                    } else {
+                        base.join(link)
+                    };
+                    let mut norm = std::path::PathBuf::new();
+                    for comp in resolved.components() {
+                        match comp {
+                            std::path::Component::CurDir => {}
+                            std::path::Component::ParentDir => {
+                                norm.pop();
+                            }
+                            other => norm.push(other.as_os_str()),
+                        }
+                    }
+                    if !norm.starts_with(root_canonical) {
+                        return Err(AccessError::invalid_request("path escapes explorer root"));
+                    }
+                } else {
+                    return Err(AccessError::invalid_request("path escapes explorer root"));
+                }
+            }
+            Err(_) => {}
         }
     }
     // Display-level confinement (covers not-yet-existing descendants).
