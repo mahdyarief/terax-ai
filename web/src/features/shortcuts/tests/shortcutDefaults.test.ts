@@ -22,8 +22,8 @@ import {
 
 const MAC_EXPECTED = `terminal.clear: Cmd+k
 terminal.scrollToBottom: Shift+Cmd+ArrowDown
-terminal.historyPrev:
-terminal.historyNext:
+terminal.historyPrev: Ctrl+p
+terminal.historyNext: Ctrl+n
 commandPalette.open: Shift+Cmd+p, Cmd+k
 commandPalette.files: Cmd+p
 commandPalette.content: Shift+Cmd+h
@@ -207,13 +207,7 @@ describe("Windows and Linux defaults", () => {
     "editor.redo",
   ]);
   /** Deliberately unbound: Ctrl+K is readline's kill-line. */
-  const UNBOUND: ReadonlySet<ShortcutId> = new Set([
-    "terminal.clear",
-    // Shell-key shortcuts ship unbound: their chord is the shell's own and
-    // passes through; a remap binds them.
-    "terminal.historyPrev",
-    "terminal.historyNext",
-  ]);
+  const UNBOUND: ReadonlySet<ShortcutId> = new Set(["terminal.clear"]);
 
   it("covers every shortcut", () => {
     expect(Object.keys(table).sort()).toEqual([...ids].sort());

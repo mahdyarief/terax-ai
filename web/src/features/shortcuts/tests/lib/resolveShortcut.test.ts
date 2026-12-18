@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildShortcuts, type KeyBinding, type ShortcutId } from "../../shortcutCatalog";
 import { resolveShortcut } from "../../lib/resolveShortcut";
+import {
+  isShellKeyShortcut,
+  isTheShellsOwnChord,
+} from "../../lib/shellKeys";
 
 const mac = buildShortcuts(true);
 const other = buildShortcuts(false);
@@ -75,8 +79,18 @@ describe("resolveShortcut on Windows and Linux", () => {
   });
 
   it("leaves Ctrl+P, Ctrl+K and Ctrl+O to the shell", () => {
-    for (const key of ["p", "k", "o"])
+    for (const key of ["k", "o"])
       expect(run(other, press(key, "C"))).toBeNull();
+    // History's default is the shell's own Ctrl+P, which the host lets through.
+    const event = press("p", "C");
+    expect(run(other, event)).toBe("terminal.historyPrev");
+    expect(
+      isShellKeyShortcut("terminal.historyPrev") &&
+        isTheShellsOwnChord("terminal.historyPrev", event),
+    ).toBe(true);
+    expect(
+      run(other, event, { disabled: ["terminal.historyPrev"] }),
+    ).toBeNull();
   });
 
   it("keeps the chords the editor binds (Ctrl+Shift+L, G, \\, [ and ]) off the app", () => {
