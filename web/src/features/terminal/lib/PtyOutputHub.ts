@@ -406,10 +406,22 @@ export class PtyOutputHub {
       switch (frame.kind) {
         case "data":
           if (entry.native) {
-            this.failEntry(
-              entry,
-              new Error("Unexpected raw output for native terminal"),
-            );
+            // A PTY created for a non-native (web) viewer may still be
+            // displayed by the native app when it switches to that space. Its
+            // output arrives as raw data frames, so feed them through the
+            // native model instead of failing the terminal (F5).
+            try {
+              const bytes = entry.native.deliver(
+                { kind: "native", id: frame.id, offset: entry.received, bytes: frame.bytes },
+                entry,
+              );
+              if (bytes) {
+                this.stats.dataBytes += bytes;
+                this.progress(entry, entry.received);
+              }
+            } catch (error) {
+              this.failEntry(entry, error);
+            }
             break;
           }
           if (frame.offset !== entry.received) {

@@ -673,4 +673,24 @@ describe("PtyOutputHub", () => {
     expect(transport.polls).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("feeds raw data frames to a native terminal instead of failing (F5)", async () => {
+    await hub.ensureStream();
+    const receiver = new PtyOutputReceiver(vi.fn(), vi.fn(), vi.fn());
+    receiver.start();
+    const native = {
+      receive: vi.fn(() => true),
+      reset: vi.fn(),
+      requestTick: vi.fn(),
+    };
+    hub.register(9, receiver, vi.fn(), createNativePtyOutput(native));
+    await flush();
+    transport.held.respond([
+      { kind: "data", id: 9, offset: 0, bytes: bytes(64) },
+    ]);
+    await flush();
+    expect(native.receive).toHaveBeenCalledWith(bytes(64));
+    expect(receiver.hasFailed ?? false).toBe(false);
+  });
+
 });
