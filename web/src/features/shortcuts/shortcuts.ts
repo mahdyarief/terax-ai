@@ -128,9 +128,14 @@ export function shellShortcutDisabled(
   if (id === "terminal.clear" || id === "terminal.scrollToBottom")
     return !inTerminal();
   if (isShellKeyShortcut(id)) {
-    // The shell's own chord passes through untouched (row 214); a remapped
-    // history chord only runs inside the terminal surface.
-    return isTheShellsOwnChord(id, event) ? false : !inTerminal();
+    // The shell's own chord is left for the terminal (React App.tsx:1427);
+    // a remapped history chord only runs inside the terminal surface.
+    const target =
+      event.target ?? document.activeElement;
+    return (
+      isTheShellsOwnChord(id, event) ||
+      !isTerminalSurfaceTarget(target as HTMLElement | null)
+    );
   }
   if (
     id === "terminal.toggleInput" ||
