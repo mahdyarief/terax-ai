@@ -480,16 +480,7 @@ impl SolidAccess {
                 Ok(value)
             }
             _ if topic.starts_with("workspace-diff:") => {
-                let rest = topic.strip_prefix("workspace-diff:").unwrap_or("");
-                let tab_id: u32 = rest
-                    .parse()
-                    .map_err(|_| scoped::invalid_topic(topic))?;
-                let Some(space_id) = self.workspace_service().remote_tab_space_id(tab_id) else {
-                    return Err(AccessError::not_found("diff tab not found"));
-                };
-                if !scope.space_ids.contains(&space_id) {
-                    return Err(AccessError::not_found("diff tab not found"));
-                }
+                workspace_diff_topic_allowed(&*self.workspace_service(), scope, topic)?;
                 let stream = self.app.state::<StateStream>();
                 stream
                     .topic_value(topic)
@@ -581,16 +572,8 @@ impl SolidAccess {
             if topic.starts_with("git:") {
                 owned_repo_root(doc, scoped::git_topic_repo(topic), "")?;
             }
-            if let Some(rest) = topic.strip_prefix("workspace-diff:") {
-                let tab_id: u32 = rest
-                    .parse()
-                    .map_err(|_| scoped::invalid_topic(topic))?;
-                let Some(space_id) = self.workspace_service().remote_tab_space_id(tab_id) else {
-                    return Err(AccessError::not_found("diff tab not found"));
-                };
-                if !scope.space_ids.contains(&space_id) {
-                    return Err(AccessError::not_found("diff tab not found"));
-                }
+            if topic.starts_with("workspace-diff:") {
+                workspace_diff_topic_allowed(&*self.workspace_service(), scope, topic)?;
             }
             if let Some(label) = &label {
                 let app = &self.app as &dyn TopicDemand;
@@ -2198,6 +2181,41 @@ fn scoped_mime(path: &str) -> &'static str {
     }
 }
 
+pub(crate) fn ssh_space_roots_for_scope(
+    ws: &WorkspaceService,
+    scope: &AccessScope,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for space_id in &scope.space_ids {
+        let Some((root, env)) = ws.space_root_env(space_id) else {
+            continue;
+        };
+        let (Some(root), WorkspaceEnv::Ssh { host }) = (root, env) else {
+            continue;
+        };
+        out.push((host.to_string(), root));
+    }
+    out
+}
+
+pub(crate) fn workspace_diff_topic_allowed(
+    ws: &WorkspaceService,
+    scope: &AccessScope,
+    topic: &str,
+) -> Result<u32, AccessError> {
+    let rest = topic.strip_prefix("workspace-diff:").unwrap_or("");
+    let tab_id: u32 = rest
+        .parse()
+        .map_err(|_| scoped::invalid_topic(topic))?;
+    let Some(space_id) = ws.remote_tab_space_id(tab_id) else {
+        return Err(AccessError::not_found("diff tab not found"));
+    };
+    if !scope.space_ids.contains(&space_id) {
+        return Err(AccessError::not_found("diff tab not found"));
+    }
+    Ok(tab_id)
+}
+
 impl AccessProvider for SolidAccess {
     fn current(&self, scope: &AccessScope) -> bool {
         self.scope_error(scope).is_none()
@@ -2265,17 +2283,7 @@ impl AccessProvider for SolidAccess {
     }
 
     fn granted_ssh_space_roots(&self, scope: &AccessScope) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for space_id in &scope.space_ids {
-            let Some((root, env)) = self.workspace_service().space_root_env(space_id) else {
-                continue;
-            };
-            let (Some(root), WorkspaceEnv::Ssh { host }) = (root, env) else {
-                continue;
-            };
-            out.push((host.to_string(), root));
-        }
-        out
+        ssh_space_roots_for_scope(&*self.workspace_service(), scope)
     }
 
     fn open_shell_tab(
@@ -3002,4 +3010,5 @@ mod tests {
         assert!(!null_on_topic_error("workspace"));
         assert!(!null_on_topic_error("space:x"));
     }
+
 }

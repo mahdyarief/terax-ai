@@ -824,3 +824,138 @@ fn wsl_space_root_stays_authorized_after_boot() {
     assert!(registry.is_authorized(&saved_root));
     assert!(registry.is_authorized(&saved_root.join("src")));
 }
+
+#[test]
+fn granted_ssh_space_roots_only_granted() {
+    use crate::modules::web_remote::access::AccessScope;
+    use crate::modules::remote_access::ssh_space_roots_for_scope;
+    use terax_state::workspace::WorkspaceCommand;
+    use terax_state::workspace::SshHost;
+    let mut sess = session(std::path::PathBuf::from("unused"));
+    sess.model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Local".into(),
+                root: Some("/tmp/local".into()),
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    sess.model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Remote".into(),
+                root: Some("/srv/remote".into()),
+                env: WorkspaceEnv::Ssh {
+                    host: SshHost::try_from("h1".to_string()).unwrap(),
+                },
+            },
+            3.0,
+        )
+        .unwrap();
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(sess);
+    let ids: Vec<String> = service
+        .with_session(|s| Ok(s.model.spaces().iter().map(|sp| sp.meta.id.clone()).collect()))
+        .unwrap();
+    let scope = AccessScope {
+        device_id: "dev".into(),
+        tab: String::new(),
+        session_id: "s".into(),
+        document_id: "d".into(),
+        grant_epoch: 1,
+        space_ids: ids.into_iter().collect(),
+    };
+    let roots = ssh_space_roots_for_scope(&service, &scope);
+    assert_eq!(roots, vec![("h1".to_string(), "/srv/remote".to_string())]);
+}
+
+
+#[test]
+fn workspace_diff_topic_allowed_cases() {
+    use crate::modules::web_remote::access::AccessScope;
+    use crate::modules::remote_access::workspace_diff_topic_allowed;
+    use terax_state::workspace::{Workspace, WorkspaceCommand, OpenTab};
+    use crate::modules::workspace_state::{Session, persistence, BootOptions, Stamp, BootId};
+    use std::time::Instant;
+    use std::collections::HashSet;
+    let mut model = Workspace::new();
+    persistence::boot_workspace(
+        &mut model,
+        BootOptions {
+            explicit_launch_dir: Some("/launch".into()),
+            launch_dir: None,
+            home: None,
+            restored_home: None,
+            default_env: WorkspaceEnv::Local,
+            now: 1.0,
+        },
+    )
+    .unwrap();
+    let sess = Session {
+        model,
+        path: std::path::PathBuf::from("unused"),
+        pending_plan: None,
+        generation: 1,
+        saved: 0,
+        deadline: Instant::now(),
+        scheduled: false,
+        published_diffs: HashSet::new(),
+        stamp: Stamp::new(BootId("test-boot".into())),
+    };
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(sess);
+    let space_id = service
+        .with_session(|s| Ok(s.model.spaces()[0].meta.id.clone()))
+        .unwrap();
+    service
+        .with_session(|s| {
+            s.model
+                .apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: space_id.clone(),
+                        activate: true,
+                        tab: OpenTab::AiDiff {
+                            path: "/x".into(),
+                            original_content: "a".into(),
+                            proposed_content: "b".into(),
+                            approval_id: "ap".into(),
+                            is_new_file: false,
+                        },
+                    },
+                    2.0,
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let tab_id = service
+        .with_session(|s| Ok(s.model.spaces()[0].tabs.last().unwrap().id))
+        .unwrap();
+
+    let scope_ok = AccessScope {
+        device_id: "dev".into(),
+        tab: String::new(),
+        session_id: "s".into(),
+        document_id: "d".into(),
+        grant_epoch: 1,
+        space_ids: [space_id.clone()].into_iter().collect(),
+    };
+    assert!(workspace_diff_topic_allowed(&service, &scope_ok, &format!("workspace-diff:{}", tab_id)).is_ok());
+
+    let mut scope_other = scope_ok.clone();
+    scope_other.space_ids.clear();
+    let err = workspace_diff_topic_allowed(&service, &scope_other, &format!("workspace-diff:{}", tab_id)).unwrap_err();
+    assert_eq!(err.code, "not_found");
+
+    let err = workspace_diff_topic_allowed(&service, &scope_ok, "workspace-diff:abc").unwrap_err();
+    assert_eq!(err.code, "invalid_topic");
+    let err = workspace_diff_topic_allowed(&service, &scope_ok, "workspace-diff:999999").unwrap_err();
+    assert_eq!(err.code, "not_found");
+
+    // revoke by removing space from scope
+    scope_other.space_ids.insert("other".into());
+    let err = workspace_diff_topic_allowed(&service, &scope_other, &format!("workspace-diff:{}", tab_id)).unwrap_err();
+    assert_eq!(err.code, "not_found");
+}
