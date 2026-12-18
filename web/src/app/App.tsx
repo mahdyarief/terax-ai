@@ -30,12 +30,7 @@ import {
 } from "@/core/commands";
 import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
 import { pathBasename } from "@/core/pathParent";
-import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
-import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
 import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
-import { downloadPaths } from "@/features/web-remote/transfers/download";
-import { runUpload } from "@/features/web-remote/transfers/upload";
-import { planFromFiles } from "@/features/web-remote/transfers/uploadPlan";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
@@ -243,6 +238,12 @@ export function App(props: {
           const controller = new AbortController();
           transferAbort = controller;
           try {
+            const { runUpload } = await import(
+              "@/features/web-remote/transfers/upload"
+            );
+            const { planFromFiles } = await import(
+              "@/features/web-remote/transfers/uploadPlan"
+            );
             await runUpload(planFromFiles(files), destDir, {
               workspace: environment(),
               signal: controller.signal,
@@ -253,9 +254,15 @@ export function App(props: {
           }
         },
         async downloadFile(path: string) {
+          const { downloadPaths } = await import(
+            "@/features/web-remote/transfers/download"
+          );
           await downloadPaths([path], environment());
         },
         async downloadZip(paths: string[]) {
+          const { downloadPaths } = await import(
+            "@/features/web-remote/transfers/download"
+          );
           await downloadPaths(paths, environment());
         },
         cancel() {
@@ -671,7 +678,8 @@ export function App(props: {
       const id = meta()?.id;
       const start = meta()?.root ?? root();
       if (!id || !start) return;
-      void pickRemoteFolder(id, start)
+      void import("@/features/web-remote/folderPickerStore")
+        .then((m) => m.pickRemoteFolder(id, start))
         .then((picked) => {
           if (picked)
             act({
@@ -684,7 +692,8 @@ export function App(props: {
         .catch(reportError);
       return;
     }
-    void workspacePickFolder(root() ?? null)
+    void import("@/features/web-remote/nativeAdmin")
+      .then((m) => m.workspacePickFolder(root() ?? null))
       .then((picked) => {
         if (picked)
           act({
@@ -1207,7 +1216,8 @@ export function App(props: {
                         const id = meta()?.id;
                         const start = meta()?.root;
                         if (!id || !start) return;
-                        void pickRemoteFolder(id, start)
+                        void import("@/features/web-remote/folderPickerStore")
+                          .then((m) => m.pickRemoteFolder(id, start))
                           .then((picked) => {
                             if (picked)
                               act({
