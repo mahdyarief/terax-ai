@@ -147,6 +147,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const MAX_REPOSITORIES: usize = 256;
 const WATCH_RETRIES: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(4)];
 
+/// Pure helper: a repo path is allowed for a remote token only when the
+/// granted-space root list is non-empty and one root confines `path`.
+/// Empty list means deny (fail closed for remote tokens).
+pub(crate) fn repo_allowed_by_granted_roots(roots: &[(String, std::path::PathBuf)], path: &str) -> bool {
+    !roots.is_empty()
+        && roots.iter().any(|(display, canon)| {
+            super::web_remote::app::scoped::confine(display, canon.as_path(), path).is_ok()
+        })
+}
+
 fn workspace_key(workspace: &WorkspaceEnv) -> Option<String> {
     match workspace {
         WorkspaceEnv::Local => None,
@@ -779,13 +789,8 @@ pub async fn scm_open(
                 .state::<super::web_remote::WebRemoteState>()
                 .access()
                 .granted_space_roots_for_token(&token);
-            if !roots.is_empty() {
-                let allowed = roots.iter().any(|(display, canon)| {
-                    super::web_remote::app::scoped::confine(display, canon, &cwd).is_ok()
-                });
-                if !allowed {
-                    return Err("repository is outside the granted space".into());
-                }
+            if !repo_allowed_by_granted_roots(&roots, &cwd) {
+                return Err("repository is outside the granted space".into());
             }
         }
         let registry = app.state::<WorkspaceRegistry>();
@@ -795,18 +800,8 @@ pub async fn scm_open(
                 .state::<super::web_remote::WebRemoteState>()
                 .access()
                 .granted_space_roots_for_token(&token);
-            if !roots.is_empty() {
-                let allowed = info.as_ref().is_some_and(|i| {
-                    roots
-                        .iter()
-                        .any(|(display, canon)| {
-                            super::web_remote::app::scoped::confine(display, canon, &i.repo_root)
-                                .is_ok()
-                        })
-                });
-                if !allowed {
-                    return Err("repository is outside the granted space".into());
-                }
+            if !info.as_ref().is_some_and(|i| repo_allowed_by_granted_roots(&roots, &i.repo_root)) {
+                return Err("repository is outside the granted space".into());
             }
         }
         stream.with_open_window_or_remote(&label, &token, || {
@@ -944,3 +939,31 @@ pub async fn scm_plan_context(
 #[cfg(test)]
 #[path = "tests/refresh.rs"]
 mod tests;
+
+#[cfg(test)]
+mod access_tests {
+    use super::repo_allowed_by_granted_roots;
+    use std::path::PathBuf;
+
+    #[test]
+    fn repo_allowed_requires_non_empty_roots_and_confinement() {
+        let root = std::env::temp_dir().join("scm-root-test");
+        std::fs::create_dir_all(&root).unwrap();
+        let canon = std::fs::canonicalize(&root).unwrap();
+        let display = canon.to_string_lossy().to_string();
+        let roots = vec![(display.clone(), canon.clone())];
+
+        // inside
+        let inside = format!("{}/repo", display);
+        assert!(repo_allowed_by_granted_roots(&roots, &inside));
+
+        // outside
+        assert!(!repo_allowed_by_granted_roots(&roots, "/definitely/outside"));
+
+        // empty list means deny (fail closed)
+        let empty: Vec<(String, PathBuf)> = vec![];
+        assert!(!repo_allowed_by_granted_roots(&empty, &inside));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
