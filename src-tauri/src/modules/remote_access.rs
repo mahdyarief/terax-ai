@@ -38,6 +38,9 @@ impl super::state_stream::RemoteDocuments for SolidAccess {
         // Label must be this document's live relay label.
         scoped::relay_label(&self.app, &doc_scope(doc)).is_ok_and(|l| l == label)
     }
+    fn touch(&self) {
+        SolidAccess::touch(self);
+    }
 }
 
 fn doc_scope(doc: &scoped::RemoteDocument) -> AccessScope {
@@ -250,11 +253,41 @@ impl SolidAccess {
         &self.documents
     }
 
+    pub(crate) fn granted_space_roots_for_token(&self, token: &str) -> Vec<(String, std::path::PathBuf)> {
+        let docs = self.documents.lock().unwrap();
+        let Some(doc) = docs.get(token) else { return Vec::new(); };
+        let device_id = doc.device_id.clone();
+        let grant_epoch = doc.grant_epoch;
+        drop(docs);
+            let store = self.app.state::<WebRemoteState>().devices();
+    let device = store
+            .inventory()
+            .into_iter()
+            .find(|d| d.id == device_id && d.grant_epoch == grant_epoch);
+        let Some(device) = device else { return Vec::new(); };
+        let mut roots = Vec::new();
+        for sid in &device.space_ids {
+            if let Ok(meta) = self.workspace_service().remote_space_meta(sid) {
+                if let Some(meta) = meta {
+                    if meta.env.is_local() {
+                        if let Some(root) = meta.root {
+                            let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
+                            if let Ok(canon) = trusted_root(&registry, &root) {
+                                roots.push((root, canon));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        roots
+    }
+
     pub(crate) fn workspace(&self) -> tauri::State<'_, WorkspaceService> {
         self.app.state::<WorkspaceService>()
     }
 
-    fn touch(&self) {
+    pub(crate) fn touch(&self) {
         self.changes.send_modify(|version| *version += 1);
         if let Ok(mut docs) = self.documents.lock() {
             for doc in docs.values_mut() { doc.bump(); doc.needs_snapshot = true; }
@@ -1037,6 +1070,23 @@ impl SolidAccess {
                 self.touch();
                 return Ok(serde_json::json!(id));
             }
+            "removeSpace" => {
+                let space_id = command
+                    .get("spaceId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
+                if !scope.space_ids.contains(space_id) {
+                    return Err(AccessError::not_found("space not granted"));
+                }
+                let confirmed = command
+                    .get("confirmed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let result = self
+                    .workspace_service()
+                    .remote_remove_space(&self.app, scope, space_id, confirmed, &stamp)?;
+                return Ok(result);
+            }
             "reorderTabByGap" => {
                 let tab_id = command
                     .get("tabId")
@@ -1540,7 +1590,14 @@ impl SolidAccess {
         if !self.doc_matches(token, scope) {
             return Err(scoped::stream_expired("scoped document expired"));
         }
-        let topics = super::scm::open_for_remote(&self.app, &label, token, display)
+        // Use the repo pinned for this space when one exists (contract: pilih repo),
+        // otherwise fall back to the space folder.
+        let cwd = self
+            .app
+            .try_state::<crate::modules::scm::ScmState>()
+            .and_then(|state| state.pinned_root_for(&label, space_id, "local"))
+            .unwrap_or_else(|| display.clone());
+        let topics = super::scm::open_for_remote(&self.app, &label, token, cwd)
             .map_err(|e| AccessError::invalid_request(&e))?;
         let Some(topics) = topics else {
             return Ok(serde_json::Value::Null);
@@ -2080,6 +2137,10 @@ impl AccessProvider for SolidAccess {
             return Err(AccessError::not_found("No such terminal."));
         }
         Ok(())
+    }
+
+    fn granted_space_roots_for_token(&self, token: &str) -> Vec<(String, std::path::PathBuf)> {
+        self.granted_space_roots_for_token(token)
     }
 
     fn open_shell_tab(

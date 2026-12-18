@@ -47,6 +47,7 @@ impl TopicDemand for tauri::AppHandle {
 /// never accepted as proof of ownership.
 pub(crate) trait RemoteDocuments: Send + Sync {
     fn owns(&self, label: &str, token: &str) -> bool;
+    fn touch(&self) {}
 }
 
 #[derive(Default)]
@@ -211,7 +212,11 @@ impl StateStream {
             }
             state.active_ai_topics.insert(topic.to_owned());
             self.hub.publish_for(&document.label, [(topic, initial)]);
-        })
+        })?;
+        if let Some(access) = self.remote_docs.get() {
+            access.touch();
+        }
+        Ok(())
     }
 
     pub(crate) fn publish_ai_turn(&self, document: &Document, topic: &str, change: Change) {
@@ -220,6 +225,9 @@ impl StateStream {
                 self.hub.publish_for(&document.label, [(topic, change)]);
             }
         });
+        if let Some(access) = self.remote_docs.get() {
+            access.touch();
+        }
     }
 
     pub(crate) fn finish_ai_turn(&self, document: &Document, topic: &str) {
@@ -230,6 +238,9 @@ impl StateStream {
                 }
             }
         });
+        if let Some(access) = self.remote_docs.get() {
+            access.touch();
+        }
     }
 
     pub(crate) fn forget_ai_turn(&self, topic: &str) {

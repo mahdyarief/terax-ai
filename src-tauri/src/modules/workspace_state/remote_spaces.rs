@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use tauri::{AppHandle, Manager as _};
+use terax_state::workspace::close::{ClosePolicy, CloseTarget};
 use terax_state::workspace::{Stamp, WorkspaceCommand, WorkspaceEnv, WorkspaceError};
 
 use super::{now, view_bytes, Session, WorkspaceService};
@@ -260,6 +261,102 @@ impl WorkspaceService {
             space_id
         );
         Ok((space_id, assignment.grant_epoch))
+    }
+
+    pub(crate) fn remote_remove_space(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: &str,
+        confirmed: bool,
+        expected_stamp: &Stamp,
+    ) -> Result<serde_json::Value, AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let ptys = app.state::<crate::modules::pty::PtyState>();
+        let policy = ClosePolicy {
+            confirm_running_terminal: true,
+        };
+        // First pass: compute the plan to decide whether confirmation is needed.
+        let plan = self.with_session_access(|session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            session
+                .model
+                .close_plan(
+                    CloseTarget::Space {
+                        space_id: space_id.to_string(),
+                    },
+                    policy,
+                    |leaf| ptys.pane_has_process("main", leaf),
+                )
+                .map_err(|error| match error {
+                    WorkspaceError::LastSpace => {
+                        AccessError::invalid_request("last space cannot be removed")
+                    }
+                    other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
+                })
+        })?;
+        if !confirmed && plan.requires_confirmation() {
+            return Ok(serde_json::json!({
+                "needsConfirm": true,
+                "dirtyTabIds": plan.dirty_tab_ids,
+                "busyLeafIds": plan.busy_leaf_ids,
+            }));
+        }
+        // Apply.
+        let service = self.clone();
+        let outcome = self.with_session_access(|session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let mut plan = session
+                .model
+                .close_plan(
+                    CloseTarget::Space {
+                        space_id: space_id.to_string(),
+                    },
+                    policy,
+                    |leaf| ptys.pane_has_process("main", leaf),
+                )
+                .map_err(|error| match error {
+                    WorkspaceError::LastSpace => {
+                        AccessError::invalid_request("last space cannot be removed")
+                    }
+                    other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
+                })?;
+            plan.base = Some(session.stamp.clone());
+            let before = view_bytes(&session.model);
+            let outcome = session
+                .model
+                .apply_close(plan, policy, |leaf| ptys.pane_has_process("main", leaf))
+                .map_err(|error| match error {
+                    WorkspaceError::LastSpace => {
+                        AccessError::invalid_request("last space cannot be removed")
+                    }
+                    other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
+                })?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &outcome.affected_space_ids, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(outcome)
+        })?;
+        for leaf in outcome.dispose_leaf_ids {
+            ptys.stop_leaf("main", leaf);
+        }
+        // Update device grant: remove space from granted set.
+        let mut spaces = scope.space_ids.clone();
+        spaces.remove(space_id);
+        let _ = app
+            .state::<WebRemoteState>()
+            .devices()
+            .assign_checked(&scope.device_id, scope.grant_epoch, spaces);
+        Ok(serde_json::Value::Null)
     }
 
     /// Opens a tab in a granted space for `/app/`, as the desktop's `+`

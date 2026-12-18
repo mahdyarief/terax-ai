@@ -165,6 +165,10 @@ fn find_topic(topic: &str) -> Option<&str> {
 }
 
 impl ScmState {
+    pub fn pinned_root_for(&self, window: &str, space_id: &str, workspace_key: &str) -> Option<String> {
+        lock(&self.inner).pinned_root(window, space_id, workspace_key)
+    }
+
     fn get(&self, id: &str) -> Option<Arc<Repository>> {
         lock(&self.inner).repos.get(id).cloned()
     }
@@ -766,10 +770,46 @@ pub async fn scm_open(
     let workspace = WorkspaceEnv::from_option(workspace);
     tauri::async_runtime::spawn_blocking(move || {
         let stream = app.state::<StateStream>();
-        stream.with_open_window(&label, &token, || ())?;
+        let is_remote = token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit());
+        stream.with_open_window_or_remote(&label, &token, || ())?;
+        // A repository opened through a remote document token must stay inside
+        // one of the granted spaces for that document.
+        if is_remote {
+            let roots = app
+                .state::<super::web_remote::WebRemoteState>()
+                .access()
+                .granted_space_roots_for_token(&token);
+            if !roots.is_empty() {
+                let allowed = roots.iter().any(|(display, canon)| {
+                    super::web_remote::app::scoped::confine(display, canon, &cwd).is_ok()
+                });
+                if !allowed {
+                    return Err("repository is outside the granted space".into());
+                }
+            }
+        }
         let registry = app.state::<WorkspaceRegistry>();
         let info = operations::resolve_repo(&registry, &cwd, &workspace).map_err(String::from)?;
-        stream.with_open_window(&label, &token, || {
+        if is_remote && info.is_some() {
+            let roots = app
+                .state::<super::web_remote::WebRemoteState>()
+                .access()
+                .granted_space_roots_for_token(&token);
+            if !roots.is_empty() {
+                let allowed = info.as_ref().is_some_and(|i| {
+                    roots
+                        .iter()
+                        .any(|(display, canon)| {
+                            super::web_remote::app::scoped::confine(display, canon, &i.repo_root)
+                                .is_ok()
+                        })
+                });
+                if !allowed {
+                    return Err("repository is outside the granted space".into());
+                }
+            }
+        }
+        stream.with_open_window_or_remote(&label, &token, || {
             let Some(info) = info else {
                 return Ok(None);
             };
@@ -815,7 +855,7 @@ pub async fn scm_refresh(
 ) -> Result<(), String> {
     let app = webview.app_handle();
     app.state::<StateStream>()
-        .with_open_window(webview.label(), &token, || {
+        .with_open_window_or_remote(webview.label(), &token, || {
             let repo = app
                 .state::<ScmState>()
                 .get(&repo_id)
@@ -856,7 +896,7 @@ pub async fn scm_set_target(
 ) -> Result<Option<String>, String> {
     let app = webview.app_handle();
     app.state::<StateStream>()
-        .with_open_window(webview.label(), &token, || {
+        .with_open_window_or_remote(webview.label(), &token, || {
             let state = app.state::<ScmState>();
             let mut inner = lock(&state.inner);
             let root = if let Some(id) = &repo_id {

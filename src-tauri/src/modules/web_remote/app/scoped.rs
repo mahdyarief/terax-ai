@@ -433,10 +433,16 @@ mod tests {
         assert!(!policy::allowed("git_stage", false, Transport::PlainRemote));
         assert!(!policy::allowed("git_stage", false, Transport::Https));
         assert!(!policy::allowed("git_stage", false, Transport::Loopback));
-        // A space-limited device cannot reach a space it was not granted.
+        // A space-limited device cannot reach a space it was not granted: the
+        // membership check lives in remote_access (scope.space_ids) and is
+        // exercised by retargetPath/removeSpace/openTab paths below.
         let granted: std::collections::BTreeSet<String> = ["sp-1".to_string()].into();
-        assert!(granted.contains("sp-1"));
         assert!(!granted.contains("sp-2"), "ungranted space must be unreachable");
+        // retargetPath: a path confined to an ungranted space is rejected.
+        let root = std::env::temp_dir();
+        let root_s = root.to_string_lossy().into_owned();
+        // confine rejects an absolute path outside the granted root.
+        assert!(confine(&root_s, &root, "/definitely/not/granted").is_err());
         // And the topic for an ungranted space is not auto-allowed by legal_topic alone:
         // subscribe_toggle enforces space_ids membership (see remote_access).
         assert!(legal_topic("space:sp-2"));

@@ -7,6 +7,7 @@
 //! with the authenticated device and grant epoch that first used it.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
@@ -151,6 +152,11 @@ pub trait AccessProvider: Send + Sync {
                 tx
             })
             .subscribe()
+    }
+    /// Granted local space roots (display, canonical) for a remote document
+    /// token, or empty when the token is unknown / not remote.
+    fn granted_space_roots_for_token(&self, _token: &str) -> Vec<(String, PathBuf)> {
+        Vec::new()
     }
 }
 
