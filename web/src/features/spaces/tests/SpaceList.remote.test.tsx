@@ -107,7 +107,7 @@ it("remote: picker starts at space root when cwd/root prop is outside root", asy
   );
 });
 
-it("remote: create, rename and reorder stay available; delete and New tab are hidden", async () => {
+it("remote: create, rename, reorder and delete stay available; New tab is hidden", async () => {
   publishRemote();
   const [spaces, setSpaces] = createSignal(sample);
   const onClose = vi.fn();
@@ -124,9 +124,8 @@ it("remote: create, rename and reorder stay available; delete and New tab are hi
   flush();
   const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
 
-  expect(dialog.queryByLabelText("Delete space")).toBeNull();
+  expect(dialog.queryAllByLabelText("Delete space").length).toBeGreaterThan(0);
   expect(dialog.queryByLabelText("New tab")).toBeNull();
-  expect(dialog.getByText("Deleting spaces is desktop-only")).toBeTruthy();
 
   fireEvent.click(dialog.getByRole("button", { name: "New space" }));
   await vi.waitFor(() => expect(picker.pickRemoteFolder).toHaveBeenCalled());

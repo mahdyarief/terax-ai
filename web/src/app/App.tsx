@@ -155,9 +155,6 @@ const RemoteStatusControls = lazy(
 const RemoteAccessPill = lazy(() => import("@/features/web-remote/panels"), {
   export: "RemoteAccessPill",
 });
-const RemoteSourceControl = lazy(() => import("@/features/web-remote/panels"), {
-  export: "RemoteSourceControl",
-});
 const RemoteDrawer = lazy(() => import("@/features/web-remote/panels"), {
   export: "RemoteDrawer",
 });
@@ -1057,6 +1054,17 @@ export function App(props: {
     return plans.every((plan) => plan.closeTabIds.length === 0);
   }
   async function closeDeleted(paths: string[], env: WorkspaceEnv | null) {
+    if (remote) {
+      const pathSet = new Set(paths);
+      for (const tab of space()?.tabs ?? []) {
+        if (
+          (tab.kind === "editor" || tab.kind === "markdown") &&
+          pathSet.has(tab.path)
+        )
+          remoteTabs?.closeTab(tab.id);
+      }
+      return;
+    }
     const target = {
       kind: "deletedPaths",
       env: env ?? { kind: "local" },
@@ -1116,7 +1124,11 @@ export function App(props: {
                 workspace={environment()}
                 preferences={
                   remote
-                    ? { showHidden: false, gitDecorations: false }
+                    ? {
+                        showHidden: remotePrefs?.value?.showHidden ?? false,
+                        gitDecorations:
+                          remotePrefs?.value?.explorerGitDecorations ?? true,
+                      }
                     : {
                         showHidden: prefs?.value?.showHidden ?? false,
                         gitDecorations:
@@ -1158,21 +1170,18 @@ export function App(props: {
                 onOpenGitHistory={(path) =>
                   void openGitHistory(path).catch(reportError)
                 }
-                onPathRenamed={
-                  remote
-                    ? undefined
-                    : (from, to, env) =>
-                        act({
-                          kind: "retargetPath",
-                          from,
-                          to,
-                          env: env ?? { kind: "local" },
-                        })
+                onPathRenamed={(from, to, env) =>
+                  act({
+                    kind: "retargetPath",
+                    from,
+                    to,
+                    env: env ?? { kind: "local" },
+                  })
                 }
-                onPathsDeleted={remote ? undefined : closeDeleted}
+                onPathsDeleted={closeDeleted}
                 canReplacePath={remote ? undefined : canReplace}
                 pathDropTarget={remote ? undefined : p.pathDrop}
-                onAttachToAgent={remote ? undefined : attachFile}
+                onAttachToAgent={attachFile}
                 transfer={transferBridge}
                 register={(handle) => {
                   explorer = handle;
@@ -1194,42 +1203,33 @@ export function App(props: {
     ),
     "source-control": (p) => (
       <AfterFirstShow visible={p.visible}>
-        <Show
-          when={!remote}
-          fallback={
-            <Loading>
-              <RemoteSourceControl spaceId={meta()?.id} />
-            </Loading>
-          }
-        >
-          <Loading>
-            <SourceControlPanel
-              visible={p.visible}
-              topics={repository.topics()}
-              workspace={environment() ?? null}
-              openError={repository.error()}
-              onRetry={repository.retry}
-              fixed={repository.fixed()}
-              onPinRepository={(path) =>
-                void pinRepository(path).catch(reportError)
-              }
-              onFollowRepositoryContext={() =>
-                void pinRepository(null).catch(reportError)
-              }
-              onNavigateToPath={openTerminal}
-              onOpenFile={openFile}
-              onOpenDiff={open}
-              onOpenHistory={() => openGitHistory().catch(reportError)}
-              generateCommitMessage={async (repoRoot, workspace) => {
-                const { nativeAiIntegrations } = await loadChatIntegrations();
-                return nativeAiIntegrations.generateCommitMessage(
-                  repoRoot,
-                  workspace ?? undefined,
-                );
-              }}
-            />
-          </Loading>
-        </Show>
+        <Loading>
+          <SourceControlPanel
+            visible={p.visible}
+            topics={repository.topics()}
+            workspace={environment() ?? null}
+            openError={repository.error()}
+            onRetry={repository.retry}
+            fixed={repository.fixed()}
+            onPinRepository={(path) =>
+              void pinRepository(path).catch(reportError)
+            }
+            onFollowRepositoryContext={() =>
+              void pinRepository(null).catch(reportError)
+            }
+            onNavigateToPath={openTerminal}
+            onOpenFile={openFile}
+            onOpenDiff={open}
+            onOpenHistory={() => openGitHistory().catch(reportError)}
+            generateCommitMessage={async (repoRoot, workspace) => {
+              const { nativeAiIntegrations } = await loadChatIntegrations();
+              return nativeAiIntegrations.generateCommitMessage(
+                repoRoot,
+                workspace ?? undefined,
+              );
+            }}
+          />
+        </Loading>
       </AfterFirstShow>
     ),
     "git-history": (p) => (
@@ -1643,7 +1643,7 @@ export function App(props: {
                 ? remoteScmSummarySignal()
                 : (repo() ?? null)
           }
-          gitReadOnly={remote}
+          gitReadOnly={false}
           devServers={meta()?.id ? (devServers().get(meta()!.id) ?? []) : []}
           onOpenDevUrl={(url) => open({ kind: "preview", url })}
           onError={reportError}
@@ -1881,8 +1881,8 @@ export function App(props: {
   );
   return (
     <LspProvider
-      native={native}
-      settings={prefs?.value}
+      native={native || remote}
+      settings={(native ? prefs?.value : remotePrefs?.value) ?? undefined}
       environment={environment()}
     >
       {shell()}

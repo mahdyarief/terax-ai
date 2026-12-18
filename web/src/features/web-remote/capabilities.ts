@@ -45,7 +45,7 @@ export function appCapabilities(input: {
     resources: desktop ? "native" : "scoped",
     spaces: desktop
       ? { create: true, rename: true, reorder: true, remove: true }
-      : { create: true, rename: true, reorder: true, remove: false },
+      : { create: true, rename: true, reorder: true, remove: true },
     monitorSwitch: remote,
   };
 }
