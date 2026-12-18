@@ -714,6 +714,16 @@ mod tests {
 
     #[test]
     fn every_web_command_is_relayed_or_excepted() {
+        fn next_invoke(s: &str) -> Option<usize> {
+            let a = s.find("invoke");
+            let b = s.find("INVOKE");
+            match (a, b) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (Some(x), None) => Some(x),
+                (None, Some(y)) => Some(y),
+                (None, None) => None,
+            }
+        }
         use std::path::PathBuf;
         fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
             if let Ok(entries) = std::fs::read_dir(dir) {
@@ -739,7 +749,7 @@ mod tests {
                 // Extract invoked command names from both generated bindings
                 // (__TAURI_INVOKE) and direct calls (invoke / invoke<T>).
                 let mut search = text.as_str();
-                while let Some(idx) = search.find("invoke") {
+                while let Some(idx) = next_invoke(search) {
                     let rest = &search[idx..];
                     // Skip `invoke_key`, `invoke_enforces`, etc.
                     let after_word = &rest["invoke".len()..];
@@ -781,6 +791,7 @@ mod tests {
             }
         }
         assert!(!cmds.is_empty(), "no commands extracted");
+        assert!(cmds.len() > 200, "too few commands extracted: {}", cmds.len());
         // Closed (Native / secrets_get) exceptions with reasons.
         let exceptions: std::collections::BTreeSet<&str> = [
             "pty_native_tick",
