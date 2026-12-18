@@ -299,7 +299,8 @@ impl WorkspaceService {
                     other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
                 })
         })?;
-        if !confirmed && plan.requires_confirmation() {
+        // Native always shows the app dialog for space deletion.
+        if !confirmed {
             return Ok(serde_json::json!({
                 "needsConfirm": true,
                 "dirtyTabIds": plan.dirty_tab_ids,
@@ -352,10 +353,21 @@ impl WorkspaceService {
         // Update device grant: remove space from granted set.
         let mut spaces = scope.space_ids.clone();
         spaces.remove(space_id);
-        let _ = app
-            .state::<WebRemoteState>()
+        app.state::<WebRemoteState>()
             .devices()
-            .assign_checked(&scope.device_id, scope.grant_epoch, spaces);
+            .assign_checked(&scope.device_id, scope.grant_epoch, spaces)
+            .map_err(|error| {
+                if error.starts_with("stale_epoch") {
+                    AccessError::grant_changed()
+                } else {
+                    AccessError::new("workspace_unavailable", &error)
+                }
+            })?;
+        log::info!(
+            "remote removeSpace device={} space={}",
+            scope.device_id,
+            space_id
+        );
         Ok(serde_json::Value::Null)
     }
 
