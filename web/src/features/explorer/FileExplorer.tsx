@@ -697,7 +697,6 @@ function Explorer(props: Props & { scope: Scope }) {
     perform(async () => writeText(text), "Could not copy path");
   }
 
-  const isRemote = () => workspace?.kind === "ssh";
   // Row 90: reveal inside the followed cwd view; pinned root and scroll are
   // preserved by the virtual list (no remount on cwd-only change because
   // scope() keys on rootPath/space/workspace, not the followed cwd).
@@ -826,7 +825,7 @@ function Explorer(props: Props & { scope: Scope }) {
         );
       });
     if (props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
-    if (props.transfer && showsUploadItems(isRemote(), menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null))
+    if (props.transfer && showsUploadItems(remote, menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null))
       item("Upload…", () => triggerUpload(menu));
     if (props.transfer && menu.paths.length) {
       item(menu.paths.length > 1 || menu.target?.directory ? "Download as ZIP" : "Download", () => {
