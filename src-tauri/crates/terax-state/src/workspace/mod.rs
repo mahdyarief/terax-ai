@@ -81,9 +81,9 @@ pub enum TabKind {
     },
     AiDiff {
         path: String,
-        #[serde(skip_serializing, default)]
+        #[serde(default)]
         original_content: String,
-        #[serde(skip_serializing, default)]
+        #[serde(default)]
         proposed_content: String,
         approval_id: String,
         status: AiDiffStatus,

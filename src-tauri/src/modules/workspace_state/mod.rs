@@ -1938,8 +1938,8 @@ pub(crate) mod assistant;
 pub(crate) mod remote_spaces;
 
 /// Tabs `/app/` sees: every terminal (private ones too, as in React), and
-/// the editor, Markdown, preview and Git graph tabs it may open itself
-/// (owner decisions 2026-12-17). AI and Git diffs stay on the desktop.
+/// the editor, Markdown, preview, Git graph, AI diff and Git diff tabs it
+/// may open itself (owner decisions 2026-12-17).
 pub(crate) fn remote_visible(kind: &TabKind) -> bool {
     match kind {
         TabKind::Terminal(_) => true,
@@ -1947,7 +1947,9 @@ pub(crate) fn remote_visible(kind: &TabKind) -> bool {
         | TabKind::Markdown { .. }
         | TabKind::Preview { .. }
         | TabKind::GitHistory { .. }
-        | TabKind::GitCommitFile { .. } => true,
+        | TabKind::GitCommitFile { .. }
+        | TabKind::AiDiff { .. }
+        | TabKind::GitDiff { .. } => true,
         _ => false,
     }
 }
@@ -1957,7 +1959,7 @@ mod remote_visible_tests {
     use super::*;
 
     #[test]
-    fn app_sees_the_tabs_it_may_open_and_no_diffs() {
+    fn app_sees_the_tabs_it_may_open() {
         let editor = TabKind::Editor {
             path: "/w/a.rs".into(),
             dirty: false,
@@ -1978,7 +1980,7 @@ mod remote_visible_tests {
         assert!(remote_visible(&private));
         assert!(remote_visible(&TabKind::Preview { url: "http://localhost:3000".into() }));
         assert!(remote_visible(&TabKind::GitHistory { repo_root: "/w".into() }));
-        assert!(!remote_visible(&TabKind::GitDiff {
+        assert!(remote_visible(&TabKind::GitDiff {
             path: "/w/a.rs".into(),
             repo_root: "/w".into(),
             mode: terax_state::workspace::GitDiffMode::Worktree,
