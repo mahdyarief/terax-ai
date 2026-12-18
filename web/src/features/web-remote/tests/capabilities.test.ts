@@ -37,7 +37,7 @@ describe("appCapabilities", () => {
       sourceControl: "readonly",
       folderPicker: "browser",
       resources: "scoped",
-      spaces: { create: true, rename: true, reorder: true, remove: false },
+      spaces: { create: true, rename: true, reorder: true, remove: true },
       monitorSwitch: true,
     });
   });

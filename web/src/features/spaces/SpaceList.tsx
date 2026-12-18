@@ -457,7 +457,7 @@ export default function SpaceList(props: {
                                     }
                                   />
                                 </Show>
-                                <Show when={!remote && state.spaces.length > 1}>
+                                <Show when={state.spaces.length > 1}>
                                   <RowAction
                                     icon={Delete02Icon}
                                     label="Delete space"
@@ -546,11 +546,7 @@ export default function SpaceList(props: {
               </button>
             </div>
           </Show>
-          <Show when={remote}>
-            <p class="mt-1 px-2 text-[10.5px] text-muted-foreground/60">
-              Deleting spaces is desktop-only
-            </p>
-          </Show>
+
         </div>
       </Panel>
       <Portal>
