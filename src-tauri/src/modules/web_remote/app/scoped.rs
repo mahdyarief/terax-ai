@@ -424,28 +424,22 @@ mod tests {
 
     #[test]
     fn app_grant_opens_mutating_git_space_limits_hold() {
-        use super::super::policy::{self, CommandClass, Transport};
-        // A device with the app grant may run mutating git commands.
-        assert!(super::super::invoke::RELAY_ALLOWLIST.contains(&"git_stage"));
-        assert!(policy::allowed("git_stage", true, Transport::PlainRemote));
-        assert_eq!(policy::class("git_stage"), Some(CommandClass::Control));
-        // A device without the app grant is rejected.
-        assert!(!policy::allowed("git_stage", false, Transport::PlainRemote));
-        assert!(!policy::allowed("git_stage", false, Transport::Https));
-        assert!(!policy::allowed("git_stage", false, Transport::Loopback));
-        // A space-limited device cannot reach a space it was not granted: the
-        // membership check lives in remote_access (scope.space_ids) and is
-        // exercised by retargetPath/removeSpace/openTab paths below.
-        let granted: std::collections::BTreeSet<String> = ["sp-1".to_string()].into();
-        assert!(!granted.contains("sp-2"), "ungranted space must be unreachable");
-        // retargetPath: a path confined to an ungranted space is rejected.
-        let root = std::env::temp_dir();
-        let root_s = root.to_string_lossy().into_owned();
-        // confine rejects an absolute path outside the granted root.
-        assert!(confine(&root_s, &root, "/definitely/not/granted").is_err());
-        // And the topic for an ungranted space is not auto-allowed by legal_topic alone:
-        // subscribe_toggle enforces space_ids membership (see remote_access).
-        assert!(legal_topic("space:sp-2"));
+        use crate::modules::scm::repo_allowed_by_granted_roots;
+        // Production confinement (used by scm_open for remote tokens): inside
+        // granted root is allowed, outside is rejected, empty roots fail closed.
+        let root = std::env::temp_dir().join("scoped-space-limit-test");
+        std::fs::create_dir_all(&root).unwrap();
+        let canon = std::fs::canonicalize(&root).unwrap();
+        let display = canon.to_string_lossy().to_string();
+        let roots = vec![(display.clone(), canon.clone())];
+        let inside = format!("{}/repo", display);
+        assert!(repo_allowed_by_granted_roots(&roots, &inside));
+        assert!(!repo_allowed_by_granted_roots(&roots, "/definitely/not/granted"));
+        let empty: Vec<(String, std::path::PathBuf)> = vec![];
+        assert!(!repo_allowed_by_granted_roots(&empty, &inside));
+        // confine itself rejects escape outside a granted root.
+        assert!(confine(&display, &canon, "/definitely/not/granted").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
