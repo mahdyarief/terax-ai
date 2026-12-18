@@ -1210,6 +1210,11 @@ impl SolidAccess {
                 .map(|_| ())
                 .map_err(|_| AccessError::denied("path is outside this space"))
         };
+        if let OpenTab::Terminal { shell: Some(shell), .. } = &tab {
+            if !super::pty::pty_list_shells().iter().any(|s| s.path == *shell) {
+                return Err(AccessError::invalid_request("Unknown shell."));
+            }
+        }
         match &tab {
             OpenTab::Editor { path, .. } | OpenTab::Markdown { path } => inside(path)?,
             OpenTab::Terminal { cwd: Some(path), .. } => inside(path)?,
