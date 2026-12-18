@@ -11,6 +11,7 @@ import { subscribeRemoteContext } from "@/core/remoteWorkspace";
 import type { RemoteTab } from "@/web/tabs";
 import { WebGlCellRenderer, type WebGlRendererProfile } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
 import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
+import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import {
   createEffect,
@@ -33,6 +34,7 @@ import {
 import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
 import { toast } from "@/ui/toast";
 import { TypingBar } from "./TypingBar";
+import { registerRemotePty } from "./remoteFileDrop";
 import {
   createRemoteModel,
   fallbackTheme,
@@ -84,6 +86,7 @@ function cursorSpan(
  */
 export function RemoteTerminal(props: {
   ptyId: number;
+  leafId?: number;
   blocks?: boolean;
   typing?: boolean;
   /** Show the mobile key bar; defaults to `typing` (§8.2). */
@@ -304,6 +307,11 @@ export function RemoteTerminal(props: {
       unsubDamage?.();
       unsubDamage = null;
       setBlockSurface(null);
+      if (props.blocks && props.leafId != null) {
+        const state = ensureGhosttyBlocks(props.leafId);
+        state.controller = null;
+        state.model = null;
+      }
       model?.dispose();
       renderer?.dispose();
     }
@@ -367,6 +375,11 @@ export function RemoteTerminal(props: {
       let controller: GhosttyBlocks | null = null;
       model = createRemoteModel(core, 80, 24, (event) => controller?.handle(event, ""));
       if (props.blocks) controller = new GhosttyBlocks(model);
+      if (props.blocks && props.leafId != null && controller) {
+        const state = ensureGhosttyBlocks(props.leafId);
+        state.controller = controller;
+        state.model = model as never;
+      }
       colorModel();
       cursorModel(model);
       m = await measureTerminalFont(WEB_TERMINAL_FONT);
@@ -571,6 +584,7 @@ export function RemoteTerminal(props: {
 
   return (
     <div
+      data-terminal-drop-leaf={props.leafId}
       class="relative flex h-full min-h-0 w-full flex-col"
       style={fits() ? { "padding-bottom": "env(safe-area-inset-bottom)" } : undefined}
     >
@@ -820,7 +834,23 @@ export function RemoteTerminalView(props: {
       props.tabs?.activePane(live)
     );
   });
+  const leafId = createMemo(() =>
+    props.tab()?.kind === "terminal" ? (props.tab() as { activeLeafId?: number }).activeLeafId : undefined,
+  );
   const ptyId = createMemo(() => pane()?.ptyId ?? null);
+  createEffect(
+    () => [ptyId(), leafId()] as const,
+    ([id, leaf]) => {
+      const ctx = props.context;
+      if (id == null || leaf == null) return;
+      const dispose = registerRemotePty(leaf, {
+        ptyId: id,
+        documentNonce: ctx?.documentNonce ?? "",
+        session: ctx?.session.id,
+      });
+      onCleanup(dispose);
+    },
+  );
   return (
     <Show
       when={liveTab()}
@@ -849,6 +879,7 @@ export function RemoteTerminalView(props: {
             <Loading>
               <RemoteTerminal
                 ptyId={id}
+                leafId={leafId()}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
                 typingBar={props.typingBar}
