@@ -672,7 +672,10 @@ impl SolidAccess {
                 // whole stream dying (`stream.ts` treats null as "reload").
                 let data = match access.scoped_topic_frame(scope, doc, topic) {
                     Ok(data) => data,
-                    Err(_) if topic.starts_with("explorer:") || topic.starts_with("git:") => {
+                    Err(_) if topic.starts_with("explorer:")
+                        || topic.starts_with("git:")
+                        || topic.starts_with("workspace-diff:") =>
+                    {
                         serde_json::Value::Null
                     }
                     Err(err) => return Err(err),
