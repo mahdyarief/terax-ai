@@ -48,6 +48,9 @@ impl TopicDemand for tauri::AppHandle {
 pub(crate) trait RemoteDocuments: Send + Sync {
     fn owns(&self, label: &str, token: &str) -> bool;
     fn touch(&self) {}
+    fn touch_topic(&self, _label: &str, _topic: &str) {
+        self.touch();
+    }
 }
 
 #[derive(Default)]
@@ -214,7 +217,7 @@ impl StateStream {
             self.hub.publish_for(&document.label, [(topic, initial)]);
         })?;
         if let Some(access) = self.remote_docs.get() {
-            access.touch();
+            access.touch_topic(&document.label, topic);
         }
         Ok(())
     }
@@ -226,7 +229,7 @@ impl StateStream {
             }
         });
         if let Some(access) = self.remote_docs.get() {
-            access.touch();
+            access.touch_topic(&document.label, topic);
         }
     }
 
@@ -239,7 +242,7 @@ impl StateStream {
             }
         });
         if let Some(access) = self.remote_docs.get() {
-            access.touch();
+            access.touch_topic(&document.label, topic);
         }
     }
 

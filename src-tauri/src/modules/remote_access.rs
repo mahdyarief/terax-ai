@@ -41,6 +41,9 @@ impl super::state_stream::RemoteDocuments for SolidAccess {
     fn touch(&self) {
         SolidAccess::touch(self);
     }
+    fn touch_topic(&self, label: &str, topic: &str) {
+        SolidAccess::touch_topic(self, label, topic);
+    }
 }
 
 fn doc_scope(doc: &scoped::RemoteDocument) -> AccessScope {
@@ -290,7 +293,27 @@ impl SolidAccess {
     pub(crate) fn touch(&self) {
         self.changes.send_modify(|version| *version += 1);
         if let Ok(mut docs) = self.documents.lock() {
-            for doc in docs.values_mut() { doc.bump(); doc.needs_snapshot = true; }
+            for doc in docs.values_mut() {
+                doc.bump();
+                doc.needs_snapshot = true;
+            }
+        }
+    }
+
+    /// Wake only docs subscribed to `topic`. Other docs keep their rev unchanged
+    /// so their poll loops continue waiting.
+    pub(crate) fn touch_topic(&self, _label: &str, topic: &str) {
+        let mut touched = false;
+        if let Ok(mut docs) = self.documents.lock() {
+            for doc in docs.values_mut() {
+                if doc.subscriptions.contains(topic) {
+                    doc.bump();
+                    touched = true;
+                }
+            }
+        }
+        if touched {
+            self.changes.send_modify(|version| *version += 1);
         }
     }
 
