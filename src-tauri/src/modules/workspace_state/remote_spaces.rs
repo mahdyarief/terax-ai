@@ -111,6 +111,47 @@ impl WorkspaceService {
         })
     }
 
+    pub(crate) fn remote_retarget_path(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        env: WorkspaceEnv,
+        from: &str,
+        to: &str,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        use terax_state::workspace::WorkspaceCommand;
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let command = WorkspaceCommand::RetargetPath {
+                env: env.clone(),
+                from: from.to_string(),
+                to: to.to_string(),
+            };
+            let affected = session.model.affected_spaces(&command);
+            for sid in &affected {
+                if !scope.space_ids.contains(sid) {
+                    return Err(AccessError::not_found("space not granted"));
+                }
+            }
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(command, now())
+                .map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &affected, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn remote_reorder_spaces(
         &self,
         app: &AppHandle,

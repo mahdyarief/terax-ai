@@ -240,7 +240,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         }
 
         // Secrets
-        "secrets_get" | "secrets_set" | "secrets_delete" | "secrets_get_all" | "secrets_has" => {
+        "secrets_get" | "secrets_set" | "secrets_delete" | "secrets_get_all" | "secrets_has" | "settings_key_masks" => {
             Some(CommandClass::Secret)
         }
 
@@ -294,16 +294,25 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // Themes.
         "themes_custom_get" => Some(CommandClass::Read),
         // Updater.
-        "updater_check_now" | "updater_download_and_install" => Some(CommandClass::Control),
+        "updater_check_now" => Some(CommandClass::Control),
+        // Desktop-affecting / React disallowed from browser: keep closed.
+        "updater_download_and_install" | "workspace_boot" | "workspace_close" | "workspace_switch_environment" => {
+            Some(CommandClass::Native)
+        }
         "updater_dismiss" => Some(CommandClass::Write),
         // Workspace lifecycle.
-        "workspace_boot" | "workspace_close" | "workspace_pane" | "workspace_switch_environment" => {
-            Some(CommandClass::Control)
-        }
+        "workspace_pane" => Some(CommandClass::Control),
         "workspace_close_plan" => Some(CommandClass::Read),
         "workspace_flush" => Some(CommandClass::Write),
         // PTY native (closed): keep Native class.
         "pty_native_tick" | "pty_native_intent" | "pty_native_input" => Some(CommandClass::Native),
+        // Worker G: commands missing from bindings.ts but used by web/src.
+        "ai_session_create" => Some(CommandClass::Write),
+        "ai_generate_commit_message" => Some(CommandClass::Control),
+        "ai_complete_inline" | "ai_cancel_inline" => Some(CommandClass::Control),
+        "ai_voice_status" | "ai_transcribe_voice" => Some(CommandClass::Secret),
+        "fs_read_editor_file" | "lsp_probe" => Some(CommandClass::Read),
+        "settings_assistant_library" | "settings_edit_endpoint" => Some(CommandClass::Write),
         _ => None,
     }
 }

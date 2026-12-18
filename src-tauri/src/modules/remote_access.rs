@@ -919,6 +919,38 @@ impl SolidAccess {
                 self.workspace_service()
                     .remote_reorder_spaces(&self.app, scope, &ordered_ids, &stamp)?;
             }
+            "retargetPath" => {
+                let from = command
+                    .get("from")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing from"))?;
+                let to = command
+                    .get("to")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing to"))?;
+                let env: WorkspaceEnv = command
+                    .get("env")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or(WorkspaceEnv::Local);
+                // Confine both paths under granted spaces and require same grant.
+                let mut allowed = false;
+                for sid in &scope.space_ids {
+                    if let Ok((display, canonical)) = self.granted_local_root(scope, sid) {
+                        let from_ok = scoped::confine(&display, &canonical, from).is_ok();
+                        let to_ok = scoped::confine(&display, &canonical, to).is_ok();
+                        if from_ok && to_ok {
+                            allowed = true;
+                            break;
+                        }
+                    }
+                }
+                if !allowed {
+                    return Err(AccessError::denied("path is outside this space"));
+                }
+                self.workspace_service()
+                    .remote_retarget_path(&self.app, scope, env, from, to, &stamp)?;
+            }
             "createSpace" => {
                 let name = command
                     .get("name")
@@ -1061,7 +1093,9 @@ impl SolidAccess {
         };
         match &tab {
             OpenTab::Editor { path, .. } | OpenTab::Markdown { path } => inside(path)?,
-            OpenTab::GitHistory { repo_root, .. } | OpenTab::GitCommitFile { repo_root, .. } => {
+            OpenTab::GitHistory { repo_root, .. }
+            | OpenTab::GitCommitFile { repo_root, .. }
+            | OpenTab::GitDiff { repo_root, .. } => {
                 inside(repo_root)?
             }
             OpenTab::Preview { .. } => {}

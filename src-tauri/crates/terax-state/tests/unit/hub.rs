@@ -502,3 +502,26 @@ fn workspace_removal_preserves_the_private_snapshot_and_pending_entities() {
     assert!(fallback.snapshot);
     assert_eq!(fallback.frames[0].change, Change::Replace(Value::Null));
 }
+
+#[test]
+fn ai_turn_topic_is_private_to_owner() {
+    let hub = StateHub::default();
+    let topic = "ai:turn:sess-1";
+    hub.open_window("owner");
+    hub.open_window("other");
+    hub.set_subscribed("owner", topic.into(), true).unwrap();
+    hub.set_subscribed("other", topic.into(), true).unwrap();
+    hub.publish_for("owner", [(topic, Change::Replace(json!({"turn": 1})))]);
+    // Owner can read it.
+    assert_eq!(hub.value_for("owner", topic), Some(json!({"turn": 1})));
+    // Another session cannot.
+    assert!(hub.value_for("other", topic).is_none());
+    assert!(hub.value(topic).is_none());
+    // Updates reach owner via poll.
+    let owner_rev = subscribe(&hub, "owner", &[topic]);
+    let _ = owner_rev;
+    let response = take(&hub, "owner", 0);
+    assert!(response.frames.iter().any(|f| f.topic == topic));
+    // Other has no retained value for this private topic.
+    assert!(hub.value_for("other", topic).is_none());
+}

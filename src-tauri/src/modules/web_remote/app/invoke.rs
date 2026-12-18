@@ -213,20 +213,27 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "themes_custom_save",
     "updater_check_now",
     "updater_dismiss",
-    "updater_download_and_install",
-    "workspace_authorize",
-    "workspace_boot",
-    "workspace_close",
-    "workspace_close_plan",
+        "workspace_authorize",
+            "workspace_close_plan",
     "workspace_current_dir",
     "workspace_flush",
     "workspace_pane",
-    "workspace_switch_environment",
-    "wsl_default_distro",
+        "wsl_default_distro",
     "wsl_home",
     "wsl_list_distros",
     "fs_save_editor_file",
     "fs_save_file_as",
+    "ai_session_create",
+    "ai_generate_commit_message",
+    "ai_complete_inline",
+    "ai_cancel_inline",
+    "ai_voice_status",
+    "ai_transcribe_voice",
+    "settings_key_masks",
+    "fs_read_editor_file",
+    "lsp_probe",
+    "settings_assistant_library",
+    "settings_edit_endpoint",
 ];
 
 const MAX_READ_BYTES: usize = 64 * 1024;
@@ -705,30 +712,43 @@ mod tests {
     #[test]
     fn every_web_command_is_relayed_or_excepted() {
         use std::path::PathBuf;
-        let bindings = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, out);
+                    } else if p.extension().map(|x| x == "ts" || x == "tsx").unwrap_or(false) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("web")
-            .join("src")
-            .join("core")
-            .join("bindings.ts");
-        let text = std::fs::read_to_string(&bindings).expect("bindings.ts readable");
-        // Extract invoked command names: __TAURI_INVOKE("name", ...)
+            .join("src");
+        let mut files = Vec::new();
+        walk(&root, &mut files);
         let mut cmds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for line in text.lines() {
-            // find quoted command after __TAURI_INVOKE
-            if let Some(idx) = line.find("__TAURI_INVOKE") {
-                let rest = &line[idx..];
-                // find first quote
-                if let Some(q1) = rest.find('"') {
-                    let after = &rest[q1 + 1..];
-                    if let Some(q2) = after.find('"') {
-                        let name = &after[..q2];
-                        if name.chars().all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
-                            && !name.is_empty()
-                        {
-                            cmds.insert(name.to_string());
+        for f in &files {
+            if let Ok(text) = std::fs::read_to_string(f) {
+                // Extract invoked command names: __TAURI_INVOKE("name", ...) possibly with generics.
+                let mut search = text.as_str();
+                while let Some(idx) = search.find("__TAURI_INVOKE") {
+                    let rest = &search[idx..];
+                    if let Some(q1) = rest.find('"') {
+                        let after = &rest[q1 + 1..];
+                        if let Some(q2) = after.find('"') {
+                            let name = &after[..q2];
+                            if !name.is_empty()
+                                && name.chars().all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
+                            {
+                                cmds.insert(name.to_string());
+                            }
                         }
                     }
+                    search = &search[idx + 14..];
                 }
             }
         }
@@ -747,6 +767,10 @@ mod tests {
             "fs_save_export",
             "fs_clipboard_paths",
             "workspace_pick_folder",
+            "updater_download_and_install",
+            "workspace_boot",
+            "workspace_close",
+            "workspace_switch_environment",
             "remote_access_start",
             "remote_access_stop",
             "remote_device_update",
