@@ -1108,13 +1108,9 @@ impl SolidAccess {
                 if !scope.space_ids.contains(space_id) {
                     return Err(AccessError::not_found("space not granted"));
                 }
-                let confirmed = command
-                    .get("confirmed")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 let result = self
                     .workspace_service()
-                    .remote_remove_space(&self.app, scope, space_id, confirmed, &stamp)?;
+                    .remote_remove_space(&self.app, scope, space_id, &stamp)?;
                 return Ok(result);
             }
             "reorderTabByGap" => {

@@ -17,7 +17,6 @@ import {
   type AgentEntity_Serialize,
   type AgentsSummary_Serialize,
   type Attachment,
-  type ClosePlan,
   type CloseTarget,
   commands,
   type OpenTab_Deserialize,
@@ -700,27 +699,15 @@ export function App(props: {
         activateAgent(notification.tabId, notification.leafId);
     },
   });
-  const [remoteSpacePending, setRemoteSpacePending] = createSignal<ClosePlan | null>(null);
   // Remote mode never calls the native close planner: tab closes go through
   // POST /api/tabs; space removal goes through the scoped workspace_command.
   async function requestClose(target: CloseTarget) {
     if (!remote) return void close.request(target);
     if (target.kind === "space") {
       try {
-        const result = (await commands.workspaceCommand(
-          { kind: "removeSpace", spaceId: target.spaceId, confirmed: false } as never,
-        )) as { needsConfirm?: boolean; dirtyTabIds?: number[]; busyLeafIds?: number[] } | null;
-        if (result?.needsConfirm) {
-          setRemoteSpacePending({
-            target,
-            closeTabIds: [],
-            leafIds: [],
-            dirtyTabIds: result.dirtyTabIds ?? [],
-            busyLeafIds: result.busyLeafIds ?? [],
-            affectedSpaceIds: [target.spaceId],
-            closeWindow: false,
-          } as ClosePlan);
-        }
+        await commands.workspaceCommand(
+          { kind: "removeSpace", spaceId: target.spaceId } as never,
+        );
       } catch (error) {
         reportError(error);
       }
@@ -1916,26 +1903,12 @@ export function App(props: {
         </Loading>
       )}
       <CloseDialog
-        plan={close.pending() ?? remoteSpacePending()}
+        plan={close.pending()}
         tabs={panels()}
         onCancel={() => {
-          if (close.pending()) close.cancel();
-          else setRemoteSpacePending(null);
+          close.cancel();
         }}
         onConfirm={async (optOut) => {
-          const pending = remoteSpacePending();
-          if (pending && pending.target.kind === "space") {
-            const spaceId = pending.target.spaceId;
-            setRemoteSpacePending(null);
-            try {
-              await commands.workspaceCommand(
-                { kind: "removeSpace", spaceId, confirmed: true } as never,
-              );
-            } catch (error) {
-              reportError(error);
-            }
-            return;
-          }
           await close.confirm(optOut);
         }}
       />

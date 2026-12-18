@@ -95,10 +95,8 @@ export function createCloseController(
     const plan = await commands.workspaceClosePlan(target);
     if (disposed) return;
     if (
-      reconfirm ||
-      plan.dirtyTabIds.length ||
-      plan.busyLeafIds.length ||
-      target.kind === "space"
+      target.kind !== "space" &&
+      (reconfirm || plan.dirtyTabIds.length || plan.busyLeafIds.length)
     ) {
       setPending(plan);
     } else {

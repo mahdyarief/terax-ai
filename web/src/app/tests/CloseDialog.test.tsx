@@ -135,13 +135,6 @@ it.each([
     busy: [],
     message: "The file has been deleted",
   },
-  {
-    target: { kind: "space", spaceId: "default" },
-    title: "Delete space?",
-    dirty: [],
-    busy: [12],
-    message: "This will remove this space and its tabs",
-  },
 ] as const)(
   "describes and scopes opt-out for $target.kind",
   async ({ target, title, dirty, busy, message }) => {

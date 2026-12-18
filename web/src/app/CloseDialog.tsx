@@ -40,19 +40,6 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
               : "This will close the Terax window.",
     };
   }
-  if (target === "space") {
-    return {
-      title: "Delete space?",
-      action: "Delete Space",
-      message: [
-        "This will remove this space and its tabs.",
-        dirty ? `${unsaved}. Deleting will discard the changes.` : "",
-        busy ? "Deleting will terminate running processes." : "",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    };
-  }
   if (target === "deletedPaths") {
     return {
       ...close,

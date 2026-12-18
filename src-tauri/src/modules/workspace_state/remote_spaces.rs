@@ -268,45 +268,27 @@ impl WorkspaceService {
         app: &AppHandle,
         scope: &AccessScope,
         space_id: &str,
-        confirmed: bool,
         expected_stamp: &Stamp,
     ) -> Result<serde_json::Value, AccessError> {
         if !scope.space_ids.contains(space_id) {
             return Err(AccessError::not_found("space not granted"));
         }
+        // Validate the grant epoch before touching anything, so a stale
+        // scope fails without deleting the space.
+        app.state::<crate::modules::web_remote::WebRemoteState>()
+            .devices()
+            .assign_checked(&scope.device_id, scope.grant_epoch, scope.space_ids.clone())
+            .map_err(|error| {
+                if error.starts_with("stale_epoch") {
+                    AccessError::grant_changed()
+                } else {
+                    AccessError::new("workspace_unavailable", &error)
+                }
+            })?;
         let ptys = app.state::<crate::modules::pty::PtyState>();
         let policy = ClosePolicy {
             confirm_running_terminal: true,
         };
-        // First pass: compute the plan to decide whether confirmation is needed.
-        let plan = self.with_session_access(|session| {
-            if &session.stamp != expected_stamp {
-                return Err(AccessError::stale_revision("Workspace changed."));
-            }
-            session
-                .model
-                .close_plan(
-                    CloseTarget::Space {
-                        space_id: space_id.to_string(),
-                    },
-                    policy,
-                    |leaf| ptys.pane_has_process("main", leaf),
-                )
-                .map_err(|error| match error {
-                    WorkspaceError::LastSpace => {
-                        AccessError::invalid_request("last space cannot be removed")
-                    }
-                    other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
-                })
-        })?;
-        // Native always shows the app dialog for space deletion.
-        if !confirmed {
-            return Ok(serde_json::json!({
-                "needsConfirm": true,
-                "dirtyTabIds": plan.dirty_tab_ids,
-                "busyLeafIds": plan.busy_leaf_ids,
-            }));
-        }
         // Apply.
         let service = self.clone();
         let outcome = self.with_session_access(|session| {
