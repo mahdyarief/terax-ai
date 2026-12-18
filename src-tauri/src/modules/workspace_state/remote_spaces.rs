@@ -484,8 +484,9 @@ impl WorkspaceService {
     /// Applies a per-tab edit from `/app/` (dirty flag, preview URL,
     /// Markdown view, language, pin) to a tab it can see in a granted space.
     /// Applies `SetAiDiffStatus` for a diff tab whose approval id lives in a
-    /// granted space. Diff tabs are not `remote_visible`, so this bypasses the
-    /// visible-tab check in `remote_edit_tab`.
+    /// granted space. Diff tabs are visible in `/app/`, but their content is
+    /// served through the `workspace-diff:<tab>` topic, so this still bypasses
+    /// the generic tab edit path.
     pub(crate) fn remote_set_ai_diff_status(
         &self,
         app: &AppHandle,
