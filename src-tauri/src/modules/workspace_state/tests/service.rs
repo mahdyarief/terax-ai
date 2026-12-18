@@ -484,6 +484,121 @@ fn canonical_root_retargeted_after_migration_is_not_reauthorized() {
 }
 
 #[test]
+#[cfg(unix)]
+fn alias_root_migrates_once_then_stays_stable_after_retarget() {
+    use crate::modules::web_remote::devices::{DeviceStore, Grant};
+    // Legacy alias root is migrated to canonical once. On a later boot the
+    // alias may be retargeted, but the stored canonical root must not change
+    // and must not be re-authorized as the retargeted location.
+    let target = tempfile::tempdir().unwrap();
+    let target_canon = std::fs::canonicalize(target.path()).unwrap();
+    let alias_parent = tempfile::tempdir().unwrap();
+    let alias = alias_parent.path().join("space");
+    std::os::unix::fs::symlink(&target_canon, &alias).unwrap();
+    let alias_s = alias.to_string_lossy().into_owned();
+
+    let mut model = session("unused".into()).model;
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "Alias".into(),
+                root: Some(alias_s.clone()),
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    let space_id = model.spaces().last().unwrap().meta.id.clone();
+
+    // Simulate a paired device that was granted this space before migration.
+    let devices = DeviceStore::memory();
+    let (device, _token) = devices.add_with_grant_and_spaces(
+        "phone",
+        Grant::ALL,
+        std::collections::BTreeSet::from([space_id.clone()]),
+    );
+    assert!(devices.inventory()[0].space_ids.contains(&space_id));
+
+    let registry = crate::modules::workspace::WorkspaceRegistry::default();
+    let changed = authorize_saved_space_roots(&registry, &mut model);
+    assert_eq!(changed, vec![space_id.clone()]);
+    let migrated_root = model.spaces().last().unwrap().meta.root.clone().unwrap();
+    assert_eq!(migrated_root, crate::modules::fs::to_canon(&target_canon));
+    assert!(model.root_migration_done());
+    assert!(registry.is_authorized(&target_canon));
+
+    // First migration revokes the remote grant for the changed space.
+    revoke_remote_space_grants(&devices, &changed);
+    let inv = devices.inventory();
+    assert_eq!(inv.len(), 1);
+    assert_eq!(inv[0].id, device.id);
+    assert!(!inv[0].space_ids.contains(&space_id));
+
+    // Retarget alias to an outsider, then run boot authorization again.
+    let outsider = tempfile::tempdir().unwrap();
+    let outsider_canon = std::fs::canonicalize(outsider.path()).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(outsider.path(), &alias).unwrap();
+
+    let registry2 = crate::modules::workspace::WorkspaceRegistry::default();
+    let changed2 = authorize_saved_space_roots(&registry2, &mut model);
+    assert!(changed2.is_empty(), "migration must not run again");
+    let root_after = model.spaces().last().unwrap().meta.root.clone().unwrap();
+    assert_eq!(root_after, migrated_root, "retargeted alias must not rewrite root");
+    assert!(registry2.is_authorized(&target_canon));
+    assert!(
+        !registry2.is_authorized(&outsider_canon),
+        "retargeted outsider must not be authorized"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn canonical_root_retargeted_after_migration_is_not_reauthorized() {
+    // After migration marker is set, a stored canonical root whose path now
+    // resolves somewhere else (parent replaced by symlink) must not be
+    // rewritten and must not be authorized.
+    let home = tempfile::tempdir().unwrap();
+    let proj = home.path().join("proj");
+    std::fs::create_dir(&proj).unwrap();
+    let sub = proj.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let root = std::fs::canonicalize(&sub).unwrap();
+    let root_s = crate::modules::fs::to_canon(&root);
+
+    let mut model = session("unused".into()).model;
+    model
+        .apply(
+            WorkspaceCommand::CreateSpace {
+                name: "P".into(),
+                root: Some(root_s.clone()),
+                env: WorkspaceEnv::Local,
+            },
+            2.0,
+        )
+        .unwrap();
+    // Mark migration as already done (simulates post-migration boot state).
+    model.mark_root_migration_done();
+
+    // Retarget proj -> private/sub.
+    let private = home.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::create_dir(private.join("sub")).unwrap();
+    std::fs::remove_dir_all(&proj).unwrap();
+    std::os::unix::fs::symlink(&private, &proj).unwrap();
+
+    let registry = crate::modules::workspace::WorkspaceRegistry::default();
+    let changed = authorize_saved_space_roots(&registry, &mut model);
+    assert!(changed.is_empty());
+    let root_after = model.spaces().last().unwrap().meta.root.clone().unwrap();
+    assert_eq!(root_after, root_s, "canonical root must not be rewritten");
+    assert!(
+        !registry.is_authorized(&root),
+        "retargeted canonical root must not be authorized"
+    );
+}
+
+#[test]
 fn local_pane_target_is_cleared_at_boot_and_projects_as_new() {
     use terax_state::workspace::{HostId, PaneId, PaneStatus, PtyInstanceId, SessionId};
 
