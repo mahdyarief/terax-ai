@@ -642,4 +642,55 @@ mod ai_touch_tests {
         let got = docs.topics.lock().unwrap().clone();
         assert_eq!(got, vec!["ai:turn:1", "ai:turn:1", "ai:turn:1"]);
     }
+
+    #[test]
+    fn ai_turn_value_reaches_owner_poll_not_other() {
+        let stream = StateStream::default();
+        let demand = Demand;
+        stream.page_started("relay-owner", &demand);
+        stream.page_started("relay-other", &demand);
+        let owner_doc = stream.admit_open("relay-owner").unwrap();
+        let _other_doc = stream.admit_open("relay-other").unwrap();
+        let hub = stream.test_hub();
+        hub.open_window("relay-owner");
+        hub.open_window("relay-other");
+        hub.set_subscribed("relay-owner", "ai:turn:9".to_owned(), true)
+            .unwrap();
+        hub.set_subscribed("relay-other", "ai:turn:9".to_owned(), true)
+            .unwrap();
+        stream
+            .begin_ai_turn(&owner_doc, "ai:turn:9", Change::Replace(serde_json::json!({})))
+            .unwrap();
+        stream.publish_ai_turn(
+            &owner_doc,
+            "ai:turn:9",
+            Change::Replace(serde_json::json!({"x": 42})),
+        );
+
+        // Owner poll frame contains the published payload.
+        let mut owner_poll = hub.begin_poll("relay-owner", 0).unwrap();
+        let owner_resp = owner_poll.timeout().unwrap();
+        let owner_frame = owner_resp
+            .frames
+            .iter()
+            .find(|f| f.topic == "ai:turn:9")
+            .expect("owner frame");
+        assert_eq!(owner_frame.change, Change::Replace(serde_json::json!({"x": 42})));
+        drop(owner_poll);
+
+        // Other device does not receive the owner's payload.
+        let mut other_poll = hub.begin_poll("relay-other", 0).unwrap();
+        let other_resp = other_poll.timeout().unwrap();
+        let other_frame = other_resp.frames.iter().find(|f| f.topic == "ai:turn:9");
+        assert!(other_frame.is_none()
+            || other_frame.unwrap().change == Change::Replace(serde_json::Value::Null));
+
+        stream.finish_ai_turn(&owner_doc, "ai:turn:9");
+        // After finish, owner still sees the published payload as retained value.
+        assert_eq!(
+            stream.topic_value_for("relay-owner", "ai:turn:9"),
+            Some(serde_json::json!({"x": 42}))
+        );
+        assert_eq!(stream.topic_value_for("relay-other", "ai:turn:9"), None);
+    }
 }
