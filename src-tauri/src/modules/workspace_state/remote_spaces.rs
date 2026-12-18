@@ -483,6 +483,63 @@ impl WorkspaceService {
 
     /// Applies a per-tab edit from `/app/` (dirty flag, preview URL,
     /// Markdown view, language, pin) to a tab it can see in a granted space.
+    /// Applies `SetAiDiffStatus` for a diff tab whose approval id lives in a
+    /// granted space. Diff tabs are not `remote_visible`, so this bypasses the
+    /// visible-tab check in `remote_edit_tab`.
+    pub(crate) fn remote_set_ai_diff_status(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        approval_id: &str,
+        status: terax_state::workspace::AiDiffStatus,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let service = self.clone();
+        self.with_session_access(|session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let space_id = session
+                .model
+                .spaces()
+                .iter()
+                .filter(|space| scope.space_ids.contains(&space.meta.id))
+                .find(|space| {
+                    space.tabs.iter().any(|tab| {
+                        matches!(
+                            &tab.kind,
+                            terax_state::workspace::TabKind::AiDiff {
+                                approval_id: candidate,
+                                ..
+                            } if candidate == approval_id
+                        )
+                    })
+                })
+                .map(|space| space.meta.id.clone())
+                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+            let command = WorkspaceCommand::SetAiDiffStatus {
+                approval_id: approval_id.to_string(),
+                status,
+            };
+            let affected = session.model.affected_spaces(&command);
+            for sid in &affected {
+                if !scope.space_ids.contains(sid) {
+                    return Err(AccessError::not_found("space not granted"));
+                }
+            }
+            let before = view_bytes(&session.model);
+            session.model.apply(command, now()).map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &affected, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            let _ = space_id;
+            Ok(())
+        })
+    }
+
     pub(crate) fn remote_edit_tab(
         &self,
         app: &AppHandle,
@@ -525,6 +582,35 @@ impl WorkspaceService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use terax_state::workspace::persistence;
+
+    fn session(path: PathBuf) -> Session {
+        let mut model = terax_state::workspace::Workspace::new();
+        terax_state::workspace::persistence::boot_workspace(
+            &mut model,
+            terax_state::workspace::persistence::BootOptions {
+                explicit_launch_dir: Some("/launch".into()),
+                launch_dir: None,
+                home: None,
+                restored_home: None,
+                default_env: WorkspaceEnv::Local,
+                now: 1.0,
+            },
+        )
+        .unwrap();
+        Session {
+            model,
+            path,
+            pending_plan: None,
+            generation: 1,
+            saved: 0,
+            deadline: std::time::Instant::now(),
+            scheduled: false,
+            published_diffs: std::collections::HashSet::new(),
+            stamp: terax_state::workspace::Stamp::new(terax_state::workspace::BootId("test-boot".into())),
+        }
+    }
 
     #[test]
     fn app_gap_maps_past_hidden_tabs() {
@@ -561,6 +647,7 @@ mod tests {
         let full = reorder_full(&live, &granted, &ids(&["c", "a"])).unwrap();
         assert_eq!(full, ids(&["c", "b", "a", "d"]));
     }
+
 
     #[test]
     fn remote_name_trims_and_rejects_bad_names() {

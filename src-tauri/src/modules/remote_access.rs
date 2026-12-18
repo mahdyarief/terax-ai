@@ -1171,6 +1171,22 @@ impl SolidAccess {
                 self.workspace_service()
                     .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
             }
+            "setAiDiffStatus" => {
+                let approval_id = command
+                    .get("approvalId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing approvalId"))?;
+                let status: terax_state::workspace::AiDiffStatus =
+                    serde_json::from_value(
+                        command
+                            .get("status")
+                            .cloned()
+                            .ok_or_else(|| AccessError::invalid_request("missing status"))?,
+                    )
+                    .map_err(|_| AccessError::invalid_request("invalid status"))?;
+                self.workspace_service()
+                    .remote_set_ai_diff_status(&self.app, scope, approval_id, status, &stamp)?;
+            }
             _ => return Err(AccessError::invalid_request("unknown workspace command")),
         }
         Ok(serde_json::Value::Null)
