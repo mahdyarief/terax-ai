@@ -197,12 +197,30 @@ pub fn confine(root_display: &str, root_canonical: &Path, path: &str) -> Result<
     if p.components().any(|c| c == std::path::Component::ParentDir) {
         return Err(AccessError::invalid_request("path escapes explorer root"));
     }
-    // Symlink confinement when the target exists (always for expand/refresh
-    // of loaded dirs); a missing target cannot be canonicalized but also
-    // cannot be inside via symlink swap within this call.
-    if let Ok(canon) = std::fs::canonicalize(p) {
-        if !canon.starts_with(root_canonical) {
-            return Err(AccessError::invalid_request("path escapes explorer root"));
+    // Symlink confinement. When the target exists, canonicalize it. When it
+    // does not exist yet (new file), walk up to the nearest existing ancestor
+    // and canonicalize that, so a symlink in any parent folder is still caught.
+    let to_check = if p.exists() {
+        Some(p.to_path_buf())
+    } else {
+        let mut ancestor = p.to_path_buf();
+        while !ancestor.exists() {
+            match ancestor.parent() {
+                Some(parent) if parent != ancestor => ancestor = parent.to_path_buf(),
+                _ => break,
+            }
+        }
+        if ancestor.exists() {
+            Some(ancestor)
+        } else {
+            None
+        }
+    };
+    if let Some(target) = to_check {
+        if let Ok(canon) = std::fs::canonicalize(target) {
+            if !canon.starts_with(root_canonical) {
+                return Err(AccessError::invalid_request("path escapes explorer root"));
+            }
         }
     }
     // Display-level confinement (covers not-yet-existing descendants).
@@ -440,6 +458,26 @@ mod tests {
         // confine itself rejects escape outside a granted root.
         assert!(confine(&display, &canon, "/definitely/not/granted").is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confine_checks_nearest_existing_ancestor_for_missing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root_canon = std::fs::canonicalize(root.path()).unwrap();
+        let display = root_canon.to_string_lossy().into_owned();
+        // Missing file under a real parent passes.
+        let missing = root_canon.join("src").join("gone.rs");
+        std::fs::create_dir_all(root_canon.join("src")).unwrap();
+        assert!(confine(&display, &root_canon, missing.to_str().unwrap()).is_ok());
+        // Missing file whose existing ancestor is a symlink escaping is refused.
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let link = root_canon.join("escape");
+            std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+            let bad = link.join("new.txt");
+            assert!(confine(&display, &root_canon, bad.to_str().unwrap()).is_err());
+        }
     }
 
     #[test]
