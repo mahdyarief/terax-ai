@@ -36,8 +36,9 @@ import {
   defaultEditorPreferences,
   type EditorPreferences,
 } from "./editorPreferences";
+import { createEditorSource, type EditorSource } from "./editorSource";
 
-export const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
+export { SYNTAX_MAX_BYTES } from "./editorSource";
 
 const externalContent = Annotation.define<boolean>();
 const supplemental = new Compartment();
@@ -51,15 +52,9 @@ const diffSetup = basicSetup({
 const noExtension: Extension = [];
 const dimensions = EditorView.theme({ "&": { height: "100%" } });
 
-export type CodeEditorProps = {
-  path: string;
+export type CodeEditorProps = EditorSource & {
   /** Initial text and subsequent externally supplied snapshots. */
   content: string;
-  /** Size of the loaded version in bytes. */
-  size: number;
-  overrideLanguage?: string | null;
-  /** A supplied extension may own language setup, e.g. an inline diff. */
-  syntax?: boolean;
   readOnly?: boolean;
   preferences?: EditorPreferences;
   extension?: Extension | null;
@@ -84,10 +79,6 @@ function readOnlyMode(enabled: boolean): Extension {
   ];
 }
 
-function languagePath(path: string, override: string | null | undefined) {
-  return override ? `dummy.${override}` : path;
-}
-
 function fallbackLanguage(path: string) {
   const name = path.split(/[\\/]/).at(-1) ?? "";
   const dot = name.lastIndexOf(".");
@@ -97,7 +88,8 @@ function fallbackLanguage(path: string) {
 export function CodeEditor(props: CodeEditorProps) {
   let host!: HTMLDivElement;
   let current: EditorView | null = null;
-  let lastLocalContent: string | undefined;
+  let viewContent: string | undefined;
+  const { path, languagePath } = createEditorSource(props);
   const [view, setView] = createSignal<EditorView | null>(null);
   const preferences = () => props.preferences ?? defaultEditorPreferences;
   // Prose reads best at the pane's full width; the wrap column is for code.
@@ -112,7 +104,7 @@ export function CodeEditor(props: CodeEditorProps) {
   };
 
   createEffect(
-    () => props.path,
+    () => path(),
     () => {
       // Seed the view once per path. The effects below update the live view.
       const { prefs, column, isReadOnly, content, extension } = untrack(() => ({
@@ -122,7 +114,7 @@ export function CodeEditor(props: CodeEditorProps) {
         content: props.content,
         extension: props.extension,
       }));
-      lastLocalContent = undefined;
+      viewContent = content;
       const editor = new EditorView({
         parent: host,
         state: EditorState.create({
@@ -167,11 +159,10 @@ export function CodeEditor(props: CodeEditorProps) {
                 )
               ) {
                 const onChange = props.onChange;
-                lastLocalContent = onChange
+                viewContent = onChange
                   ? update.state.doc.toString()
                   : undefined;
-                if (lastLocalContent !== undefined)
-                  onChange?.(lastLocalContent);
+                if (viewContent !== undefined) onChange?.(viewContent);
               }
             }),
           ],
@@ -179,10 +170,10 @@ export function CodeEditor(props: CodeEditorProps) {
       });
       current = editor;
       setView(editor);
-      props.onViewChange?.(editor);
+      untrack(() => props.onViewChange?.(editor));
       return () => {
         current = null;
-        props.onViewChange?.(null);
+        untrack(() => props.onViewChange?.(null));
         editor.destroy();
       };
     },
@@ -190,12 +181,12 @@ export function CodeEditor(props: CodeEditorProps) {
 
   createEffect(
     () => [view(), props.content] as const,
-    ([editor, content], previous) => {
-      if (!editor || editor !== current || previous?.[0] !== editor) return;
-      if (content === lastLocalContent) return;
+    ([editor, content]) => {
+      // A renamed file can receive its retained draft as the new view mounts.
+      if (!editor || editor !== current || content === viewContent) return;
       const doc = editor.state.toText(content);
+      viewContent = content;
       if (editor.state.doc.eq(doc)) return;
-      lastLocalContent = undefined;
       editor.dispatch({
         changes: { from: 0, to: editor.state.doc.length, insert: doc },
         annotations: [
@@ -261,13 +252,8 @@ export function CodeEditor(props: CodeEditorProps) {
   );
 
   createEffect(
-    () =>
-      [
-        view(),
-        languagePath(props.path, props.overrideLanguage),
-        props.syntax !== false && props.size <= SYNTAX_MAX_BYTES,
-      ] as const,
-    ([editor, path, enabled]) => {
+    () => [view(), languagePath()] as const,
+    ([editor, path]) => {
       if (!editor || editor !== current) return;
       const setLanguage = (extension: Extension, id: string | null) => {
         if (editor !== current) return;
@@ -278,7 +264,7 @@ export function CodeEditor(props: CodeEditorProps) {
         }
         props.onLanguageChange?.(id);
       };
-      if (!enabled) {
+      if (path === null) {
         setLanguage(noExtension, null);
         return;
       }
