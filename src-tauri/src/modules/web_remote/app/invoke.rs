@@ -736,22 +736,47 @@ mod tests {
         let mut cmds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for f in &files {
             if let Ok(text) = std::fs::read_to_string(f) {
-                // Extract invoked command names: __TAURI_INVOKE("name", ...) possibly with generics.
+                // Extract invoked command names from both generated bindings
+                // (__TAURI_INVOKE) and direct calls (invoke / invoke<T>).
                 let mut search = text.as_str();
-                while let Some(idx) = search.find("__TAURI_INVOKE") {
+                while let Some(idx) = search.find("invoke") {
                     let rest = &search[idx..];
-                    if let Some(q1) = rest.find('"') {
-                        let after = &rest[q1 + 1..];
-                        if let Some(q2) = after.find('"') {
-                            let name = &after[..q2];
-                            if !name.is_empty()
-                                && name.chars().all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
-                            {
-                                cmds.insert(name.to_string());
-                            }
+                    // Skip `invoke_key`, `invoke_enforces`, etc.
+                    let after_word = &rest["invoke".len()..];
+                    let mut pos = 0usize;
+                    // optional generics: invoke<T>(...
+                    let trimmed = after_word.trim_start();
+                    pos = after_word.len() - trimmed.len();
+                    if trimmed.starts_with('<') {
+                        if let Some(end) = trimmed.find('>') {
+                            pos += end + 1;
+                        } else {
+                            search = &search[idx + 6..];
+                            continue;
                         }
                     }
-                    search = &search[idx + 14..];
+                    let after_gen = &after_word[pos..].trim_start();
+                    pos += after_word[pos..].len() - after_gen.len();
+                    if !after_gen.starts_with('(') {
+                        search = &search[idx + 6..];
+                        continue;
+                    }
+                    let after_paren = after_gen[1..].trim_start();
+                    // Only direct string-literal command names, not wrappers.
+                    if !after_paren.starts_with('"') {
+                        search = &search[idx + 6..];
+                        continue;
+                    }
+                    let after_q = &after_paren[1..];
+                    if let Some(q2) = after_q.find('"') {
+                        let name = &after_q[..q2];
+                        if !name.is_empty()
+                            && name.chars().all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
+                        {
+                            cmds.insert(name.to_string());
+                        }
+                    }
+                    search = &search[idx + 6..];
                 }
             }
         }
@@ -784,6 +809,10 @@ mod tests {
             "remote_relay_push",
             "secrets_get",
             "secrets_get_all",
+            "pty_write",
+            "bench_config",
+            "bench_exit",
+            "bench_window",
         ]
         .into_iter()
         .collect();
