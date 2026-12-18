@@ -1048,13 +1048,15 @@ mod tests {
         );
     }
 
-    struct RootedAccess(std::vec::Vec<std::path::PathBuf>);
+    #[derive(Clone)]
+    struct RootedAccess(std::vec::Vec<std::path::PathBuf>, std::vec::Vec<(String, String)>);
     impl crate::modules::web_remote::access::AccessProvider for RootedAccess {
         fn current(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
         fn assigned(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
         fn snapshot(&self, _s: &crate::modules::web_remote::access::AccessScope) -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> { Ok(crate::modules::web_remote::tabs::TabSnapshot{version:1,tabs:vec![]}) }
         fn authorize_pty(&self, _s: &crate::modules::web_remote::access::AccessScope, _p: u32) -> Result<(), crate::modules::web_remote::access::AccessError> { Ok(()) }
         fn granted_space_roots(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> std::vec::Vec<std::path::PathBuf> { self.0.clone() }
+        fn granted_ssh_space_roots(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> std::vec::Vec<(String, String)> { self.1.clone() }
     }
 
     #[test]
