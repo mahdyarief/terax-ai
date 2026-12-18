@@ -3,6 +3,7 @@ import type {
   GhosttySearchStatus,
   GhosttyTerminalModelApi,
 } from "../GhosttyTerminalModel";
+import { requestTerminalFrame } from "../terminalAnimationFrame";
 
 const SEARCH_STEP_BUDGET = 256;
 
@@ -84,10 +85,7 @@ export class GhosttySearchEngine implements TerminalSearchController {
     if (this.query) {
       // The adapted model coalesces damage until the draw. A write or scroll
       // after the last search step can arrive without a second notification.
-      const model = this.model as GhosttyTerminalModelApi & {
-        searchNeedsRefresh?: () => boolean;
-      };
-      if (this.status.complete && model.searchNeedsRefresh?.())
+      if (this.status.complete && this.model.searchNeedsRefresh?.())
         this.step();
       return;
     }
