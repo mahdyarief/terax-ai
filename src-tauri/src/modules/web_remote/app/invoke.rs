@@ -455,13 +455,13 @@ fn default_args() -> serde_json::Value {
 use crate::modules::web_remote::server::ReqBody;
 
 pub(crate) fn check_invoke_permission(
-    deps: &Deps,
+    access: &dyn crate::modules::web_remote::access::AccessProvider,
     scope: &crate::modules::web_remote::access::AccessScope,
     cmd: &str,
     args: &serde_json::Value,
 ) -> Result<(), crate::modules::web_remote::access::AccessError> {
     use crate::modules::web_remote::access::AccessError;
-    let roots = deps.access.granted_space_roots(scope);
+    let roots = access.granted_space_roots(scope);
     if cmd == "fs_download_grant" {
         let ws_val = args.get("workspace").cloned();
         let ws: terax_workspace_core::env::WorkspaceEnv = match ws_val {
@@ -470,7 +470,7 @@ pub(crate) fn check_invoke_permission(
         };
         match ws {
             terax_workspace_core::env::WorkspaceEnv::Ssh { host } => {
-                let ssh_roots = deps.access.granted_ssh_space_roots(scope);
+                let ssh_roots = access.granted_ssh_space_roots(scope);
                 if ssh_roots.is_empty() {
                     return Err(AccessError::denied("no granted space"));
                 }
@@ -734,7 +734,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
             grant_epoch: caller.grant_epoch,
             space_ids: caller.space_ids.clone(),
         };
-        if let Err(err) = check_invoke_permission(&deps, &scope, &cmd, &args) {
+        if let Err(err) = check_invoke_permission(&*deps.access, &scope, &cmd, &args) {
             return super::super::server::access_error_response(err, 0);
         }
     }
@@ -1288,5 +1288,102 @@ mod tests {
                 (status, raw[split + 4..].to_vec())
             })
         }
+    }
+
+    #[test]
+    fn invoke_permission_accepts_inside_and_rejects_outside() {
+        use std::path::PathBuf;
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let access = RootedAccess(vec![root.clone()], vec![]);
+        let scope = crate::modules::web_remote::access::AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "s".into(),
+            document_id: "d".into(),
+            grant_epoch: 1,
+            space_ids: Default::default(),
+        };
+        let inside = root.join("file.txt");
+        std::fs::write(&inside, b"x").unwrap();
+        let args = serde_json::json!({"root": inside.to_str().unwrap()});
+        assert!(check_invoke_permission(&access, &scope, "lsp_spawn", &args).is_ok());
+
+        let outside = std::env::temp_dir().join("outside.txt");
+        std::fs::write(&outside, b"x").unwrap();
+        let args = serde_json::json!({"root": outside.to_str().unwrap()});
+        assert!(check_invoke_permission(&access, &scope, "lsp_spawn", &args).is_err());
+        let _ = std::fs::remove_file(outside);
+    }
+
+    #[test]
+    fn invoke_permission_rejects_without_root_and_missing_args() {
+        let access = RootedAccess(vec![], vec![]);
+        let scope = crate::modules::web_remote::access::AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "s".into(),
+            document_id: "d".into(),
+            grant_epoch: 1,
+            space_ids: Default::default(),
+        };
+        let args = serde_json::json!({"root": "/tmp/x"});
+        assert!(check_invoke_permission(&access, &scope, "lsp_spawn", &args).is_err());
+        let args = serde_json::json!({});
+        assert!(check_invoke_permission(&access, &scope, "lsp_spawn", &args).is_err());
+    }
+
+    #[test]
+    fn invoke_permission_ssh_root_and_traversal() {
+        use std::path::PathBuf;
+        let access = RootedAccess(vec![], vec![("host".into(), "/srv/app".into())]);
+        let scope = crate::modules::web_remote::access::AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "s".into(),
+            document_id: "d".into(),
+            grant_epoch: 1,
+            space_ids: Default::default(),
+        };
+        let args = serde_json::json!({"paths": ["/srv/app/file.txt"], "workspace": {"kind":"ssh","host":"host"}});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_ok());
+
+        let args = serde_json::json!({"paths": ["/srv/app2/file.txt"], "workspace": {"kind":"ssh","host":"host"}});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_err());
+
+        let args = serde_json::json!({"paths": ["/srv/app/../secret"], "workspace": {"kind":"ssh","host":"host"}});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_err());
+
+        let args = serde_json::json!({"paths": [42], "workspace": {"kind":"ssh","host":"host"}});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_err());
+
+        let args = serde_json::json!({"paths": ["/srv/app/file.txt"], "workspace": {"kind":"ssh","host":"other"}});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_err());
+
+        let args = serde_json::json!({"paths": ["/srv/app/file.txt"], "workspace": "not json"});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_err());
+    }
+
+    #[test]
+    fn invoke_permission_local_text_ssh_still_checked() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let access = RootedAccess(vec![root.clone()], vec![]);
+        let scope = crate::modules::web_remote::access::AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "s".into(),
+            document_id: "d".into(),
+            grant_epoch: 1,
+            space_ids: Default::default(),
+        };
+        // workspace contains text "Ssh" but is local object -> treated as local, path must be in roots
+        let outside = std::env::temp_dir().join("outside2.txt");
+        std::fs::write(&outside, b"x").unwrap();
+        let args = serde_json::json!({"paths": [outside.to_str().unwrap()], "workspace": {"kind":"local","note":"Ssh"}});
+        assert!(check_invoke_permission(&access, &scope, "fs_download_grant", &args).is_err());
+        let _ = std::fs::remove_file(outside);
     }
 }

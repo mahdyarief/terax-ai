@@ -672,9 +672,7 @@ impl SolidAccess {
                 // whole stream dying (`stream.ts` treats null as "reload").
                 let data = match access.scoped_topic_frame(scope, doc, topic) {
                     Ok(data) => data,
-                    Err(_) if topic.starts_with("explorer:")
-                        || topic.starts_with("git:")
-                        || topic.starts_with("workspace-diff:") =>
+                    Err(_) if null_on_topic_error(topic) =>
                     {
                         serde_json::Value::Null
                     }
@@ -2421,6 +2419,12 @@ pub fn spaces_for_scope(spaces: &[String]) -> BTreeSet<String> {
     spaces.iter().cloned().collect()
 }
 
+
+pub(crate) fn null_on_topic_error(topic: &str) -> bool {
+    topic.starts_with("explorer:") || topic.starts_with("git:") || topic.starts_with("workspace-diff:")
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2988,5 +2992,14 @@ mod tests {
         let value = list_scoped_dirs(&display, &canonical, None).unwrap();
         assert_eq!(value["dirs"].as_array().unwrap().len(), MAX_DIR_ENTRIES);
         assert_eq!(value["truncated"], true);
+    }
+
+    #[test]
+    fn null_on_topic_error_covers_workspace_diff() {
+        assert!(null_on_topic_error("workspace-diff:3"));
+        assert!(null_on_topic_error("explorer:1"));
+        assert!(null_on_topic_error("git:r"));
+        assert!(!null_on_topic_error("workspace"));
+        assert!(!null_on_topic_error("space:x"));
     }
 }
