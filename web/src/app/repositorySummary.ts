@@ -9,6 +9,10 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { useStateStreamToken, useTopic } from "@/core/state";
+import {
+  remoteScmState,
+  remoteScmSummarySignal,
+} from "@/features/web-remote/remoteScm";
 import { createEffect, createMemo, createSignal } from "solid-js";
 
 export function repositorySummary(options: {
@@ -24,7 +28,8 @@ export function repositorySummary(options: {
   decorations(): boolean;
   showBranch(): boolean;
 }) {
-  const token = options.native ? useStateStreamToken() : () => undefined;
+  if (!options.native) return remoteRepositorySummary(options);
+  const token = useStateStreamToken();
   const workspaceKey = createMemo(() => {
     const env = options.env();
     return env?.kind === "wsl" ? `wsl:${env.distro}` : "local";
@@ -206,5 +211,56 @@ export function repositorySummary(options: {
     fixed: () => !!pin(),
     graphPath: () => plan()?.graphPath,
     retry: () => setRevision((v) => v + 1),
+  };
+}
+
+
+function remoteRepositorySummary(_options: {
+  native: boolean;
+  spaceId(): string | undefined;
+  env(): WorkspaceEnv | undefined;
+  root(): string | null;
+  cwd(): string | null;
+  tab(): Tab_Serialize | undefined;
+  hasGitTab(): boolean;
+  sidebar(): SidebarView;
+  collapsed(): boolean;
+  decorations(): boolean;
+  showBranch(): boolean;
+}) {
+  const state = () => remoteScmState();
+  const topics = createMemo(() => {
+    const current = state();
+    if (current.state === "open") {
+      const summary = remoteScmSummarySignal();
+      return {
+        repoId: current.repoId,
+        repoRoot: summary?.repoRoot ?? "",
+        summaryTopic: current.summaryTopic,
+        filesTopic: current.filesTopic,
+      };
+    }
+    return current.state === "unavailable" ? null : undefined;
+  });
+  const summary = createMemo(
+    () => remoteScmSummarySignal() ?? undefined,
+  );
+  const error = createMemo(() => {
+    const current = state();
+    if (current.state === "error" || current.state === "unavailable")
+      return current.message;
+    return undefined;
+  });
+  async function setTarget(_path: string | null) {
+    return false;
+  }
+  return {
+    summary,
+    topics,
+    error,
+    setTarget,
+    fixed: () => true,
+    graphPath: () => remoteScmSummarySignal()?.repoRoot ?? null,
+    retry: () => {},
   };
 }
