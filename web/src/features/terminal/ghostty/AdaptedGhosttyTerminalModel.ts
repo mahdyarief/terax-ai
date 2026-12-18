@@ -113,6 +113,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   #writeCount = 0;
   #renderStateUpdateCount = 0;
   #presentationResourcesReleased = false;
+  #writeDepth = 0;
   #damageNotificationPending = false;
   #damageNeedsResolution = false;
   #modeBitsValue = 0;
@@ -156,14 +157,11 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
       maxScrollbackLines: this.#scrollbackLines,
       maxScrollbackBytes: this.#scrollbackBytesLimit,
     });
-    this.#promptPresentation = new PromptPresentationGate(() =>
-      this.#requestPresentation(),
-    );
-    this.#resizePromptHold = new ResizePromptHold(() =>
-      this.#requestPresentation(),
-    );
+    const notify = () => this.#notifyDamage();
+    this.#promptPresentation = new PromptPresentationGate(notify);
+    this.#resizePromptHold = new ResizePromptHold(notify);
     this.#synchronizedOutputPresentation =
-      new SynchronizedOutputPresentationGate(() => this.#notifyDamage());
+      new SynchronizedOutputPresentationGate(notify);
     try {
       this.#applyConfig(options.config);
     } catch (error) {
@@ -293,15 +291,6 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     if (bytes.byteLength === 0) return;
 
     this.#blockMatch = null;
-    this.#feed(bytes);
-    this.#synchronizedOutputPresentation.observe(
-      this.#modesValue.synchronizedOutput,
-    );
-    this.#requestPresentation();
-  }
-
-  #feed(bytes: Uint8Array): void {
-    if (bytes.byteLength === 0) return;
     this.#terminal.write(bytes);
     this.#writeCount += 1;
     this.#contentRevision += 1;
@@ -309,8 +298,19 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     this.#invalidateRenderState();
     this.#damageNeedsResolution = true;
     this.#refreshModes();
-    this.#drainReplies();
-    this.#drainEvents();
+    // A write can end one prompt or synchronized update and start the next.
+    // Wait for the final state before waking a renderer.
+    this.#writeDepth++;
+    try {
+      this.#drainReplies();
+      this.#drainEvents();
+      this.#synchronizedOutputPresentation.observe(
+        this.#modesValue.synchronizedOutput,
+      );
+    } finally {
+      this.#writeDepth--;
+    }
+    this.#notifyDamage();
   }
 
   resize(cols: number, rows: number): void {
@@ -1025,18 +1025,12 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     }
   }
 
-  #requestPresentation(): void {
-    if (this.presentationSuppressed()) return;
-    this.#notifyDamage();
-  }
-
   #notifyDamage(): void {
     if (
-      this.#promptPresentation.suppressed ||
-      this.#resizePromptHold.suppressed ||
-      this.#synchronizedOutputPresentation.suppressed ||
+      this.#writeDepth > 0 ||
       this.#damageNotificationPending ||
-      this.#damageListeners.size === 0
+      this.#damageListeners.size === 0 ||
+      this.presentationSuppressed()
     ) {
       return;
     }
