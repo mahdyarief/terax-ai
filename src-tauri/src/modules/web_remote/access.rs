@@ -158,6 +158,13 @@ pub trait AccessProvider: Send + Sync {
     fn granted_space_roots_for_token(&self, _token: &str) -> Vec<(String, PathBuf)> {
         Vec::new()
     }
+
+    /// Canonical roots of spaces granted to this scope. Used by the relay to
+    /// confine browser-originated commands that carry paths (e.g. lsp_spawn,
+    /// fs_download_grant) to the device's granted spaces.
+    fn granted_space_roots(&self, _scope: &AccessScope) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
 /// Fail-closed provider used until I attaches the real one.

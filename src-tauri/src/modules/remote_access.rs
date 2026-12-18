@@ -2247,6 +2247,22 @@ impl AccessProvider for SolidAccess {
         self.granted_space_roots_for_token(token)
     }
 
+    fn granted_space_roots(&self, scope: &AccessScope) -> Vec<std::path::PathBuf> {
+        let mut roots = Vec::new();
+        for space_id in &scope.space_ids {
+            let Some((root, env)) = self.workspace_service().space_root_env(space_id) else {
+                continue;
+            };
+            let Some(root) = root else { continue; };
+            if !matches!(env, WorkspaceEnv::Local) {
+                continue;
+            }
+            let Ok(canon) = std::fs::canonicalize(&root) else { continue; };
+            roots.push(canon);
+        }
+        roots
+    }
+
     fn open_shell_tab(
         &self,
         scope: &AccessScope,
