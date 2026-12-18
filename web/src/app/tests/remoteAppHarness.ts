@@ -93,8 +93,8 @@ export function makeGuardedCommand(
   const allowedCamel = new Set([...allowed].map(snakeToCamel));
   return new Proxy({ ...overrides }, {
     get(target, prop) {
-      if (typeof prop === "symbol") return (target as unknown)[prop];
-      if (prop in target) return (target as unknown)[prop];
+      if (typeof prop === "symbol") return (target as Record<string | symbol, unknown>)[prop];
+      if (prop in target) return (target as Record<string | symbol, unknown>)[prop];
       const name = String(prop);
       if (allowedCamel.has(name) || allowed.has(name)) {
         return async (..._args: unknown[]) => null;
