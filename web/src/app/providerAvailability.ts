@@ -13,6 +13,7 @@ export function providerAvailability(
   enabled: boolean,
   settings: () => Settings_Serialize | undefined,
   onError: (reason: unknown) => void,
+  silentErrors: boolean = false,
 ) {
   const [keys, setKeys] = createSignal<ReadonlySet<ProviderId>>();
   if (enabled) {
@@ -36,7 +37,7 @@ export function providerAvailability(
       } catch (reason) {
         if (current === revision) {
           setKeys((previous) => previous ?? new Set<ProviderId>());
-          onError(reason);
+          if (!silentErrors) onError(reason);
         }
       }
     }
