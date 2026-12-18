@@ -83,7 +83,7 @@ vi.mock("@/core/commands", () => {
     setRenderedWorkspaceStamp: vi.fn(),
     renderedWorkspaceStamp: vi.fn(() => null),
     useWorkspaceStamp: vi.fn(() => () => null),
-    untrack: (fn: unknown) => fn(),
+    untrack: (fn: unknown) => (fn as () => void)(),
   };
 });
 vi.mock("@/core/settingsBindings", () => ({

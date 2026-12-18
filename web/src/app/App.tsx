@@ -30,12 +30,7 @@ import {
 } from "@/core/commands";
 import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
 import { pathBasename } from "@/core/pathParent";
-import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
-import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
 import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
-import { downloadPaths } from "@/features/web-remote/transfers/download";
-import { runUpload } from "@/features/web-remote/transfers/upload";
-import { planFromFiles } from "@/features/web-remote/transfers/uploadPlan";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
@@ -142,7 +137,6 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
   export: "RemoteTerminalView",
 });
-import { createRemoteTerminalFileDrop } from "@/web/terminal/remoteFileDrop";
 
 const RemoteSettings = lazy(() => import("@/features/settings"), {
   export: "SettingsWindow",
@@ -244,6 +238,12 @@ export function App(props: {
           const controller = new AbortController();
           transferAbort = controller;
           try {
+            const { runUpload } = await import(
+              "@/features/web-remote/transfers/upload"
+            );
+            const { planFromFiles } = await import(
+              "@/features/web-remote/transfers/uploadPlan"
+            );
             await runUpload(planFromFiles(files), destDir, {
               workspace: environment(),
               signal: controller.signal,
@@ -254,9 +254,15 @@ export function App(props: {
           }
         },
         async downloadFile(path: string) {
+          const { downloadPaths } = await import(
+            "@/features/web-remote/transfers/download"
+          );
           await downloadPaths([path], environment());
         },
         async downloadZip(paths: string[]) {
+          const { downloadPaths } = await import(
+            "@/features/web-remote/transfers/download"
+          );
           await downloadPaths(paths, environment());
         },
         cancel() {
@@ -672,7 +678,8 @@ export function App(props: {
       const id = meta()?.id;
       const start = meta()?.root ?? root();
       if (!id || !start) return;
-      void pickRemoteFolder(id, start)
+      void import("@/features/web-remote/folderPickerStore")
+        .then((m) => m.pickRemoteFolder(id, start))
         .then((picked) => {
           if (picked)
             act({
@@ -685,7 +692,8 @@ export function App(props: {
         .catch(reportError);
       return;
     }
-    void workspacePickFolder(root() ?? null)
+    void import("@/features/web-remote/nativeAdmin")
+      .then((m) => m.workspacePickFolder(root() ?? null))
       .then((picked) => {
         if (picked)
           act({
@@ -793,7 +801,14 @@ export function App(props: {
     if (tabId != null && paletteRoot && env)
       await commands.paletteRecordRecentFile(paletteRoot, path, env);
   }
-  const remotePathDrop = remote ? createRemoteTerminalFileDrop() : undefined;
+  const [remotePathDrop, setRemotePathDrop] = createSignal<
+    ReturnType<typeof import("@/web/terminal/remoteFileDrop").createRemoteTerminalFileDrop> | undefined
+  >(undefined);
+  if (remote) {
+    void import("@/web/terminal/remoteFileDrop").then((mod) => {
+      setRemotePathDrop(mod.createRemoteTerminalFileDrop());
+    });
+  }
   const RemoteBlockPrompt = remote
     ? lazy(() => import("@/features/terminal/BlockPrompt"))
     : undefined;
@@ -1201,7 +1216,8 @@ export function App(props: {
                         const id = meta()?.id;
                         const start = meta()?.root;
                         if (!id || !start) return;
-                        void pickRemoteFolder(id, start)
+                        void import("@/features/web-remote/folderPickerStore")
+                          .then((m) => m.pickRemoteFolder(id, start))
                           .then((picked) => {
                             if (picked)
                               act({
@@ -1385,7 +1401,9 @@ export function App(props: {
               ? {
                   kind: view,
                   visible: drawer() || (!drawerMode() && !sidebar.collapsed()),
-                  pathDrop: remote ? remotePathDrop : terminalFeature?.pathDrop,
+                  pathDrop: remote
+                    ? remotePathDrop()
+                    : terminalFeature?.pathDrop,
                   registerSearch: registerExplorerSearch,
                 }
               : {
@@ -1449,9 +1467,7 @@ export function App(props: {
           home={home()}
           branch={repo()?.branch}
           prompt={
-            (remote
-              ? RemoteBlockPrompt
-              : terminalFeature?.Prompt) as any
+            remote ? RemoteBlockPrompt : terminalFeature?.Prompt
           }
           leafId={activeTerminal()?.activeLeafId}
           shortcut={shortcut("terminal.toggleInput")}

@@ -1,18 +1,22 @@
-import { NO_TEXT_CONTRAST } from "@/features/terminal/ghostty/gpu/textContrast";
+import type { Tab_Serialize } from "@/core/commands";
+import type { RemoteContext } from "@/core/remoteWorkspace";
+import { subscribeRemoteContext } from "@/core/remoteWorkspace";
+import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
+import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
+import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import {
   measureTerminalFont,
   rgbToInt,
   type TerminalFontMetrics,
 } from "@/features/terminal/ghostty/gpu/terminalVisuals";
-import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
-import type { Tab_Serialize } from "@/core/commands";
-import type { RemoteContext } from "@/core/remoteWorkspace";
-import { subscribeRemoteContext } from "@/core/remoteWorkspace";
+import { NO_TEXT_CONTRAST } from "@/features/terminal/ghostty/gpu/textContrast";
+import {
+  WebGlCellRenderer,
+  type WebGlRendererProfile,
+} from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
+import { toast } from "@/ui/toast";
 import type { RemoteTab } from "@/web/tabs";
-import { WebGlCellRenderer, type WebGlRendererProfile } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
-import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
-import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
-import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import {
   createEffect,
   createMemo,
@@ -25,17 +29,6 @@ import { documentQuery, sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
 import { encodeKeydown, encodePaste } from "./input";
 import {
-  applyStickyMods,
-  encodeRowKey,
-  NO_MODS,
-  type RowKeyCode,
-  type StickyMods,
-} from "./namedKey";
-import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
-import { toast } from "@/ui/toast";
-import { TypingBar } from "./TypingBar";
-import { registerRemotePty } from "./remoteFileDrop";
-import {
   createRemoteModel,
   fallbackTheme,
   gpuThemeFromRemote,
@@ -43,11 +36,25 @@ import {
   WEB_TERMINAL_FONT,
 } from "./model";
 import {
+  applyStickyMods,
+  encodeRowKey,
+  NO_MODS,
+  type RowKeyCode,
+  type StickyMods,
+} from "./namedKey";
+import { RemoteBlockOverlay } from "./RemoteBlockOverlay";
+import {
+  registerRemotePty,
+  setRemotePtyFocus,
+  setRemotePtyModel,
+} from "./remoteFileDrop";
+import { TypingBar } from "./TypingBar";
+import {
+  type CursorSpan,
   clampZoom,
   cursorInView,
   fittedScale,
   followCursorScrollLeft,
-  type CursorSpan,
   type GridSize,
   gridCssSize,
   parseStoredZoom,
@@ -152,24 +159,29 @@ export function RemoteTerminal(props: {
   );
   const fits = () => props.canResize === true;
   const fitScale = () =>
-    fits() ? fittedScale(box(), natural()) : readingScale(box().width, natural().width, zoom());
+    fits()
+      ? fittedScale(box(), natural())
+      : readingScale(box().width, natural().width, zoom());
   scale = fitScale();
 
-  createEffect(() => viewport !== undefined, () => {
-    if (!viewport) return;
-    const measure = () => {
-      const el = viewport!;
-      setBox((prev) =>
-        prev.width === el.clientWidth && prev.height === el.clientHeight
-          ? prev
-          : { width: el.clientWidth, height: el.clientHeight },
-      );
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    measure();
-    onCleanup(() => observer.disconnect());
-  });
+  createEffect(
+    () => viewport !== undefined,
+    () => {
+      if (!viewport) return;
+      const measure = () => {
+        const el = viewport!;
+        setBox((prev) =>
+          prev.width === el.clientWidth && prev.height === el.clientHeight
+            ? prev
+            : { width: el.clientWidth, height: el.clientHeight },
+        );
+      };
+      const observer = new ResizeObserver(measure);
+      observer.observe(viewport);
+      measure();
+      onCleanup(() => observer.disconnect());
+    },
+  );
 
   createEffect(zoom, (value) => {
     try {
@@ -194,33 +206,43 @@ export function RemoteTerminal(props: {
 
   // One resize per real size change, debounced. Replay resize events never
   // drive this, so two views cannot answer each other forever.
-  createEffect(() => [fits(), metrics(), box(), active()] as const, () => {
-    if (!fits() || !metrics() || !box().width || !box().height) return;
-    lastSent = null;
-    const timer = setTimeout(() => {
-      const model = modelRef;
-      const fitted = fitTerminalViewport(box().width, box().height, metrics()!);
-      const next = resizeToSend(
-        fitted ? { cols: fitted.cols, rows: fitted.rows } : null,
-        lastSent,
-        model ? { cols: model.cols, rows: model.rows } : null,
-      );
-      if (!next) return;
-      if (model && beforeFit?.ptyId !== props.ptyId) {
-        beforeFit = { ptyId: props.ptyId, size: { cols: model.cols, rows: model.rows } };
-      }
-      lastSent = next;
-      void sendResize(
-        props.ptyId,
-        next,
-        props.documentNonce ?? "",
-        props.session,
-      ).catch(() => {
-        lastSent = null;
-      });
-    }, 150);
-    onCleanup(() => clearTimeout(timer));
-  });
+  createEffect(
+    () => [fits(), metrics(), box(), active()] as const,
+    () => {
+      if (!fits() || !metrics() || !box().width || !box().height) return;
+      lastSent = null;
+      const timer = setTimeout(() => {
+        const model = modelRef;
+        const fitted = fitTerminalViewport(
+          box().width,
+          box().height,
+          metrics()!,
+        );
+        const next = resizeToSend(
+          fitted ? { cols: fitted.cols, rows: fitted.rows } : null,
+          lastSent,
+          model ? { cols: model.cols, rows: model.rows } : null,
+        );
+        if (!next) return;
+        if (model && beforeFit?.ptyId !== props.ptyId) {
+          beforeFit = {
+            ptyId: props.ptyId,
+            size: { cols: model.cols, rows: model.rows },
+          };
+        }
+        lastSent = next;
+        void sendResize(
+          props.ptyId,
+          next,
+          props.documentNonce ?? "",
+          props.session,
+        ).catch(() => {
+          lastSent = null;
+        });
+      }, 150);
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
 
   // Fit turned off: restore the previous shell size once.
   createEffect(fits, (isFit) => {
@@ -302,7 +324,8 @@ export function RemoteTerminal(props: {
       modelRef = null;
       source?.close();
       source = null;
-      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+      if (onVisibility)
+        document.removeEventListener("visibilitychange", onVisibility);
       if (frame) cancelAnimationFrame(frame);
       unsubDamage?.();
       unsubDamage = null;
@@ -361,7 +384,9 @@ export function RemoteTerminal(props: {
       if (!frame && !disposed) frame = requestAnimationFrame(paint);
     };
     const profile = (): WebGlRendererProfile | null =>
-      m ? { metrics: m, theme, scale: m.scale, contrast: NO_TEXT_CONTRAST } : null;
+      m
+        ? { metrics: m, theme, scale: m.scale, contrast: NO_TEXT_CONTRAST }
+        : null;
     const failed = (error: Error) => {
       if (disposed) return;
       setStatus("error");
@@ -372,139 +397,150 @@ export function RemoteTerminal(props: {
       try {
         const core = await loadGhosttyCore();
         if (disposed) return;
-      let controller: GhosttyBlocks | null = null;
-      model = createRemoteModel(core, 80, 24, (event) => controller?.handle(event, ""));
-      if (props.blocks) controller = new GhosttyBlocks(model);
-      if (props.blocks && props.leafId != null && controller) {
-        const state = ensureGhosttyBlocks(props.leafId);
-        state.controller = controller;
-        state.model = model as never;
-      }
-      colorModel();
-      cursorModel(model);
-      m = await measureTerminalFont(WEB_TERMINAL_FONT);
-      if (disposed) return;
-      setMetrics(m);
-      if (controller) {
-        setBlockSurface({ controller, model, cellHeight: m.cellHeight });
-      }
-      const initial = profile();
-      if (!initial) return;
-      renderer = new WebGlCellRenderer();
-      renderer.configure(initial, schedule, failed);
-      renderer.attach(hostEl);
-      unsubDamage = model.subscribeDamage(schedule);
-      if (disposed) return;
-      modelRef = model;
-      const feed = new RemoteTerminalFeed(model);
-      // No reply sink: replayed output (and live output) sends no replies.
-      model.setReplySink(null);
-      connect = () => {
-        const events = new EventSource(
-          `/api/pty/${ptyId}/stream${documentQuery(
-            props.documentNonce ?? "",
-            props.session,
-          )}`,
-          { withCredentials: true },
+        let controller: GhosttyBlocks | null = null;
+        model = createRemoteModel(core, 80, 24, (event) =>
+          controller?.handle(event, ""),
         );
-        source = events;
-        const applyTheme = () => {
-          const next = props.app
-            ? fallbackTheme()
-            : feed.theme
-              ? gpuThemeFromRemote(feed.theme, theme)
-              : theme;
-          const changed =
-            next.background.join() !== theme.background.join() ||
-            next.foreground.join() !== theme.foreground.join() ||
-            next.cursor.join() !== theme.cursor.join();
-          theme = next;
-          if (props.app) setBackground(`rgb(${next.background.join(" ")})`);
-          if (changed) colorModel();
-          const nextProfile = profile();
-          if (changed && nextProfile) {
-            renderer?.configure(nextProfile, schedule, failed);
+        if (props.blocks) controller = new GhosttyBlocks(model);
+        if (props.blocks && props.leafId != null && controller) {
+          const state = ensureGhosttyBlocks(props.leafId);
+          state.controller = controller;
+          state.model = model as never;
+        }
+        colorModel();
+        cursorModel(model);
+        m = await measureTerminalFont(WEB_TERMINAL_FONT);
+        if (disposed) return;
+        setMetrics(m);
+        if (controller) {
+          setBlockSurface({ controller, model, cellHeight: m.cellHeight });
+        }
+        const initial = profile();
+        if (!initial) return;
+        renderer = new WebGlCellRenderer();
+        renderer.configure(initial, schedule, failed);
+        renderer.attach(hostEl);
+        unsubDamage = model.subscribeDamage(schedule);
+        if (disposed) return;
+        modelRef = model;
+        if (props.leafId != null) setRemotePtyModel(props.leafId, model);
+        const feed = new RemoteTerminalFeed(model);
+        // No reply sink: replayed output (and live output) sends no replies.
+        model.setReplySink(null);
+        connect = () => {
+          const events = new EventSource(
+            `/api/pty/${ptyId}/stream${documentQuery(
+              props.documentNonce ?? "",
+              props.session,
+            )}`,
+            { withCredentials: true },
+          );
+          source = events;
+          const applyTheme = () => {
+            const next = props.app
+              ? fallbackTheme()
+              : feed.theme
+                ? gpuThemeFromRemote(feed.theme, theme)
+                : theme;
+            const changed =
+              next.background.join() !== theme.background.join() ||
+              next.foreground.join() !== theme.foreground.join() ||
+              next.cursor.join() !== theme.cursor.join();
+            theme = next;
+            if (props.app) setBackground(`rgb(${next.background.join(" ")})`);
+            if (changed) colorModel();
+            const nextProfile = profile();
+            if (changed && nextProfile) {
+              renderer?.configure(nextProfile, schedule, failed);
+              schedule();
+            }
+          };
+          events.addEventListener("open", () => {
+            if (!disposed) setStatus("live");
+          });
+          reapplyTheme = applyTheme;
+          events.addEventListener("meta", (event) => {
+            if (disposed) return;
+            try {
+              feed.meta(JSON.parse((event as MessageEvent<string>).data));
+            } catch {
+              return;
+            }
+            applyTheme();
+            setStatus("live");
             schedule();
+          });
+          events.addEventListener("snapshot", (event) => {
+            if (disposed) return;
+            const msg = event as MessageEvent<string>;
+            // Explicit new baseline only: reset here, never on data.
+            feed.snapshot(msg.lastEventId, msg.data);
+            schedule();
+          });
+          events.addEventListener("data", (event) => {
+            if (disposed) return;
+            const msg = event as MessageEvent<string>;
+            feed.data(msg.lastEventId, msg.data);
+            schedule();
+          });
+          events.addEventListener("resize", (event) => {
+            if (disposed) return;
+            try {
+              feed.resize(JSON.parse((event as MessageEvent<string>).data));
+            } catch {
+              return;
+            }
+            schedule();
+          });
+          events.addEventListener("exit", (event) => {
+            if (disposed) return;
+            exited = true;
+            cancelReconnect();
+            try {
+              feed.exit(JSON.parse((event as MessageEvent<string>).data));
+            } catch {
+              /* keep closed state */
+            }
+            setStatus("closed");
+            events.close();
+            if (source === events) source = null;
+            schedule();
+          });
+          events.addEventListener("access", () => {
+            if (disposed) return;
+            setStatus((prev) => (prev === "closed" ? prev : "error"));
+            setMessage("Access to this terminal was revoked.");
+            dispose();
+          });
+          events.addEventListener("error", () => {
+            if (disposed) return;
+            const closed =
+              events.readyState === (globalThis.EventSource?.CLOSED ?? 2);
+            if (closed) {
+              setStatus((prev) => (prev === "closed" ? prev : "error"));
+              setMessage("The terminal stream was refused.");
+              dispose();
+              return;
+            }
+            setStatus((prev) => (prev === "closed" ? prev : "reconnecting"));
+            reconnectLater();
+          });
+        };
+        onVisibility = () => {
+          if (disposed) return;
+          if (document.visibilityState === "hidden") {
+            cancelReconnect();
+            source?.close();
+            source = null;
+          } else if (!source && !exited) {
+            connect();
           }
         };
-        events.addEventListener("open", () => {
-          if (!disposed) setStatus("live");
+        document.addEventListener("visibilitychange", onVisibility);
+        unsubscribeContext = subscribeRemoteContext(() => {
+          if (!disposed) dispose();
         });
-        reapplyTheme = applyTheme;
-        events.addEventListener("meta", (event) => {
-          if (disposed) return;
-          try {
-            feed.meta(JSON.parse((event as MessageEvent<string>).data));
-          } catch { return; }
-          applyTheme();
-          setStatus("live");
-          schedule();
-        });
-        events.addEventListener("snapshot", (event) => {
-          if (disposed) return;
-          const msg = event as MessageEvent<string>;
-          // Explicit new baseline only: reset here, never on data.
-          feed.snapshot(msg.lastEventId, msg.data);
-          schedule();
-        });
-        events.addEventListener("data", (event) => {
-          if (disposed) return;
-          const msg = event as MessageEvent<string>;
-          feed.data(msg.lastEventId, msg.data);
-          schedule();
-        });
-        events.addEventListener("resize", (event) => {
-          if (disposed) return;
-          try {
-            feed.resize(JSON.parse((event as MessageEvent<string>).data));
-          } catch { return; }
-          schedule();
-        });
-        events.addEventListener("exit", (event) => {
-          if (disposed) return;
-          exited = true;
-          cancelReconnect();
-          try {
-            feed.exit(JSON.parse((event as MessageEvent<string>).data));
-          } catch { /* keep closed state */ }
-          setStatus("closed");
-          events.close();
-          if (source === events) source = null;
-          schedule();
-        });
-        events.addEventListener("access", () => {
-          if (disposed) return;
-          setStatus((prev) => (prev === "closed" ? prev : "error"));
-          setMessage("Access to this terminal was revoked.");
-          dispose();
-        });
-        events.addEventListener("error", () => {
-          if (disposed) return;
-          const closed =
-            events.readyState === (globalThis.EventSource?.CLOSED ?? 2);
-          if (closed) {
-            setStatus((prev) => (prev === "closed" ? prev : "error"));
-            setMessage("The terminal stream was refused.");
-            dispose();
-            return;
-          }
-          setStatus((prev) => (prev === "closed" ? prev : "reconnecting"));
-          reconnectLater();
-        });
-      };
-      onVisibility = () => {
-        if (disposed) return;
-        if (document.visibilityState === "hidden") {
-          cancelReconnect();
-          source?.close();
-          source = null;
-        } else if (!source && !exited) {
-          connect();
-        }
-      };
-      document.addEventListener("visibilitychange", onVisibility);
-      unsubscribeContext = subscribeRemoteContext(() => { if (!disposed) dispose(); });
-      if (document.visibilityState !== "hidden") connect();
+        if (document.visibilityState !== "hidden") connect();
       } catch (error) {
         if (disposed) return;
         setStatus("error");
@@ -526,7 +562,10 @@ export function RemoteTerminal(props: {
   const handleKeyDown = (event: KeyboardEvent) => {
     const model = modelRef;
     if (!model || event.isComposing) return;
-    const bytes = encodeKeydown(model, event, { ctrl: mods().ctrl, alt: mods().alt });
+    const bytes = encodeKeydown(model, event, {
+      ctrl: mods().ctrl,
+      alt: mods().alt,
+    });
     if (!bytes) return;
     event.preventDefault();
     setMods(NO_MODS);
@@ -575,18 +614,26 @@ export function RemoteTerminal(props: {
     }
   };
 
-  createEffect(() => [fitScale(), natural().height] as const, () => {
-    if (viewport) setAwayFromBottom(isAwayFromBottom(viewport));
-  });
+  createEffect(
+    () => [fitScale(), natural().height] as const,
+    () => {
+      if (viewport) setAwayFromBottom(isAwayFromBottom(viewport));
+    },
+  );
 
   const pinchDistance = (touches: TouchList) =>
-    Math.hypot(touches[0]!.clientX - touches[1]!.clientX, touches[0]!.clientY - touches[1]!.clientY);
+    Math.hypot(
+      touches[0]!.clientX - touches[1]!.clientX,
+      touches[0]!.clientY - touches[1]!.clientY,
+    );
 
   return (
     <div
       data-terminal-drop-leaf={props.leafId}
       class="relative flex h-full min-h-0 w-full flex-col"
-      style={fits() ? { "padding-bottom": "env(safe-area-inset-bottom)" } : undefined}
+      style={
+        fits() ? { "padding-bottom": "env(safe-area-inset-bottom)" } : undefined
+      }
     >
       <div class="relative min-h-0 flex-1">
         <div
@@ -595,11 +642,17 @@ export function RemoteTerminal(props: {
             fits() ? "h-full overflow-hidden" : "h-full overflow-auto",
             !props.app && "bg-black",
           ]}
-          style={{ "touch-action": "pan-x", background: props.app ? background() : undefined }}
+          style={{
+            "touch-action": "pan-x",
+            background: props.app ? background() : undefined,
+          }}
           onPointerDown={fits() ? () => setActive((n) => n + 1) : undefined}
           onWheel={(event) => {
             const el = event.currentTarget;
-            const dy = event.deltaMode === 1 ? event.deltaY * cellHeight * fitScale() : event.deltaY;
+            const dy =
+              event.deltaMode === 1
+                ? event.deltaY * cellHeight * fitScale()
+                : event.deltaY;
             if (!viewportCanScroll(dy, el)) scrollback(dy);
           }}
           onScroll={(event) => {
@@ -607,11 +660,17 @@ export function RemoteTerminal(props: {
             setAwayFromBottom(isAwayFromBottom(el));
             const model = modelRef;
             if (model && cellWidth) {
-              following = cursorInView(cursorSpan(model, cellWidth, fitScale()), el);
+              following = cursorInView(
+                cursorSpan(model, cellWidth, fitScale()),
+                el,
+              );
             }
           }}
           onTouchStart={(event) => {
-            swipe = event.touches.length === 1 ? { y: event.touches[0]!.clientY } : null;
+            swipe =
+              event.touches.length === 1
+                ? { y: event.touches[0]!.clientY }
+                : null;
             if (event.touches.length === 2 && !fits()) {
               pinch = { distance: pinchDistance(event.touches), zoom: zoom() };
             }
@@ -627,7 +686,11 @@ export function RemoteTerminal(props: {
               return;
             }
             if (!pinch || event.touches.length !== 2 || !pinch.distance) return;
-            setZoom(clampZoom((pinch.zoom * pinchDistance(event.touches)) / pinch.distance));
+            setZoom(
+              clampZoom(
+                (pinch.zoom * pinchDistance(event.touches)) / pinch.distance,
+              ),
+            );
           }}
           onTouchEnd={(event) => {
             if (event.touches.length < 2) pinch = null;
@@ -635,10 +698,16 @@ export function RemoteTerminal(props: {
           }}
         >
           <div
-            style={{
-              width: natural().width ? `${natural().width * fitScale()}px` : undefined,
-              height: natural().height ? `${natural().height * fitScale()}px` : undefined,
-            } as never}
+            style={
+              {
+                width: natural().width
+                  ? `${natural().width * fitScale()}px`
+                  : undefined,
+                height: natural().height
+                  ? `${natural().height * fitScale()}px`
+                  : undefined,
+              } as never
+            }
           >
             <div
               class="relative"
@@ -660,6 +729,10 @@ export function RemoteTerminal(props: {
                 )}
               </Show>
               <textarea
+                ref={(el) => {
+                  if (props.leafId != null)
+                    setRemotePtyFocus(props.leafId, () => el.focus());
+                }}
                 readonly={!props.typing}
                 aria-label="Terminal input"
                 autocapitalize="none"
@@ -745,8 +818,10 @@ export function RemoteTerminal(props: {
           }}
           onCopy={async () => {
             const copied = await copySelection();
-            if (copied === false) toast.info("Select text in the terminal first");
-            else if (copied === null) toast.error("Could not copy to the clipboard");
+            if (copied === false)
+              toast.info("Select text in the terminal first");
+            else if (copied === null)
+              toast.error("Could not copy to the clipboard");
             else toast.success("Copied");
           }}
         />
@@ -755,7 +830,9 @@ export function RemoteTerminal(props: {
       <Show when={!fits()}>
         <div
           class="flex items-center justify-end gap-1 border-t border-border bg-card px-2 py-1 text-xs"
-          style={{ "padding-bottom": "max(0.25rem, env(safe-area-inset-bottom))" }}
+          style={{
+            "padding-bottom": "max(0.25rem, env(safe-area-inset-bottom))",
+          }}
         >
           <button
             type="button"
@@ -835,7 +912,9 @@ export function RemoteTerminalView(props: {
     );
   });
   const leafId = createMemo(() =>
-    props.tab()?.kind === "terminal" ? (props.tab() as { activeLeafId?: number }).activeLeafId : undefined,
+    props.tab()?.kind === "terminal"
+      ? (props.tab() as { activeLeafId?: number }).activeLeafId
+      : undefined,
   );
   const ptyId = createMemo(() => pane()?.ptyId ?? null);
   createEffect(
