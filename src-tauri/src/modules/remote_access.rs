@@ -479,6 +479,22 @@ impl SolidAccess {
                     .unwrap_or(serde_json::Value::Null);
                 Ok(value)
             }
+            _ if topic.starts_with("workspace-diff:") => {
+                let rest = topic.strip_prefix("workspace-diff:").unwrap_or("");
+                let tab_id: u32 = rest
+                    .parse()
+                    .map_err(|_| scoped::invalid_topic(topic))?;
+                let Some(space_id) = self.workspace_service().remote_tab_space_id(tab_id) else {
+                    return Err(AccessError::not_found("diff tab not found"));
+                };
+                if !scope.space_ids.contains(&space_id) {
+                    return Err(AccessError::not_found("diff tab not found"));
+                }
+                let stream = self.app.state::<StateStream>();
+                stream
+                    .topic_value(topic)
+                    .ok_or_else(|| AccessError::not_found("diff topic unavailable"))
+            }
             _ => Err(scoped::invalid_topic(topic)),
         }
     }
@@ -564,6 +580,17 @@ impl SolidAccess {
             }
             if topic.starts_with("git:") {
                 owned_repo_root(doc, scoped::git_topic_repo(topic), "")?;
+            }
+            if let Some(rest) = topic.strip_prefix("workspace-diff:") {
+                let tab_id: u32 = rest
+                    .parse()
+                    .map_err(|_| scoped::invalid_topic(topic))?;
+                let Some(space_id) = self.workspace_service().remote_tab_space_id(tab_id) else {
+                    return Err(AccessError::not_found("diff tab not found"));
+                };
+                if !scope.space_ids.contains(&space_id) {
+                    return Err(AccessError::not_found("diff tab not found"));
+                }
             }
             if let Some(label) = &label {
                 let app = &self.app as &dyn TopicDemand;

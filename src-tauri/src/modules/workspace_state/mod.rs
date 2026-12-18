@@ -443,6 +443,27 @@ impl WorkspaceService {
         })
     }
 
+    /// Space id that owns `tab_id`, if the tab exists and is an AiDiff tab.
+    /// Used by the remote relay to gate `workspace-diff:<tab>` topics.
+    pub(crate) fn remote_tab_space_id(&self, tab_id: u32) -> Option<String> {
+        self.with_session_access(|session| {
+            let Some(space) = session.model.space_for_tab(tab_id) else {
+                return Ok(None);
+            };
+            let tab = space
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .ok_or_else(|| AccessError::not_found("tab not found"))?;
+            if !matches!(tab.kind, TabKind::AiDiff { .. }) {
+                return Ok(None);
+            }
+            Ok(Some(space.meta.id.clone()))
+        })
+        .ok()
+        .flatten()
+    }
+
     pub(crate) fn remote_inventory(&self) -> Result<Vec<SpaceMeta>, String> {
         self.with_session(|session| {
             Ok(session

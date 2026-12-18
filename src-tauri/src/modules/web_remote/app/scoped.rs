@@ -155,6 +155,9 @@ pub fn legal_topic(topic: &str) -> bool {
     if let Some(rest) = topic.strip_prefix("ai:turn:") {
         return !rest.is_empty() && !rest.contains(':') && !rest.contains('/');
     }
+    if let Some(rest) = topic.strip_prefix("workspace-diff:") {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    }
     false
 }
 
@@ -173,6 +176,8 @@ pub fn topic_kind(topic: &str) -> &'static str {
         }
     } else if topic.starts_with("ai:turn:") {
         "ai-turn"
+    } else if topic.starts_with("workspace-diff:") {
+        "workspace-diff"
     } else if topic.ends_with(":meta") {
         "explorer-meta"
     } else {
@@ -367,7 +372,10 @@ mod tests {
         assert!(!legal_topic("agents"));
         assert!(!legal_topic("space:"));
         assert!(!legal_topic("explorer:"));
-        assert!(!legal_topic("workspace-diff:3"));
+        assert!(legal_topic("workspace-diff:3"));
+        assert!(!legal_topic("workspace-diff:"));
+        assert!(!legal_topic("workspace-diff:abc"));
+        assert!(!legal_topic("workspace-diff:3:extra"));
         assert!(!legal_topic("ai:turn"));
     }
 
