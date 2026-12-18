@@ -616,45 +616,104 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
             InvokeRequestBody::Json(v) => Some(v.clone()),
             InvokeRequestBody::Raw(b) => serde_json::from_slice(b).ok(),
         };
-        if let Some(args) = parsed {
-            let scope = crate::modules::web_remote::access::AccessScope {
-                device_id: caller.id.clone(),
-                tab: String::new(),
-                session_id: session_id.clone(),
-                document_id: doc_hdr_early.clone(),
-                grant_epoch: caller.grant_epoch,
-                space_ids: caller.space_ids.clone(),
-            };
-            let roots = deps.access.granted_space_roots(&scope);
-            if !roots.is_empty() {
-                let mut to_check: Vec<String> = Vec::new();
-                if cmd == "lsp_spawn" {
-                    if let Some(r) = args.get("root").and_then(|v| v.as_str()) {
-                        to_check.push(r.to_string());
-                    }
+        let scope = crate::modules::web_remote::access::AccessScope {
+            device_id: caller.id.clone(),
+            tab: String::new(),
+            session_id: session_id.clone(),
+            document_id: doc_hdr_early.clone(),
+            grant_epoch: caller.grant_epoch,
+            space_ids: caller.space_ids.clone(),
+        };
+        // Missing/invalid args are rejected, not skipped.
+        let Some(args) = parsed else {
+            return super::super::server::access_error_response(
+                crate::modules::web_remote::access::AccessError::invalid_request(
+                    "missing arguments",
+                ),
+                0,
+            );
+        };
+        let roots = deps.access.granted_space_roots(&scope);
+        let is_ssh = cmd == "fs_download_grant"
+            && args
+                .get("workspace")
+                .map(|v| v.to_string().contains("Ssh"))
+                .unwrap_or(false);
+        // SSH workspaces are validated on the desktop; only require that the
+        // device has a granted space.
+        if is_ssh {
+            if scope.space_ids.is_empty() {
+                return super::super::server::access_error_response(
+                    crate::modules::web_remote::access::AccessError::denied(
+                        "no granted space",
+                    ),
+                    0,
+                );
+            }
+        } else {
+            if roots.is_empty() {
+                return super::super::server::access_error_response(
+                    crate::modules::web_remote::access::AccessError::denied(
+                        "no granted space",
+                    ),
+                    0,
+                );
+            }
+            let mut to_check: Vec<String> = Vec::new();
+            if cmd == "lsp_spawn" {
+                if let Some(r) = args.get("root").and_then(|v| v.as_str()) {
+                    to_check.push(r.to_string());
                 } else {
-                    if let Some(arr) = args.get("paths").and_then(|v| v.as_array()) {
-                        for p in arr {
-                            if let Some(s) = p.as_str() {
-                                to_check.push(s.to_string());
-                            }
-                        }
+                    return super::super::server::access_error_response(
+                        crate::modules::web_remote::access::AccessError::invalid_request(
+                            "missing root",
+                        ),
+                        0,
+                    );
+                }
+            } else {
+                let Some(arr) = args.get("paths").and_then(|v| v.as_array()) else {
+                    return super::super::server::access_error_response(
+                        crate::modules::web_remote::access::AccessError::invalid_request(
+                            "missing paths",
+                        ),
+                        0,
+                    );
+                };
+                for p in arr {
+                    if let Some(s) = p.as_str() {
+                        to_check.push(s.to_string());
                     }
                 }
-                for p in to_check {
-                    let resolved = std::path::PathBuf::from(&p);
-                    let canon = match std::fs::canonicalize(&resolved) {
-                        Ok(c) => c,
-                        Err(_) => continue,
-                    };
-                    if !roots.iter().any(|r| canon.starts_with(r)) {
+                if to_check.is_empty() {
+                    return super::super::server::access_error_response(
+                        crate::modules::web_remote::access::AccessError::invalid_request(
+                            "missing paths",
+                        ),
+                        0,
+                    );
+                }
+            }
+            for p in to_check {
+                let resolved = std::path::PathBuf::from(&p);
+                let canon = match std::fs::canonicalize(&resolved) {
+                    Ok(c) => c,
+                    Err(_) => {
                         return super::super::server::access_error_response(
                             crate::modules::web_remote::access::AccessError::denied(
-                                "path outside granted space",
+                                "path not accessible",
                             ),
                             0,
                         );
                     }
+                };
+                if !roots.iter().any(|r| canon.starts_with(r)) {
+                    return super::super::server::access_error_response(
+                        crate::modules::web_remote::access::AccessError::denied(
+                            "path outside granted space",
+                        ),
+                        0,
+                    );
                 }
             }
         }
