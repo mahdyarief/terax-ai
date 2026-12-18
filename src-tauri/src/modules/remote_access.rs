@@ -1169,6 +1169,9 @@ impl SolidAccess {
         };
         match &tab {
             OpenTab::Editor { path, .. } | OpenTab::Markdown { path } => inside(path)?,
+            OpenTab::Terminal { cwd: Some(path), .. } => inside(path)?,
+            OpenTab::Terminal { cwd: None, .. } => {}
+            OpenTab::AiDiff { path, .. } => inside(path)?,
             OpenTab::GitHistory { repo_root, .. }
             | OpenTab::GitCommitFile { repo_root, .. }
             | OpenTab::GitDiff { repo_root, .. } => {

@@ -667,6 +667,23 @@ export function App(props: {
     });
   });
   function pickFolderAsSpace() {
+    if (remote) {
+      const id = meta()?.id;
+      const start = meta()?.root ?? root();
+      if (!id || !start) return;
+      void pickRemoteFolder(id, start)
+        .then((picked) => {
+          if (picked)
+            act({
+              kind: "createSpace",
+              name: pathBasename(picked, IS_WINDOWS) || "Space",
+              root: picked,
+              env: { kind: "local" },
+            });
+        })
+        .catch(reportError);
+      return;
+    }
     void workspacePickFolder(root() ?? null)
       .then((picked) => {
         if (picked)

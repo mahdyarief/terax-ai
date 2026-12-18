@@ -181,7 +181,19 @@ export default function SpaceList(props: {
     });
   }
   function openFolder() {
-    if (remote) return;
+    if (remote) {
+      const id = state.activeId;
+      if (!id) return;
+      const start = state.spaces.find((s) => s.id === id)?.root ?? state.root;
+      if (!start) return;
+      close();
+      void pickRemoteFolder(id, start)
+        .then((picked) => {
+          if (picked) addSpace(picked);
+        })
+        .catch(() => {});
+      return;
+    }
     // Close the spaces popover before the native folder picker opens so it
     // cannot stay in front of the picker on narrow screens.
     close();
