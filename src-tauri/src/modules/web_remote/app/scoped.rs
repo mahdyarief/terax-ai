@@ -382,6 +382,21 @@ mod tests {
         assert!(confine(&root_s, &root, "relative").is_err());
     }
 
+    #[test]
+    fn confinement_rejects_dangling_symlink_escape() {
+        let root = std::env::temp_dir().join("terax-confine-test");
+        let _ = std::fs::create_dir_all(&root);
+        let link = root.join("escape-link");
+        let _ = std::fs::remove_file(&link);
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink("/etc/does-not-exist", &link);
+        let root_s = root.to_string_lossy().into_owned();
+        let root_canon = std::fs::canonicalize(&root).unwrap();
+        assert!(confine(&root_s, &root_canon, link.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir(&root);
+    }
+
     fn doc() -> RemoteDocument {
         let scope = AccessScope {
             device_id: "dev".into(),
