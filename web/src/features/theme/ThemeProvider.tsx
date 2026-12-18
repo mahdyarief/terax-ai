@@ -18,6 +18,7 @@ import {
   installWindowActivity,
 } from "@/features/theme/windowActivity";
 import { isTauri } from "@tauri-apps/api/core";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import {
   createContext,
   createEffect,
@@ -80,9 +81,13 @@ export function ThemeProvider(props: {
   mainWindow?: boolean;
   defaultMode?: Mode;
 }) {
-  const native = isTauri();
-  const settings = native ? useTopic("settings") : undefined;
-  const themes = native ? useTopic("themes:custom") : undefined;
+  const remote = isRemoteWorkspace();
+  // /app/ reads the same server topics as the desktop webview; only the
+  // desktop process owns vibrancy and window presentation.
+  const native = isTauri() && !remote;
+  const useServer = native || remote;
+  const settings = useServer ? useTopic("settings") : undefined;
+  const themes = useServer ? useTopic("themes:custom") : undefined;
   const preferences = () => {
     const value = settings?.value;
     return value && typeof value === "object" && !Array.isArray(value)
@@ -170,7 +175,7 @@ export function ThemeProvider(props: {
   createEffect(
     () => [preferences()?.windowVibrancy, resolved(), active().id] as const,
     ([enabled, appearance, id]) => {
-      if (props.mainWindow && typeof enabled === "boolean")
+      if (props.mainWindow && native && typeof enabled === "boolean")
         void applyVibrancy(enabled, appearance === "dark", id);
     },
   );
@@ -186,8 +191,8 @@ export function ThemeProvider(props: {
       subscribePresentation:
         native && props.mainWindow ? subscribeWindowPresentation : undefined,
     });
-    const stopResizing =
-      props.mainWindow && IS_MAC ? installLivePageResizeInBrowser() : undefined;
+          const stopResizing =
+      props.mainWindow && native && IS_MAC ? installLivePageResizeInBrowser() : undefined;
     return () => {
       stopResizing?.();
       stopActivity();
@@ -237,12 +242,12 @@ export function ThemeProvider(props: {
     },
     previewThemeId: setPreview,
     async setMode(next) {
-      if (native) await commands.settingsUpdate({ theme: next }, null);
+      if (useServer) await commands.settingsUpdate({ theme: next }, null);
       else setLocalMode(next);
     },
     async setThemeId(id) {
       setPreview(null);
-      if (!native) {
+      if (!useServer) {
         setLocalId(id);
         return;
       }
