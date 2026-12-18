@@ -604,3 +604,42 @@ pub fn protocol<R: Runtime>(
 #[cfg(test)]
 #[path = "tests/protocol.rs"]
 mod tests;
+
+#[cfg(test)]
+mod ai_touch_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct FakeDocs {
+        topics: Mutex<Vec<String>>,
+    }
+    impl RemoteDocuments for FakeDocs {
+        fn owns(&self, _label: &str, _token: &str) -> bool { false }
+        fn touch_topic(&self, _label: &str, topic: &str) {
+            self.topics.lock().unwrap().push(topic.to_string());
+        }
+    }
+
+    #[derive(Default)]
+    struct Demand;
+    impl TopicDemand for Demand {
+        fn set_demand(&self, _: &str, _: &str, _: bool) -> bool { true }
+        fn close_window(&self, _: &str) {}
+    }
+
+    #[test]
+    fn ai_turn_calls_touch_topic_for_begin_publish_finish() {
+        let stream = StateStream::default();
+        let docs = Arc::new(FakeDocs::default());
+        stream.attach_remote_docs(docs.clone());
+        let demand = Demand;
+        stream.page_started("relay-1", &demand);
+        let doc = stream.admit_open("relay-1").unwrap();
+        stream.begin_ai_turn(&doc, "ai:turn:1", Change::Replace(serde_json::json!({}))).unwrap();
+        stream.publish_ai_turn(&doc, "ai:turn:1", Change::Replace(serde_json::json!({"x":1})));
+        stream.finish_ai_turn(&doc, "ai:turn:1");
+        let got = docs.topics.lock().unwrap().clone();
+        assert_eq!(got, vec!["ai:turn:1", "ai:turn:1", "ai:turn:1"]);
+    }
+}

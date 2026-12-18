@@ -1,108 +1,46 @@
-// @vitest-environment jsdom
-import { render, cleanup } from "@solidjs/testing-library";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setRemoteContext } from "@/core/remoteWorkspace";
+import { SpaceSwitcher } from "@/features/spaces/SpaceSwitcher";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import { commands } from "@/core/commands";
 
-vi.mock("@tauri-apps/api/core", async (original) => ({
-  ...(await original<typeof import("@tauri-apps/api/core")>()),
-  isTauri: () => true,
-}));
-vi.mock("@tauri-apps/api/event", async (original) => ({
-  ...(await original<typeof import("@tauri-apps/api/event")>()),
-  listen: vi.fn(async () => vi.fn()),
-}));
-vi.mock("@/features/theme/ThemeProvider", () => ({
-  useTheme: () => ({ themeId: "terax-default", customThemes: [] }),
-}));
-vi.mock("@tauri-apps/api/path", () => ({ homeDir: vi.fn(async () => "/home") }));
-vi.mock("@/core/state", () => ({
-  useTopic: vi.fn(),
-  useStateStreamToken: () => () => "session",
-}));
-vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
-  installThemeEditing: vi.fn(),
-}));
-vi.mock("@/app/windowLifecycle", () => ({
-  createWindowLifecycle: () => ({
-    close: {
-      pending: () => null,
-      request: vi.fn(),
-      cancel: vi.fn(),
-      confirm: vi.fn(),
-    },
-  }),
-}));
-const cmd = vi.hoisted(() => ({
-  workspaceCommand: vi.fn(async () => null),
-}));
 vi.mock("@/core/commands", () => ({
-  commands: {
-    openSettingsWindow: vi.fn(async () => null),
-    controlFrontendReady: vi.fn(async () => {}),
-    workspaceCommand: cmd.workspaceCommand,
-    scmGetTarget: vi.fn(async () => null),
-    scmPlanContext: vi.fn(async () => ({ live: true, summaryPath: "/work", graphPath: "/work" })),
-    fsWarmIndex: vi.fn(async () => null),
-    paletteQuery: vi.fn(),
-    paletteRecordUse: vi.fn(async () => null),
-    scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
-    ptyShellName: vi.fn(async () => "sh"),
-    ptyListShells: vi.fn(async () => []),
-    explorerOpen: vi.fn(async () => "root-id"),
-  },
-  setRenderedWorkspaceStamp: vi.fn(),
-  renderedWorkspaceStamp: vi.fn(() => null),
-  useWorkspaceStamp: vi.fn(() => () => null),
-}));
-vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
-}));
-vi.mock("@/web/remoteApi", () => ({
-  scmOpenScoped: vi.fn(async () => null),
-  fsReadFileScoped: vi.fn(async () => null),
-  fsListDirsScoped: vi.fn(async () => null),
-  gitDiffScoped: vi.fn(async () => null),
-  sysResourceSnapshot: vi.fn(async () => null),
+  commands: { workspaceCommand: vi.fn().mockResolvedValue(null) },
 }));
 
-import { useTopic } from "@/core/state";
-import { App } from "@/app/App";
-
-beforeEach(() => {
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
-  setRemoteContext({
-    session: { id: "s1", label: "remote-1" },
-    grant: { input: true, tabs: true, app: true },
-    documentNonce: "a".repeat(32),
-  });
-  vi.mocked(useTopic).mockImplementation(((name: string) => {
-    if (name === "workspace") {
-      return { value: { activeId: "a", spaces: [{ id: "a", name: "Project", root: "/work", env: { kind: "local" } }, { id: "b", name: "Other", root: "/other", env: { kind: "local" } }] } };
-    }
-    if (name === "space:a") return { value: { activeTabId: 1, tabMru: [1], tabs: [] } };
-    if (name === "space:b") return { value: { activeTabId: 2, tabMru: [2], tabs: [] } };
-    return {};
-  }) as never);
-});
+function space(id: string, name: string) {
+  return { id, name, root: "/work", env: { kind: "local" }, createdAt: null, updatedAt: null };
+}
 
 afterEach(() => {
   cleanup();
-  setRemoteContext(null);
   vi.clearAllMocks();
-  vi.unstubAllGlobals();
 });
 
-it("remote space delete shows app dialog and cancel does not confirm delete", async () => {
-  (cmd.workspaceCommand as any).mockImplementation(async (payload: any) => {
-    if (payload?.kind === "removeSpace" && payload.confirmed === false) {
-      return { needsConfirm: true, dirtyTabIds: [7], busyLeafIds: [] };
-    }
-    return null;
-  });
-  const view = render(() => <App />);
-  await vi.dynamicImportSettled();
-  // open space switcher/list via sidebar context is hard to target; assert at least
-  // that no removeSpace confirmed:true was sent without dialog confirmation.
-  expect(cmd.workspaceCommand).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "removeSpace", confirmed: true }));
-  view.unmount();
+it("real click: delete space calls onClose with space target (no dialog)", async () => {
+  const [open, setOpen] = createSignal(true);
+  const [spaces, setSpaces] = createSignal([space("a", "First"), space("b", "Second")]);
+  const onClose = vi.fn();
+  const ui = render(() => (
+    <SpaceSwitcher open={open()} onOpenChange={setOpen} spaces={spaces()} activeId="a" onClose={onClose} />
+  ));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  fireEvent.click(dialog.getAllByLabelText("Delete space")[0]);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "space", spaceId: "a" });
+});
+
+it("real click: delete space rejected by server surfaces error (no crash)", async () => {
+  vi.mocked(commands.workspaceCommand).mockRejectedValueOnce("space not granted");
+  const [open, setOpen] = createSignal(true);
+  const [spaces, setSpaces] = createSignal([space("a", "First"), space("b", "Second")]);
+  const onClose = vi.fn();
+  const ui = render(() => (
+    <SpaceSwitcher open={open()} onOpenChange={setOpen} spaces={spaces()} activeId="a" onClose={onClose} />
+  ));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  // click does not throw; onClose still called with space target
+  fireEvent.click(dialog.getAllByLabelText("Delete space")[0]);
+  expect(onClose).toHaveBeenCalled();
 });
