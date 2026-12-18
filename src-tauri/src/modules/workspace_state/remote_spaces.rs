@@ -743,6 +743,105 @@ mod tests {
     }
 
     #[test]
+    fn remote_close_tab_confirmation_contract() {
+        use crate::modules::pty::PtyState;
+        use crate::modules::state_stream::StateStream;
+        use crate::modules::web_remote::WebRemoteState;
+        use crate::modules::web_remote::access::AccessScope;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        use terax_state::workspace::{BootId, Stamp, WorkspaceCommand, WorkspaceEnv};
+        use tempfile::tempdir;
+
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("ws.json");
+        let mut sess = session(path.clone());
+        // open a file so there is an editor tab
+        let space_id = sess.model.spaces()[0].meta.id.clone();
+        sess.model
+            .apply(
+                WorkspaceCommand::OpenTab {
+                    space_id: space_id.clone(),
+                    tab: terax_state::workspace::OpenTab::Editor {
+                        path: "/launch/main.rs".to_owned(),
+                        pin: true,
+                    },
+                    activate: true,
+                },
+                1.0,
+            )
+            .unwrap();
+        let tab_id = sess.model.spaces()[0]
+            .tabs
+            .iter()
+            .find(|t| matches!(t.kind, terax_state::workspace::TabKind::Editor { .. }))
+            .unwrap()
+            .id;
+        sess.model
+            .apply(WorkspaceCommand::SetEditorDirty { tab_id, dirty: true }, 0.0)
+            .unwrap();
+        let stamp = sess.stamp.clone();
+
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(sess);
+
+        let web_state = WebRemoteState::default();
+        let (device, token) = web_state
+            .devices()
+            .add_with_grant_and_spaces(
+                "phone",
+                crate::modules::web_remote::Grant::ALL,
+                std::collections::BTreeSet::from([space_id.clone()]),
+            );
+        let caller = web_state.devices().authenticate(&token).unwrap();
+        let grant_epoch = caller.grant_epoch;
+
+        let settings_dir = tempdir().unwrap();
+        let settings_store = terax_state::settings_store::SettingsStore::load(settings_dir.path(), |_, _| {}).unwrap();
+        let app = mock_builder()
+            .manage(service.clone())
+            .manage(web_state)
+            .manage(StateStream::default())
+            .manage(PtyState::default())
+            .manage(settings_store)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+
+        let scope = AccessScope {
+            device_id: device.id.clone(),
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch,
+            space_ids: std::collections::BTreeSet::from([space_id.clone()]),
+        };
+
+        // tab in a space not granted to the device is rejected even with confirmed
+        let err = service
+            .remote_close_tab(app.handle(), &scope, Some("space-other"), tab_id, &stamp, true)
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+
+        // without confirmed: rejected, tab remains
+        let err = service
+            .remote_close_tab(app.handle(), &scope, Some(&space_id), tab_id, &stamp, false)
+            .unwrap_err();
+        assert_eq!(err.code, "confirmation_required");
+        let still_there = service
+            .with_session(|s| Ok(s.model.spaces()[0].tabs.iter().any(|t| t.id == tab_id)))
+            .unwrap();
+        assert!(still_there);
+
+        // with confirmed: closed
+        service
+            .remote_close_tab(app.handle(), &scope, Some(&space_id), tab_id, &stamp, true)
+            .unwrap();
+        let gone = !service
+            .with_session(|s| Ok(s.model.spaces()[0].tabs.iter().any(|t| t.id == tab_id)))
+            .unwrap();
+        assert!(gone);
+    }
+
+    #[test]
     fn remote_name_trims_and_rejects_bad_names() {
         assert_eq!(remote_name("  Space 1 ").unwrap(), "Space 1");
         for bad in ["", "   ", &"x".repeat(65), "bad\nname"] {

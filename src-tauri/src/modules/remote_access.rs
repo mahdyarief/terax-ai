@@ -2348,6 +2348,7 @@ impl AccessProvider for SolidAccess {
         tab_id: Option<u32>,
         mode: &str,
         expected_version: u64,
+        confirmed: bool,
     ) -> Result<Option<u32>, AccessError> {
         let (snapshot, stamp) = self.cached_snapshot(scope)?;
         if expected_version != snapshot.version {
@@ -2370,7 +2371,7 @@ impl AccessProvider for SolidAccess {
                 self.check_device(scope)?;
                 let tab_id = tab_id.ok_or_else(|| AccessError::invalid_request("Missing tabId."))?;
                 workspace
-                    .remote_close_tab(&self.app, scope, space_id, tab_id, &stamp)
+                    .remote_close_tab(&self.app, scope, space_id, tab_id, &stamp, confirmed)
                     .map(|_| None)
             }
             _ => Err(AccessError::invalid_request("Unknown tab action.")),

@@ -93,6 +93,7 @@ pub trait AccessProvider: Send + Sync {
     fn authorize_pty(&self, scope: &AccessScope, pty_id: u32) -> Result<(), AccessError>;
     /// Tab mutation route-through: I performs the action after scope and
     /// stamp comparison. `Ok(Some(tab_id))` for `new`, `Ok(None)` for close.
+    /// `confirmed` applies to close: a dirty/busy tab requires confirmation.
     #[allow(clippy::too_many_arguments)]
     fn tab_action(
         &self,
@@ -102,8 +103,9 @@ pub trait AccessProvider: Send + Sync {
         tab_id: Option<u32>,
         mode: &str,
         expected_version: u64,
+        confirmed: bool,
     ) -> Result<Option<u32>, AccessError> {
-        let _ = (scope, action, space_id, tab_id, mode, expected_version);
+        let _ = (scope, action, space_id, tab_id, mode, expected_version, confirmed);
         Err(AccessError::denied("access provider not wired"))
     }
     /// A terminal tab running one of the host's installed shells (the

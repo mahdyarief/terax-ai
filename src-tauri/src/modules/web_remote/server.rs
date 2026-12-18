@@ -868,6 +868,9 @@ enum TabActionRequest {
         window: String,
         #[serde(rename = "tabId")]
         tab_id: u32,
+        /// Bypass the dirty/busy confirmation requirement.
+        #[serde(default)]
+        confirmed: bool,
     },
 }
 
@@ -1109,6 +1112,7 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
                 None,
                 mode,
                 expected_version,
+                false,
             );
             match result {
                 Ok(Some(tab_id)) => secure(json(
@@ -1149,7 +1153,7 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
                 Err(error) => access_error_response(error, current.version),
             }
         }
-        TabActionRequest::Close { window, tab_id } => {
+        TabActionRequest::Close { window, tab_id, confirmed } => {
             log::debug!("monitor close of tab {tab_id} (reported from {window})");
             let result = deps.access.tab_action(
                 &scope,
@@ -1158,6 +1162,7 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
                 Some(tab_id),
                 "",
                 expected_version,
+                confirmed,
             );
             match result {
                 Ok(_) => secure(json(
@@ -1695,6 +1700,7 @@ mod tests {
             tab_id: Option<u32>,
             _mode: &str,
             _expected_version: u64,
+            _confirmed: bool,
         ) -> Result<Option<u32>, crate::modules::web_remote::access::AccessError> {
             match action {
                 "new" => {

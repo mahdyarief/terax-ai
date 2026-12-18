@@ -676,13 +676,14 @@ impl WorkspaceService {
         })
     }
 
-    pub(crate) fn remote_close_tab(
+    pub(crate) fn remote_close_tab<R: tauri::Runtime>(
         &self,
-        app: &AppHandle,
+        app: &tauri::AppHandle<R>,
         scope: &AccessScope,
         space_id: Option<&str>,
         tab_id: u32,
         expected_stamp: &Stamp,
+        confirmed: bool,
     ) -> Result<(), AccessError> {
         let service = self.clone();
         let ptys = app.state::<PtyState>();
@@ -722,7 +723,7 @@ impl WorkspaceService {
                         }
                         other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
                     })?;
-                if plan.requires_confirmation() {
+                if plan.requires_confirmation() && !confirmed {
                     return Err(AccessError::confirmation_required(
                         "The tab needs local confirmation to close.",
                     ));
