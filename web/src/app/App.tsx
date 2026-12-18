@@ -33,6 +33,9 @@ import { pathBasename } from "@/core/pathParent";
 import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
 import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
 import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { downloadPaths } from "@/features/web-remote/transfers/download";
+import { runUpload } from "@/features/web-remote/transfers/upload";
+import { planFromFiles } from "@/features/web-remote/transfers/uploadPlan";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
@@ -235,6 +238,35 @@ export function App(props: {
     tabs: false,
     app: false,
   };
+  let transferAbort: AbortController | null = null;
+  const transferBridge = remote
+    ? {
+        async upload(files: File[], destDir: string) {
+          if (transferAbort) throw new Error("A transfer is already running");
+          const controller = new AbortController();
+          transferAbort = controller;
+          try {
+            await runUpload(planFromFiles(files), destDir, {
+              workspace: environment(),
+              signal: controller.signal,
+            });
+            return { failed: [] as string[] };
+          } finally {
+            if (transferAbort === controller) transferAbort = null;
+          }
+        },
+        async downloadFile(path: string) {
+          await downloadPaths([path], environment());
+        },
+        async downloadZip(paths: string[]) {
+          await downloadPaths(paths, environment());
+        },
+        cancel() {
+          transferAbort?.abort();
+          transferAbort = null;
+        },
+      }
+    : null;
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
@@ -1141,6 +1173,7 @@ export function App(props: {
                 canReplacePath={remote ? undefined : canReplace}
                 pathDropTarget={remote ? undefined : p.pathDrop}
                 onAttachToAgent={remote ? undefined : attachFile}
+                transfer={transferBridge}
                 register={(handle) => {
                   explorer = handle;
                   if (handle && pendingFocus) {

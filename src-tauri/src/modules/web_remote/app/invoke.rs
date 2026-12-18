@@ -50,6 +50,7 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "secrets_has",
     "remote_devices_list",
     "remote_access_status",
+    "remote_audit_log",
     "remote_pairing_start",
     // Command palette.
     "palette_query",
