@@ -24,6 +24,7 @@ it("approval: Approve sends true once", async () => {
     <ChatMessages
       messages={[]}
       busy={true}
+      loading={false}
       approvalBusy={false}
       approval={approval}
       onContinue={() => {}}
@@ -44,6 +45,7 @@ it("approval: Deny sends false once", async () => {
     <ChatMessages
       messages={[]}
       busy={true}
+      loading={false}
       approvalBusy={false}
       approval={approval}
       onContinue={() => {}}
