@@ -142,4 +142,40 @@ describe("remote terminal submit and focus", () => {
     focusRemoteTerminal(7);
     expect(focus).toHaveBeenCalled();
   });
+
+  it("cleanup releases model and focus maps when terminal is removed", () => {
+    const focus = vi.fn();
+    const dispose = registerRemotePty(55, { ptyId: 10, documentNonce: "n", session: "s" });
+    setRemotePtyModel(55, { mode: (m: number) => m === 2004 } as never);
+    setRemotePtyFocus(55, focus);
+    focusRemoteTerminal(55);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    dispose();
+    focusRemoteTerminal(55);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    const focus2 = vi.fn();
+    registerRemotePty(55, { ptyId: 11, documentNonce: "n", session: "s" });
+    focusRemoteTerminal(55);
+    expect(focus2).not.toHaveBeenCalled();
+    submitRemoteCommand(55, "hello");
+    const [, bytes] = sendInputMock.mock.calls[0] as [number, Uint8Array];
+    const text = new TextDecoder().decode(bytes);
+    expect(text).not.toContain("\x1b[200~");
+  });
+
+  it("cleanup of old registration does not remove maps of re-registered terminal", () => {
+    const focus1 = vi.fn();
+    const dispose1 = registerRemotePty(56, { ptyId: 20, documentNonce: "n", session: "s" });
+    setRemotePtyFocus(56, focus1);
+    const focus2 = vi.fn();
+    const dispose2 = registerRemotePty(56, { ptyId: 21, documentNonce: "n", session: "s" });
+    setRemotePtyFocus(56, focus2);
+    dispose1();
+    focusRemoteTerminal(56);
+    expect(focus2).toHaveBeenCalledTimes(1);
+    expect(focus1).not.toHaveBeenCalled();
+    dispose2();
+  });
 });

@@ -39,7 +39,13 @@ export function registerRemotePty(
   });
   return () => {
     const current = leaves.get(leafId);
-    if (current && current.token === token) leaves.delete(leafId);
+    if (current && current.token === token) {
+      leaves.delete(leafId);
+      // Clean up side maps too, so a released terminal does not leak model/focus.
+      // Only the owning registration may remove them; re-registration keeps its own token.
+      if (models.has(leafId) && !(leaves.has(leafId))) models.delete(leafId);
+      if (focuses.has(leafId) && !(leaves.has(leafId))) focuses.delete(leafId);
+    }
   };
 }
 
