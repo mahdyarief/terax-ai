@@ -438,26 +438,23 @@ export default function SpaceList(props: {
                                     onClick={() => setEditing(id)}
                                   />
                                 </Show>
-                                {/* openTab is refused by the server in /app/. */}
-                                <Show when={!remote}>
-                                  <RowAction
-                                    icon={PlusSignIcon}
-                                    label="New tab"
-                                    onClick={() =>
-                                      void workspaceAction({
-                                        kind: "openTab",
-                                        spaceId: id,
-                                        activate: false,
-                                        tab: {
-                                          kind: "terminal",
-                                          cwd: space().root,
-                                          blocks: false,
-                                          private: false,
-                                        },
-                                      })
-                                    }
-                                  />
-                                </Show>
+                                <RowAction
+                                  icon={PlusSignIcon}
+                                  label="New tab"
+                                  onClick={() =>
+                                    void workspaceAction({
+                                      kind: "openTab",
+                                      spaceId: id,
+                                      activate: false,
+                                      tab: {
+                                        kind: "terminal",
+                                        cwd: space().root,
+                                        blocks: false,
+                                        private: false,
+                                      },
+                                    })
+                                  }
+                                />
                                 <Show when={!remote}>
                                   <RowAction
                                     icon={ArrowUpRight01Icon}
@@ -534,18 +531,16 @@ export default function SpaceList(props: {
               }}
             </For>
           </div>
-          <Show when={!remote}>
-            <div class="mt-1.5 border-t border-border/60 pt-1.5">
-              <button
-                type="button"
-                onClick={openFolder}
-                class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-              >
-                <Icon icon={Folder01Icon} size={14} strokeWidth={1.75} />
-                <span>Open folder…</span>
-              </button>
-            </div>
-          </Show>
+          <div class="mt-1.5 border-t border-border/60 pt-1.5">
+            <button
+              type="button"
+              onClick={openFolder}
+              class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            >
+              <Icon icon={Folder01Icon} size={14} strokeWidth={1.75} />
+              <span>Open folder…</span>
+            </button>
+          </div>
           <Show when={true}>
             <div class="mt-1.5 border-t border-border/60 pt-1.5">
               <button
