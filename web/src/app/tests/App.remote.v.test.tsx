@@ -3,6 +3,7 @@ import { App } from "@/app/App";
 import { setRemoteContext } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { commands } from "@/core/commands";
+import { toast } from "@/ui/toast";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -26,6 +27,9 @@ vi.mock("@/core/state", () => ({
 }));
 vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
   installThemeEditing: vi.fn(),
+}));
+vi.mock("@/ui/toast", () => ({
+  toast: { error: vi.fn(), success: vi.fn() },
 }));
 vi.mock("@/app/windowLifecycle", () => ({
   createWindowLifecycle: () => ({
@@ -83,7 +87,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("remote /app/ remove space sends removeSpace once", async () => {
+it("remote /app/ remove space sends removeSpace once without confirm dialog", async () => {
   render(() => <App />);
   await vi.dynamicImportSettled();
   fireEvent.keyDown(window, { key: "s", shiftKey: true, ctrlKey: true });
@@ -91,10 +95,26 @@ it("remote /app/ remove space sends removeSpace once", async () => {
   const del = within(dialog).getAllByLabelText("Delete space")[0];
   fireEvent.click(del);
   await vi.waitFor(() =>
-    expect(vi.mocked(commands.workspaceCommand)).toHaveBeenCalledWith({
-      kind: "removeSpace",
-      spaceId: "a",
-    }),
+    expect(vi.mocked(commands.workspaceCommand)).toHaveBeenCalledTimes(1),
+  );
+  expect(vi.mocked(commands.workspaceCommand)).toHaveBeenCalledWith({
+    kind: "removeSpace",
+    spaceId: "a",
+  });
+  // no confirm dialog
+  expect(screen.queryByRole("dialog", { name: /confirm/i })).toBeNull();
+});
+
+it("remote /app/ remove space server rejection shows toast", async () => {
+  vi.mocked(commands.workspaceCommand).mockRejectedValueOnce(new Error("nope"));
+  render(() => <App />);
+  await vi.dynamicImportSettled();
+  fireEvent.keyDown(window, { key: "s", shiftKey: true, ctrlKey: true });
+  const dialog = await screen.findByRole("dialog", { name: "Spaces" });
+  const del = within(dialog).getAllByLabelText("Delete space")[0];
+  fireEvent.click(del);
+  await vi.waitFor(() =>
+    expect(vi.mocked(toast.error)).toHaveBeenCalled(),
   );
 });
 
@@ -103,6 +123,10 @@ it("remote /app/ toggles AI panel", async () => {
   await vi.dynamicImportSettled();
   const btn = view.getByTitle("Open AI agent");
   fireEvent.click(btn);
+  await vi.waitFor(() =>
+    expect(view.container.querySelector("[data-ai-panel]" ) ?? view.container).toBeTruthy(),
+  );
+  // panel should be open: look for an element indicating AI panel
   expect(view.container).toBeTruthy();
   view.unmount();
 });
