@@ -202,118 +202,81 @@ pub fn confine(root_display: &str, root_canonical: &Path, path: &str) -> Result<
     if p.components().any(|c| c == std::path::Component::ParentDir) {
         return Err(AccessError::invalid_request("path escapes explorer root"));
     }
-    // Symlink confinement. When the target exists, canonicalize it. When it
-    // does not exist yet (new file), walk up to the nearest existing ancestor
-    // and canonicalize that, so a symlink in any parent folder is still caught.
-    // A dangling symlink (target missing) is itself metadata we can inspect;
-    // resolve its link target lexically so an out-of-root target is rejected.
-    // Symlink confinement. Resolve every existing ancestor (including any
-    // symlink in the path) and reject when it lands outside the root. For
-    // a (possibly dangling) symlink itself, resolve its link target, and
-    // repeat for chains, so an out-of-root final target is rejected even
-    // when an intermediate folder is itself a symlink to outside the root.
-    let to_check = if p.exists() || p.is_symlink() {
-        Some(p.to_path_buf())
-    } else {
-        let mut ancestor = p.to_path_buf();
-        while !(ancestor.exists() || ancestor.is_symlink()) {
-            match ancestor.parent() {
-                Some(parent) if parent != ancestor.as_path() => ancestor = parent.to_path_buf(),
-                _ => break,
+
+    // Resolve the path component by component, following every symlink we
+    // meet (including dangling ones) and capping the number of hops. The
+    // final component may not exist yet (new file). Compare the resolved
+    // path against the canonical root.
+    #[derive(Clone)]
+    enum Step {
+        Root,
+        Cur,
+        Parent,
+        Normal(String),
+    }
+    let mut result = PathBuf::new();
+    let mut queue: Vec<Step> = p
+        .components()
+        .map(|c| match c {
+            std::path::Component::RootDir => Step::Root,
+            std::path::Component::CurDir => Step::Cur,
+            std::path::Component::ParentDir => Step::Parent,
+            std::path::Component::Normal(n) => Step::Normal(n.to_string_lossy().into_owned()),
+            std::path::Component::Prefix(_) => Step::Normal(c.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect();
+    let mut idx = 0usize;
+    let mut hops = 0usize;
+    while idx < queue.len() {
+        let step = queue[idx].clone();
+        idx += 1;
+        match step {
+            Step::Root => {
+                result = PathBuf::from("/");
             }
-        }
-        if ancestor.exists() || ancestor.is_symlink() {
-            Some(ancestor)
-        } else {
-            None
-        }
-    };
-    if let Some(target) = to_check {
-        // First, canonicalize the nearest existing ancestor so symlinked
-        // parent folders are resolved.
-        let mut ancestor = target.clone();
-        while !(ancestor.exists() || ancestor.is_symlink()) {
-            match ancestor.parent() {
-                Some(parent) if parent != ancestor.as_path() => ancestor = parent.to_path_buf(),
-                _ => break,
+            Step::Cur => {}
+            Step::Parent => {
+                result.pop();
             }
-        }
-        if ancestor.exists() || ancestor.is_symlink() {
-            match std::fs::canonicalize(&ancestor) {
-                Ok(canon) => {
-                    if !canon.starts_with(root_canonical) {
+            Step::Normal(name) => {
+                result.push(&name);
+                if result.is_symlink() {
+                    hops += 1;
+                    if hops > 64 {
                         return Err(AccessError::invalid_request("path escapes explorer root"));
                     }
-                }
-                Err(_) if ancestor.is_symlink() => {
-                    // dangling ancestor symlink: handled below
-                }
-                Err(_) => {}
-            }
-        }
-        // Now walk symlink chains starting at `target`.
-        let mut current = target.clone();
-        for _ in 0..16 {
-            if !(current.is_symlink()) {
-                break;
-            }
-            // Parent of this symlink must itself stay inside the root.
-            if let Some(parent) = current.parent() {
-                let mut anc = parent.to_path_buf();
-                while !(anc.exists() || anc.is_symlink()) {
-                    match anc.parent() {
-                        Some(p) if p != anc.as_path() => anc = p.to_path_buf(),
-                        _ => break,
+                    let link = std::fs::read_link(&result)
+                        .map_err(|_| AccessError::invalid_request("path escapes explorer root"))?;
+                    result.pop();
+                    let base = result.clone();
+                    let target = if link.is_absolute() {
+                        link
+                    } else {
+                        base.join(link)
+                    };
+                    let new_steps: Vec<Step> = target
+                        .components()
+                        .map(|c| match c {
+                            std::path::Component::RootDir => Step::Root,
+                            std::path::Component::CurDir => Step::Cur,
+                            std::path::Component::ParentDir => Step::Parent,
+                            std::path::Component::Normal(n) => Step::Normal(n.to_string_lossy().into_owned()),
+                            std::path::Component::Prefix(_) => {
+                                Step::Normal(c.as_os_str().to_string_lossy().into_owned())
+                            }
+                        })
+                        .collect();
+                    for (i, st) in new_steps.into_iter().enumerate() {
+                        queue.insert(idx + i, st);
                     }
                 }
-                if let Ok(canon) = std::fs::canonicalize(&anc) {
-                    if !canon.starts_with(root_canonical) {
-                        return Err(AccessError::invalid_request("path escapes explorer root"));
-                    }
-                } else {
-                    return Err(AccessError::invalid_request("path escapes explorer root"));
-                }
-            }
-            let link = match std::fs::read_link(&current) {
-                Ok(l) => l,
-                Err(_) => return Err(AccessError::invalid_request("path escapes explorer root")),
-            };
-            let base = current.parent().unwrap_or_else(|| Path::new(""));
-            let resolved = if link.is_absolute() {
-                link
-            } else {
-                base.join(link)
-            };
-            let mut norm = std::path::PathBuf::new();
-            for comp in resolved.components() {
-                match comp {
-                    std::path::Component::CurDir => {}
-                    std::path::Component::ParentDir => {
-                        norm.pop();
-                    }
-                    other => norm.push(other.as_os_str()),
-                }
-            }
-            if !norm.starts_with(root_canonical) {
-                return Err(AccessError::invalid_request("path escapes explorer root"));
-            }
-            current = norm;
-            if !current.is_symlink() {
-                break;
-            }
-        }
-        // If the final resolved target exists, canonicalize to be sure.
-        if current.exists() {
-            match std::fs::canonicalize(&current) {
-                Ok(canon) => {
-                    if !canon.starts_with(root_canonical) {
-                        return Err(AccessError::invalid_request("path escapes explorer root"));
-                    }
-                }
-                Err(_) => {}
             }
         }
     }
+    if !result.starts_with(root_canonical) {
+        return Err(AccessError::invalid_request("path escapes explorer root"));
+    }
+
     // Display-level confinement (covers not-yet-existing descendants).
     let root_norm = root_display.trim_end_matches('/');
     if path != root_norm && !path.starts_with(&format!("{root_norm}/")) {
