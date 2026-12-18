@@ -734,7 +734,15 @@ export function App(props: {
     return tab?.kind === "terminal" ? tab : undefined;
   };
   const blockTab = () => !!activeTerminal()?.blocks;
-  const [home, setHome] = createSignal<string | null>(null);
+  const [resolvedHome, setHome] = createSignal<{
+    env: WorkspaceEnv | undefined;
+    path: string;
+  }>();
+  // The new workspace can render before effects for the previous one clean up.
+  const home = createMemo(() => {
+    const value = resolvedHome();
+    return value && (remote || value.env === environment()) ? value.path : null;
+  });
   const [zen, setZen] = createSignal(false);
   const streamToken = workspaceAvailable ? useStateStreamToken() : undefined;
   createAgentDecisionReadiness(
@@ -882,22 +890,24 @@ export function App(props: {
       () => meta()?.root ?? cwd() ?? null,
       () => {
         void homeDir().then((value) => {
-          if (value) setHome(value.replaceAll("\\", "/"));
+          if (value)
+            setHome({ env: undefined, path: value.replaceAll("\\", "/") });
         }).catch(() => {});
       },
     );
   createEffect(environment, (env) => {
     let current = true;
     if (remote) return;
-    setHome(null);
     if (native && env) {
       const read =
         env.kind === "wsl" ? commands.wslHome(env.distro) : homeDir();
       void read
         .then((path) => {
-          if (current) setHome(path.replaceAll("\\", "/"));
+          if (current) setHome({ env, path: path.replaceAll("\\", "/") });
         })
-        .catch(reportError);
+        .catch((error) => {
+          if (current) reportError(error);
+        });
     }
     return () => {
       current = false;
