@@ -263,9 +263,9 @@ impl WorkspaceService {
         Ok((space_id, assignment.grant_epoch))
     }
 
-    pub(crate) fn remote_remove_space(
+    pub(crate) fn remote_remove_space<R: tauri::Runtime>(
         &self,
-        app: &AppHandle,
+        app: &tauri::AppHandle<R>,
         scope: &AccessScope,
         space_id: &str,
         expected_stamp: &Stamp,
@@ -648,6 +648,98 @@ mod tests {
         assert_eq!(full, ids(&["c", "b", "a", "d"]));
     }
 
+    #[test]
+    fn remote_remove_space_stale_epoch_deletes_nothing() {
+        use crate::modules::web_remote::WebRemoteState;
+        use crate::modules::pty::PtyState;
+        use crate::modules::state_stream::StateStream;
+        use crate::modules::web_remote::access::AccessScope;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        use terax_state::workspace::{BootId, Stamp, WorkspaceCommand, WorkspaceEnv};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ws.json");
+        let mut sess = session(path.clone());
+        // Add a second space so removal is not "last space".
+        sess.model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Other".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                2.0,
+            )
+            .unwrap();
+        let space_id = sess.model.spaces()[0].meta.id.clone();
+        let stamp = sess.stamp.clone();
+
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(sess);
+
+        let web_state = WebRemoteState::default();
+        let (device, _) = web_state
+            .devices()
+            .add_with_grant_and_spaces(
+                "phone",
+                crate::modules::web_remote::Grant::ALL,
+                std::collections::BTreeSet::from([space_id.clone()]),
+            );
+
+        let app = mock_builder()
+            .manage(service.clone())
+            .manage(web_state)
+            .manage(StateStream::default())
+            .manage(PtyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+
+        let scope = AccessScope {
+            device_id: device.id.clone(),
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: 0, // stale
+            space_ids: std::collections::BTreeSet::from([space_id.clone()]),
+        };
+        let err = service
+            .remote_remove_space(app.handle(), &scope, &space_id, &stamp)
+            .unwrap_err();
+        assert_eq!(err.code, "grant_changed");
+        // space still present
+        let present = service
+            .with_session(|s| Ok(s.model.spaces().iter().any(|sp| sp.meta.id == space_id)))
+            .unwrap();
+        assert!(present);
+
+        let scope_ok = AccessScope {
+            device_id: device.id.clone(),
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: 1,
+            space_ids: std::collections::BTreeSet::from([space_id.clone()]),
+        };
+        let result = service
+            .remote_remove_space(app.handle(), &scope_ok, &space_id, &stamp)
+            .unwrap();
+        assert_eq!(result, serde_json::Value::Null);
+        let present = service
+            .with_session(|s| Ok(s.model.spaces().iter().any(|sp| sp.meta.id == space_id)))
+            .unwrap();
+        assert!(!present);
+        // epoch rose
+        let epoch = app
+            .state::<WebRemoteState>()
+            .devices()
+            .authenticate(&"".to_string())
+            .map(|c| c.grant_epoch);
+        // device epoch via inventory
+        let inv = app.state::<WebRemoteState>().devices().inventory();
+        assert_eq!(inv[0].grant_epoch, 2);
+        let _ = epoch;
+        let _ = Stamp::new(BootId("x".into()));
+    }
 
     #[test]
     fn remote_name_trims_and_rejects_bad_names() {
