@@ -314,6 +314,20 @@ impl StateHub {
             TopicValue::Other(value) => Some((**value).clone()),
         }
     }
+
+    /// Current retained value for a topic that may be private to `label`.
+    pub fn value_for(&self, label: &str, topic: &str) -> Option<Value> {
+        let inner = self.inner.lock().unwrap();
+        let tv = inner.private_topics.get(label)?.get(topic)?;
+        match tv {
+            TopicValue::Object(map) => {
+                let obj: serde_json::Map<String, Value> =
+                    map.iter().map(|(k, v)| (k.clone(), (**v).clone())).collect();
+                Some(Value::Object(obj))
+            }
+            TopicValue::Other(value) => Some((**value).clone()),
+        }
+    }
 }
 
 #[derive(Default)]

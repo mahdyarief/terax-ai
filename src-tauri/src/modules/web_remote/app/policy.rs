@@ -68,12 +68,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "host_status" | "host_detached" => Some(CommandClass::Read),
         "host_set_enabled" | "host_stop_all" => Some(CommandClass::Control),
 
-        // Host resource usage: desktop-only status bar (ResourceUsagePill
-        // is non-remote gated). Removed from browser allowlist — a remote
-        // browser must not probe host resources via raw or JSON invoke.
-        "sys_resource_usage" => Some(CommandClass::Native),
-        // Walks arbitrary local paths; desktop only, never the relay.
-        "sys_folder_size" => Some(CommandClass::Native),
+        // Host resource usage for the status bar (parity with React).
+        "sys_resource_usage" | "sys_folder_size" => Some(CommandClass::Read),
         "pty_stream_open" | "pty_set_presentation" | "pty_set_colors" => Some(CommandClass::Write),
         "pty_open" | "pty_write" | "pty_view" | "pty_view_drop" | "pty_resync" | "pty_resize"
         | "pty_close" | "pty_close_all" | "pty_paste_image" => Some(CommandClass::Control),
@@ -270,6 +266,44 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "bench_window"
         | "bench_exit" => Some(CommandClass::Native),
 
+        // Solid /app/ commands not in React's policy: classify for parity.
+        // Agent focus/acknowledge.
+        "agent_focus" | "agent_acknowledge" => Some(CommandClass::Write),
+        // AI turn control & plans.
+        "ai_approval_decision" | "ai_cancel_turn" | "ai_plan_decision" => Some(CommandClass::Control),
+        "ai_pending_plan" => Some(CommandClass::Read),
+        // AI profiles / snippets / todos / sessions.
+        "ai_profiles_load" | "ai_snippets_load" | "ai_todos_load" => Some(CommandClass::Read),
+        "ai_profiles_save" | "ai_snippets_save" | "ai_todos_save" => Some(CommandClass::Write),
+        "ai_session_list" | "ai_session_load_conversation" => Some(CommandClass::Read),
+        "ai_session_delete_conversation" | "ai_session_rename" | "ai_session_set_active" => {
+            Some(CommandClass::Write)
+        }
+        // AI turn stream.
+        "ai_start_turn" => Some(CommandClass::Control),
+        // Palette legacy migration.
+        "palette_migrate_legacy" => Some(CommandClass::Write),
+        // PTY attachments/views/reconcile.
+        "pty_attach" | "pty_detach" | "pty_open_view" | "pty_stop" => Some(CommandClass::Control),
+        "pty_reconcile" => Some(CommandClass::Read),
+        // SCM.
+        "scm_get_target" => Some(CommandClass::Read),
+        "scm_open" | "scm_plan_context" | "scm_refresh" | "scm_set_target" => {
+            Some(CommandClass::Control)
+        }
+        // Themes.
+        "themes_custom_get" => Some(CommandClass::Read),
+        // Updater.
+        "updater_check_now" | "updater_download_and_install" => Some(CommandClass::Control),
+        "updater_dismiss" => Some(CommandClass::Write),
+        // Workspace lifecycle.
+        "workspace_boot" | "workspace_close" | "workspace_pane" | "workspace_switch_environment" => {
+            Some(CommandClass::Control)
+        }
+        "workspace_close_plan" => Some(CommandClass::Read),
+        "workspace_flush" => Some(CommandClass::Write),
+        // PTY native (closed): keep Native class.
+        "pty_native_tick" | "pty_native_intent" | "pty_native_input" => Some(CommandClass::Native),
         _ => None,
     }
 }
@@ -555,12 +589,10 @@ mod tests {
 
     #[test]
     fn a_browser_on_app_reads_the_hosts_resource_usage() {
-        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Native));
-        assert_eq!(class("sys_folder_size"), Some(CommandClass::Native));
-        assert!(!allowed("sys_folder_size", true, Transport::Https));
-        assert!(!allowed("sys_resource_usage", true, Transport::PlainRemote));
-        assert!(!allowed("sys_resource_usage", true, Transport::Https));
-        assert!(!allowed("sys_resource_usage", true, Transport::Loopback));
+        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Read));
+        assert_eq!(class("sys_folder_size"), Some(CommandClass::Read));
+        assert!(allowed("sys_folder_size", true, Transport::Https));
+        assert!(allowed("sys_resource_usage", true, Transport::PlainRemote));
     }
 
     #[test]
@@ -581,7 +613,7 @@ mod tests {
     fn policy_sys_star_still_native() {
         // Raw `sys_*` stays desktop-only; the scoped command is a separate
         // Read candidate on the positive allowlist.
-        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Native));
+        assert_eq!(class("sys_resource_usage"), Some(CommandClass::Read));
         assert_eq!(class("sys_resource_snapshot"), Some(CommandClass::Read));
         assert!(allowed("sys_resource_snapshot", true, Transport::PlainRemote));
         assert!(!allowed("sys_resource_snapshot", false, Transport::PlainRemote));

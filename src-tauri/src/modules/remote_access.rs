@@ -404,6 +404,16 @@ impl SolidAccess {
                     .topic_value(topic)
                     .ok_or_else(|| AccessError::not_found("git topic unavailable"))
             }
+            _ if topic.starts_with("ai:turn:") => {
+                let stream = self.app.state::<StateStream>();
+                let label = scoped::relay_label(&self.app, scope).ok();
+                let value = label
+                    .as_deref()
+                    .and_then(|l| stream.topic_value_for(l, topic))
+                    .or_else(|| stream.topic_value(topic))
+                    .unwrap_or(serde_json::Value::Null);
+                Ok(value)
+            }
             _ => Err(scoped::invalid_topic(topic)),
         }
     }

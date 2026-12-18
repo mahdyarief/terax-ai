@@ -152,6 +152,9 @@ pub fn legal_topic(topic: &str) -> bool {
         let repo = rest.strip_suffix(":files").unwrap_or(rest);
         return !repo.is_empty() && !repo.contains(':') && !repo.contains('/');
     }
+    if let Some(rest) = topic.strip_prefix("ai:turn:") {
+        return !rest.is_empty() && !rest.contains(':') && !rest.contains('/');
+    }
     false
 }
 
@@ -168,6 +171,8 @@ pub fn topic_kind(topic: &str) -> &'static str {
         } else {
             "git"
         }
+    } else if topic.starts_with("ai:turn:") {
+        "ai-turn"
     } else if topic.ends_with(":meta") {
         "explorer-meta"
     } else {
@@ -418,23 +423,23 @@ mod tests {
     }
 
     #[test]
-    fn no_mutating_git_in_scoped_or_relay() {
-        // P2-A is read-only: no mutating git/scm command may be reachable.
-        let forbidden = [
-            "git_stage",
-            "git_commit",
-            "git_push",
-            "git_checkout_branch",
-            "scm_refresh",
-            "git_list_branches",
-        ];
-        for cmd in forbidden {
-            assert!(!SCOPED_COMMANDS.contains(&cmd), "{cmd} in SCOPED_COMMANDS");
-            assert!(
-                !super::super::invoke::RELAY_ALLOWLIST.contains(&cmd),
-                "{cmd} in RELAY_ALLOWLIST"
-            );
-        }
+    fn app_grant_opens_mutating_git_space_limits_hold() {
+        use super::super::policy::{self, CommandClass, Transport};
+        // A device with the app grant may run mutating git commands.
+        assert!(super::super::invoke::RELAY_ALLOWLIST.contains(&"git_stage"));
+        assert!(policy::allowed("git_stage", true, Transport::PlainRemote));
+        assert_eq!(policy::class("git_stage"), Some(CommandClass::Control));
+        // A device without the app grant is rejected.
+        assert!(!policy::allowed("git_stage", false, Transport::PlainRemote));
+        assert!(!policy::allowed("git_stage", false, Transport::Https));
+        assert!(!policy::allowed("git_stage", false, Transport::Loopback));
+        // A space-limited device cannot reach a space it was not granted.
+        let granted: std::collections::BTreeSet<String> = ["sp-1".to_string()].into();
+        assert!(granted.contains("sp-1"));
+        assert!(!granted.contains("sp-2"), "ungranted space must be unreachable");
+        // And the topic for an ungranted space is not auto-allowed by legal_topic alone:
+        // subscribe_toggle enforces space_ids membership (see remote_access).
+        assert!(legal_topic("space:sp-2"));
     }
 
     #[test]

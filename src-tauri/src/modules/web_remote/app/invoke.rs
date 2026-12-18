@@ -20,88 +20,213 @@ use crate::modules::web_remote::devices::Caller;
 /// — `pty_stream_open`, `pty_view_drop`, raw generic relay forwarding — is
 /// denied by default.
 pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
-    "host_detached",
-    "host_status",
-    "pty_diagnostics",
-    "pty_has_foreground_job",
-    "pty_has_foreground_process",
-    "pty_instance_id",
-    "pty_list_shells",
-    "pty_session_shell",
-    "pty_shell_name",
-    "spaces_load",
-    "spaces_rev",
-    // Full /app/ (parity with the React app, owner decision 2026-12-17):
-    // Settings, the palette, explorer writes and the editor. Each still
-    // needs the app grant and passes `policy::allowed` first.
-    // Settings.
-    "settings_update",
-    "settings_edit_endpoint",
-    "settings_reset",
-    "settings_set_lsp_activation",
-    "settings_assistant_library",
-    "themes_custom_save",
-    "themes_custom_delete",
-    "lsp_detect",
-    "fs_stat",
-    "lm_ping",
-    "secrets_set",
-    "secrets_delete",
-    "secrets_has",
-    "remote_devices_list",
-    "remote_access_status",
-    "remote_audit_log",
-    "remote_pairing_start",
-    // Command palette.
-    "palette_query",
-    "palette_record_use",
-    "palette_record_recent_file",
-    // Explorer actions.
-    "explorer_create",
-    "explorer_delete",
-    "explorer_move",
-    "explorer_rename",
-    "explorer_copy",
-    "explorer_paste",
-    "explorer_plan_move",
-    "explorer_clipboard_set",
-    "explorer_relative_path",
-    "explorer_extract_zip",
-    "fs_search",
-    // Editor and Markdown.
-    "fs_read_file",
-    "fs_download_grant",
-    "fs_read_binary",
-    "fs_read_bytes",
-    "fs_read_head",
-    "fs_read_editor_file",
-    "fs_publish_html",
-    "fs_drop_html",
-    "fs_save_editor_file",
-    "fs_save_file_as",
-    "lsp_probe",
+    "agent_acknowledge",
+    "agent_command_available",
+    "agent_decision_respond",
+    "agent_decisions_ready",
+    "agent_disable_hooks",
+    "agent_enable_hooks",
+    "agent_focus",
+    "agent_hooks_apply",
+    "agent_hooks_plan",
+    "agent_hooks_status",
+    "agent_review_decide",
+    "ai_approval_decision",
+    "ai_cancel_turn",
+    "ai_glob",
+    "ai_grep",
+    "ai_http_ack",
+    "ai_http_cancel",
+    "ai_pending_plan",
+    "ai_plan_decision",
+    "ai_profiles_load",
+    "ai_profiles_save",
+    "ai_read_dir",
+    "ai_read_file",
+    "ai_session_delete",
+    "ai_session_delete_conversation",
+    "ai_session_finish_migration",
+    "ai_session_list",
+    "ai_session_load_conversation",
+    "ai_session_prune_backup",
+    "ai_session_rename",
+    "ai_session_set_active",
+    "ai_snippets_load",
+    "ai_snippets_save",
+    "ai_start_turn",
+    "ai_todos_load",
+    "ai_todos_save",
     "asset_grant",
     "asset_revoke",
+    "control_frontend_ready",
+    "control_respond",
+    "explorer_clipboard_set",
+    "explorer_copy",
+    "explorer_create",
+    "explorer_delete",
+    "explorer_extract_zip",
+    "explorer_move",
+    "explorer_paste",
+    "explorer_plan_move",
+    "explorer_relative_path",
+    "explorer_rename",
+    "fs_canonicalize",
+    "fs_copy",
+    "fs_create_dir",
+    "fs_create_file",
+    "fs_delete",
+    "fs_delete_batch",
+    "fs_drop_html",
+    "fs_glob",
+    "fs_grep",
+    "fs_grep_interactive",
+    "fs_list_files",
+    "fs_move",
+    "fs_publish_html",
+    "fs_read_binary",
+    "fs_read_dir",
+    "fs_read_file",
+    "fs_read_head",
+    "fs_read_project_memory",
+    "fs_rename",
+    "fs_search",
+    "fs_stat",
+    "fs_upload_file",
+    "fs_warm_index",
+    "fs_watch_add",
+    "fs_watch_remove",
+    "fs_write_file",
+    "get_launch_dir",
+    "get_launch_files",
+    "git_apply_hunks",
+    "git_branch_create",
+    "git_branch_rename",
+    "git_checkout_branch",
+    "git_checkpoint_create",
+    "git_checkpoint_list",
+    "git_checkpoint_prune",
+    "git_checkpoint_restore",
+    "git_commit",
+    "git_commit_file_diff",
+    "git_commit_files",
+    "git_diff",
+    "git_diff_content",
+    "git_diff_file",
+    "git_diff_summary",
+    "git_discard",
+    "git_fetch",
+    "git_history_page",
+    "git_history_remote_web",
+    "git_list_branches",
+    "git_log",
+    "git_merge_base",
+    "git_panel_snapshot",
+    "git_pull_ff_only",
+    "git_push",
+    "git_remote_url",
+    "git_resolve_repo",
+    "git_show_commit",
+    "git_stage",
+    "git_status",
+    "git_unstage",
+    "git_unwatch",
+    "git_upstream_info",
+    "git_watch",
+    "git_worktree_add",
+    "git_worktree_list",
+    "git_worktree_prune",
+    "git_worktree_remove",
+    "history_commands",
+    "history_list",
+    "history_record",
+    "history_suggest",
+    "list_subdirs",
     "live_server_list",
     "live_server_start",
     "live_server_stop",
-    "fs_watch_add",
-    "fs_watch_remove",
-    "fs_read_dir",
-    "fs_canonicalize",
-    // Agents launcher: the PATH hint and the agent's notification hooks.
-    "agent_command_available",
-    "agent_enable_hooks",
-    // Git graph: read-only, plus the watch that refreshes it.
-    "git_resolve_repo",
-    "git_history_page",
-    "git_history_remote_web",
-    "git_commit_files",
-    "git_commit_file_diff",
-    "git_diff_content",
-    "git_show_commit",
-    "git_watch",
-    "git_unwatch",
+    "lm_ping",
+    "lsp_detect",
+    "lsp_host_pid",
+    "lsp_kill",
+    "lsp_resolve_root",
+    "lsp_send",
+    "palette_migrate_legacy",
+    "palette_query",
+    "palette_record_recent_file",
+    "palette_record_use",
+    "pty_attach",
+    "pty_detach",
+    "pty_diagnostics",
+    "pty_has_foreground_job",
+    "pty_has_foreground_process",
+    "pty_list_shells",
+    "pty_open",
+    "pty_open_view",
+    "pty_paste_image",
+    "pty_reconcile",
+    "pty_resize",
+    "pty_session_shell",
+    "pty_set_colors",
+    "pty_set_presentation",
+    "pty_shell_name",
+    "pty_stop",
+    "pty_stream_open",
+    "remote_access_status",
+    "remote_browse_dirs",
+    "remote_connect",
+    "remote_devices_list",
+    "remote_disconnect",
+    "remote_home",
+    "remote_log",
+    "remote_pairing_start",
+    "remote_ssh_hosts",
+    "remote_state",
+    "scm_get_target",
+    "scm_open",
+    "scm_plan_context",
+    "scm_refresh",
+    "scm_set_target",
+    "secrets_delete",
+    "secrets_set",
+    "settings_reset",
+    "settings_set_lsp_activation",
+    "settings_update",
+    "shell_bg_kill",
+    "shell_bg_list",
+    "shell_bg_logs",
+    "shell_bg_spawn",
+    "shell_run_command",
+    "shell_session_close",
+    "shell_session_open",
+    "shell_session_run",
+    "sys_folder_size",
+    "sys_resource_usage",
+    "task_project_config",
+    "task_worktree_archive",
+    "task_worktree_create",
+    "task_worktree_disk_usage",
+    "task_worktree_list",
+    "task_worktree_prepare_archive",
+    "task_worktree_restore",
+    "themes_custom_delete",
+    "themes_custom_get",
+    "themes_custom_save",
+    "updater_check_now",
+    "updater_dismiss",
+    "updater_download_and_install",
+    "workspace_authorize",
+    "workspace_boot",
+    "workspace_close",
+    "workspace_close_plan",
+    "workspace_current_dir",
+    "workspace_flush",
+    "workspace_pane",
+    "workspace_switch_environment",
+    "wsl_default_distro",
+    "wsl_home",
+    "wsl_list_distros",
+    "fs_save_editor_file",
+    "fs_save_file_as",
 ];
 
 const MAX_READ_BYTES: usize = 64 * 1024;
@@ -575,6 +700,85 @@ mod tests {
                 }
             })
         }
+    }
+
+    #[test]
+    fn every_web_command_is_relayed_or_excepted() {
+        use std::path::PathBuf;
+        let bindings = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("web")
+            .join("src")
+            .join("core")
+            .join("bindings.ts");
+        let text = std::fs::read_to_string(&bindings).expect("bindings.ts readable");
+        // Extract invoked command names: __TAURI_INVOKE("name", ...)
+        let mut cmds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            // find quoted command after __TAURI_INVOKE
+            if let Some(idx) = line.find("__TAURI_INVOKE") {
+                let rest = &line[idx..];
+                // find first quote
+                if let Some(q1) = rest.find('"') {
+                    let after = &rest[q1 + 1..];
+                    if let Some(q2) = after.find('"') {
+                        let name = &after[..q2];
+                        if name.chars().all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
+                            && !name.is_empty()
+                        {
+                            cmds.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!cmds.is_empty(), "no commands extracted");
+        // Closed (Native / secrets_get) exceptions with reasons.
+        let exceptions: std::collections::BTreeSet<&str> = [
+            "pty_native_tick",
+            "pty_native_intent",
+            "pty_native_input",
+            "open_settings_window",
+            "open_space_window",
+            "focus_space_window",
+            "window_backdrop_kind",
+            "window_set_backdrop",
+            "window_presentation_state",
+            "fs_save_export",
+            "fs_clipboard_paths",
+            "workspace_pick_folder",
+            "remote_access_start",
+            "remote_access_stop",
+            "remote_device_update",
+            "remote_device_revoke",
+            "remote_devices_inventory",
+            "remote_device_set_spaces",
+            "remote_report_ports",
+            "remote_relay_push",
+            "secrets_get",
+            "secrets_get_all",
+        ]
+        .into_iter()
+        .collect();
+        let scoped: std::collections::BTreeSet<&str> =
+            super::super::scoped::SCOPED_COMMANDS.iter().copied().collect();
+        let relay: std::collections::BTreeSet<&str> =
+            RELAY_ALLOWLIST.iter().copied().collect();
+        let mut missing = Vec::new();
+        for cmd in &cmds {
+            if exceptions.contains(cmd.as_str()) {
+                continue;
+            }
+            if relay.contains(cmd.as_str()) || scoped.contains(cmd.as_str()) {
+                continue;
+            }
+            missing.push(cmd.clone());
+        }
+        assert!(
+            missing.is_empty(),
+            "web commands not relayed/excepted: {}",
+            missing.join(", ")
+        );
     }
 
     #[test]

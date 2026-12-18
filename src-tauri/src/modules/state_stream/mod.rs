@@ -128,6 +128,12 @@ impl StateStream {
         self.hub.value(topic)
     }
 
+    /// Current retained value for a topic that may be private to `label`
+    /// (e.g. `ai:turn:*`), falling back to the global topic value.
+    pub(crate) fn topic_value_for(&self, label: &str, topic: &str) -> Option<serde_json::Value> {
+        self.hub.value_for(label, topic).or_else(|| self.hub.value(topic))
+    }
+
     #[cfg(test)]
     pub(crate) fn test_hub(&self) -> &StateHub {
         &self.hub
