@@ -191,7 +191,7 @@ impl SolidAccess {
         tab_id: u32,
         blocks: bool,
     ) {
-        self.open_vacant_leaves(workspace, space_id, tab_id, blocks, None, None);
+        self.open_vacant_leaves(workspace, space_id, tab_id, blocks, None, None, None);
     }
 
     /// Opens every new pane of `tab_id` at 80x24 and, for an agent group,
@@ -204,10 +204,12 @@ impl SolidAccess {
         blocks: bool,
         command: Option<String>,
         shell: Option<String>,
+        cwd_override: Option<String>,
     ) {
         let app = self.app.clone();
         let space_id = space_id.to_string();
-        let (cwd, env) = workspace.space_root_env(&space_id).unwrap_or_default();
+        let (space_cwd, env) = workspace.space_root_env(&space_id).unwrap_or_default();
+        let cwd = cwd_override.or(space_cwd);
         tauri::async_runtime::spawn(async move {
             let Some(window) = app.get_webview_window("main") else {
                 return;
@@ -937,6 +939,7 @@ impl SolidAccess {
                 if listed.get("kind").and_then(|v| v.as_str()) == Some("terminal") {
                     let shell = listed.get("shell").and_then(|v| v.as_str()).map(str::to_string);
                     let blocks = listed.get("blocks").and_then(|v| v.as_bool()) == Some(true);
+                    let cwd = listed.get("cwd").and_then(|v| v.as_str()).map(str::to_string);
                     self.open_vacant_leaves(
                         &self.workspace_service(),
                         &owned_space,
@@ -944,6 +947,7 @@ impl SolidAccess {
                         blocks,
                         None,
                         shell,
+                        cwd,
                     );
                 }
                 {
@@ -1081,10 +1085,32 @@ impl SolidAccess {
                     .get("activate")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
+                let terminal_info = match &tab {
+                    terax_state::workspace::OpenTab::Terminal {
+                        cwd,
+                        blocks,
+                        shell,
+                        ..
+                    } => Some((cwd.clone(), *blocks, shell.clone())),
+                    _ => None,
+                };
                 let tab = self.remote_tab(scope, space_id, tab)?;
                 let id = self
                     .workspace_service()
                     .remote_open_scoped_tab(&self.app, space_id, tab, activate, &stamp)?;
+                if let Some(tab_id) = id {
+                    if let Some((cwd, blocks, shell)) = &terminal_info {
+                        self.open_vacant_leaves(
+                            &self.workspace_service(),
+                            space_id,
+                            tab_id,
+                            *blocks,
+                            None,
+                            shell.clone(),
+                            cwd.clone(),
+                        );
+                    }
+                }
                 if let (true, Some(tab_id)) = (activate, id) {
                     let tokens = self.scoped_doc_tokens(scope)?;
                     let mut docs = self.documents.lock().unwrap();
@@ -1151,9 +1177,10 @@ impl SolidAccess {
     }
 
     /// The tabs `/app/` may open from its `+` menu: an editor, Markdown or
-    /// Git graph inside the space's own folder, or a preview URL the browser
-    /// loads itself. Terminals and agent groups come through the tab feed,
-    /// which starts their shells on the host.
+    /// Git graph inside the space's own folder, a terminal whose shell is
+    /// started on the host in the tab's `cwd` (confined under the space),
+    /// or a preview URL the browser loads itself. Agent groups come through
+    /// the tab feed, which starts their shells on the host.
     fn remote_tab(
         &self,
         scope: &AccessScope,
@@ -2196,7 +2223,7 @@ impl AccessProvider for SolidAccess {
             Some(shell.to_string()),
             &stamp,
         )?;
-        self.open_vacant_leaves(&workspace, space_id, tab_id, false, None, Some(shell.to_string()));
+        self.open_vacant_leaves(&workspace, space_id, tab_id, false, None, Some(shell.to_string()), None);
         Ok(tab_id)
     }
 
@@ -2222,7 +2249,7 @@ impl AccessProvider for SolidAccess {
         let workspace = self.app.state::<WorkspaceService>();
         let tab_id = workspace
             .remote_open_agent_group(&self.app, scope, space_id, title, instances, &stamp)?;
-        self.open_vacant_leaves(&workspace, space_id, tab_id, false, Some(command), None);
+        self.open_vacant_leaves(&workspace, space_id, tab_id, false, Some(command), None, None);
         Ok(tab_id)
     }
 
