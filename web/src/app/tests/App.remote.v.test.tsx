@@ -56,7 +56,7 @@ vi.mock("@/core/commands", () => ({
   useWorkspaceStamp: vi.fn(() => () => null),
 }));
 vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
+  commands: { settingsKeyMasks: vi.fn(async () => [true]) },
 }));
 vi.mock("@/web/remoteApi", () => ({
   scmOpenScoped: vi.fn(async () => null),
@@ -75,6 +75,9 @@ beforeEach(() => {
     }
     if (name === "space:a") {
       return { value: { activeTabId: 1, tabMru: [1], tabs: [] } };
+    }
+    if (name === "settings") {
+      return { value: { customEndpoints: [{ baseURL: "http://x", modelId: "m" }] } };
     }
     return {};
   }) as never);
@@ -121,12 +124,9 @@ it("remote /app/ remove space server rejection shows toast", async () => {
 it("remote /app/ toggles AI panel", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
+  expect(view.queryByLabelText("Close AI panel")).toBeNull();
   const btn = view.getByTitle("Open AI agent");
   fireEvent.click(btn);
-  await vi.waitFor(() =>
-    expect(view.container.querySelector("[data-ai-panel]" ) ?? view.container).toBeTruthy(),
-  );
-  // panel should be open: look for an element indicating AI panel
-  expect(view.container).toBeTruthy();
+  await vi.waitFor(() => expect(view.getByLabelText("Close AI panel")).toBeTruthy());
   view.unmount();
 });
