@@ -717,12 +717,10 @@ describe("stage 4 QA fixes (B4)", () => {
     );
   });
 
-  it("remote never calls sys_resource_usage / sys_folder_size from the status pill", () => {
+  it("resource popout uses the host probes in /app/ like React", () => {
     const pill = read("web/src/features/statusbar/ResourceUsagePill.tsx");
-    expect(pill).toContain("isRemoteWorkspace()");
-    expect(pill.indexOf("commands.sysResourceUsage()")).toBeGreaterThan(
-      pill.indexOf("isRemoteWorkspace()\n          ? Promise.resolve(null)"),
-    );
+    expect(pill).toContain("commands.sysResourceUsage()");
+    expect(pill).toContain("sysFolderSize(path)");
   });
 
   it("Monitor renders the unassigned message exactly once with one Retry", () => {
