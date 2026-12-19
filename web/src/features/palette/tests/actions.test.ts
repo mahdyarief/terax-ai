@@ -73,3 +73,33 @@ it("routes catalogue and workspace rows to their shell actions and keeps context
     expect(action).toHaveBeenCalledOnce();
   expect(ctx.switchSpace).toHaveBeenCalledExactlyOnceWith("b");
 });
+
+it("separates openFolder and openFolderAsSpace", () => {
+  const openFolder = vi.fn();
+  const openFolderAsSpace = vi.fn();
+  const ctx: Parameters<typeof paletteActions>[0] = {
+    handlers: {},
+    shortcut: () => "",
+    openShortcuts: vi.fn(),
+    openGit: vi.fn(),
+    newSpace: vi.fn(),
+    switchSpace: vi.fn(),
+    switchTab: vi.fn(),
+    spaces: [],
+    tabs: [],
+    root: "/",
+    searchable: false,
+    openFolder,
+    openFolderAsSpace,
+  };
+  const rows = paletteActions(ctx);
+  const find = (id: string) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r) throw new Error(id);
+    return r;
+  };
+  find("workspace.openFolder").run();
+  find("spaces.openFolderAsSpace").run();
+  expect(openFolder).toHaveBeenCalledOnce();
+  expect(openFolderAsSpace).toHaveBeenCalledOnce();
+});

@@ -49,6 +49,7 @@ import {
 import { createExplorerDrag, type ExplorerPathDropTarget } from "./drag";
 import { ExplorerSearch } from "./ExplorerSearch";
 import { InlineName } from "./InlineName";
+import { FileRowHoverCard } from "./FileRowHoverCard";
 import {
   type Edit,
   equalTreeRows,
@@ -1099,7 +1100,7 @@ function Explorer(props: Props & { scope: Scope }) {
     return (
       <Show
         when={editing()}
-        fallback={
+        fallback={(() => { const btn = (
           <button
             type="button"
             role="treeitem"
@@ -1154,7 +1155,17 @@ function Explorer(props: Props & { scope: Scope }) {
               {name()}
             </span>
           </button>
-        }
+        ); return directory() || row.kind !== "entry" ? btn : (
+          <FileRowHoverCard
+            path={row.path}
+            name={name()}
+            gitStatusCode={node(row.path)?.gitStatus ?? null}
+            gitignored={row.gitignored}
+            onOpenFile={props.onOpenFile}
+          >
+            {btn}
+          </FileRowHoverCard>
+        ); })()}
       >
         <div
           class="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"

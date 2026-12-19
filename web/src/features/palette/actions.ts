@@ -248,6 +248,7 @@ type Context = {
   openGit(): void;
   connectSsh?(): void;
   openFolder?(): void;
+  openFolderAsSpace?(): void;
   saveAs?(): void;
   launchAgents?(): void;
   switchSpace(id: string): void;
@@ -280,7 +281,7 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     "pane.splitDown": splitReason,
     "remote.connect": ctx.connectSsh ? undefined : "Unavailable here",
     "workspace.openFolder": ctx.openFolder ? undefined : "Unavailable here",
-    "spaces.openFolderAsSpace": ctx.openFolder ? undefined : "Unavailable here",
+    "spaces.openFolderAsSpace": ctx.openFolderAsSpace ? undefined : "Unavailable here",
   };
   const runShortcut = (id: ShortcutId) => () =>
     ctx.handlers[id]?.(new KeyboardEvent("keydown"));
@@ -296,7 +297,7 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     "git.graph": ctx.openGit,
     "remote.connect": ctx.connectSsh ?? (() => {}),
     "workspace.openFolder": ctx.openFolder ?? (() => {}),
-    "spaces.openFolderAsSpace": ctx.openFolder ?? (() => {}),
+    "spaces.openFolderAsSpace": ctx.openFolderAsSpace ?? (() => {}),
     "tab.newBlock": runShortcut("tab.newBlock"),
   };
   const actions: PaletteAction[] = catalogue.map((entry) => ({

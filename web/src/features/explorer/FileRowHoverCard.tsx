@@ -1,4 +1,25 @@
+import { HoverCard } from "@kobalte/core/hover-card";
+import { Show, type Element } from "solid-js";
+
 const ELLIPSIS = "\u2026";
+
+export type GitStatusCode = "M" | "A" | "D" | "U" | "R";
+
+const GIT_STATUS_LABEL: Record<GitStatusCode, string> = {
+  M: "Modified",
+  A: "Added",
+  D: "Deleted",
+  U: "Untracked",
+  R: "Renamed",
+};
+
+const GIT_TEXT: Record<GitStatusCode, string> = {
+  M: "text-amber-200/85",
+  A: "text-[#73C991]/90",
+  U: "text-[#73C991]/90",
+  R: "text-sky-300/85",
+  D: "text-rose-200/80",
+};
 
 export function truncateMiddle(value: string, maxChars: number): string {
   if (maxChars <= 0) return "";
@@ -12,18 +33,79 @@ export function truncateMiddle(value: string, maxChars: number): string {
     : `${value.slice(0, head)}${ELLIPSIS}`;
 }
 
-type GitStatusCode = "M" | "A" | "D" | "U" | "R";
-
-const GIT_STATUS_LABEL: Record<GitStatusCode, string> = {
-  M: "Modified",
-  A: "Added",
-  D: "Deleted",
-  U: "Untracked",
-  R: "Renamed",
-};
-
 export function gitStatusLabel(
   code: GitStatusCode | null | undefined,
 ): string | null {
   return code ? GIT_STATUS_LABEL[code] : null;
+}
+
+export function explorerGitTextClass(code: GitStatusCode): string {
+  return GIT_TEXT[code];
+}
+
+export type FileRowHoverCardProps = {
+  path: string;
+  name: string;
+  gitStatusCode?: GitStatusCode | null;
+  gitignored?: boolean;
+  onOpenFile: (path: string) => void;
+  children: Element;
+};
+
+const OPEN_DELAY_MS = 350;
+const CLOSE_DELAY_MS = 120;
+
+export function FileRowHoverCard(props: FileRowHoverCardProps) {
+  const status = () => gitStatusLabel(props.gitStatusCode ?? null);
+
+  return (
+    <HoverCard
+      placement="right"
+      gutter={8}
+      overflowPadding={8}
+      openDelay={OPEN_DELAY_MS}
+      closeDelay={CLOSE_DELAY_MS}
+    >
+      <HoverCard.Trigger as="span" style={{ display: "contents" }}>
+        {props.children}
+      </HoverCard.Trigger>
+      <HoverCard.Portal>
+        <HoverCard.Content class="w-72 max-w-[min(18rem,80vw)] rounded-lg border border-border bg-popover p-2.5 text-sm shadow-md">
+          <div class="flex min-w-0 flex-col gap-1">
+            <span class="truncate text-[13px] font-medium text-popover-foreground">
+              {props.name}
+            </span>
+            <span
+              class="truncate font-mono text-[11px] text-muted-foreground"
+              title={props.path}
+            >
+              {truncateMiddle(props.path, 44)}
+            </span>
+            <div class="flex items-center gap-2 pt-0.5 text-[11px]">
+              <Show when={status() && props.gitStatusCode}>
+                <span
+                  class={`inline-flex items-center gap-1 ${explorerGitTextClass(
+                    props.gitStatusCode as GitStatusCode,
+                  )}`}
+                >
+                  <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                  {status()}
+                </span>
+              </Show>
+              <Show when={props.gitignored}>
+                <span class="text-muted-foreground/70">Ignored</span>
+              </Show>
+              <button
+                type="button"
+                onClick={() => props.onOpenFile(props.path)}
+                class="ml-auto shrink-0 rounded-sm border border-border px-2 py-0.5 text-[11px] text-popover-foreground hover:bg-accent"
+              >
+                Open
+              </button>
+            </div>
+          </div>
+        </HoverCard.Content>
+      </HoverCard.Portal>
+    </HoverCard>
+  );
 }

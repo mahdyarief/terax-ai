@@ -787,7 +787,8 @@ export function App(props: {
       env: { kind: "ssh", host },
     });
   });
-  function pickFolderAsSpace() {
+
+  function openFolder() {
     if (remote) {
       const id = meta()?.id;
       const start = meta()?.root ?? root();
@@ -795,13 +796,10 @@ export function App(props: {
       void import("@/features/web-remote/folderPickerStore")
         .then((m) => m.pickRemoteFolder(id, start))
         .then((picked) => {
-          if (picked)
-            act({
-              kind: "createSpace",
-              name: pathBasename(picked, IS_WINDOWS) || "Space",
-              root: picked,
-              env: { kind: "local" },
-            });
+          if (!picked) return;
+          const tab = active();
+          if (tab?.kind === "terminal" && activeTerminalCwd(tab) === picked) return;
+          open({ kind: "terminal", cwd: picked, blocks: false, private: false });
         })
         .catch(reportError);
       return;
@@ -809,13 +807,43 @@ export function App(props: {
     void import("@/features/web-remote/nativeAdmin")
       .then((m) => m.workspacePickFolder(root() ?? null))
       .then((picked) => {
-        if (picked)
+        if (!picked) return;
+        const tab = active();
+        if (tab?.kind === "terminal" && activeTerminalCwd(tab) === picked) return;
+        open({ kind: "terminal", cwd: picked, blocks: false, private: false });
+      })
+      .catch(reportError);
+  }
+
+  function openFolderAsSpace() {
+    if (remote) {
+      const id = meta()?.id;
+      const start = meta()?.root ?? root();
+      if (!id || !start) return;
+      void import("@/features/web-remote/folderPickerStore")
+        .then((m) => m.pickRemoteFolder(id, start))
+        .then((picked) => {
+          if (!picked) return;
           act({
             kind: "createSpace",
             name: pathBasename(picked, IS_WINDOWS) || "Space",
             root: picked,
             env: { kind: "local" },
           });
+        })
+        .catch(reportError);
+      return;
+    }
+    void import("@/features/web-remote/nativeAdmin")
+      .then((m) => m.workspacePickFolder(root() ?? null))
+      .then((picked) => {
+        if (!picked) return;
+        act({
+          kind: "createSpace",
+          name: pathBasename(picked, IS_WINDOWS) || "Space",
+          root: picked,
+          env: { kind: "local" },
+        });
       })
       .catch(reportError);
   }
@@ -1389,24 +1417,10 @@ export function App(props: {
                 }}
                 onPickFolder={
                   !remote
-                    ? pickFolderAsSpace
+                    ? openFolder
                     : () => {
                         setDrawer(false);
-                        const id = meta()?.id;
-                        const start = meta()?.root;
-                        if (!id || !start) return;
-                        void import("@/features/web-remote/folderPickerStore")
-                          .then((m) => m.pickRemoteFolder(id, start))
-                          .then((picked) => {
-                            if (picked)
-                              act({
-                                kind: "createSpace",
-                                name: pathBasename(picked, false) || "Space",
-                                root: picked,
-                                env: { kind: "local" },
-                              });
-                          })
-                          .catch(reportError);
+                        openFolder();
                       }
                 }
                 onRevealInTerminal={openTerminal}
@@ -2050,7 +2064,8 @@ export function App(props: {
               openShortcuts={() => settings("shortcuts")}
               openGit={() => void openGitHistory().catch(reportError)}
               connectSsh={openSshPicker}
-              openFolder={pickFolderAsSpace}
+              openFolder={openFolder}
+              openFolderAsSpace={openFolderAsSpace}
               newSpace={() => {
                 const env = environment();
                 if (!env) return;
