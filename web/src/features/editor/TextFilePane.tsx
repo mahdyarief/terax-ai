@@ -429,9 +429,10 @@ export function TextFilePane(props: TextFileProps) {
       <Show when={isMarkdownPath(path())}>
         <div class="flex items-center">
           <MarkdownViewToggle
-            mode="raw"
+            mode={split() ? "split" : "raw"}
+            split
             onChange={(mode) => {
-              if (mode === "rendered")
+              if (mode === "rendered") {
                 void commands
                   .workspaceCommand({
                     kind: "setMarkdownView",
@@ -439,20 +440,12 @@ export function TextFilePane(props: TextFileProps) {
                     rendered: true,
                   })
                   .catch(reportError);
+                return;
+              }
+              setSplit(mode === "split");
+              if (mode === "split") syncFromEditor();
             }}
           />
-          <button
-            type="button"
-            aria-label="Toggle split preview"
-            aria-pressed={split() ? "true" : "false"}
-            class="rounded px-2 py-1 text-[11px] hover:bg-accent"
-            onClick={() => {
-              setSplit((s) => !s);
-              syncFromEditor();
-            }}
-          >
-            Split
-                    </button>
         </div>
       </Show>
       <Show when={/\.html?$/i.test(path())}>

@@ -3,8 +3,10 @@ import type { WorkspaceEnv } from "@/core/commands";
 import { createAssetGrant } from "@/core/assetGrant";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
-import { createEffect, createMemo, Show } from "solid-js";
-import { type MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
+import { OnThisPage } from "./OnThisPage";
+import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { type MarkdownViewMode as MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { parseMarkdownForPreview, parseMarkdown } from "./markdownContent";
 import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
 import {
@@ -50,6 +52,32 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     () => props.visible,
     workspace,
   );
+  const [outlineHidden, setOutlineHidden] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem("terax-outline-hidden") === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const hideOutline = () => {
+    setOutlineHidden(true);
+    try {
+      localStorage.setItem("terax-outline-hidden", "1");
+    } catch {
+      /* ignore */
+    }
+  };
+  const showOutline = () => {
+    setOutlineHidden(false);
+    try {
+      localStorage.removeItem("terax-outline-hidden");
+    } catch {
+      /* ignore */
+    }
+  };
+
   const content = createMemo(() => {
     // Live buffer wins: rendered/split preview the current editor text even
     // when it is dirty and has not been saved to disk yet.
@@ -57,6 +85,11 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
       return props.source;
     const current = status();
     return current.kind === "ready" ? current.content : null;
+  });
+  const headings = createMemo<TocHeading[]>(() => {
+    const text = content();
+    if (text === null) return [];
+    return parseHeadings(splitFrontmatter(text).body);
   });
   const frontmatter = createMemo(() => {
     const text = content();
@@ -167,13 +200,14 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         mode="rendered"
         onChange={(mode) => props.onSetView(mode)}
       />
-      <div
-        ref={scroll}
-        onScroll={() => {
-          scrollTop = scroll.scrollTop;
-        }}
-        class="flex-1 overflow-auto"
-      >
+      <div class="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={scroll}
+          onScroll={() => {
+            scrollTop = scroll.scrollTop;
+          }}
+          class="flex-1 overflow-auto"
+        >
         <div class="px-8 py-6">
           <Show when={documentMessage(status())}>
             {(message) => (
@@ -213,10 +247,34 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
           </Show>
           <div
             ref={body}
-            class="select-text space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+                        class="select-text space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
           />
         </div>
+        </div>
+        <Show when={!outlineHidden() && headings().length > 0}>
+          <aside class="w-52 shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3">
+            <OnThisPage
+              headings={headings()}
+              onNavigate={(h) => {
+                const el = document.getElementById(h.id);
+                el?.scrollIntoView({ block: "start" });
+              }}
+              onHide={hideOutline}
+            />
+          </aside>
+        </Show>
       </div>
+      <Show when={outlineHidden() && headings().length > 0}>
+        <div class="absolute right-3 top-3 z-10">
+          <button
+            type="button"
+            onClick={showOutline}
+            class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+          >
+            Outline
+          </button>
+        </div>
+      </Show>
     </div>
   );
 }
