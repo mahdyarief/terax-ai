@@ -81,10 +81,10 @@ function serialize(table: HTMLTableElement, format: Format) {
     .join("\n");
 }
 
-function exportTable(table: HTMLTableElement) {
+export function exportTable(table: HTMLTableElement) {
   const copy = table.cloneNode(true) as HTMLTableElement;
   for (const image of copy.querySelectorAll("img")) image.removeAttribute("src");
-  for (const control of copy.querySelectorAll("[hidden], .markdown-table-action")) control.remove();
+  for (const control of copy.querySelectorAll("[hidden], .markdown-table-action, .markdown-image-download")) control.remove();
   return copy;
 }
 

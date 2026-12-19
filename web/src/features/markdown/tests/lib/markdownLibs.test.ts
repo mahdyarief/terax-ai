@@ -4,6 +4,7 @@ import { escapeLooseDollars, mathSyntaxOf } from "@/features/markdown/lib/math";
 import { buildAnchors, lineForOffset, offsetForLine } from "@/features/markdown/lib/sourceMap";
 import { findMatches, stepMatch } from "@/features/markdown/lib/findInPreview";
 import { exportFileName, nextFreeName } from "@/features/markdown/lib/tableExport";
+import { exportTable } from "@/features/markdown/markdownTable";
 import { collectHeadingLines } from "@/features/markdown/lib/splitDocument";
 import type { HastNode } from "@/features/markdown/lib/assetPath";
 
@@ -69,5 +70,31 @@ describe("splitDocument headings", () => {
     };
     const headings = collectHeadingLines(tree, "# Hello\ntext\n");
     expect(headings).toEqual([{ level: 1, text: "Hello", line: 1 }]);
+  });
+});
+
+
+describe("exportTable", () => {
+  it("drops hidden controls, table actions and image download buttons", () => {
+    const table = document.createElement("table");
+    const hidden = document.createElement("span");
+    hidden.setAttribute("hidden", "");
+    table.append(hidden);
+    const action = document.createElement("button");
+    action.className = "markdown-table-action";
+    table.append(action);
+    const imageDownload = document.createElement("button");
+    imageDownload.className = "markdown-image-download";
+    table.append(imageDownload);
+    const cell = document.createElement("td");
+    cell.textContent = "x";
+    const row = document.createElement("tr");
+    row.append(cell);
+    table.append(row);
+    const exported = exportTable(table);
+    expect(exported.querySelector("[hidden]")).toBeNull();
+    expect(exported.querySelector(".markdown-table-action")).toBeNull();
+    expect(exported.querySelector(".markdown-image-download")).toBeNull();
+    expect(exported.textContent).toContain("x");
   });
 });
