@@ -1190,7 +1190,10 @@ function Explorer(props: Props & { scope: Scope }) {
               if (!explorer.isCurrent(explorer.id() ?? "")) return;
               if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s): ${result.failed.join(", ")}`);
               refresh();
-            } catch (e) { reportError(e); }
+            } catch (e) {
+              if ((e as { name?: string })?.name === "AbortError") return;
+              reportError(e);
+            }
           }}
         />
         <Show when={props.onPickFolder}>
@@ -1307,7 +1310,10 @@ function Explorer(props: Props & { scope: Scope }) {
             if (!explorer.isCurrent(explorer.id() ?? "")) return;
             if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s)`);
             refresh();
-          } catch (err) { reportError(err); }
+          } catch (err) {
+            if ((err as { name?: string })?.name === "AbortError") return;
+            reportError(err);
+          }
         }}
         onContextMenu={onContextMenu}
       >

@@ -100,6 +100,7 @@ import type {
   RemoteAccessBridge,
   RemoteAccessInfo,
 } from "@/features/web-remote/RemoteAccessPill";
+import { TransferToast } from "@/features/web-remote/transfers/TransferToast";
 import { loadAgentLauncher, TabBar } from "@/features/tabs";
 import type { createTerminalFeature } from "@/features/terminal";
 import {
@@ -232,24 +233,76 @@ export function App(props: {
     app: false,
   };
   let transferAbort: AbortController | null = null;
+  const [transferState, setTransferState] = createSignal<{
+    name: string;
+    done: number;
+    total: number;
+    startedAt: number;
+    status: "uploading" | "copying" | "done" | "error" | "cancelled";
+    message?: string;
+  } | null>(null);
+  const [transferNow, setTransferNow] = createSignal(Date.now());
+  createEffect(() => {
+    const t = transferState();
+    if (!t || (t.status !== "uploading" && t.status !== "copying")) return;
+    const id = setInterval(() => setTransferNow(Date.now()), 500);
+    onCleanup(() => clearInterval(id));
+  });
   const transferBridge = remote
     ? {
         async upload(files: File[], destDir: string) {
           if (transferAbort) throw new Error("A transfer is already running");
           const controller = new AbortController();
           transferAbort = controller;
+          const { planFromFiles } = await import(
+            "@/features/web-remote/transfers/uploadPlan"
+          );
+          const plan = planFromFiles(files);
+          const firstName = plan.files[0]?.path.split("/").pop();
+          const name =
+            plan.files.length === 1
+              ? firstName || plan.files[0].path
+              : plan.files.length > 1
+                ? `${plan.files.length} files`
+                : plan.dirs[0]?.split("/").pop() || "folder";
+          const total = plan.files.reduce((sum, file) => sum + file.size, 0);
+          const startedAt = Date.now();
+          setTransferNow(startedAt);
+          setTransferState({ name, done: 0, total, startedAt, status: "uploading" });
           try {
             const { runUpload } = await import(
               "@/features/web-remote/transfers/upload"
             );
-            const { planFromFiles } = await import(
-              "@/features/web-remote/transfers/uploadPlan"
-            );
-            await runUpload(planFromFiles(files), destDir, {
+            await runUpload(plan, destDir, {
               workspace: environment(),
               signal: controller.signal,
+              onProgress: ({ done, total: t }) =>
+                setTransferState((current) =>
+                  current ? { ...current, done, total: t } : current,
+                ),
             });
+            setTransferState((current) =>
+              current
+                ? { ...current, done: total, status: "done", message: `In ${destDir}` }
+                : current,
+            );
             return { failed: [] as string[] };
+          } catch (error) {
+            const aborted =
+              (error as { name?: string })?.name === "AbortError" ||
+              controller.signal.aborted;
+            setTransferState((current) =>
+              current
+                ? {
+                    ...current,
+                    status: aborted ? "cancelled" : "error",
+                    message: aborted
+                      ? "Nothing was written to the folder."
+                      : String((error as Error)?.message ?? error),
+                  }
+                : current,
+            );
+            throw error;
           } finally {
             if (transferAbort === controller) transferAbort = null;
           }
@@ -1830,6 +1883,21 @@ export function App(props: {
         </AiMiniWindow>
       </Show>
       <TabSwitcherHud view={space()} controller={switcher} />
+      <Show when={remote && transferState()}>
+        {(t) => (
+          <TransferToast
+            name={t().name}
+            done={t().done}
+            total={t().total}
+            startedAt={t().startedAt}
+            now={transferNow()}
+            status={t().status}
+            message={t().message}
+            onCancel={() => transferAbort?.abort()}
+            onDismiss={() => setTransferState(null)}
+          />
+        )}
+      </Show>
       <Show when={workspaceAvailable ? palette() : null}>
         {(mode) => (
           <Loading>

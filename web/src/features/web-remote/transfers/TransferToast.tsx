@@ -1,71 +1,118 @@
-import { createSignal, For, Show } from "solid-js";
+import { Show } from "solid-js";
+import { Button } from "@/ui/button";
+import { formatTransfer } from "./format";
+
+export type TransferStatus =
+  | "uploading"
+  | "copying"
+  | "done"
+  | "error"
+  | "cancelled";
 
 export type TransferState = {
-  id: string;
-  label: string;
-  kind: "upload" | "download";
-  status: "active" | "done" | "error";
+  name: string;
+  done: number;
+  total: number;
+  startedAt: number;
+  status: TransferStatus;
   message?: string;
 };
 
-/**
- * Small transfer toasts. Session-scoped: state lives only in this signal.
- */
-export function TransferToasts(props: {
-  items: () => TransferState[];
-  onCancel?: (id: string) => void;
+/** One transfer's progress: name, bytes, speed, time left, and Cancel. */
+export function TransferToast(props: {
+  name: string;
+  done: number;
+  total: number;
+  startedAt: number;
+  now: number;
+  status: TransferStatus;
+  message?: string;
+  onCancel: () => void;
+  onDismiss: () => void;
 }) {
-  const [dismissed, setDismissed] = createSignal<Set<string>>(new Set());
+  const running = () =>
+    props.status === "uploading" || props.status === "copying";
+  const percent = () =>
+    props.total > 0
+      ? Math.min(100, Math.round((props.done / props.total) * 100))
+      : 0;
+  const detail = () =>
+    props.status === "copying"
+      ? `${formatTransfer({
+          done: props.done,
+          total: props.total,
+          startedAt: props.startedAt,
+          now: props.now,
+        })} · Copying to the server…`
+      : formatTransfer({
+          done: props.done,
+          total: props.total,
+          startedAt: props.startedAt,
+          now: props.now,
+        });
   return (
     <div
+      role="status"
       aria-live="polite"
-      class="pointer-events-none fixed bottom-4 right-4 z-50 flex w-64 flex-col gap-2"
+      class="pointer-events-auto fixed bottom-3 right-3 z-50 w-72 rounded-md border border-border/70 bg-card/95 p-3 text-[12px] text-foreground shadow-lg"
     >
-      <For each={props.items().filter((i) => !dismissed().has(i.id))}>
-        {(item) => (
-          <div class="pointer-events-auto rounded-md border border-border bg-card px-3 py-2 text-xs shadow-md">
-            <div class="flex items-center justify-between gap-2">
-              <span class="truncate font-medium">{item.label}</span>
-              <div class="flex shrink-0 items-center gap-1">
-                <Show when={item.status === "active" && props.onCancel}>
-                  <button
-                    type="button"
-                    aria-label={`Cancel ${item.label}`}
-                    onClick={() => props.onCancel?.(item.id)}
-                    class="text-muted-foreground hover:text-foreground"
-                  >
-                    Cancel
-                  </button>
-                </Show>
-                <button
-                  type="button"
-                  aria-label={`Dismiss ${item.label}`}
-                  onClick={() =>
-                    setDismissed((prev) => new Set(prev).add(item.id))
-                  }
-                  class="text-muted-foreground hover:text-foreground"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-            <p class="mt-0.5 text-muted-foreground">
-              {item.status === "active"
-                ? item.kind === "upload"
-                  ? "Uploading…"
-                  : "Downloading…"
-                : item.status === "error"
-                  ? (item.message ?? "Failed")
-                  : "Done"}
-            </p>
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="truncate font-medium" title={props.name}>
+            {props.name}
           </div>
-        )}
-      </For>
-      <Show when={false}>
-        <span />
+          <div class="text-muted-foreground">
+            {props.status === "done"
+              ? "Done"
+              : props.status === "cancelled"
+                ? "Cancelled"
+                : props.status === "error"
+                  ? "Failed"
+                  : detail()}
+          </div>
+        </div>
+        <Show
+          when={running()}
+          fallback={
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-6 shrink-0 px-1.5 text-[11px]"
+              onClick={() => props.onDismiss()}
+            >
+              Close
+            </Button>
+          }
+        >
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-6 shrink-0 px-1.5 text-[11px]"
+            onClick={() => props.onCancel()}
+          >
+            Cancel
+          </Button>
+        </Show>
+      </div>
+      <Show when={running() || props.status === "error"}>
+        <div class="mt-2 h-1 overflow-hidden rounded-full bg-muted">
+          <div
+            class={[
+              "h-full rounded-full transition-[width]",
+              props.status === "error" ? "bg-destructive" : "bg-primary",
+            ].join(" ")}
+            style={{ width: `${percent()}%` }}
+          />
+        </div>
+      </Show>
+      <Show when={props.message}>
+        <div
+          class="mt-1 truncate text-[11px] text-muted-foreground"
+          title={props.message}
+        >
+          {props.message}
+        </div>
       </Show>
     </div>
   );
 }
-
-export type { TransferState as TransferToastState };
