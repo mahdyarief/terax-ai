@@ -219,6 +219,7 @@ export function TextFilePane(props: TextFileProps) {
           }
         },
         jumpTo,
+        focus: () => view?.focus(),
         diagnostics,
         get aiComplete() {
           const completion = inline();

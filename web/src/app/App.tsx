@@ -105,6 +105,16 @@ const TransferToast = lazy(() => import("@/features/web-remote/transfers/Transfe
   export: "TransferToast",
 });
 import { loadAgentLauncher, TabBar } from "@/features/tabs";
+import {
+  clampSplitRatio,
+  planSplitRight,
+  reconcileSecondary,
+  withSecondary,
+  slotOf,
+  slotStyle,
+  SPLIT_DEFAULT,
+} from "@/features/tabs/splitView";
+
 import type { createTerminalFeature } from "@/features/terminal";
 import {
   loadTerminalDiagnostics,
@@ -389,6 +399,58 @@ export function App(props: {
   });
   const active = createMemo(() =>
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
+  );
+  // Split view state, kept per space like React.
+  const [secondaryBySpace, setSecondaryBySpace] = createSignal<
+    Record<string, number>
+  >({});
+  const splitSpace = () => meta()?.id ?? "default";
+  const rawSecondaryTabId = () => secondaryBySpace()[splitSpace()] ?? null;
+  const setSecondaryTabId = (id: number | null) => {
+    const space = splitSpace();
+    setSecondaryBySpace((map) => withSecondary(map, space, id));
+  };
+  const [splitRatio, setSplitRatio] = createSignal(SPLIT_DEFAULT);
+  const tabsForSplit = (): {
+    id: number;
+    kind: string;
+    spaceId: string;
+    title?: string;
+    activeLeafId?: number;
+  }[] =>
+    (space()?.tabs ?? []).map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      spaceId: meta()?.id ?? "default",
+      title: t.title,
+    }));
+  const secondaryTabId = createMemo(() =>
+    reconcileSecondary(
+      tabsForSplit(),
+      space()?.activeTabId ?? 0,
+      rawSecondaryTabId(),
+    ),
+  );
+  const splitTabRight = (tabId: number) => {
+    const current = space()?.activeTabId ?? 0;
+    const plan = planSplitRight(tabsForSplit(), current, tabId);
+    if (!plan) return;
+    if (plan.activeId !== current) {
+      // focus tab
+      if (remote) remoteTabs?.focusTab(plan.activeId);
+      else
+        void commands.workspaceCommand({ kind: "focusTab", tabId: plan.activeId } as never);
+    }
+    setSecondaryTabId(plan.secondaryId);
+  };
+  const closeSplit = () => setSecondaryTabId(null);
+  createEffect(
+    () => ({ raw: rawSecondaryTabId(), rec: secondaryTabId() }),
+    ({ raw, rec }) => {
+      if (raw !== null && rec === null) {
+        setSecondaryBySpace((map) => withSecondary(map, splitSpace(), null));
+      }
+    },
   );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   if (native) {
@@ -870,7 +932,16 @@ export function App(props: {
       return cwd() ?? (terminal?.kind === "terminal" ? terminal.cwd : null);
     },
   });
-  async function openPaletteFile(path: string, line?: number, column?: number) {
+  async function openPaletteFile(
+    path: string,
+    line?: number,
+    column?: number,
+    side?: boolean,
+  ) {
+    if (side) {
+      await openFileToSide(path, line);
+      return;
+    }
     if (line !== undefined) return openEditor(path, line, column);
     const paletteRoot = root();
     const env = environment();
@@ -886,6 +957,9 @@ export function App(props: {
       setRemotePathDrop(mod.createRemoteTerminalFileDrop());
     });
   }
+  const SplitDivider = lazy(() => import("@/app/SplitDivider"), {
+    export: "SplitDivider",
+  });
   const RemoteBlockPrompt = remote
     ? lazy(() => import("@/features/terminal/BlockPrompt"))
     : undefined;
@@ -1163,6 +1237,28 @@ export function App(props: {
   function openFile(path: string, pin = false) {
     void previews.openFile(path, pin).catch(reportError);
   }
+  const isMarkdownPath = (p: string) => /\.(md|markdown|mdx)$/i.test(p);
+  async function openFileToSide(path: string, line?: number) {
+    const existed = (space()?.tabs ?? []).some(
+      (t) => t.kind === "editor" && t.path === path,
+    );
+    const id = await previews.openFile(path, true, undefined, {
+      activate: false,
+    });
+    if (id == null) return;
+    const current = space()?.activeTabId ?? 0;
+    if (id === current) splitTabRight(id);
+    else setSecondaryTabId(id);
+    if (!existed && isMarkdownPath(path)) {
+      void commands
+        .workspaceCommand({ kind: "setMarkdownView", tabId: id, rendered: true })
+        .catch(reportError);
+    }
+    if (line !== undefined) {
+      if (id === current) paneRuntime.focusTab(id);
+      paneRuntime.navigateEditor(id, line, false);
+    }
+  }
   function openTerminal(path: string) {
     open({ kind: "terminal", cwd: path, blocks: false, private: false });
   }
@@ -1285,6 +1381,10 @@ export function App(props: {
                 activeFilePath={explorerActiveFile()}
                 onOpenFile={(path) => {
                   openFile(path);
+                  setDrawer(false);
+                }}
+                onOpenFileToSide={(path) => {
+                  void openFileToSide(path).catch(reportError);
                   setDrawer(false);
                 }}
                 onPickFolder={
@@ -1503,6 +1603,7 @@ export function App(props: {
           ref={surface}
           data-terminal-stack=""
           class="relative min-h-0 flex-1"
+          style={{ "--terax-split": `${clampSplitRatio(splitRatio()) * 100}%` }}
         >
           <div
             data-terminal-area=""
@@ -1514,10 +1615,27 @@ export function App(props: {
           />
           <For each={panels()} keyed={(tab) => tab.id}>
             {(tab) => (
-              <Show when={!tab().cold || tab().id === space()?.activeTabId}>
+              <Show
+                when={
+                  !tab().cold ||
+                  tab().id === space()?.activeTabId ||
+                  tab().id === secondaryTabId()
+                }
+              >
                 <div
                   data-active-panel={String(tab().id === space()?.activeTabId)}
-                  hidden={tab().id !== space()?.activeTabId}
+                  hidden={
+                    tab().id !== space()?.activeTabId &&
+                    tab().id !== secondaryTabId()
+                  }
+                  style={slotStyle(
+                    slotOf(
+                      tab().id,
+                      space()?.activeTabId ?? 0,
+                      secondaryTabId(),
+                    ),
+                    secondaryTabId() != null,
+                  )}
                   class={[
                     "absolute inset-0",
                     tab().kind === "terminal" && "px-3 pt-2 pb-2",
@@ -1525,7 +1643,10 @@ export function App(props: {
                 >
                   <PaneTree
                     tab={tab()}
-                    visible={tab().id === space()?.activeTabId}
+                    visible={
+                      tab().id === space()?.activeTabId ||
+                      tab().id === secondaryTabId()
+                    }
                     registry={registry}
                     runtime={paneRuntime}
                     onError={reportError}
@@ -1538,6 +1659,20 @@ export function App(props: {
               </Show>
             )}
           </For>
+          <Show when={secondaryTabId() != null}>
+            <SplitDivider
+              ratio={splitRatio()}
+              surface={surface}
+              onCommit={(next) => {
+                surface.style.setProperty("--terax-split", `${next * 100}%`);
+                setSplitRatio(next);
+              }}
+              onReset={() => {
+                surface.style.setProperty("--terax-split", `${SPLIT_DEFAULT * 100}%`);
+                setSplitRatio(SPLIT_DEFAULT);
+              }}
+            />
+          </Show>
         </div>
         <WorkspaceInputBar
           native={native}
@@ -1605,6 +1740,17 @@ export function App(props: {
             <TabBar
               tabs={space()?.tabs ?? []}
               activeId={space()?.activeTabId ?? null}
+              splitTabId={secondaryTabId()}
+              onSplitRight={(tabId) => splitTabRight(tabId)}
+              onCloseSplit={() => closeSplit()}
+              onSelectTab={(id) => {
+                if (id !== secondaryTabId()) {
+                  if (remote) remoteTabs?.focusTab(id);
+                  else void commands.workspaceCommand({ kind: "focusTab", tabId: id } as never);
+                  return;
+                }
+                paneRuntime.focusTab(id);
+              }}
               spaceId={meta()?.id ?? null}
               spaces={workspace()?.spaces ?? []}
               agents={entities?.value}
@@ -1950,8 +2096,8 @@ export function App(props: {
               root={root()}
               env={environment() ?? { kind: "local" }}
               showHidden={!!prefs?.value?.showHidden}
-              onOpenFile={(path, line, column) =>
-                void openPaletteFile(path, line, column).catch(reportError)
+              onOpenFile={(path, line, column, side) =>
+                void openPaletteFile(path, line, column, side).catch(reportError)
               }
               saveAs={
                 paneRuntime.editor()?.saveAs

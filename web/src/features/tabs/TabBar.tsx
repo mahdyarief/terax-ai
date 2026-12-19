@@ -21,6 +21,7 @@ import {
   CancelCircleIcon,
   ComputerTerminal02Icon,
   GitBranchIcon,
+  LayoutTwoColumnIcon,
   Globe02Icon,
   IncognitoIcon,
   PencilEdit02Icon,
@@ -63,6 +64,10 @@ export function TabBar(props: {
   /** Remote mode: create a terminal through POST /api/tabs. */
   onNewTab?: (mode: "terminal" | "blocks" | "private") => void;
   onFocusTab?: (tabId: number) => void;
+  splitTabId?: number | null;
+  onSplitRight?: (tabId: number) => void;
+  onCloseSplit?: () => void;
+  onSelectTab?: (tabId: number) => void;
   terminalCwd?: string | null;
   /**
    * Installed shells for the Terminal submenu (shell menu, row 73). Items
@@ -175,6 +180,10 @@ export function TabBar(props: {
   });
 
   function activate(tabId: number) {
+    if (props.onSelectTab) {
+      props.onSelectTab(tabId);
+      return;
+    }
     if (props.activeId === tabId) return;
     if (remote && props.onFocusTab) {
       props.onFocusTab(tabId);
@@ -362,6 +371,24 @@ export function TabBar(props: {
           },
         );
     }
+    let hasSplitAction = false;
+    if (props.splitTabId === tab.id && props.onCloseSplit) {
+      hasSplitAction = true;
+      actions.push({
+        label: "Close split view",
+        icon: LayoutTwoColumnIcon,
+        select: () => props.onCloseSplit?.(),
+      });
+    } else if (props.onSplitRight) {
+      hasSplitAction = true;
+      actions.push({
+        label: props.splitTabId == null ? "Split right" : "Show on the right",
+        icon: LayoutTwoColumnIcon,
+        disabled: props.tabs.length <= 1,
+        select: () => props.onSplitRight?.(tab.id),
+      });
+    }
+    if (hasSplitAction) actions.push({ label: "separator", kind: "separator" });
     actions.push(
       {
         label: "Close tabs to the right",
@@ -682,6 +709,20 @@ export function TabBar(props: {
                                 aria-label="Unsaved changes"
                                 class="size-1.5 shrink-0 rounded-full bg-foreground/70"
                               />
+                            </Show>
+                            <Show when={props.splitTabId === tab().id}>
+                              <span
+                                role="img"
+                                aria-label="Shown on the right of the split view"
+                                title="Shown on the right of the split view"
+                                class="flex shrink-0 text-primary/80"
+                              >
+                                <Icon
+                                  icon={LayoutTwoColumnIcon}
+                                  size={12}
+                                  strokeWidth={1.75}
+                                />
+                              </span>
                             </Show>
                           </button>
                           <Show when={canClose()}>
