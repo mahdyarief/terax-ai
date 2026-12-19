@@ -152,31 +152,37 @@ export default function SpaceList(props: {
       });
   }
   function createSpace() {
-    if (remote) {
-      const id = state.activeId;
-      if (!id) return;
-      const start = state.spaces.find((s) => s.id === id)?.root;
-      if (!start) return;
-      close();
-      void pickRemoteFolder(id, start)
-        .then((picked) => {
-          if (picked) addSpace(picked);
-        })
-        .catch(() => {});
-      return;
-    }
     const space = state.spaces.find((entry) => entry.id === state.activeId);
     if (!space) return;
     const active = state.activeView?.tabs.find(
       (tab) => tab.id === state.activeView?.activeTabId,
     );
+    const root =
+      (active?.kind === "terminal" ? active.cwd : null) ??
+      state.root ??
+      space.root;
+    if (remote) {
+      if (!root) return;
+      const action = workspaceAction({
+        kind: "createSpace",
+        name: `Space ${state.spaces.length + 1}`,
+        root,
+        env: space.env,
+      }) as Promise<unknown>;
+      void action.then((result) => {
+        const id = (result as { spaceId?: string } | null)?.spaceId;
+        if (!id) return;
+        try {
+          sessionStorage.setItem("terax.remote.switchTo", id);
+        } catch {}
+        window.location.reload();
+      });
+      return;
+    }
     void workspaceAction({
       kind: "createSpace",
       name: `Space ${state.spaces.length + 1}`,
-      root:
-        (active?.kind === "terminal" ? active.cwd : null) ??
-        state.root ??
-        space.root,
+      root,
       env: space.env,
     });
   }

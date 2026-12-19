@@ -1830,13 +1830,15 @@ export function App(props: {
               openFolder={pickFolderAsSpace}
               newSpace={() => {
                 const env = environment();
-                if (env)
-                  act({
-                    kind: "createSpace",
-                    name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
-                    root: root(),
-                    env,
-                  });
+                if (!env) return;
+                const rootPath = cwd() ?? home() ?? meta()?.root ?? null;
+                if (!rootPath) return;
+                act({
+                  kind: "createSpace",
+                  name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
+                  root: rootPath,
+                  env,
+                });
               }}
               switchSpace={(spaceId) =>
                 remote && remoteTabs
