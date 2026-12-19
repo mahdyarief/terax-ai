@@ -396,7 +396,7 @@ export function ResourceUsageView(props: {
             ref={content}
             role="dialog"
             aria-label="Resource usage"
-            class="fixed z-50 w-72 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-lg"
+            class="fixed z-50 w-72 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-popover p-0 text-xs text-popover-foreground shadow-lg"
             style={{
               top: `${anchor().top}px`,
               right: `${anchor().right}px`,
