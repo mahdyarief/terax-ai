@@ -53,6 +53,7 @@ export function StatusBar(props: {
   onOpenDevUrl?(url: string): void;
   onError?(error: unknown): void;
   onOpenProblems?(): void;
+  onOpenSourceControl?(): void;
   /** /app/ on a phone: name chip, CPU, branch only (§8.2). */
   compact?: boolean;
   /** /app/: branch label only, no branch popover (§7.3). */
@@ -99,6 +100,7 @@ export function StatusBar(props: {
               workspace={props.environment}
               onError={props.onError}
               readOnly={props.gitReadOnly}
+              onOpenSourceControl={props.onOpenSourceControl}
             />
           )}
         </Show>
