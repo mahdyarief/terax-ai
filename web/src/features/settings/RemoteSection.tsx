@@ -10,6 +10,14 @@ import {
   type RemoteBindChoice,
   writeRemoteOptions,
 } from "@/features/web-remote/lastOptions";
+import {
+  addOtherHost,
+  openOtherHost,
+  readOtherHosts,
+  removeOtherHost,
+  writeOtherHosts,
+  type OtherHost,
+} from "@/features/web-remote/otherHosts";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { Button } from "@/ui/button";
 import { AlertDialog } from "@/ui/dialog";
@@ -396,6 +404,10 @@ export function RemoteSection() {
         )}
       </Show>
 
+      <Show when={browser}>
+        <OtherHostsInBrowser />
+      </Show>
+
       <Show when={audit().length > 0}>
         <div class="flex flex-col gap-2">
           <Label>Recent remote commands</Label>
@@ -413,6 +425,84 @@ export function RemoteSection() {
           </div>
         </div>
       </Show>
+    </div>
+  );
+}
+
+
+export function OtherHostsInBrowser() {
+  const [hosts, setHosts] = createSignal<OtherHost[]>(readOtherHosts());
+  const [address, setAddress] = createSignal("");
+  const [label, setLabel] = createSignal("");
+
+  const save = (next: OtherHost[]) => {
+    writeOtherHosts(next);
+    setHosts(next);
+  };
+  const add = () => {
+    const result = addOtherHost(hosts(), address(), label(), window.location.origin);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    save(result.hosts);
+    setAddress("");
+    setLabel("");
+  };
+
+  return (
+    <div class="flex flex-col gap-2">
+      <Label>Other Terax hosts</Label>
+      <p class="px-1 text-[11px] text-muted-foreground">
+        Kept in this browser only. Each host pairs separately.
+      </p>
+      <For each={hosts()}>
+        {(host) => (
+          <SettingRow
+            label={host.label ?? host.origin}
+            description={host.label ? host.origin : undefined}
+          >
+            <div class="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => openOtherHost(host.origin)}>
+                Open
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => save(removeOtherHost(hosts(), host.origin))}
+              >
+                Remove
+              </Button>
+            </div>
+          </SettingRow>
+        )}
+      </For>
+      <form
+        class="flex items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          add();
+        }}
+      >
+        <Input
+          aria-label="Host address"
+          placeholder="https://name.tailnet.ts.net"
+          value={address()}
+          onInput={(e) => setAddress(e.currentTarget.value)}
+          onChange={(e) => setAddress(e.currentTarget.value)}
+        />
+        <Input
+          aria-label="Label"
+          placeholder="Label (optional)"
+          class="w-40"
+          value={label()}
+          onInput={(e) => setLabel(e.currentTarget.value)}
+          onChange={(e) => setLabel(e.currentTarget.value)}
+        />
+        <Button size="sm" type="submit" disabled={!address().trim()}>
+          Add
+        </Button>
+      </form>
     </div>
   );
 }
