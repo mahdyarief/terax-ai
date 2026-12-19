@@ -841,8 +841,6 @@ function Explorer(props: Props & { scope: Scope }) {
 
     if (menu.target) {
       if (!directory) item("Open", () => props.onOpenFile(path, !menu.search));
-      if (!directory && props.onOpenFileToSide)
-        item("Open to the Side", () => props.onOpenFileToSide?.(path));
       if (directory && props.onRevealInTerminal)
         item("Open in Terminal", () => props.onRevealInTerminal?.(path));
       if (directory && props.onOpenInSourceControl)
