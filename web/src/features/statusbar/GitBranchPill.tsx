@@ -8,10 +8,8 @@ import { ArrowDown01Icon, ArrowUp01Icon, GitBranchIcon } from "@hugeicons/core-f
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 
 /**
- * Row 149. Confirmation when the tree is dirty: checkout proceeds only if it
- * does not lose edits -- git itself refuses a dirty switch that would clash,
- * and we surface that error (preserve dirty edits). Unknown ahead/behind
- * (loading) renders distinct from zero.
+ * The repository's branch in the status bar. Clicking it switches to another
+ * branch or creates one from HEAD.
  */
 export function GitBranchPill(props: {
   summary?: ScmSummary_Serialize | null;
@@ -19,6 +17,7 @@ export function GitBranchPill(props: {
   onError?(error: unknown): void;
   /** Remote /app/: label only, no popover and no branch commands (§7.3). */
   readOnly?: boolean;
+  onOpenSourceControl?(): void;
 }) {
   const view = createMemo(() => {
     const s = props.summary;
@@ -127,6 +126,9 @@ export function GitBranchPill(props: {
               <Show when={!branches() && !branchError()}>
                 <div class="px-3 py-2 text-[11px] text-muted-foreground">Loading branches…</div>
               </Show>
+              <Show when={branches() && shown().length === 0 && !branchError()}>
+                <div class="px-3 py-2 text-[11px] text-muted-foreground">No branch matches.</div>
+              </Show>
               <Show when={branches()}>
                 <fieldset aria-label="Local branches">
                   {shown().map((entry) => (
@@ -134,11 +136,6 @@ export function GitBranchPill(props: {
                       kind="radio" checked={entry.isHead} disabled={entry.isHead}
                       class="cursor-pointer gap-2 text-[12px]"
                       onSelect={() => {
-                        const changed = v().changed;
-                        if (changed != null && changed > 0) {
-                          // Confirm: git refuses a clashing dirty switch; warn first.
-                          if (!window.confirm(`Switch branch with ${changed} changed file(s)? Uncommitted edits may block the switch.`)) return;
-                        }
                         checkout(entry.name);
                       }}
                     >
@@ -156,6 +153,10 @@ export function GitBranchPill(props: {
                     </>
                   )}
                 </Show>
+                <MenuSeparator />
+                <MenuItem class="cursor-pointer gap-2 text-[12px]" onSelect={() => { props.onOpenSourceControl?.(); }}>
+                  Open Source Control
+                </MenuItem>
               </Show>
             </>
           )}
