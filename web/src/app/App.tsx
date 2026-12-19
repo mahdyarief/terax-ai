@@ -2001,13 +2001,6 @@ export function App(props: {
           <UpdaterNotice />
         </Loading>
       )}
-      {import.meta.env.MODE === "test" && (
-        <button
-          data-testid="test-open-to-side"
-          style={{ display: "none" }}
-          onClick={() => void openFileToSide("/work/file.txt").catch(reportError)}
-        />
-      )}
       <Loading>
         <SshDialogs />
       </Loading>
