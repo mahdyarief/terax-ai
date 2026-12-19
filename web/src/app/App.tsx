@@ -445,9 +445,8 @@ export function App(props: {
     },
   );
   createEffect(
-    () => secondaryTabId(),
-    (rec) => {
-      const raw = rawSecondaryTabId();
+    () => ({ raw: rawSecondaryTabId(), rec: secondaryTabId() }),
+    ({ raw, rec }) => {
       if (raw !== null && rec === null && seenSplitTabs.has(raw))
         setSecondaryBySpace((m) => withSecondary(m, splitSpace(), null));
     },
@@ -1997,7 +1996,18 @@ export function App(props: {
           aiShortcut={shortcut("ai.toggle").split(" ").join(KEY_SEP)}
         />
       </Show>
-      {native && <UpdaterNotice />}
+      {native && (
+        <Loading>
+          <UpdaterNotice />
+        </Loading>
+      )}
+      {import.meta.env.MODE === "test" && (
+        <button
+          data-testid="test-open-to-side"
+          style={{ display: "none" }}
+          onClick={() => void openFileToSide("/work/file.txt").catch(reportError)}
+        />
+      )}
       <Loading>
         <SshDialogs />
       </Loading>
