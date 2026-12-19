@@ -1042,21 +1042,11 @@ impl SolidAccess {
                     {
                         return Err(AccessError::invalid_request("path escapes explorer root"));
                     }
-                    let mut allowed = false;
-                    for (granted_host, space_root) in self.granted_ssh_space_roots(scope) {
-                        if granted_host != target_host {
-                            continue;
-                        }
-                        let trimmed = space_root.trim_end_matches('/');
-                        if root == space_root
-                            || root == trimmed
-                            || root.starts_with(&format!("{}/", trimmed))
-                        {
-                            allowed = true;
-                            break;
-                        }
-                    }
-                    if !allowed {
+                    if !ssh_space_root_allows(
+                        target_host,
+                        &root,
+                        &self.granted_ssh_space_roots(scope),
+                    ) {
                         return Err(AccessError::denied("path is outside this space"));
                     }
                     root
@@ -2301,6 +2291,23 @@ fn scoped_mime(path: &str) -> &'static str {
     }
 }
 
+pub(crate) fn ssh_space_root_allows(
+    target_host: &str,
+    root: &str,
+    granted: &[(String, String)],
+) -> bool {
+    for (granted_host, space_root) in granted {
+        if granted_host != target_host {
+            continue;
+        }
+        let trimmed = space_root.trim_end_matches('/');
+        if root == space_root || root == trimmed || root.starts_with(&format!("{}/", trimmed)) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn ssh_space_roots_for_scope(
     ws: &WorkspaceService,
     scope: &AccessScope,
@@ -3132,4 +3139,18 @@ mod tests {
         assert!(!null_on_topic_error("space:x"));
     }
 
+
+    #[test]
+    fn ssh_space_root_allows_prefix_and_host_rules() {
+        let granted = vec![
+            ("h1".to_string(), "/srv/app".to_string()),
+            ("h2".to_string(), "/srv/other".to_string()),
+        ];
+        assert!(ssh_space_root_allows("h1", "/srv/app", &granted));
+        assert!(ssh_space_root_allows("h1", "/srv/app/sub", &granted));
+        assert!(ssh_space_root_allows("h1", "/srv/app/", &granted));
+        assert!(!ssh_space_root_allows("h1", "/srv/app2", &granted));
+        assert!(!ssh_space_root_allows("h3", "/srv/app", &granted));
+        assert!(!ssh_space_root_allows("h2", "/srv/app", &granted));
+    }
 }
