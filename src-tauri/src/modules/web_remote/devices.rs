@@ -79,6 +79,10 @@ struct Device {
     /// is admitted nowhere and sees no tabs/PTYs until granted.
     #[serde(default)]
     space_ids: std::collections::BTreeSet<String>,
+    /// Spaces this device removed from itself (self-deleted). Used to keep
+    /// the deleting session alive while access to those spaces disappears.
+    #[serde(default)]
+    self_removed: std::collections::BTreeSet<String>,
     created_at: u64,
     last_seen: u64,
 }
@@ -194,6 +198,7 @@ impl DeviceStore {
             grant,
             grant_epoch: 1,
             space_ids,
+            self_removed: std::collections::BTreeSet::new(),
             created_at: now(),
             last_seen: now(),
         };
@@ -230,7 +235,14 @@ impl DeviceStore {
         // A session survives growth of its granted spaces (a device that
         // added a space to itself keeps its session). It dies only when the
         // epoch changes or a granted space is revoked/reduced.
-        if device.grant_epoch != epoch || !space_ids.iter().all(|s| device.space_ids.contains(s)) {
+        // A space that this device removed from itself (self-deleted) no
+        // longer counts as a revoked grant: the deleting session stays alive
+        // while access to that space disappears. Any other missing space is a
+        // real revocation and kills the session.
+        let revoked = space_ids
+            .iter()
+            .any(|s| !device.space_ids.contains(s) && !device.self_removed.contains(s));
+        if device.grant_epoch != epoch || revoked {
             return Some("grant_changed");
         }
         if space_ids.is_empty() {
@@ -325,6 +337,7 @@ impl DeviceStore {
         }
         let mut candidate = devices.clone();
         candidate[index].space_ids.insert(space_id.to_string());
+        candidate[index].self_removed.remove(space_id);
         self.persist_candidate(&candidate)?;
         *devices = candidate;
         drop(devices);
@@ -366,6 +379,7 @@ impl DeviceStore {
         }
         let mut candidate = devices.clone();
         candidate[index].space_ids.remove(space_id);
+        candidate[index].self_removed.insert(space_id.to_string());
         self.persist_candidate(&candidate)?;
         *devices = candidate;
         drop(devices);
@@ -1251,12 +1265,13 @@ mod owner_tests {
         let after = store.authenticate(&token).unwrap();
         assert_eq!(after.grant_epoch, before.grant_epoch);
         assert!(!after.space_ids.contains("sp-1"));
-        // scope minted before removal no longer survives for the removed space.
+        // scope minted before removal stays alive for the deleting session, even
+        // though access to the removed space disappears.
         let removed_scope: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::from(["sp-1".to_string()]);
         assert_eq!(
             store.scope_error(&info.id, before.grant_epoch, &removed_scope),
-            Some("grant_changed")
+            None
         );
         // session still alive for remaining spaces.
         let remaining: std::collections::BTreeSet<String> =

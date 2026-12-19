@@ -90,5 +90,7 @@ describe("web remote stylesheet wiring (no broken /src/app/index.css)", () => {
     expect(sheet).toContain("globals.css");
     expect(sheet).toContain("min-height: 36px");
     expect(sheet).not.toContain("min-height: 44px");
+    const index = read("web/web-index.html");
+    expect(index).not.toContain("min-height: 44px");
   });
 });

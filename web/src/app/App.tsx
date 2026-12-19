@@ -851,22 +851,56 @@ export function App(props: {
       if (!id || !start) return;
       void import("@/features/web-remote/folderPickerStore")
         .then((m) => m.pickRemoteFolder(id, start))
-        .then((picked) => {
+        .then(async (picked) => {
           if (!picked) return;
+          const space = workspace()?.spaces.find((s) => s.id === id);
+          await commands.workspaceCommand({
+            kind: "setSpaceRoot",
+            spaceId: id,
+            root: picked,
+          });
+          const folderName = pathBasename(picked, IS_WINDOWS) || picked;
+          if (space && /^(Space \d+|Default)$/.test(space.name)) {
+            await commands.workspaceCommand({
+              kind: "renameSpace",
+              spaceId: id,
+              name: folderName,
+            });
+          }
           const tab = active();
-          if (tab?.kind === "terminal" && activeTerminalCwd(tab) === picked) return;
-          open({ kind: "terminal", cwd: picked, blocks: false, private: false });
+          if (tab?.kind !== "terminal" || activeTerminalCwd(tab) !== picked) {
+            open({ kind: "terminal", cwd: picked, blocks: false, private: false });
+          }
         })
         .catch(reportError);
       return;
     }
     void import("@/features/web-remote/nativeAdmin")
       .then((m) => m.workspacePickFolder(root() ?? null))
-      .then((picked) => {
+      .then(async (picked) => {
         if (!picked) return;
+        await commands.workspaceAuthorize(picked, null);
+        const id = meta()?.id;
+        if (id) {
+          const space = workspace()?.spaces.find((s) => s.id === id);
+          await commands.workspaceCommand({
+            kind: "setSpaceRoot",
+            spaceId: id,
+            root: picked,
+          });
+          const folderName = pathBasename(picked, IS_WINDOWS) || picked;
+          if (space && /^(Space \d+|Default)$/.test(space.name)) {
+            await commands.workspaceCommand({
+              kind: "renameSpace",
+              spaceId: id,
+              name: folderName,
+            });
+          }
+        }
         const tab = active();
-        if (tab?.kind === "terminal" && activeTerminalCwd(tab) === picked) return;
-        open({ kind: "terminal", cwd: picked, blocks: false, private: false });
+        if (tab?.kind !== "terminal" || activeTerminalCwd(tab) !== picked) {
+          open({ kind: "terminal", cwd: picked, blocks: false, private: false });
+        }
       })
       .catch(reportError);
   }

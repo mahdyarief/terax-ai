@@ -4,6 +4,7 @@ import type {
   Tab_Serialize,
   TabEdge,
 } from "@/core/commands";
+import { commands } from "@/core/commands";
 import { pathBasename } from "@/core/pathParent";
 import { errorMessage } from "@/core/errorMessage";
 import { IS_WINDOWS } from "@/core/platform";
@@ -214,15 +215,27 @@ export default function SpaceList(props: {
       ? pickRemoteFolder(id, start)
       : workspacePickFolder(start);
     void pick
-      .then((picked) => {
+      .then(async (picked) => {
         if (!picked) return;
+        if (!remote) {
+          try {
+            await commands.workspaceAuthorize(picked, null);
+          } catch (error) {
+            throw error;
+          }
+        }
+        await commands.workspaceCommand({
+          kind: "setSpaceRoot",
+          spaceId: id,
+          root: picked,
+        });
         const folderName = pathBasename(picked, IS_WINDOWS) || picked;
         if (space && /^(Space \d+|Default)$/.test(space.name)) {
-          void workspaceAction({
+          await commands.workspaceCommand({
             kind: "renameSpace",
             spaceId: id,
             name: folderName,
-          }).catch(() => {});
+          });
         }
       })
       .catch(() => {});

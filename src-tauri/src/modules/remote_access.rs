@@ -985,6 +985,51 @@ impl SolidAccess {
                 self.workspace_service()
                     .remote_rename_space(&self.app, scope, space_id, name, &stamp)?;
             }
+            "setSpaceRoot" => {
+                let space_id = command
+                    .get("spaceId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
+                if !scope.space_ids.contains(space_id) {
+                    return Err(AccessError::not_found("space not granted"));
+                }
+                let root = command
+                    .get("root")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                // Confine the chosen folder under a granted space root.
+                if let Some(root) = &root {
+                    let mut allowed = false;
+                    // Local granted spaces.
+                    for sid in &scope.space_ids {
+                        if let Ok((_display, canonical)) = self.granted_local_root(scope, sid) {
+                            if scoped::confine(&canonical.to_string_lossy(), &canonical, root).is_ok() {
+                                allowed = true;
+                                break;
+                            }
+                        }
+                    }
+                    // SSH granted spaces: host + path prefix.
+                    if !allowed {
+                        for (host, space_root) in self.granted_ssh_space_roots(scope) {
+                            // New root is a "host:path" or path? The browser picker returns a
+                            // server path; for SSH spaces the picker is scoped to the space root.
+                            // Accept if root equals or is under space_root on the same host.
+                            if root.as_str() == space_root || root.starts_with(&format!("{}/", space_root.trim_end_matches('/'))) {
+                                // host check is implicit: space_root came from this host's grant.
+                                let _ = host;
+                                allowed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !allowed {
+                        return Err(AccessError::denied("path is outside this space"));
+                    }
+                }
+                self.workspace_service()
+                    .remote_set_space_root(&self.app, scope, space_id, root, &stamp)?;
+            }
             "reorderSpaces" => {
                 let ordered_ids = command
                     .get("orderedIds")

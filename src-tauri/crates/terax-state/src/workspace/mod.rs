@@ -213,6 +213,10 @@ pub enum WorkspaceCommand {
         space_id: SpaceId,
         name: String,
     },
+    SetSpaceRoot {
+        space_id: SpaceId,
+        root: Option<String>,
+    },
     SetSpaceColor {
         space_id: SpaceId,
         color: Option<u8>,
@@ -1273,7 +1277,7 @@ impl Workspace {
                 };
                 vec![existing.map_or_else(|| space_id.clone(), id_of)]
             }
-            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } => vec![space_id.clone()],
+            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } => vec![space_id.clone()],
             RetargetPath { from, env, .. } => {
                 let from = normalize_path(from);
                 self.spaces.iter().filter(|space| {
@@ -1332,6 +1336,14 @@ impl Workspace {
                 let meta = self.meta_mut(&space_id)?;
                 if meta.name != name {
                     meta.name = name;
+                    meta.updated_at = now;
+                }
+            }
+            SetSpaceRoot { space_id, root } => {
+                validate_time(now)?;
+                let meta = self.meta_mut(&space_id)?;
+                if meta.root != root {
+                    meta.root = root.clone();
                     meta.updated_at = now;
                 }
             }
