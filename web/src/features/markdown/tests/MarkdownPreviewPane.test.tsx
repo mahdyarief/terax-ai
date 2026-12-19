@@ -236,21 +236,8 @@ it("copies table content without image URLs and closes fullscreen when hidden", 
   expect(html).toContain('alt="Inline"');
   expect(html).not.toMatch(/(?:src=|token=|data:image)/);
 
-  const dialog = view.container.querySelector("dialog");
-  if (!dialog) throw new Error("Missing fullscreen dialog");
-  // jsdom exposes the dialog element but does not implement the top layer.
-  dialog.showModal = () => {
-    dialog.open = true;
-  };
-  dialog.close = () => {
-    dialog.open = false;
-    dialog.dispatchEvent(new Event("close"));
-  };
-  fireEvent.click(view.getByRole("button", { name: "View table fullscreen" }));
-  expect(dialog.open).toBe(true);
-  expect(dialog.querySelector("table")).toBeTruthy();
-  setVisible(false);
-  flush();
-  expect(dialog.open).toBe(false);
+  // Fullscreen was removed to match React (no fullscreen button in PreviewTable).
+  expect(view.queryByRole("button", { name: "View table fullscreen" })).toBeNull();
+  expect(view.container.querySelector("dialog")).toBeNull();
   expect(view.getByRole("table")).toBeTruthy();
 });

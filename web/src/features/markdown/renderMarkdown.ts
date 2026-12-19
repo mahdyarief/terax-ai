@@ -321,6 +321,7 @@ function configureLink(
 
 export function renderMarkdown(tree: HastNode, options: RenderOptions) {
   const localImages: Array<{ image: HTMLImageElement; path: string }> = [];
+  let tableCount = 0;
   function visit(node: HastNode, insideLink = false): Node {
     if (node.type === "text") return document.createTextNode(node.value ?? "");
     if (!node.tagName) return document.createDocumentFragment();
@@ -439,8 +440,10 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
     for (const child of node.children ?? []) {
       result.append(visit(child, insideLink || tag === "a"));
     }
-    if (result instanceof HTMLTableElement)
-      return wrapMarkdownTable(result, options.signal);
+    if (result instanceof HTMLTableElement) {
+      tableCount += 1;
+      return wrapMarkdownTable(result, options.signal, options.path, tableCount);
+    }
     return result;
   }
 
