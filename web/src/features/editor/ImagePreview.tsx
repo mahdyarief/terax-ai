@@ -34,7 +34,7 @@ export function ImagePreview(props: Props) {
     return null;
   };
 
-  const zoom = useZoomPan(natural, () => props.src, { width: 32, height: 32 });
+  const zoom = useZoomPan(natural, () => props.name, { width: 32, height: 32 });
 
   const [failed, setFailed] = createSignal<string | null>(null);
   const isFailed = () => failed() === props.src;
@@ -63,6 +63,7 @@ export function ImagePreview(props: Props) {
           <button
             type="button"
             onClick={() => setGrid((v) => !v)}
+            aria-pressed={grid() ? "true" : "false"}
             class={`rounded px-2 py-0.5 ${grid() ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`}
             title="Show a grid behind transparent areas"
           >
@@ -92,7 +93,7 @@ export function ImagePreview(props: Props) {
                       width: `${zoom.size()!.width}px`,
                       height: `${zoom.size()!.height}px`,
                     }
-                  : { visibility: "hidden" }
+                  : undefined
               }
             >
               <img
@@ -111,23 +112,19 @@ export function ImagePreview(props: Props) {
                 onError={() => setFailed(props.src)}
                 class={`max-w-none rounded-md border border-border shadow-sm ${zoom.size() ? "size-full" : ""}`}
                 style={
-                  grid() ? undefined : { "background-color": "transparent" }
+                  grid()
+                    ? {
+                        "background-image":
+                          "conic-gradient(var(--muted) 0.25turn, transparent 0.25turn 0.5turn, var(--muted) 0.5turn 0.75turn, transparent 0.75turn)",
+                        "background-size": "20px 20px",
+                      }
+                    : undefined
                 }
               />
             </div>
           </Show>
         </div>
       </div>
-      <Show when={grid()}>
-        <div
-          class="pointer-events-none absolute inset-0"
-          style={{
-            "background-image":
-              "conic-gradient(var(--muted) 0.25turn, transparent 0.25turn 0.5turn, var(--muted) 0.5turn 0.75turn, transparent 0.75turn)",
-            "background-size": "20px 20px",
-          }}
-        />
-      </Show>
     </div>
   );
 }

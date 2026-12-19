@@ -74,6 +74,12 @@ type TextFileProps = FilePaneProps & {
   reportError(error: unknown): void;
 };
 
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 export function TextFilePane(props: TextFileProps) {
   const prefs = useTopic("settings") as { value?: Settings_Serialize };
   const preferences = useEditorPreferences();
@@ -443,6 +449,7 @@ export function TextFilePane(props: TextFileProps) {
             split
             onChange={(mode) => {
               if (mode === "rendered") {
+                pendingSplitTabs.delete(props.tab.id);
                 void commands
                   .workspaceCommand({
                     kind: "setMarkdownView",
@@ -452,6 +459,7 @@ export function TextFilePane(props: TextFileProps) {
                   .catch(reportError);
                 return;
               }
+              if (mode === "raw") pendingSplitTabs.delete(props.tab.id);
               setSplit(mode === "split");
               if (mode === "split") syncFromEditor();
             }}
@@ -551,12 +559,12 @@ export function TextFilePane(props: TextFileProps) {
                   </div>
                 }
               >
-                <div class="flex h-full min-h-0 items-center justify-center bg-background p-4 overflow-auto">
-                  <LazyImagePreview
+                <LazyImagePreview
                     src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buffer())}`}
                     name={name()}
+                    sizeLabel={formatBytes(props.text.size)}
+                    reserveToggleSpace
                   />
-                </div>
               </Show>
             }
           >
