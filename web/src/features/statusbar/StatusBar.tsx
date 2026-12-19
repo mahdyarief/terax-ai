@@ -13,9 +13,7 @@ import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector"
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
 import {
-  Alert02Icon,
   BrainIcon,
-  CancelCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { type Element, Loading, lazy, Show } from "solid-js";
 

@@ -78,7 +78,6 @@ export function OnThisPage(props: {
         >
           Expand all
         </button>
-        </div>
       </div>
 
       <Show
