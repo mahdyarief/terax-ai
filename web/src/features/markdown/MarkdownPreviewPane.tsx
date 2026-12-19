@@ -5,8 +5,10 @@ import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
 import { stampHeadingIds } from "@/features/markdown/lib/stampHeadingIds";
+import { buildAnchors, lineForOffset } from "@/features/markdown/lib/sourceMap";
 import type { MarkdownViewMode as MarkdownView } from "@/ui/MarkdownViewToggle";
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, createRenderEffect, Show } from "solid-js";
+import { MARKDOWN_FIND_EVENT } from "./lib/findEvent";
 import { MarkdownFindBar } from "./MarkdownFindBar";
 import { parseMarkdown, parseMarkdownForPreview } from "./markdownContent";
 import {
@@ -17,12 +19,18 @@ import { OnThisPage } from "./OnThisPage";
 import { renderMarkdown } from "./renderMarkdown";
 import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
 
+/** Below this pane width the outline would squeeze the text, so it hides. */
+const OUTLINE_MIN_WIDTH = 480;
+
+/** The preview the reader last touched; it answers the find shortcut. */
+let lastTouched: HTMLElement | null = null;
+
 export type MarkdownPreviewProps = {
   path: string;
   workspace?: WorkspaceEnv | null;
   workspaceRoot?: string | null;
   visible: boolean;
-  onSetView: (mode: MarkdownView) => void;
+  onSetView?: (mode: MarkdownView, line?: number) => void;
   onOpenFile?: (path: string, pin?: boolean, fragment?: string) => void;
   scrollToFragment?: string | null;
   onFragmentConsumed?: () => void;
@@ -30,6 +38,8 @@ export type MarkdownPreviewProps = {
   /** Live buffer override (split/rendered from the editor). When set, the
    * disk document is bypassed so dirty edits render immediately. */
   source?: string | null;
+  /** Keep the top-right corner clear for controls drawn over the pane. */
+  reserveCorner?: boolean;
 };
 
 function documentMessage(status: MarkdownStatus) {
@@ -63,6 +73,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
       }
     })(),
   );
+  const [wide, setWide] = createSignal(true);
 
   const [finding, setFinding] = createSignal(false);
   const [revision, setRevision] = createSignal(0);
@@ -100,6 +111,12 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     const text = content();
     return text === null ? null : splitFrontmatter(text).frontmatter;
   });
+  const lineOffset = createMemo(() => {
+    const text = content();
+    if (text === null) return 0;
+    return splitFrontmatter(text).lineOffset;
+  });
+  const totalLines = createMemo(() => (content() ?? "").split("\n").length);
   const tree = createMemo(() => {
     const text = content();
     if (text === null) return null;
@@ -119,23 +136,12 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   );
   let scroll!: HTMLDivElement;
   let body!: HTMLDivElement;
+  const [wrap, setWrap] = createSignal<HTMLDivElement>();
   let scrollTop = 0;
   let localImages: ReturnType<typeof renderMarkdown>["localImages"] = [];
   const [activeHeadingId, setActiveHeadingId] = createSignal<
     string | undefined
   >();
-  const [outlineWidth, setOutlineWidth] = createSignal<number>(
-    (() => {
-      try {
-        return Math.max(
-          160,
-          Number(localStorage.getItem("terax-outline-width") || 208),
-        );
-      } catch {
-        return 208;
-      }
-    })(),
-  );
 
   const renderInput = createMemo(() => ({
     tree: tree(),
@@ -212,21 +218,99 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     },
   );
 
-  const showOutlinePanel = () => !outlineHidden() && headings().length > 0;
-  const showOutlineToggle = () => outlineHidden() && headings().length > 0;
+    // Track the last preview the reader touched (capture phase).
+  createRenderEffect(
+    () => wrap(),
+    (el) => {
+      if (!el) return;
+      const onPointerDown = () => {
+        lastTouched = el;
+      };
+      el.addEventListener("pointerdown", onPointerDown, { capture: true });
+      onCleanup(() =>
+        el.removeEventListener("pointerdown", onPointerDown, { capture: true }),
+      );
+    },
+  );
+
+  // Track pane width for the outline threshold.
+  createRenderEffect(
+    () => wrap(),
+    (el) => {
+      if (!el) return;
+      if (typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(([entry]) => {
+        setWide(entry.contentRect.width >= OUTLINE_MIN_WIDTH);
+      });
+      observer.observe(el);
+      onCleanup(() => observer.disconnect());
+    },
+  );
+
+  // Find: open when this preview is the one in use.
+  createEffect(() => props.visible, (visible) => {
+    if (!visible) return;
+    const open = () => setFinding(true);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "f") return;
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.shiftKey || event.altKey) return;
+      const w = wrap();
+      const focused = document.activeElement;
+      const inside = !!w && !!focused && w.contains(focused);
+      const idle = !focused || focused === document.body;
+      if (!inside && !(idle && (lastTouched === w || !lastTouched))) {
+        return;
+      }
+      event.preventDefault();
+      open();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener(MARKDOWN_FIND_EVENT, open as EventListener);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener(MARKDOWN_FIND_EVENT, open as EventListener);
+    });
+  });
+
+  onCleanup(() => {
+    if (lastTouched === wrap()) lastTouched = null;
+  });
+
+  const showOutlinePanel = () =>
+    wide() && !outlineHidden() && headings().length > 0;
+  const showOutlineToggle = () =>
+    wide() && outlineHidden() && headings().length > 0;
+
+  function sourceLineAtTop(): number {
+    const el = scroll;
+    if (!el) return 1;
+    const byId = new Map(headings().map((h) => [h.id, h]));
+    const top = el.getBoundingClientRect().top - el.scrollTop;
+    const found: { line: number; offset: number }[] = [];
+    for (const node of el.querySelectorAll<HTMLElement>(
+      "[data-heading-id]",
+    )) {
+      const heading = byId.get(node.dataset.headingId ?? "");
+      if (!heading) continue;
+      found.push({
+        line: heading.line + lineOffset(),
+        offset: node.getBoundingClientRect().top - top,
+      });
+    }
+    const anchors = buildAnchors(found, totalLines(), el.scrollHeight);
+    return lineForOffset(anchors, el.scrollTop);
+  }
 
   return (
     <div
+      ref={setWrap}
       class={[
         "relative flex h-full w-full overflow-hidden bg-background",
         !props.visible && "pointer-events-none",
-      ]}
-      onKeyDown={(e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
-          e.preventDefault();
-          setFinding(true);
-        }
-      }}
+      ]
+        .filter(Boolean)
+        .join(" ")}
       tabindex={-1}
     >
       <Show when={finding()}>
@@ -240,33 +324,13 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         <aside
           role="navigation"
           aria-label="Document outline"
-          class="order-2 relative shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3 pt-11"
-          style={{ width: `${outlineWidth()}px` }}
+          class={[
+            "order-2 relative shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3 w-[12.5rem]",
+            props.reserveCorner ? "pt-11" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
         >
-          <div
-            class="absolute inset-y-0 left-0 w-1 cursor-col-resize"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              const startX = e.clientX;
-              const startW = outlineWidth();
-              const onMove = (ev: MouseEvent) => {
-                const next = Math.max(
-                  160,
-                  Math.min(480, startW + (startX - ev.clientX)),
-                );
-                setOutlineWidth(next);
-                try {
-                  localStorage.setItem("terax-outline-width", String(next));
-                } catch {}
-              };
-              const onUp = () => {
-                window.removeEventListener("mousemove", onMove);
-                window.removeEventListener("mouseup", onUp);
-              };
-              window.addEventListener("mousemove", onMove);
-              window.addEventListener("mouseup", onUp);
-            }}
-          />
           <OnThisPage
             headings={headings()}
             activeHeadingId={activeHeadingId()}
@@ -299,7 +363,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         }}
         class={[
           "order-1 min-w-0 flex-1 overflow-auto px-8 py-6 [scroll-padding-top:3rem]",
-          !showOutlinePanel() ? "pt-11" : "",
+          props.reserveCorner && !showOutlinePanel() ? "pt-11" : "",
         ]
           .filter(Boolean)
           .join(" ")}
@@ -319,7 +383,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
             <Show when={props.onSetView}>
               <button
                 type="button"
-                onClick={() => props.onSetView("split")}
+                onClick={() => props.onSetView?.("split", sourceLineAtTop())}
                 class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
                 title="Edit with the preview alongside"
               >
@@ -327,7 +391,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
               </button>
               <button
                 type="button"
-                onClick={() => props.onSetView("raw")}
+                onClick={() => props.onSetView?.("raw", sourceLineAtTop())}
                 class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
                 title="Switch to raw markdown"
               >
@@ -360,16 +424,32 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
             </div>
           )}
         </Show>
-        <Show when={frontmatter()?.fields}>
-          {(fields) => (
-            <dl class="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
-              {fields().map(([key, value]) => (
-                <>
-                  <dt class="font-medium text-muted-foreground">{key}</dt>
-                  <dd class="truncate">{value}</dd>
-                </>
-              ))}
-            </dl>
+        <Show when={frontmatter()}>
+          {(fm) => (
+            <section
+              aria-label="Frontmatter"
+              class="mb-5 select-text rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-[12px]"
+            >
+              <Show
+                when={fm().fields}
+                fallback={
+                  <pre class="overflow-x-auto font-mono text-[11.5px] text-muted-foreground">
+                    {fm().raw}
+                  </pre>
+                }
+              >
+                {(fields) => (
+                  <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5">
+                    {fields().map(([key, value]) => (
+                      <>
+                        <dt class="font-mono text-muted-foreground">{key}</dt>
+                        <dd class="min-w-0 break-words">{value}</dd>
+                      </>
+                    ))}
+                  </dl>
+                )}
+              </Show>
+            </section>
           )}
         </Show>
         <div

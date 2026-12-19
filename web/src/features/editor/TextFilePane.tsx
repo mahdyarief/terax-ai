@@ -21,7 +21,7 @@ import {
 } from "@/features/editor/formatterConfig";
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
-import { pendingSplitTabs } from "@/features/preview/splitIntent";
+import { pendingSplitTabs, pendingSplitLine } from "@/features/preview/splitIntent";
 import { lazy } from "solid-js";
 const LazyImagePreview = lazy(() => import("./ImagePreview"), { export: "ImagePreview" });
 import { Dialog } from "@/ui/dialog";
@@ -109,6 +109,11 @@ export function TextFilePane(props: TextFileProps) {
       pendingSplitTabs.delete(props.tab.id);
     } else {
       setSplit(false);
+    }
+    const pendingLine = pendingSplitLine.get(props.tab.id);
+    if (pendingLine !== undefined) {
+      pendingSplitLine.delete(props.tab.id);
+      props.deferJump(pendingLine, undefined, false);
     }
     setHtmlRaw(false);
     setCsvRaw(false);

@@ -2,7 +2,7 @@ import { reportError } from "@/app/close";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes";
 import { isMarkdownPath } from "@/core/utils";
-import { pendingSplitTabs } from "@/features/preview/splitIntent";
+import { pendingSplitTabs, pendingSplitLine } from "@/features/preview/splitIntent";
 import { createSignal, lazy, Loading } from "solid-js";
 
 const Preview = lazy(() => import("./PreviewPane"), { export: "PreviewPane" });
@@ -76,9 +76,11 @@ export function previewRegistry(options: {
           workspace={options.workspace()}
           workspaceRoot={options.root()}
           visible={props.visible}
-          onSetView={(mode) => {
+          onSetView={(mode, line) => {
             if (mode === "split") pendingSplitTabs.add(props.tab.id);
             else pendingSplitTabs.delete(props.tab.id);
+            if (line !== undefined && mode !== "rendered")
+              pendingSplitLine.set(props.tab.id, line);
             return void commands
               .workspaceCommand({
                 kind: "setMarkdownView",
