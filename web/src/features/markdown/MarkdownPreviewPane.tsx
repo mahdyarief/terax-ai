@@ -213,7 +213,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
           setFinding(true);
         }
       }}
-      tabIndex={-1}
+      tabindex={-1}
     >
       <MarkdownViewToggle
         mode="rendered"

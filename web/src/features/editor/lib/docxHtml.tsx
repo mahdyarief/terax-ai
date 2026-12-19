@@ -1,4 +1,3 @@
-import type { JSX } from "solid-js";
 
 const ALLOWED_TAGS = new Set([
   "a", "blockquote", "br", "caption", "code", "del", "em", "h1", "h2", "h3",
@@ -17,11 +16,11 @@ export type DocNode = {
   getAttribute?(name: string): string | null;
 };
 
-export function renderDocxNodes(nodes: ArrayLike<DocNode>): JSX.Element[] {
+export function renderDocxNodes(nodes: ArrayLike<DocNode>): any[] {
   return Array.from(nodes).map((node, index) => renderNode(node, `docx-${index}`));
 }
 
-function renderChildren(node: DocNode, key: string): JSX.Element[] {
+function renderChildren(node: DocNode, key: string): any[] {
   return Array.from(node.childNodes).map((child, index) =>
     renderNode(child, `${key}-${index}`),
   );
@@ -37,7 +36,22 @@ function safeLink(value: string | null): string | null {
   }
 }
 
-function renderNode(node: DocNode, key: string): JSX.Element {
+function tdProps(node: DocNode): Record<string, number> {
+  const result: Record<string, number> = {};
+  const colspan = node.getAttribute?.("colspan") ?? node.getAttribute?.("colSpan");
+  const rowspan = node.getAttribute?.("rowspan") ?? node.getAttribute?.("rowSpan");
+  if (colspan) {
+    const n = Number(colspan);
+    if (Number.isFinite(n)) result.colSpan = n;
+  }
+  if (rowspan) {
+    const n = Number(rowspan);
+    if (Number.isFinite(n)) result.rowSpan = n;
+  }
+  return result;
+}
+
+function renderNode(node: DocNode, key: string): any {
   if (node.nodeType === TEXT_NODE) return node.textContent;
   if (node.nodeType !== ELEMENT_NODE || !node.tagName) return null;
   const attr = (name: string) => node.getAttribute?.(name) ?? null;

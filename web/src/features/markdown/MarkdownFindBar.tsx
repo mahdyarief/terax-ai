@@ -1,4 +1,4 @@
-import { createSignal, onMount, createEffect } from "solid-js";
+import { createSignal, createEffect, onCleanup } from "solid-js";
 import { findMatches, stepMatch } from "./lib/findInPreview";
 
 const ALL = "terax-md-find";
@@ -30,12 +30,12 @@ export function MarkdownFindBar(props: {
   let ranges: Range[] = [];
   let inputRef!: HTMLInputElement;
 
-  onMount(() => {
+  createEffect(() => inputRef, () => {
     inputRef?.focus();
-    return () => {
-      highlights()?.delete(ALL);
-      highlights()?.delete(CURRENT);
-    };
+  });
+  onCleanup(() => {
+    highlights()?.delete(ALL);
+    highlights()?.delete(CURRENT);
   });
 
   // Re-run on query/revision changes
@@ -61,9 +61,7 @@ export function MarkdownFindBar(props: {
     setCurrent(ranges.length > 0 ? 0 : -1);
   };
 
-  createEffect(() => {
-    props.revision;
-    query();
+  createEffect(() => [props.revision, query()] as const, () => {
     requestAnimationFrame(run);
   });
 
@@ -83,9 +81,7 @@ export function MarkdownFindBar(props: {
     }
     range.startContainer.parentElement?.scrollIntoView({ block: "center", inline: "nearest" });
   };
-  createEffect(() => {
-    current();
-    total();
+  createEffect(() => [current(), total()] as const, () => {
     updateCurrent();
   });
 
