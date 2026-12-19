@@ -26,7 +26,7 @@ import {
   ArrowUpRight01Icon,
   Cancel01Icon,
   Delete02Icon,
-  Folder01Icon,
+  FolderAddIcon,
   PencilEdit02Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
@@ -540,25 +540,21 @@ export default function SpaceList(props: {
           <div class="mt-1.5 border-t border-border/60 pt-1.5">
             <button
               type="button"
+              onClick={createSpace}
+              class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+            >
+              <Icon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
+              <span>New space</span>
+            </button>
+            <button
+              type="button"
               onClick={openFolder}
               class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
             >
-              <Icon icon={Folder01Icon} size={14} strokeWidth={1.75} />
-              <span>Open folder…</span>
+              <Icon icon={FolderAddIcon} size={14} strokeWidth={1.75} />
+              <span>Open folder as space…</span>
             </button>
           </div>
-          <Show when={true}>
-            <div class="mt-1.5 border-t border-border/60 pt-1.5">
-              <button
-                type="button"
-                onClick={createSpace}
-                class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-              >
-                <Icon icon={PlusSignIcon} size={14} strokeWidth={1.75} />
-                <span>New space</span>
-              </button>
-            </div>
-          </Show>
 
         </div>
       </Panel>
