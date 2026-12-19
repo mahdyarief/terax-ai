@@ -65,7 +65,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-it("remote: creating a space closes the panel before the folder picker opens", async () => {
+it("remote: creating a space creates Space N without folder picker", async () => {
   publishRemote();
   const onOpenChange = vi.fn();
   render(() => (
@@ -81,13 +81,17 @@ it("remote: creating a space closes the panel before the folder picker opens", a
   flush();
   const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
   fireEvent.click(dialog.getByRole("button", { name: "New space" }));
-  expect(onOpenChange).toHaveBeenCalledWith(false);
   await vi.waitFor(() =>
-    expect(picker.pickRemoteFolder).toHaveBeenCalledWith("a", "/work"),
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "createSpace",
+      name: "Space 3",
+      root: "/work",
+      env: { kind: "local" },
+    }),
   );
 });
 
-it("remote: picker starts at space root when cwd/root prop is outside root", async () => {
+it("remote: creating a space uses active root when root prop is outside root", async () => {
   publishRemote();
   render(() => (
     <SpaceSwitcher
@@ -103,7 +107,12 @@ it("remote: picker starts at space root when cwd/root prop is outside root", asy
   const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
   fireEvent.click(dialog.getByRole("button", { name: "New space" }));
   await vi.waitFor(() =>
-    expect(picker.pickRemoteFolder).toHaveBeenCalledWith("a", "/work"),
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "createSpace",
+      name: "Space 3",
+      root: "/home",
+      env: { kind: "local" },
+    }),
   );
 });
 
@@ -128,12 +137,11 @@ it("remote: create, rename, reorder and delete stay available; New tab is availa
   expect(dialog.queryAllByLabelText("New tab").length).toBeGreaterThan(0);
 
   fireEvent.click(dialog.getByRole("button", { name: "New space" }));
-  await vi.waitFor(() => expect(picker.pickRemoteFolder).toHaveBeenCalled());
   await vi.waitFor(() =>
     expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
       kind: "createSpace",
       name: "Space 3",
-      root: "/picked",
+      root: "/work",
       env: { kind: "local" },
     }),
   );

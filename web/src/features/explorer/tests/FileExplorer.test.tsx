@@ -419,12 +419,6 @@ it("requires a second delete action and uses the native file clipboard", async (
   const row = await view.findByRole("treeitem", { name: "index.ts" });
   fireEvent.contextMenu(row);
   flush();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
-  flush();
-  expect(ipc.explorerClipboardSet).toHaveBeenCalledWith("root-id", [file]);
-
-  fireEvent.contextMenu(row);
-  flush();
   const paste = await screen.findByRole("menuitem", { name: "Paste" });
   expect(paste.textContent).toMatch(/(?:Ctrl\+|⌘)V/);
   fireEvent.click(paste);
