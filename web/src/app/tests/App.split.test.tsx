@@ -126,7 +126,7 @@ beforeEach(() => {
     return {} as any;
   });
 
-  ipc.workspaceCommand.mockImplementation(async (arg: any) => {
+  (ipc.workspaceCommand as any).mockImplementation(async (arg?: any) => {
     if (arg?.kind === "openTab") return 2;
     if (arg?.kind === "focusTab") {
       activeSignal[1](arg.tabId);
@@ -150,7 +150,7 @@ function divider() {
 }
 
 it("a: open to the side stays split when tab enters state later", async () => {
-  const view = render(() => <App registry={{ editor: () => null }} />);
+  render(() => <App registry={{ editor: () => null }} />);
   const btn = await screen.findByTestId("test-open-to-side");
   fireEvent.click(btn);
   await waitFor(() => expect(ipc.workspaceCommand).toHaveBeenCalled());
@@ -173,7 +173,7 @@ it("b: closing right tab removes split", async () => {
   ]);
   activeSignal[1](1);
   // create split via tab context menu
-  const view = render(() => <App registry={{ editor: () => null }} />);
+  render(() => <App registry={{ editor: () => null }} />);
   const tab = await screen.findByRole("tab", { name: "File 1" });
   fireEvent.contextMenu(tab);
   const splitItem = await screen.findByText("Split right");
@@ -193,7 +193,7 @@ it("d: right tab becoming active removes split", async () => {
     { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
   ]);
   activeSignal[1](1);
-  const view = render(() => <App registry={{ editor: () => null }} />);
+  render(() => <App registry={{ editor: () => null }} />);
   const tab = await screen.findByRole("tab", { name: "File 1" });
   fireEvent.contextMenu(tab);
   const splitItem = await screen.findByText("Split right");
@@ -210,7 +210,7 @@ it("c: split is per space", async () => {
     { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
   ]);
   activeSignal[1](1);
-  const view = render(() => <App registry={{ editor: () => null }} />);
+  render(() => <App registry={{ editor: () => null }} />);
   const tab = await screen.findByRole("tab", { name: "File 1" });
   fireEvent.contextMenu(tab);
   const splitItem = await screen.findByText("Split right");
@@ -233,7 +233,7 @@ it("e: divider pointer release cleans up", async () => {
     { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
   ]);
   activeSignal[1](1);
-  const view = render(() => <App registry={{ editor: () => null }} />);
+  render(() => <App registry={{ editor: () => null }} />);
   const tab = await screen.findByRole("tab", { name: "File 1" });
   fireEvent.contextMenu(tab);
   const splitItem = await screen.findByText("Split right");
