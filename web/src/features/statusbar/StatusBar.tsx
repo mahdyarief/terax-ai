@@ -1,15 +1,22 @@
 import type { ScmSummary_Serialize, WorkspaceEnv } from "@/core/commands";
+import { IS_WINDOWS } from "@/core/platform";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
 import { DevServersPill } from "@/features/statusbar/DevServersPill";
 import { GitBranchPill } from "@/features/statusbar/GitBranchPill";
 import { ResourceUsagePill } from "@/features/statusbar/ResourceUsagePill";
-import { SshStatusPill, type SshStatus } from "@/features/statusbar/SshStatusPill";
+import {
+  type SshStatus,
+  SshStatusPill,
+} from "@/features/statusbar/SshStatusPill";
 import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
-import { Alert02Icon, BrainIcon, CancelCircleIcon } from "@hugeicons/core-free-icons";
-import { IS_WINDOWS } from "@/core/platform";
-import { type Element, lazy, Loading, Show } from "solid-js";
+import {
+  Alert02Icon,
+  BrainIcon,
+  CancelCircleIcon,
+} from "@hugeicons/core-free-icons";
+import { type Element, Loading, lazy, Show } from "solid-js";
 
 const PrivateBadge = lazy(() => import("./PrivateBadge"));
 
@@ -37,7 +44,10 @@ export function StatusBar(props: {
   /** Row 149: SCM summary for the active space/workspace (from I's wiring). */
   scmSummary?: ScmSummary_Serialize | null;
   /** Rows 161/162/189: dev-server URLs + SSH state (filtered by I/B). */
-  devServers?: readonly (string | { port: number; url: string; host: string | null })[];
+  devServers?: readonly (
+    | string
+    | { port: number; url: string; host: string | null }
+  )[];
   sshStatus?: SshStatus | null;
   onOpenDevUrl?(url: string): void;
   onError?(error: unknown): void;
@@ -90,7 +100,11 @@ export function StatusBar(props: {
             />
           )}
         </Show>
-        <DevServersPill devServers={props.devServers} onOpenUrl={props.onOpenDevUrl} onError={props.onError} />
+        <DevServersPill
+          devServers={props.devServers}
+          onOpenUrl={props.onOpenDevUrl}
+          onError={props.onError}
+        />
         <SshStatusPill status={props.sshStatus} onError={props.onError} />
         {props.lspStatus}
         <Show when={props.diagnostics}>
@@ -109,7 +123,6 @@ export function StatusBar(props: {
           <ResourceUsagePill
             folder={props.explorerFolder ?? props.cwd}
             environment={props.environment}
-            spaceId={props.spaceId}
             compact={props.compact}
           />
         </Show>

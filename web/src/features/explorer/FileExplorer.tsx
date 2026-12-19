@@ -1,4 +1,3 @@
-import { dyPrefs } from "@/core/dyPrefs";
 import {
   type CopyResult,
   commands,
@@ -8,15 +7,22 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
+import { dyPrefs } from "@/core/dyPrefs";
 import { errorMessage } from "@/core/errorMessage";
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
-import { isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
-import { focusedFolder, setExplorerFolder } from "@/features/explorer/lib/explorerFolder";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  focusedFolder,
+  setExplorerFolder,
+} from "@/features/explorer/lib/explorerFolder";
+import {
+  isZipPath,
+  showsUploadItems,
+  uploadTargetDir,
+} from "@/features/explorer/lib/transferMenu";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
@@ -35,6 +41,7 @@ import {
   Refresh01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -708,7 +715,12 @@ function Explorer(props: Props & { scope: Scope }) {
   // preserved by the virtual list (no remount on cwd-only change because
   // scope() keys on rootPath/space/workspace, not the followed cwd).
   createEffect(
-    () => [props.activeTerminalCwd, props.terminalCwdIsActivePane, props.pinnedRoot] as const,
+    () =>
+      [
+        props.activeTerminalCwd,
+        props.terminalCwdIsActivePane,
+        props.pinnedRoot,
+      ] as const,
     ([cwd, activePane]) => {
       if (!activePane || !cwd || props.pinnedRoot) return;
       if (isWithinRoot(cwd, untrack(root)) && cwd !== untrack(root)) {
@@ -732,39 +744,39 @@ function Explorer(props: Props & { scope: Scope }) {
   }
   function extractSelected(path: string) {
     if (workspace?.kind === "ssh") {
-      reportError("Extract is not available on SSH until the backend supports it");
+      reportError(
+        "Extract is not available on SSH until the backend supports it",
+      );
       return;
     }
-    perform(
-      async () => {
-        const folder = await invoke<string>("explorer_extract_zip", {
-          archive: path,
-          root: root(),
-          workspace: workspace ?? null,
-        });
-        setSelectWhenListed([folder]);
-      },
-      "Extract failed",
-    );
+    perform(async () => {
+      const folder = await invoke<string>("explorer_extract_zip", {
+        archive: path,
+        root: root(),
+        workspace: workspace ?? null,
+      });
+      setSelectWhenListed([folder]);
+    }, "Extract failed");
   }
   function liveServer(path: string) {
-    perform(
-      async () => {
-        const info = await commands.liveServerStart(
-          path,
-          workspace ?? null,
-          false,
-          dyPrefs().liveServerBasePort,
-        );
-        clipboard(info.url);
-        toast.message(`Live server: ${info.url}`);
-      },
-      "Live server failed",
-    );
+    perform(async () => {
+      const info = await commands.liveServerStart(
+        path,
+        workspace ?? null,
+        false,
+        dyPrefs().liveServerBasePort,
+      );
+      clipboard(info.url);
+      toast.message(`Live server: ${info.url}`);
+    }, "Live server failed");
   }
   function triggerUpload(menu: Context) {
-    const targetPath = menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null;
-    const dest = uploadTargetDir(root(), targetPath, (p, r) => parentDir(p, windows, r));
+    const targetPath = menu.target
+      ? { path: menu.target.path, isDir: menu.target.directory }
+      : null;
+    const dest = uploadTargetDir(root(), targetPath, (p, r) =>
+      parentDir(p, windows, r),
+    );
     if (!dest || !uploadInput) return;
     uploadInput.dataset.dest = dest;
     uploadInput.click();
@@ -803,13 +815,15 @@ function Explorer(props: Props & { scope: Scope }) {
         item("New Folder", () => beginCreate(destination, true));
         if (menu.target)
           item("Rename", () => setEdit({ path, kind: "rename" }));
-        if (menu.paths.length === 1) item("Duplicate", () => duplicateSelected(menu));
+        if (menu.paths.length === 1)
+          item("Duplicate", () => duplicateSelected(menu));
         if (!menu.search && isZipPath(path))
           item("Extract Here", () => extractSelected(path));
         // Live Server binds a port on the host; the browser cannot reach it.
         if (directory && !remote)
           item("Serve with Live Server", () => liveServer(path));
-        item("Paste",
+        item(
+          "Paste",
           () => paste(menu.target?.path ?? null),
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
@@ -832,14 +846,28 @@ function Explorer(props: Props & { scope: Scope }) {
         );
       });
     if (props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
-    if (props.transfer && showsUploadItems(remote, menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null))
+    if (
+      props.transfer &&
+      showsUploadItems(
+        remote,
+        menu.target
+          ? { path: menu.target.path, isDir: menu.target.directory }
+          : null,
+      )
+    )
       item("Upload…", () => triggerUpload(menu));
     if (props.transfer && menu.paths.length) {
-      item(menu.paths.length > 1 || menu.target?.directory ? "Download as ZIP" : "Download", () => {
-        const t = props.transfer!;
-        if (menu.paths.length > 1 || menu.target?.directory) void t.downloadZip(menu.paths).catch((e) => reportError(e));
-        else void t.downloadFile(menu.paths[0]).catch((e) => reportError(e));
-      });
+      item(
+        menu.paths.length > 1 || menu.target?.directory
+          ? "Download as ZIP"
+          : "Download",
+        () => {
+          const t = props.transfer!;
+          if (menu.paths.length > 1 || menu.target?.directory)
+            void t.downloadZip(menu.paths).catch((e) => reportError(e));
+          else void t.downloadFile(menu.paths[0]).catch((e) => reportError(e));
+        },
+      );
       item("Cancel transfer", () => props.transfer?.cancel());
     }
     if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
@@ -1130,7 +1158,9 @@ function Explorer(props: Props & { scope: Scope }) {
           {rootName(root(), windows)}
         </span>
         <input
-          ref={(el) => { uploadInput = el; }}
+          ref={(el) => {
+            uploadInput = el;
+          }}
           type="file"
           multiple
           class="hidden"
@@ -1141,13 +1171,21 @@ function Explorer(props: Props & { scope: Scope }) {
             const dest = uploadInput?.dataset.dest;
             const transfer = props.transfer;
             if (!files.length || !dest || !transfer) return;
-            if (!isWithinRoot(dest, root())) { reportError("Upload destination is outside the explorer root"); return; }
+            if (!isWithinRoot(dest, root())) {
+              reportError("Upload destination is outside the explorer root");
+              return;
+            }
             try {
               const result = await transfer.upload(files, dest);
               if (!explorer.isCurrent(explorer.id() ?? "")) return;
-              if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s): ${result.failed.join(", ")}`);
+              if (result.failed.length)
+                reportError(
+                  `Upload failed for ${result.failed.length} file(s): ${result.failed.join(", ")}`,
+                );
               refresh();
-            } catch (e) { reportError(e); }
+            } catch (e) {
+              reportError(e);
+            }
           }}
         />
         <Show when={props.onPickFolder}>
@@ -1248,7 +1286,9 @@ function Explorer(props: Props & { scope: Scope }) {
           list = handle;
         }}
         onPointerDown={drag.pointerDown}
-        onDragOver={(e) => { if (props.transfer) e.preventDefault(); }}
+        onDragOver={(e) => {
+          if (props.transfer) e.preventDefault();
+        }}
         onDrop={async (e) => {
           const transfer = props.transfer;
           if (!transfer) return;
@@ -1256,15 +1296,29 @@ function Explorer(props: Props & { scope: Scope }) {
           const files = [...(e.dataTransfer?.files ?? [])];
           if (!files.length) return;
           // Drop onto the actual hovered directory (elementFromPoint row).
-          const hitPath = document.elementFromPoint(e.clientX, e.clientY)?.closest?.("[data-fs-path]")?.getAttribute("data-fs-path") ?? null;
-          const dest = hitPath ? (isDirectory(hitPath) ? hitPath : parentDir(hitPath, windows, root())) : root();
-          if (!isWithinRoot(dest, root())) { reportError("Drop destination is outside the explorer root"); return; }
+          const hitPath =
+            document
+              .elementFromPoint(e.clientX, e.clientY)
+              ?.closest?.("[data-fs-path]")
+              ?.getAttribute("data-fs-path") ?? null;
+          const dest = hitPath
+            ? isDirectory(hitPath)
+              ? hitPath
+              : parentDir(hitPath, windows, root())
+            : root();
+          if (!isWithinRoot(dest, root())) {
+            reportError("Drop destination is outside the explorer root");
+            return;
+          }
           try {
             const result = await transfer.upload(files, dest);
             if (!explorer.isCurrent(explorer.id() ?? "")) return;
-            if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s)`);
+            if (result.failed.length)
+              reportError(`Upload failed for ${result.failed.length} file(s)`);
             refresh();
-          } catch (err) { reportError(err); }
+          } catch (err) {
+            reportError(err);
+          }
         }}
         onContextMenu={onContextMenu}
       >
