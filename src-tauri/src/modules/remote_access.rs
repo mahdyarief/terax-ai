@@ -993,42 +993,78 @@ impl SolidAccess {
                 if !scope.space_ids.contains(space_id) {
                     return Err(AccessError::not_found("space not granted"));
                 }
+                // A missing or empty root is never accepted: changing a space
+                // root always points at a real folder (clearing is not a
+                // supported operation through the remote relay).
                 let root = command
                     .get("root")
                     .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                // Confine the chosen folder under a granted space root.
-                if let Some(root) = &root {
-                    let mut allowed = false;
-                    // Local granted spaces.
+                    .map(str::to_string)
+                    .filter(|r| !r.trim().is_empty())
+                    .ok_or_else(|| AccessError::invalid_request("missing root"))?;
+                let meta = self
+                    .workspace_service()
+                    .remote_space_meta(space_id)?
+                    .ok_or_else(|| AccessError::not_found("No such space."))?;
+                // The check follows the target space's own environment: a local
+                // space is vouched for by a local granted root, an SSH space by
+                // an SSH granted root on the same host.
+                let verified_root = if meta.env.is_local() {
+                    let mut matched: Option<std::path::PathBuf> = None;
                     for sid in &scope.space_ids {
                         if let Ok((_display, canonical)) = self.granted_local_root(scope, sid) {
-                            if scoped::confine(&canonical.to_string_lossy(), &canonical, root).is_ok() {
-                                allowed = true;
+                            if scoped::confine(&canonical.to_string_lossy(), &canonical, &root).is_ok() {
+                                matched = Some(canonical);
                                 break;
                             }
                         }
                     }
-                    // SSH granted spaces: host + path prefix.
-                    if !allowed {
-                        for (host, space_root) in self.granted_ssh_space_roots(scope) {
-                            // New root is a "host:path" or path? The browser picker returns a
-                            // server path; for SSH spaces the picker is scoped to the space root.
-                            // Accept if root equals or is under space_root on the same host.
-                            if root.as_str() == space_root || root.starts_with(&format!("{}/", space_root.trim_end_matches('/'))) {
-                                // host check is implicit: space_root came from this host's grant.
-                                let _ = host;
-                                allowed = true;
-                                break;
-                            }
+                    let canonical = matched
+                        .ok_or_else(|| AccessError::denied("path is outside this space"))?;
+                    // Store the verified canonical path, and require it to be an
+                    // existing folder, exactly like createSpace.
+                    let verified = std::fs::canonicalize(&root)
+                        .ok()
+                        .filter(|path| path.is_dir() && path.starts_with(&canonical))
+                        .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
+                    let verified = crate::modules::fs::to_canon(&verified);
+                    let app = &self.app;
+                    if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
+                        let _ = registry.authorize(&verified);
+                    }
+                    verified
+                } else if let super::workspace::WorkspaceEnv::Ssh { host } = &meta.env {
+                    let target_host = host.as_str();
+                    let p = std::path::Path::new(&root);
+                    if !p.is_absolute()
+                        || p.components()
+                            .any(|c| c == std::path::Component::ParentDir)
+                    {
+                        return Err(AccessError::invalid_request("path escapes explorer root"));
+                    }
+                    let mut allowed = false;
+                    for (granted_host, space_root) in self.granted_ssh_space_roots(scope) {
+                        if granted_host != target_host {
+                            continue;
+                        }
+                        let trimmed = space_root.trim_end_matches('/');
+                        if root == space_root
+                            || root == trimmed
+                            || root.starts_with(&format!("{}/", trimmed))
+                        {
+                            allowed = true;
+                            break;
                         }
                     }
                     if !allowed {
                         return Err(AccessError::denied("path is outside this space"));
                     }
-                }
+                    root
+                } else {
+                    return Err(AccessError::invalid_request("unsupported space environment"));
+                };
                 self.workspace_service()
-                    .remote_set_space_root(&self.app, scope, space_id, root, &stamp)?;
+                    .remote_set_space_root(&self.app, scope, space_id, Some(verified_root), &stamp)?;
             }
             "reorderSpaces" => {
                 let ordered_ids = command
