@@ -336,3 +336,126 @@ it("returns from the agent launcher and inherits the same terminal cwd as the ke
     },
   });
 });
+
+it("opens the default terminal when the Terminal row is clicked with a submenu", async () => {
+  const onPickShell = vi.fn();
+  const ui = render(() => (
+    <TabBar
+      tabs={[]}
+      activeId={null}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+      shells={[
+        { name: "bash", path: "/bin/bash", integrated: true },
+        { name: "sh", path: "/bin/sh", integrated: false },
+      ]}
+      terminalShell="/bin/bash"
+      onPickShell={onPickShell}
+    />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  const terminal = await screen.findByRole("menuitem", { name: /Terminal/ });
+  fireEvent.click(terminal);
+  flush();
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+    kind: "openTab",
+    spaceId: "a",
+    activate: true,
+    tab: {
+      kind: "terminal",
+      blocks: false,
+      private: false,
+      cwd: null,
+    },
+  });
+  expect(onPickShell).not.toHaveBeenCalled();
+});
+
+it("opens the default terminal on Enter and Space for the Terminal row", async () => {
+  const ui = render(() => (
+    <TabBar
+      tabs={[]}
+      activeId={null}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+      shells={[
+        { name: "bash", path: "/bin/bash", integrated: true },
+        { name: "sh", path: "/bin/sh", integrated: false },
+      ]}
+      onPickShell={vi.fn()}
+    />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  const terminal = await screen.findByRole("menuitem", { name: /Terminal/ });
+  terminal.focus();
+  fireEvent.keyDown(terminal, { key: "Enter" });
+  flush();
+  expect(commands.workspaceCommand).toHaveBeenCalled();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  const terminal2 = await screen.findByRole("menuitem", { name: /Terminal/ });
+  terminal2.focus();
+  fireEvent.keyDown(terminal2, { key: " " });
+  flush();
+  expect(commands.workspaceCommand).toHaveBeenCalled();
+});
+
+it("opens the shell list on ArrowRight and marks Default and No blocks", async () => {
+  const onPickShell = vi.fn();
+  const ui = render(() => (
+    <TabBar
+      tabs={[]}
+      activeId={null}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+      shells={[
+        { name: "bash", path: "/bin/bash", integrated: true },
+        { name: "sh", path: "/bin/sh", integrated: false },
+      ]}
+      terminalShell="/bin/bash"
+      onPickShell={onPickShell}
+    />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  const terminal = await screen.findByRole("menuitem", { name: /Terminal/ });
+  fireEvent.keyDown(terminal, { key: "ArrowRight" });
+  flush();
+  const sh = await screen.findByRole("menuitem", { name: /^sh$/ });
+  expect(sh.getAttribute("title")).toBe("/bin/sh");
+  expect(sh.textContent).toContain("No blocks");
+  const bash = await screen.findByRole("menuitem", { name: /bash/ });
+  expect(bash.getAttribute("title")).toBe("/bin/bash");
+  expect(bash.textContent).toContain("Default");
+  fireEvent.click(sh);
+  flush();
+  expect(onPickShell).toHaveBeenCalledWith("/bin/sh");
+});
+
+it("shows no submenu for a single shell", async () => {
+  const ui = render(() => (
+    <TabBar
+      tabs={[]}
+      activeId={null}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+      shells={[{ name: "bash", path: "/bin/bash", integrated: true }]}
+      onPickShell={vi.fn()}
+    />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  const terminal = await screen.findByRole("menuitem", { name: "Terminal" });
+  // no submenu arrow: clicking should not open a shell list
+  expect(terminal.querySelector('[data-slot="menu-sub-trigger"]')).toBeNull();
+});

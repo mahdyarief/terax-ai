@@ -353,8 +353,11 @@ function MenuPanel(props: {
         roving = target;
         if (pending && pending.trigger !== target) cancelHover();
         const activeSubmenu = submenu();
-        if (activeSubmenu && activeSubmenu.trigger !== target)
-          setSubmenu(undefined);
+        if (activeSubmenu && activeSubmenu.trigger !== target) {
+          const submenuPanel = document.getElementById(activeSubmenu.id);
+          if (!submenuPanel || !submenuPanel.contains(target))
+            setSubmenu(undefined);
+        }
       };
       const pointerMove = (event: PointerEvent) => {
         if (

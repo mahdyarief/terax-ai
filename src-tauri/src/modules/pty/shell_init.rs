@@ -323,10 +323,36 @@ mod unix {
         }
     }
 
-    pub fn list_shells() -> Vec<super::ShellInfo> {
+    /// One entry per shell: the same file reached through a symlinked
+    /// directory (`/bin` -> `usr/bin` on a merged-/usr system, so `/etc/shells`
+    /// lists both spellings) is one shell. The key is the canonical directory
+    /// plus the file name -- not the canonical path, which would drop `rbash`
+    /// (a symlink to `bash` that behaves differently by `argv[0]`). The first
+    /// spelling seen wins, so the login shell's own path leads the list.
+    fn dedup_candidates(candidates: Vec<String>) -> Vec<String> {
         use std::collections::HashSet;
-        let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for path in candidates {
+            if !Path::new(&path).is_file() {
+                continue;
+            }
+            let key = {
+                let candidate = Path::new(&path);
+                let dir = candidate
+                    .parent()
+                    .and_then(|parent| fs::canonicalize(parent).ok())
+                    .unwrap_or_else(|| candidate.parent().map(Path::to_path_buf).unwrap_or_default());
+                dir.join(candidate.file_name().unwrap_or_default())
+            };
+            if seen.insert(key) {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    pub fn list_shells() -> Vec<super::ShellInfo> {
         let (_, login) = Shell::detect();
         let mut candidates = vec![login];
         if let Ok(content) = fs::read_to_string("/etc/shells") {
@@ -338,19 +364,18 @@ mod unix {
                 candidates.push(line.to_string());
             }
         }
-        for path in candidates {
-            if !seen.insert(path.clone()) || !Path::new(&path).is_file() {
-                continue;
-            }
-            let integrated = !matches!(Shell::classify(&path), Shell::Other);
-            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            out.push(super::ShellInfo {
-                name,
-                path,
-                integrated,
-            });
-        }
-        out
+        dedup_candidates(candidates)
+            .into_iter()
+            .map(|path| {
+                let integrated = !matches!(Shell::classify(&path), Shell::Other);
+                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                super::ShellInfo {
+                    name,
+                    path,
+                    integrated,
+                }
+            })
+            .collect()
     }
 
     pub fn build(
