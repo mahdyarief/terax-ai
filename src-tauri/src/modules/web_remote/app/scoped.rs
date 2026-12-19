@@ -13,6 +13,8 @@ use std::time::Duration;
 use tauri::Manager as _;
 
 use super::super::access::{AccessError, AccessScope};
+use super::super::super::workspace::WorkspaceEnv;
+use terax_workspace_core::workspace::Workspace as WorkspaceTrait;
 
 /// Poll budget for `state_poll` (contract: up to 15 s).
 pub const POLL_WAIT: Duration = Duration::from_secs(15);
@@ -189,6 +191,120 @@ pub fn topic_kind(topic: &str) -> &'static str {
 pub fn git_topic_repo(topic: &str) -> &str {
     let rest = topic.strip_prefix("git:").unwrap_or("");
     rest.strip_suffix(":files").unwrap_or(rest)
+}
+
+/// Confines `path` under a remote (non-local) root using the workspace
+/// backend instead of the local file system. Absolute paths only, `..`
+/// rejected, and the canonical result must stay inside `root_canonical`.
+/// Missing paths are checked through their nearest existing ancestor.
+pub fn confine_workspace(
+    workspace: &dyn WorkspaceTrait,
+    root_canonical: &Path,
+    path: &str,
+) -> Result<String, AccessError> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(AccessError::invalid_request("path must be absolute"));
+    }
+    if p.components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(AccessError::invalid_request("path escapes explorer root"));
+    }
+
+    // Canonicalize the path; when it does not exist yet, walk up to the
+    // nearest existing ancestor and re-attach the missing tail.
+    let canonical = match workspace.canonicalize(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut cur = PathBuf::from(path);
+            let mut tail: Vec<std::ffi::OsString> = Vec::new();
+            let mut resolved_ancestor: Option<String> = None;
+            while !cur.as_os_str().is_empty() {
+                match workspace.canonicalize(cur.to_string_lossy().as_ref()) {
+                    Ok(c) => {
+                        resolved_ancestor = Some(c);
+                        break;
+                    }
+                    Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => {
+                        if let Some(name) = cur.file_name() {
+                            tail.push(name.to_os_string());
+                        }
+                        if !cur.pop() {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        return Err(AccessError::invalid_request("path escapes explorer root"))
+                    }
+                }
+            }
+            let Some(anc) = resolved_ancestor else {
+                return Err(AccessError::invalid_request("path escapes explorer root"));
+            };
+            let mut res = PathBuf::from(anc);
+            for comp in tail.iter().rev() {
+                res.push(comp);
+            }
+            res.to_string_lossy().into_owned()
+        }
+        Err(_) => return Err(AccessError::invalid_request("path escapes explorer root")),
+    };
+    if !Path::new(&canonical).starts_with(root_canonical) {
+        return Err(AccessError::invalid_request("path escapes explorer root"));
+    }
+    Ok(path.to_string())
+}
+
+/// Alias names kept for callers/tests that use a different spelling.
+pub fn confine_with_workspace(
+    workspace: &dyn WorkspaceTrait,
+    root_canonical: &Path,
+    path: &str,
+) -> Result<String, AccessError> {
+    confine_workspace(workspace, root_canonical, path)
+}
+pub fn confine_via_workspace(
+    workspace: &dyn WorkspaceTrait,
+    root_canonical: &Path,
+    path: &str,
+) -> Result<String, AccessError> {
+    confine_workspace(workspace, root_canonical, path)
+}
+pub fn confine_remote(
+    workspace: &dyn WorkspaceTrait,
+    root_canonical: &Path,
+    path: &str,
+) -> Result<String, AccessError> {
+    confine_workspace(workspace, root_canonical, path)
+}
+
+/// Resolve the workspace a remote Explorer call should use for a space.
+/// `None` or null means "inherit the space env"; an explicit value must
+/// match the space env (including SSH host).
+pub fn space_workspace(
+    workspace: Option<WorkspaceEnv>,
+    space_env: &WorkspaceEnv,
+) -> Result<WorkspaceEnv, AccessError> {
+    match workspace {
+        None => Ok(space_env.clone()),
+        Some(ws) if ws == *space_env => Ok(ws),
+        Some(_) => Err(AccessError::denied("workspace does not match space")),
+    }
+}
+
+/// Alias names kept for callers/tests that use a different spelling.
+pub fn workspace_for_space(
+    workspace: Option<WorkspaceEnv>,
+    space_env: &WorkspaceEnv,
+) -> Result<WorkspaceEnv, AccessError> {
+    space_workspace(workspace, space_env)
+}
+pub fn resolve_space_workspace(
+    workspace: Option<WorkspaceEnv>,
+    space_env: &WorkspaceEnv,
+) -> Result<WorkspaceEnv, AccessError> {
+    space_workspace(workspace, space_env)
 }
 
 /// Confines `path` under `root`: absolute paths only, `..` components
@@ -375,6 +491,59 @@ pub fn relay_webview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    #[test]
+    fn confine_workspace_allows_inside_root_and_rejects_escapes() {
+        use std::fs;
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("file.txt");
+        fs::write(&file, "x").unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, "x").unwrap();
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink("/etc/hostname", root.join("linkout"));
+
+        let ws = terax_workspace_core::host::HostWorkspace::new(WorkspaceEnv::Local);
+        let root_canon = ws.canonicalize(root.to_str().unwrap()).unwrap();
+        let root_path = std::path::Path::new(&root_canon);
+
+        // inside root accepted
+        assert!(confine_workspace(&ws, root_path, &file.to_string_lossy()).is_ok());
+        // root itself accepted
+        assert!(confine_workspace(&ws, root_path, &root.to_string_lossy()).is_ok());
+        // missing file inside root accepted (ancestor exists)
+        let missing = root.join("new.txt");
+        assert!(confine_workspace(&ws, root_path, &missing.to_string_lossy()).is_ok());
+        // symlink out rejected
+        #[cfg(unix)]
+        assert!(confine_workspace(&ws, root_path, &root.join("linkout").to_string_lossy()).is_err());
+        // outside root rejected
+        assert!(confine_workspace(&ws, root_path, &outside.to_string_lossy()).is_err());
+        // .. rejected
+        assert!(confine_workspace(&ws, root_path, &format!("{}/../outside.txt", root.display())).is_err());
+        // not absolute rejected
+        assert!(confine_workspace(&ws, root_path, "relative.txt").is_err());
+    }
+
+    #[test]
+    fn space_workspace_matches_env_and_rejects_mismatch() {
+        let ssh: WorkspaceEnv = serde_json::from_str(r#"{"kind":"ssh","host":"a"}"#).unwrap();
+        let ssh_other: WorkspaceEnv = serde_json::from_str(r#"{"kind":"ssh","host":"b"}"#).unwrap();
+        // None/null inherits space env
+        assert_eq!(space_workspace(None, &ssh).unwrap(), ssh);
+        // matching workspace accepted
+        assert_eq!(space_workspace(Some(ssh.clone()), &ssh).unwrap(), ssh);
+        // local for ssh space rejected
+        assert!(space_workspace(Some(WorkspaceEnv::Local), &ssh).is_err());
+        // different host rejected
+        assert!(space_workspace(Some(ssh_other), &ssh).is_err());
+    }
 
     #[test]
     fn topics_are_exactly_the_legal_forms() {

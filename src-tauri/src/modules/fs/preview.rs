@@ -219,4 +219,46 @@ mod tests {
         assert!(CSP.contains("frame-src 'none'"));
         assert!(CSP.contains("object-src 'none'"));
     }
+
+    #[test]
+    fn respond_for_label_serves_own_token_and_rejects_other_owner() {
+        let state = HtmlPreviews::default();
+        let token = "0123456789abcdef0123456789abcdef";
+        let owner = "owner-a";
+        {
+            let mut previews = state.state.lock().unwrap();
+            previews.entries.insert(
+                format!("{owner}:{token}"),
+                Preview {
+                    owner: owner.to_string(),
+                    sequence: 1,
+                    html: b"<p>hi</p>".to_vec(),
+                    csp: CSP,
+                },
+            );
+        }
+        let req = Request::builder()
+            .uri(format!("terax-doc://{token}/preview.html"))
+            .method("GET")
+            .body(Vec::new())
+            .unwrap();
+        // owner matches
+        let resp = respond_for_label(&state, owner, &req);
+        assert_eq!(resp.status(), 200);
+        // consumed token; re-insert for other owner rejection test
+        {
+            let mut previews = state.state.lock().unwrap();
+            previews.entries.insert(
+                format!("{owner}:{token}"),
+                Preview {
+                    owner: owner.to_string(),
+                    sequence: 2,
+                    html: b"<p>hi</p>".to_vec(),
+                    csp: CSP,
+                },
+            );
+        }
+        let resp_other = respond_for_label(&state, "owner-b", &req);
+        assert_eq!(resp_other.status(), 404);
+    }
 }

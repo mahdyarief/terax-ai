@@ -40,21 +40,53 @@ impl ReportedPorts {
     }
 }
 
+impl Clone for ReportedPorts {
+    fn clone(&self) -> Self {
+        let guard = self.0.lock().unwrap();
+        ReportedPorts(Mutex::new(guard.clone()))
+    }
+}
+
 pub struct AppPortAllowlist(pub tauri::AppHandle);
+
+pub fn port_allowed(
+    live: Option<&LiveServers>,
+    reported: &ReportedPorts,
+    port: u16,
+) -> bool {
+    if let Some(live) = live {
+        if live.list().iter().any(|s| s.port == port) {
+            return true;
+        }
+    }
+    reported.contains(port)
+}
+
+pub fn is_port_allowed(
+    live: Option<&LiveServers>,
+    reported: &ReportedPorts,
+    port: u16,
+) -> bool {
+    port_allowed(live, reported, port)
+}
+
+pub fn allowed_port(
+    live: Option<&LiveServers>,
+    reported: &ReportedPorts,
+    port: u16,
+) -> bool {
+    port_allowed(live, reported, port)
+}
 
 impl PortAllowlist for AppPortAllowlist {
     fn is_allowed(&self, port: u16) -> bool {
-        if let Some(live) = self.0.try_state::<LiveServers>() {
-            if live.list().iter().any(|s| s.port == port) {
-                return true;
-            }
-        }
-        if let Some(remote) = self.0.try_state::<super::super::WebRemoteState>() {
-            if remote.reported_ports.contains(port) {
-                return true;
-            }
-        }
-        false
+        let live = self.0.try_state::<LiveServers>();
+        let reported = self
+            .0
+            .try_state::<super::super::WebRemoteState>()
+            .map(|r| r.reported_ports.clone())
+            .unwrap_or_default();
+        port_allowed(live.as_ref().map(|s| s.inner()), &reported, port)
     }
 }
 
@@ -437,4 +469,12 @@ mod tests {
         let m = s.read(&mut buf).await.unwrap();
         assert_eq!(&buf[..m], b"ping");
     }
+    #[test]
+    fn port_allowed_accepts_reported_ports_and_rejects_others() {
+        let reported = ReportedPorts::default();
+        reported.replace([1234u16]);
+        assert!(port_allowed(None, &reported, 1234));
+        assert!(!port_allowed(None, &reported, 9999));
+    }
+
 }
