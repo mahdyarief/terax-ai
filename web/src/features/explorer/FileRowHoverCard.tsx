@@ -1,4 +1,4 @@
-import { Show, createSignal, onCleanup } from "solid-js";
+import { Show, createSignal, onCleanup, type Element } from "solid-js";
 
 const ELLIPSIS = "\u2026";
 
@@ -36,7 +36,7 @@ export type FileRowHoverCardProps = {
   gitStatusCode?: GitStatusCode | null;
   gitignored?: boolean;
   onOpenFile: (path: string) => void;
-  children: any;
+  children: Element;
 };
 
 const OPEN_DELAY_MS = 350;
