@@ -151,10 +151,7 @@ export default function SpaceList(props: {
             toast.error("Could not create space");
             return;
           }
-          try {
-            sessionStorage.setItem("terax.remote.switchTo", id);
-          } catch {}
-          window.location.reload();
+          void workspaceAction({ kind: "switchSpace", spaceId: id });
         })
         .catch((error) => toast.error(errorMessage(error)));
   }

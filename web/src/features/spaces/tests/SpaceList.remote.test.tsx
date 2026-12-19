@@ -209,41 +209,37 @@ it("remote: reorder sends every granted id (there is no remote moveTab)", async 
   flush();
 });
 
-it("remote: a created space stores the switch target and reloads", async () => {
+it("remote: a created space switches without reloading", async () => {
   publishRemote();
-  vi.mocked(commands.workspaceCommand).mockResolvedValueOnce({
-    spaceId: "c",
-  } as never);
-  const reload = vi.fn();
-  const original = window.location;
-  Object.defineProperty(window, "location", {
-    configurable: true,
-    value: { ...original, reload },
+  vi.mocked(commands.workspaceCommand)
+    .mockResolvedValueOnce({ spaceId: "c" } as never)
+    .mockResolvedValueOnce(null as never);
+  render(() => (
+    <SpaceSwitcher
+      open
+      onOpenChange={vi.fn()}
+      spaces={sample}
+      activeId="a"
+      onClose={vi.fn()}
+      root="/work"
+    />
+  ));
+  flush();
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Spaces" }),
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "New space" }));
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledTimes(2),
+  );
+  expect(commands.workspaceCommand).toHaveBeenNthCalledWith(1, {
+    kind: "createSpace",
+    name: "Space 3",
+    root: "/work",
+    env: { kind: "local" },
   });
-  try {
-    render(() => (
-      <SpaceSwitcher
-        open
-        onOpenChange={vi.fn()}
-        spaces={sample}
-        activeId="a"
-        onClose={vi.fn()}
-        root="/work"
-      />
-    ));
-    flush();
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Spaces" }),
-    );
-    fireEvent.click(dialog.getByRole("button", { name: "New space" }));
-    await vi.waitFor(() =>
-      expect(sessionStorage.getItem("terax.remote.switchTo")).toBe("c"),
-    );
-    expect(reload).toHaveBeenCalledTimes(1);
-  } finally {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: original,
-    });
-  }
+  expect(commands.workspaceCommand).toHaveBeenNthCalledWith(2, {
+    kind: "switchSpace",
+    spaceId: "c",
+  });
 });

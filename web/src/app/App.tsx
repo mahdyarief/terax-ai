@@ -1940,10 +1940,7 @@ export function App(props: {
                     .then((result) => {
                       const id = (result as { spaceId?: string } | null)?.spaceId;
                       if (!id) return;
-                      try {
-                        sessionStorage.setItem("terax.remote.switchTo", id);
-                      } catch {}
-                      window.location.reload();
+                      void commands.workspaceCommand({ kind: "switchSpace", spaceId: id }).catch(() => {});
                     })
                     .catch(reportError);
                   return;
