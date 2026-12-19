@@ -1,3 +1,8 @@
+/**
+ * One line describing a transfer: `12.4 / 80 MB · 3.1 MB/s · 20 s left`.
+ * Pure, so the wording and the edge cases are tested without a component.
+ */
+
 export type TransferSample = {
   done: number;
   total: number;
@@ -7,6 +12,7 @@ export type TransferSample = {
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
+/** 12.4 MB, 80 MB, 0 B. One decimal, and no trailing `.0`. */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   let value = bytes;
@@ -19,6 +25,7 @@ export function formatBytes(bytes: number): string {
   return `${rounded} ${UNITS[unit]}`;
 }
 
+/** `20 s`, `1 m 20 s`, `2 h 5 m`. */
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0 s";
   const whole = Math.round(seconds);
