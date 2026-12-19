@@ -1,7 +1,5 @@
-import { HoverCard } from "@kobalte/core/hover-card";
-import { type Element, Show, onCleanup } from "solid-js";
-
-const ELLIPSIS = "\u2026";
+import { HoverCard, useHoverCardContext } from "@kobalte/core/hover-card";
+import { type Element, Show, createEffect } from "solid-js";
 
 export type GitStatusCode = "M" | "A" | "D" | "U" | "R";
 
@@ -22,6 +20,7 @@ const GIT_TEXT: Record<GitStatusCode, string> = {
 };
 
 export function truncateMiddle(value: string, maxChars: number): string {
+  const ELLIPSIS = "\u2026";
   if (maxChars <= 0) return "";
   if (value.length <= maxChars) return value;
   if (maxChars === 1) return ELLIPSIS;
@@ -63,27 +62,8 @@ const CLOSE_DELAY_MS = 120;
 
 export function FileRowHoverCard(props: FileRowHoverCardProps) {
   const status = () => gitStatusLabel(props.gitStatusCode ?? null);
-    let wrapperEl: HTMLSpanElement | undefined;
-  let overTrigger = false;
-  const isTrigger = (target: EventTarget | null) =>
-    !!target && !!wrapperEl && wrapperEl.contains(target as Node);
-  const onPointerMove = (e: PointerEvent) => {
-    overTrigger = isTrigger(e.target);
-  };
-  const onPointerDown = (e: PointerEvent) => {
-    if (isTrigger(e.target)) e.preventDefault();
-  };
-  const onBlur = (e: FocusEvent) => {
-    if (isTrigger(e.target) && overTrigger) e.stopImmediatePropagation();
-  };
-  document.addEventListener("pointermove", onPointerMove, true);
-  document.addEventListener("pointerdown", onPointerDown, true);
-  document.addEventListener("blur", onBlur, true);
-  onCleanup(() => {
-    document.removeEventListener("pointermove", onPointerMove, true);
-    document.removeEventListener("pointerdown", onPointerDown, true);
-    document.removeEventListener("blur", onBlur, true);
-  });
+  let triggerEl: HTMLElement | undefined;
+  let hoverCtx: ReturnType<typeof useHoverCardContext> | undefined;
 
   return (
     <HoverCard
@@ -94,12 +74,25 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
       closeDelay={CLOSE_DELAY_MS}
       forceMount={props.forceMount}
     >
-      <span ref={(el) => (wrapperEl = el ?? undefined)} style={{ display: "inline" }}>
-        <HoverCard.Trigger as={props.children as (p: Record<string, unknown>) => Element} />
-      </span>
+      <HoverCard.Trigger
+        ref={(el: HTMLElement | null) => {
+          triggerEl = el ?? undefined;
+        }}
+        as={props.children as (p: Record<string, unknown>) => Element}
+        onBlur={() => {
+          queueMicrotask(() => {
+            if (hoverCtx?.isOpen() && triggerEl?.matches(":hover")) {
+              hoverCtx.cancelClosing();
+            }
+          });
+        }}
+      />
+      <HoverCardBridge onContext={(ctx) => (hoverCtx = ctx)} />
       <HoverCard.Portal>
         <HoverCard.Content
           class="z-50 w-72 max-w-[min(18rem,80vw)] origin-(--kb-popper-content-transform-origin) rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/5 outline-hidden duration-100 slide-in-from-left-2 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          // @ts-expect-error excludedElements is forwarded to DismissableLayer
+          excludedElements={[() => triggerEl ?? null]}
         >
           <div class="flex min-w-0 flex-col gap-1">
             <span class="truncate text-[13px] font-medium text-popover-foreground">
@@ -141,4 +134,14 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
       </HoverCard.Portal>
     </HoverCard>
   );
+}
+
+function HoverCardBridge(props: {
+  onContext: (ctx: ReturnType<typeof useHoverCardContext>) => void;
+}) {
+  const ctx = useHoverCardContext();
+  createEffect(() => undefined, () => {
+    props.onContext(ctx);
+  });
+  return null;
 }
