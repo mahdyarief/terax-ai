@@ -1243,6 +1243,14 @@ pub(crate) async fn workspace_command(
                     });
                     WorkspaceCommand::CreateSpace { name, root, env }
                 }
+                WorkspaceCommand::SetSpaceRoot { space_id, root } => {
+                    let root = root.map(|r| {
+                        std::fs::canonicalize(&r)
+                            .map(|p| crate::modules::fs::to_canon(&p))
+                            .unwrap_or(r)
+                    });
+                    WorkspaceCommand::SetSpaceRoot { space_id, root }
+                }
                 other => other,
             };
             let before = view_bytes(&s.model);

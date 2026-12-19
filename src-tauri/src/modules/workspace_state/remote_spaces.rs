@@ -112,6 +112,43 @@ impl WorkspaceService {
         })
     }
 
+    pub(crate) fn remote_set_space_root(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: &str,
+        root: Option<String>,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let service = self.clone();
+        self.with_session_access(|session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(
+                    WorkspaceCommand::SetSpaceRoot {
+                        space_id: space_id.to_string(),
+                        root,
+                    },
+                    now(),
+                )
+                .map_err(apply_error)?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn remote_retarget_path(
         &self,
         app: &AppHandle,
