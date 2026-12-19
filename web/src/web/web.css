@@ -12,16 +12,10 @@ body {
   overflow-y: auto;
 }
 
-/* Pairing and monitor controls stay touch-friendly at every density. */
-input,
-button,
-select,
-textarea,
-a {
-  min-height: 44px;
-}
-
-[data-remote-touch-target] {
-  min-height: 44px;
-  min-width: 44px;
+/* Thumb-sized hit areas only on coarse pointers, like React (globals.css). */
+@media (pointer: coarse) {
+  [data-remote-touch-target] {
+    min-height: 36px;
+    min-width: 36px;
+  }
 }

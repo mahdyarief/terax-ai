@@ -27,9 +27,11 @@ import {
   ArrowUpRight01Icon,
   Cancel01Icon,
   Delete02Icon,
+  Folder01Icon,
   FolderAddIcon,
   PencilEdit02Icon,
   PlusSignIcon,
+  Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
 import { toast } from "@/ui/toast";
@@ -203,6 +205,28 @@ export default function SpaceList(props: {
       })
       .catch(() => {});
   }
+  function changeFolder(id: string) {
+    const space = state.spaces.find((entry) => entry.id === id);
+    const start = space?.root ?? state.root;
+    if (!start) return;
+    close();
+    const pick = remote
+      ? pickRemoteFolder(id, start)
+      : workspacePickFolder(start);
+    void pick
+      .then((picked) => {
+        if (!picked) return;
+        const folderName = pathBasename(picked, IS_WINDOWS) || picked;
+        if (space && /^(Space \d+|Default)$/.test(space.name)) {
+          void workspaceAction({
+            kind: "renameSpace",
+            spaceId: id,
+            name: folderName,
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
   function setActive(id: string) {
     void workspaceAction({ kind: "switchSpace", spaceId: id });
     close();
@@ -319,13 +343,19 @@ export default function SpaceList(props: {
               <Kbd class="h-5 bg-muted/70 text-[10px]">{state.shortcut}</Kbd>
             </Show>
           </div>
-          <div class="px-1.5 pb-1.5">
+          <div class="relative px-1.5 pb-1.5">
+            <Icon
+              icon={Search01Icon}
+              size={13}
+              strokeWidth={1.75}
+              class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground/60"
+            />
             <input
               type="search"
               value={search()}
-              placeholder="Search spaces"
+              placeholder="Search spaces…"
               aria-label="Search spaces"
-              class="h-7 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2"
+              class="h-7 w-full rounded-md border border-input/60 bg-muted/40 pl-7 pr-7 text-xs text-foreground placeholder:text-muted-foreground/60 transition-colors focus:border-ring focus:bg-background focus:outline-none"
               onInput={(event) => setSearch(event.currentTarget.value)}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
@@ -334,6 +364,16 @@ export default function SpaceList(props: {
                 }
               }}
             />
+            <Show when={search()}>
+              <button
+                type="button"
+                class="absolute right-3.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
+                title="Clear search"
+                onClick={() => setSearch("")}
+              >
+                <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />
+              </button>
+            </Show>
           </div>
           <div class="-mx-0.5 max-h-[60vh] overflow-y-auto px-0.5">
             <For each={visibleSpaces()} keyed={(space) => space.id}>
@@ -388,25 +428,35 @@ export default function SpaceList(props: {
                           <Show
                             when={isEditing()}
                             fallback={
-                              <button
-                                type="button"
-                                aria-current={isActive() ? "true" : undefined}
-                                class="min-w-0 flex-1 cursor-pointer truncate rounded text-left text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                                onPointerDown={(event) =>
-                                  start(event, { kind: "space", id })
-                                }
-                                onPointerMove={move}
-                                onPointerUp={(event) =>
-                                  finish(event, () => setActive(id))
-                                }
-                                onPointerCancel={finish}
-                                onLostPointerCapture={finish}
-                                onClick={(event) => {
-                                  if (event.detail === 0) setActive(id);
-                                }}
-                              >
-                                {space().name}
-                              </button>
+                              <div class="min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  aria-current={isActive() ? "true" : undefined}
+                                  class="min-w-0 w-full cursor-pointer truncate rounded text-left text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                  onPointerDown={(event) =>
+                                    start(event, { kind: "space", id })
+                                  }
+                                  onPointerMove={move}
+                                  onPointerUp={(event) =>
+                                    finish(event, () => setActive(id))
+                                  }
+                                  onPointerCancel={finish}
+                                  onLostPointerCapture={finish}
+                                  onClick={(event) => {
+                                    if (event.detail === 0) setActive(id);
+                                  }}
+                                >
+                                  {space().name}
+                                </button>
+                                <Show when={space().root}>
+                                  <div
+                                    class="truncate text-[10px] text-muted-foreground/70"
+                                    title={space().root ?? undefined}
+                                  >
+                                    {space().root}
+                                  </div>
+                                </Show>
+                              </div>
                             }
                           >
                             <InlineRename
@@ -426,16 +476,25 @@ export default function SpaceList(props: {
                             />
                           </Show>
                           <Show when={!isEditing()}>
-                            <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50 group-focus-within:hidden group-hover:hidden">
+                            <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50">
                               {tabs().length}
                             </span>
                             <Show when={true}>
-                              <div class="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                              <div class="flex shrink-0 items-center gap-0.5">
                                 <Show when={true}>
                                   <RowAction
                                     icon={PencilEdit02Icon}
                                     label="Rename space"
                                     onClick={() => setEditing(id)}
+                                  />
+                                  <RowAction
+                                    icon={Folder01Icon}
+                                    label={
+                                      space().root
+                                        ? "Change workspace folder"
+                                        : "Set workspace folder"
+                                    }
+                                    onClick={() => changeFolder(id)}
                                   />
                                 </Show>
                                 <RowAction

@@ -90,7 +90,7 @@ import {
   setSshFolderHandler,
 } from "@/features/ssh/connections";
 import { dyPrefs } from "@/core/dyPrefs";
-import { useCoarsePointer, useNarrowViewport } from "@/core/useNarrowViewport";
+import { useNarrowViewport } from "@/core/useNarrowViewport";
 import { usePresence } from "@/lib/usePresence";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import {
@@ -218,7 +218,6 @@ export function App(props: {
   const remoteContext = remote ? getRemoteContext() : null;
   const native = isTauri() && !remote;
   const narrow = useNarrowViewport();
-  const coarse = useCoarsePointer();
   // /app/ on a phone swaps the resizable sidebar for a drawer (§8.2).
   const drawerMode = () => remote && narrow();
   const [drawer, setDrawer] = createSignal(false);
@@ -1366,7 +1365,7 @@ export function App(props: {
       scopedTabs={scopedTabs}
       context={remoteContext}
       grant={remoteGrant}
-      typingBar={remoteGrant.input && (drawerMode() || coarse())}
+      typingBar={remoteGrant.input && narrow()}
       onPending={(tabId) => remoteTabs?.focusTab(tabId)}
       cursorStyle={remotePrefs?.value?.terminalCursorStyle}
       cursorBlink={remotePrefs?.value?.terminalCursorBlink}
