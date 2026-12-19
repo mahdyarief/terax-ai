@@ -201,10 +201,10 @@ export function SidebarRail(props: {
               </Show>
             </span>
             <Show when={!compact()}>
-              <span class="truncate">{view.label}</span>
+              <span class="min-w-0 truncate">{view.label}</span>
             </Show>
             <Show when={!compact() && badge(view.id) > 0}>
-              <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
+              <span class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
                 {text(badge(view.id))}
               </span>
             </Show>
