@@ -7,7 +7,7 @@ import {
 import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
-import { isMarkdownPath } from "@/core/utils";
+import { isMarkdownPath, isMermaidPath } from "@/core/utils";
 import { CodeEditor, SYNTAX_MAX_BYTES } from "@/features/editor/CodeEditor";
 import type {
   createFileDocument,
@@ -28,6 +28,9 @@ import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { LiveMarkdownPreview } from "@/features/markdown/MarkdownSourcePreview";
+const LazyMermaidPreview = lazy(() => import("@/features/markdown/MermaidPreview"), {
+  export: "MermaidPreview",
+});
 import { CsvPreview } from "@/features/editor/CsvPreview";
 import { HtmlPreview } from "@/features/editor/HtmlPreview";
 import { delimitedTextKind } from "@/features/editor/lib/csvPreview";
@@ -97,6 +100,7 @@ export function TextFilePane(props: TextFileProps) {
   const [htmlRaw, setHtmlRaw] = createSignal(false);
   const [csvRaw, setCsvRaw] = createSignal(false);
   const [svgRaw, setSvgRaw] = createSignal(false);
+  const [mermaidRaw, setMermaidRaw] = createSignal(false);
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
   onCleanup(() => clearDiagnostics(path()));
@@ -118,6 +122,7 @@ export function TextFilePane(props: TextFileProps) {
     setHtmlRaw(false);
     setCsvRaw(false);
     setSvgRaw(false);
+    setMermaidRaw(false);
     setSyncLine(null);
   });
   const name = () => path().split(/[\\/]/).pop() ?? path();
@@ -444,6 +449,23 @@ export function TextFilePane(props: TextFileProps) {
     } finally {
       copySubmitting = false;
     }
+  }
+
+  if (isMermaidPath(path()) && !mermaidRaw()) {
+    return (
+      <div class="relative h-full min-h-0">
+        <LazyMermaidPreview code={buffer()} />
+        <div class="absolute right-3 top-3 z-10">
+          <button
+            type="button"
+            class="rounded-md border border-border/60 bg-card px-2 py-0.5 text-[11px] text-muted-foreground shadow-sm hover:text-foreground"
+            onClick={() => setMermaidRaw(true)}
+          >
+            Raw
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
