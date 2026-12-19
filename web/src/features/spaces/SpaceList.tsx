@@ -238,7 +238,7 @@ export default function SpaceList(props: {
           });
         }
       })
-      .catch(() => {});
+      .catch((error) => toast.error(errorMessage(error)));
   }
   function setActive(id: string) {
     void workspaceAction({ kind: "switchSpace", spaceId: id });

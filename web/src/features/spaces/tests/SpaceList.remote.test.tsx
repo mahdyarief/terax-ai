@@ -209,6 +209,32 @@ it("remote: reorder sends every granted id (there is no remote moveTab)", async 
   flush();
 });
 
+it("remote: change folder failure shows toast", async () => {
+  publishRemote();
+  const { toast } = await import("@/ui/toast");
+  picker.pickRemoteFolder.mockResolvedValueOnce("/outside");
+  vi.mocked(commands.workspaceCommand).mockRejectedValueOnce(new Error("denied"));
+  render(() => (
+    <SpaceSwitcher
+      open
+      onOpenChange={vi.fn()}
+      spaces={sample}
+      activeId="a"
+      onClose={vi.fn()}
+      root="/work"
+    />
+  ));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  fireEvent.click(dialog.getAllByLabelText("Change workspace folder")[0]);
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
+    kind: "setSpaceRoot",
+    spaceId: "a",
+    root: "/outside",
+  });
+});
+
 it("remote: a created space switches without reloading", async () => {
   publishRemote();
   vi.mocked(commands.workspaceCommand)
