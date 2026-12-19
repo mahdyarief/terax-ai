@@ -1,5 +1,5 @@
 // §9.3: the remote picker navigates, Up is disabled at the root, Use resolves.
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { flush } from "solid-js";
 
@@ -40,68 +40,99 @@ afterEach(cleanup);
 async function openPicker() {
   api.fsListDirsScoped.mockResolvedValueOnce(root);
   const promise = pickRemoteFolder("s1");
-  const view = render(() => <BrowserFolderPicker />);
+  render(() => <BrowserFolderPicker />);
   flush();
-  return { view, promise };
+  return { promise };
 }
 
 it("navigates into a folder, shows .. below root, and resolves the path", async () => {
-  const { view, promise } = await openPicker();
+  const { promise } = await openPicker();
   expect(api.fsListDirsScoped).toHaveBeenCalledWith("s1", undefined);
-  await view.findByRole("button", { name: "src" });
-  expect(view.queryByRole("button", { name: "Parent folder" })).toBeNull();
-  expect(view.getByText("Open Folder")).toBeTruthy();
-  expect(view.getByText(/Choose a folder inside your spaces/)).toBeTruthy();
+  await screen.findByRole("button", { name: "src" });
+  expect(screen.queryByRole("button", { name: "Parent folder" })).toBeNull();
+  expect(screen.getByText("Open Folder")).toBeTruthy();
+  expect(screen.getByText(/Pick a folder on the machine Terax runs on/)).toBeTruthy();
 
   api.fsListDirsScoped.mockResolvedValueOnce(nested);
-  fireEvent.click(await view.findByRole("button", { name: "src" }));
+  fireEvent.click(await screen.findByRole("button", { name: "src" }));
   flush();
   expect(api.fsListDirsScoped).toHaveBeenLastCalledWith("s1", "/space/root/src");
-  await view.findByRole("button", { name: "Parent folder" });
+  await screen.findByRole("button", { name: "Parent folder" });
 
-  fireEvent.click(view.getByRole("button", { name: "Open" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
   flush();
   await expect(promise).resolves.toBe("/space/root/src");
   expect(folderPickerRequest()).toBeNull();
-  expect(view.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it(".. is hidden at the root and Cancel resolves null", async () => {
-  const { view, promise } = await openPicker();
-  await view.findByRole("button", { name: "src" });
-  expect(view.queryByRole("button", { name: "Parent folder" })).toBeNull();
-  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  const { promise } = await openPicker();
+  await screen.findByRole("button", { name: "src" });
+  expect(screen.queryByRole("button", { name: "Parent folder" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   flush();
   await expect(promise).resolves.toBeNull();
 });
 
 it("Escape closes the picker with null", async () => {
-  const { view, promise } = await openPicker();
+  const { promise } = await openPicker();
   fireEvent.keyDown(window, { key: "Escape" });
   flush();
   await expect(promise).resolves.toBeNull();
-  expect(view.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("surfaces a listing error", async () => {
+it("surfaces a listing error and retries the same path", async () => {
   api.fsListDirsScoped.mockRejectedValueOnce(new Error("outside the space"));
   pickRemoteFolder("s1");
-  const view = render(() => <BrowserFolderPicker />);
+  render(() => <BrowserFolderPicker />);
   flush();
-  expect((await view.findByRole("alert")).textContent).toContain("outside the space");
+  expect(await screen.findByText("outside the space")).toBeTruthy();
+  api.fsListDirsScoped.mockResolvedValueOnce(root);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  flush();
+  await screen.findByRole("button", { name: "src" });
+  expect(api.fsListDirsScoped).toHaveBeenLastCalledWith("s1", undefined);
 });
 
 it("typed path can be navigated with Go", async () => {
-  const { view } = await openPicker();
-  await view.findByRole("button", { name: "src" });
+  await openPicker();
+  await screen.findByRole("button", { name: "src" });
   api.fsListDirsScoped.mockResolvedValueOnce(nested);
-  const input = view.getByRole("textbox", { name: "Folder path" }) as HTMLInputElement;
+  const input = screen.getByRole("textbox", { name: "Folder path" }) as HTMLInputElement;
   fireEvent.input(input, { target: { value: "/space/root/src" } });
   flush();
-  fireEvent.click(view.getByRole("button", { name: "Go" }));
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
   flush();
   expect(api.fsListDirsScoped).toHaveBeenLastCalledWith("s1", "/space/root/src");
-  await view.findByRole("button", { name: "Parent folder" });
+  await screen.findByRole("button", { name: "Parent folder" });
+});
+
+it("a stale listing does not overwrite the newer one", async () => {
+  let resolveFirst!: (v: typeof root) => void;
+  const first = new Promise<typeof root>((res) => {
+    resolveFirst = res;
+  });
+  api.fsListDirsScoped.mockReturnValueOnce(first);
+  api.fsListDirsScoped.mockResolvedValueOnce(nested);
+  const promise = pickRemoteFolder("s1");
+  render(() => <BrowserFolderPicker />);
+  flush();
+  const input = screen.getByRole("textbox", { name: "Folder path" }) as HTMLInputElement;
+  fireEvent.input(input, { target: { value: "/space/root/src" } });
+  flush();
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  flush();
+  await screen.findByRole("button", { name: "Parent folder" });
+  resolveFirst(root);
+  flush();
+  await new Promise((r) => setTimeout(r, 0));
+  flush();
+  expect(screen.getAllByText("/space/root/src").length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  flush();
+  await expect(promise).resolves.toBe("/space/root/src");
 });
 
 it("the native picker calls workspace_pick_folder with the default path", async () => {
