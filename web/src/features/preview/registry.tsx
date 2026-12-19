@@ -20,19 +20,25 @@ export function previewRegistry(options: {
     fragment: string;
   }>();
   let navigation = 0;
-  async function openFile(path: string, pin = true, fragment?: string) {
+  async function openFile(
+    path: string,
+    pin = true,
+    fragment?: string,
+    optionsArg?: { activate?: boolean },
+  ) {
     const spaceId = options.spaceId();
     if (!spaceId) return;
     const request = ++navigation;
     setPending(undefined);
     const markdown = isMarkdownPath(path);
+    const activate = optionsArg?.activate ?? true;
     const tabId = await commands.workspaceCommand({
       kind: "openTab",
       tab: markdown
         ? { kind: "markdown", path }
         : { kind: "editor", path, pin },
       spaceId,
-      activate: true,
+      activate,
     });
     if (
       markdown &&

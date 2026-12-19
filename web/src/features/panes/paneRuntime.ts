@@ -14,6 +14,7 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 export type PaneCapabilities = {
   terminal: {
     search?: PaneSearch<"terminal">;
+    focus?(): void;
     insertCommand?(text: string): boolean | Promise<boolean>;
     clear?(): void;
     toggleInput?(): void;
@@ -32,6 +33,7 @@ export type PaneCapabilities = {
     save?(): MaybePromise;
     saveAs?(): MaybePromise;
     jumpTo?(line: number, column?: number, focus?: boolean): void;
+    focus?(): void;
     diagnostics?(): { errors: number; warnings: number };
     aiComplete?(): void;
     codeComplete?(): void;
@@ -87,6 +89,14 @@ export function createPaneRuntime(
     pendingJumps.set(tabId, { line, focus });
     for (const registration of untrack(registrations))
       deliverJump(registration);
+  }
+  function focusTab(tabId: number) {
+    for (const registration of untrack(registrations)) {
+      const scope = registration.scope();
+      if (scope?.tabId !== tabId) continue;
+      const caps = registration.capabilities as { focus?: () => void };
+      caps.focus?.();
+    }
   }
 
   function register(registration: Registration) {
@@ -210,6 +220,7 @@ export function createPaneRuntime(
     register,
     beginEditorNavigation,
     navigateEditor,
+    focusTab,
     terminal: () => {
       const item = current();
       return item?.kind === "terminal" ? item.capabilities : undefined;

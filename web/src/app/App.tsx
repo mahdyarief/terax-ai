@@ -114,6 +114,7 @@ import {
   slotStyle,
   SPLIT_DEFAULT,
 } from "@/features/tabs/splitView";
+
 import type { createTerminalFeature } from "@/features/terminal";
 import {
   loadTerminalDiagnostics,
@@ -443,6 +444,14 @@ export function App(props: {
     setSecondaryTabId(plan.secondaryId);
   };
   const closeSplit = () => setSecondaryTabId(null);
+  createEffect(
+    () => ({ raw: rawSecondaryTabId(), rec: secondaryTabId() }),
+    ({ raw, rec }) => {
+      if (raw !== null && rec === null) {
+        setSecondaryBySpace((map) => withSecondary(map, splitSpace(), null));
+      }
+    },
+  );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   if (native) {
     installControlBridge({
@@ -930,7 +939,7 @@ export function App(props: {
     side?: boolean,
   ) {
     if (side) {
-      await openFileToSide(path);
+      await openFileToSide(path, line);
       return;
     }
     if (line !== undefined) return openEditor(path, line, column);
@@ -948,6 +957,9 @@ export function App(props: {
       setRemotePathDrop(mod.createRemoteTerminalFileDrop());
     });
   }
+  const SplitDivider = lazy(() => import("@/app/SplitDivider"), {
+    export: "SplitDivider",
+  });
   const RemoteBlockPrompt = remote
     ? lazy(() => import("@/features/terminal/BlockPrompt"))
     : undefined;
@@ -1226,11 +1238,13 @@ export function App(props: {
     void previews.openFile(path, pin).catch(reportError);
   }
   const isMarkdownPath = (p: string) => /\.(md|markdown|mdx)$/i.test(p);
-  async function openFileToSide(path: string) {
+  async function openFileToSide(path: string, line?: number) {
     const existed = (space()?.tabs ?? []).some(
       (t) => t.kind === "editor" && t.path === path,
     );
-    const id = await previews.openFile(path, true);
+    const id = await previews.openFile(path, true, undefined, {
+      activate: false,
+    });
     if (id == null) return;
     const current = space()?.activeTabId ?? 0;
     if (id === current) splitTabRight(id);
@@ -1239,6 +1253,10 @@ export function App(props: {
       void commands
         .workspaceCommand({ kind: "setMarkdownView", tabId: id, rendered: true })
         .catch(reportError);
+    }
+    if (line !== undefined) {
+      if (id === current) paneRuntime.focusTab(id);
+      paneRuntime.navigateEditor(id, line, false);
     }
   }
   function openTerminal(path: string) {
@@ -1642,38 +1660,18 @@ export function App(props: {
             )}
           </For>
           <Show when={secondaryTabId() != null}>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              tabindex={0}
-              class="absolute inset-y-0 z-20 flex w-3 -translate-x-1/2 cursor-col-resize justify-center"
-              style={{ left: "var(--terax-split, 50%)" }}
-              onPointerDown={() => {
-                const surfaceEl = surface;
-                const rect = surfaceEl?.getBoundingClientRect();
-                const onMove = (ev: PointerEvent) => {
-                  if (!rect) return;
-                  const ratio = (ev.clientX - rect.left) / rect.width;
-                  const clamped = clampSplitRatio(ratio);
-                  if (surfaceEl) {
-                    surfaceEl.style.setProperty(
-                      "--terax-split",
-                      `${clamped * 100}%`,
-                    );
-                  }
-                  setSplitRatio(clamped);
-                };
-                const onUp = () => {
-                  window.removeEventListener("pointermove", onMove);
-                  window.removeEventListener("pointerup", onUp);
-                };
-                window.addEventListener("pointermove", onMove);
-                window.addEventListener("pointerup", onUp);
+            <SplitDivider
+              ratio={splitRatio()}
+              surface={surface}
+              onCommit={(next) => {
+                surface.style.setProperty("--terax-split", `${next * 100}%`);
+                setSplitRatio(next);
               }}
-              onDblClick={() => setSplitRatio(SPLIT_DEFAULT)}
-            >
-              <span class="h-full w-px bg-border" />
-            </div>
+              onReset={() => {
+                surface.style.setProperty("--terax-split", `${SPLIT_DEFAULT * 100}%`);
+                setSplitRatio(SPLIT_DEFAULT);
+              }}
+            />
           </Show>
         </div>
         <WorkspaceInputBar
@@ -1751,10 +1749,7 @@ export function App(props: {
                   else void commands.workspaceCommand({ kind: "focusTab", tabId: id } as never);
                   return;
                 }
-                const tab = (space()?.tabs ?? []).find((t) => t.id === id);
-                if (tab?.kind === "terminal") {
-                  // focus best-effort; terminalRefs not tracked in Solid
-                }
+                paneRuntime.focusTab(id);
               }}
               spaceId={meta()?.id ?? null}
               spaces={workspace()?.spaces ?? []}

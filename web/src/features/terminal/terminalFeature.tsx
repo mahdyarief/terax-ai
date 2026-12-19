@@ -76,6 +76,7 @@ export function createTerminalFeature(options: {
     };
     onSettled(() =>
       props.registerCapabilities({
+        focus: () => handle?.focus(),
         get search() {
           return search() && searchTarget;
         },
