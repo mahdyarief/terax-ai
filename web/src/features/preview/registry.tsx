@@ -2,6 +2,7 @@ import { reportError } from "@/app/close";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes";
 import { isMarkdownPath } from "@/core/utils";
+import { pendingSplitTabs } from "@/features/preview/splitIntent";
 import { createSignal, lazy, Loading } from "solid-js";
 
 const Preview = lazy(() => import("./PreviewPane"), { export: "PreviewPane" });
@@ -69,15 +70,16 @@ export function previewRegistry(options: {
           workspace={options.workspace()}
           workspaceRoot={options.root()}
           visible={props.visible}
-          onSetView={(mode) =>
-            void commands
+          onSetView={(mode) => {
+            if (mode === "split") pendingSplitTabs.add(props.tab.id);
+            return void commands
               .workspaceCommand({
                 kind: "setMarkdownView",
                 tabId: props.tab.id,
                 rendered: mode === "rendered",
               })
-              .catch(reportError)
-          }
+              .catch(reportError);
+          }}
           onOpenFile={(path, pin, fragment) =>
             void openFile(path, pin, fragment).catch(reportError)
           }

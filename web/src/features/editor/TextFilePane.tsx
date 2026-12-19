@@ -21,6 +21,7 @@ import {
 } from "@/features/editor/formatterConfig";
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
+import { pendingSplitTabs } from "@/features/preview/splitIntent";
 import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
@@ -92,8 +93,15 @@ export function TextFilePane(props: TextFileProps) {
   const path = () => props.tab.path;
   onCleanup(() => clearDiagnostics(path()));
   createEffect(path, () => {
-    setBuffer(props.text.content);
-    setSplit(false);
+    // A retarget keeps the same document identity and dirty draft buffer.
+    // Only reset the buffer on a fresh load, not when carrying a draft over.
+    if (!props.dirty) setBuffer(props.text.content);
+    if (pendingSplitTabs.has(props.tab.id)) {
+      setSplit(true);
+      pendingSplitTabs.delete(props.tab.id);
+    } else {
+      setSplit(false);
+    }
     setHtmlRaw(false);
     setCsvRaw(false);
     setSvgRaw(false);
