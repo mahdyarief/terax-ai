@@ -3,6 +3,7 @@ import type { WorkspaceEnv } from "@/core/commands";
 import { createAssetGrant } from "@/core/assetGrant";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
+import { stampHeadingIds } from "@/features/markdown/lib/stampHeadingIds";
 import { OnThisPage } from "./OnThisPage";
 import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
@@ -116,6 +117,10 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   let body!: HTMLDivElement;
   let scrollTop = 0;
   let localImages: ReturnType<typeof renderMarkdown>["localImages"] = [];
+  const [activeHeadingId, setActiveHeadingId] = createSignal<string | undefined>();
+  const [outlineWidth, setOutlineWidth] = createSignal<number>((() => {
+    try { return Math.max(160, Number(localStorage.getItem("terax-outline-width") || 208)); } catch { return 208; }
+  })());
 
   const renderInput = createMemo(() => ({
     tree: tree(),
@@ -148,6 +153,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     });
     body.replaceChildren(rendered.fragment);
     localImages = rendered.localImages;
+    stampHeadingIds(body, headings());
     if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
     return () => controller.abort();
   });
@@ -171,6 +177,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     }),
     ({ visible, fragment, input }) => {
       if (!visible || !fragment || !input.tree) return;
+      stampHeadingIds(body, headings());
       findMarkdownFragment(body, fragment)?.scrollIntoView({ block: "start" });
       props.onFragmentConsumed?.();
     },
@@ -205,6 +212,14 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
           ref={scroll}
           onScroll={() => {
             scrollTop = scroll.scrollTop;
+            const nodes = body.querySelectorAll<HTMLElement>("[data-heading-id]");
+            const edge = scroll.getBoundingClientRect().top + 80;
+            let current = nodes[0]?.dataset.headingId;
+            for (const node of nodes) {
+              if (node.getBoundingClientRect().top <= edge) current = node.dataset.headingId;
+              else break;
+            }
+            setActiveHeadingId(current);
           }}
           class="flex-1 overflow-auto"
         >
@@ -252,12 +267,35 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         </div>
         </div>
         <Show when={!outlineHidden() && headings().length > 0}>
-          <aside class="w-52 shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3">
+          <aside class="relative shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3" style={{ width: `${outlineWidth()}px` }}>
+            <div
+              class="absolute inset-y-0 left-0 w-1 cursor-col-resize"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = outlineWidth();
+                const onMove = (ev: MouseEvent) => {
+                  const next = Math.max(160, Math.min(480, startW + (startX - ev.clientX)));
+                  setOutlineWidth(next);
+                  try { localStorage.setItem("terax-outline-width", String(next)); } catch {}
+                };
+                const onUp = () => {
+                  window.removeEventListener("mousemove", onMove);
+                  window.removeEventListener("mouseup", onUp);
+                };
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+              }}
+            />
             <OnThisPage
               headings={headings()}
+              activeHeadingId={activeHeadingId()}
               onNavigate={(h) => {
-                const el = document.getElementById(h.id);
-                el?.scrollIntoView({ block: "start" });
+                const el = body.querySelector<HTMLElement>(`[data-heading-id="${CSS.escape(h.id)}"]`);
+                if (el) {
+                  el.scrollIntoView({ block: "start" });
+                  setActiveHeadingId(h.id);
+                }
               }}
               onHide={hideOutline}
             />
@@ -265,7 +303,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         </Show>
       </div>
       <Show when={outlineHidden() && headings().length > 0}>
-        <div class="absolute right-3 top-3 z-10">
+        <div class="absolute right-3 bottom-3 z-10">
           <button
             type="button"
             onClick={showOutline}
