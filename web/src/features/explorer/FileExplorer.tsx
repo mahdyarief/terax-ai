@@ -1100,8 +1100,28 @@ function Explorer(props: Props & { scope: Scope }) {
     return (
       <Show
         when={editing()}
-        fallback={(() => { const btn = (
+        fallback={(() => { const buttonContent = (
+          <>
+            <span class="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
+              <Show when={directory()}>
+                <Icon
+                  icon={ArrowRight01Icon}
+                  size={12}
+                  strokeWidth={2.25}
+                  class={["transition-transform", open() && "rotate-90"]}
+                />
+              </Show>
+            </span>
+            {icon()}
+            <span
+              class={["min-w-0 flex-1 truncate", !chosen() && decoration()]}
+            >
+              {name()}
+            </span>
+          </>
+        ); const renderButton = (triggerProps: any) => (
           <button
+            {...triggerProps}
             type="button"
             role="treeitem"
             id={rowId(row.path)}
@@ -1138,24 +1158,9 @@ function Explorer(props: Props & { scope: Scope }) {
             ]}
             style={indentation}
           >
-            <span class="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
-              <Show when={directory()}>
-                <Icon
-                  icon={ArrowRight01Icon}
-                  size={12}
-                  strokeWidth={2.25}
-                  class={["transition-transform", open() && "rotate-90"]}
-                />
-              </Show>
-            </span>
-            {icon()}
-            <span
-              class={["min-w-0 flex-1 truncate", !chosen() && decoration()]}
-            >
-              {name()}
-            </span>
+            {buttonContent}
           </button>
-        ); return directory() || row.kind !== "entry" ? btn : (
+        ); return directory() || row.kind !== "entry" ? renderButton({}) : (
           <FileRowHoverCard
             path={row.path}
             name={name()}
@@ -1163,7 +1168,7 @@ function Explorer(props: Props & { scope: Scope }) {
             gitignored={row.gitignored}
             onOpenFile={props.onOpenFile}
           >
-            {btn}
+            {renderButton}
           </FileRowHoverCard>
         ); })()}
       >
