@@ -212,11 +212,10 @@ it("copies table content without image URLs and closes fullscreen when hidden", 
       constructor(readonly data: Record<string, Blob>) {}
     },
   );
-  const [visible, setVisible] = createSignal(true);
   const view = render(() => (
     <MarkdownPreviewPane
       path="/w/readme.md"
-      visible={visible()}
+      visible={true}
       onSetView={vi.fn()}
     />
   ));

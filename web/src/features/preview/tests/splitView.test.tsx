@@ -117,21 +117,23 @@ it("TextFilePane shows split mode when pendingSplitTabs is set and Raw clears it
   pendingSplitTabs.add(55);
   const view = render(() => (
     <TextFilePane
-      tab={{ id: 55, path: "/work/README.md" } as any}
-      visible={true}
-      workspace={null}
-      surface={"main" as any}
-      text={{ kind: "text", content: "# hi", path: "/work/README.md", size: 4, truncated: false } as any}
-      dirty={false}
-      conflict={null}
-      document={() => undefined as any}
-      bindTextRuntime={() => () => {}}
-      onDirtyChange={() => {}}
-      runtime={{} as any}
-      onSaved={() => {}}
-      onReload={() => {}}
-      onOpen={() => {}}
-      onConflict={() => {}}
+      {...({
+        tab: { id: 55, path: "/work/README.md" },
+        visible: true,
+        workspace: undefined,
+        surface: "main",
+        text: { kind: "text", content: "# hi", path: "/work/README.md", size: 4, truncated: false },
+        dirty: false,
+        conflict: null,
+        document: () => undefined,
+        bindTextRuntime: () => () => {},
+        onDirtyChange: () => {},
+        runtime: {},
+        onSaved: () => {},
+        onReload: () => {},
+        onOpen: () => {},
+        onConflict: () => {},
+      } as any)}
     />
   ));
   // Split mode renders editor + preview side by side.
