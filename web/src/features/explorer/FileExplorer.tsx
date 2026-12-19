@@ -718,6 +718,7 @@ function Explorer(props: Props & { scope: Scope }) {
     },
   );
   let uploadInput: HTMLInputElement | undefined;
+  let folderInput: HTMLInputElement | undefined;
   function duplicateSelected(menu: Context) {
     if (menu.paths.length !== 1) return;
     const source = menu.paths[0];
@@ -756,12 +757,14 @@ function Explorer(props: Props & { scope: Scope }) {
       "Live server failed",
     );
   }
-  function triggerUpload(menu: Context) {
+  function triggerUpload(menu: Context, kind: "files" | "folder" = "files") {
     const targetPath = menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null;
     const dest = uploadTargetDir(root(), targetPath, (p, r) => parentDir(p, windows, r));
-    if (!dest || !uploadInput) return;
-    uploadInput.dataset.dest = dest;
-    uploadInput.click();
+    if (!dest) return;
+    const input = kind === "folder" ? folderInput : uploadInput;
+    if (!input) return;
+    input.dataset.dest = dest;
+    input.click();
   }
 
   function menuActions(menu: Context): MenuAction[] {
@@ -826,10 +829,10 @@ function Explorer(props: Props & { scope: Scope }) {
         item("Serve with Live Server", () => liveServer(path));
 
       if (props.transfer && showsUploadItems(remote, { path, isDir: directory })) {
-        item("Upload…", () => triggerUpload(menu));
+        item("Upload files…", () => triggerUpload(menu, "files"));
       }
       if (props.transfer && showsUploadItems(remote, { path, isDir: directory }))
-        item("Upload…", () => triggerUpload(menu));
+        item("Upload folder…", () => triggerUpload(menu, "folder"));
       if (props.transfer && downloadMenuItem(remote, { path, isDir: directory }, false)) {
         item(directory ? "Download as zip" : "Download", () => {
           const t = props.transfer!;
@@ -901,8 +904,10 @@ function Explorer(props: Props & { scope: Scope }) {
     if (root() && props.onOpenGitHistory)
       item("Open Git History", () => props.onOpenGitHistory?.(root()));
     if (root() && !remote) item("Serve with Live Server", () => liveServer(root()));
-    if (root() && props.transfer && showsUploadItems(remote, null))
-      item("Upload…", () => triggerUpload(menu));
+    if (root() && props.transfer && showsUploadItems(remote, null)) {
+      item("Upload files…", () => triggerUpload(menu, "files"));
+      item("Upload folder…", () => triggerUpload(menu, "folder"));
+    }
     if (root() && !remote) {
       const revealPath = hostRevealPath(root(), workspace);
       if (revealPath)
@@ -1182,6 +1187,32 @@ function Explorer(props: Props & { scope: Scope }) {
             const files = [...(event.currentTarget.files ?? [])];
             event.currentTarget.value = "";
             const dest = uploadInput?.dataset.dest;
+            const transfer = props.transfer;
+            if (!files.length || !dest || !transfer) return;
+            if (!isWithinRoot(dest, root())) { reportError("Upload destination is outside the explorer root"); return; }
+            try {
+              const result = await transfer.upload(files, dest);
+              if (!explorer.isCurrent(explorer.id() ?? "")) return;
+              if (result.failed.length) reportError(`Upload failed for ${result.failed.length} file(s): ${result.failed.join(", ")}`);
+              refresh();
+            } catch (e) {
+              if ((e as { name?: string })?.name === "AbortError") return;
+              reportError(e);
+            }
+          }}
+        />
+        <input
+          ref={(el) => {
+            folderInput = el;
+            el?.setAttribute("webkitdirectory", "");
+          }}
+          type="file"
+          class="hidden"
+          tabindex={-1}
+          onChange={async (event) => {
+            const files = [...(event.currentTarget.files ?? [])];
+            event.currentTarget.value = "";
+            const dest = folderInput?.dataset.dest;
             const transfer = props.transfer;
             if (!files.length || !dest || !transfer) return;
             if (!isWithinRoot(dest, root())) { reportError("Upload destination is outside the explorer root"); return; }
