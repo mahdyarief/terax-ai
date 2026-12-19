@@ -1029,13 +1029,6 @@ impl SolidAccess {
                     verified
                 } else if let super::workspace::WorkspaceEnv::Ssh { host } = &meta.env {
                     let target_host = host.as_str();
-                    let p = std::path::Path::new(&root);
-                    if !p.is_absolute()
-                        || p.components()
-                            .any(|c| c == std::path::Component::ParentDir)
-                    {
-                        return Err(AccessError::invalid_request("path escapes explorer root"));
-                    }
                     if !ssh_space_root_allows(
                         target_host,
                         &root,
@@ -2301,6 +2294,14 @@ pub(crate) fn ssh_space_root_allows(
     root: &str,
     granted: &[(String, String)],
 ) -> bool {
+    let p = std::path::Path::new(root);
+    if root.is_empty()
+        || !p.is_absolute()
+        || p.components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return false;
+    }
     for (granted_host, space_root) in granted {
         if granted_host != target_host {
             continue;
@@ -3157,6 +3158,9 @@ mod tests {
         assert!(!ssh_space_root_allows("h1", "/srv/app2", &granted));
         assert!(!ssh_space_root_allows("h3", "/srv/app", &granted));
         assert!(!ssh_space_root_allows("h2", "/srv/app", &granted));
+        assert!(!ssh_space_root_allows("h1", "/srv/app/../etc", &granted));
+        assert!(!ssh_space_root_allows("h1", "srv/app", &granted));
+        assert!(!ssh_space_root_allows("h1", "", &granted));
     }
 
     #[test]
@@ -3178,5 +3182,34 @@ mod tests {
         std::fs::write(&f, "x").unwrap();
         // file itself is not a dir but canonicalize ok; filter requires is_dir, so rejected
         assert!(verify_local_space_root(&f.to_string_lossy(), &canon).is_err());
+    }
+
+    #[test]
+    fn verify_local_space_root_extra_cases() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let canon = std::fs::canonicalize(&root).unwrap();
+        // real folder outside permission
+        let outside_dir = dir.path().join("outside_dir");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        assert!(verify_local_space_root(&outside_dir.to_string_lossy(), &canon).is_err());
+        // root/../luar
+        let escape = root.join("..").join("outside_dir");
+        assert!(verify_local_space_root(&escape.to_string_lossy(), &canon).is_err());
+        // symlink inside pointing out -> rejected
+        let link_out = root.join("link_out");
+        let _ = std::os::unix::fs::symlink(&outside_dir, &link_out);
+        assert!(verify_local_space_root(&link_out.to_string_lossy(), &canon).is_err());
+        // symlink inside pointing in -> saved as canonical path
+        let inner = root.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let inner_canon = std::fs::canonicalize(&inner).unwrap();
+        let link_in = root.join("link_in");
+        let _ = std::os::unix::fs::symlink(&inner, &link_in);
+        let res = verify_local_space_root(&link_in.to_string_lossy(), &canon);
+        assert!(res.is_ok());
+        assert_eq!(res.unwrap(), crate::modules::fs::to_canon(&inner_canon));
     }
 }
