@@ -735,6 +735,8 @@ export function App(props: {
         .then((m) => m.pickRemoteFolder(id, start))
         .then((picked) => {
           if (!picked) return;
+          const tab = active();
+          if (tab?.kind === "terminal" && activeTerminalCwd(tab) === picked) return;
           open({ kind: "terminal", cwd: picked, blocks: false, private: false });
         })
         .catch(reportError);
@@ -744,6 +746,8 @@ export function App(props: {
       .then((m) => m.workspacePickFolder(root() ?? null))
       .then((picked) => {
         if (!picked) return;
+        const tab = active();
+        if (tab?.kind === "terminal" && activeTerminalCwd(tab) === picked) return;
         open({ kind: "terminal", cwd: picked, blocks: false, private: false });
       })
       .catch(reportError);
