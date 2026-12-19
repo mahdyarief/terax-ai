@@ -49,7 +49,14 @@ export type FileRowHoverCardProps = {
   gitStatusCode?: GitStatusCode | null;
   gitignored?: boolean;
   onOpenFile: (path: string) => void;
-  children: Element;
+  /**
+   * Either the row element (wrapped in a trigger span, legacy) or a render
+   * prop receiving the trigger props so the row button itself becomes the
+   * trigger (no wrapper element, matching React's `asChild`).
+   */
+  children:
+    | Element
+    | ((triggerProps: Record<string, unknown>) => Element);
 };
 
 const OPEN_DELAY_MS = 350;
@@ -58,17 +65,21 @@ const CLOSE_DELAY_MS = 120;
 export function FileRowHoverCard(props: FileRowHoverCardProps) {
   const status = () => gitStatusLabel(props.gitStatusCode ?? null);
 
+  const isRenderProp = typeof props.children === "function";
+
   return (
     <HoverCard
-      placement="right"
+      placement="right-start"
       gutter={8}
       overflowPadding={8}
       openDelay={OPEN_DELAY_MS}
       closeDelay={CLOSE_DELAY_MS}
     >
-      <HoverCard.Trigger as="span" style={{ display: "contents" }}>
-        {props.children}
-      </HoverCard.Trigger>
+      {isRenderProp ? (
+        <HoverCard.Trigger as={props.children as (p: any) => Element} />
+      ) : (
+        <HoverCard.Trigger as="span">{props.children as Element}</HoverCard.Trigger>
+      )}
       <HoverCard.Portal>
         <HoverCard.Content class="w-72 max-w-[min(18rem,80vw)] rounded-lg border border-border bg-popover p-2.5 text-sm shadow-md">
           <div class="flex min-w-0 flex-col gap-1">
