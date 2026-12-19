@@ -105,15 +105,7 @@ const TransferToast = lazy(() => import("@/features/web-remote/transfers/Transfe
   export: "TransferToast",
 });
 import { loadAgentLauncher, TabBar } from "@/features/tabs";
-import {
-  clampSplitRatio,
-  planSplitRight,
-  reconcileSecondary,
-  withSecondary,
-  slotOf,
-  slotStyle,
-  SPLIT_DEFAULT,
-} from "@/features/tabs/splitView";
+
 
 import type { createTerminalFeature } from "@/features/terminal";
 import {
@@ -405,11 +397,23 @@ export function App(props: {
   >({});
   const splitSpace = () => meta()?.id ?? "default";
   const rawSecondaryTabId = () => secondaryBySpace()[splitSpace()] ?? null;
+  const withSecondaryLocal = (
+    map: Record<string, number>,
+    space: string,
+    id: number | null,
+  ): Record<string, number> => {
+    if (id === null) {
+      if (!(space in map)) return map;
+      const { [space]: _, ...rest } = map;
+      return rest;
+    }
+    return map[space] === id ? map : { ...map, [space]: id };
+  };
   const setSecondaryTabId = (id: number | null) => {
     const space = splitSpace();
-    setSecondaryBySpace((map) => withSecondary(map, space, id));
+    setSecondaryBySpace((map) => withSecondaryLocal(map, space, id));
   };
-  const [splitRatio, setSplitRatio] = createSignal(SPLIT_DEFAULT);
+  const [splitRatio, setSplitRatio] = createSignal(0.5);
   const tabsForSplit = (): {
     id: number;
     kind: string;
@@ -423,16 +427,36 @@ export function App(props: {
       spaceId: meta()?.id ?? "default",
       title: t.title,
     }));
-  const secondaryTabId = createMemo(() =>
-    reconcileSecondary(
-      tabsForSplit(),
-      space()?.activeTabId ?? 0,
-      rawSecondaryTabId(),
-    ),
-  );
+  const secondaryTabId = createMemo(() => {
+    const raw = rawSecondaryTabId();
+    const activeId = space()?.activeTabId ?? 0;
+    if (raw === null || raw === activeId) return null;
+    const tabs = tabsForSplit();
+    const secondary = tabs.find((t) => t.id === raw);
+    const active = tabs.find((t) => t.id === activeId);
+    if (!secondary || !active || secondary.spaceId !== active.spaceId)
+      return null;
+    return raw;
+  });
   const splitTabRight = (tabId: number) => {
     const current = space()?.activeTabId ?? 0;
-    const plan = planSplitRight(tabsForSplit(), current, tabId);
+    const tabs = tabsForSplit();
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    let plan: { activeId: number; secondaryId: number } | null = null;
+    if (tabId !== current) {
+      const active = tabs.find((t) => t.id === current);
+      if (active && active.spaceId === tab.spaceId)
+        plan = { activeId: current, secondaryId: tabId };
+    } else {
+      const closing = tab;
+      const same = tabs.filter((t) => t.spaceId === closing.spaceId);
+      if (same.length > 1) {
+        const idx = same.findIndex((t) => t.id === tabId);
+        const left = same[idx - 1] ?? same[idx + 1];
+        if (left) plan = { activeId: left.id, secondaryId: tabId };
+      }
+    }
     if (!plan) return;
     if (plan.activeId !== current) {
       // focus tab
@@ -443,12 +467,45 @@ export function App(props: {
     setSecondaryTabId(plan.secondaryId);
   };
   const closeSplit = () => setSecondaryTabId(null);
+  const slotOf = (id: number, activeId: number, secondaryId: number | null) => {
+    if (id === activeId) return "primary";
+    if (secondaryId != null && id === secondaryId) return "secondary";
+    return null;
+  };
+  const slotStyle = (slot: string | null, split: boolean): any => {
+    if (!split || slot === null)
+      return { position: "absolute", inset: 0 };
+    const half = "3px";
+    return slot === "primary"
+      ? {
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: 0,
+          width: `calc(var(--terax-split, 50%) - ${half})`,
+        }
+      : {
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          right: 0,
+          left: `calc(var(--terax-split, 50%) + ${half})`,
+        };
+  };
+  // Keep unseen ids (open-to-side may set before tab appears in state).
+  const seenSplitTabs = new Set<number>();
   createEffect(
-    () => ({ raw: rawSecondaryTabId(), rec: secondaryTabId() }),
-    ({ raw, rec }) => {
-      if (raw !== null && rec === null) {
-        setSecondaryBySpace((map) => withSecondary(map, splitSpace(), null));
-      }
+    () => space()?.tabs,
+    (tabs) => {
+      for (const t of tabs ?? []) seenSplitTabs.add(t.id);
+    },
+  );
+  createEffect(
+    () => secondaryTabId(),
+    (rec) => {
+      const raw = rawSecondaryTabId();
+      if (raw !== null && rec === null && seenSplitTabs.has(raw))
+        setSecondaryBySpace((m) => withSecondaryLocal(m, splitSpace(), null));
     },
   );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
@@ -1616,7 +1673,7 @@ export function App(props: {
           ref={surface}
           data-terminal-stack=""
           class="relative min-h-0 flex-1"
-          style={{ "--terax-split": `${clampSplitRatio(splitRatio()) * 100}%` }}
+          style={{ "--terax-split": `${splitRatio() * 100}%` }}
         >
           <div
             data-terminal-area=""
@@ -1681,8 +1738,8 @@ export function App(props: {
                 setSplitRatio(next);
               }}
               onReset={() => {
-                surface.style.setProperty("--terax-split", `${SPLIT_DEFAULT * 100}%`);
-                setSplitRatio(SPLIT_DEFAULT);
+                surface.style.setProperty("--terax-split", "50%");
+                setSplitRatio(0.5);
               }}
             />
           </Show>
