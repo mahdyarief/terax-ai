@@ -3,7 +3,7 @@ import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
 } from "@/core/terminalResizeInteraction";
-
+import { onCleanup } from "solid-js";
 
 export function SplitDivider(props: {
   ratio: number;
@@ -12,10 +12,18 @@ export function SplitDivider(props: {
   onReset: () => void;
 }) {
   const token = {};
+  let cleanup: (() => void) | null = null;
+  const finish = () => {
+    cleanup?.();
+    cleanup = null;
+    endTerminalResizeInteraction(token);
+  };
+  onCleanup(finish);
+
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    endTerminalResizeInteraction(token);
+    finish();
     beginTerminalResizeInteraction(token);
     let latest = clampSplitRatio(props.ratio);
     const surfaceEl = props.surface;
@@ -34,17 +42,19 @@ export function SplitDivider(props: {
       surfaceEl?.style.setProperty("--terax-split", `${latest * 100}%`);
     };
     const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp, true);
-      window.removeEventListener("pointercancel", onUp, true);
-      body.cursor = prevCursor;
-      body.userSelect = prevSelect;
-      endTerminalResizeInteraction(token);
+      finish();
       props.onCommit(latest);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp, true);
     window.addEventListener("pointercancel", onUp, true);
+    cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+      body.cursor = prevCursor;
+      body.userSelect = prevSelect;
+    };
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft") {
