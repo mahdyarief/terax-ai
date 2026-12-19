@@ -269,3 +269,61 @@ it("remote: a created space switches without reloading", async () => {
     spaceId: "c",
   });
 });
+
+it("remote: change folder success sends setSpaceRoot and renames Space N", async () => {
+  publishRemote();
+  const renamed = [space("a", "Space 1")];
+  render(() => (
+    <SpaceSwitcher
+      open
+      onOpenChange={vi.fn()}
+      spaces={renamed}
+      activeId="a"
+      onClose={vi.fn()}
+      root="/work"
+    />
+  ));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  fireEvent.click(dialog.getAllByLabelText("Change workspace folder")[0]);
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenNthCalledWith(1, {
+      kind: "setSpaceRoot",
+      spaceId: "a",
+      root: "/picked",
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenNthCalledWith(2, {
+      kind: "renameSpace",
+      spaceId: "a",
+      name: "picked",
+    }),
+  );
+});
+
+it("remote: change folder keeps name for custom space name", async () => {
+  publishRemote();
+  render(() => (
+    <SpaceSwitcher
+      open
+      onOpenChange={vi.fn()}
+      spaces={sample}
+      activeId="a"
+      onClose={vi.fn()}
+      root="/work"
+    />
+  ));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  fireEvent.click(dialog.getAllByLabelText("Change workspace folder")[0]);
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledWith({
+      kind: "setSpaceRoot",
+      spaceId: "a",
+      root: "/picked",
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  expect(commands.workspaceCommand).toHaveBeenCalledTimes(1);
+});
