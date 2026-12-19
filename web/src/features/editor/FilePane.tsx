@@ -234,6 +234,9 @@ export function FilePane(props: FilePaneProps) {
             <FileMedia
               kind={asset.kind}
               path={asset.path}
+              size={
+                (state() as Extract<DocumentState, { kind: "binary" | "toolarge" }>).size
+              }
               workspace={props.workspace ?? null}
               active={props.visible}
             />
