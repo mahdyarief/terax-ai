@@ -36,18 +36,6 @@ function recoverSession(): void {
   setReconnectBanner(true);
   void recovery.recover();
 }
-// A remote-proactive reload (a new space extends the grant): consume the
-// key here, before the app boots, so App can switch to it once it is listed.
-const SWITCH_TO_KEY = "terax.remote.switchTo";
-let switchTo: string | null = null;
-try {
-  switchTo = sessionStorage.getItem(SWITCH_TO_KEY);
-  if (switchTo) sessionStorage.removeItem(SWITCH_TO_KEY);
-} catch {
-  // Without storage there is nothing to switch to.
-}
-(globalThis as { __TERAX_REMOTE_SWITCH_TO__?: string | null })
-  .__TERAX_REMOTE_SWITCH_TO__ = switchTo;
 // The terminal's output poll and other scheme requests use fetch directly.
 globalThis.fetch = watchSchemeFetch(
   globalThis.fetch.bind(globalThis),

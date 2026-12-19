@@ -242,15 +242,13 @@ impl WorkspaceService {
             }
             Ok(new_id)
         })?;
-        let mut spaces = scope.space_ids.clone();
-        spaces.insert(space_id.clone());
-        let assignment = app
+        app
             .state::<WebRemoteState>()
             .devices()
-            .assign_checked(&scope.device_id, scope.grant_epoch, spaces)
+            .add_space(&scope.device_id, &space_id)
             .map_err(|error| {
-                if error.starts_with("stale_epoch") {
-                    AccessError::grant_changed()
+                if error.starts_with("unknown_device") {
+                    AccessError::unauthenticated()
                 } else {
                     AccessError::new("workspace_unavailable", &error)
                 }
@@ -260,7 +258,7 @@ impl WorkspaceService {
             scope.device_id,
             space_id
         );
-        Ok((space_id, assignment.grant_epoch))
+        Ok((space_id, scope.grant_epoch))
     }
 
     pub(crate) fn remote_remove_space<R: tauri::Runtime>(

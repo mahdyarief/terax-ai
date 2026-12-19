@@ -634,28 +634,6 @@ export function App(props: {
     if (tab?.kind === "terminal")
       void commands.workspacePane(tab.id, action).catch(reportError);
   };
-  if (remote) {
-    // A proactive reload after "New space" left its id behind (§5.3): once
-    // the workspace lists it, show it. Retries because the grant bump
-    // reaches this page with the reloaded session.
-    let pending =
-      typeof globalThis !== "undefined"
-        ? ((globalThis as { __TERAX_REMOTE_SWITCH_TO__?: string | null })
-            .__TERAX_REMOTE_SWITCH_TO__ ?? null)
-        : null;
-    createEffect(
-      () => workspace()?.spaces,
-      (spaces) => {
-        if (!pending || !spaces?.some((entry) => entry.id === pending)) return;
-        const spaceId = pending;
-        pending = null;
-        (
-          globalThis as { __TERAX_REMOTE_SWITCH_TO__?: string | null }
-        ).__TERAX_REMOTE_SWITCH_TO__ = null;
-        remoteTabs?.switchSpace(spaceId);
-      },
-    );
-  }
   const remoteTabs =
     remote && scopedTabs && remoteContext
       ? props.tabs?.createRemoteTabActions(
