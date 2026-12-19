@@ -72,13 +72,18 @@ export function previewRegistry(options: {
           visible={props.visible}
           onSetView={(mode) => {
             if (mode === "split") pendingSplitTabs.add(props.tab.id);
+            else pendingSplitTabs.delete(props.tab.id);
             return void commands
               .workspaceCommand({
                 kind: "setMarkdownView",
                 tabId: props.tab.id,
                 rendered: mode === "rendered",
               })
-              .catch(reportError);
+              .then(() => undefined)
+              .catch((error) => {
+                pendingSplitTabs.delete(props.tab.id);
+                reportError(error);
+              });
           }}
           onOpenFile={(path, pin, fragment) =>
             void openFile(path, pin, fragment).catch(reportError)

@@ -22,6 +22,8 @@ import {
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
 import { pendingSplitTabs } from "@/features/preview/splitIntent";
+import { lazy } from "solid-js";
+const LazyImagePreview = lazy(() => import("./ImagePreview"), { export: "ImagePreview" });
 import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
@@ -71,6 +73,12 @@ type TextFileProps = FilePaneProps & {
   bindTextRuntime(runtime: TextPaneRuntime): () => void;
   reportError(error: unknown): void;
 };
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
 
 export function TextFilePane(props: TextFileProps) {
   const prefs = useTopic("settings") as { value?: Settings_Serialize };
@@ -441,6 +449,7 @@ export function TextFilePane(props: TextFileProps) {
             split
             onChange={(mode) => {
               if (mode === "rendered") {
+                pendingSplitTabs.delete(props.tab.id);
                 void commands
                   .workspaceCommand({
                     kind: "setMarkdownView",
@@ -450,6 +459,7 @@ export function TextFilePane(props: TextFileProps) {
                   .catch(reportError);
                 return;
               }
+              if (mode === "raw") pendingSplitTabs.delete(props.tab.id);
               setSplit(mode === "split");
               if (mode === "split") syncFromEditor();
             }}
@@ -549,13 +559,12 @@ export function TextFilePane(props: TextFileProps) {
                   </div>
                 }
               >
-                <div class="flex h-full min-h-0 items-center justify-center bg-background p-4 overflow-auto">
-                  <img
+                <LazyImagePreview
                     src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buffer())}`}
-                    alt={name()}
-                    class="max-w-full max-h-full"
+                    name={name()}
+                    sizeLabel={formatBytes(props.text.size)}
+                    reserveToggleSpace
                   />
-                </div>
               </Show>
             }
           >
