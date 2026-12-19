@@ -227,7 +227,10 @@ impl DeviceStore {
         let Some(device) = devices.iter().find(|device| device.id == id) else {
             return Some("unauthenticated");
         };
-        if device.grant_epoch != epoch || device.space_ids != *space_ids {
+        // A session survives growth of its granted spaces (a device that
+        // added a space to itself keeps its session). It dies only when the
+        // epoch changes or a granted space is revoked/reduced.
+        if device.grant_epoch != epoch || !space_ids.iter().all(|s| device.space_ids.contains(s)) {
             return Some("grant_changed");
         }
         if space_ids.is_empty() {
@@ -290,6 +293,33 @@ impl DeviceStore {
 
     /// Set the spaces a device is admitted to. Trusted desktop state
     /// only (never request data); bumps the epoch so older scopes die.
+    /// Add one space to a device without bumping its grant epoch, so the
+    /// device's own session stays alive (self-created space). The revision
+    /// is bumped so other clients see the new space.
+    pub fn add_space(&self, id: &str, space_id: &str) -> Result<(), String> {
+        if id.trim().is_empty() || space_id.trim().is_empty() {
+            return Err("invalid_params: device ID and space ID must not be blank".into());
+        }
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(index) = devices.iter().position(|device| device.id == id) else {
+            return Err(format!("unknown_device: no paired device has id {id}"));
+        };
+        if devices[index].space_ids.contains(space_id) {
+            // Nothing to do; still bump revision for consistency? No.
+            return Ok(());
+        }
+        let mut candidate = devices.clone();
+        candidate[index].space_ids.insert(space_id.to_string());
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|revision| *revision += 1);
+        Ok(())
+    }
+
     pub fn set_space_ids(&self, id: &str, space_ids: std::collections::BTreeSet<String>) -> bool {
         match self.replace_spaces(id, None, space_ids) {
             Ok(_) => true,
