@@ -75,6 +75,7 @@ type Props = {
   preferences: Preferences;
   activeFilePath?: string | null;
   onOpenFile(path: string, pin?: boolean): void;
+  onOpenFileToSide?(path: string): void;
   onRevealInTerminal?(path: string): void;
   onOpenInSourceControl?(path: string): void;
   onOpenGitHistory?(path: string): void;
@@ -775,6 +776,8 @@ function Explorer(props: Props & { scope: Scope }) {
       const searchPath = menu.target?.path ?? path;
       const searchDir = menu.target?.directory ?? directory;
       if (!searchDir) item("Open", () => props.onOpenFile(searchPath));
+      if (!searchDir && props.onOpenFileToSide)
+        item("Open to the Side", () => props.onOpenFileToSide?.(searchPath));
       if (searchDir && props.onRevealInTerminal)
         item("Open in Terminal", () => props.onRevealInTerminal?.(searchPath));
       if (searchDir && props.onOpenInSourceControl)
@@ -831,6 +834,8 @@ function Explorer(props: Props & { scope: Scope }) {
 
     if (menu.target) {
       if (!directory) item("Open", () => props.onOpenFile(path, !menu.search));
+      if (!directory && props.onOpenFileToSide)
+        item("Open to the Side", () => props.onOpenFileToSide?.(path));
       if (directory && props.onRevealInTerminal)
         item("Open in Terminal", () => props.onRevealInTerminal?.(path));
       if (directory && props.onOpenInSourceControl)
