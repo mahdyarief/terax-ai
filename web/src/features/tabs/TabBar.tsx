@@ -454,7 +454,6 @@ export function TabBar(props: {
       shortcut: props.shortcut?.("tab.new"),
       icon: ComputerTerminal02Icon,
       submenu:
-        !remote &&
         (props.spaceEnv ? props.spaceEnv.kind === "local" : true) &&
         (props.shells?.length ?? 0) > 1 &&
         !!props.onPickShell
