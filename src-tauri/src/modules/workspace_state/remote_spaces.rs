@@ -332,15 +332,17 @@ impl WorkspaceService {
         for leaf in outcome.dispose_leaf_ids {
             ptys.stop_leaf("main", leaf);
         }
-        // Update device grant: remove space from granted set.
-        let mut spaces = scope.space_ids.clone();
-        spaces.remove(space_id);
+        // Update device grant: remove space from granted set without bumping
+        // the epoch, so the deleting session stays alive. Revocation from the
+        // desktop still bumps the epoch via assign_checked and disconnects.
         app.state::<WebRemoteState>()
             .devices()
-            .assign_checked(&scope.device_id, scope.grant_epoch, spaces)
+            .remove_space(&scope.device_id, space_id, scope.grant_epoch)
             .map_err(|error| {
                 if error.starts_with("stale_epoch") {
                     AccessError::grant_changed()
+                } else if error.starts_with("unknown_device") {
+                    AccessError::unauthenticated()
                 } else {
                     AccessError::new("workspace_unavailable", &error)
                 }
@@ -737,7 +739,8 @@ mod tests {
             .map(|c| c.grant_epoch);
         // device epoch via inventory
         let inv = app.state::<WebRemoteState>().devices().inventory();
-        assert_eq!(inv[0].grant_epoch, 2);
+        // Self-deletion keeps the grant epoch unchanged.
+        assert_eq!(inv[0].grant_epoch, 1);
         let _ = epoch;
         let _ = Stamp::new(BootId("x".into()));
     }

@@ -332,6 +332,47 @@ impl DeviceStore {
         Ok(())
     }
 
+    /// Remove one space from a device without bumping its grant epoch, so the
+    /// device's own session stays alive (self-deleted space). The revision
+    /// is bumped so other clients see the change.
+    ///
+    /// `expected_epoch` is checked under the same lock as the write, so a
+    /// grant change or revocation that races with `deleteSpace` is rejected
+    /// with `stale_epoch` instead of silently widening the device's access.
+    pub fn remove_space(
+        &self,
+        id: &str,
+        space_id: &str,
+        expected_epoch: u64,
+    ) -> Result<(), String> {
+        if id.trim().is_empty() || space_id.trim().is_empty() {
+            return Err("invalid_params: device ID and space ID must not be blank".into());
+        }
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(index) = devices.iter().position(|device| device.id == id) else {
+            return Err(format!("unknown_device: no paired device has id {id}"));
+        };
+        if devices[index].grant_epoch != expected_epoch {
+            return Err(format!(
+                "stale_epoch: expected epoch {expected_epoch}, device is at epoch {}",
+                devices[index].grant_epoch
+            ));
+        }
+        if !devices[index].space_ids.contains(space_id) {
+            return Ok(());
+        }
+        let mut candidate = devices.clone();
+        candidate[index].space_ids.remove(space_id);
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|revision| *revision += 1);
+        Ok(())
+    }
+
     /// Set the spaces a device is admitted to. Trusted desktop state
     /// only (never request data); bumps the epoch so older scopes die.
     pub fn set_space_ids(&self, id: &str, space_ids: std::collections::BTreeSet<String>) -> bool {
@@ -1188,6 +1229,63 @@ mod owner_tests {
         let store = DeviceStore::memory();
         let err = store
             .add_space("missing", "sp-new", 1)
+            .expect_err("unknown device");
+        assert!(err.starts_with("unknown_device:"), "{err}");
+    }
+
+    #[test]
+    fn remove_space_keeps_epoch_and_access_to_space_gone() {
+        let store = DeviceStore::memory();
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        let mut initial = std::collections::BTreeSet::new();
+        initial.insert("sp-0".to_string());
+        initial.insert("sp-1".to_string());
+        store
+            .assign_checked(&info.id, before.grant_epoch, initial.clone())
+            .unwrap();
+        let before = store.authenticate(&token).unwrap();
+        store
+            .remove_space(&info.id, "sp-1", before.grant_epoch)
+            .expect("remove space");
+        let after = store.authenticate(&token).unwrap();
+        assert_eq!(after.grant_epoch, before.grant_epoch);
+        assert!(!after.space_ids.contains("sp-1"));
+        // scope minted before removal no longer survives for the removed space.
+        let removed_scope: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::from(["sp-1".to_string()]);
+        assert_eq!(
+            store.scope_error(&info.id, before.grant_epoch, &removed_scope),
+            Some("grant_changed")
+        );
+        // session still alive for remaining spaces.
+        let remaining: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::from(["sp-0".to_string()]);
+        assert_eq!(store.scope_error(&info.id, before.grant_epoch, &remaining), None);
+    }
+
+    #[test]
+    fn remove_space_stale_epoch_rejected_and_list_unchanged() {
+        let store = DeviceStore::memory();
+        let (info, _token) = store.add("phone");
+        let mut initial = std::collections::BTreeSet::new();
+        initial.insert("sp-0".to_string());
+        store
+            .assign_checked(&info.id, 1, initial.clone())
+            .unwrap();
+        let err = store
+            .remove_space(&info.id, "sp-0", 0)
+            .expect_err("stale epoch");
+        assert!(err.starts_with("stale_epoch:"), "{err}");
+        let device = store.inventory().into_iter().next().unwrap();
+        assert!(device.space_ids.contains("sp-0"));
+    }
+
+    #[test]
+    fn remove_space_unknown_device_rejected() {
+        let store = DeviceStore::memory();
+        let err = store
+            .remove_space("missing", "sp-0", 1)
             .expect_err("unknown device");
         assert!(err.starts_with("unknown_device:"), "{err}");
     }
