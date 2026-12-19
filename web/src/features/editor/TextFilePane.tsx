@@ -25,8 +25,9 @@ import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { LiveMarkdownPreview } from "@/features/markdown/MarkdownSourcePreview";
-import { BoundedPreview } from "@/features/editor/BoundedPreview";
+import { CsvPreview } from "@/features/editor/CsvPreview";
 import { HtmlPreview } from "@/features/editor/HtmlPreview";
+import { delimitedTextKind } from "@/features/editor/lib/csvPreview";
 import { toast } from "@/ui/toast";
 import { startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
@@ -84,14 +85,18 @@ export function TextFilePane(props: TextFileProps) {
   // selection, dirty) while the live preview renders from it in split mode.
   const [buffer, setBuffer] = createSignal(props.text.content);
   const [split, setSplit] = createSignal(false);
-  const [previewMode, setPreviewMode] = createSignal(false);
+  const [htmlRaw, setHtmlRaw] = createSignal(false);
+  const [csvRaw, setCsvRaw] = createSignal(false);
+  const [svgRaw, setSvgRaw] = createSignal(false);
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
   onCleanup(() => clearDiagnostics(path()));
   createEffect(path, () => {
     setBuffer(props.text.content);
     setSplit(false);
-    setPreviewMode(false);
+    setHtmlRaw(false);
+    setCsvRaw(false);
+    setSvgRaw(false);
     setSyncLine(null);
   });
   const name = () => path().split(/[\\/]/).pop() ?? path();
@@ -450,20 +455,28 @@ export function TextFilePane(props: TextFileProps) {
                     </button>
         </div>
       </Show>
-      <Show when={/\.(csv|tsv|tab|html?|docx|xlsx)$/i.test(path())}>
-        <div class="flex items-center px-2 py-1">
-          <button
-            type="button"
-            aria-label="Toggle document preview"
-            aria-pressed={previewMode() ? "true" : "false"}
-            class="rounded px-2 py-1 text-[11px] hover:bg-accent"
-            onClick={() => {
-              setBuffer(view?.state.doc.toString() ?? props.text.content);
-              setPreviewMode((p) => !p);
-            }}
-          >
-            Preview
-          </button>
+      <Show when={/\.html?$/i.test(path())}>
+        <div class="flex items-center">
+          <MarkdownViewToggle
+            mode={htmlRaw() ? "raw" : "rendered"}
+            onChange={(mode) => setHtmlRaw(mode === "raw")}
+          />
+        </div>
+      </Show>
+      <Show when={/\.(csv|tsv|tab)$/i.test(path())}>
+        <div class="flex items-center">
+          <MarkdownViewToggle
+            mode={csvRaw() ? "raw" : "rendered"}
+            onChange={(mode) => setCsvRaw(mode === "raw")}
+          />
+        </div>
+      </Show>
+      <Show when={/\.svg$/i.test(path())}>
+        <div class="flex items-center">
+          <MarkdownViewToggle
+            mode={svgRaw() ? "raw" : "rendered"}
+            onChange={(mode) => setSvgRaw(mode === "raw")}
+          />
         </div>
       </Show>
       <Show when={conflict()}>
@@ -496,53 +509,77 @@ export function TextFilePane(props: TextFileProps) {
           </div>
         )}
       </Show>
-      <Show when={previewMode()}>
-        <Show
-          when={/\.html?$/i.test(path())}
-          fallback={<BoundedPreview path={path()} text={buffer()} visible={props.visible} />}
-        >
-          <HtmlPreview
-            html={buffer()}
-            path={path()}
-            workspaceRoot={props.workspaceRoot ?? null}
-            workspace={props.workspace ?? null}
-          />
-        </Show>
-      </Show>
-      <div class="flex min-h-0 flex-1">
-        <div class={split() ? "min-w-0 flex-1 border-r border-border/60" : "contents"}>
-          <CodeEditor
-            path={path()}
-            size={props.text.size}
-            content={props.text.content}
-            preferences={preferences()}
-            overrideLanguage={props.tab.overrideLanguage}
-            extension={editorExtension()}
-            onChange={(content) => {
-              setBuffer(content);
-              props.document()?.change(content);
-            }}
-            onClose={props.onClose}
-            onSave={() => void save()}
-            onLanguageChange={setLangId}
-            onViewChange={viewChanged}
-          />
-        </div>
-        <Show when={split()}>
-          <div class="min-w-0 flex-1">
-            <LiveMarkdownPreview
-              path={path()}
-              workspace={props.workspace ?? null}
-              workspaceRoot={props.workspaceRoot ?? null}
-              visible={props.visible}
-              source={buffer()}
-              syncLine={syncLine()}
-              onSyncLineConsumed={() => setSyncLine(null)}
-              onOpenFile={(target) => void props.onOpenFile?.(target)}
+
+      <Show
+        when={/\.html?$/i.test(path()) && !htmlRaw()}
+        fallback={
+          <Show
+            when={/\.(csv|tsv|tab)$/i.test(path()) && !csvRaw()}
+            fallback={
+              <Show
+                when={/\.svg$/i.test(path()) && !svgRaw()}
+                fallback={
+                  <div class="flex min-h-0 flex-1">
+                    <div class={split() ? "min-w-0 flex-1 border-r border-border/60" : "contents"}>
+                      <CodeEditor
+                        path={path()}
+                        size={props.text.size}
+                        content={props.text.content}
+                        preferences={preferences()}
+                        overrideLanguage={props.tab.overrideLanguage}
+                        extension={editorExtension()}
+                        onChange={(content) => {
+                          setBuffer(content);
+                          props.document()?.change(content);
+                        }}
+                        onClose={props.onClose}
+                        onSave={() => void save()}
+                        onLanguageChange={setLangId}
+                        onViewChange={viewChanged}
+                      />
+                    </div>
+                    <Show when={split()}>
+                      <div class="min-w-0 flex-1">
+                        <LiveMarkdownPreview
+                          path={path()}
+                          workspace={props.workspace ?? null}
+                          workspaceRoot={props.workspaceRoot ?? null}
+                          visible={props.visible}
+                          source={buffer()}
+                          syncLine={syncLine()}
+                          onSyncLineConsumed={() => setSyncLine(null)}
+                          onOpenFile={(target) => void props.onOpenFile?.(target)}
+                        />
+                      </div>
+                    </Show>
+                  </div>
+                }
+              >
+                <div class="flex h-full min-h-0 items-center justify-center bg-background p-4 overflow-auto">
+                  <img
+                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buffer())}`}
+                    alt={name()}
+                    class="max-w-full max-h-full"
+                  />
+                </div>
+              </Show>
+            }
+          >
+            <CsvPreview
+              content={buffer()}
+              delimiter={delimitedTextKind(path(), buffer()) ?? ","}
+              onEdit={() => setCsvRaw(true)}
             />
-          </div>
-        </Show>
-      </div>
+          </Show>
+        }
+      >
+        <HtmlPreview
+          html={buffer()}
+          path={path()}
+          workspaceRoot={props.workspaceRoot ?? null}
+          workspace={props.workspace ?? null}
+        />
+      </Show>
       <Show when={savingAs()}>
         <Dialog title="Save as" onDismiss={() => setSavingAs(false)}>
           <form onSubmit={saveCopy} class="flex flex-col gap-3">
