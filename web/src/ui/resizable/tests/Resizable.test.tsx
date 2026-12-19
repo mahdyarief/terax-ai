@@ -137,9 +137,12 @@ it("applies pixel limits, collapses, restores and marks keyboard layout commits"
   const divider = getByRole("separator");
   expect(divider.getAttribute("aria-orientation")).toBe("vertical");
   expect(divider.getAttribute("aria-controls")).toBe("sidebar");
-  expect(panel.getSize()).toEqual({ asPercentage: 25, inPixels: 250 });
+  expect(panel.getSize()).toEqual({
+    asPercentage: 24.271844660194173,
+    inPixels: 242.71844660194174,
+  });
   expect(commit).toHaveBeenLastCalledWith(
-    { sidebar: 25, workspace: 75 },
+    { sidebar: 24.271844660194173, workspace: 75.72815533980582 },
     { isUserInteraction: false },
   );
 
@@ -147,8 +150,8 @@ it("applies pixel limits, collapses, restores and marks keyboard layout commits"
   fireEvent.keyUp(divider, { key: "End" });
   flush();
   expect(captureSize).toHaveBeenCalledExactlyOnceWith({
-    asPercentage: 25,
-    inPixels: 250,
+    asPercentage: 24.271844660194173,
+    inPixels: 242.71844660194174,
   });
   expect(keyDown).toHaveBeenCalledOnce();
   expect(keyUp).toHaveBeenCalledOnce();

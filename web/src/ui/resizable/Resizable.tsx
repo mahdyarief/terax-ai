@@ -115,6 +115,7 @@ export function ResizablePanelGroup(props: GroupProps) {
   const expanded = new Map<string, number>();
   let element!: HTMLDivElement;
   let pixels = 0;
+  let initialMeasured = false;
   let measuredOrientation: Orientation;
   let topologyKey = "";
   let ordered: Panel[] = [];
@@ -280,7 +281,9 @@ export function ResizablePanelGroup(props: GroupProps) {
     }
     const previousLimits = ordered.map((panel) => limits(panel, available));
     measuredOrientation = nextOrientation;
-    const isInitial = (layoutChanged || topologyChanged) && !!declaredLayout;
+    const isInitial =
+      (layoutChanged && !!declaredLayout) ||
+      (!initialMeasured && topologyChanged);
     const isTopology = topologyChanged && !isInitial;
     pixels = available;
     let sourceMeasured: readonly number[];
@@ -288,6 +291,19 @@ export function ResizablePanelGroup(props: GroupProps) {
       // First normalization uses the group width including separator lines.
       pixels = groupSize;
       sourceMeasured = defaults(declaredLayout);
+      const rawDefaults = [...sourceMeasured];
+      sourceMeasured = normalize(
+        sourceMeasured,
+        ordered.map((panel) => limits(panel, groupSize)),
+      );
+      // Percentage-default panels keep their raw value for the second pass,
+      // matching react-resizable-panels' repeated initial normalization.
+      sourceMeasured = sourceMeasured.map((size, index) => {
+        const defaultSize = ordered[index].props.defaultSize;
+        const isPercentage =
+          typeof defaultSize === "string" && defaultSize.trim().endsWith("%");
+        return isPercentage ? rawDefaults[index] : size;
+      });
       sourceMeasured = normalize(
         sourceMeasured,
         ordered.map((panel) => limits(panel, groupSize)),
@@ -323,6 +339,7 @@ export function ResizablePanelGroup(props: GroupProps) {
       false,
       true,
     );
+    initialMeasured = true;
   }
 
   createEffect(
