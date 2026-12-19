@@ -5,6 +5,7 @@ import type {
   TabEdge,
 } from "@/core/commands";
 import { pathBasename } from "@/core/pathParent";
+import { errorMessage } from "@/core/errorMessage";
 import { IS_WINDOWS } from "@/core/platform";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
@@ -31,6 +32,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
+import { toast } from "@/ui/toast";
 import { invoke } from "@tauri-apps/api/core";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
@@ -142,14 +144,19 @@ export default function SpaceList(props: {
       env: { kind: "local" },
     }) as Promise<unknown>;
     if (remote)
-      void action.then((result) => {
-        const id = (result as { spaceId?: string } | null)?.spaceId;
-        if (!id) return;
-        try {
-          sessionStorage.setItem("terax.remote.switchTo", id);
-        } catch {}
-        window.location.reload();
-      });
+      void action
+        .then((result) => {
+          const id = (result as { spaceId?: string } | null)?.spaceId;
+          if (!id) {
+            toast.error("Could not create space");
+            return;
+          }
+          try {
+            sessionStorage.setItem("terax.remote.switchTo", id);
+          } catch {}
+          window.location.reload();
+        })
+        .catch((error) => toast.error(errorMessage(error)));
   }
   function createSpace() {
     const space = state.spaces.find((entry) => entry.id === state.activeId);
@@ -162,21 +169,11 @@ export default function SpaceList(props: {
       state.root ??
       space.root;
     if (remote) {
-      if (!root) return;
-      const action = workspaceAction({
-        kind: "createSpace",
-        name: `Space ${state.spaces.length + 1}`,
-        root,
-        env: space.env,
-      }) as Promise<unknown>;
-      void action.then((result) => {
-        const id = (result as { spaceId?: string } | null)?.spaceId;
-        if (!id) return;
-        try {
-          sessionStorage.setItem("terax.remote.switchTo", id);
-        } catch {}
-        window.location.reload();
-      });
+      if (!root) {
+        toast.error("Could not create space");
+        return;
+      }
+      addSpace(root);
       return;
     }
     void workspaceAction({
@@ -184,7 +181,7 @@ export default function SpaceList(props: {
       name: `Space ${state.spaces.length + 1}`,
       root,
       env: space.env,
-    });
+    }).catch((error) => toast.error(errorMessage(error)));
   }
   function openFolder() {
     if (remote) {

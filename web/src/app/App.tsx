@@ -1921,13 +1921,33 @@ export function App(props: {
               openFolder={pickFolderAsSpace}
               newSpace={() => {
                 const env = environment();
-                if (env)
-                  act({
+                if (!env) return;
+                const root = cwd() ?? home() ?? meta()?.root ?? null;
+                if (remote) {
+                  const action = workspaceAction({
                     kind: "createSpace",
                     name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
-                    root: cwd() ?? home() ?? meta()?.root ?? null,
+                    root,
                     env,
-                  });
+                  }) as Promise<unknown>;
+                  void action
+                    .then((result) => {
+                      const id = (result as { spaceId?: string } | null)?.spaceId;
+                      if (!id) return;
+                      try {
+                        sessionStorage.setItem("terax.remote.switchTo", id);
+                      } catch {}
+                      window.location.reload();
+                    })
+                    .catch(reportError);
+                  return;
+                }
+                act({
+                  kind: "createSpace",
+                  name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
+                  root,
+                  env,
+                });
               }}
               switchSpace={(spaceId) =>
                 remote && remoteTabs
