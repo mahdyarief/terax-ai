@@ -517,7 +517,7 @@ export function TextFilePane(props: TextFileProps) {
                       <CodeEditor
                         path={path()}
                         size={props.text.size}
-                        content={props.text.content}
+                        content={buffer()}
                         preferences={preferences()}
                         overrideLanguage={props.tab.overrideLanguage}
                         extension={editorExtension()}
