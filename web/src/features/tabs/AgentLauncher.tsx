@@ -6,6 +6,7 @@ import {
   ArrowLeft01Icon,
   PlayIcon,
   Refresh01Icon,
+  Settings01Icon,
 } from "@hugeicons/core-free-icons";
 import {
   type AgentInstanceCount,
@@ -56,6 +57,7 @@ export function AgentLauncher(props: {
   onLaunched(tabId: number, request: AgentLaunchRequest, spaceId: string): void;
   /** /app/: the host opens the group and starts the agents itself. */
   onRemoteLaunch?(title: string, request: AgentLaunchRequest): void;
+  onManageAgents?(): void;
 }) {
   const inputId = createUniqueId();
   // Commands edited in the older launcher become the CLI Agents profiles once.
@@ -379,9 +381,14 @@ export function AgentLauncher(props: {
         <Icon icon={PlayIcon} size={13} strokeWidth={2} />
         Launch {instances()} {instances() === 1 ? "agent" : "agents"}
       </Button>
-      <p class="mt-1 text-[10px] text-muted-foreground">
-        Starts one agent in each pane.
-      </p>
+      <button
+        type="button"
+        onClick={() => props.onManageAgents?.()}
+        class="mt-1.5 flex w-full items-center justify-center gap-1 rounded-md py-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <Icon icon={Settings01Icon} size={11} strokeWidth={1.75} />
+        Manage agents…
+      </button>
     </form>
   );
 }
