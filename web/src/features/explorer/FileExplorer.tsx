@@ -781,6 +781,29 @@ function Explorer(props: Props & { scope: Scope }) {
     const separator = (label: string) => {
       if (actions.length) actions.push({ label, kind: "separator" });
     };
+    if (menu.search) {
+      const searchPath = menu.target?.path ?? path;
+      const searchDir = menu.target?.directory ?? directory;
+      if (!searchDir) item("Open", () => props.onOpenFile(searchPath));
+      if (searchDir && props.onRevealInTerminal)
+        item("Open in Terminal", () => props.onRevealInTerminal?.(searchPath));
+      if (searchDir && props.onOpenInSourceControl)
+        item("Open in Source Control", () => props.onOpenInSourceControl?.(searchPath));
+      if (searchDir && props.onOpenGitHistory)
+        item("Open Git History", () => props.onOpenGitHistory?.(searchPath));
+      if (!remote) {
+        const revealPath = hostRevealPath(searchPath, workspace);
+        if (revealPath)
+          item(revealLabel, () =>
+            perform(() => revealItemInDir(revealPath), "Could not reveal path"),
+          );
+      }
+      separator("Copy paths");
+      item("Copy Path", () => clipboard(searchPath));
+      separator("");
+      item("Attach to Agent", () => props.onAttachToAgent?.(searchPath));
+      return actions;
+    }
     const destination = directory ? path : parentDir(path, windows, root());
 
     if (menu.paths.length > 1 && menu.target) {
