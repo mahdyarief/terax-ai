@@ -136,9 +136,9 @@ it("retries a failed grant before displaying the asset", async () => {
   expect((await view.findByRole("alert")).textContent).toContain(
     "access denied",
   );
-  expect(view.queryByRole("img")).toBeNull();
+  expect(view.container.querySelector("img")).toBeNull();
 
   view.getByRole("button", { name: "Retry" }).click();
-  expect(await view.findByRole("img")).toBeTruthy();
+  await vi.waitFor(() => expect(view.container.querySelector("img")).toBeTruthy());
   expect(commands.assetGrant).toHaveBeenCalledTimes(2);
 });

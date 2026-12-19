@@ -319,7 +319,7 @@ it("registers both listeners and awaits the watch before reading a media file", 
   expect(editorCommands.fsReadEditorFile).not.toHaveBeenCalled();
   completeWatch();
 
-  expect(await view.findByRole("img")).toBeTruthy();
+  await vi.waitFor(() => expect(view.container.querySelector("img")).toBeTruthy());
   expect(editorCommands.fsReadEditorFile).toHaveBeenCalledExactlyOnceWith(
     path,
     null,
@@ -345,7 +345,7 @@ it("releases the asset grant if a watched file becomes text", async () => {
     />
   ));
 
-  expect(await view.findByRole("img")).toBeTruthy();
+  await vi.waitFor(() => expect(view.container.querySelector("img")).toBeTruthy());
   native.events.get("fs:changed")?.({ payload: { paths: ["/tmp/other.svg"] } });
   expect(editorCommands.fsReadEditorFile).toHaveBeenCalledOnce();
 
@@ -356,7 +356,7 @@ it("releases the asset grant if a watched file becomes text", async () => {
     await view.findByRole("textbox", { name: "File editor" }),
   ).toBeTruthy();
   expect(editorCommands.fsReadEditorFile).toHaveBeenCalledTimes(2);
-  expect(view.queryByRole("img")).toBeNull();
+  expect(view.container.querySelector("img")).toBeNull();
   expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("grant");
 });
 
@@ -385,7 +385,7 @@ it("loads a fresh asset URL when a watched preview changes at the same path", as
     />
   ));
 
-  const initial = await view.findByRole("img");
+  const initial = await vi.waitFor(() => { const el = view.container.querySelector("img"); if (!el) throw new Error("no img"); return el; });
   expect(initial.getAttribute("src")).toBe(
     "asset://localhost/root/sample.png?token=first-grant",
   );
@@ -393,11 +393,11 @@ it("loads a fresh asset URL when a watched preview changes at the same path", as
   flush();
   native.events.get("fs:file-written")?.({ payload: { path, source: "ai" } });
   await vi.waitFor(() => {
-    expect(view.getByRole("img").getAttribute("src")).toBe(
+    expect(view.container.querySelector("img")!.getAttribute("src")).toBe(
       "asset://localhost/root/sample.png?token=fresh-grant",
     );
   });
-  expect(view.getByRole("img")).not.toBe(initial);
+  expect(view.container.querySelector("img")).not.toBe(initial);
   expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("first-grant");
 
   setVisible(true);
@@ -431,7 +431,7 @@ it("dispatches a queued line jump once a watched asset becomes a text editor", a
       }}
     />
   ));
-  expect(await view.findByRole("img")).toBeTruthy();
+  await vi.waitFor(() => expect(view.container.querySelector("img")).toBeTruthy());
   expect(capabilities?.search).toBeUndefined();
   capabilities?.jumpTo?.(3, 2);
   expect(dispatch).not.toHaveBeenCalled();
@@ -452,7 +452,7 @@ it("dispatches a queued line jump once a watched asset becomes a text editor", a
     version: null,
   });
   native.events.get("fs:changed")?.({ payload: { paths: [path] } });
-  expect(await view.findByRole("img")).toBeTruthy();
+  await vi.waitFor(() => expect(view.container.querySelector("img")).toBeTruthy());
   expect(capabilities?.search).toBeUndefined();
   expect(editorCommands.fsReadEditorFile).toHaveBeenCalledTimes(3);
   expect(commands.fsWatchAdd).toHaveBeenCalledOnce();
