@@ -1,4 +1,5 @@
-import { CloseDialog } from "@/app/CloseDialog";
+import { CloseDialog, Prompt } from "@/app/CloseDialog";
+import type { ClosePlan } from "@/core/commands";
 import { reportError } from "@/app/close";
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { providerAvailability } from "@/app/providerAvailability";
@@ -107,7 +108,7 @@ import {
 } from "@/features/terminal";
 import { UpdaterNotice } from "@/features/updater";
 import { Button } from "@/ui/button";
-import { AlertDialog, Dialog } from "@/ui/dialog";
+import { Dialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import {
   AlertCircleIcon,
@@ -354,13 +355,11 @@ export function App(props: {
   const [assistantVisible, setAssistantVisible] = createSignal(false);
   const [deletedCloseResolver, setDeletedCloseResolver] =
     createSignal<((value: boolean) => void) | null>(null);
-  const [deletedCloseCount, setDeletedCloseCount] = createSignal(0);
+  const [deletedCloseIds, setDeletedCloseIds] = createSignal<number[]>([]);
   const [pendingTabClose, setPendingTabClose] = createSignal<number | null>(null);
   const pendingTabCloseTab = () =>
     panels().find((t) => t.id === pendingTabClose()) ??
     (space()?.tabs ?? []).find((t) => t.id === pendingTabClose());
-  const pendingTabCloseIsTerminal = () =>
-    pendingTabCloseTab()?.kind === "terminal";
   const [mini, setMini] = createSignal(false);
   const [selection, setSelection] =
     createSignal<Extract<Attachment, { kind: "selection" }>>();
@@ -753,6 +752,18 @@ export function App(props: {
         target.kind === "leaf" ||
         target.kind === "exitedLeaf")
     ) {
+      const tabMeta = panels().find((t) => t.id === tab);
+      if (
+        tabMeta?.kind === "terminal" &&
+        remotePrefs?.value?.confirmCloseRunningTerminal === false
+      ) {
+        try {
+          await remoteTabs?.closeTab(tab, true);
+        } catch (error) {
+          reportError(error);
+        }
+        return;
+      }
       try {
         await remoteTabs?.closeTab(tab);
       } catch (error) {
@@ -1141,10 +1152,12 @@ export function App(props: {
       for (const tab of clean) void remoteTabs?.closeTab(tab.id).catch(reportError);
       if (dirty.length > 0) {
         const ok = await new Promise<boolean>((resolve) => {
-          setDeletedCloseCount(dirty.length);
+          setDeletedCloseIds(dirty.map((tab) => tab.id));
           setDeletedCloseResolver(() => resolve);
         });
-        if (ok) for (const tab of dirty) void remoteTabs?.closeTab(tab.id, true).catch(reportError);
+        if (ok)
+          for (const tab of dirty)
+            void remoteTabs?.closeTab(tab.id, true).catch(reportError);
       }
       return;
     }
@@ -1220,6 +1233,10 @@ export function App(props: {
                 }
                 activeFilePath={explorerActiveFile()}
                 onOpenFile={(path) => {
+                  openFile(path);
+                  setDrawer(false);
+                }}
+                onOpenFileToSide={(path) => {
                   openFile(path);
                   setDrawer(false);
                 }}
@@ -1826,15 +1843,13 @@ export function App(props: {
               openFolder={pickFolderAsSpace}
               newSpace={() => {
                 const env = environment();
-                if (!env) return;
-                const rootPath = cwd() ?? home() ?? meta()?.root ?? null;
-                if (!rootPath) return;
-                act({
-                  kind: "createSpace",
-                  name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
-                  root: rootPath,
-                  env,
-                });
+                if (env)
+                  act({
+                    kind: "createSpace",
+                    name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
+                    root: cwd() ?? home() ?? meta()?.root ?? null,
+                    env,
+                  });
               }}
               switchSpace={(spaceId) =>
                 remote && remoteTabs
@@ -1970,69 +1985,76 @@ export function App(props: {
         }}
       />
       <Show when={pendingTabClose() !== null}>
-        <AlertDialog
-          title={pendingTabCloseIsTerminal() ? "Close Terminal?" : "Unsaved Changes"}
-          description={
-            pendingTabCloseIsTerminal()
-              ? "A process is running. Closing this tab will terminate it."
-              : pendingTabCloseTab()?.title
-                ? `"${pendingTabCloseTab()!.title}" has unsaved changes. Close anyway?`
-                : "This file has unsaved changes. Close anyway?"
-          }
-          onDismiss={() => setPendingTabClose(null)}
-        >
-          <div class="flex justify-end gap-2">
-            <Button
-              data-dialog-initial-focus
-              variant="ghost"
-              onClick={() => setPendingTabClose(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                const id = pendingTabClose();
+        {(() => {
+          const id = pendingTabClose()!;
+          const tab = pendingTabCloseTab();
+          const terminal = tab?.kind === "terminal";
+          const plan: ClosePlan = {
+            target: { kind: "tab", tabId: id },
+            closeTabIds: [id],
+            leafIds: [],
+            dirtyTabIds: terminal ? [] : [id],
+            busyLeafIds: terminal ? [id] : [],
+            affectedSpaceIds: [],
+            closeWindow: false,
+          };
+          return (
+            <Prompt
+              plan={plan}
+              tabs={panels()}
+              onCancel={() => setPendingTabClose(null)}
+              onConfirm={async (optOut) => {
                 setPendingTabClose(null);
-                if (id != null) void remoteTabs?.closeTab(id, true).catch(reportError);
+                if (optOut) {
+                  try {
+                    await commands.settingsUpdate(
+                      { confirmCloseRunningTerminal: false },
+                      true,
+                    );
+                  } catch (error) {
+                    console.error("close-confirmation opt-out failed", error);
+                  }
+                }
+                void remoteTabs?.closeTab(id, true).catch(reportError);
               }}
-            >
-              Close Anyway
-            </Button>
-          </div>
-        </AlertDialog>
+            />
+          );
+        })()}
       </Show>
       <Show when={deletedCloseResolver()}>
-        <AlertDialog
-          title="Unsaved Changes"
-          description={`${deletedCloseCount()} unsaved ${deletedCloseCount() === 1 ? "file was" : "files were"} deleted. Close ${deletedCloseCount() === 1 ? "it" : "them"} anyway?`}
-          onDismiss={() => {
-            deletedCloseResolver()?.(false);
-            setDeletedCloseResolver(null);
-          }}
-        >
-          <div class="flex justify-end gap-2">
-            <Button
-              data-dialog-initial-focus
-              variant="ghost"
-              onClick={() => {
+        {(() => {
+          const ids = deletedCloseIds();
+          const plan: ClosePlan = {
+            target: {
+              kind: "deletedPaths",
+              env: environment() ?? { kind: "local" },
+              paths: [],
+              dirty: false,
+            },
+            closeTabIds: ids,
+            leafIds: [],
+            dirtyTabIds: ids,
+            busyLeafIds: [],
+            affectedSpaceIds: [],
+            closeWindow: false,
+          };
+          return (
+            <Prompt
+              plan={plan}
+              tabs={panels()}
+              onCancel={() => {
                 deletedCloseResolver()?.(false);
                 setDeletedCloseResolver(null);
+                setDeletedCloseIds([]);
               }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
+              onConfirm={async () => {
                 deletedCloseResolver()?.(true);
                 setDeletedCloseResolver(null);
+                setDeletedCloseIds([]);
               }}
-            >
-              Close Anyway
-            </Button>
-          </div>
-        </AlertDialog>
+            />
+          );
+        })()}
       </Show>
     </div>
   );
