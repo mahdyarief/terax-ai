@@ -1,18 +1,17 @@
 import "./FileMedia.css";
 import { lazy } from "solid-js";
+
 const LazyImagePreview = lazy(() => import("./ImagePreview"), {
   export: "ImagePreview",
 });
-import type { WorkspaceEnv } from "@/core/commands";
+
 import { createAssetGrant } from "@/core/assetGrant";
+import type { WorkspaceEnv } from "@/core/commands";
 import {
   bindMediaPlayback,
   type MediaPreviewKind,
 } from "@/features/editor/lib/mediaPreview";
-import {
-  getWindowInactive,
-  subscribeWindowInactive,
-} from "@/features/theme";
+import { getWindowInactive, subscribeWindowInactive } from "@/features/theme";
 import {
   createEffect,
   createSignal,
@@ -71,6 +70,7 @@ function Playback(props: {
 export function FileMedia(props: {
   kind: MediaPreviewKind;
   path: string;
+  size?: number;
   workspace: WorkspaceEnv | null;
   active: boolean;
 }) {
@@ -79,6 +79,11 @@ export function FileMedia(props: {
     () => props.workspace,
   );
   const name = () => props.path.split(/[\\/]/).pop();
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  };
   return (
     <Show
       when={grant.urlFor(props.path)}
@@ -102,27 +107,35 @@ export function FileMedia(props: {
       }
     >
       {(src) => (
-        <div class="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
-          <Switch>
-            <Match when={props.kind === "image"}>
-              <LazyImagePreview src={src()} name={name() ?? ""} />
-            </Match>
-            <Match when={props.kind === "pdf"}>
+        <Switch>
+          <Match when={props.kind === "image"}>
+            <LazyImagePreview
+              src={src()}
+              name={name() ?? ""}
+              sizeLabel={
+                props.size !== undefined ? formatBytes(props.size) : undefined
+              }
+            />
+          </Match>
+          <Match when={props.kind === "pdf"}>
+            <div class="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
               <iframe
                 src={src()}
                 class="w-full h-full border-none"
                 title={name()}
               />
-            </Match>
-            <Match when={props.kind === "video" || props.kind === "audio"}>
+            </div>
+          </Match>
+          <Match when={props.kind === "video" || props.kind === "audio"}>
+            <div class="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
               <Playback
                 kind={props.kind === "video" ? "video" : "audio"}
                 src={src()}
                 active={props.active}
               />
-            </Match>
-          </Switch>
-        </div>
+            </div>
+          </Match>
+        </Switch>
       )}
     </Show>
   );

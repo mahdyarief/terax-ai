@@ -1,4 +1,4 @@
-import { createSignal, createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   buildOutlineModel,
   formatDepthLabel,
@@ -11,15 +11,15 @@ export function OnThisPage(props: {
   onNavigate: (heading: TocHeading) => void;
   onHide?: () => void;
 }) {
-  const [collapsedKeys, setCollapsedKeys] = createSignal<Set<string>>(new Set());
+  const [collapsedKeys, setCollapsedKeys] = createSignal<Set<string>>(
+    new Set(),
+  );
   const [maxHeadingLevel, setMaxHeadingLevel] = createSignal(3);
 
   const visible = createMemo(() =>
     props.headings.filter((h) => h.level <= maxHeadingLevel()),
   );
-  const model = createMemo(() =>
-    buildOutlineModel(visible(), collapsedKeys()),
-  );
+  const model = createMemo(() => buildOutlineModel(visible(), collapsedKeys()));
 
   const toggleCollapsed = (key: string) => {
     setCollapsedKeys((prev) => {
@@ -29,8 +29,6 @@ export function OnThisPage(props: {
       return next;
     });
   };
-
-
 
   return (
     <div class="flex h-full min-h-0 flex-col">
@@ -91,7 +89,9 @@ export function OnThisPage(props: {
               >
                 <Show
                   when={row.hasChildren}
-                  fallback={<span class="me-1 w-4 shrink-0" aria-hidden="true" />}
+                  fallback={
+                    <span class="me-1 w-4 shrink-0" aria-hidden="true" />
+                  }
                 >
                   <button
                     type="button"
@@ -113,8 +113,24 @@ export function OnThisPage(props: {
                   type="button"
                   onClick={() => props.onNavigate(row.heading)}
                   title={row.heading.text}
+                  role="treeitem"
+                  aria-selected={
+                    row.heading.id === props.activeHeadingId ? "true" : "false"
+                  }
+                  aria-expanded={
+                    row.hasChildren
+                      ? row.isCollapsed
+                        ? "false"
+                        : "true"
+                      : undefined
+                  }
+                  aria-current={
+                    row.heading.id === props.activeHeadingId
+                      ? "location"
+                      : undefined
+                  }
                   class={[
-                    "min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-[13px] leading-5 outline-none transition-colors",
+                    "min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-[13px] leading-5 outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
                     row.heading.id === props.activeHeadingId
                       ? "bg-primary/10 font-medium text-primary"
                       : row.depth === 0
@@ -137,5 +153,3 @@ export function OnThisPage(props: {
     </div>
   );
 }
-
-

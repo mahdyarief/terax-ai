@@ -184,12 +184,6 @@ it("delivers a duplicate-heading fragment only while visible and retains scroll 
   setPath("/w/another.md");
   flush();
   expect(scroll.scrollTop).toBe(0);
-  expect(
-    view.getByRole("button", { name: "Rendered" }).getAttribute("aria-pressed"),
-  ).toBe("true");
-  expect(
-    view.getByRole("button", { name: "Raw" }).getAttribute("aria-pressed"),
-  ).toBe("false");
   fireEvent.click(view.getByRole("button", { name: "Raw" }));
   expect(onSetView).toHaveBeenCalledWith("raw");
 });

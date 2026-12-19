@@ -1,20 +1,20 @@
 import { commands } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
 import { watchPreviewFile } from "@/core/watchPreviewFile";
+import { CsvHeadPreview } from "@/features/editor/CsvHeadPreview";
+import { DocxPreview } from "@/features/editor/DocxPreview";
 import {
   createFileDocument,
   type DocumentConflict,
   type DocumentState,
   FORCE_READ_LIMIT,
 } from "@/features/editor/document";
-import { saveFailure } from "@/features/editor/lib/saveFailure";
 import { FileMedia } from "@/features/editor/FileMedia";
-import { DocxPreview } from "@/features/editor/DocxPreview";
-import { SpreadsheetPreview } from "@/features/editor/SpreadsheetPreview";
-import { CsvHeadPreview } from "@/features/editor/CsvHeadPreview";
-import { TextHeadPreview } from "@/features/editor/TextHeadPreview";
 import { isDelimitedPath } from "@/features/editor/lib/csvPreview";
 import { mediaPreviewKind } from "@/features/editor/lib/mediaPreview";
+import { saveFailure } from "@/features/editor/lib/saveFailure";
+import { SpreadsheetPreview } from "@/features/editor/SpreadsheetPreview";
+import { TextHeadPreview } from "@/features/editor/TextHeadPreview";
 import type { PaneContentData } from "@/features/panes";
 import { toast } from "@/ui/toast";
 import {
@@ -218,7 +218,12 @@ export function FilePane(props: FilePaneProps) {
             <DocxPreview
               path={asset.path}
               size={
-                (state() as Extract<DocumentState, { kind: "binary" | "toolarge" }>).size
+                (
+                  state() as Extract<
+                    DocumentState,
+                    { kind: "binary" | "toolarge" }
+                  >
+                ).size
               }
               workspace={props.workspace ?? null}
             />
@@ -226,7 +231,12 @@ export function FilePane(props: FilePaneProps) {
             <SpreadsheetPreview
               path={asset.path}
               size={
-                (state() as Extract<DocumentState, { kind: "binary" | "toolarge" }>).size
+                (
+                  state() as Extract<
+                    DocumentState,
+                    { kind: "binary" | "toolarge" }
+                  >
+                ).size
               }
               workspace={props.workspace ?? null}
             />
@@ -234,6 +244,14 @@ export function FilePane(props: FilePaneProps) {
             <FileMedia
               kind={asset.kind}
               path={asset.path}
+              size={
+                (
+                  state() as Extract<
+                    DocumentState,
+                    { kind: "binary" | "toolarge" }
+                  >
+                ).size
+              }
               workspace={props.workspace ?? null}
               active={props.visible}
             />
@@ -254,7 +272,9 @@ export function FilePane(props: FilePaneProps) {
                 path={path()}
                 sizeLabel={formatBytes(file().size)}
                 workspace={props.workspace ?? null}
-                onOpenAnyway={canForceLocal ? () => void doc?.load(false, true) : undefined}
+                onOpenAnyway={
+                  canForceLocal ? () => void doc?.load(false, true) : undefined
+                }
               />
             );
           }
@@ -264,7 +284,9 @@ export function FilePane(props: FilePaneProps) {
                 path={path()}
                 sizeLabel={formatBytes(file().size)}
                 workspace={props.workspace ?? null}
-                onOpenAnyway={canForceLocal ? () => void doc?.load(false, true) : undefined}
+                onOpenAnyway={
+                  canForceLocal ? () => void doc?.load(false, true) : undefined
+                }
               />
             );
           }

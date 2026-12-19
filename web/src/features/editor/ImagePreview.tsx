@@ -93,7 +93,7 @@ export function ImagePreview(props: Props) {
                       width: `${zoom.size()!.width}px`,
                       height: `${zoom.size()!.height}px`,
                     }
-                  : undefined
+                  : { visibility: "hidden" }
               }
             >
               <img

@@ -1,21 +1,21 @@
 import "./markdownPreview.css";
-import type { WorkspaceEnv } from "@/core/commands";
 import { createAssetGrant } from "@/core/assetGrant";
+import type { WorkspaceEnv } from "@/core/commands";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
+import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
 import { stampHeadingIds } from "@/features/markdown/lib/stampHeadingIds";
-import { OnThisPage } from "./OnThisPage";
-import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
+import type { MarkdownViewMode as MarkdownView } from "@/ui/MarkdownViewToggle";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { MarkdownFindBar } from "./MarkdownFindBar";
-import { type MarkdownViewMode as MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
-import { parseMarkdownForPreview, parseMarkdown } from "./markdownContent";
-import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
+import { parseMarkdown, parseMarkdownForPreview } from "./markdownContent";
 import {
   createMarkdownDocument,
   type MarkdownStatus,
 } from "./markdownDocument";
+import { OnThisPage } from "./OnThisPage";
 import { renderMarkdown } from "./renderMarkdown";
+import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
 
 export type MarkdownPreviewProps = {
   path: string;
@@ -121,10 +121,21 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   let body!: HTMLDivElement;
   let scrollTop = 0;
   let localImages: ReturnType<typeof renderMarkdown>["localImages"] = [];
-  const [activeHeadingId, setActiveHeadingId] = createSignal<string | undefined>();
-  const [outlineWidth, setOutlineWidth] = createSignal<number>((() => {
-    try { return Math.max(160, Number(localStorage.getItem("terax-outline-width") || 208)); } catch { return 208; }
-  })());
+  const [activeHeadingId, setActiveHeadingId] = createSignal<
+    string | undefined
+  >();
+  const [outlineWidth, setOutlineWidth] = createSignal<number>(
+    (() => {
+      try {
+        return Math.max(
+          160,
+          Number(localStorage.getItem("terax-outline-width") || 208),
+        );
+      } catch {
+        return 208;
+      }
+    })(),
+  );
 
   const renderInput = createMemo(() => ({
     tree: tree(),
@@ -201,10 +212,13 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     },
   );
 
+  const showOutlinePanel = () => !outlineHidden() && headings().length > 0;
+  const showOutlineToggle = () => outlineHidden() && headings().length > 0;
+
   return (
     <div
       class={[
-        "relative flex h-full w-full flex-col overflow-hidden bg-background",
+        "relative flex h-full w-full overflow-hidden bg-background",
         !props.visible && "pointer-events-none",
       ]}
       onKeyDown={(e) => {
@@ -215,120 +229,154 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
       }}
       tabindex={-1}
     >
-      <MarkdownViewToggle
-        mode="rendered"
-        split
-        onChange={(mode) => props.onSetView(mode)}
-      />
       <Show when={finding()}>
-        <MarkdownFindBar root={() => body} revision={revision()} onClose={() => setFinding(false)} />
+        <MarkdownFindBar
+          root={() => body}
+          revision={revision()}
+          onClose={() => setFinding(false)}
+        />
       </Show>
-      <div class="flex min-h-0 flex-1 overflow-hidden">
-        <div
-          ref={scroll}
-          onScroll={() => {
-            scrollTop = scroll.scrollTop;
-            const nodes = body.querySelectorAll<HTMLElement>("[data-heading-id]");
-            const edge = scroll.getBoundingClientRect().top + 80;
-            let current = nodes[0]?.dataset.headingId;
-            for (const node of nodes) {
-              if (node.getBoundingClientRect().top <= edge) current = node.dataset.headingId;
-              else break;
-            }
-            setActiveHeadingId(current);
-          }}
-          class="flex-1 overflow-auto"
+      <Show when={showOutlinePanel()}>
+        <aside
+          role="navigation"
+          aria-label="Document outline"
+          class="order-2 relative shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3 pt-11"
+          style={{ width: `${outlineWidth()}px` }}
         >
-        <div class="px-8 py-6">
-          <Show when={documentMessage(status())}>
-            {(message) => (
-              <p
-                class={[
-                  "text-[12px]",
-                  status().kind === "error"
-                    ? "text-destructive"
-                    : "text-muted-foreground",
-                ]}
-              >
-                {message()}
-              </p>
-            )}
-          </Show>
-          <Show when={grant.error()}>
-            {(error) => (
-              <div class="mb-3 text-xs text-muted-foreground">
-                <p role="alert">Local images unavailable: {error()}</p>
-                <button type="button" class="underline" onClick={grant.retry}>
-                  Retry images
-                </button>
-              </div>
-            )}
-          </Show>
-          <Show when={frontmatter()?.fields}>
-            {(fields) => (
-              <dl class="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
-                {fields().map(([key, value]) => (
-                  <>
-                    <dt class="font-medium text-muted-foreground">{key}</dt>
-                    <dd class="truncate">{value}</dd>
-                  </>
-                ))}
-              </dl>
-            )}
-          </Show>
           <div
-            ref={body}
-                        class="select-text space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+            class="absolute inset-y-0 left-0 w-1 cursor-col-resize"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const startX = e.clientX;
+              const startW = outlineWidth();
+              const onMove = (ev: MouseEvent) => {
+                const next = Math.max(
+                  160,
+                  Math.min(480, startW + (startX - ev.clientX)),
+                );
+                setOutlineWidth(next);
+                try {
+                  localStorage.setItem("terax-outline-width", String(next));
+                } catch {}
+              };
+              const onUp = () => {
+                window.removeEventListener("mousemove", onMove);
+                window.removeEventListener("mouseup", onUp);
+              };
+              window.addEventListener("mousemove", onMove);
+              window.addEventListener("mouseup", onUp);
+            }}
           />
-        </div>
-        </div>
-        <Show when={!outlineHidden() && headings().length > 0}>
-          <aside class="relative shrink-0 overflow-hidden border-s border-border bg-popover/30 px-2.5 py-3" style={{ width: `${outlineWidth()}px` }}>
-            <div
-              class="absolute inset-y-0 left-0 w-1 cursor-col-resize"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                const startX = e.clientX;
-                const startW = outlineWidth();
-                const onMove = (ev: MouseEvent) => {
-                  const next = Math.max(160, Math.min(480, startW + (startX - ev.clientX)));
-                  setOutlineWidth(next);
-                  try { localStorage.setItem("terax-outline-width", String(next)); } catch {}
-                };
-                const onUp = () => {
-                  window.removeEventListener("mousemove", onMove);
-                  window.removeEventListener("mouseup", onUp);
-                };
-                window.addEventListener("mousemove", onMove);
-                window.addEventListener("mouseup", onUp);
-              }}
-            />
-            <OnThisPage
-              headings={headings()}
-              activeHeadingId={activeHeadingId()}
-              onNavigate={(h) => {
-                const el = body.querySelector<HTMLElement>(`[data-heading-id="${CSS.escape(h.id)}"]`);
-                if (el) {
-                  el.scrollIntoView({ block: "start" });
-                  setActiveHeadingId(h.id);
-                }
-              }}
-              onHide={hideOutline}
-            />
-          </aside>
-        </Show>
-      </div>
-      <Show when={outlineHidden() && headings().length > 0}>
-        <div class="absolute right-3 bottom-3 z-10">
-          <button
-            type="button"
-            onClick={showOutline}
-            class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-          >
-            Outline
-          </button>
-        </div>
+          <OnThisPage
+            headings={headings()}
+            activeHeadingId={activeHeadingId()}
+            onNavigate={(h) => {
+              const el = body.querySelector<HTMLElement>(
+                `[data-heading-id="${CSS.escape(h.id)}"]`,
+              );
+              if (el) {
+                el.scrollIntoView({ block: "start" });
+                setActiveHeadingId(h.id);
+              }
+            }}
+            onHide={hideOutline}
+          />
+        </aside>
       </Show>
+      <div
+        ref={scroll}
+        onScroll={() => {
+          scrollTop = scroll.scrollTop;
+          const nodes = body.querySelectorAll<HTMLElement>("[data-heading-id]");
+          const edge = scroll.getBoundingClientRect().top + 80;
+          let current = nodes[0]?.dataset.headingId;
+          for (const node of nodes) {
+            if (node.getBoundingClientRect().top <= edge)
+              current = node.dataset.headingId;
+            else break;
+          }
+          setActiveHeadingId(current);
+        }}
+        class={[
+          "order-1 min-w-0 flex-1 overflow-auto px-8 py-6 [scroll-padding-top:3rem]",
+          !showOutlinePanel() ? "pt-11" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        <Show when={showOutlineToggle() || props.onSetView}>
+          <div class="sticky top-0 z-10 float-end -me-4 -mt-2 flex items-center gap-1">
+            <Show when={showOutlineToggle()}>
+              <button
+                type="button"
+                onClick={showOutline}
+                class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                title="Show outline"
+              >
+                Outline
+              </button>
+            </Show>
+            <Show when={props.onSetView}>
+              <button
+                type="button"
+                onClick={() => props.onSetView("split")}
+                class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                title="Edit with the preview alongside"
+              >
+                Split
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onSetView("raw")}
+                class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                title="Switch to raw markdown"
+              >
+                Raw
+              </button>
+            </Show>
+          </div>
+        </Show>
+        <Show when={documentMessage(status())}>
+          {(message) => (
+            <p
+              class={[
+                "text-[12px]",
+                status().kind === "error"
+                  ? "text-destructive"
+                  : "text-muted-foreground",
+              ]}
+            >
+              {message()}
+            </p>
+          )}
+        </Show>
+        <Show when={grant.error()}>
+          {(error) => (
+            <div class="mb-3 text-xs text-muted-foreground">
+              <p role="alert">Local images unavailable: {error()}</p>
+              <button type="button" class="underline" onClick={grant.retry}>
+                Retry images
+              </button>
+            </div>
+          )}
+        </Show>
+        <Show when={frontmatter()?.fields}>
+          {(fields) => (
+            <dl class="mb-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
+              {fields().map(([key, value]) => (
+                <>
+                  <dt class="font-medium text-muted-foreground">{key}</dt>
+                  <dd class="truncate">{value}</dd>
+                </>
+              ))}
+            </dl>
+          )}
+        </Show>
+        <div
+          ref={body}
+          class="select-text space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+        />
+      </div>
     </div>
   );
 }

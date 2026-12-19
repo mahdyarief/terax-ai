@@ -45,8 +45,72 @@ const previewPaths = {
     "M12.4697 13.5303L13 14.0607L14.0607 13L13.5303 12.4697L9.06065 7.99999L13.5303 3.53032L14.0607 2.99999L13 1.93933L12.4697 2.46966L7.99999 6.93933L3.53032 2.46966L2.99999 1.93933L1.93933 2.99999L2.46966 3.53032L6.93933 7.99999L2.46966 12.4697L1.93933 13L2.99999 14.0607L3.53032 13.5303L7.99999 9.06065L12.4697 13.5303Z",
 };
 
+const hugePreviewIcons: Record<
+  "copy" | "download",
+  [string, Record<string, string | number>][]
+> = {
+  copy: [
+    [
+      "path",
+      {
+        d: "M7.5 14.5C7.5 11.2002 7.5 9.55025 8.52513 8.52513C9.55025 7.5 11.2002 7.5 14.5 7.5C17.7998 7.5 19.4497 7.5 20.4749 8.52513C21.5 9.55025 21.5 11.2002 21.5 14.5C21.5 17.7998 21.5 19.4497 20.4749 20.4749C19.4497 21.5 17.7998 21.5 14.5 21.5C11.2002 21.5 9.55025 21.5 8.52513 20.4749C7.5 19.4497 7.5 17.7998 7.5 14.5Z",
+        stroke: "currentColor",
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        strokeWidth: "1.5",
+        key: "0",
+      },
+    ],
+    [
+      "path",
+      {
+        d: "M7.5 16.5C6.10355 16.5 5.40533 16.5 4.84402 16.3036C3.83866 15.9518 3.0482 15.1613 2.69641 14.156C2.5 13.5947 2.5 12.8964 2.5 11.5V9.5C2.5 6.20017 2.5 4.55025 3.52513 3.52513C4.55025 2.5 6.20017 2.5 9.5 2.5H11.5C12.8964 2.5 13.5947 2.5 14.156 2.69641C15.1613 3.0482 15.9518 3.83866 16.3036 4.84402C16.5 5.40533 16.5 6.10355 16.5 7.5",
+        stroke: "currentColor",
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        strokeWidth: "1.5",
+        key: "1",
+      },
+    ],
+  ],
+  download: [
+    [
+      "path",
+      {
+        d: "M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9",
+        stroke: "currentColor",
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        strokeWidth: "1.5",
+        key: "0",
+      },
+    ],
+  ],
+};
+
 export function previewIcon(name: keyof typeof previewPaths) {
-  const svg = icon(name === "copy" ? 14 : 16, "0 0 16 16");
+  if (name === "copy" || name === "download") {
+    const svg = document.createElementNS(namespace, "svg");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    for (const [tag, attrs] of hugePreviewIcons[name]) {
+      const shape = document.createElementNS(namespace, tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        if (key === "key") continue;
+        const attrName = key.replace(
+          /[A-Z]/g,
+          (char) => `-${char.toLowerCase()}`,
+        );
+        shape.setAttribute(attrName, String(value));
+      }
+      svg.append(shape);
+    }
+    return svg;
+  }
+  const svg = icon(16, "0 0 16 16");
   const shape = document.createElementNS(namespace, "path");
   shape.setAttribute("d", previewPaths[name]);
   shape.setAttribute("fill", "currentColor");
