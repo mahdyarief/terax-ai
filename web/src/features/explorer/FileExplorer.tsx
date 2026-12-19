@@ -15,6 +15,7 @@ import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
 import { downloadMenuItem, isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
+import { isLiveServerPage } from "@/features/live-server/liveServer";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
@@ -78,6 +79,7 @@ type Props = {
   onRevealInTerminal?(path: string): void;
   onOpenInSourceControl?(path: string): void;
   onOpenGitHistory?(path: string): void;
+  onServeLive?(path: string): void;
   onAttachToAgent?(path: string): void;
   onPathRenamed?(
     from: string,
@@ -824,9 +826,8 @@ function Explorer(props: Props & { scope: Scope }) {
         item("Open in Source Control", () => props.onOpenInSourceControl?.(path));
       if (directory && props.onOpenGitHistory)
         item("Open Git History", () => props.onOpenGitHistory?.(path));
-      if (directory && !remote) item("Serve with Live Server", () => liveServer(path));
-      if (!directory && !remote && isZipPath(path))
-        item("Serve with Live Server", () => liveServer(path));
+      if (props.onServeLive && (directory || isLiveServerPage(path)))
+        item("Serve with Live Server", () => props.onServeLive?.(path));
 
       if (props.transfer && showsUploadItems(remote, { path, isDir: directory })) {
         item("Upload files…", () => triggerUpload(menu, "files"));
@@ -903,7 +904,7 @@ function Explorer(props: Props & { scope: Scope }) {
       item("Open in Source Control", () => props.onOpenInSourceControl?.(root()));
     if (root() && props.onOpenGitHistory)
       item("Open Git History", () => props.onOpenGitHistory?.(root()));
-    if (root() && !remote) item("Serve with Live Server", () => liveServer(root()));
+    if (root() && props.onServeLive) item("Serve with Live Server", () => props.onServeLive?.(root()));
     if (root() && props.transfer && showsUploadItems(remote, null)) {
       item("Upload files…", () => triggerUpload(menu, "files"));
       item("Upload folder…", () => triggerUpload(menu, "folder"));

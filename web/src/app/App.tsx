@@ -101,6 +101,7 @@ import type {
   RemoteAccessInfo,
 } from "@/features/web-remote/RemoteAccessPill";
 import { TransferToast } from "@/features/web-remote/transfers/TransferToast";
+import { liveServerUrl, useLiveServerStore } from "@/features/live-server/liveServer";
 import { loadAgentLauncher, TabBar } from "@/features/tabs";
 import type { createTerminalFeature } from "@/features/terminal";
 import {
@@ -325,6 +326,14 @@ export function App(props: {
         },
       }
     : null;
+  function serveWithLiveServer(path: string) {
+    void useLiveServerStore
+      .start(path, environment(), false, dyPrefs().liveServerBasePort)
+      .then((server) => {
+        open({ kind: "preview", url: liveServerUrl(server, path) });
+      })
+      .catch((e) => reportError(e));
+  }
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
@@ -1322,6 +1331,7 @@ export function App(props: {
                 onOpenGitHistory={(path) =>
                   void openGitHistory(path).catch(reportError)
                 }
+                onServeLive={serveWithLiveServer}
                 onPathRenamed={(from, to, env) =>
                   act({
                     kind: "retargetPath",
