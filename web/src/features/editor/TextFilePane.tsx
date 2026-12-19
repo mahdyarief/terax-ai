@@ -456,14 +456,7 @@ export function TextFilePane(props: TextFileProps) {
           />
         </div>
       </Show>
-      <Show when={/\.(csv|tsv|tab)$/i.test(path())}>
-        <div class="flex items-center">
-          <MarkdownViewToggle
-            mode={csvRaw() ? "raw" : "rendered"}
-            onChange={(mode) => setCsvRaw(mode === "raw")}
-          />
-        </div>
-      </Show>
+
       <Show when={/\.svg$/i.test(path())}>
         <div class="flex items-center">
           <MarkdownViewToggle
@@ -510,7 +503,7 @@ export function TextFilePane(props: TextFileProps) {
             when={/\.(csv|tsv|tab)$/i.test(path()) && !csvRaw()}
             fallback={
               <Show
-                when={/\.svg$/i.test(path()) && !svgRaw()}
+                when={/\.svg$/i.test(path()) && !svgRaw() && buffer().length <= 2 * 1024 * 1024}
                 fallback={
                   <div class="flex min-h-0 flex-1">
                     <div class={split() ? "min-w-0 flex-1 border-r border-border/60" : "contents"}>
