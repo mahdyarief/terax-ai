@@ -63,6 +63,10 @@ export function TabBar(props: {
   /** Remote mode: create a terminal through POST /api/tabs. */
   onNewTab?: (mode: "terminal" | "blocks" | "private") => void;
   onFocusTab?: (tabId: number) => void;
+  splitTabId?: number | null;
+  onSplitRight?: (tabId: number) => void;
+  onCloseSplit?: () => void;
+  onSelectTab?: (tabId: number) => void;
   terminalCwd?: string | null;
   /**
    * Installed shells for the Terminal submenu (shell menu, row 73). Items
@@ -175,6 +179,10 @@ export function TabBar(props: {
   });
 
   function activate(tabId: number) {
+    if (props.onSelectTab) {
+      props.onSelectTab(tabId);
+      return;
+    }
     if (props.activeId === tabId) return;
     if (remote && props.onFocusTab) {
       props.onFocusTab(tabId);
@@ -376,6 +384,21 @@ export function TabBar(props: {
         select: () => props.onClose({ kind: "otherTabs", anchorId: tab.id }),
       },
     );
+    if (props.onSplitRight) {
+      actions.push({
+        label: "Split right",
+        icon: ArrowRight01Icon,
+        disabled: props.splitTabId != null,
+        select: () => props.onSplitRight?.(tab.id),
+      });
+    }
+    if (props.splitTabId === tab.id && props.onCloseSplit) {
+      actions.push({
+        label: "Close split",
+        icon: Cancel01Icon,
+        select: () => props.onCloseSplit?.(),
+      });
+    }
     return actions;
   }
   function editorLanguages(tab: Tab_Serialize): MenuAction[] {
