@@ -49,7 +49,9 @@ import { installControlBridge } from "@/features/control";
 import type { InlineCompletionProvider } from "@/features/editor";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
-import { Header } from "@/features/header";
+const Header = lazy(() =>
+  import("@/features/header").then((m) => ({ default: m.Header })),
+);
 import {
   activeTerminalCwd,
   type InputMode,
