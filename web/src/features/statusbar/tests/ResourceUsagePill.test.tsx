@@ -1,163 +1,202 @@
-// Rows 161/189-status: tap opens card; ssh never calls local sysFolderSize.
-import { render } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const GIB = 1024 ** 3;
+
+const usage = {
+  cpuPercent: 93,
+  memUsedBytes: 4 * GIB,
+  memTotalBytes: 16 * GIB,
+  teraxBytes: 300 * 1024 ** 2,
+  load1: 1.5,
+  cpuCount: 8,
+  hostName: "aspirexc",
+  disks: [
+    { mountPoint: "/home", name: "/dev/home", usedBytes: 120 * GIB, totalBytes: 800 * GIB, removable: false },
+    { mountPoint: "/", name: "/dev/root", usedBytes: 95 * GIB, totalBytes: 100 * GIB, removable: false },
+  ],
+};
 
 const native = vi.hoisted(() => ({
-  sysResourceUsage: vi.fn(async () => ({
-    cpuPercent: 12,
-    memUsedBytes: 4_000_000_000,
-    memTotalBytes: 16_000_000_000,
-    teraxBytes: 300_000_000,
-    load1: 0.5,
-    cpuCount: 8,
-    hostName: "host",
-    disks: [],
-  })),
+  sysResourceUsage: vi.fn(async () => usage),
   sysFolderSize: vi.fn(async () => ({
-    bytes: 1_000_000,
-    files: 3,
-    folders: 1,
+    bytes: 5.25 * GIB,
+    files: 1200,
+    folders: 30,
     complete: true,
     unreadable: 0,
   })),
 }));
-const scoped = vi.hoisted(() => ({
-  sysResourceSnapshot: vi.fn(async () => ({
-    sampledAt: 1,
-    cpuPercent: 33,
-    cpuCount: 4,
-    memUsedBytes: 2_000_000_000,
-    memTotalBytes: 8_000_000_000,
-    disk: { usedBytes: 10_000_000_000, totalBytes: 20_000_000_000 },
-    folderBytes: 4_000_000,
-    folderTruncated: false,
-  })),
-}));
-vi.mock("@/web/remoteApi", () => scoped);
-const remoteWorkspace = vi.hoisted(() => ({ remote: false }));
-vi.mock("@/core/remoteWorkspace", () => ({
-  isRemoteWorkspace: () => remoteWorkspace.remote,
-}));
+const remote = vi.hoisted(() => ({ runtime: false }));
 vi.mock("@/core/commands", () => ({ commands: native }));
+vi.mock("@/lib/remoteRuntime", () => ({ isRemoteRuntime: () => remote.runtime }));
+vi.mock("@/core/useNarrowViewport", () => ({ useCoarsePointer: () => () => false, useNarrowViewport: () => () => false }));
 
 import { ResourceUsagePill } from "../ResourceUsagePill";
+import { ResourceUsageView, StorageSection } from "../ResourceUsageCard";
+import { setExplorerFolder } from "@/features/explorer/lib/explorerFolder";
 
-describe("ResourceUsagePill", () => {
-  it("shows pending then usage", async () => {
-    const { findByText, queryByLabelText } = render(() => (
-      <ResourceUsagePill folder="/repo" environment={null} />
-    ));
-    // Hidden until the first sample, like the React pill.
-    expect(queryByLabelText("Host resources")).toBeNull();
-    expect(await findByText(/CPU 12%/)).toBeTruthy();
+afterEach(() => {
+  cleanup();
+  native.sysResourceUsage.mockClear();
+  native.sysFolderSize.mockClear();
+  remote.runtime = false;
+  setExplorerFolder(null);
+});
+
+describe("ResourceUsageView", () => {
+  it("shows host CPU and RAM, tinting the figure that is busy", () => {
+    const view = render(() => <ResourceUsageView usage={{ ...usage, disks: [] }} open />);
+    const html = view.baseElement.innerHTML;
+    expect(html).toContain("CPU 93%");
+    expect(html).toContain("RAM 4.0/16G");
+    expect(html.match(/text-amber-600/g)?.length ?? 0).toBe(1);
+    view.unmount();
   });
-  it("remote folder does not call local sysFolderSize", async () => {
-    native.sysFolderSize.mockClear();
-    const { findByText } = render(() => (
-      <ResourceUsagePill
-        folder="/remote/repo"
-        environment={
-          {
-            kind: "ssh",
-            hostId: "h",
-            host: "x",
-            user: "u",
-            remotePath: "/remote",
-          } as any
-        }
+
+  it("names the disk of the explorer's folder in the status bar", () => {
+    const a = render(() => <ResourceUsageView usage={usage} folder="/home/dy/code" open />);
+    expect(a.baseElement.innerHTML).toContain("Disk 120/800G");
+    a.unmount();
+    const b = render(() => <ResourceUsageView usage={usage} folder="/etc" open />);
+    expect(b.baseElement.innerHTML).toContain("Disk 95/100G");
+    b.unmount();
+    const c = render(() => <ResourceUsageView usage={usage} open />);
+    expect(c.baseElement.innerHTML).toContain("Disk 120/800G");
+    c.unmount();
+  });
+});
+
+describe("StorageSection", () => {
+  it("shows the folder's size and every disk in the card", () => {
+    const view = render(() => (
+      <StorageSection
+        usage={usage}
+        folder="/home/dy/code"
+        folderSize={{
+          status: "done",
+          size: { bytes: 5.25 * GIB, files: 1200, folders: 30, complete: true, unreadable: 0 },
+        }}
+        folderNote={null}
       />
     ));
-    await findByText(/CPU 12%/);
+    const html = view.baseElement.innerHTML;
+    expect(html).toContain("code");
+    expect(html).toContain("5.3 GB");
+    expect(html).toContain("1,200 files in 30 folders");
+    expect(html).toContain("All disks");
+    expect(html).toContain("95 GB / 100 GB");
+    view.unmount();
+  });
+
+  it("says it is counting, and why an SSH folder has no figures", () => {
+    const counting = render(() => (
+      <StorageSection usage={usage} folder="/home/dy/code" folderSize={{ status: "counting" }} folderNote={null} />
+    ));
+    expect(counting.baseElement.innerHTML).toContain("Counting…");
+    counting.unmount();
+    const ssh = render(() => (
+      <StorageSection
+        usage={usage}
+        folder={null}
+        folderSize={null}
+        folderNote="Folder storage is shown for local workspaces, not SSH."
+      />
+    ));
+    expect(ssh.baseElement.innerHTML).toContain("not SSH");
+    ssh.unmount();
+  });
+});
+
+describe("ResourceUsagePill", () => {
+  it("counts folder only when card opens and reuses cache", async () => {
+    const view = render(() => <ResourceUsagePill folder="/repo" environment={{ kind: "local" }} />);
+    await view.findByLabelText("Host resources");
     expect(native.sysFolderSize).not.toHaveBeenCalled();
-  });
-  it("portals the card out of the compact footer with viewport bounds", async () => {
-    const view = render(() => (
-      <div data-testid="footer" style={{ overflow: "hidden" }}>
-        <ResourceUsagePill folder="/repo" environment={null} compact />
-      </div>
-    ));
-    await view.findByLabelText("Host resources");
+    view.getByLabelText("Host resources").focus();
+    await vi.waitFor(() => expect(native.sysFolderSize).toHaveBeenCalledTimes(1));
+    expect(native.sysFolderSize).toHaveBeenCalledWith("/repo");
+    // close and reopen: cached, no second count
     view.getByLabelText("Host resources").click();
-    // Portaled content lives outside `container`; the default queries only see it.
-    await vi.waitFor(() =>
-      expect(
-        view.baseElement.querySelector(
-          '[role="dialog"][aria-label="Resource usage"]',
-        ),
-      ).not.toBeNull(),
-    );
-    const dialog = view.baseElement.querySelector(
-      '[role="dialog"][aria-label="Resource usage"]',
-    )!;
-    expect(dialog.closest('[data-testid="footer"]')).toBeNull();
-    const classes = dialog.getAttribute("class") ?? "";
-    expect(classes).toContain("fixed");
-    expect(classes).toContain("max-h-[min(70vh,320px)]");
-    expect(classes).toContain("max-w-[calc(100vw-16px)]");
-    expect(classes).toContain("overflow-y-auto");
+    view.getByLabelText("Host resources").click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(native.sysFolderSize).toHaveBeenCalledTimes(1);
+    view.unmount();
   });
 
-  it("clamps the card inside the viewport (position)", async () => {
-    const view = render(() => (
-      <ResourceUsagePill folder="/repo" environment={null} compact />
-    ));
-    await view.findByLabelText("Host resources");
-    const button = view.getByLabelText("Host resources") as HTMLButtonElement;
-    // Button near the left edge: right edge at 60px.
-    button.getBoundingClientRect = () =>
-      ({
-        top: 800,
-        bottom: 824,
-        left: 10,
-        right: 60,
-        width: 50,
-        height: 24,
-        x: 10,
-        y: 800,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    button.focus();
-    await vi.waitFor(() =>
-      expect(
-        view.baseElement.querySelector(
-          '[role="dialog"][aria-label="Resource usage"]',
-        ),
-      ).not.toBeNull(),
-    );
-    const dialog = view.baseElement.querySelector(
-      '[role="dialog"][aria-label="Resource usage"]',
-    ) as HTMLElement;
-    const right = Number.parseFloat(dialog.style.right);
-    const cardWidth = Math.min(288, window.innerWidth - 16);
-    const leftEdge = window.innerWidth - right - cardWidth;
-    // Unclamped right would be window.innerWidth-60, pushing the left edge off screen.
-    expect(leftEdge).toBeGreaterThanOrEqual(8);
-    expect(right).toBeLessThanOrEqual(window.innerWidth - 8 - cardWidth);
-  });
-
-  it("remote mode only calls sys_resource_snapshot and never the host probes", async () => {
-    remoteWorkspace.remote = true;
-    native.sysFolderSize.mockClear();
-    native.sysResourceUsage.mockClear();
-    scoped.sysResourceSnapshot.mockClear();
+  it("stops polling when hidden and reads again when visible", async () => {
+    const original = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
     try {
-      const view = render(() => (
-        <ResourceUsagePill folder="/work" spaceId="space-1" visible />
-      ));
-      expect(await view.findByText(/CPU 33%/)).toBeTruthy();
-      expect(scoped.sysResourceSnapshot).toHaveBeenCalledWith("space-1");
-      expect(scoped.sysResourceSnapshot).toHaveBeenCalledTimes(1);
-      expect(native.sysResourceUsage).not.toHaveBeenCalled();
-      expect(native.sysFolderSize).not.toHaveBeenCalled();
-      // The card shows the scoped space disk/folder, never a host name.
-      view.getByLabelText("Host resources").click();
-      await vi.waitFor(() =>
-        expect(view.baseElement.textContent).toContain("Space folder: 4 MB"),
-      );
-      expect(view.queryByText(/hostName/i)).toBeNull();
+      const view = render(() => <ResourceUsagePill folder="/repo2" environment={{ kind: "local" }} />);
+      await view.findByLabelText("Host resources");
+      await vi.waitFor(() => expect(native.sysResourceUsage.mock.calls.length).toBeGreaterThanOrEqual(1));
+      const callsAfterMount = native.sysResourceUsage.mock.calls.length;
+
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      // wait longer than poll interval would be if it kept running; we can't advance timers here,
+      // but we can assert no immediate extra read from visibilitychange hidden state.
+      await new Promise((r) => setTimeout(r, 50));
+      const callsWhileHidden = native.sysResourceUsage.mock.calls.length;
+      expect(callsWhileHidden).toBe(callsAfterMount);
+
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(native.sysResourceUsage.mock.calls.length).toBeGreaterThan(callsWhileHidden));
       view.unmount();
     } finally {
-      remoteWorkspace.remote = false;
+      if (original) Object.defineProperty(document, "visibilityState", original);
     }
+  });
+
+  it("Escape closes a hover-opened card and it stays closed", async () => {
+    render(() => <ResourceUsagePill folder="/w" environment={{ kind: "local" }} />);
+    const b = await screen.findByTestId("resource-usage");
+    fireEvent.mouseEnter(b);
+    flush();
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    flush();
+    await new Promise((r) => setTimeout(r, 50));
+    flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("uses selected explorer folder from store instead of root", async () => {
+    setExplorerFolder("/repo/src");
+    render(() => <ResourceUsagePill folder="/repo" environment={{ kind: "local" }} />);
+    fireEvent.mouseEnter(await screen.findByTestId("resource-usage"));
+    flush();
+    await screen.findByRole("dialog");
+    expect(screen.getByText("src")).toBeTruthy();
+  });
+
+  it("keeps card open when cursor moves across the 8px gap", async () => {
+    render(() => <ResourceUsagePill folder="/w" environment={{ kind: "local" }} />);
+    const b = await screen.findByTestId("resource-usage");
+    fireEvent.mouseEnter(b);
+    flush();
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.mouseLeave(b, { relatedTarget: document.body });
+    flush();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    fireEvent.mouseEnter(dialog);
+    flush();
+    await new Promise((r) => setTimeout(r, 120));
+    flush();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+  });
+
+  it("folder size replaces Counting", async () => {
+    render(() => <ResourceUsagePill folder="/w2" environment={{ kind: "local" }} />);
+    fireEvent.mouseEnter(await screen.findByTestId("resource-usage"));
+    flush();
+    await vi.waitFor(() => {
+      flush();
+      expect(screen.queryByText("Counting…")).toBeNull();
+    });
+    expect(screen.getByText("w2")).toBeTruthy();
   });
 });

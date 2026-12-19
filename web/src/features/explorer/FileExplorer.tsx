@@ -13,6 +13,7 @@ import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
+import { focusedFolder, setExplorerFolder } from "@/features/explorer/lib/explorerFolder";
 import { downloadMenuItem, isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
 import { isLiveServerPage } from "@/features/live-server/liveServer";
 import { invoke } from "@tauri-apps/api/core";
@@ -227,6 +228,12 @@ function Explorer(props: Props & { scope: Scope }) {
   const node = (path: string) => explorer.nodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
+  createEffect(
+    () => focusedFolder(root(), selected(), isDirectory),
+    (folder) => {
+      setExplorerFolder(folder);
+    },
+  );
   const names = (path: string) =>
     node(path)?.entry?.name ?? rootName(path, windows);
   const keyPath = (path: string) =>
