@@ -3184,4 +3184,32 @@ mod tests {
         assert!(verify_local_space_root(&f.to_string_lossy(), &canon).is_err());
     }
 
+    #[test]
+    fn verify_local_space_root_extra_cases() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let canon = std::fs::canonicalize(&root).unwrap();
+        // real folder outside permission
+        let outside_dir = dir.path().join("outside_dir");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        assert!(verify_local_space_root(&outside_dir.to_string_lossy(), &canon).is_err());
+        // root/../luar
+        let escape = root.join("..").join("outside_dir");
+        assert!(verify_local_space_root(&escape.to_string_lossy(), &canon).is_err());
+        // symlink inside pointing out -> rejected
+        let link_out = root.join("link_out");
+        let _ = std::os::unix::fs::symlink(&outside_dir, &link_out);
+        assert!(verify_local_space_root(&link_out.to_string_lossy(), &canon).is_err());
+        // symlink inside pointing in -> saved as canonical path
+        let inner = root.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let inner_canon = std::fs::canonicalize(&inner).unwrap();
+        let link_in = root.join("link_in");
+        let _ = std::os::unix::fs::symlink(&inner, &link_in);
+        let res = verify_local_space_root(&link_in.to_string_lossy(), &canon);
+        assert!(res.is_ok());
+        assert_eq!(res.unwrap(), crate::modules::fs::to_canon(&inner_canon));
+    }
 }
