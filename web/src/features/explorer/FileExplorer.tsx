@@ -14,7 +14,7 @@ import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
-import { isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
+import { downloadMenuItem, isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
@@ -74,6 +74,7 @@ type Props = {
   preferences: Preferences;
   activeFilePath?: string | null;
   onOpenFile(path: string, pin?: boolean): void;
+  onOpenFileToSide?(path: string): void;
   onRevealInTerminal?(path: string): void;
   onOpenInSourceControl?(path: string): void;
   onOpenGitHistory?(path: string): void;
@@ -767,93 +768,32 @@ function Explorer(props: Props & { scope: Scope }) {
     const target = menu.target ?? { path: root(), directory: true };
     const { path, directory } = target;
     const actions: MenuAction[] = [];
-    const item = (label: string, select: () => void, shortcut?: string) =>
-      actions.push({ label, select, shortcut });
+    const item = (
+      label: string,
+      select: () => void,
+      opts?: { shortcut?: string; disabled?: boolean },
+    ) => actions.push({ label, select, shortcut: opts?.shortcut, disabled: opts?.disabled });
     const separator = (label: string) => {
       if (actions.length) actions.push({ label, kind: "separator" });
     };
-    if (menu.paths.length <= 1) {
-      if (!directory) item("Open", () => props.onOpenFile(path, !menu.search));
-      if (directory && props.onRevealInTerminal)
-        item("Open in Terminal", () => props.onRevealInTerminal?.(path));
-      if (directory && props.onOpenInSourceControl)
-        item("Open in Source Control", () =>
-          props.onOpenInSourceControl?.(path),
-        );
-      if (directory && props.onOpenGitHistory)
-        item("Open Git History", () => props.onOpenGitHistory?.(path));
-      if (!remote) {
-        const revealPath = hostRevealPath(path, workspace);
-        if (revealPath)
-          item(revealLabel, () =>
-            perform(() => revealItemInDir(revealPath), "Could not reveal path"),
-          );
-      }
-      if (!menu.search) {
-        separator("File operations");
-        const destination = directory ? path : parentDir(path, windows, root());
-        item("New File", () => beginCreate(destination, false));
-        item("New Folder", () => beginCreate(destination, true));
-        if (menu.target)
-          item("Rename", () => setEdit({ path, kind: "rename" }));
-        if (menu.paths.length === 1) item("Duplicate", () => duplicateSelected(menu));
-        if (!menu.search && isZipPath(path))
-          item("Extract Here", () => extractSelected(path));
-        // Live Server binds a port on the host; the browser cannot reach it.
-        if (directory && !remote)
-          item("Serve with Live Server", () => liveServer(path));
-        item("Paste",
-          () => paste(menu.target?.path ?? null),
-          IS_MAC ? "⌘V" : "Ctrl+V",
-        );
-      }
-      separator("Copy paths");
-      item("Copy Path", () => clipboard(path));
-      if (menu.target && !menu.search)
-        item("Copy Relative Path", () =>
-          perform(async (id) => {
-            const relative = await commands.explorerRelativePath(id, path);
-            if (explorer.isCurrent(id)) await writeText(relative);
-          }, "Could not copy relative path"),
-        );
-    }
-    if (!menu.search && menu.paths.length)
-      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () => {
-        perform(
-          (id) => commands.explorerClipboardSet(id, menu.paths),
-          "Could not copy files",
-        );
-      });
-    if (props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
-    if (props.transfer && showsUploadItems(remote, menu.target ? { path: menu.target.path, isDir: menu.target.directory } : null))
-      item("Upload…", () => triggerUpload(menu));
-    if (props.transfer && menu.paths.length) {
-      item(menu.paths.length > 1 || menu.target?.directory ? "Download as ZIP" : "Download", () => {
-        const t = props.transfer!;
-        if (menu.paths.length > 1 || menu.target?.directory) void t.downloadZip(menu.paths).catch((e) => reportError(e));
-        else void t.downloadFile(menu.paths[0]).catch((e) => reportError(e));
-      });
-      item("Cancel transfer", () => props.transfer?.cancel());
-    }
-    if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
-      separator("Agent");
-      item("Attach to Agent", () => props.onAttachToAgent?.(path));
-    }
-    if (!menu.target) item("Refresh", refresh);
-    if (!menu.search && menu.paths.length) {
-      separator("Delete actions");
-      const confirming = confirmDelete();
+    const destination = directory ? path : parentDir(path, windows, root());
+
+    if (menu.paths.length > 1 && menu.target) {
+      if (props.transfer)
+        item("Download as zip", () => {
+          void props
+            .transfer!.downloadZip([...menu.paths])
+            .catch((error) => reportError(error));
+        });
       actions.push({
         id: "delete",
         destructive: true,
-        label: confirming
+        label: confirmDelete()
           ? "Click again to confirm"
-          : menu.paths.length > 1
-            ? `Delete ${menu.paths.length} items`
-            : "Delete",
-        keepOpen: !confirming,
+          : `Delete ${menu.paths.length} items`,
+        keepOpen: !confirmDelete(),
         select() {
-          if (!confirming) {
+          if (!confirmDelete()) {
             setConfirmDelete(true);
             return;
           }
@@ -868,6 +808,116 @@ function Explorer(props: Props & { scope: Scope }) {
           }, "Delete failed");
         },
       });
+      return actions;
+    }
+
+    if (menu.target) {
+      if (!directory) item("Open", () => props.onOpenFile(path, !menu.search));
+      if (!directory && props.onOpenFileToSide)
+        item("Open to the Side", () => props.onOpenFileToSide?.(path));
+      if (directory && props.onRevealInTerminal)
+        item("Open in Terminal", () => props.onRevealInTerminal?.(path));
+      if (directory && props.onOpenInSourceControl)
+        item("Open in Source Control", () => props.onOpenInSourceControl?.(path));
+      if (directory && props.onOpenGitHistory)
+        item("Open Git History", () => props.onOpenGitHistory?.(path));
+      if (directory && !remote) item("Serve with Live Server", () => liveServer(path));
+      if (!directory && !remote && isZipPath(path))
+        item("Serve with Live Server", () => liveServer(path));
+
+      if (props.transfer && showsUploadItems(remote, { path, isDir: directory })) {
+        item("Upload…", () => triggerUpload(menu));
+      }
+      if (props.transfer && showsUploadItems(remote, { path, isDir: directory }))
+        item("Upload…", () => triggerUpload(menu));
+      if (props.transfer && downloadMenuItem(remote, { path, isDir: directory }, false)) {
+        item(directory ? "Download as zip" : "Download", () => {
+          const t = props.transfer!;
+          if (directory) void t.downloadZip([path]).catch((e) => reportError(e));
+          else void t.downloadFile(path).catch((e) => reportError(e));
+        });
+      }
+      if (!directory && isZipPath(path))
+        item("Extract Here", () => extractSelected(path));
+      if (!remote) {
+        const revealPath = hostRevealPath(path, workspace);
+        if (revealPath)
+          item(revealLabel, () =>
+            perform(() => revealItemInDir(revealPath), "Could not reveal path"),
+          );
+      }
+
+      separator("File operations");
+      item("New File", () => beginCreate(destination, false));
+      item("New Folder", () => beginCreate(destination, true));
+      item("Paste", () => paste(menu.target?.path ?? null), { shortcut: IS_MAC ? "⌘V" : "Ctrl+V" });
+
+      separator("Copy paths");
+      item("Copy Path", () => clipboard(path));
+      item("Copy Relative Path", () =>
+        perform(async (id) => {
+          const relative = await commands.explorerRelativePath(id, path);
+          if (explorer.isCurrent(id)) await writeText(relative);
+        }, "Could not copy relative path"),
+      );
+
+      if (props.onAttachToAgent) {
+        separator("Agent");
+        item("Attach to Agent", () => props.onAttachToAgent?.(path));
+      }
+
+      separator("Delete actions");
+      item("Rename", () => setEdit({ path, kind: "rename" }), { shortcut: "F2" });
+      item("Duplicate", () => duplicateSelected(menu));
+      actions.push({
+        id: "delete",
+        destructive: true,
+        label: confirmDelete() ? "Click again to confirm" : "Delete",
+        keepOpen: !confirmDelete(),
+        select() {
+          if (!confirmDelete()) {
+            setConfirmDelete(true);
+            return;
+          }
+          perform(async (id) => {
+            const result = await commands.explorerDelete(id, menu.paths);
+            if (result.deleted.length)
+              props.onPathsDeleted?.(result.deleted, workspace);
+            if (result.failed && explorer.isCurrent(id))
+              reportError(
+                `Could not delete ${result.failed} item${result.failed === 1 ? "" : "s"}`,
+              );
+          }, "Delete failed");
+        },
+      });
+      return actions;
+    }
+
+    if (props.onPickFolder) item("Open Folder…", () => props.onPickFolder?.());
+    if (root() && props.onRevealInTerminal)
+      item("Open in Terminal", () => props.onRevealInTerminal?.(root()));
+    if (root() && props.onOpenInSourceControl)
+      item("Open in Source Control", () => props.onOpenInSourceControl?.(root()));
+    if (root() && props.onOpenGitHistory)
+      item("Open Git History", () => props.onOpenGitHistory?.(root()));
+    if (root() && !remote) item("Serve with Live Server", () => liveServer(root()));
+    if (root() && props.transfer && showsUploadItems(remote, null))
+      item("Upload…", () => triggerUpload(menu));
+    if (root() && !remote) {
+      const revealPath = hostRevealPath(root(), workspace);
+      if (revealPath)
+        item(revealLabel, () =>
+          perform(() => revealItemInDir(revealPath), "Could not reveal path"),
+        );
+    }
+    if (root()) {
+      separator("File operations");
+      item("New File", () => beginCreate(root(), false));
+      item("New Folder", () => beginCreate(root(), true));
+      item("Paste", () => paste(null), { shortcut: IS_MAC ? "⌘V" : "Ctrl+V" });
+      separator("Copy paths");
+      item("Copy Path", () => clipboard(root()));
+      item("Refresh", refresh);
     }
     return actions;
   }
