@@ -175,7 +175,7 @@ function Picker(props: { spaceId: string; start?: string }) {
           )}
         </Show>
       </div>
-      <div class="flex justify-end gap-2">
+      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button variant="outline" onClick={dismiss}>
           Cancel
         </Button>

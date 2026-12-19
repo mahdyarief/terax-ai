@@ -21,13 +21,11 @@ const root = {
     { name: "src", path: "/space/root/src" },
     { name: "docs", path: "/space/root/docs" },
   ],
-  truncated: false,
 };
 const nested = {
   path: "/space/root/src",
   parent: "/space/root",
   dirs: [],
-  truncated: false,
 };
 
 beforeEach(() => {

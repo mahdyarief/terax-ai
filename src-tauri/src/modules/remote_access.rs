@@ -1010,23 +1010,50 @@ impl SolidAccess {
                 // space is vouched for by a local granted root, an SSH space by
                 // an SSH granted root on the same host.
                 let verified_root = if meta.env.is_local() {
-                    let mut matched: Option<std::path::PathBuf> = None;
-                    for sid in &scope.space_ids {
-                        if let Ok((_display, canonical)) = self.granted_local_root(scope, sid) {
-                            if scoped::confine(&canonical.to_string_lossy(), &canonical, &root).is_ok() {
-                                matched = Some(canonical);
-                                break;
+                    // A local space root may point at any existing folder for
+                    // devices that may create spaces; monitor-only devices stay
+                    // restricted to their granted spaces.
+                    let can_create = self
+                        .app
+                        .try_state::<WebRemoteState>()
+                        .map(|state| state.devices().has_app(&scope.device_id))
+                        .unwrap_or(false);
+                    if can_create {
+                        if !std::path::Path::new(&root).is_absolute()
+                            || std::path::Path::new(&root)
+                                .components()
+                                .any(|c| c == std::path::Component::ParentDir)
+                        {
+                            return Err(AccessError::invalid_request("path must be absolute"));
+                        }
+                        let verified = std::fs::canonicalize(&root)
+                            .ok()
+                            .filter(|path| path.is_dir())
+                            .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
+                        let app = &self.app;
+                        if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
+                            let _ = registry.authorize(&verified);
+                        }
+                        crate::modules::fs::to_canon(&verified)
+                    } else {
+                        let mut matched: Option<std::path::PathBuf> = None;
+                        for sid in &scope.space_ids {
+                            if let Ok((_display, canonical)) = self.granted_local_root(scope, sid) {
+                                if scoped::confine(&canonical.to_string_lossy(), &canonical, &root).is_ok() {
+                                    matched = Some(canonical);
+                                    break;
+                                }
                             }
                         }
+                        let canonical = matched
+                            .ok_or_else(|| AccessError::denied("path is outside this space"))?;
+                        let verified = verify_local_space_root(&root, &canonical)?;
+                        let app = &self.app;
+                        if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
+                            let _ = registry.authorize(&verified);
+                        }
+                        verified
                     }
-                    let canonical = matched
-                        .ok_or_else(|| AccessError::denied("path is outside this space"))?;
-                    let verified = verify_local_space_root(&root, &canonical)?;
-                    let app = &self.app;
-                    if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
-                        let _ = registry.authorize(&verified);
-                    }
-                    verified
                 } else if let super::workspace::WorkspaceEnv::Ssh { host } = &meta.env {
                     let target_host = host.as_str();
                     if !ssh_space_root_allows(
@@ -1110,19 +1137,28 @@ impl SolidAccess {
                         "remote space creation requires a local folder",
                     ));
                 }
-                let matched = scope.space_ids.iter().find_map(|sid| {
-                    let (display, canonical) = self.granted_local_root(scope, sid).ok()?;
-                    scoped::confine(&display, &canonical, root)
-                        .ok()
-                        .map(|_| canonical)
-                });
-                let canonical =
-                    matched.ok_or_else(|| AccessError::denied("folder is outside the spaces this device can use"))?;
+                // Permission to create a space is the same gate as browsing
+                // outside a granted space: the device must hold the app grant.
+                let can_create = self
+                    .app
+                    .try_state::<WebRemoteState>()
+                    .map(|state| state.devices().has_app(&scope.device_id))
+                    .unwrap_or(false);
+                if !can_create {
+                    return Err(AccessError::denied("folder is outside the spaces this device can use"));
+                }
+                if !std::path::Path::new(root).is_absolute()
+                    || std::path::Path::new(root)
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir)
+                {
+                    return Err(AccessError::invalid_request("path must be absolute"));
+                }
                 // Store the verified canonical root, never the caller's alias:
                 // a symlink retargeted later must not re-canonicalize elsewhere.
                 let verified = std::fs::canonicalize(root)
                     .ok()
-                    .filter(|path| path.is_dir() && path.starts_with(&canonical))
+                    .filter(|path| path.is_dir())
                     .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
                 let app = &self.app;
                 if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
@@ -1881,7 +1917,31 @@ impl SolidAccess {
             _ => return Err(AccessError::invalid_request("invalid path")),
         };
         let (display, canonical) = self.granted_local_root(scope, space_id)?;
-        list_scoped_dirs(&display, &canonical, path)
+        // A granted space already confines its own subtree. Browsing any
+        // other folder is only for devices that may create a space (the same
+        // permission createSpace requires); monitor-only devices stay inside
+        // their granted spaces.
+        let inside = match path {
+            None => true,
+            Some(p) => scoped::confine(&display, &canonical, p).is_ok(),
+        };
+        if inside {
+            return list_scoped_dirs(&display, &canonical, path);
+        }
+        // Outside any granted space: require create-space permission.
+        let can_create = self
+            .app
+            .try_state::<WebRemoteState>()
+            .map(|state| state.devices().has_app(&scope.device_id))
+            .unwrap_or(false);
+        if !can_create {
+            return Err(AccessError::denied("path is outside this space"));
+        }
+        let target = path.unwrap();
+        if !std::path::Path::new(target).is_absolute() {
+            return Err(AccessError::invalid_request("path must be absolute"));
+        }
+        list_scoped_dirs("/", std::path::Path::new("/"), Some(target))
     }
 }
 
@@ -2058,6 +2118,7 @@ fn list_scoped_dirs(
     path: Option<&str>,
 ) -> Result<serde_json::Value, AccessError> {
     let display_root = display.trim_end_matches('/');
+    let display_root = if display_root.is_empty() { "/" } else { display_root };
     let dir_display = path.unwrap_or(display_root).trim_end_matches('/');
     let dir_display = if dir_display.is_empty() { display_root } else { dir_display };
     if dir_display != display_root {
@@ -2076,7 +2137,6 @@ fn list_scoped_dirs(
     let entries = std::fs::read_dir(&real)
         .map_err(|_| AccessError::not_found("folder not found"))?;
     let mut dirs: Vec<(String, String)> = Vec::new();
-    let mut truncated = false;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -2101,23 +2161,29 @@ fn list_scoped_dirs(
         if !is_dir {
             continue;
         }
-        if dirs.len() >= MAX_DIR_ENTRIES {
-            truncated = true;
-            break;
-        }
         let child_display = if dir_display == display_root {
-            format!("{display_root}/{name}")
+            if display_root == "/" {
+                format!("/{name}")
+            } else {
+                format!("{display_root}/{name}")
+            }
         } else {
             format!("{dir_display}/{name}")
         };
         dirs.push((name, child_display));
     }
-    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    dirs.sort_by(|a, b| terax_state::explorer::natural_cmp(&a.0, &b.0));
     let parent = (dir_display != display_root).then(|| {
         std::path::Path::new(dir_display)
             .parent()
             .map(|p| p.to_string_lossy().into_owned())
-            .filter(|p| p.starts_with(&format!("{display_root}/")))
+            .filter(|p| {
+                if display_root == "/" {
+                    true
+                } else {
+                    p.starts_with(&format!("{display_root}/"))
+                }
+            })
             .unwrap_or_else(|| display_root.to_string())
     });
     Ok(serde_json::json!({
@@ -2126,7 +2192,6 @@ fn list_scoped_dirs(
         "dirs": dirs.into_iter()
             .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))
             .collect::<Vec<_>>(),
-        "truncated": truncated,
     }))
 }
 
@@ -3124,7 +3189,7 @@ mod tests {
     }
 
     #[test]
-    fn list_dirs_caps_500() {
+    fn list_dirs_no_cap() {
         let root = tempfile::tempdir().unwrap();
         let canonical = std::fs::canonicalize(root.path()).unwrap();
         let display = canonical.to_string_lossy().into_owned();
@@ -3132,8 +3197,38 @@ mod tests {
             std::fs::create_dir(canonical.join(format!("d{i:04}"))).unwrap();
         }
         let value = list_scoped_dirs(&display, &canonical, None).unwrap();
-        assert_eq!(value["dirs"].as_array().unwrap().len(), MAX_DIR_ENTRIES);
-        assert_eq!(value["truncated"], true);
+        assert_eq!(value["dirs"].as_array().unwrap().len(), MAX_DIR_ENTRIES + 5);
+    }
+
+    #[test]
+    fn list_dirs_host_root_allows_absolute_path_and_walks_to_root() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let child = canonical.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let host = std::path::Path::new("/");
+        let value = list_scoped_dirs("/", host, Some(child.to_str().unwrap())).unwrap();
+        assert_eq!(value["path"], serde_json::Value::String(child.to_string_lossy().into_owned()));
+        assert_eq!(value["parent"], serde_json::Value::String(canonical.to_string_lossy().into_owned()));
+        // Walking up to / yields null parent.
+        let top = list_scoped_dirs("/", host, Some("/")).unwrap();
+        assert_eq!(top["parent"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn list_dirs_host_rejects_file_missing_and_relative() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let file = canonical.join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let host = std::path::Path::new("/");
+        let err = list_scoped_dirs("/", host, Some(file.to_str().unwrap())).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        let err = list_scoped_dirs("/", host, Some("/no/such/terax-dir")).unwrap_err();
+        assert_eq!(err.code, "not_found");
+        // Relative path is rejected (confine-style check happens before canonicalize).
+        let err = list_scoped_dirs("/", host, Some("relative/path")).unwrap_err();
+        assert_eq!(err.code, "invalid_request");
     }
 
     #[test]

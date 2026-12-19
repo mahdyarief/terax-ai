@@ -60,7 +60,6 @@ export type ScopedDirListing = {
   path: string;
   parent: string | null;
   dirs: readonly { name: string; path: string }[];
-  truncated: boolean;
 };
 
 export const fsListDirsScoped = (spaceId: string, path?: string) =>
