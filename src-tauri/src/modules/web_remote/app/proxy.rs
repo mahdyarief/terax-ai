@@ -42,19 +42,20 @@ impl ReportedPorts {
 
 pub struct AppPortAllowlist(pub tauri::AppHandle);
 
+fn port_allowed(live: Option<&LiveServers>, reported: Option<&ReportedPorts>, port: u16) -> bool {
+    live.is_some_and(|live| live.list().iter().any(|s| s.port == port))
+        || reported.is_some_and(|reported| reported.contains(port))
+}
+
 impl PortAllowlist for AppPortAllowlist {
     fn is_allowed(&self, port: u16) -> bool {
-        if let Some(live) = self.0.try_state::<LiveServers>() {
-            if live.list().iter().any(|s| s.port == port) {
-                return true;
-            }
-        }
-        if let Some(remote) = self.0.try_state::<super::super::WebRemoteState>() {
-            if remote.reported_ports.contains(port) {
-                return true;
-            }
-        }
-        false
+        let live = self.0.try_state::<LiveServers>();
+        let remote = self.0.try_state::<super::super::WebRemoteState>();
+        port_allowed(
+            live.as_ref().map(|live| live.inner()),
+            remote.as_ref().map(|remote| &remote.reported_ports),
+            port,
+        )
     }
 }
 
@@ -437,4 +438,12 @@ mod tests {
         let m = s.read(&mut buf).await.unwrap();
         assert_eq!(&buf[..m], b"ping");
     }
+    #[test]
+    fn port_allowed_accepts_reported_ports_and_rejects_others() {
+        let reported = ReportedPorts::default();
+        reported.replace([1234u16]);
+        assert!(port_allowed(None, Some(&reported), 1234));
+        assert!(!port_allowed(None, Some(&reported), 9999));
+    }
+
 }

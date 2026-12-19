@@ -584,4 +584,11 @@ mod tests {
             "my_file_.txt"
         );
     }
+    #[test]
+    fn build_tauri_request_forwards_range_header() {
+        let headers = vec![("Range".to_string(), "bytes=0-9".to_string())];
+        let req = build_tauri_request("GET", "/x", &headers, vec![]).unwrap();
+        assert_eq!(req.headers().get("Range").unwrap(), "bytes=0-9");
+    }
+
 }

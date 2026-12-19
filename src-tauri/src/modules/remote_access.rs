@@ -1288,7 +1288,7 @@ impl SolidAccess {
             .workspace_service()
             .remote_space_meta(space_id)?
             .ok_or_else(|| AccessError::not_found("No such space."))?;
-                // `null`/absent workspace inherits the space env. An explicit
+        // `null`/absent workspace inherits the space env. An explicit
         // workspace must match the space env (including SSH host).
         let workspace_arg = args.get("workspace");
         let is_null_or_absent =
@@ -1301,23 +1301,29 @@ impl SolidAccess {
                     .map_err(|_| AccessError::invalid_request("invalid workspace"))?,
             )
         };
-        if let Some(ref ws) = workspace {
-            if ws != &meta.env {
-                return Err(AccessError::denied("workspace does not match space"));
-            }
-        }
-        let effective_env: WorkspaceEnv = meta.env.clone();
+        let effective_env = scoped::space_workspace(workspace, &meta.env)?;
         let anchor = meta.root.clone().unwrap_or_else(|| root.to_string());
-        let canonical_root = if meta.env.is_local() {
+        let (canonical_root, confined) = if meta.env.is_local() {
             let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
-            trusted_root(&registry, &anchor)?
+            let canonical_root = trusted_root(&registry, &anchor)?;
+            let confined = scoped::confine(&anchor, &canonical_root, root)?;
+            (canonical_root, confined)
         } else {
-            let canon = super::workspace::backend_for(&meta.env)
-                .canonicalize(&anchor)
-                .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?;
-            std::path::PathBuf::from(canon)
+            let env = meta.env.clone();
+            let anchor2 = anchor.clone();
+            let root2 = root.to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                let ws = super::workspace::backend_for(&env);
+                let canon = ws
+                    .canonicalize(&anchor2)
+                    .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?;
+                let canonical_root = std::path::PathBuf::from(canon);
+                let confined = scoped::confine_workspace(ws.as_ref(), &canonical_root, &root2)?;
+                Ok::<_, AccessError>((canonical_root, confined))
+            })
+            .await
+            .map_err(|_| AccessError::workspace_unavailable("explorer task failed"))??
         };
-        let confined = scoped::confine(&anchor, &canonical_root, root)?;
         let prefs = Self::explorer_prefs(args)?;
         let label = self.relay_label_of(scope)?;
         {
@@ -1431,7 +1437,18 @@ impl SolidAccess {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| AccessError::invalid_request("missing path"))?;
-                let confined = scoped::confine(&rec.display, &rec.canonical, path)?;
+                let confined = if meta.env.is_local() {
+                    scoped::confine(&rec.display, &rec.canonical, path)?
+                } else {
+                    let ws = super::workspace::backend_for(&meta.env);
+                    let canonical = rec.canonical.clone();
+                    let path = path.to_string();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        scoped::confine_workspace(ws.as_ref(), &canonical, &path)
+                    })
+                    .await
+                    .map_err(|_| AccessError::workspace_unavailable("explorer task failed"))??
+                };
                 let expanded = args
                     .get("expanded")
                     .and_then(|v| v.as_bool())
@@ -1450,7 +1467,18 @@ impl SolidAccess {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| AccessError::invalid_request("missing path"))?;
-                let confined = scoped::confine(&rec.display, &rec.canonical, path)?;
+                let confined = if meta.env.is_local() {
+                    scoped::confine(&rec.display, &rec.canonical, path)?
+                } else {
+                    let ws = super::workspace::backend_for(&meta.env);
+                    let canonical = rec.canonical.clone();
+                    let path = path.to_string();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        scoped::confine_workspace(ws.as_ref(), &canonical, &path)
+                    })
+                    .await
+                    .map_err(|_| AccessError::workspace_unavailable("explorer task failed"))??
+                };
                 explorer::explorer_refresh(
                     self.app.clone(),
                     webview,
