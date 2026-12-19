@@ -1,6 +1,7 @@
-import { createSignal, createEffect } from "solid-js";
+import { createSignal, createEffect, createMemo, Switch, Match } from "solid-js";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { validateOfficeArchive, MAX_OFFICE_PREVIEW_BYTES } from "@/features/editor/lib/officeArchive";
+import { renderDocxNodes } from "@/features/editor/lib/docxHtml";
 
 
 function PreviewMessage(props: { children: any }) {
@@ -84,14 +85,21 @@ export function DocxPreview(props: { path: string; size: number; workspace?: Wor
 }
 
 function ShowFallback(props: { loading: boolean; error: string | null; content: string | null }) {
-  if (props.loading && !props.content && !props.error) {
-    return <PreviewMessage>Loading Word document…</PreviewMessage>;
-  }
-  if (props.error) return <PreviewMessage>{props.error}</PreviewMessage>;
-  if (!props.content) return <PreviewMessage>Loading Word document…</PreviewMessage>;
   return (
-    <div class="h-full w-full overflow-auto bg-background px-8 py-6">
-      <article class="select-text mx-auto max-w-4xl space-y-3 text-sm leading-7 text-foreground [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-semibold [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-4 [&_li]:ml-6 [&_ol]:list-decimal [&_p]:whitespace-pre-wrap [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-border [&_td]:p-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted [&_th]:p-2 [&_ul]:list-disc" innerHTML={props.content} />
-    </div>
+    <Switch>
+      <Match when={props.error}>
+        {(message) => <PreviewMessage>{message()}</PreviewMessage>}
+      </Match>
+      <Match when={!props.content}>
+        <PreviewMessage>Loading Word document…</PreviewMessage>
+      </Match>
+      <Match when={true}>
+        <div class="h-full w-full overflow-auto bg-background px-8 py-6">
+          <article class="select-text mx-auto max-w-4xl space-y-3 text-sm leading-7 text-foreground [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-semibold [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-4 [&_li]:ml-6 [&_ol]:list-decimal [&_p]:whitespace-pre-wrap [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-border [&_td]:p-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted [&_th]:p-2 [&_ul]:list-disc">
+            {renderDocxNodes(new DOMParser().parseFromString(props.content ?? "", "text/html").body.childNodes)}
+          </article>
+        </div>
+      </Match>
+    </Switch>
   );
 }

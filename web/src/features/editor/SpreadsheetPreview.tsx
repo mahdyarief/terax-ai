@@ -1,4 +1,4 @@
-import { createSignal, createEffect } from "solid-js";
+import { createSignal, createEffect, Switch, Match } from "solid-js";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { validateOfficeArchive, MAX_OFFICE_PREVIEW_BYTES } from "@/features/editor/lib/officeArchive";
 import { buildPreviewSheets, type PreviewSheet } from "@/features/editor/lib/spreadsheetPreview";
@@ -77,50 +77,60 @@ export function SpreadsheetPreview(props: { path: string; size: number; workspac
     return s[Math.min(activeSheet(), s.length - 1)];
   };
 
-  if (loading() && !sheets() && !error()) {
-    return <PreviewMessage>Loading spreadsheet…</PreviewMessage>;
-  }
-  if (error()) return <PreviewMessage>{error()}</PreviewMessage>;
-  const cur = current();
-  if (!cur) return <PreviewMessage>This workbook has no worksheets.</PreviewMessage>;
-
-  const limited = () => cur.truncated || truncated();
-
   return (
-    <div class="flex h-full min-h-0 w-full flex-col bg-background">
-      <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground">
-        <span>
-          {limited() ? `First ${cur.rows.length} rows` : `${cur.rows.length} rows`} · {cur.columns} columns
-          {limited() ? " · preview limited" : ""}
-        </span>
-        {sheets() && sheets()!.length > 1 && (
-          <select
-            aria-label="Worksheet"
-            class="max-w-56 rounded border border-border bg-background px-2 py-1 text-foreground"
-            value={activeSheet()}
-            onChange={(e) => setActiveSheet(Number((e.currentTarget as HTMLSelectElement).value))}
-          >
-            {sheets()!.map((sheet, index) => (
-              <option value={index}>{sheet.name}</option>
-            ))}
-          </select>
-        )}
-      </div>
-      <div class="min-h-0 flex-1 overflow-auto">
-        <table class="min-w-full border-separate border-spacing-0 text-left text-xs">
-          <tbody>
-            {cur.rows.map((row) => (
-              <tr>
-                {row.map((cell) => (
-                  <td class="border-b border-r border-border px-2 py-1 align-top">
-                    {String(cell ?? "")}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <Switch>
+      <Match when={loading() && !sheets() && !error()}>
+        <PreviewMessage>Loading spreadsheet…</PreviewMessage>
+      </Match>
+      <Match when={error()}>
+        {(message) => <PreviewMessage>{message()}</PreviewMessage>}
+      </Match>
+      <Match when={!current()}>
+        <PreviewMessage>This workbook has no worksheets.</PreviewMessage>
+      </Match>
+      <Match when={true}>
+        {() => {
+          const cur = current()!;
+          const limited = () => cur.truncated || truncated();
+          return (
+            <div class="flex h-full min-h-0 w-full flex-col bg-background">
+              <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+                <span>
+                  {limited() ? `First ${cur.rows.length} rows` : `${cur.rows.length} rows`} · {cur.columns} columns
+                  {limited() ? " · preview limited" : ""}
+                </span>
+                {sheets() && sheets()!.length > 1 && (
+                  <select
+                    aria-label="Worksheet"
+                    class="max-w-56 rounded border border-border bg-background px-2 py-1 text-foreground"
+                    value={activeSheet()}
+                    onChange={(e) => setActiveSheet(Number((e.currentTarget as HTMLSelectElement).value))}
+                  >
+                    {sheets()!.map((sheet, index) => (
+                      <option value={index}>{sheet.name}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div class="min-h-0 flex-1 overflow-auto">
+                <table class="min-w-full border-separate border-spacing-0 text-left text-xs">
+                  <tbody>
+                    {cur.rows.map((row) => (
+                      <tr>
+                        {row.map((cell) => (
+                          <td class="border-b border-r border-border px-2 py-1 align-top">
+                            {String(cell ?? "")}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        }}
+      </Match>
+    </Switch>
   );
 }
