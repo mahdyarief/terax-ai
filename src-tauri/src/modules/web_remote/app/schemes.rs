@@ -82,48 +82,55 @@ impl SchemeHandler for AppSchemeHandler {
                     }
                 }
                 // Granted assets through the same responder the native
-                // `asset` scheme uses (per-window asset grants apply).
+                // `asset` scheme uses (per-window asset grants apply). Range
+                // headers are forwarded via build_tauri_request.
                 "asset" => {
-                    match crate::modules::fs::assets::respond(
-                        &app.state::<crate::modules::fs::assets::AssetGrants>(),
-                        label,
-                        &tauri::http::Request::builder()
-                            .method(method)
-                            .uri(path_and_query)
+                    let Some(req) = build_tauri_request(method, path_and_query, &headers, body)
+                    else {
+                        return plain_scheme(400, "invalid request");
+                    };
+                    let app = self.0.clone();
+                    let label = label.to_string();
+                    let resp = tauri::async_runtime::spawn_blocking(move || {
+                        crate::modules::fs::assets::respond(
+                            &app.state::<crate::modules::fs::assets::AssetGrants>(),
+                            &label,
+                            &req,
+                        )
+                        .unwrap_or_else(|_| {
+                            tauri::http::Response::builder()
+                                .status(403)
+                                .header("Content-Type", "text/plain")
+                                .header("Cache-Control", "no-store")
+                                .header("X-Content-Type-Options", "nosniff")
+                                .body(Vec::new())
+                                .unwrap()
+                        })
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        tauri::http::Response::builder()
+                            .status(500)
                             .body(Vec::new())
-                            .unwrap_or_else(|_| {
-                                tauri::http::Request::builder()
-                                    .uri("/")
-                                    .body(Vec::new())
-                                    .expect("static")
-                            }),
-                    ) {
-                        Ok(resp) => from_tauri_response(resp),
-                        Err(_) => plain_scheme(403, "asset is not granted to this session"),
-                    }
+                            .unwrap()
+                    });
+                    from_tauri_response(resp)
                 }
                 "download" => plain_scheme(403, "downloads require a granted asset"),
                 // HTML preview documents: served only through the same
                 // asset-grant responder (granted preview html); anything
                 // ungranted is refused rather than served.
                 "terax-doc" => {
-                    match crate::modules::fs::assets::respond(
-                        &app.state::<crate::modules::fs::assets::AssetGrants>(),
+                    let Some(req) = build_tauri_request(method, path_and_query, &headers, body)
+                    else {
+                        return plain_scheme(400, "invalid request");
+                    };
+                    let resp = crate::modules::fs::preview::respond_for_label(
+                        &self.0.state::<crate::modules::fs::preview::HtmlPreviews>(),
                         label,
-                        &tauri::http::Request::builder()
-                            .method(method)
-                            .uri(path_and_query)
-                            .body(Vec::new())
-                            .unwrap_or_else(|_| {
-                                tauri::http::Request::builder()
-                                    .uri("/")
-                                    .body(Vec::new())
-                                    .expect("static")
-                            }),
-                    ) {
-                        Ok(resp) => from_tauri_response(resp),
-                        Err(_) => plain_scheme(403, "document preview is not granted to this session"),
-                    }
+                        &req,
+                    );
+                    from_tauri_response(resp)
                 }
                 _ => plain_scheme(404, "unknown scheme"),
             }
