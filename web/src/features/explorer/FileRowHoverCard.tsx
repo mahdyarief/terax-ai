@@ -50,13 +50,10 @@ export type FileRowHoverCardProps = {
   gitignored?: boolean;
   onOpenFile: (path: string) => void;
   /**
-   * Either the row element (wrapped in a trigger span, legacy) or a render
-   * prop receiving the trigger props so the row button itself becomes the
-   * trigger (no wrapper element, matching React's `asChild`).
+   * Render prop receiving the trigger props so the row button itself becomes
+   * the trigger (no wrapper element, matching React's `asChild`).
    */
-  children:
-    | Element
-    | ((triggerProps: Record<string, unknown>) => Element);
+  children: (triggerProps: Record<string, unknown>) => Element;
 };
 
 const OPEN_DELAY_MS = 350;
@@ -64,8 +61,6 @@ const CLOSE_DELAY_MS = 120;
 
 export function FileRowHoverCard(props: FileRowHoverCardProps) {
   const status = () => gitStatusLabel(props.gitStatusCode ?? null);
-
-  const isRenderProp = typeof props.children === "function";
 
   return (
     <HoverCard
@@ -75,11 +70,7 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
       openDelay={OPEN_DELAY_MS}
       closeDelay={CLOSE_DELAY_MS}
     >
-      {isRenderProp ? (
-        <HoverCard.Trigger as={props.children as (p: any) => Element} />
-      ) : (
-        <HoverCard.Trigger as="span">{props.children as Element}</HoverCard.Trigger>
-      )}
+      <HoverCard.Trigger as={props.children as (p: any) => Element} />
       <HoverCard.Portal>
         <HoverCard.Content class="z-50 w-72 max-w-[min(18rem,80vw)] origin-(--kb-popper-content-transform-origin) rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/5 outline-hidden duration-100 data-[placement^=bottom]:slide-in-from-top-2 data-[placement^=left]:slide-in-from-right-2 data-[placement^=right]:slide-in-from-left-2 data-[placement^=top]:slide-in-from-bottom-2 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95">
           <div class="flex min-w-0 flex-col gap-1">
