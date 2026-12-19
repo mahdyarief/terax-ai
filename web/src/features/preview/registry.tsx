@@ -78,7 +78,11 @@ export function previewRegistry(options: {
                 tabId: props.tab.id,
                 rendered: mode === "rendered",
               })
-              .catch(reportError);
+              .then(() => undefined)
+              .catch((error) => {
+                pendingSplitTabs.delete(props.tab.id);
+                reportError(error);
+              });
           }}
           onOpenFile={(path, pin, fragment) =>
             void openFile(path, pin, fragment).catch(reportError)

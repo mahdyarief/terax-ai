@@ -22,6 +22,8 @@ import {
 import { createEditorLsp } from "@/features/lsp";
 import { Button } from "@/ui/button";
 import { pendingSplitTabs } from "@/features/preview/splitIntent";
+import { lazy } from "solid-js";
+const LazyImagePreview = lazy(() => import("./ImagePreview"), { export: "ImagePreview" });
 import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
@@ -550,10 +552,9 @@ export function TextFilePane(props: TextFileProps) {
                 }
               >
                 <div class="flex h-full min-h-0 items-center justify-center bg-background p-4 overflow-auto">
-                  <img
+                  <LazyImagePreview
                     src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buffer())}`}
-                    alt={name()}
-                    class="max-w-full max-h-full"
+                    name={name()}
                   />
                 </div>
               </Show>
