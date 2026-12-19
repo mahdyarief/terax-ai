@@ -20,6 +20,8 @@ export function OnThisPage(props: {
     props.headings.filter((h) => h.level <= maxHeadingLevel()),
   );
   const model = createMemo(() => buildOutlineModel(visible(), collapsedKeys()));
+  const canCollapseAll = createMemo(() => model().parentKeys.some((k) => !collapsedKeys().has(k)));
+  const canExpandAll = createMemo(() => collapsedKeys().size > 0);
 
   const toggleCollapsed = (key: string) => {
     setCollapsedKeys((prev) => {
@@ -57,6 +59,25 @@ export function OnThisPage(props: {
               ×
             </button>
           </Show>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 py-1">
+        <button
+          type="button"
+          disabled={!canCollapseAll()}
+          onClick={() => setCollapsedKeys(new Set(model().parentKeys))}
+          class="text-[11px] text-muted-foreground/70 hover:text-foreground disabled:opacity-40"
+        >
+          Collapse all
+        </button>
+        <button
+          type="button"
+          disabled={!canExpandAll()}
+          onClick={() => setCollapsedKeys(new Set())}
+          class="text-[11px] text-muted-foreground/70 hover:text-foreground disabled:opacity-40"
+        >
+          Expand all
+        </button>
         </div>
       </div>
 
