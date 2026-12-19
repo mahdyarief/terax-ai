@@ -84,3 +84,7 @@ it("renders split view container", () => {
   const view = render(() => <App registry={{ editor: () => null }} />);
   expect(view.container).toBeTruthy();
 });
+
+it("renders without throwing when a single tab is active", () => {
+  expect(() => render(() => <App registry={{ editor: () => null }} />)).not.toThrow();
+});
