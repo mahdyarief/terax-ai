@@ -1,32 +1,37 @@
-import { isTauri } from "@tauri-apps/api/core";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { commands } from "@/core/commands";
+import { writeClipboardText } from "@/core/textClipboard";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { toast } from "@/ui/toast";
+import { isTauri } from "@tauri-apps/api/core";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { downloadText, writePngClipboard } from "./lib/pngClipboard";
+import {
+  type ExportKind,
+  exportBaseName,
+  exportFileName,
+  splitDir,
+} from "./lib/tableExport";
+import { drawTableToPngBlob } from "./lib/tableImageDraw";
 import { downloadBlob } from "./markdownDownloads";
 import { previewIcon } from "./markdownIcons";
-import { writeClipboardText } from "@/core/textClipboard";
-import {
-  drawTableToPngBlob,
-} from "./lib/tableImageDraw";
-import {
-  downloadText,
-  writePngClipboard,
-} from "./lib/pngClipboard";
-import {
-  exportFileName,
-  exportBaseName,
-  splitDir,
-  type ExportKind,
-} from "./lib/tableExport";
 
 type Format = "Markdown" | "CSV" | "TSV";
 
 function alignOf(cell: Element): "left" | "center" | "right" {
   const attr = (cell.getAttribute("align") ?? "").toLowerCase();
   const style = (cell.getAttribute("style") ?? "").toLowerCase();
-  if (attr === "center" || style.includes("text-align:center") || style.includes("text-align: center")) return "center";
-  if (attr === "right" || style.includes("text-align:right") || style.includes("text-align: right")) return "right";
+  if (
+    attr === "center" ||
+    style.includes("text-align:center") ||
+    style.includes("text-align: center")
+  )
+    return "center";
+  if (
+    attr === "right" ||
+    style.includes("text-align:right") ||
+    style.includes("text-align: right")
+  )
+    return "right";
   return "left";
 }
 
@@ -57,17 +62,21 @@ function serialize(table: HTMLTableElement, format: Format) {
   }
   if (format === "TSV") {
     return allRows
-      .map((row) => row.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"))
+      .map((row) =>
+        row.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"),
+      )
       .join("\n");
   }
   const header = allRows[0];
   if (!header) return "";
-  const aligns = (table.rows[0]
-    ? Array.from(table.rows[0].cells, (cell) => {
-        const a = cell.style.textAlign || cell.getAttribute("align");
-        return a === "center" || a === "right" ? a : "left";
-      })
-    : []) as ("left" | "center" | "right")[];
+  const aligns = (
+    table.rows[0]
+      ? Array.from(table.rows[0].cells, (cell) => {
+          const a = cell.style.textAlign || cell.getAttribute("align");
+          return a === "center" || a === "right" ? a : "left";
+        })
+      : []
+  ) as ("left" | "center" | "right")[];
   const separator = header.map((_, i) =>
     aligns[i] === "center" ? ":---:" : aligns[i] === "right" ? "---:" : "---",
   );
@@ -83,8 +92,12 @@ function serialize(table: HTMLTableElement, format: Format) {
 
 export function exportTable(table: HTMLTableElement) {
   const copy = table.cloneNode(true) as HTMLTableElement;
-  for (const image of copy.querySelectorAll("img")) image.removeAttribute("src");
-  for (const control of copy.querySelectorAll("[hidden], .markdown-table-action, .markdown-image-download")) control.remove();
+  for (const image of copy.querySelectorAll("img"))
+    image.removeAttribute("src");
+  for (const control of copy.querySelectorAll(
+    "[hidden], .markdown-table-action, .markdown-image-download",
+  ))
+    control.remove();
   return copy;
 }
 
@@ -108,7 +121,10 @@ function formatMenu(
     "flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground opacity-70 transition-opacity hover:text-foreground hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40 group-hover:opacity-100 group-focus-within:opacity-100";
   trigger.title = label;
   trigger.setAttribute("aria-label", label);
-  trigger.append(iconNode.cloneNode(true), document.createTextNode(label === "Copy table" ? " Copy" : " Download"));
+  trigger.append(
+    iconNode.cloneNode(true),
+    document.createTextNode(label === "Copy table" ? " Copy" : " Download"),
+  );
   const menu = document.createElement("div");
   menu.className = "markdown-table-formats";
   menu.hidden = true;
@@ -134,7 +150,10 @@ function formatMenu(
     setOpenState(trigger, menu, open);
     if (open) {
       document.addEventListener("pointerdown", dismissOutside, { signal });
-      document.addEventListener("keydown", dismissOnEscape, { capture: true, signal });
+      document.addEventListener("keydown", dismissOnEscape, {
+        capture: true,
+        signal,
+      });
     } else {
       document.removeEventListener("pointerdown", dismissOutside);
       document.removeEventListener("keydown", dismissOnEscape, true);
@@ -171,10 +190,12 @@ export function wrapMarkdownTable(
   tableIndex = 1,
 ) {
   const wrapper = document.createElement("div");
-  wrapper.className = "group relative my-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar p-2";
+  wrapper.className =
+    "group relative my-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar p-2";
   wrapper.setAttribute("data-streamdown", "table-wrapper");
   const viewport = document.createElement("div");
-  viewport.className = "max-h-[300px] overflow-auto rounded-md border border-border bg-background";
+  viewport.className =
+    "max-h-[300px] overflow-auto rounded-md border border-border bg-background";
   viewport.append(table);
 
   const controls = document.createElement("div");
@@ -192,7 +213,8 @@ export function wrapMarkdownTable(
     async (value) => {
       const exported = exportTable(table);
       if (value === "md" || value === "csv" || value === "tsv") {
-        const fmt = value === "md" ? "Markdown" : value === "csv" ? "CSV" : "TSV";
+        const fmt =
+          value === "md" ? "Markdown" : value === "csv" ? "CSV" : "TSV";
         const serialized = serialize(exported, fmt as Format);
         if (!serialized) throw new Error("Nothing to copy");
         try {
@@ -212,7 +234,11 @@ export function wrapMarkdownTable(
           await writeClipboardText(serialized);
         }
         toast.success(
-          value === "csv" ? "Copied as CSV" : value === "tsv" ? "Copied as TSV" : "Copied as Markdown",
+          value === "csv"
+            ? "Copied as CSV"
+            : value === "tsv"
+              ? "Copied as TSV"
+              : "Copied as Markdown",
         );
         return;
       }
@@ -247,9 +273,17 @@ export function wrapMarkdownTable(
         if (kind === "png") {
           downloadBlob(await drawTableToPngBlob(tableData(table)), filename);
         } else if (kind === "csv") {
-          downloadText(`\uFEFF${serialize(exported, "CSV")}`, filename, "text/csv;charset=utf-8");
+          downloadText(
+            `\uFEFF${serialize(exported, "CSV")}`,
+            filename,
+            "text/csv;charset=utf-8",
+          );
         } else {
-          downloadText(serialize(exported, "Markdown"), filename, "text/markdown;charset=utf-8");
+          downloadText(
+            serialize(exported, "Markdown"),
+            filename,
+            "text/markdown;charset=utf-8",
+          );
         }
         toast.success(`Downloaded ${filename}`);
         return;
@@ -270,7 +304,10 @@ export function wrapMarkdownTable(
       if (await exists(plain)) {
         for (let suffix = 2; suffix < 10000; suffix += 1) {
           const c = `${base} (${suffix}).${ext}`;
-          if (!(await exists(c))) { candidate = c; break; }
+          if (!(await exists(c))) {
+            candidate = c;
+            break;
+          }
         }
       }
       const target = dir + candidate;
@@ -279,7 +316,10 @@ export function wrapMarkdownTable(
         const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
         await commands.fsSaveExport(dir, target, bytes, null);
       } else {
-        const body = kind === "csv" ? `\uFEFF${serialize(exported, "CSV")}` : serialize(exported, "Markdown");
+        const body =
+          kind === "csv"
+            ? `\uFEFF${serialize(exported, "CSV")}`
+            : serialize(exported, "Markdown");
         await commands.fsWriteFile(target, body, null, "markdown-export");
       }
       toast.success(`Saved ${candidate}`, {

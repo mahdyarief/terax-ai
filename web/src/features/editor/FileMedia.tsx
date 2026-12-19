@@ -1,18 +1,17 @@
 import "./FileMedia.css";
 import { lazy } from "solid-js";
+
 const LazyImagePreview = lazy(() => import("./ImagePreview"), {
   export: "ImagePreview",
 });
-import type { WorkspaceEnv } from "@/core/commands";
+
 import { createAssetGrant } from "@/core/assetGrant";
+import type { WorkspaceEnv } from "@/core/commands";
 import {
   bindMediaPlayback,
   type MediaPreviewKind,
 } from "@/features/editor/lib/mediaPreview";
-import {
-  getWindowInactive,
-  subscribeWindowInactive,
-} from "@/features/theme";
+import { getWindowInactive, subscribeWindowInactive } from "@/features/theme";
 import {
   createEffect,
   createSignal,
@@ -113,7 +112,9 @@ export function FileMedia(props: {
             <LazyImagePreview
               src={src()}
               name={name() ?? ""}
-              sizeLabel={props.size !== undefined ? formatBytes(props.size) : undefined}
+              sizeLabel={
+                props.size !== undefined ? formatBytes(props.size) : undefined
+              }
             />
           </Match>
           <Match when={props.kind === "pdf"}>

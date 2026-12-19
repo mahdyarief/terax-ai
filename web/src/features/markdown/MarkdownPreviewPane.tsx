@@ -1,21 +1,21 @@
 import "./markdownPreview.css";
-import type { WorkspaceEnv } from "@/core/commands";
 import { createAssetGrant } from "@/core/assetGrant";
+import type { WorkspaceEnv } from "@/core/commands";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
+import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
 import { stampHeadingIds } from "@/features/markdown/lib/stampHeadingIds";
-import { OnThisPage } from "./OnThisPage";
-import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
+import type { MarkdownViewMode as MarkdownView } from "@/ui/MarkdownViewToggle";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { MarkdownFindBar } from "./MarkdownFindBar";
-import { type MarkdownViewMode as MarkdownView } from "@/ui/MarkdownViewToggle";
-import { parseMarkdownForPreview, parseMarkdown } from "./markdownContent";
-import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
+import { parseMarkdown, parseMarkdownForPreview } from "./markdownContent";
 import {
   createMarkdownDocument,
   type MarkdownStatus,
 } from "./markdownDocument";
+import { OnThisPage } from "./OnThisPage";
 import { renderMarkdown } from "./renderMarkdown";
+import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
 
 export type MarkdownPreviewProps = {
   path: string;
@@ -121,10 +121,21 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   let body!: HTMLDivElement;
   let scrollTop = 0;
   let localImages: ReturnType<typeof renderMarkdown>["localImages"] = [];
-  const [activeHeadingId, setActiveHeadingId] = createSignal<string | undefined>();
-  const [outlineWidth, setOutlineWidth] = createSignal<number>((() => {
-    try { return Math.max(160, Number(localStorage.getItem("terax-outline-width") || 208)); } catch { return 208; }
-  })());
+  const [activeHeadingId, setActiveHeadingId] = createSignal<
+    string | undefined
+  >();
+  const [outlineWidth, setOutlineWidth] = createSignal<number>(
+    (() => {
+      try {
+        return Math.max(
+          160,
+          Number(localStorage.getItem("terax-outline-width") || 208),
+        );
+      } catch {
+        return 208;
+      }
+    })(),
+  );
 
   const renderInput = createMemo(() => ({
     tree: tree(),
@@ -219,7 +230,11 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
       tabindex={-1}
     >
       <Show when={finding()}>
-        <MarkdownFindBar root={() => body} revision={revision()} onClose={() => setFinding(false)} />
+        <MarkdownFindBar
+          root={() => body}
+          revision={revision()}
+          onClose={() => setFinding(false)}
+        />
       </Show>
       <Show when={showOutlinePanel()}>
         <aside
@@ -235,9 +250,14 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
               const startX = e.clientX;
               const startW = outlineWidth();
               const onMove = (ev: MouseEvent) => {
-                const next = Math.max(160, Math.min(480, startW + (startX - ev.clientX)));
+                const next = Math.max(
+                  160,
+                  Math.min(480, startW + (startX - ev.clientX)),
+                );
                 setOutlineWidth(next);
-                try { localStorage.setItem("terax-outline-width", String(next)); } catch {}
+                try {
+                  localStorage.setItem("terax-outline-width", String(next));
+                } catch {}
               };
               const onUp = () => {
                 window.removeEventListener("mousemove", onMove);
@@ -251,7 +271,9 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
             headings={headings()}
             activeHeadingId={activeHeadingId()}
             onNavigate={(h) => {
-              const el = body.querySelector<HTMLElement>(`[data-heading-id="${CSS.escape(h.id)}"]`);
+              const el = body.querySelector<HTMLElement>(
+                `[data-heading-id="${CSS.escape(h.id)}"]`,
+              );
               if (el) {
                 el.scrollIntoView({ block: "start" });
                 setActiveHeadingId(h.id);
@@ -269,7 +291,8 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
           const edge = scroll.getBoundingClientRect().top + 80;
           let current = nodes[0]?.dataset.headingId;
           for (const node of nodes) {
-            if (node.getBoundingClientRect().top <= edge) current = node.dataset.headingId;
+            if (node.getBoundingClientRect().top <= edge)
+              current = node.dataset.headingId;
             else break;
           }
           setActiveHeadingId(current);
@@ -277,7 +300,9 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         class={[
           "order-1 min-w-0 flex-1 overflow-auto px-8 py-6 [scroll-padding-top:3rem]",
           !showOutlinePanel() ? "pt-11" : "",
-        ].filter(Boolean).join(" ")}
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
         <Show when={showOutlineToggle() || props.onSetView}>
           <div class="sticky top-0 z-10 float-end -me-4 -mt-2 flex items-center gap-1">
