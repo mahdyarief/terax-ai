@@ -1029,13 +1029,6 @@ impl SolidAccess {
                     verified
                 } else if let super::workspace::WorkspaceEnv::Ssh { host } = &meta.env {
                     let target_host = host.as_str();
-                    let p = std::path::Path::new(&root);
-                    if !p.is_absolute()
-                        || p.components()
-                            .any(|c| c == std::path::Component::ParentDir)
-                    {
-                        return Err(AccessError::invalid_request("path escapes explorer root"));
-                    }
                     if !ssh_space_root_allows(
                         target_host,
                         &root,
@@ -2301,6 +2294,14 @@ pub(crate) fn ssh_space_root_allows(
     root: &str,
     granted: &[(String, String)],
 ) -> bool {
+    let p = std::path::Path::new(root);
+    if root.is_empty()
+        || !p.is_absolute()
+        || p.components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return false;
+    }
     for (granted_host, space_root) in granted {
         if granted_host != target_host {
             continue;
@@ -3157,6 +3158,9 @@ mod tests {
         assert!(!ssh_space_root_allows("h1", "/srv/app2", &granted));
         assert!(!ssh_space_root_allows("h3", "/srv/app", &granted));
         assert!(!ssh_space_root_allows("h2", "/srv/app", &granted));
+        assert!(!ssh_space_root_allows("h1", "/srv/app/../etc", &granted));
+        assert!(!ssh_space_root_allows("h1", "srv/app", &granted));
+        assert!(!ssh_space_root_allows("h1", "", &granted));
     }
 
     #[test]
@@ -3179,4 +3183,5 @@ mod tests {
         // file itself is not a dir but canonicalize ok; filter requires is_dir, so rejected
         assert!(verify_local_space_root(&f.to_string_lossy(), &canon).is_err());
     }
+
 }
