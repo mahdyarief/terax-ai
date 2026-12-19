@@ -1,6 +1,7 @@
 import { App } from "@/app/App";
 import { useTopic } from "@/core/state";
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -17,10 +18,6 @@ vi.mock("@/features/theme/ThemeProvider", () => ({
 vi.mock("@tauri-apps/api/path", () => ({
   homeDir: vi.fn(async () => "/home"),
 }));
-vi.mock("@/core/state", () => ({
-  useTopic: vi.fn(),
-  useStateStreamToken: () => () => "session",
-}));
 vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
   installThemeEditing: vi.fn(),
 }));
@@ -29,27 +26,49 @@ vi.mock("@/app/windowLifecycle", () => ({
     close: { pending: () => null, request: vi.fn(), cancel: vi.fn() },
   }),
 }));
+vi.mock("@/core/settingsBindings", () => ({
+  commands: { settingsKeyMasks: vi.fn(async () => []) },
+}));
+
+const ipc = vi.hoisted(() => ({
+  openSettingsWindow: vi.fn(async () => null),
+  controlFrontendReady: vi.fn(async () => {}),
+  workspaceCommand: vi.fn(async () => null),
+  scmGetTarget: vi.fn(async () => null),
+  scmPlanContext: vi.fn(async () => ({ live: true, summaryPath: "/work", graphPath: "/work" })),
+  fsWarmIndex: vi.fn(async () => null),
+  paletteQuery: vi.fn(),
+  paletteRecordUse: vi.fn(async () => null),
+  scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
+  ptyShellName: vi.fn(async () => "sh"),
+  ptyListShells: vi.fn(async () => []),
+  explorerOpen: vi.fn(async () => "root-id"),
+  explorerSetExpanded: vi.fn(async () => null),
+  explorerSetPreferences: vi.fn(async () => null),
+}));
+
 vi.mock("@/core/commands", () => ({
-  commands: {
-    openSettingsWindow: vi.fn(async () => null),
-    controlFrontendReady: vi.fn(async () => {}),
-    workspaceCommand: vi.fn(async () => null),
-    scmGetTarget: vi.fn(async () => null),
-    scmPlanContext: vi.fn(async () => ({ live: true, summaryPath: "/work", graphPath: "/work" })),
-    fsWarmIndex: vi.fn(async () => null),
-    paletteQuery: vi.fn(),
-    paletteRecordUse: vi.fn(async () => null),
-    scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
-    ptyShellName: vi.fn(async () => "sh"),
-    ptyListShells: vi.fn(async () => []),
-  },
+  commands: ipc,
   setRenderedWorkspaceStamp: vi.fn(),
   renderedWorkspaceStamp: vi.fn(() => null),
   useWorkspaceStamp: vi.fn(() => () => null),
 }));
-vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
-}));
+
+vi.mock("@/core/state", () => {
+  // placeholder, replaced in beforeEach via vi.mocked? We'll define factory reading globals.
+  return {
+    useTopic: vi.fn(),
+    useStateStreamToken: () => () => "session",
+  };
+});
+
+// Signals shared with tests.
+let workspaceSignal: ReturnType<typeof createSignal<any>>;
+let tabsSignal: ReturnType<typeof createSignal<any[]>>;
+let activeSignal: ReturnType<typeof createSignal<number>>;
+let spaceIdSignal: ReturnType<typeof createSignal<string>>;
+let nodesSignal: ReturnType<typeof createSignal<Record<string, any>>>;
+let metaSignal: ReturnType<typeof createSignal<any>>;
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -60,18 +79,64 @@ beforeEach(() => {
       unobserve() {}
     },
   );
-  vi.mocked(useTopic).mockImplementation((name) => {
+  workspaceSignal = createSignal({ activeId: "a", spaces: [{ id: "a", name: "Project", root: "/work", env: { kind: "local" } }] });
+  tabsSignal = createSignal([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  activeSignal = createSignal(1);
+  spaceIdSignal = createSignal("a");
+  nodesSignal = createSignal<Record<string, any>>({});
+  metaSignal = createSignal<any>({ root: "/work", expanded: [], preferences: { showHidden: false, gitDecorations: true } });
+
+  // reset nodes
+  const root = "/work";
+  const file = "/work/file.txt";
+  nodesSignal[1]({
+    [root]: { entry: { name: "work", kind: "dir", gitignored: false, size: 0, mtime: 0 }, children: [file], error: null, gitStatus: null },
+    [file]: { entry: { name: "file.txt", kind: "file", gitignored: false, size: 0, mtime: 0 }, children: null, error: null, gitStatus: null },
+  });
+  metaSignal[1]({ root, expanded: [], preferences: { showHidden: false, gitDecorations: true } });
+
+  workspaceSignal[1]({ activeId: spaceIdSignal[0](), spaces: [{ id: spaceIdSignal[0](), name: "Project", root: "/work", env: { kind: "local" } }] });
+
+  vi.mocked(useTopic as any).mockImplementation((name: string) => {
     if (name === "workspace")
       return {
-        value: {
-          activeId: "a",
-          spaces: [{ id: "a", name: "Project", root: "/work", env: { kind: "local" } }],
+        get value() {
+          const sid = spaceIdSignal[0]();
+          return { activeId: sid, spaces: [{ id: sid, name: "Project", root: "/work", env: { kind: "local" } }] };
         },
-      } as any;
-    if (name === "space:a")
-      return { value: { tabs: [{ id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null }], tabMru: [1], activeTabId: 1 } } as any;
+      };
+    if (name.startsWith("space:"))
+      return {
+        get value() {
+          return {
+            tabs: tabsSignal[0](),
+            tabMru: tabsSignal[0]().map((t: any) => t.id),
+            activeTabId: activeSignal[0](),
+          };
+        },
+      };
+    if (name === "explorer:root-id" || name.startsWith("explorer:root-id"))
+      return {
+        get value() {
+          return name.endsWith(":meta") ? metaSignal[0]() : nodesSignal[0]();
+        },
+      };
     return {} as any;
   });
+
+  ipc.workspaceCommand.mockImplementation(async (arg: any) => {
+    if (arg?.kind === "openTab") return 2;
+    if (arg?.kind === "focusTab") {
+      activeSignal[1](arg.tabId);
+      return null;
+    }
+    return null;
+  });
+  ipc.explorerOpen.mockResolvedValue("root-id");
+  ipc.explorerSetExpanded.mockResolvedValue(null);
+  ipc.explorerSetPreferences.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -80,11 +145,104 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("renders split view container", () => {
+function divider() {
+  return screen.queryByRole("separator", { name: "Resize split view" });
+}
+
+it("a: open to the side stays split when tab enters state later", async () => {
   const view = render(() => <App registry={{ editor: () => null }} />);
-  expect(view.container).toBeTruthy();
+  const btn = await screen.findByTestId("test-open-to-side");
+  fireEvent.click(btn);
+  await waitFor(() => expect(ipc.workspaceCommand).toHaveBeenCalled());
+  flush();
+  await new Promise((r) => setTimeout(r, 0));
+  flush();
+  // now tab enters state later
+  tabsSignal[1]([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+    { id: 2, kind: "editor", title: "file.txt", path: "/work/file.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  flush();
+  await waitFor(() => expect(divider()).not.toBeNull());
 });
 
-it("renders without throwing when a single tab is active", () => {
-  expect(() => render(() => <App registry={{ editor: () => null }} />)).not.toThrow();
+it("b: closing right tab removes split", async () => {
+  tabsSignal[1]([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  activeSignal[1](1);
+  // create split via tab context menu
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  const tab = await screen.findByRole("tab", { name: "File 1" });
+  fireEvent.contextMenu(tab);
+  const splitItem = await screen.findByText("Split right");
+  fireEvent.click(splitItem);
+  await waitFor(() => expect(divider()).not.toBeNull());
+  // close right tab (remove from state)
+  tabsSignal[1]([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  flush();
+  await waitFor(() => expect(divider()).toBeNull());
+});
+
+it("d: right tab becoming active removes split", async () => {
+  tabsSignal[1]([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  activeSignal[1](1);
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  const tab = await screen.findByRole("tab", { name: "File 1" });
+  fireEvent.contextMenu(tab);
+  const splitItem = await screen.findByText("Split right");
+  fireEvent.click(splitItem);
+  await waitFor(() => expect(divider()).not.toBeNull());
+  activeSignal[1](1);
+  flush();
+  await waitFor(() => expect(divider()).toBeNull());
+});
+
+it("c: split is per space", async () => {
+  tabsSignal[1]([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  activeSignal[1](1);
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  const tab = await screen.findByRole("tab", { name: "File 1" });
+  fireEvent.contextMenu(tab);
+  const splitItem = await screen.findByText("Split right");
+  fireEvent.click(splitItem);
+  await waitFor(() => expect(divider()).not.toBeNull());
+  // switch space
+  spaceIdSignal[1]("b");
+  // ensure workspace signal updates
+  flush();
+  await waitFor(() => expect(divider()).toBeNull());
+  // switch back
+  spaceIdSignal[1]("a");
+  flush();
+  await waitFor(() => expect(divider()).not.toBeNull());
+});
+
+it("e: divider pointer release cleans up", async () => {
+  tabsSignal[1]([
+    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
+  ]);
+  activeSignal[1](1);
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  const tab = await screen.findByRole("tab", { name: "File 1" });
+  fireEvent.contextMenu(tab);
+  const splitItem = await screen.findByText("Split right");
+  fireEvent.click(splitItem);
+  await waitFor(() => expect(divider()).not.toBeNull());
+  const sep = divider()!;
+  fireEvent.pointerDown(sep, { button: 0, clientX: 100 });
+  document.body.style.cursor = "col-resize";
+  fireEvent.pointerUp(window, { button: 0, clientX: 120 });
+  flush();
+  expect(document.body.style.cursor).not.toBe("col-resize");
 });
