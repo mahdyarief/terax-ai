@@ -96,7 +96,6 @@ export function OnThisPage(props: {
                   <button
                     type="button"
                     tabindex={-1}
-                    aria-hidden="true"
                     onClick={() => toggleCollapsed(row.key)}
                     class="me-1 flex w-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
                   >
