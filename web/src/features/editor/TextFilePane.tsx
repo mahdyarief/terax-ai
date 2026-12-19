@@ -92,7 +92,9 @@ export function TextFilePane(props: TextFileProps) {
   const path = () => props.tab.path;
   onCleanup(() => clearDiagnostics(path()));
   createEffect(path, () => {
-    setBuffer(props.text.content);
+    // A retarget keeps the same document identity and dirty draft buffer.
+    // Only reset the buffer on a fresh load, not when carrying a draft over.
+    if (!props.dirty) setBuffer(props.text.content);
     setSplit(false);
     setHtmlRaw(false);
     setCsvRaw(false);
