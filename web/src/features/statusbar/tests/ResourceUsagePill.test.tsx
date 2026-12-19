@@ -34,12 +34,14 @@ vi.mock("@/lib/remoteRuntime", () => ({ isRemoteRuntime: () => remote.runtime })
 vi.mock("@/core/useNarrowViewport", () => ({ useCoarsePointer: () => () => false, useNarrowViewport: () => () => false }));
 
 import { ResourceUsagePill, ResourceUsageView, StorageSection } from "../ResourceUsagePill";
+import { setExplorerFolder } from "@/features/explorer/lib/explorerFolder";
 
 afterEach(() => {
   cleanup();
   native.sysResourceUsage.mockClear();
   native.sysFolderSize.mockClear();
   remote.runtime = false;
+  setExplorerFolder(null);
 });
 
 describe("ResourceUsageView", () => {
@@ -159,6 +161,15 @@ describe("ResourceUsagePill", () => {
     await new Promise((r) => setTimeout(r, 50));
     flush();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("uses selected explorer folder from store instead of root", async () => {
+    setExplorerFolder("/repo/src");
+    render(() => <ResourceUsagePill folder="/repo" environment={{ kind: "local" }} />);
+    fireEvent.mouseEnter(await screen.findByTestId("resource-usage"));
+    flush();
+    await screen.findByRole("dialog");
+    expect(screen.getByText("src")).toBeTruthy();
   });
 
   it("keeps card open when cursor moves across the 8px gap", async () => {

@@ -1,5 +1,6 @@
 import { commands, type FolderSize, type WorkspaceEnv } from "@/core/commands";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
+import { explorerFolder } from "@/features/explorer/lib/explorerFolder";
 import { cn } from "@/core/utils";
 import { useCoarsePointer } from "@/core/useNarrowViewport";
 import { Icon } from "@/ui/Icon";
@@ -415,7 +416,7 @@ export function ResourceUsagePill(props: {
   const coarse = useCoarsePointer();
 
   const envKind = () => props.environment?.kind ?? "local";
-  const folder = createMemo(() => (envKind() === "local" ? (props.folder ?? null) : null));
+  const folder = createMemo(() => (envKind() === "local" ? (explorerFolder() ?? props.folder ?? null) : null));
   const folderNote = createMemo(() =>
     props.folder && envKind() !== "local"
       ? `Folder storage is shown for local workspaces, not ${envKind().toUpperCase()}.`
