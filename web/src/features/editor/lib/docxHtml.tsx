@@ -40,13 +40,11 @@ function tdProps(node: DocNode): Record<string, number> {
   const result: Record<string, number> = {};
   const colspan = node.getAttribute?.("colspan") ?? node.getAttribute?.("colSpan");
   const rowspan = node.getAttribute?.("rowspan") ?? node.getAttribute?.("rowSpan");
-  if (colspan) {
-    const n = Number(colspan);
-    if (Number.isFinite(n)) result.colSpan = n;
+  if (colspan && /^\d{1,3}$/.test(colspan)) {
+    result.colSpan = Number(colspan);
   }
-  if (rowspan) {
-    const n = Number(rowspan);
-    if (Number.isFinite(n)) result.rowSpan = n;
+  if (rowspan && /^\d{1,3}$/.test(rowspan)) {
+    result.rowSpan = Number(rowspan);
   }
   return result;
 }
