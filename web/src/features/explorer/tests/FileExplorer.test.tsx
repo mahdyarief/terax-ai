@@ -657,3 +657,21 @@ it("shows the IPC rejection message, not [object Object], when the explorer fail
   expect(await view.findByText("path outside space root")).toBeTruthy();
   expect(view.queryByText("[object Object]")).toBeNull();
 });
+
+
+it("does not show a hover card on folder rows", async () => {
+  const view = mount();
+  const folderRow = await view.findByRole("treeitem", { name: "src" });
+  fireEvent.pointerEnter(folderRow, { pointerType: "mouse" });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  flush();
+  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+});
+
+it("opens the context menu on right-click of a file row", async () => {
+  const view = mount();
+  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(row);
+  flush();
+  expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+});
