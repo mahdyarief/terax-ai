@@ -291,12 +291,19 @@ impl DeviceStore {
         self.replace_spaces(id, Some(expected_epoch), ids)
     }
 
-    /// Set the spaces a device is admitted to. Trusted desktop state
-    /// only (never request data); bumps the epoch so older scopes die.
     /// Add one space to a device without bumping its grant epoch, so the
     /// device's own session stays alive (self-created space). The revision
     /// is bumped so other clients see the new space.
-    pub fn add_space(&self, id: &str, space_id: &str) -> Result<(), String> {
+    ///
+    /// `expected_epoch` is checked under the same lock as the write, so a
+    /// grant change or revocation that races with `createSpace` is rejected
+    /// with `stale_epoch` instead of silently widening the device's access.
+    pub fn add_space(
+        &self,
+        id: &str,
+        space_id: &str,
+        expected_epoch: u64,
+    ) -> Result<(), String> {
         if id.trim().is_empty() || space_id.trim().is_empty() {
             return Err("invalid_params: device ID and space ID must not be blank".into());
         }
@@ -307,8 +314,13 @@ impl DeviceStore {
         let Some(index) = devices.iter().position(|device| device.id == id) else {
             return Err(format!("unknown_device: no paired device has id {id}"));
         };
+        if devices[index].grant_epoch != expected_epoch {
+            return Err(format!(
+                "stale_epoch: expected epoch {expected_epoch}, device is at epoch {}",
+                devices[index].grant_epoch
+            ));
+        }
         if devices[index].space_ids.contains(space_id) {
-            // Nothing to do; still bump revision for consistency? No.
             return Ok(());
         }
         let mut candidate = devices.clone();
@@ -320,6 +332,8 @@ impl DeviceStore {
         Ok(())
     }
 
+    /// Set the spaces a device is admitted to. Trusted desktop state
+    /// only (never request data); bumps the epoch so older scopes die.
     pub fn set_space_ids(&self, id: &str, space_ids: std::collections::BTreeSet<String>) -> bool {
         match self.replace_spaces(id, None, space_ids) {
             Ok(_) => true,
@@ -1130,6 +1144,102 @@ mod owner_tests {
             store.scope_error(&info.id, assigned.grant_epoch, &assigned.space_ids),
             None
         );
+    }
+
+    #[test]
+    fn add_space_keeps_epoch_and_scope_alive() {
+        let store = DeviceStore::memory();
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        // grant an initial space so the session is assigned
+        let mut initial = std::collections::BTreeSet::new();
+        initial.insert("sp-0".to_string());
+        store
+            .assign_checked(&info.id, before.grant_epoch, initial.clone())
+            .unwrap();
+        let before = store.authenticate(&token).unwrap();
+        store
+            .add_space(&info.id, "sp-new", before.grant_epoch)
+            .expect("add space");
+        let after = store.authenticate(&token).unwrap();
+        assert_eq!(after.grant_epoch, before.grant_epoch);
+        assert!(after.space_ids.contains("sp-new"));
+        // scope minted before the add still survives (subset).
+        assert_eq!(
+            store.scope_error(&info.id, before.grant_epoch, &initial),
+            None
+        );
+    }
+
+    #[test]
+    fn add_space_stale_epoch_rejected_and_list_unchanged() {
+        let store = DeviceStore::memory();
+        let (info, _token) = store.add("phone");
+        let err = store
+            .add_space(&info.id, "sp-new", 0)
+            .expect_err("stale epoch");
+        assert!(err.starts_with("stale_epoch:"), "{err}");
+        let device = store.inventory().into_iter().next().unwrap();
+        assert!(!device.space_ids.contains("sp-new"));
+    }
+
+    #[test]
+    fn add_space_unknown_device_rejected() {
+        let store = DeviceStore::memory();
+        let err = store
+            .add_space("missing", "sp-new", 1)
+            .expect_err("unknown device");
+        assert!(err.starts_with("unknown_device:"), "{err}");
+    }
+
+    #[test]
+    fn revoke_and_reduce_break_scope() {
+        let store = DeviceStore::memory();
+        let (info, token) = store.add("phone");
+        let before = store.authenticate(&token).unwrap();
+        let mut spaces = std::collections::BTreeSet::new();
+        spaces.insert("sp-a".to_string());
+        let assigned = store
+            .assign_checked(&info.id, before.grant_epoch, spaces.clone())
+            .unwrap();
+        // revoke device entirely
+        assert!(store.revoke(&info.id));
+        assert_eq!(
+            store.scope_error(&info.id, assigned.grant_epoch, &spaces),
+            Some("unauthenticated")
+        );
+        // reduce: re-pair and revoke space
+        let (info2, token2) = store.add("phone2");
+        let before2 = store.authenticate(&token2).unwrap();
+        let mut spaces2 = std::collections::BTreeSet::new();
+        spaces2.insert("sp-a".to_string());
+        let assigned2 = store
+            .assign_checked(&info2.id, before2.grant_epoch, spaces2.clone())
+            .unwrap();
+        let mut reduced = spaces2.clone();
+        reduced.clear();
+        let reduced_assign = store
+            .assign_checked(&info2.id, assigned2.grant_epoch, reduced.clone())
+            .unwrap();
+        assert_eq!(
+            store.scope_error(&info2.id, assigned2.grant_epoch, &spaces2),
+            Some("grant_changed")
+        );
+        let _ = (info, reduced_assign);
+    }
+
+    #[test]
+    fn add_space_for_one_device_does_not_grant_other() {
+        let store = DeviceStore::memory();
+        let (d1, t1) = store.add("d1");
+        let (d2, t2) = store.add("d2");
+        let c1 = store.authenticate(&t1).unwrap();
+        store
+            .add_space(&d1.id, "sp-x", c1.grant_epoch)
+            .expect("add");
+        let c2 = store.authenticate(&t2).unwrap();
+        assert!(!c2.space_ids.contains("sp-x"));
+        let _ = d2;
     }
 
     #[test]

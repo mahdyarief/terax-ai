@@ -193,8 +193,8 @@ impl WorkspaceService {
     }
 
     /// Applies `CreateSpace` at a root the caller has already confined under a
-    /// granted space, then adds the new space to the device's grants (CAS on
-    /// the caller's epoch; a success deliberately retires that scope).
+    /// granted space, then adds the new space to the device's grants without
+    /// bumping its epoch, so the creating session stays alive.
     pub(crate) fn remote_create_space(
         &self,
         app: &AppHandle,
@@ -245,9 +245,11 @@ impl WorkspaceService {
         app
             .state::<WebRemoteState>()
             .devices()
-            .add_space(&scope.device_id, &space_id)
+            .add_space(&scope.device_id, &space_id, scope.grant_epoch)
             .map_err(|error| {
-                if error.starts_with("unknown_device") {
+                if error.starts_with("stale_epoch") {
+                    AccessError::grant_changed()
+                } else if error.starts_with("unknown_device") {
                     AccessError::unauthenticated()
                 } else {
                     AccessError::new("workspace_unavailable", &error)
