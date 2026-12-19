@@ -1817,6 +1817,8 @@ export function App(props: {
               }}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
               shells={shells()}
+              terminalShell={native ? prefs?.value?.terminalShell : remotePrefs?.value?.terminalShell}
+              spaceEnv={meta()?.env}
               onPickShell={
                 remote
                   ? (shell) => remoteTabs?.newTab("terminal", shell)

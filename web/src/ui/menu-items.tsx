@@ -17,6 +17,7 @@ import {
 
 type MenuItemProps = {
   onSelect?: () => void;
+  title?: string;
   disabled?: boolean;
   keepOpen?: boolean;
   checked?: boolean;
@@ -47,6 +48,7 @@ export function MenuItem(props: MenuItemProps) {
       aria-checked={props.kind ? (props.checked ? "true" : "false") : undefined}
       aria-disabled={props.disabled ? "true" : undefined}
       disabled={props.disabled}
+      title={props.title}
       tabindex={-1}
       class={cn(itemStyle, props.kind && "pr-8", props.class)}
       onClick={() => {
@@ -110,6 +112,7 @@ function MenuSubmenu(props: {
   icon?: ComponentProps<typeof Icon>["icon"];
   shortcut?: string;
   disabled?: boolean;
+  select?: () => void;
   class?: string;
 }) {
   const scope = useContext(MenuScope);
@@ -125,7 +128,6 @@ function MenuSubmenu(props: {
   const open = () => scope?.submenu() === submenu;
   return (
     <button
-      ref={trigger}
       id={`${id}-trigger`}
       type="button"
       role="menuitem"
@@ -143,7 +145,40 @@ function MenuSubmenu(props: {
         "data-open:bg-accent data-open:text-accent-foreground",
         props.class,
       )}
-      onClick={() => scope?.openSubmenu(submenu, true)}
+      onClick={() => {
+        if (props.select && !props.disabled) {
+          props.select();
+          scope?.close();
+          return;
+        }
+        scope?.openSubmenu(submenu, true);
+      }}
+      ref={(el) => {
+        trigger = el;
+        el.addEventListener(
+          "keydown",
+          (event) => {
+            if (props.disabled) return;
+            const key = (event as KeyboardEvent).key;
+            if (
+              props.select &&
+              (key === "Enter" || key === " ")
+            ) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              props.select();
+              scope?.close();
+              return;
+            }
+            if (key === "ArrowRight") {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              scope?.openSubmenu(submenu, true);
+            }
+          },
+          true,
+        );
+      }}
       onPointerMove={(event) => {
         if (event.pointerType !== "touch" && !props.disabled)
           scope?.openSubmenu(submenu, false);
@@ -172,6 +207,7 @@ function MenuSubmenu(props: {
 
 export type MenuAction = {
   label: string;
+  title?: string;
   id?: string;
   detail?: string;
   file?: string;
@@ -200,6 +236,7 @@ export function MenuActions(props: {
             <MenuItem
               class={cn(props.itemClass, action().class)}
               label={action().label}
+              title={action().title}
               onSelect={action().select}
               disabled={action().disabled}
               kind={
@@ -253,6 +290,7 @@ export function MenuActions(props: {
               icon={action().icon}
               shortcut={action().shortcut}
               disabled={action().disabled}
+              select={action().select}
               class={cn(props.itemClass, action().class)}
             >
               <MenuActions
