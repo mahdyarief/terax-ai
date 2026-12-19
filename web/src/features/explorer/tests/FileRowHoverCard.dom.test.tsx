@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileRowHoverCard } from "../FileRowHoverCard";
 
