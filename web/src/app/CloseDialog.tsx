@@ -108,7 +108,7 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
   };
 }
 
-function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
+export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
   const [optOut, setOptOut] = createSignal(false);
   const id = createUniqueId();
   const description = () => describe(props.plan, props.tabs);
