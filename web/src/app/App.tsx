@@ -527,17 +527,13 @@ export function App(props: {
   const repo = repository.summary;
   // Opened once per space in /app/, even while the panel is hidden (§7.3).
   if (remote) useRemoteScm(() => meta()?.id);
-  // shortcut: /app/ has no home-directory command, so the breadcrumb takes
-  // the user's folder from the space root (/home/<user>, /Users/<user>,
-  // /root); add a scoped home command if a host uses another layout.
   if (remote)
     createEffect(
       () => meta()?.root ?? cwd() ?? null,
-      (path) => {
-        const match = path
-          ?.replaceAll("\\", "/")
-          .match(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/);
-        setHome(match ? match[1] : null);
+      () => {
+        void homeDir().then((value) => {
+          if (value) setHome(value.replaceAll("\\", "/"));
+        }).catch(() => {});
       },
     );
   createEffect(environment, (env) => {
