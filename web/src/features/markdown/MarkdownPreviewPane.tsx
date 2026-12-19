@@ -7,6 +7,7 @@ import { stampHeadingIds } from "@/features/markdown/lib/stampHeadingIds";
 import { OnThisPage } from "./OnThisPage";
 import { parseHeadings, type TocHeading } from "./useMarkdownHeadings";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { MarkdownFindBar } from "./MarkdownFindBar";
 import { type MarkdownViewMode as MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { parseMarkdownForPreview, parseMarkdown } from "./markdownContent";
 import { splitFrontmatter } from "@/features/markdown/lib/frontmatter";
@@ -62,6 +63,9 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
       }
     })(),
   );
+
+  const [finding, setFinding] = createSignal(false);
+  const [revision, setRevision] = createSignal(0);
   const hideOutline = () => {
     setOutlineHidden(true);
     try {
@@ -154,6 +158,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
     body.replaceChildren(rendered.fragment);
     localImages = rendered.localImages;
     stampHeadingIds(body, headings());
+    setRevision((n) => n + 1);
     if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
     return () => controller.abort();
   });
@@ -202,11 +207,22 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         "relative flex h-full w-full flex-col overflow-hidden bg-background",
         !props.visible && "pointer-events-none",
       ]}
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          setFinding(true);
+        }
+      }}
+      tabIndex={-1}
     >
       <MarkdownViewToggle
         mode="rendered"
+        split
         onChange={(mode) => props.onSetView(mode)}
       />
+      <Show when={finding()}>
+        <MarkdownFindBar root={() => body} revision={revision()} onClose={() => setFinding(false)} />
+      </Show>
       <div class="flex min-h-0 flex-1 overflow-hidden">
         <div
           ref={scroll}
