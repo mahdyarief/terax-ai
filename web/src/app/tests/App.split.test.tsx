@@ -21,6 +21,21 @@ vi.mock("@tauri-apps/api/path", () => ({
 vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
   installThemeEditing: vi.fn(),
 }));
+vi.mock("@/app/repositoryViews", async (original) => {
+  const actual = await original<typeof import("@/app/repositoryViews")>();
+  return {
+    ...actual,
+    FileExplorer: (p: any) => (
+      <button
+        type="button"
+        data-testid="mock-open-to-side"
+        onClick={() => p.onOpenFileToSide?.("/work/file.txt")}
+      >
+        Open to the Side
+      </button>
+    ),
+  };
+});
 vi.mock("@/app/windowLifecycle", () => ({
   createWindowLifecycle: () => ({
     close: { pending: () => null, request: vi.fn(), cancel: vi.fn() },
@@ -79,6 +94,18 @@ beforeEach(() => {
       unobserve() {}
     },
   );
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(72);
+  localStorage.clear();
   workspaceSignal = createSignal({ activeId: "a", spaces: [{ id: "a", name: "Project", root: "/work", env: { kind: "local" } }] });
   tabsSignal = createSignal([
     { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
@@ -151,9 +178,21 @@ function divider() {
 
 it("a: open to the side stays split when tab enters state later", async () => {
   render(() => <App registry={{ editor: () => null }} />);
-  const btn = await screen.findByTestId("test-open-to-side");
+  const btn = await screen.findByTestId("mock-open-to-side");
   fireEvent.click(btn);
-  await waitFor(() => expect(ipc.workspaceCommand).toHaveBeenCalled());
+  await waitFor(() => {
+    const calls = (ipc.workspaceCommand as any).mock.calls.map((c: any[]) => c[0]);
+    expect(
+      calls.some(
+        (c: any) =>
+          c?.kind === "openTab" &&
+          c?.spaceId === "a" &&
+          c?.activate === false &&
+          c?.tab?.kind === "editor" &&
+          c?.tab?.path === "/work/file.txt",
+      ),
+    ).toBe(true);
+  });
   flush();
   await new Promise((r) => setTimeout(r, 0));
   flush();
@@ -233,7 +272,7 @@ it("e: divider pointer release cleans up", async () => {
     { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
   ]);
   activeSignal[1](1);
-  render(() => <App registry={{ editor: () => null }} />);
+  const view = render(() => <App registry={{ editor: () => null }} />);
   const tab = await screen.findByRole("tab", { name: "File 1" });
   fireEvent.contextMenu(tab);
   const splitItem = await screen.findByText("Split right");
@@ -241,8 +280,15 @@ it("e: divider pointer release cleans up", async () => {
   await waitFor(() => expect(divider()).not.toBeNull());
   const sep = divider()!;
   fireEvent.pointerDown(sep, { button: 0, clientX: 100 });
-  document.body.style.cursor = "col-resize";
-  fireEvent.pointerUp(window, { button: 0, clientX: 120 });
+  // drag changes cursor
+  expect(document.body.style.cursor).toBe("col-resize");
+  fireEvent.pointerMove(window, { clientX: 140 });
+  expect(document.body.style.cursor).toBe("col-resize");
+  // unmount while still dragging
+  view.unmount();
   flush();
+  expect(document.body.style.cursor).not.toBe("col-resize");
+  // subsequent pointermove has no effect
+  fireEvent.pointerMove(window, { clientX: 200 });
   expect(document.body.style.cursor).not.toBe("col-resize");
 });
