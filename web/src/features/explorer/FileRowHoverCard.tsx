@@ -1,5 +1,5 @@
 import { HoverCard } from "@kobalte/core/hover-card";
-import { Show, type Element } from "solid-js";
+import { type Element, Show } from "solid-js";
 
 const ELLIPSIS = "\u2026";
 
@@ -93,7 +93,10 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
                     props.gitStatusCode as GitStatusCode,
                   )}`}
                 >
-                  <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                  <span
+                    class="size-1.5 rounded-full bg-current"
+                    aria-hidden="true"
+                  />
                   {status()}
                 </span>
               </Show>

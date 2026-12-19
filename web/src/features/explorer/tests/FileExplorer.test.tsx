@@ -649,7 +649,10 @@ it("shows the same context menu order for search results as React", async () => 
 });
 
 it("shows the IPC rejection message, not [object Object], when the explorer fails to open", async () => {
-  ipc.explorerOpen.mockRejectedValueOnce({ code: "forbidden", message: "path outside space root" });
+  ipc.explorerOpen.mockRejectedValueOnce({
+    code: "forbidden",
+    message: "path outside space root",
+  });
   const view = mount();
   expect(await view.findByText("path outside space root")).toBeTruthy();
   expect(view.queryByText("[object Object]")).toBeNull();
