@@ -136,7 +136,6 @@ export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
           Cancel
         </Button>
         <Button
-          variant="destructive"
           onClick={() => void props.onConfirm(eligible() && optOut())}
         >
           {description().action}
