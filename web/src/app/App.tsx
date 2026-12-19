@@ -725,38 +725,6 @@ export function App(props: {
       env: { kind: "ssh", host },
     });
   });
-  function pickFolderAsSpace() {
-    if (remote) {
-      const id = meta()?.id;
-      const start = meta()?.root ?? root();
-      if (!id || !start) return;
-      void import("@/features/web-remote/folderPickerStore")
-        .then((m) => m.pickRemoteFolder(id, start))
-        .then((picked) => {
-          if (picked)
-            act({
-              kind: "createSpace",
-              name: pathBasename(picked, IS_WINDOWS) || "Space",
-              root: picked,
-              env: { kind: "local" },
-            });
-        })
-        .catch(reportError);
-      return;
-    }
-    void import("@/features/web-remote/nativeAdmin")
-      .then((m) => m.workspacePickFolder(root() ?? null))
-      .then((picked) => {
-        if (picked)
-          act({
-            kind: "createSpace",
-            name: pathBasename(picked, IS_WINDOWS) || "Space",
-            root: picked,
-            env: { kind: "local" },
-          });
-      })
-      .catch(reportError);
-  }
 
   function openFolder() {
     if (remote) {

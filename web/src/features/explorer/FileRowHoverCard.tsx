@@ -1,6 +1,4 @@
-import { Show, type JSX } from "solid-js";
-import * as HoverCard from "@kobalte/core/hover-card";
-import { cn } from "@/core/utils";
+import { Show, createSignal, onCleanup } from "solid-js";
 
 const ELLIPSIS = "\u2026";
 
@@ -38,26 +36,48 @@ export type FileRowHoverCardProps = {
   gitStatusCode?: GitStatusCode | null;
   gitignored?: boolean;
   onOpenFile: (path: string) => void;
-  children: JSX.Element;
+  children: any;
 };
 
 const OPEN_DELAY_MS = 350;
 const CLOSE_DELAY_MS = 120;
 
 export function FileRowHoverCard(props: FileRowHoverCardProps) {
+  const [open, setOpen] = createSignal(false);
+  let openTimer: number | undefined;
+  let closeTimer: number | undefined;
+  const clearTimers = () => {
+    if (openTimer) window.clearTimeout(openTimer);
+    if (closeTimer) window.clearTimeout(closeTimer);
+  };
+  onCleanup(clearTimers);
+  const scheduleOpen = () => {
+    if (closeTimer) window.clearTimeout(closeTimer);
+    openTimer = window.setTimeout(() => setOpen(true), OPEN_DELAY_MS);
+  };
+  const scheduleClose = () => {
+    if (openTimer) window.clearTimeout(openTimer);
+    closeTimer = window.setTimeout(() => setOpen(false), CLOSE_DELAY_MS);
+  };
   const status = () => gitStatusLabel(props.gitStatusCode ?? null);
 
   return (
-    <HoverCard.Root openDelay={OPEN_DELAY_MS} closeDelay={CLOSE_DELAY_MS}>
-      <HoverCard.Trigger asChild>{props.children}</HoverCard.Trigger>
-      <HoverCard.Portal>
-        <HoverCard.Content
-          class="w-72 max-w-[min(18rem,80vw)] rounded-lg p-2.5 text-sm shadow-md"
-          side="right"
-          sideOffset={8}
+    <span
+      class="relative inline-block w-full"
+      onPointerEnter={scheduleOpen}
+      onPointerLeave={scheduleClose}
+    >
+      {props.children}
+      <Show when={open()}>
+        <span
+          class="absolute left-full top-0 z-50 ml-2 w-72 max-w-[min(18rem,80vw)] rounded-lg border border-border bg-popover p-2.5 text-sm shadow-md"
+          onPointerEnter={() => {
+            if (closeTimer) window.clearTimeout(closeTimer);
+          }}
+          onPointerLeave={scheduleClose}
         >
-          <div class="flex min-w-0 flex-col gap-1">
-            <span class="truncate text-[13px] font-medium text-foreground">
+          <span class="flex min-w-0 flex-col gap-1">
+            <span class="truncate text-[13px] font-medium text-popover-foreground">
               {props.name}
             </span>
             <span
@@ -66,7 +86,7 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
             >
               {truncateMiddle(props.path, 44)}
             </span>
-            <div class="flex items-center gap-2 pt-0.5 text-[11px]">
+            <span class="flex items-center gap-2 pt-0.5 text-[11px]">
               <Show when={status() && props.gitStatusCode}>
                 <span class="inline-flex items-center gap-1">
                   <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
@@ -79,14 +99,14 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
               <button
                 type="button"
                 onClick={() => props.onOpenFile(props.path)}
-                class="ml-auto shrink-0 rounded-sm border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-accent"
+                class="ml-auto shrink-0 rounded-sm border border-border px-2 py-0.5 text-[11px] text-popover-foreground hover:bg-accent"
               >
                 Open
               </button>
-            </div>
-          </div>
-        </HoverCard.Content>
-      </HoverCard.Portal>
-    </HoverCard.Root>
+            </span>
+          </span>
+        </span>
+      </Show>
+    </span>
   );
 }
