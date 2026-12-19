@@ -1288,7 +1288,9 @@ impl SolidAccess {
             .workspace_service()
             .remote_space_meta(space_id)?
             .ok_or_else(|| AccessError::not_found("No such space."))?;
-                let workspace_arg = args.get("workspace");
+        // `null`/absent workspace inherits the space env. An explicit
+        // workspace must match the space env (including SSH host).
+        let workspace_arg = args.get("workspace");
         let is_null_or_absent =
             workspace_arg.is_none() || workspace_arg == Some(&serde_json::Value::Null);
         let workspace: Option<WorkspaceEnv> = if is_null_or_absent {

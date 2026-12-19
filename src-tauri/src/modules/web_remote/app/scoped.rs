@@ -256,29 +256,6 @@ pub fn confine_workspace(
     Ok(path.to_string())
 }
 
-/// Alias names kept for callers/tests that use a different spelling.
-pub fn confine_with_workspace(
-    workspace: &dyn WorkspaceTrait,
-    root_canonical: &Path,
-    path: &str,
-) -> Result<String, AccessError> {
-    confine_workspace(workspace, root_canonical, path)
-}
-pub fn confine_via_workspace(
-    workspace: &dyn WorkspaceTrait,
-    root_canonical: &Path,
-    path: &str,
-) -> Result<String, AccessError> {
-    confine_workspace(workspace, root_canonical, path)
-}
-pub fn confine_remote(
-    workspace: &dyn WorkspaceTrait,
-    root_canonical: &Path,
-    path: &str,
-) -> Result<String, AccessError> {
-    confine_workspace(workspace, root_canonical, path)
-}
-
 /// Resolve the workspace a remote Explorer call should use for a space.
 /// `None` or null means "inherit the space env"; an explicit value must
 /// match the space env (including SSH host).
@@ -291,20 +268,6 @@ pub fn space_workspace(
         Some(ws) if ws == *space_env => Ok(ws),
         Some(_) => Err(AccessError::denied("workspace does not match space")),
     }
-}
-
-/// Alias names kept for callers/tests that use a different spelling.
-pub fn workspace_for_space(
-    workspace: Option<WorkspaceEnv>,
-    space_env: &WorkspaceEnv,
-) -> Result<WorkspaceEnv, AccessError> {
-    space_workspace(workspace, space_env)
-}
-pub fn resolve_space_workspace(
-    workspace: Option<WorkspaceEnv>,
-    space_env: &WorkspaceEnv,
-) -> Result<WorkspaceEnv, AccessError> {
-    space_workspace(workspace, space_env)
 }
 
 /// Confines `path` under `root`: absolute paths only, `..` components
@@ -529,6 +492,16 @@ mod tests {
         assert!(confine_workspace(&ws, root_path, &format!("{}/../outside.txt", root.display())).is_err());
         // not absolute rejected
         assert!(confine_workspace(&ws, root_path, "relative.txt").is_err());
+        // an unreachable server is refused, even for a path inside the root
+        let offline = terax_workspace_core::unavailable::Unavailable::new(WorkspaceEnv::Local, "offline");
+        assert!(confine_workspace(&offline, root_path, &file.to_string_lossy()).is_err());
+        // a root opened through a symlink is accepted
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            assert!(confine_workspace(&ws, root_path, &alias.join("file.txt").to_string_lossy()).is_ok());
+        }
     }
 
     #[test]
