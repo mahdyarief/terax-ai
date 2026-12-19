@@ -91,6 +91,7 @@ import {
 import { dyPrefs } from "@/core/dyPrefs";
 import { useCoarsePointer, useNarrowViewport } from "@/core/useNarrowViewport";
 import { usePresence } from "@/lib/usePresence";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import {
   remoteScmSummarySignal,
   useRemoteScm,
@@ -1759,7 +1760,7 @@ export function App(props: {
           </div>
         )}
       </Show>
-      <Show when={remote}>
+      <Show when={isRemoteRuntime()}>
         <Loading>
           <BrowserFolderPicker />
         </Loading>
