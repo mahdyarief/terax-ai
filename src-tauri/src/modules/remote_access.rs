@@ -1288,30 +1288,34 @@ impl SolidAccess {
             .workspace_service()
             .remote_space_meta(space_id)?
             .ok_or_else(|| AccessError::not_found("No such space."))?;
-        // Authorized local/wsl/ssh all allowed; `null`/absent workspace means local only.
+                // `null`/absent workspace inherits the space env. An explicit
+        // workspace must match the space env (including SSH host).
         let workspace_arg = args.get("workspace");
-        let is_null_or_absent = workspace_arg.is_none() || workspace_arg == Some(&serde_json::Value::Null);
+        let is_null_or_absent =
+            workspace_arg.is_none() || workspace_arg == Some(&serde_json::Value::Null);
         let workspace: Option<WorkspaceEnv> = if is_null_or_absent {
-            if !matches!(meta.env, WorkspaceEnv::Local) {
-                // remote env with null workspace: inherit space env below
-                None
-            } else { None }
+            None
         } else {
-            Some(serde_json::from_value(workspace_arg.unwrap().clone())
-                .map_err(|_| AccessError::invalid_request("invalid workspace"))?)
+            Some(
+                serde_json::from_value(workspace_arg.unwrap().clone())
+                    .map_err(|_| AccessError::invalid_request("invalid workspace"))?,
+            )
         };
-        let effective_env: WorkspaceEnv = workspace.clone().unwrap_or_else(|| meta.env.clone());
-        if effective_env.is_ssh() && !matches!(meta.env, WorkspaceEnv::Ssh{..}) {
-            return Err(AccessError::denied("SSH explorer requires an SSH space"));
+        if let Some(ref ws) = workspace {
+            if ws != &meta.env {
+                return Err(AccessError::denied("workspace does not match space"));
+            }
         }
-        let _ = &workspace;
+        let effective_env: WorkspaceEnv = meta.env.clone();
         let anchor = meta.root.clone().unwrap_or_else(|| root.to_string());
         let canonical_root = if meta.env.is_local() {
             let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
             trusted_root(&registry, &anchor)?
         } else {
-            std::fs::canonicalize(&anchor)
-                .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?
+            let canon = super::workspace::backend_for(&meta.env)
+                .canonicalize(&anchor)
+                .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?;
+            std::path::PathBuf::from(canon)
         };
         let confined = scoped::confine(&anchor, &canonical_root, root)?;
         let prefs = Self::explorer_prefs(args)?;
@@ -1333,7 +1337,7 @@ impl SolidAccess {
             webview,
             space_id.to_string(),
             confined,
-            workspace,
+            Some(effective_env.clone()),
             prefs,
             token.to_string(),
         )
@@ -1408,8 +1412,15 @@ impl SolidAccess {
             .remote_space_meta(&rec.space_id)?
             .ok_or_else(|| AccessError::not_found("No such space."))?;
         let anchor = meta.root.clone().unwrap_or_else(|| rec.display.clone());
-        let canonical_root = std::fs::canonicalize(&anchor)
-            .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?;
+        let canonical_root = if meta.env.is_local() {
+            std::fs::canonicalize(&anchor)
+                .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?
+        } else {
+            let canon = super::workspace::backend_for(&meta.env)
+                .canonicalize(&anchor)
+                .map_err(|_| AccessError::invalid_request("explorer root unavailable"))?;
+            std::path::PathBuf::from(canon)
+        };
         if canonical_root != rec.canonical {
             return Err(AccessError::invalid_request("explorer root changed"));
         }
