@@ -1876,6 +1876,7 @@ export function App(props: {
           explorerFolder={remote ? (meta()?.root ?? null) : (root() ?? null)}
           filePath={filePath(active())}
           diagnostics={paneRuntime.editor()?.diagnostics?.()}
+          onOpenProblems={() => sidebar.openView("problems")}
           lspStatus={
             <Show when={active()?.kind === "editor"}>
               <Loading>

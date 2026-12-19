@@ -2,6 +2,7 @@ import type { ScmSummary_Serialize, WorkspaceEnv } from "@/core/commands";
 import { IS_WINDOWS } from "@/core/platform";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
 import { DevServersPill } from "@/features/statusbar/DevServersPill";
+import { DiagnosticsBadge } from "@/features/statusbar/DiagnosticsBadge";
 import { GitBranchPill } from "@/features/statusbar/GitBranchPill";
 import { ResourceUsagePill } from "@/features/statusbar/ResourceUsagePill";
 import {
@@ -51,6 +52,7 @@ export function StatusBar(props: {
   sshStatus?: SshStatus | null;
   onOpenDevUrl?(url: string): void;
   onError?(error: unknown): void;
+  onOpenProblems?(): void;
   /** /app/ on a phone: name chip, CPU, branch only (§8.2). */
   compact?: boolean;
   /** /app/: branch label only, no branch popover (§7.3). */
@@ -108,7 +110,9 @@ export function StatusBar(props: {
         <SshStatusPill status={props.sshStatus} onError={props.onError} />
         {props.lspStatus}
         <Show when={props.diagnostics}>
-          {(counts) => <DiagnosticsBadge counts={counts()} />}
+          {(counts) => (
+            <DiagnosticsBadge counts={counts()} onOpen={props.onOpenProblems} />
+          )}
         </Show>
         <Show when={props.privateActive}>
           <Loading>
@@ -151,25 +155,3 @@ export function StatusBar(props: {
   );
 }
 
-function DiagnosticsBadge(props: { counts: Diagnostics }) {
-  return (
-    <Show when={props.counts.errors || props.counts.warnings}>
-      <span class="terax-pill-in flex shrink-0 cursor-default items-center gap-2 text-[10.5px] font-medium tabular-nums">
-        <Show when={props.counts.errors > 0}>
-          <span class="flex items-center gap-0.5 text-destructive">
-            <Icon icon={CancelCircleIcon} size={11} strokeWidth={2} />
-            {props.counts.errors}
-            <span class="sr-only"> errors</span>
-          </span>
-        </Show>
-        <Show when={props.counts.warnings > 0}>
-          <span class="flex items-center gap-0.5 text-amber-700 dark:text-amber-400">
-            <Icon icon={Alert02Icon} size={11} strokeWidth={2} />
-            {props.counts.warnings}
-            <span class="sr-only"> warnings</span>
-          </span>
-        </Show>
-      </span>
-    </Show>
-  );
-}
