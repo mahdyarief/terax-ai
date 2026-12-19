@@ -19,6 +19,20 @@ vi.mock("@/features/markdown", () => ({
       </button>
     </div>
   ),
+  renderMarkdown: () => ({ fragment: document.createDocumentFragment(), localImages: [] }),
+  LiveMarkdownPreview: () => <div data-testid="live-preview" />,
+}));
+vi.mock("@/features/editor/CodeEditor", () => ({
+  CodeEditor: () => <div data-testid="code-editor" />,
+  SYNTAX_MAX_BYTES: 999999,
+}));
+vi.mock("@/features/lsp", () => ({ createEditorLsp: () => ({}) }));
+vi.mock("@/features/editor/editorPreferences", () => ({
+  useEditorPreferences: () => ({ editor: () => ({}) }),
+}));
+vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
+vi.mock("@/features/markdown/MarkdownSourcePreview", () => ({
+  LiveMarkdownPreview: () => <div data-testid="live-preview" />,
 }));
 
 beforeEach(() => {
@@ -59,7 +73,7 @@ it("clicking Split from rendered view opens Split and Raw opens Raw", async () =
       tabId: 42,
       rendered: false,
     });
-    // split intent remains only when split was requested (raw doesn't clear it, but it also doesn't set it)
+    expect(pendingSplitTabs.has(42)).toBe(false);
   } finally {
     dispose();
     open.mockRestore();
@@ -96,4 +110,39 @@ it("clears pendingSplitTabs when server command fails", async () => {
     dispose();
     open.mockRestore();
   }
+});
+
+it("TextFilePane shows split mode when pendingSplitTabs is set and Raw clears it", async () => {
+  const { TextFilePane } = await import("@/features/editor/TextFilePane");
+  pendingSplitTabs.add(55);
+  const view = render(() => (
+    <TextFilePane
+      tab={{ id: 55, path: "/work/README.md" } as any}
+      visible={true}
+      workspace={null}
+      surface={"main" as any}
+      text={{ kind: "text", content: "# hi", path: "/work/README.md", size: 4, truncated: false } as any}
+      dirty={false}
+      conflict={null}
+      document={() => undefined as any}
+      bindTextRuntime={() => () => {}}
+      onDirtyChange={() => {}}
+      runtime={{} as any}
+      onSaved={() => {}}
+      onReload={() => {}}
+      onOpen={() => {}}
+      onConflict={() => {}}
+    />
+  ));
+  // Split mode renders editor + preview side by side.
+  await view.findByTestId("code-editor");
+  expect(view.getByTestId("live-preview")).toBeTruthy();
+  // Mount consumed the pending split intent.
+  expect(pendingSplitTabs.has(55)).toBe(false);
+
+  // Clicking Raw clears pendingSplitTabs.
+  pendingSplitTabs.add(55);
+  const raw = view.getByRole("button", { name: "Raw" });
+  fireEvent.click(raw);
+  expect(pendingSplitTabs.has(55)).toBe(false);
 });

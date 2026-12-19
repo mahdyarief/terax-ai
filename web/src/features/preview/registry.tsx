@@ -72,6 +72,7 @@ export function previewRegistry(options: {
           visible={props.visible}
           onSetView={(mode) => {
             if (mode === "split") pendingSplitTabs.add(props.tab.id);
+            else pendingSplitTabs.delete(props.tab.id);
             return void commands
               .workspaceCommand({
                 kind: "setMarkdownView",
