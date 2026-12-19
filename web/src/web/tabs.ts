@@ -415,6 +415,11 @@ export function createRemoteTabActions(
             current = retryError;
           }
         }
+        const code =
+          typeof current === "object" && current !== null
+            ? (current as { code?: unknown }).code
+            : null;
+        if (code === "confirmation_required") throw current;
         if (propagate) throw current;
         reportError(current);
         return null;
