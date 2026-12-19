@@ -49,6 +49,8 @@ export type FileRowHoverCardProps = {
   gitStatusCode?: GitStatusCode | null;
   gitignored?: boolean;
   onOpenFile: (path: string) => void;
+  /** Test-only: force mount the hover card content. */
+  forceMount?: boolean;
   /**
    * Render prop receiving the trigger props so the row button itself becomes
    * the trigger (no wrapper element, matching React's `asChild`).
@@ -69,6 +71,7 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
       overflowPadding={8}
       openDelay={OPEN_DELAY_MS}
       closeDelay={CLOSE_DELAY_MS}
+      forceMount={props.forceMount}
     >
       <HoverCard.Trigger as={props.children as (p: any) => Element} />
       <HoverCard.Portal>

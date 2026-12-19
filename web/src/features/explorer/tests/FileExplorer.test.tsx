@@ -612,6 +612,42 @@ it("requires a fresh Space press to confirm trash", async () => {
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
 });
 
+it("shows the same context menu order for search results as React", async () => {
+  const view = mount();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  ipc.fsSearch.mockResolvedValue({
+    hits: [
+      {
+        path: file,
+        rel: "index.ts",
+        name: "index.ts",
+        is_dir: false,
+        score: 1,
+      },
+    ],
+    cancelled: false,
+    truncated: false,
+  });
+  fireEvent.click(view.getByRole("button", { name: "Search files" }));
+  flush();
+  const input = view.getByRole("textbox", { name: "Search files" });
+  fireEvent.input(input, { target: { value: "index" } });
+  flush();
+  await waitFor(() => expect(ipc.fsSearch).toHaveBeenCalled());
+  const hit = await view.findByTitle(file);
+  fireEvent.contextMenu(hit);
+  flush();
+  const items = screen
+    .getAllByRole("menuitem")
+    .map((el) => el.textContent?.trim());
+  expect(items).toEqual([
+    "Open",
+    "Reveal in File Manager",
+    "Copy Path",
+    "Attach to Agent",
+  ]);
+});
+
 it("shows the IPC rejection message, not [object Object], when the explorer fails to open", async () => {
   ipc.explorerOpen.mockRejectedValueOnce({ code: "forbidden", message: "path outside space root" });
   const view = mount();

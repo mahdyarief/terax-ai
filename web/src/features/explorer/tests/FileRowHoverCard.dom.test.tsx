@@ -1,5 +1,6 @@
-import { cleanup, render, screen } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileRowHoverCard } from "../FileRowHoverCard";
 
 describe("FileRowHoverCard DOM", () => {
@@ -28,5 +29,45 @@ describe("FileRowHoverCard DOM", () => {
       if (style && style.display === "contents") hasContents = true;
     });
     expect(hasContents).toBe(false);
+  });
+
+  it("renders an Open button that calls onOpenFile with the path", async () => {
+    const onOpen = vi.fn();
+    render(() => (
+      <FileRowHoverCard
+        path="/workspace/src/main.ts"
+        name="main.ts"
+        onOpenFile={onOpen}
+        forceMount
+      >
+        {(triggerProps: any) => (
+          <button type="button" data-testid="row-btn" {...triggerProps}>
+            main.ts
+          </button>
+        )}
+      </FileRowHoverCard>
+    ));
+    const openBtn = screen.getByRole("button", { name: "Open" });
+    fireEvent.click(openBtn);
+    expect(onOpen).toHaveBeenCalledWith("/workspace/src/main.ts");
+  });
+
+  it("shows the git status label for a modified file", async () => {
+    render(() => (
+      <FileRowHoverCard
+        path="/workspace/src/main.ts"
+        name="main.ts"
+        gitStatusCode="M"
+        onOpenFile={() => {}}
+        forceMount
+      >
+        {(triggerProps: any) => (
+          <button type="button" data-testid="row-btn" {...triggerProps}>
+            main.ts
+          </button>
+        )}
+      </FileRowHoverCard>
+    ));
+    expect(screen.getByText("Modified")).toBeTruthy();
   });
 });
