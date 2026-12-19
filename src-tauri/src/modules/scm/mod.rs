@@ -718,6 +718,12 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
                             Change::Entities(entities),
                         ))),
                 );
+                if changed {
+                    stream.touch_remote_topic(&repo.topics.summary_topic);
+                }
+                if files_changed {
+                    stream.touch_remote_topic(&repo.topics.files_topic);
+                }
                 let decorations_pending = std::mem::take(&mut live.decorations_pending);
                 !live.decorations.is_empty() && (files_changed || decorations_pending)
             }
@@ -726,6 +732,7 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
                 if live.model.summary.as_ref() != Some(&summary) {
                     live.model.summary = Some(summary);
                     publish_summary(&stream, &repo.topics, &live.model);
+                    stream.touch_remote_topic(&repo.topics.summary_topic);
                 }
                 false
             }

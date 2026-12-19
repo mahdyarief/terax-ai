@@ -45,33 +45,32 @@ async function openPicker() {
   return { view, promise };
 }
 
-it("navigates into a folder, keeps Up enabled below the root, and resolves the path", async () => {
+it("navigates into a folder, shows .. below root, and resolves the path", async () => {
   const { view, promise } = await openPicker();
   expect(api.fsListDirsScoped).toHaveBeenCalledWith("s1", undefined);
   await view.findByRole("button", { name: "src" });
-  const up = view.getByRole("button", { name: "Up" }) as HTMLButtonElement;
-  expect(up.disabled).toBe(true);
+  expect(view.queryByRole("button", { name: "Parent folder" })).toBeNull();
+  expect(view.getByText("Open Folder")).toBeTruthy();
+  expect(view.getByText(/Choose a folder inside your spaces/)).toBeTruthy();
 
   api.fsListDirsScoped.mockResolvedValueOnce(nested);
   fireEvent.click(await view.findByRole("button", { name: "src" }));
   flush();
   expect(api.fsListDirsScoped).toHaveBeenLastCalledWith("s1", "/space/root/src");
-  await vi.waitFor(() =>
-    expect((view.getByRole("button", { name: "Up" }) as HTMLButtonElement).disabled).toBe(false),
-  );
+  await view.findByRole("button", { name: "Parent folder" });
 
-  fireEvent.click(view.getByRole("button", { name: "Use this folder" }));
+  fireEvent.click(view.getByRole("button", { name: "Open" }));
   flush();
   await expect(promise).resolves.toBe("/space/root/src");
   expect(folderPickerRequest()).toBeNull();
   expect(view.queryByRole("dialog")).toBeNull();
 });
 
-it("Up stays disabled at the root and Cancel resolves null", async () => {
+it(".. is hidden at the root and Cancel resolves null", async () => {
   const { view, promise } = await openPicker();
   await view.findByRole("button", { name: "src" });
-  expect((view.getByRole("button", { name: "Up" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(view.getByRole("button", { name: "Cancel folder picker" }));
+  expect(view.queryByRole("button", { name: "Parent folder" })).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
   flush();
   await expect(promise).resolves.toBeNull();
 });
@@ -90,6 +89,19 @@ it("surfaces a listing error", async () => {
   const view = render(() => <BrowserFolderPicker />);
   flush();
   expect((await view.findByRole("alert")).textContent).toContain("outside the space");
+});
+
+it("typed path can be navigated with Go", async () => {
+  const { view } = await openPicker();
+  await view.findByRole("button", { name: "src" });
+  api.fsListDirsScoped.mockResolvedValueOnce(nested);
+  const input = view.getByRole("textbox", { name: "Folder path" }) as HTMLInputElement;
+  fireEvent.input(input, { target: { value: "/space/root/src" } });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Go" }));
+  flush();
+  expect(api.fsListDirsScoped).toHaveBeenLastCalledWith("s1", "/space/root/src");
+  await view.findByRole("button", { name: "Parent folder" });
 });
 
 it("the native picker calls workspace_pick_folder with the default path", async () => {

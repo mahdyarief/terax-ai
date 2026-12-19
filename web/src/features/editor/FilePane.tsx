@@ -9,6 +9,8 @@ import {
 } from "@/features/editor/document";
 import { saveFailure } from "@/features/editor/lib/saveFailure";
 import { FileMedia } from "@/features/editor/FileMedia";
+import { DocxPreview } from "@/features/editor/DocxPreview";
+import { SpreadsheetPreview } from "@/features/editor/SpreadsheetPreview";
 import { CsvHeadPreview } from "@/features/editor/CsvHeadPreview";
 import { TextHeadPreview } from "@/features/editor/TextHeadPreview";
 import { isDelimitedPath } from "@/features/editor/lib/csvPreview";
@@ -211,14 +213,32 @@ export function FilePane(props: FilePaneProps) {
         </div>
       </Match>
       <Match when={media()} keyed>
-        {(asset) => (
-          <FileMedia
-            kind={asset.kind}
-            path={asset.path}
-            workspace={props.workspace ?? null}
-            active={props.visible}
-          />
-        )}
+        {(asset) =>
+          asset.kind === "docx" ? (
+            <DocxPreview
+              path={asset.path}
+              size={
+                (state() as Extract<DocumentState, { kind: "binary" | "toolarge" }>).size
+              }
+              workspace={props.workspace ?? null}
+            />
+          ) : asset.kind === "xlsx" ? (
+            <SpreadsheetPreview
+              path={asset.path}
+              size={
+                (state() as Extract<DocumentState, { kind: "binary" | "toolarge" }>).size
+              }
+              workspace={props.workspace ?? null}
+            />
+          ) : (
+            <FileMedia
+              kind={asset.kind}
+              path={asset.path}
+              workspace={props.workspace ?? null}
+              active={props.visible}
+            />
+          )
+        }
       </Match>
       <Match when={true}>
         {() => {

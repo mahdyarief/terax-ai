@@ -350,6 +350,8 @@ it("releases the asset grant if a watched file becomes text", async () => {
   expect(editorCommands.fsReadEditorFile).toHaveBeenCalledOnce();
 
   native.events.get("fs:changed")?.({ payload: { paths: [path] } });
+  const rawButton = await view.findByRole("button", { name: "Raw" });
+  fireEvent.click(rawButton);
   expect(
     await view.findByRole("textbox", { name: "File editor" }),
   ).toBeTruthy();
@@ -435,6 +437,8 @@ it("dispatches a queued line jump once a watched asset becomes a text editor", a
   expect(dispatch).not.toHaveBeenCalled();
 
   native.events.get("fs:changed")?.({ payload: { paths: [path] } });
+  const rawButton = await view.findByRole("button", { name: "Raw" });
+  fireEvent.click(rawButton);
   expect(
     await view.findByRole("textbox", { name: "File editor" }),
   ).toBeTruthy();

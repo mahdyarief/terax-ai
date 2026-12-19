@@ -8,19 +8,22 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 export function BrowserFolderPicker() {
   const [listing, setListing] = createSignal<ScopedDirListing | null>(null);
   const [error, setError] = createSignal<string | null>(null);
-  const [path, setPath] = createSignal<string | undefined>(undefined);
+  const [path, setPath] = createSignal<string>("");
 
   const load = (spaceId: string, target?: string) => {
     setError(null);
     setListing(null);
     void fsListDirsScoped(spaceId, target).then(
-      (result) => setListing(result),
+      (result) => {
+        setListing(result);
+        setPath(result.path);
+      },
       (err) => setError(errorMessage(err)),
     );
   };
 
   createEffect(folderPickerRequest, (req) => {
-    setPath(req?.start);
+    setPath(req?.start ?? "");
     if (req) load(req.spaceId, req.start);
     else setListing(null);
   });
@@ -48,31 +51,38 @@ export function BrowserFolderPicker() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Choose a folder inside your spaces"
+            aria-label="Open Folder"
             class="flex h-full max-h-none w-full flex-col overflow-hidden rounded-none border border-border bg-card shadow-lg sm:h-auto sm:max-h-[85vh] sm:max-w-lg sm:rounded-lg"
           >
             <header class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-              <span class="min-w-0 flex-1 truncate text-sm font-medium">Choose a folder inside your spaces</span>
-              <button type="button" aria-label="Cancel folder picker" onClick={() => settleFolderPicker(null)} class="min-h-11 shrink-0 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:min-h-0">Cancel</button>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm font-medium">Open Folder</div>
+                <p class="mt-0.5 text-[11px] text-muted-foreground">
+                  Choose a folder inside your spaces. You can type a path and press Go.
+                </p>
+              </div>
+
             </header>
             <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px]">
-              <button
-                type="button"
-                disabled={!listing() || listing()!.parent === null}
-                onClick={() => {
-                  const l = listing();
-                  if (l?.parent) {
-                    setPath(l.parent);
-                    load(req().spaceId, l.parent);
+              <input
+                aria-label="Folder path"
+                value={path()}
+                onInput={(e) => setPath(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    load(req().spaceId, path().trim() || undefined);
                   }
                 }}
+                class="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                onClick={() => load(req().spaceId, path().trim() || undefined)}
                 class="min-h-11 shrink-0 rounded border border-border px-2 disabled:opacity-40 sm:min-h-0"
               >
-                Up
+                Go
               </button>
-              <span class="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={listing()?.path ?? path()}>
-                {listing()?.path ?? path() ?? "…"}
-              </span>
             </div>
             <div class="min-h-0 flex-1 overflow-auto py-1">
               <Show when={error()}>
@@ -88,6 +98,22 @@ export function BrowserFolderPicker() {
               <Show when={listing()}>
                 {(l) => (
                   <>
+                    <Show when={l().parent !== null}>
+                      <button
+                        type="button"
+                        aria-label="Parent folder"
+                        onClick={() => {
+                          const parent = l().parent;
+                          if (parent) {
+                            setPath(parent);
+                            load(req().spaceId, parent);
+                          }
+                        }}
+                        class="flex min-h-11 w-full cursor-pointer items-center truncate px-3 text-left text-xs hover:bg-accent sm:min-h-0 sm:py-1.5"
+                      >
+                        ..
+                      </button>
+                    </Show>
                     <Show when={l().dirs.length === 0}>
                       <p class="p-4 text-xs text-muted-foreground">No folders here</p>
                     </Show>
@@ -117,6 +143,13 @@ export function BrowserFolderPicker() {
             <footer class="flex shrink-0 justify-end gap-2 border-t border-border px-3 py-2">
               <button
                 type="button"
+                onClick={() => settleFolderPicker(null)}
+                class="min-h-11 rounded-md border border-border px-3 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground sm:min-h-0 sm:py-1.5"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
                 disabled={!listing()}
                 onClick={() => {
                   const l = listing();
@@ -124,7 +157,7 @@ export function BrowserFolderPicker() {
                 }}
                 class="min-h-11 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-40 sm:min-h-0 sm:py-1.5"
               >
-                Use this folder
+                Open
               </button>
             </footer>
           </div>
