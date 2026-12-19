@@ -139,21 +139,21 @@ export function ResizablePanelGroup(props: GroupProps) {
     }
   }
 
-  function limits(panel: Panel): Limits {
+  function limits(panel: Panel, basis = pixels): Limits {
     const min = Math.min(
       100,
-      Math.max(0, percentage(panel.props.minSize ?? "0%", pixels)),
+      Math.max(0, percentage(panel.props.minSize ?? "0%", basis)),
     );
     return {
       min,
       max: Math.min(
         100,
-        Math.max(min, percentage(panel.props.maxSize ?? "100%", pixels)),
+        Math.max(min, percentage(panel.props.maxSize ?? "100%", basis)),
       ),
       collapsed: panel.props.collapsible
         ? Math.min(
             min,
-            Math.max(0, percentage(panel.props.collapsedSize ?? 0, pixels)),
+            Math.max(0, percentage(panel.props.collapsedSize ?? 0, basis)),
           )
         : undefined,
     };
@@ -222,7 +222,7 @@ export function ResizablePanelGroup(props: GroupProps) {
   }
 
   function normalizeLayout(sizes: readonly number[]) {
-    return normalize(sizes, ordered.map(limits));
+    return normalize(sizes, ordered.map((panel) => limits(panel)));
   }
 
   function measure(
@@ -231,8 +231,9 @@ export function ResizablePanelGroup(props: GroupProps) {
   ) {
     const vertical = nextOrientation === "vertical";
     const axis = vertical ? "offsetHeight" : "offsetWidth";
+    const groupSize = vertical ? element.clientHeight : element.clientWidth;
     const available =
-      (vertical ? element.clientHeight : element.clientWidth) -
+      groupSize -
       Array.from(element.children).reduce(
         (total, child) =>
           total +
@@ -281,20 +282,51 @@ export function ResizablePanelGroup(props: GroupProps) {
       topologyKey = JSON.stringify(orderedIds);
       setPanels(next);
     }
-    const previousLimits = ordered.map(limits);
+    const previousLimits = ordered.map((panel) => limits(panel, available));
     measuredOrientation = nextOrientation;
+    const isInitial = (layoutChanged || topologyChanged) && !!declaredLayout;
+    const isTopology = topologyChanged && !isInitial;
     pixels = available;
-    const measured =
-      (layoutChanged || topologyChanged) && declaredLayout
-        ? defaults(declaredLayout)
-        : topologyChanged
-          ? (recentLayouts.get(topologyKey) ?? defaults(declaredLayout))
-          : current.map((size, index) =>
-              size === previousLimits[index].collapsed
-                ? (limits(ordered[index]).collapsed ?? size)
-                : size,
-            );
-    report(normalizeLayout(measured), false, true);
+    let sourceMeasured: readonly number[];
+    if (isInitial) {
+      // First normalization uses the group width including separator lines.
+      pixels = groupSize;
+      sourceMeasured = defaults(declaredLayout);
+      sourceMeasured = normalize(
+        sourceMeasured,
+        ordered.map((panel) => limits(panel, groupSize)),
+      );
+      pixels = available;
+      sourceMeasured = sourceMeasured.map((size, index) =>
+        size === limits(ordered[index], groupSize).collapsed
+          ? (limits(ordered[index], available).collapsed ?? size)
+          : size,
+      );
+    } else if (isTopology) {
+      pixels = groupSize;
+      sourceMeasured = recentLayouts.get(topologyKey) ?? defaults(declaredLayout);
+      sourceMeasured = normalize(
+        sourceMeasured,
+        ordered.map((panel) => limits(panel, groupSize)),
+      );
+      pixels = available;
+      sourceMeasured = sourceMeasured.map((size, index) =>
+        size === limits(ordered[index], groupSize).collapsed
+          ? (limits(ordered[index], available).collapsed ?? size)
+          : size,
+      );
+    } else {
+      sourceMeasured = current.map((size, index) =>
+        size === previousLimits[index].collapsed
+          ? (limits(ordered[index], available).collapsed ?? size)
+          : size,
+      );
+    }
+    report(
+      normalize(sourceMeasured, ordered.map((panel) => limits(panel, available))),
+      false,
+      true,
+    );
   }
 
   createEffect(
@@ -332,7 +364,7 @@ export function ResizablePanelGroup(props: GroupProps) {
       const start = current[index];
       const next = transfer(
         current,
-        ordered.map(limits),
+        ordered.map((panel) => limits(panel)),
         [index],
         other,
         target - start,
@@ -382,7 +414,7 @@ export function ResizablePanelGroup(props: GroupProps) {
     dividerDelta(split: number, delta: number, original?: readonly number[]) {
       if (split <= 0 || split >= ordered.length || original !== originalDrag)
         return;
-      const constraints = ordered.map(limits);
+      const constraints = ordered.map((panel) => limits(panel));
       const next = resizeDivider(
         original ?? current,
         constraints,
