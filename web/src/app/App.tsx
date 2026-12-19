@@ -1301,10 +1301,6 @@ export function App(props: {
                   openFile(path);
                   setDrawer(false);
                 }}
-                onOpenFileToSide={(path) => {
-                  openFile(path);
-                  setDrawer(false);
-                }}
                 onPickFolder={
                   !remote
                     ? pickFolderAsSpace

@@ -74,7 +74,6 @@ type Props = {
   preferences: Preferences;
   activeFilePath?: string | null;
   onOpenFile(path: string, pin?: boolean): void;
-  onOpenFileToSide?(path: string): void;
   onRevealInTerminal?(path: string): void;
   onOpenInSourceControl?(path: string): void;
   onOpenGitHistory?(path: string): void;
