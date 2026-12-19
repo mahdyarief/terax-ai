@@ -389,6 +389,32 @@ html *::-webkit-scrollbar {
   display: none;
 }
 
+/* Opt-in visible scrollbars (port of React globals.css). */
+.terax-visible-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent)
+    transparent;
+}
+.terax-visible-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  display: block;
+}
+.terax-visible-scrollbar::-webkit-scrollbar-track,
+.terax-visible-scrollbar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.terax-visible-scrollbar::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 20%, transparent);
+  background-clip: padding-box;
+}
+.terax-visible-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--foreground) 34%, transparent);
+  background-clip: padding-box;
+}
+
 .terax-code-editor .cm-scroller {
   margin-right: -4px;
   scrollbar-width: thin !important;

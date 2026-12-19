@@ -1346,7 +1346,7 @@ function Explorer(props: Props & { scope: Scope }) {
         aria-activedescendant={anchor() ? rowId(anchor() ?? "") : undefined}
         data-explorer-drop=""
         class={[
-          "min-h-0 min-w-0 flex-1 overflow-x-hidden [scrollbar-gutter:stable]",
+          "terax-visible-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden [scrollbar-gutter:stable]",
           search() && query().trim() && "hidden",
           drag.destination() === root() &&
             "rounded-sm ring-1 ring-inset ring-primary/50",
