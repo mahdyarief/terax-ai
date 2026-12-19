@@ -1,4 +1,5 @@
-import { render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const GIB = 1024 ** 3;
@@ -30,10 +31,12 @@ const native = vi.hoisted(() => ({
 const remote = vi.hoisted(() => ({ runtime: false }));
 vi.mock("@/core/commands", () => ({ commands: native }));
 vi.mock("@/lib/remoteRuntime", () => ({ isRemoteRuntime: () => remote.runtime }));
+vi.mock("@/core/useNarrowViewport", () => ({ useCoarsePointer: () => () => false, useNarrowViewport: () => () => false }));
 
 import { ResourceUsagePill, ResourceUsageView, StorageSection } from "../ResourceUsagePill";
 
 afterEach(() => {
+  cleanup();
   native.sysResourceUsage.mockClear();
   native.sysFolderSize.mockClear();
   remote.runtime = false;
@@ -143,5 +146,29 @@ describe("ResourceUsagePill", () => {
     } finally {
       if (original) Object.defineProperty(document, "visibilityState", original);
     }
+  });
+
+  it("Escape closes a hover-opened card and it stays closed", async () => {
+    render(() => <ResourceUsagePill folder="/w" environment={{ kind: "local" }} />);
+    const b = await screen.findByTestId("resource-usage");
+    fireEvent.mouseEnter(b);
+    flush();
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    flush();
+    await new Promise((r) => setTimeout(r, 50));
+    flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("folder size replaces Counting", async () => {
+    render(() => <ResourceUsagePill folder="/w2" environment={{ kind: "local" }} />);
+    fireEvent.mouseEnter(await screen.findByTestId("resource-usage"));
+    flush();
+    await vi.waitFor(() => {
+      flush();
+      expect(screen.queryByText("Counting…")).toBeNull();
+    });
+    expect(screen.getByText("w2")).toBeTruthy();
   });
 });

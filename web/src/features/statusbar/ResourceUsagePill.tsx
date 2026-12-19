@@ -193,6 +193,7 @@ export function ResourceUsageView(props: {
     return d ? formatDisk(d) : null;
   });
   const coarse = useCoarsePointer();
+  let suppressFocusOpen = false;
   let button: HTMLButtonElement | undefined;
   let content: HTMLDivElement | undefined;
   const [anchor, setAnchor] = createSignal({ top: 0, right: 8 });
@@ -216,8 +217,10 @@ export function ResourceUsageView(props: {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        suppressFocusOpen = true;
         props.onOpenChange?.(false);
         button?.focus();
+        setTimeout(() => { suppressFocusOpen = false; }, 0);
       }
     };
     window.addEventListener("resize", onResize);
@@ -259,7 +262,7 @@ export function ResourceUsageView(props: {
           if (next instanceof Node && content?.contains(next)) return;
           props.onOpenChange?.(false);
         }}
-        onFocus={() => { if (!coarse()) setOpen(true); }}
+        onFocus={() => { if (suppressFocusOpen) return; if (!coarse()) setOpen(true); }}
         onBlur={(e) => {
           if (coarse()) return;
           const next = e.relatedTarget;
