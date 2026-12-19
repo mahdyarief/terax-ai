@@ -29,7 +29,8 @@ import {
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { KEY_SEP } from "@/core/platform";
+import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
+import { pathBasename } from "@/core/pathParent";
 import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
@@ -744,6 +745,39 @@ export function App(props: {
       .then((picked) => {
         if (!picked) return;
         open({ kind: "terminal", cwd: picked, blocks: false, private: false });
+      })
+      .catch(reportError);
+  }
+
+  function openFolderAsSpace() {
+    if (remote) {
+      const id = meta()?.id;
+      const start = meta()?.root ?? root();
+      if (!id || !start) return;
+      void import("@/features/web-remote/folderPickerStore")
+        .then((m) => m.pickRemoteFolder(id, start))
+        .then((picked) => {
+          if (!picked) return;
+          act({
+            kind: "createSpace",
+            name: pathBasename(picked, IS_WINDOWS) || "Space",
+            root: picked,
+            env: { kind: "local" },
+          });
+        })
+        .catch(reportError);
+      return;
+    }
+    void import("@/features/web-remote/nativeAdmin")
+      .then((m) => m.workspacePickFolder(root() ?? null))
+      .then((picked) => {
+        if (!picked) return;
+        act({
+          kind: "createSpace",
+          name: pathBasename(picked, IS_WINDOWS) || "Space",
+          root: picked,
+          env: { kind: "local" },
+        });
       })
       .catch(reportError);
   }
@@ -1881,6 +1915,7 @@ export function App(props: {
               openGit={() => void openGitHistory().catch(reportError)}
               connectSsh={openSshPicker}
               openFolder={openFolder}
+              openFolderAsSpace={openFolderAsSpace}
               newSpace={() => {
                 const env = environment();
                 if (!env) return;
