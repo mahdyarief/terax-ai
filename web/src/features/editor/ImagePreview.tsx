@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { useZoomPan } from "./lib/useZoomPan";
-import { svgNaturalSize, type Size } from "./lib/zoomPan";
+import { type Size, svgNaturalSize } from "./lib/zoomPan";
 
 type Props = {
   src: string;
@@ -11,7 +11,11 @@ type Props = {
 
 export function ImagePreview(props: Props) {
   const [grid, setGrid] = createSignal(true);
-  const [loaded, setLoaded] = createSignal<{ src: string; width: number; height: number } | null>(null);
+  const [loaded, setLoaded] = createSignal<{
+    src: string;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const dims = () => (loaded()?.src === props.src ? loaded() : null);
 
@@ -21,7 +25,11 @@ export function ImagePreview(props: Props) {
       return { width: d.width || 300, height: d.height || 150 };
     }
     // SVG with no size of its own
-    const svgSize = svgNaturalSize(props.src.startsWith("data:image/svg") ? decodeURIComponent(props.src.split(",")[1] ?? "") : "");
+    const svgSize = svgNaturalSize(
+      props.src.startsWith("data:image/svg")
+        ? decodeURIComponent(props.src.split(",")[1] ?? "")
+        : "",
+    );
     if (svgSize) return svgSize;
     return null;
   };
@@ -78,7 +86,14 @@ export function ImagePreview(props: Props) {
             <div
               ref={(el) => zoom.setContent(el)}
               class="shrink-0"
-              style={zoom.size() ? { width: `${zoom.size()!.width}px`, height: `${zoom.size()!.height}px` } : { visibility: "hidden" }}
+              style={
+                zoom.size()
+                  ? {
+                      width: `${zoom.size()!.width}px`,
+                      height: `${zoom.size()!.height}px`,
+                    }
+                  : { visibility: "hidden" }
+              }
             >
               <img
                 src={props.src}
@@ -87,11 +102,17 @@ export function ImagePreview(props: Props) {
                 alt={props.name}
                 onLoad={(e) => {
                   const t = e.currentTarget;
-                  setLoaded({ src: props.src, width: t.naturalWidth, height: t.naturalHeight });
+                  setLoaded({
+                    src: props.src,
+                    width: t.naturalWidth,
+                    height: t.naturalHeight,
+                  });
                 }}
                 onError={() => setFailed(props.src)}
                 class={`max-w-none rounded-md border border-border shadow-sm ${zoom.size() ? "size-full" : ""}`}
-                style={grid() ? undefined : { "background-color": "transparent" }}
+                style={
+                  grid() ? undefined : { "background-color": "transparent" }
+                }
               />
             </div>
           </Show>
@@ -131,7 +152,9 @@ function ZoomControls(props: { zoom: ReturnType<typeof useZoomPan> }) {
         onClick={() => props.zoom.actual()}
         title="Show at actual size"
         class={`${button} min-w-12 tabular-nums ${
-          !props.zoom.fitted() && props.zoom.scale() === 1 ? "bg-accent text-foreground" : idle
+          !props.zoom.fitted() && props.zoom.scale() === 1
+            ? "bg-accent text-foreground"
+            : idle
         }`}
       >
         {`${Math.round(props.zoom.scale() * 100)}%`}
