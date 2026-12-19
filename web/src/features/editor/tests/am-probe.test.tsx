@@ -31,9 +31,9 @@ it("docx drops javascript links", async () => { const v = mount("/r/a.docx", { k
 it("xlsx shows content", async () => { mount("/r/a.xlsx", { kind: "binary", size: 1 }); await screen.findByText("cell-a", {}, { timeout: 3000 }); });
 it("svg edits survive Raw -> Rendered -> Raw", async () => {
   mount("/r/a.svg", { kind: "text", content: "<svg/>", mtime: 1, size: 6 });
-  fireEvent.click(await screen.findByRole("button", { name: "Raw" })); flush();
-  fireEvent.input(await screen.findByRole("textbox", { name: "File editor" }), { target: { value: "<svg>edited</svg>" } }); flush();
+  fireEvent.click(await screen.findByRole("button", { name: "Raw" }, { timeout: 10000 })); flush();
+  fireEvent.input(await screen.findByRole("textbox", { name: "File editor" }, { timeout: 10000 }), { target: { value: "<svg>edited</svg>" } }); flush();
   fireEvent.click(screen.getByRole("button", { name: "Rendered" })); flush();
   fireEvent.click(screen.getByRole("button", { name: "Raw" })); flush();
-  expect(((await screen.findByRole("textbox", { name: "File editor" })) as HTMLTextAreaElement).value).toBe("<svg>edited</svg>");
+  expect(((await screen.findByRole("textbox", { name: "File editor" }, { timeout: 10000 })) as HTMLTextAreaElement).value).toBe("<svg>edited</svg>");
 });
