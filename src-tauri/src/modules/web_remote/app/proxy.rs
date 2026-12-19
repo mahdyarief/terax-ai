@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::super::server::{caller, full, secure, text, Body, Deps};
+use crate::modules::live_server::LiveServers;
 
 pub trait PortAllowlist: Send + Sync {
     fn is_allowed(&self, port: u16) -> bool;
@@ -43,8 +44,11 @@ pub struct AppPortAllowlist(pub tauri::AppHandle);
 
 impl PortAllowlist for AppPortAllowlist {
     fn is_allowed(&self, port: u16) -> bool {
-        // Solid has no LiveServers module in this checkpoint; only ports
-        // reported by the desktop (`remote_report_ports`) are allowed.
+        if let Some(live) = self.0.try_state::<LiveServers>() {
+            if live.list().iter().any(|s| s.port == port) {
+                return true;
+            }
+        }
         if let Some(remote) = self.0.try_state::<super::super::WebRemoteState>() {
             if remote.reported_ports.contains(port) {
                 return true;
