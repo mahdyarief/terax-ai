@@ -472,3 +472,120 @@ describe("newTab pending auto-focus (PTY gate)", () => {
     view.dispose();
   });
 });
+
+describe("closeTab confirmation and error propagation", () => {
+  it("rejects with confirmation_required without retrying", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ code: "confirmation_required", message: "needs confirm" }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+    );
+    await expect(actions.closeTab(1)).rejects.toMatchObject({
+      code: "confirmation_required",
+    });
+    expect(reportError).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("propagates other errors to the caller (caller reports once)", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ code: "boom", message: "nope" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+    );
+    await expect(actions.closeTab(2)).rejects.toMatchObject({ code: "boom" });
+    expect(reportError).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("retries stale revision and succeeds", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    const reportError = vi.fn();
+    let ver = 1;
+    let n = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        n += 1;
+        if (n === 1) {
+          return new Response(JSON.stringify({ code: "stale_revision", message: "stale" }), {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ tabId: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    const tabs = {
+      snapshot: () => ({ version: ver, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(() => { ver = 2; }),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => ver,
+      () => coreMock.stamp as never,
+    );
+    const p = actions.closeTab(3);
+    await expect(p).resolves.toBeNull();
+    expect(n).toBe(2);
+    expect(reportError).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});

@@ -169,6 +169,7 @@ export type TabAction =
       window: string;
       spaceId?: string;
       tabId: number;
+      confirmed?: boolean;
     };
 
 export type TabActionReply = { ok: boolean; tabId: number };
