@@ -1021,13 +1021,7 @@ impl SolidAccess {
                     }
                     let canonical = matched
                         .ok_or_else(|| AccessError::denied("path is outside this space"))?;
-                    // Store the verified canonical path, and require it to be an
-                    // existing folder, exactly like createSpace.
-                    let verified = std::fs::canonicalize(&root)
-                        .ok()
-                        .filter(|path| path.is_dir() && path.starts_with(&canonical))
-                        .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
-                    let verified = crate::modules::fs::to_canon(&verified);
+                    let verified = verify_local_space_root(&root, &canonical)?;
                     let app = &self.app;
                     if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
                         let _ = registry.authorize(&verified);
@@ -2291,6 +2285,17 @@ fn scoped_mime(path: &str) -> &'static str {
     }
 }
 
+pub(crate) fn verify_local_space_root(
+    root: &str,
+    granted_canonical: &std::path::Path,
+) -> Result<String, AccessError> {
+    let verified = std::fs::canonicalize(root)
+        .ok()
+        .filter(|path| path.is_dir() && path.starts_with(granted_canonical))
+        .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
+    Ok(crate::modules::fs::to_canon(&verified))
+}
+
 pub(crate) fn ssh_space_root_allows(
     target_host: &str,
     root: &str,
@@ -3152,5 +3157,26 @@ mod tests {
         assert!(!ssh_space_root_allows("h1", "/srv/app2", &granted));
         assert!(!ssh_space_root_allows("h3", "/srv/app", &granted));
         assert!(!ssh_space_root_allows("h2", "/srv/app", &granted));
+    }
+
+    #[test]
+    fn verify_local_space_root_accepts_inside_and_rejects_outside() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "x").unwrap();
+        let canon = std::fs::canonicalize(&root).unwrap();
+        assert!(verify_local_space_root(&root.to_string_lossy(), &canon).is_ok());
+        assert!(verify_local_space_root(&outside.to_string_lossy(), &canon).is_err());
+        assert!(verify_local_space_root("/tmp/does-not-exist-terax", &canon).is_err());
+        // regular file rejected
+        let f = root.join("regular.txt");
+        std::fs::write(&f, "x").unwrap();
+        // file itself is not a dir but canonicalize ok; filter requires is_dir, so rejected
+        assert!(verify_local_space_root(&f.to_string_lossy(), &canon).is_err());
     }
 }
