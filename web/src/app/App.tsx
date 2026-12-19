@@ -29,8 +29,7 @@ import {
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
-import { pathBasename } from "@/core/pathParent";
+import { KEY_SEP } from "@/core/platform";
 import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
