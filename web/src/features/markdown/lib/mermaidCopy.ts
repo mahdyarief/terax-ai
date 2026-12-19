@@ -1,5 +1,30 @@
 import { DIAGRAM_TOO_LARGE_MESSAGE, pngSize, standaloneSvg } from "./mermaidExport";
-import { canvasToPngBlob, downloadBlob } from "./pngClipboard";
+import { canvasToPngBlob, downloadBlob, writePngClipboard } from "./pngClipboard";
+
+let pngRenderSeq = 0;
+
+async function renderForPng(code: string): Promise<string> {
+  const mod = await import("mermaid");
+  const mermaid = (mod as { default?: any }).default ?? mod;
+  const dark = document.documentElement.classList.contains("dark");
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    suppressErrorRendering: true,
+    theme: dark ? "dark" : "default",
+    htmlLabels: false,
+    flowchart: { htmlLabels: false },
+  } as any);
+  const id = `terax-mermaid-png-${++pngRenderSeq}`;
+  try {
+    const { svg } = await mermaid.render(id, code);
+    return svg;
+  } catch (error) {
+    document.getElementById(id)?.remove();
+    document.getElementById(`d${id}`)?.remove();
+    throw error;
+  }
+}
 
 export async function svgToPngBlob(svg: string): Promise<Blob> {
   const parser = new DOMParser();
@@ -23,9 +48,9 @@ export async function svgToPngBlob(svg: string): Promise<Blob> {
   canvas.height = size.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Could not create canvas");
-  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--background").trim() || "#ffffff";
-  // fallback to white when var not resolved
-  if (!ctx.fillStyle) ctx.fillStyle = "#ffffff";
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--background").trim() ||
+    (document.documentElement.classList.contains("dark") ? "#141414" : "#ffffff");
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, size.width, size.height);
   ctx.drawImage(img, 0, 0, size.width, size.height);
   return canvasToPngBlob(canvas);
@@ -35,14 +60,14 @@ export async function copySvgToClipboard(svg: string): Promise<void> {
   await navigator.clipboard.writeText(standaloneSvg(svg));
 }
 
-export async function copyMermaidPng(svg: string): Promise<void> {
+export async function copyMermaidPng(code: string): Promise<void> {
+  const svg = await renderForPng(code);
   const blob = await svgToPngBlob(svg);
-  await navigator.clipboard.write([
-    new ClipboardItem({ "image/png": blob }),
-  ]);
+  await writePngClipboard(blob);
 }
 
-export async function downloadMermaidPng(svg: string, name = "diagram.png"): Promise<void> {
+export async function downloadMermaidPng(code: string): Promise<void> {
+  const svg = await renderForPng(code);
   const blob = await svgToPngBlob(svg);
-  downloadBlob(blob, name);
+  downloadBlob(blob, "diagram.png");
 }

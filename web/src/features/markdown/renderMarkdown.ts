@@ -123,20 +123,19 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
   status.textContent = "Rendering diagram…";
   const source = element("pre", "overflow-x-auto font-mono text-[11.5px] text-muted-foreground");
   source.textContent = text;
-  const toolbar = element("div", "absolute top-1 right-1 z-10 hidden items-center gap-1 group-hover:flex");
+  const toolbar = element("div", "absolute top-1 right-1 z-10 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100");
   const mkBtn = (label: string) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] text-muted-foreground hover:text-foreground";
+    b.className = "flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] shadow-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
     b.textContent = label;
     return b;
   };
-  const copySvgBtn = mkBtn("Copy SVG");
+  const expandBtn = mkBtn("Expand");
   const copyPngBtn = mkBtn("Copy PNG");
+  const copySvgBtn = mkBtn("Copy SVG");
   const downloadPngBtn = mkBtn("Download PNG");
-  toolbar.append(copySvgBtn, copyPngBtn, copyPngBtn, downloadPngBtn);
-  // fix duplicate
-  toolbar.replaceChildren(copySvgBtn, copyPngBtn, downloadPngBtn);
+  toolbar.append(expandBtn, copyPngBtn, copySvgBtn, downloadPngBtn);
   card.append(status, source);
 
   void import("mermaid")
@@ -144,18 +143,69 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
       const mermaid = (mod as { default?: unknown }).default ?? mod;
       const render = (mermaid as { render?: unknown }).render;
       if (typeof render !== "function" || options.signal.aborted) return;
+      const dark = document.documentElement.classList.contains("dark");
+      (mermaid as { initialize?: (opts: unknown) => void }).initialize?.({
+        startOnLoad: false,
+        securityLevel: "strict",
+        suppressErrorRendering: true,
+        theme: dark ? "dark" : "default",
+      });
       const id = `mermaid-${Math.random().toString(36).slice(2, 10)}`;
       const result = await (render as (id: string, text: string) => Promise<{ svg: string }>) (id, text);
       if (options.signal.aborted) return;
       status.remove();
       source.remove();
-      const svgWrap = element("div", "flex justify-center [&_svg]:h-auto [&_svg]:max-w-full");
+      const svgWrap = element("div", "flex justify-center overflow-x-auto [&_svg]:h-auto [&_svg]:max-w-full");
       svgWrap.innerHTML = result.svg;
+      svgWrap.setAttribute("role", "button");
+      svgWrap.setAttribute("tabindex", "0");
+      svgWrap.setAttribute("aria-label", "Diagram: open large view");
       card.append(toolbar, svgWrap);
-      const svg = result.svg;
-      copySvgBtn.onclick = () => void import("./lib/mermaidCopy").then((m) => m.copySvgToClipboard(svg));
-      copyPngBtn.onclick = () => void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(svg));
-      downloadPngBtn.onclick = () => void import("./lib/mermaidCopy").then((m) => m.downloadMermaidPng(svg));
+
+      const openViewer = () => {
+        const overlay = document.createElement("div");
+        overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4";
+        const dialog = document.createElement("div");
+        dialog.className = "flex h-[min(90vh,900px)] w-[min(94vw,1200px)] max-w-none flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg";
+        const header = document.createElement("div");
+        header.className = "flex items-center justify-between gap-2";
+        const title = document.createElement("span");
+        title.className = "text-xs";
+        title.textContent = "Diagram";
+        const controls = document.createElement("div");
+        controls.className = "flex items-center gap-1";
+        const copyPng = mkBtn("Copy PNG");
+        const copySvg = mkBtn("Copy SVG");
+        const download = mkBtn("Download PNG");
+        const close = mkBtn("Close");
+        controls.append(copyPng, copySvg, download, close);
+        header.append(title, controls);
+        const viewport = document.createElement("div");
+        viewport.className = "min-h-0 flex-1 overflow-auto bg-background";
+        const content = document.createElement("div");
+        content.className = "flex min-h-full w-max min-w-full items-center justify-center p-6";
+        content.innerHTML = result.svg;
+        viewport.append(content);
+        dialog.append(header, viewport);
+        overlay.append(dialog);
+        document.body.append(overlay);
+        const cleanup = () => overlay.remove();
+        overlay.addEventListener("click", (e) => { if (e.target === overlay) cleanup(); });
+        close.addEventListener("click", cleanup);
+        copySvg.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copySvgToClipboard(result.svg)));
+        copyPng.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(text)));
+        download.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.downloadMermaidPng(text)));
+        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { cleanup(); document.removeEventListener("keydown", onKey); } };
+        document.addEventListener("keydown", onKey);
+      };
+      expandBtn.addEventListener("click", openViewer);
+      svgWrap.addEventListener("click", openViewer);
+      svgWrap.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openViewer(); }
+      });
+      copySvgBtn.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copySvgToClipboard(result.svg)));
+      copyPngBtn.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(text)));
+      downloadPngBtn.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.downloadMermaidPng(text)));
     })
     .catch((error) => {
       status.textContent = `Diagram could not be rendered: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
