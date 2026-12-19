@@ -652,6 +652,31 @@ mod ai_touch_tests {
     }
 
     #[test]
+    fn scm_topic_touch_wakes_subscribed_poll() {
+        let stream = StateStream::default();
+        let docs = Arc::new(FakeDocs::default());
+        stream.attach_remote_docs(docs.clone());
+        let demand = Demand;
+        stream.page_started("relay-1", &demand);
+        let hub = stream.test_hub();
+        hub.open_window("relay-1");
+        hub.set_subscribed("relay-1", "git:r1".to_owned(), true).unwrap();
+        hub.set_subscribed("relay-1", "git:r1:files".to_owned(), true).unwrap();
+        // simulate scm publish then touch (the fix in scm/mod.rs)
+        stream.publish("git:r1", Change::Replace(serde_json::json!({"staged":1})));
+        stream.touch_remote_topic("git:r1");
+        stream.publish("git:r1:files", Change::Replace(serde_json::json!([])));
+        stream.touch_remote_topic("git:r1:files");
+        let mut poll = hub.begin_poll("relay-1", 0).unwrap();
+        let resp = poll.timeout().unwrap();
+        assert!(resp.frames.iter().any(|f| f.topic == "git:r1"));
+        assert!(resp.frames.iter().any(|f| f.topic == "git:r1:files"));
+        let got = docs.topics.lock().unwrap().clone();
+        assert!(got.contains(&"git:r1".to_string()));
+        assert!(got.contains(&"git:r1:files".to_string()));
+    }
+
+    #[test]
     fn ai_turn_value_reaches_owner_poll_not_other() {
         let stream = StateStream::default();
         let demand = Demand;
