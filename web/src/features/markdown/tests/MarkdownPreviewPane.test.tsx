@@ -185,7 +185,7 @@ it("delivers a duplicate-heading fragment only while visible and retains scroll 
   flush();
   expect(scroll.scrollTop).toBe(0);
   fireEvent.click(view.getByRole("button", { name: "Raw" }));
-  expect(onSetView).toHaveBeenCalledWith("raw");
+  expect(onSetView).toHaveBeenCalledWith("raw", expect.any(Number));
 });
 
 it("copies table content without image URLs and closes fullscreen when hidden", async () => {
@@ -233,4 +233,153 @@ it("copies table content without image URLs and closes fullscreen when hidden", 
   expect(view.queryByRole("button", { name: "View table fullscreen" })).toBeNull();
   expect(view.container.querySelector("dialog")).toBeNull();
   expect(view.getByRole("table")).toBeTruthy();
+});
+
+// ---- BA2 parity tests ----
+
+function stubResizeObserver(width: number) {
+  class RO {
+    cb: (entries: { contentRect: { width: number } }[]) => void;
+    constructor(cb: (entries: { contentRect: { width: number } }[]) => void) {
+      this.cb = cb;
+    }
+    observe() {
+      this.cb([{ contentRect: { width } }]);
+    }
+    disconnect() {}
+    unobserve() {}
+  }
+  vi.stubGlobal("ResizeObserver", RO);
+}
+
+it("BA2-1: pt-11 on aside when reserveCorner", () => {
+  showDocument("# H\n\nbody");
+  stubResizeObserver(600);
+  const view = render(() => (
+    <MarkdownPreviewPane
+      path="/w/readme.md"
+      visible
+      reserveCorner
+      onSetView={vi.fn()}
+    />
+  ));
+  flush();
+  const aside = view.container.querySelector('aside[aria-label="Document outline"]');
+  expect(aside).toBeTruthy();
+  expect(aside!.className).toContain("pt-11");
+});
+
+it("BA2-1c: pt-11 on content when reserveCorner and outline hidden", () => {
+  showDocument("plain body without headings");
+  stubResizeObserver(600);
+  const view = render(() => (
+    <MarkdownPreviewPane
+      path="/w/readme.md"
+      visible
+      reserveCorner
+      onSetView={vi.fn()}
+    />
+  ));
+  flush();
+  const scroll = view.container.querySelector<HTMLElement>(".overflow-auto");
+  expect(scroll).toBeTruthy();
+  expect(scroll!.className).toContain("pt-11");
+});
+
+it("BA2-1b: no pt-11 when reserveCorner false", () => {
+  showDocument("# H\n\nbody");
+  stubResizeObserver(600);
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  const aside = view.container.querySelector('aside[aria-label="Document outline"]');
+  if (aside) expect(aside.className).not.toContain("pt-11");
+  const scroll = view.container.querySelector<HTMLElement>(".overflow-auto");
+  if (scroll) expect(scroll.className).not.toContain("pt-11");
+});
+
+it("BA2-2/3: outline hidden when width < 480, fixed w-[12.5rem], no drag handle", () => {
+  showDocument("# H\n\n## Sub");
+  stubResizeObserver(400);
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  flush();
+  expect(
+    view.container.querySelector('aside[aria-label="Document outline"]'),
+  ).toBeNull();
+  // no drag handle anywhere
+  expect(view.container.querySelector(".cursor-col-resize")).toBeNull();
+});
+
+it("BA2-2b: outline shows when width >= 480 with fixed width", () => {
+  showDocument("# H\n\n## Sub");
+  stubResizeObserver(600);
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  const aside = view.container.querySelector<HTMLElement>(
+    'aside[aria-label="Document outline"]',
+  );
+  expect(aside).toBeTruthy();
+  expect(aside!.className).toContain("w-[12.5rem]");
+  expect(view.container.querySelector(".cursor-col-resize")).toBeNull();
+});
+
+it("BA2-4: Split passes source line to onSetView", () => {
+  showDocument("# H\n\nbody line");
+  stubResizeObserver(600);
+  const onSetView = vi.fn();
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={onSetView} />
+  ));
+  const split = view.getByRole("button", { name: "Split" });
+  fireEvent.click(split);
+  expect(onSetView).toHaveBeenCalledWith("split", expect.any(Number));
+});
+
+it("BA2-5: Frontmatter renders labeled box and raw fallback", () => {
+  showDocument("---\ntitle: Hello\nfoo:\n  bar: 1\n---\n# Body");
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  const section = view.container.querySelector('section[aria-label="Frontmatter"]');
+  expect(section).toBeTruthy();
+  // raw fallback because fields null
+  expect(section!.querySelector("pre")?.textContent).toContain("title: Hello");
+});
+
+it("BA2-5b: Frontmatter renders fields when simple", () => {
+  showDocument("---\ntitle: Hello\n---\n# Body");
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  const section = view.container.querySelector('section[aria-label="Frontmatter"]');
+  expect(section).toBeTruthy();
+  expect(section!.querySelector("dt")?.textContent).toBe("title");
+  expect(section!.querySelector("dd")?.textContent).toBe("Hello");
+});
+
+it("BA2-6: Ctrl+F opens find when no focus", () => {
+  showDocument("# H\n\nbody");
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  flush();
+  expect(view.container.querySelector('input[aria-label="Find in document"]')).toBeTruthy();
+});
+
+it("BA2-6b: Ctrl+F opens find when preview last touched", () => {
+  showDocument("# H\n\nbody");
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  const wrap = view.container.firstElementChild as HTMLElement;
+  fireEvent.pointerDown(wrap);
+  // blur focus
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  flush();
+  expect(view.container.querySelector('input[aria-label="Find in document"]')).toBeTruthy();
 });
