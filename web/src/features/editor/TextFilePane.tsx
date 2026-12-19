@@ -1,9 +1,4 @@
 import { commands, type Settings_Serialize } from "@/core/commands";
-import {
-  clearDiagnostics,
-  type DiagnosticItem,
-  publishDiagnostics,
-} from "@/features/editor/lib/diagnosticsStore";
 import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
 import { useTopic } from "@/core/state";
@@ -19,18 +14,35 @@ import {
   buildFormatterCommand,
   resolveFormatter,
 } from "@/features/editor/formatterConfig";
+import {
+  clearDiagnostics,
+  type DiagnosticItem,
+  publishDiagnostics,
+} from "@/features/editor/lib/diagnosticsStore";
 import { createEditorLsp } from "@/features/lsp";
+import {
+  pendingSplitLine,
+  pendingSplitTabs,
+} from "@/features/preview/splitIntent";
 import { Button } from "@/ui/button";
-import { pendingSplitTabs, pendingSplitLine } from "@/features/preview/splitIntent";
 import { lazy } from "solid-js";
-const LazyImagePreview = lazy(() => import("./ImagePreview"), { export: "ImagePreview" });
+
+const LazyImagePreview = lazy(() => import("./ImagePreview"), {
+  export: "ImagePreview",
+});
+
+import { LiveMarkdownPreview } from "@/features/markdown/MarkdownSourcePreview";
 import { Dialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
 import { MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
-import { LiveMarkdownPreview } from "@/features/markdown/MarkdownSourcePreview";
-const LazyMermaidPreview = lazy(() => import("@/features/markdown/MermaidPreview"), {
-  export: "MermaidPreview",
-});
+
+const LazyMermaidPreview = lazy(
+  () => import("@/features/markdown/MermaidPreview"),
+  {
+    export: "MermaidPreview",
+  },
+);
+
 import { CsvPreview } from "@/features/editor/CsvPreview";
 import { HtmlPreview } from "@/features/editor/HtmlPreview";
 import { delimitedTextKind } from "@/features/editor/lib/csvPreview";
@@ -335,13 +347,16 @@ export function TextFilePane(props: TextFileProps) {
   });
 
   const editorExtension = createMemo(() => {
-    const base = [diagnosticCounts, lsp.extension() ?? [], inline()?.extension ?? []];
+    const base = [
+      diagnosticCounts,
+      lsp.extension() ?? [],
+      inline()?.extension ?? [],
+    ];
     if (!isMarkdownPath(path()) || !split()) return base;
     return [
       ...base,
       EditorView.updateListener.of((update) => {
-        if (update.selectionSet || update.docChanged)
-          syncFromEditor();
+        if (update.selectionSet || update.docChanged) syncFromEditor();
       }),
     ];
   });
@@ -549,10 +564,20 @@ export function TextFilePane(props: TextFileProps) {
             when={/\.(csv|tsv|tab)$/i.test(path()) && !csvRaw()}
             fallback={
               <Show
-                when={/\.svg$/i.test(path()) && !svgRaw() && buffer().length <= 2 * 1024 * 1024}
+                when={
+                  /\.svg$/i.test(path()) &&
+                  !svgRaw() &&
+                  buffer().length <= 2 * 1024 * 1024
+                }
                 fallback={
                   <div class="flex min-h-0 flex-1">
-                    <div class={split() ? "min-w-0 flex-1 border-r border-border/60" : "contents"}>
+                    <div
+                      class={
+                        split()
+                          ? "min-w-0 flex-1 border-r border-border/60"
+                          : "contents"
+                      }
+                    >
                       <CodeEditor
                         path={path()}
                         size={props.text.size}
@@ -580,7 +605,9 @@ export function TextFilePane(props: TextFileProps) {
                           source={buffer()}
                           syncLine={syncLine()}
                           onSyncLineConsumed={() => setSyncLine(null)}
-                          onOpenFile={(target) => void props.onOpenFile?.(target)}
+                          onOpenFile={(target) =>
+                            void props.onOpenFile?.(target)
+                          }
                         />
                       </div>
                     </Show>
@@ -588,11 +615,11 @@ export function TextFilePane(props: TextFileProps) {
                 }
               >
                 <LazyImagePreview
-                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buffer())}`}
-                    name={name()}
-                    sizeLabel={formatBytes(props.text.size)}
-                    reserveToggleSpace
-                  />
+                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buffer())}`}
+                  name={name()}
+                  sizeLabel={formatBytes(props.text.size)}
+                  reserveToggleSpace
+                />
               </Show>
             }
           >

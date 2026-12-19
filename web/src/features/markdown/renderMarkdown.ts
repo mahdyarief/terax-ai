@@ -121,13 +121,20 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
   );
   const status = element("p", "mb-2 text-[12px] text-muted-foreground");
   status.textContent = "Rendering diagram…";
-  const source = element("pre", "overflow-x-auto font-mono text-[11.5px] text-muted-foreground");
+  const source = element(
+    "pre",
+    "overflow-x-auto font-mono text-[11.5px] text-muted-foreground",
+  );
   source.textContent = text;
-  const toolbar = element("div", "absolute top-1 right-1 z-10 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100");
+  const toolbar = element(
+    "div",
+    "absolute top-1 right-1 z-10 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
+  );
   const mkBtn = (label: string) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] shadow-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
+    b.className =
+      "flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] shadow-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
     b.textContent = label;
     return b;
   };
@@ -151,11 +158,16 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
         theme: dark ? "dark" : "default",
       });
       const id = `mermaid-${Math.random().toString(36).slice(2, 10)}`;
-      const result = await (render as (id: string, text: string) => Promise<{ svg: string }>) (id, text);
+      const result = await (
+        render as (id: string, text: string) => Promise<{ svg: string }>
+      )(id, text);
       if (options.signal.aborted) return;
       status.remove();
       source.remove();
-      const svgWrap = element("div", "flex justify-center overflow-x-auto [&_svg]:h-auto [&_svg]:max-w-full");
+      const svgWrap = element(
+        "div",
+        "flex justify-center overflow-x-auto [&_svg]:h-auto [&_svg]:max-w-full",
+      );
       svgWrap.innerHTML = result.svg;
       svgWrap.setAttribute("role", "button");
       svgWrap.setAttribute("tabindex", "0");
@@ -164,9 +176,11 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
 
       const openViewer = () => {
         const overlay = document.createElement("div");
-        overlay.className = "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4";
+        overlay.className =
+          "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4";
         const dialog = document.createElement("div");
-        dialog.className = "flex h-[min(90vh,900px)] w-[min(94vw,1200px)] max-w-none flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg";
+        dialog.className =
+          "flex h-[min(90vh,900px)] w-[min(94vw,1200px)] max-w-none flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg";
         const header = document.createElement("div");
         header.className = "flex items-center justify-between gap-2";
         const title = document.createElement("span");
@@ -183,29 +197,74 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
         const viewport = document.createElement("div");
         viewport.className = "min-h-0 flex-1 overflow-auto bg-background";
         const content = document.createElement("div");
-        content.className = "flex min-h-full w-max min-w-full items-center justify-center p-6";
+        content.className =
+          "flex min-h-full w-max min-w-full items-center justify-center p-6";
         content.innerHTML = result.svg;
         viewport.append(content);
         dialog.append(header, viewport);
         overlay.append(dialog);
         document.body.append(overlay);
         const cleanup = () => overlay.remove();
-        overlay.addEventListener("click", (e) => { if (e.target === overlay) cleanup(); });
+        overlay.addEventListener("click", (e) => {
+          if (e.target === overlay) cleanup();
+        });
         close.addEventListener("click", cleanup);
-        copySvg.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copySvgToClipboard(result.svg)));
-        copyPng.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(text)));
-        download.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.downloadMermaidPng(text)));
-        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { cleanup(); document.removeEventListener("keydown", onKey); } };
+        copySvg.addEventListener(
+          "click",
+          () =>
+            void import("./lib/mermaidCopy").then((m) =>
+              m.copySvgToClipboard(result.svg),
+            ),
+        );
+        copyPng.addEventListener(
+          "click",
+          () =>
+            void import("./lib/mermaidCopy").then((m) =>
+              m.copyMermaidPng(text),
+            ),
+        );
+        download.addEventListener(
+          "click",
+          () =>
+            void import("./lib/mermaidCopy").then((m) =>
+              m.downloadMermaidPng(text),
+            ),
+        );
+        const onKey = (e: KeyboardEvent) => {
+          if (e.key === "Escape") {
+            cleanup();
+            document.removeEventListener("keydown", onKey);
+          }
+        };
         document.addEventListener("keydown", onKey);
       };
       expandBtn.addEventListener("click", openViewer);
       svgWrap.addEventListener("click", openViewer);
       svgWrap.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openViewer(); }
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openViewer();
+        }
       });
-      copySvgBtn.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copySvgToClipboard(result.svg)));
-      copyPngBtn.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(text)));
-      downloadPngBtn.addEventListener("click", () => void import("./lib/mermaidCopy").then((m) => m.downloadMermaidPng(text)));
+      copySvgBtn.addEventListener(
+        "click",
+        () =>
+          void import("./lib/mermaidCopy").then((m) =>
+            m.copySvgToClipboard(result.svg),
+          ),
+      );
+      copyPngBtn.addEventListener(
+        "click",
+        () =>
+          void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(text)),
+      );
+      downloadPngBtn.addEventListener(
+        "click",
+        () =>
+          void import("./lib/mermaidCopy").then((m) =>
+            m.downloadMermaidPng(text),
+          ),
+      );
     })
     .catch((error) => {
       status.textContent = `Diagram could not be rendered: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
@@ -225,7 +284,8 @@ function mathBlock(code: HastNode, text: string, options: RenderOptions) {
   // markdown/katexStyles.ts); loaded on demand, source text is the
   // fallback so nothing disappears.
   void import("@/features/markdown/lib/katexStyles");
-  void import("katex").then((mod) => {
+  void import("katex")
+    .then((mod) => {
       const katex = (mod as { default?: unknown }).default ?? mod;
       const renderToString = (katex as { renderToString?: unknown })
         .renderToString;
@@ -515,7 +575,12 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
     }
     if (result instanceof HTMLTableElement) {
       tableCount += 1;
-      return wrapMarkdownTable(result, options.signal, options.path, tableCount);
+      return wrapMarkdownTable(
+        result,
+        options.signal,
+        options.path,
+        tableCount,
+      );
     }
     return result;
   }

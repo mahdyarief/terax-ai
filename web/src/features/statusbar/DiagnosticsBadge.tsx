@@ -10,7 +10,12 @@ export function DiagnosticsBadge(props: {
 }) {
   const counts = () => props.counts;
   return (
-    <Show when={counts() && ((counts()!.errors > 0) || (counts()!.warnings > 0))}>
+    <Show
+      when={
+        counts() &&
+        ((counts()?.errors ?? 0) > 0 || (counts()?.warnings ?? 0) > 0)
+      }
+    >
       <button
         type="button"
         onClick={() => props.onOpen?.()}
@@ -20,13 +25,13 @@ export function DiagnosticsBadge(props: {
         <Show when={(counts()?.errors ?? 0) > 0}>
           <span class="flex items-center gap-0.5 text-destructive">
             <Icon icon={CancelCircleIcon} size={12} strokeWidth={2} />
-            {counts()!.errors}
+            {counts()?.errors}
           </span>
         </Show>
         <Show when={(counts()?.warnings ?? 0) > 0}>
           <span class="flex items-center gap-0.5 text-amber-700 dark:text-amber-400">
             <Icon icon={Alert02Icon} size={12} strokeWidth={2} />
-            {counts()!.warnings}
+            {counts()?.warnings}
           </span>
         </Show>
       </button>

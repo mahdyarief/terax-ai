@@ -1,5 +1,13 @@
-import { DIAGRAM_TOO_LARGE_MESSAGE, pngSize, standaloneSvg } from "./mermaidExport";
-import { canvasToPngBlob, downloadBlob, writePngClipboard } from "./pngClipboard";
+import {
+  DIAGRAM_TOO_LARGE_MESSAGE,
+  pngSize,
+  standaloneSvg,
+} from "./mermaidExport";
+import {
+  canvasToPngBlob,
+  downloadBlob,
+  writePngClipboard,
+} from "./pngClipboard";
 
 let pngRenderSeq = 0;
 
@@ -36,7 +44,9 @@ export async function svgToPngBlob(svg: string): Promise<Blob> {
   const size = pngSize({ width, height });
   if (!size.ok) throw new Error(DIAGRAM_TOO_LARGE_MESSAGE);
 
-  const src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(standaloneSvg(svg));
+  const src =
+    "data:image/svg+xml;charset=utf-8," +
+    encodeURIComponent(standaloneSvg(svg));
   const img = new Image();
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
@@ -48,8 +58,13 @@ export async function svgToPngBlob(svg: string): Promise<Blob> {
   canvas.height = size.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Could not create canvas");
-  const bg = getComputedStyle(document.documentElement).getPropertyValue("--background").trim() ||
-    (document.documentElement.classList.contains("dark") ? "#141414" : "#ffffff");
+  const bg =
+    getComputedStyle(document.documentElement)
+      .getPropertyValue("--background")
+      .trim() ||
+    (document.documentElement.classList.contains("dark")
+      ? "#141414"
+      : "#ffffff");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, size.width, size.height);
   ctx.drawImage(img, 0, 0, size.width, size.height);
