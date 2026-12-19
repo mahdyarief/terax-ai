@@ -161,6 +161,22 @@ describe("ResourceUsagePill", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps card open when cursor moves across the 8px gap", async () => {
+    render(() => <ResourceUsagePill folder="/w" environment={{ kind: "local" }} />);
+    const b = await screen.findByTestId("resource-usage");
+    fireEvent.mouseEnter(b);
+    flush();
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.mouseLeave(b, { relatedTarget: document.body });
+    flush();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    fireEvent.mouseEnter(dialog);
+    flush();
+    await new Promise((r) => setTimeout(r, 120));
+    flush();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+  });
+
   it("folder size replaces Counting", async () => {
     render(() => <ResourceUsagePill folder="/w2" environment={{ kind: "local" }} />);
     fireEvent.mouseEnter(await screen.findByTestId("resource-usage"));

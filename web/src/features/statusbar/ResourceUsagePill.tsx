@@ -211,6 +211,20 @@ export function ResourceUsageView(props: {
     props.onOpenChange?.(next);
   };
 
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelClose = () => {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
+    }
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimer = setTimeout(() => {
+      props.onOpenChange?.(false);
+    }, 120);
+  };
+
   createEffect(() => props.open, (open) => {
     if (!open || typeof window === "undefined") return;
     const onResize = () => place();
@@ -255,12 +269,12 @@ export function ResourceUsageView(props: {
         aria-expanded={props.open ? "true" : "false"}
         aria-haspopup="dialog"
         class="flex shrink-0 cursor-default items-center gap-2 tabular-nums text-muted-foreground"
-        onMouseEnter={() => { if (!coarse()) setOpen(true); }}
+        onMouseEnter={() => { cancelClose(); if (!coarse()) setOpen(true); }}
         onMouseLeave={(e) => {
           if (coarse()) return;
           const next = e.relatedTarget;
-          if (next instanceof Node && content?.contains(next)) return;
-          props.onOpenChange?.(false);
+          if (next instanceof Node && content?.contains(next)) { cancelClose(); return; }
+          scheduleClose();
         }}
         onFocus={() => { if (suppressFocusOpen) return; if (!coarse()) setOpen(true); }}
         onBlur={(e) => {
@@ -298,12 +312,12 @@ export function ResourceUsageView(props: {
             aria-label="Resource usage"
             class="fixed z-50 w-72 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-lg"
             style={{ top: `${anchor().top}px`, right: `${anchor().right}px`, transform: "translateY(-100%)" }}
-            onMouseEnter={() => { if (!coarse()) props.onOpenChange?.(true); }}
+            onMouseEnter={() => { cancelClose(); if (!coarse()) props.onOpenChange?.(true); }}
             onMouseLeave={(e) => {
               if (coarse()) return;
               const next = e.relatedTarget;
-              if (next instanceof Node && button?.contains(next)) return;
-              props.onOpenChange?.(false);
+              if (next instanceof Node && button?.contains(next)) { cancelClose(); return; }
+              scheduleClose();
             }}
           >
             <div class="flex items-center gap-2 border-b border-border px-3 py-2.5">
