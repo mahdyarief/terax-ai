@@ -132,6 +132,14 @@ impl StateStream {
         self.hub.value(topic)
     }
 
+    /// Wake remote scoped documents subscribed to `topic` after a native
+    /// publish, so their poll loops deliver the fresh value.
+    pub(crate) fn touch_remote_topic(&self, topic: &str) {
+        if let Some(access) = self.remote_docs.get() {
+            access.touch_topic("", topic);
+        }
+    }
+
     /// Current retained value for a topic that may be private to `label`
     /// (e.g. `ai:turn:*`), falling back to the global topic value.
     pub(crate) fn topic_value_for(&self, label: &str, topic: &str) -> Option<serde_json::Value> {
