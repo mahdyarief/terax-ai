@@ -75,6 +75,8 @@ export type GhosttyInputControllerOptions = {
   readonly scrollSpeed?: () => number;
   /** Terax: Ctrl+C copies a selection when one exists; off restores SIGINT. Defaults true. */
   readonly smartCopyPaste?: () => boolean;
+  /** Browser remote mode: let the browser's own paste event deliver the text. */
+  readonly nativePaste?: () => boolean;
   /** Terax: save a clipboard image where the terminal's programs can read it. */
   readonly onPasteImage?: () => Promise<string | null>;
   /** Terax: an AI agent runs in this terminal and reads the clipboard image itself. */
@@ -290,6 +292,9 @@ export class GhosttyInputController {
 
     let route = routeKeyDown(event, this.keyContext);
     if (route.kind === "paste") {
+      // Not consumed: the browser pastes into the input, and `handlePaste`
+      // sends the text on, with no prompt.
+      if (this.options.nativePaste?.()) return;
       this.lastData = "";
       consume(event);
       this.pasteFromClipboard(event, route);

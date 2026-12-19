@@ -163,3 +163,25 @@ it("keeps the selection while saving and restores it if Rust rejects the change"
   reject(new Error("Could not save renderer"));
   await vi.waitFor(() => expect(select.textContent).toBe("Automatic"));
 });
+
+it("renders the terminal paste toggle", async () => {
+  const [prefs, setPrefs] = createSignal({
+    ...defaults,
+    revision: 0,
+    schemaVersion: 1,
+  } as SettingsSnapshot_Serialize);
+  topic.read = prefs;
+  const view = render(() => (
+    <SettingsProvider>
+      <GeneralSection />
+    </SettingsProvider>
+  ));
+  const toggle = await vi.waitFor(() =>
+    view.getByRole("switch", { name: /Paste into the terminal without a prompt/ }),
+  );
+  expect(toggle).toBeTruthy();
+  fireEvent.click(toggle);
+  await vi.waitFor(() =>
+    expect(commands.settingsUpdate).toHaveBeenCalled(),
+  );
+});
