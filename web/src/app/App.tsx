@@ -1619,6 +1619,7 @@ export function App(props: {
           compact={drawerMode()}
           spaceName={meta()?.name}
           cwd={cwd()}
+          explorerFolder={remote ? (meta()?.root ?? null) : (root() ?? null)}
           filePath={filePath(active())}
           diagnostics={paneRuntime.editor()?.diagnostics?.()}
           lspStatus={

@@ -50,6 +50,8 @@ export function StatusBar(props: {
   sshItems?: Element;
   /** Settings > General: resource usage in the status bar. */
   showResources?: boolean;
+  /** Folder open in the explorer (storage figures). */
+  explorerFolder?: string | null;
 }) {
   return (
     <footer
@@ -105,7 +107,7 @@ export function StatusBar(props: {
         {props.remoteAccess}
         <Show when={props.showResources ?? true}>
           <ResourceUsagePill
-            folder={props.cwd}
+            folder={props.explorerFolder ?? props.cwd}
             environment={props.environment}
             spaceId={props.spaceId}
             compact={props.compact}
