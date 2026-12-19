@@ -49,9 +49,7 @@ import { installControlBridge } from "@/features/control";
 import type { InlineCompletionProvider } from "@/features/editor";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
-const Header = lazy(() =>
-  import("@/features/header").then((m) => ({ default: m.Header })),
-);
+import { Header } from "@/features/header";
 import {
   activeTerminalCwd,
   type InputMode,
@@ -115,7 +113,9 @@ import {
   loadTerminalDiagnostics,
   terminalDiagnosticsEnabled,
 } from "@/features/terminal";
-import { UpdaterNotice } from "@/features/updater";
+const UpdaterNotice = lazy(() =>
+  import("@/features/updater").then((m) => ({ default: m.UpdaterNotice })),
+);
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
