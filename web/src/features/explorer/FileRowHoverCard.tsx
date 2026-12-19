@@ -1,5 +1,7 @@
-import { HoverCard } from "@kobalte/core/hover-card";
+import { cn } from "@/core/utils";
+import { Popover } from "@kobalte/core/popover";
 import { type Element, Show } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 
 const ELLIPSIS = "\u2026";
 
@@ -49,8 +51,6 @@ export type FileRowHoverCardProps = {
   gitStatusCode?: GitStatusCode | null;
   gitignored?: boolean;
   onOpenFile: (path: string) => void;
-  /** Test-only: force mount the hover card content. */
-  forceMount?: boolean;
   /**
    * Render prop receiving the trigger props so the row button itself becomes
    * the trigger (no wrapper element, matching React's `asChild`).
@@ -64,18 +64,71 @@ const CLOSE_DELAY_MS = 120;
 export function FileRowHoverCard(props: FileRowHoverCardProps) {
   const status = () => gitStatusLabel(props.gitStatusCode ?? null);
 
+  const [open, setOpen] = createSignal(false);
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearTimers = () => {
+    if (openTimer) {
+      clearTimeout(openTimer);
+      openTimer = undefined;
+    }
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
+    }
+  };
+  const scheduleOpen = () => {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
+    }
+    openTimer = setTimeout(() => {
+      openTimer = undefined;
+      setOpen(true);
+    }, OPEN_DELAY_MS);
+  };
+  const scheduleClose = () => {
+    if (openTimer) {
+      clearTimeout(openTimer);
+      openTimer = undefined;
+    }
+    closeTimer = setTimeout(() => {
+      closeTimer = undefined;
+      setOpen(false);
+    }, CLOSE_DELAY_MS);
+  };
+
+  onCleanup(clearTimers);
+
   return (
-    <HoverCard
+    <Popover
+      open={open()}
+      onOpenChange={setOpen}
       placement="right-start"
       gutter={8}
       overflowPadding={8}
-      openDelay={OPEN_DELAY_MS}
-      closeDelay={CLOSE_DELAY_MS}
-      forceMount={props.forceMount}
     >
-      <HoverCard.Trigger as={props.children as (p: any) => Element} />
-      <HoverCard.Portal>
-        <HoverCard.Content class="z-50 w-72 max-w-[min(18rem,80vw)] origin-(--kb-popper-content-transform-origin) rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/5 outline-hidden duration-100 slide-in-from-left-2 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95">
+      <Popover.Trigger
+        as={props.children as (p: any) => Element}
+        onPointerEnter={(e: PointerEvent) => {
+          if (e.pointerType === "touch") return;
+          scheduleOpen();
+        }}
+        onPointerLeave={() => scheduleClose()}
+      />
+      <Popover.Portal>
+        <Popover.Content
+          onPointerEnter={() => {
+            clearTimers();
+          }}
+          onPointerLeave={() => scheduleClose()}
+          class={cn(
+            "z-50 w-72 max-w-[min(18rem,80vw)] origin-(--kb-popper-content-transform-origin) rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/5 outline-hidden duration-100 slide-in-from-left-2 dark:ring-foreground/10",
+            "data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95",
+            "data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          )}
+        >
           <div class="flex min-w-0 flex-col gap-1">
             <span class="truncate text-[13px] font-medium text-popover-foreground">
               {props.name}
@@ -112,8 +165,8 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
               </button>
             </div>
           </div>
-        </HoverCard.Content>
-      </HoverCard.Portal>
-    </HoverCard>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover>
   );
 }
