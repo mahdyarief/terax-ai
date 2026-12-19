@@ -2,31 +2,57 @@ import { fsListDirsScoped, type ScopedDirListing } from "@/web/remoteApi";
 import { errorMessage } from "@/core/errorMessage";
 import { folderPickerRequest, settleFolderPicker } from "./folderPickerStore";
 
+import { Button } from "@/ui/button";
+import { Dialog } from "@/ui/dialog";
+import { Icon } from "@/ui/Icon";
+import { Input } from "@/ui/input";
+import { ArrowUp01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
+
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 
-/** Remote folder picker modal/sheet (§9.2). Renders while a pick is pending. */
+/** Remote folder picker dialog (§9.2). Renders while a pick is pending. */
 export function BrowserFolderPicker() {
+  return (
+    <Show when={folderPickerRequest()}>
+      {(r) => <Picker spaceId={r().spaceId} start={r().start} />}
+    </Show>
+  );
+}
+
+function Picker(props: { spaceId: string; start?: string }) {
   const [listing, setListing] = createSignal<ScopedDirListing | null>(null);
   const [error, setError] = createSignal<string | null>(null);
-  const [path, setPath] = createSignal<string>("");
+  const [path, setPath] = createSignal<string>(props.start ?? "");
+  let lastTarget: string | undefined = props.start;
+  let seq = 0;
 
-  const load = (spaceId: string, target?: string) => {
+  const load = (target?: string) => {
+    const mine = ++seq;
     setError(null);
     setListing(null);
-    void fsListDirsScoped(spaceId, target).then(
+    void fsListDirsScoped(props.spaceId, target).then(
       (result) => {
+        if (mine !== seq) return;
+        lastTarget = target;
         setListing(result);
         setPath(result.path);
       },
-      (err) => setError(errorMessage(err)),
+      (err) => {
+        if (mine !== seq) return;
+        lastTarget = target;
+        setError(errorMessage(err));
+        setPath(target ?? "");
+      },
     );
   };
 
-  createEffect(folderPickerRequest, (req) => {
-    setPath(req?.start ?? "");
-    if (req) load(req.spaceId, req.start);
-    else setListing(null);
-  });
+  createEffect(
+    () => props.start,
+    (s) => {
+      setPath(s ?? "");
+      load(s);
+    },
+  );
 
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape" && folderPickerRequest()) {
@@ -39,130 +65,124 @@ export function BrowserFolderPicker() {
     onCleanup(() => window.removeEventListener("keydown", onKey));
   }
 
-  return (
-    <Show when={folderPickerRequest()}>
-      {(req) => (
-        <div
-          class="fixed inset-0 z-50 flex items-center justify-center bg-background/60 p-2 sm:p-4"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) settleFolderPicker(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Open Folder"
-            class="flex h-full max-h-none w-full flex-col overflow-hidden rounded-none border border-border bg-card shadow-lg sm:h-auto sm:max-h-[85vh] sm:max-w-lg sm:rounded-lg"
-          >
-            <header class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-sm font-medium">Open Folder</div>
-                <p class="mt-0.5 text-[11px] text-muted-foreground">
-                  Choose a folder inside your spaces. You can type a path and press Go.
-                </p>
-              </div>
+  const dismiss = () => settleFolderPicker(null);
 
-            </header>
-            <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px]">
-              <input
-                aria-label="Folder path"
-                value={path()}
-                onInput={(e) => setPath(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    load(req().spaceId, path().trim() || undefined);
-                  }
-                }}
-                class="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-[11px]"
-              />
-              <button
-                type="button"
-                onClick={() => load(req().spaceId, path().trim() || undefined)}
-                class="min-h-11 shrink-0 rounded border border-border px-2 disabled:opacity-40 sm:min-h-0"
-              >
-                Go
-              </button>
+  const submitPath = () => {
+    const trimmed = path().trim();
+    load(trimmed || undefined);
+  };
+
+  const open = () => {
+    const l = listing();
+    if (l) settleFolderPicker(l.path);
+  };
+
+  const retry = () => {
+    load(lastTarget);
+  };
+
+  return (
+    <Dialog
+      title="Open Folder"
+      description="Pick a folder on the machine Terax runs on."
+      onDismiss={dismiss}
+      class="sm:max-w-lg"
+    >
+      <form
+        class="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitPath();
+        }}
+      >
+        <Input
+          value={path()}
+          onInput={(e) => setPath(e.currentTarget.value)}
+          placeholder="/home/me/project"
+          class="font-mono text-xs"
+          aria-label="Folder path"
+          autofocus
+        />
+        <Button type="submit" variant="outline">
+          Go
+        </Button>
+      </form>
+      <div class="h-72 overflow-auto rounded-md border bg-muted/30 p-1 text-[12px]">
+        <Show when={error()}>
+          {(e) => (
+            <div class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
+              <span class="text-red-600 dark:text-red-400">{e()}</span>
+              <Button size="sm" variant="outline" onClick={retry}>
+                Try again
+              </Button>
             </div>
-            <div class="min-h-0 flex-1 overflow-auto py-1">
-              <Show when={error()}>
-                {(e) => (
-                  <p role="alert" class="p-4 text-xs text-destructive">
-                    {e()}
-                  </p>
-                )}
-              </Show>
-              <Show when={!error() && !listing()}>
-                <p class="p-4 text-xs text-muted-foreground">Loading…</p>
-              </Show>
-              <Show when={listing()}>
-                {(l) => (
-                  <>
-                    <Show when={l().parent !== null}>
-                      <button
-                        type="button"
-                        aria-label="Parent folder"
-                        onClick={() => {
-                          const parent = l().parent;
-                          if (parent) {
-                            setPath(parent);
-                            load(req().spaceId, parent);
-                          }
-                        }}
-                        class="flex min-h-11 w-full cursor-pointer items-center truncate px-3 text-left text-xs hover:bg-accent sm:min-h-0 sm:py-1.5"
-                      >
-                        ..
-                      </button>
-                    </Show>
-                    <Show when={l().dirs.length === 0}>
-                      <p class="p-4 text-xs text-muted-foreground">No folders here</p>
-                    </Show>
-                    <For each={l().dirs}>
-                      {(dir) => (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPath(dir.path);
-                            load(req().spaceId, dir.path);
-                          }}
-                          class="flex min-h-11 w-full cursor-pointer items-center truncate px-3 text-left text-xs hover:bg-accent sm:min-h-0 sm:py-1.5"
-                        >
-                          {dir.name}
-                        </button>
-                      )}
-                    </For>
-                    <Show when={l().truncated}>
-                      <p class="px-3 py-2 text-[11px] text-muted-foreground">
-                        Showing the first 500 folders
-                      </p>
-                    </Show>
-                  </>
-                )}
-              </Show>
-            </div>
-            <footer class="flex shrink-0 justify-end gap-2 border-t border-border px-3 py-2">
-              <button
-                type="button"
-                onClick={() => settleFolderPicker(null)}
-                class="min-h-11 rounded-md border border-border px-3 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground sm:min-h-0 sm:py-1.5"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!listing()}
-                onClick={() => {
-                  const l = listing();
-                  if (l) settleFolderPicker(l.path);
-                }}
-                class="min-h-11 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-40 sm:min-h-0 sm:py-1.5"
-              >
-                Open
-              </button>
-            </footer>
+          )}
+        </Show>
+        <Show when={!error() && !listing()}>
+          <div class="grid h-full place-items-center text-muted-foreground">
+            Loading…
           </div>
-        </div>
-      )}
-    </Show>
+        </Show>
+        <Show when={listing()}>
+          {(l) => (
+            <>
+              <div
+                class="truncate px-2 py-1 font-mono text-muted-foreground"
+                title={l().path}
+              >
+                {l().path}
+              </div>
+              <Show when={l().parent !== null}>
+                <button
+                  type="button"
+                  aria-label="Parent folder"
+                  onClick={() => {
+                    const parent = l().parent;
+                    if (parent) {
+                      setPath(parent);
+                      load(parent);
+                    }
+                  }}
+                  class="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left hover:bg-accent"
+                >
+                  <Icon icon={ArrowUp01Icon} size={14} strokeWidth={1.75} />
+                  <span class="truncate">..</span>
+                </button>
+              </Show>
+              <Show
+                when={l().dirs.length > 0}
+                fallback={
+                  <div class="px-2 py-1 text-muted-foreground">No folders here.</div>
+                }
+              >
+                <For each={l().dirs}>
+                  {(dir) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPath(dir.path);
+                        load(dir.path);
+                      }}
+                      class="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left hover:bg-accent"
+                    >
+                      <Icon icon={Folder01Icon} size={14} strokeWidth={1.75} />
+                      <span class="truncate">{dir.name}</span>
+                    </button>
+                  )}
+                </For>
+              </Show>
+            </>
+          )}
+        </Show>
+      </div>
+      <div class="flex justify-end gap-2">
+        <Button variant="outline" onClick={dismiss}>
+          Cancel
+        </Button>
+        <Button onClick={open} disabled={!listing()}>
+          Open
+        </Button>
+      </div>
+    </Dialog>
   );
 }

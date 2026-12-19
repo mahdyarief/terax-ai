@@ -4,6 +4,7 @@ import type {
   ShortcutId,
   SpaceMeta_Serialize,
   Tab_Serialize,
+  WorkspaceEnv,
 } from "@/core/commands";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import {
@@ -12,6 +13,7 @@ import {
   tabDragStarted,
 } from "@/features/tabs/tabPointerGesture";
 import { Icon } from "@/ui/Icon";
+import { defaultShellPath } from "@/features/terminal/lib/shells";
 import { type MenuAction, MenuActions } from "@/ui/menu-items";
 import { type MenuAnchor, MenuPopup } from "@/ui/menu-popup";
 import {
@@ -82,6 +84,8 @@ export function TabBar(props: {
   onPickShell?: (path: string) => void;
   onNewEditor?: () => void;
   onNewGitGraph?: () => void;
+  terminalShell?: string;
+  spaceEnv?: WorkspaceEnv;
   onLaunchAgents?: (back: () => void, anchor: HTMLButtonElement) => void;
   onOpenNewTabMenu?: () => void;
   shortcut?: (id: ShortcutId) => string;
@@ -449,14 +453,25 @@ export function TabBar(props: {
       label: "Terminal",
       shortcut: props.shortcut?.("tab.new"),
       icon: ComputerTerminal02Icon,
-      submenu: props.shells?.length
-        ? props.shells.map((shell) => ({
-            label: shell.name,
-            detail: shell.path,
-            disabled: !props.onPickShell,
-            select: () => props.onPickShell?.(shell.path),
-          }))
-        : undefined,
+      submenu:
+        !remote &&
+        (props.spaceEnv ? props.spaceEnv.kind === "local" : true) &&
+        (props.shells?.length ?? 0) > 1 &&
+        !!props.onPickShell
+          ? props.shells!.map((shell) => ({
+              label: shell.name,
+              title: shell.path,
+              disabled: !props.onPickShell,
+              shortcut:
+                shell.path ===
+                defaultShellPath(props.shells!, props.terminalShell ?? "")
+                  ? "Default"
+                  : !shell.integrated
+                    ? "No blocks"
+                    : undefined,
+              select: () => props.onPickShell?.(shell.path),
+            }))
+          : undefined,
       select: () =>
         remote && props.onNewTab
           ? props.onNewTab("terminal")

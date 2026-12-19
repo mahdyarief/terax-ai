@@ -1817,6 +1817,8 @@ export function App(props: {
               }}
               onNewGitGraph={() => void openGitHistory().catch(reportError)}
               shells={shells()}
+              terminalShell={native ? prefs?.value?.terminalShell : remotePrefs?.value?.terminalShell}
+              spaceEnv={meta()?.env}
               onPickShell={
                 remote
                   ? (shell) => remoteTabs?.newTab("terminal", shell)
@@ -1876,6 +1878,8 @@ export function App(props: {
           explorerFolder={remote ? (meta()?.root ?? null) : (root() ?? null)}
           filePath={filePath(active())}
           diagnostics={paneRuntime.editor()?.diagnostics?.()}
+          onOpenProblems={() => sidebar.openView("problems")}
+          onOpenSourceControl={() => sidebar.openView("source-control")}
           lspStatus={
             <Show when={active()?.kind === "editor"}>
               <Loading>
@@ -2220,6 +2224,7 @@ export function App(props: {
                       terminalFeature?.launch(tabId, ownerId, request);
                       closeLauncher();
                     }}
+                    onManageAgents={() => settings("cli-agents")}
                   />
                 </Loading>
               )}
