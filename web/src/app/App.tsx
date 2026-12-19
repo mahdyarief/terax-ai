@@ -243,12 +243,14 @@ export function App(props: {
     message?: string;
   } | null>(null);
   const [transferNow, setTransferNow] = createSignal(Date.now());
-  createEffect(() => {
-    const t = transferState();
-    if (!t || (t.status !== "uploading" && t.status !== "copying")) return;
-    const id = setInterval(() => setTransferNow(Date.now()), 500);
-    onCleanup(() => clearInterval(id));
-  });
+  createEffect(
+    () => transferState(),
+    (t) => {
+      if (!t || (t.status !== "uploading" && t.status !== "copying")) return;
+      const id = setInterval(() => setTransferNow(Date.now()), 500);
+      onCleanup(() => clearInterval(id));
+    },
+  );
   const transferBridge = remote
     ? {
         async upload(files: File[], destDir: string) {
@@ -328,7 +330,8 @@ export function App(props: {
     : null;
   function serveWithLiveServer(path: string) {
     void useLiveServerStore
-      .start(path, environment(), false, dyPrefs().liveServerBasePort)
+      .getState()
+      .start(path, { workspace: environment() })
       .then((server) => {
         open({ kind: "preview", url: liveServerUrl(server, path) });
       })
@@ -1924,13 +1927,13 @@ export function App(props: {
                 if (!env) return;
                 const root = cwd() ?? home() ?? meta()?.root ?? null;
                 if (remote) {
-                  const action = workspaceAction({
-                    kind: "createSpace",
-                    name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
-                    root,
-                    env,
-                  }) as Promise<unknown>;
-                  void action
+                  void commands
+                    .workspaceCommand({
+                      kind: "createSpace",
+                      name: `Space ${(workspace()?.spaces.length ?? 0) + 1}`,
+                      root,
+                      env,
+                    })
                     .then((result) => {
                       const id = (result as { spaceId?: string } | null)?.spaceId;
                       if (!id) return;

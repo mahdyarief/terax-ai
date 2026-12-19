@@ -1,4 +1,3 @@
-import { dyPrefs } from "@/core/dyPrefs";
 import {
   type CopyResult,
   commands,
@@ -742,21 +741,6 @@ function Explorer(props: Props & { scope: Scope }) {
         setSelectWhenListed([folder]);
       },
       "Extract failed",
-    );
-  }
-  function liveServer(path: string) {
-    perform(
-      async () => {
-        const info = await commands.liveServerStart(
-          path,
-          workspace ?? null,
-          false,
-          dyPrefs().liveServerBasePort,
-        );
-        clipboard(info.url);
-        toast.message(`Live server: ${info.url}`);
-      },
-      "Live server failed",
     );
   }
   function triggerUpload(menu: Context, kind: "files" | "folder" = "files") {

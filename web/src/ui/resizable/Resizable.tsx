@@ -221,10 +221,6 @@ export function ResizablePanelGroup(props: GroupProps) {
     return declared.map((size) => size ?? (100 - sum) / unspecified);
   }
 
-  function normalizeLayout(sizes: readonly number[]) {
-    return normalize(sizes, ordered.map((panel) => limits(panel)));
-  }
-
   function measure(
     declaredLayout: Layout | undefined,
     nextOrientation: Orientation,
