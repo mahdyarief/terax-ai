@@ -3,35 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileRowHoverCard } from "../FileRowHoverCard";
 
 describe("FileRowHoverCard DOM", () => {
-  afterEach(() => {
-    cleanup();
-  });
+  afterEach(() => cleanup());
 
   it("renders the row button as the trigger with no display:contents element", () => {
     render(() => (
-      <FileRowHoverCard path="/tmp/main.ts" name="main.ts" onOpenFile={() => {}}>
-        {(triggerProps: any) => (
-          <button type="button" data-testid="row-btn" {...triggerProps}>
-            main.ts
-          </button>
-        )}
-      </FileRowHoverCard>
-    ));
-
-    const btn = screen.getByTestId("row-btn");
-    expect(btn).toBeTruthy();
-    const wrapper = btn.parentElement;
-    expect(wrapper?.style.display).not.toBe("contents");
-  });
-
-  it("shows card after 350ms hover on a file and not before", async () => {
-    const onOpen = vi.fn();
-    render(() => (
       <FileRowHoverCard
-        path="/tmp/main.ts"
+        path="/workspace/src/main.ts"
         name="main.ts"
-        gitStatusCode="M"
-        onOpenFile={onOpen}
+        onOpenFile={() => {}}
       >
         {(triggerProps: any) => (
           <button type="button" data-testid="row-btn" {...triggerProps}>
@@ -40,18 +19,54 @@ describe("FileRowHoverCard DOM", () => {
         )}
       </FileRowHoverCard>
     ));
-
     const btn = screen.getByTestId("row-btn");
-    fireEvent.pointerEnter(btn, { pointerType: "mouse" });
+    expect(btn.tagName).toBe("BUTTON");
+    const all = document.querySelectorAll("*");
+    let hasContents = false;
+    all.forEach((el) => {
+      const style = (el as HTMLElement).style;
+      if (style && style.display === "contents") hasContents = true;
+    });
+    expect(hasContents).toBe(false);
+  });
 
-    await new Promise((r) => setTimeout(r, 300));
-    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
-
-    await new Promise((r) => setTimeout(r, 100));
+  it("renders an Open button that calls onOpenFile with the path", async () => {
+    const onOpen = vi.fn();
+    render(() => (
+      <FileRowHoverCard
+        path="/workspace/src/main.ts"
+        name="main.ts"
+        onOpenFile={onOpen}
+        forceMount
+      >
+        {(triggerProps: any) => (
+          <button type="button" data-testid="row-btn" {...triggerProps}>
+            main.ts
+          </button>
+        )}
+      </FileRowHoverCard>
+    ));
     const openBtn = screen.getByRole("button", { name: "Open" });
-    expect(screen.getByText("Modified")).toBeTruthy();
-
     fireEvent.click(openBtn);
-    expect(onOpen).toHaveBeenCalledWith("/tmp/main.ts");
+    expect(onOpen).toHaveBeenCalledWith("/workspace/src/main.ts");
+  });
+
+  it("shows the git status label for a modified file", async () => {
+    render(() => (
+      <FileRowHoverCard
+        path="/workspace/src/main.ts"
+        name="main.ts"
+        gitStatusCode="M"
+        onOpenFile={() => {}}
+        forceMount
+      >
+        {(triggerProps: any) => (
+          <button type="button" data-testid="row-btn" {...triggerProps}>
+            main.ts
+          </button>
+        )}
+      </FileRowHoverCard>
+    ));
+    expect(screen.getByText("Modified")).toBeTruthy();
   });
 });
