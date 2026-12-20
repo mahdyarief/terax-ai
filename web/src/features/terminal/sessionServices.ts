@@ -12,6 +12,7 @@ import {
   createPtyBridge,
   type PtyColors,
 } from "@/features/terminal/lib/ptyBridge";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "@tauri-apps/api/core";
 import { untrack } from "solid-js";
 import { useTerminalAgents } from "./terminalAgents";
@@ -60,16 +61,21 @@ export function useTerminalSessionServices(
   const workspace = isTauri()
     ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
     : undefined;
+  const label = "__TAURI_INTERNALS__" in window ? getCurrentWindow().label : "";
+  const own = label.startsWith("space-") ? label.slice(6) : null;
   const space = () => {
     const view = workspace?.value;
-    return view?.spaces.find(({ id }) => id === view.activeId);
+    return view?.spaces.find(({ id }) => id === (own ?? view.activeId));
   };
   const owner = untrack(space);
   const ownerId = owner?.id;
   const env = owner ? { ...owner.env } : LOCAL;
   const getProjection = (): WorkspaceProjection | null => {
     const view = workspace?.value as
-      | { stamp?: WorkspaceProjection["stamp"]; panes?: WorkspaceProjection["panes"] }
+      | {
+          stamp?: WorkspaceProjection["stamp"];
+          panes?: WorkspaceProjection["panes"];
+        }
       | undefined;
     return view?.stamp ? { stamp: view.stamp, panes: view.panes ?? [] } : null;
   };

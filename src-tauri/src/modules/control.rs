@@ -898,6 +898,7 @@ fn forward_to_frontend(
         context: crate::modules::workspace_state::ControlContext,
     }
 
+    let window = context.window_id.clone();
     let frontend_request = UiRequest {
         request: FrontendRequest {
             id: id.clone(),
@@ -907,7 +908,7 @@ fn forward_to_frontend(
         },
         context,
     };
-    if let Err(error) = app.emit_to("main", CONTROL_EVENT, frontend_request) {
+    if let Err(error) = app.emit_to(window, CONTROL_EVENT, frontend_request) {
         state
             .0
             .pending

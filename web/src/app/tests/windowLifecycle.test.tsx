@@ -355,3 +355,36 @@ it("supplies a document title without making native calls in a browser", async (
   expect(commands.workspaceClosePlan).not.toHaveBeenCalled();
   expect(commands.agentFocus).not.toHaveBeenCalled();
 });
+
+it("asks about unsaved tabs when a space leaves and cancels when it comes back", async () => {
+  const [gone, setGone] = createSignal(false);
+  vi.mocked(commands.workspaceClosePlan).mockResolvedValue({
+    ...closePlan,
+    dirtyTabIds: [5],
+    busyLeafIds: [],
+  });
+  const { close } = mount({ spaceGone: gone });
+  setGone(true);
+  flush();
+  await vi.waitFor(() => expect(close.pending()?.dirtyTabIds).toEqual([5]));
+  setGone(false);
+  flush();
+  expect(close.pending()).toBeNull();
+  expect(mocks.close).not.toHaveBeenCalled();
+  setGone(true);
+  flush();
+  await vi.waitFor(() => expect(close.pending()).not.toBeNull());
+  await close.confirm();
+  expect(mocks.close).toHaveBeenCalledOnce();
+  setGone(false);
+  flush();
+  const event = { preventDefault: vi.fn() };
+  mocks.onCloseRequested.mock.calls[0][0](event);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+
+it("closes a window that boots after its own space was deleted", async () => {
+  mount({ spaceGone: () => true });
+  await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledOnce());
+  expect(commands.workspaceClosePlan).toHaveBeenCalledWith({ kind: "window" });
+});

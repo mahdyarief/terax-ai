@@ -15,6 +15,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 
 type Options = {
+  spaceGone?: () => boolean;
   disposeLeaves?(ids: number[]): void;
   activeTab: () => Tab | null | undefined;
   root: () => string | null | undefined;
@@ -62,6 +63,8 @@ export function createWindowLifecycle(options: Options) {
   const [deliveryReady, setDeliveryReady] = createSignal(false);
   const focused = createMemo(() => windowFocused() && documentVisible());
   let forceClosing = false;
+  let automatic = false;
+  const returned = () => automatic && !options.spaceGone?.();
   const close = createCloseController(
     async () => {
       forceClosing = true;
@@ -74,7 +77,18 @@ export function createWindowLifecycle(options: Options) {
     },
     !!native,
     options.disposeLeaves,
+    returned,
   );
+  if (native && options.spaceGone) {
+    createEffect(options.spaceGone, (gone) => {
+      if (gone) {
+        automatic = true;
+        void close.request({ kind: "window" });
+      } else if (automatic && close.pending()?.target.kind === "window") {
+        close.cancel();
+      }
+    });
+  }
   let disposed = false;
   let queuedFocus: AgentFocus_Deserialize | undefined;
   let sendingFocus = false;
@@ -191,8 +205,15 @@ export function createWindowLifecycle(options: Options) {
 
     trackListener(
       native.onCloseRequested((event) => {
-        if (disposed || forceClosing) return;
+        if (disposed) return;
+        if (forceClosing && !returned()) return;
         event.preventDefault();
+        automatic = false;
+        if (forceClosing) {
+          forceClosing = false;
+          close.resetClosing();
+          return;
+        }
         void close.request({ kind: "window" });
       }),
     );

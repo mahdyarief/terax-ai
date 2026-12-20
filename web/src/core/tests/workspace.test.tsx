@@ -80,3 +80,60 @@ it("subscribes to diff content only while the diff tab is active", () => {
   unmount();
   expect(subscribed.size).toBe(0);
 });
+
+it("keeps a focus window on its own tabs and isolates its warm editors and PTYs", () => {
+  const [active, setActive] = createSignal("a");
+  const [focusTab, setFocusTab] = createSignal(2);
+  vi.mocked(useTopic).mockImplementation((topic) => {
+    if (topic === "workspace")
+      return {
+        get value() {
+          return {
+            activeId: active(),
+            spaces: [
+              { id: "a", view: "main" },
+              { id: "b", view: "space-b" },
+              { id: "c", view: "main" },
+            ],
+            panes: [
+              { leafId: 1, pane: { spaceId: "a" } },
+              { leafId: 2, pane: { spaceId: "b" } },
+            ],
+            openEditors: [{ spaceId: "a" }, { spaceId: "b" }],
+          };
+        },
+      };
+    return {
+      get value() {
+        return {
+          activeTabId:
+            topic === "space:b" ? focusTab() : topic === "space:c" ? 3 : 1,
+          tabs: [],
+        };
+      },
+    };
+  });
+  let main!: ReturnType<typeof workspaceTopics>;
+  let focus!: ReturnType<typeof workspaceTopics>;
+  const { unmount } = render(() => {
+    main = workspaceTopics(true);
+    focus = workspaceTopics(true, "b");
+    return null;
+  });
+  flush();
+  expect(main.space()?.activeTabId).toBe(1);
+  expect(focus.space()?.activeTabId).toBe(2);
+  expect(main.workspace()?.openEditors?.map((e) => e.spaceId)).toEqual(["a"]);
+  expect(focus.workspace()?.openEditors?.map((e) => e.spaceId)).toEqual(["b"]);
+  expect(main.workspace()?.panes?.map((p) => p.leafId)).toEqual([1]);
+  expect(focus.workspace()?.panes?.map((p) => p.leafId)).toEqual([2]);
+  setActive("c");
+  flush();
+  expect(main.space()?.activeTabId).toBe(3);
+  expect(focus.space()?.activeTabId).toBe(2);
+  setFocusTab(4);
+  flush();
+  expect(focus.space()?.activeTabId).toBe(4);
+  expect(main.space()?.activeTabId).toBe(3);
+  unmount();
+});

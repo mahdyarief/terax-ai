@@ -117,7 +117,10 @@ function ToastItem(props: ToastItemProps) {
     ({ notification, paused, closing, duration }) => {
       if (current !== notification) {
         current = notification;
-        remaining = notification.duration ?? duration ?? 4000;
+        remaining =
+          notification.type === "loading"
+            ? Infinity
+            : (notification.duration ?? duration ?? 4000);
       }
       if (paused || closing || !Number.isFinite(remaining)) return;
       const start = performance.now();
@@ -196,6 +199,10 @@ function ToastItem(props: ToastItemProps) {
     const custom = props.notification.icon;
     const status = type();
     if (custom !== undefined) return custom;
+    if (status === "loading")
+      return (
+        <span class="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+      );
     if (status !== "default") return <StatusIcon type={status} />;
   };
 

@@ -33,7 +33,7 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 struct Session {
     model: Workspace,
     path: PathBuf,
-    pending_plan: Option<ClosePlan>,
+    pending_plans: std::collections::HashMap<String, ClosePlan>,
     generation: u64,
     saved: u64,
     deadline: Instant,
@@ -284,9 +284,8 @@ impl WorkspaceService {
         self.0.invalidation.send_modify(|version| *version += 1);
     }
 
-    /// Live space metadata for owner-side `remote.inventory`; never cached.
-    /// Sanitized space meta for remote projections: no host labels,
-    /// returnTo, host window or raw view state (contract).
+    /// Sanitized space meta for remote projections: no SSH host labels,
+    /// returnTo or legacy host metadata. The menu needs the current view.
     fn scoped_space_json(meta: &SpaceMeta) -> serde_json::Value {
         let mut env = serde_json::to_value(&meta.env).unwrap_or(serde_json::json!({"kind":"local"}));
         if meta.env.is_ssh() {
@@ -301,6 +300,9 @@ impl WorkspaceService {
             "createdAt": meta.created_at,
             "updatedAt": meta.updated_at,
         });
+        if let Some(view) = &meta.view {
+            out["view"] = serde_json::json!(view);
+        }
         if let Some(color) = meta.color {
             out["color"] = serde_json::json!(color);
         }
@@ -581,7 +583,7 @@ impl WorkspaceService {
                         ),
                     };
                     entries.push(RemoteTabEntry {
-                        window: "main".into(),
+                        window: space.meta.window().into(),
                         tab: RemoteTab {
                             id: tab.id,
                             title,
@@ -879,14 +881,27 @@ fn terminal_leaf(
     }
 }
 
+impl WorkspaceService {
+    pub(crate) fn with_space_window(&self, id: &str, label: &str, action: impl FnOnce()) -> Result<(), LifecycleError> {
+        self.with_session(|session| {
+            if !session.model.spaces().iter().any(|s| s.meta.id == id && s.meta.terminal_window() == label) {
+                return Err("space belongs to another window".into());
+            }
+            Ok(action())
+        }).map_err(LifecycleError::forbidden)
+    }
+}
+
 pub(crate) fn with_terminal_leaf<T>(
     app: &AppHandle,
+    label: &str,
     tab: TabId,
     leaf: u32,
     action: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     app.state::<WorkspaceService>().with_session(|session| {
         terminal_leaf(&session.model, tab, leaf)
+            .filter(|(_, meta)| meta.terminal_window() == label)
             .ok_or("workspace terminal is no longer available")?;
         action()
     })
@@ -894,7 +909,7 @@ pub(crate) fn with_terminal_leaf<T>(
 
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct ControlContext {
-    window_id: &'static str,
+    pub(crate) window_id: String,
     space_id: String,
     tab_id: Option<TabId>,
     pane_id: Option<u32>,
@@ -908,7 +923,7 @@ fn resolve_control_context(model: &Workspace, caller: Option<u32>) -> Option<Con
                 matches!(&tab.kind, TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf))
             }) {
                 return Some(ControlContext {
-                    window_id: "main",
+                    window_id: space.meta.terminal_window().to_owned(),
                     space_id: space.meta.id.clone(),
                     tab_id: Some(tab.id),
                     pane_id: Some(leaf),
@@ -925,7 +940,7 @@ fn resolve_control_context(model: &Workspace, caller: Option<u32>) -> Option<Con
         .iter()
         .find(|tab| Some(tab.id) == space.active_tab_id);
     Some(ControlContext {
-        window_id: "main",
+        window_id: space.meta.terminal_window().to_owned(),
         space_id: id.to_owned(),
         tab_id: tab.map(|tab| tab.id),
         pane_id: tab.and_then(|tab| match &tab.kind {
@@ -953,9 +968,9 @@ fn close_policy(app: &AppHandle) -> ClosePolicy {
         })
 }
 
-fn main_app(webview: &Webview) -> Result<AppHandle, String> {
-    if webview.label() != "main" {
-        return Err("workspace actions belong to the main window".into());
+fn workspace_app(webview: &Webview) -> Result<AppHandle, String> {
+    if webview.label() != "main" && crate::space_id_from_label(webview.label()).is_none() {
+        return Err("workspace actions require a desktop workspace window".into());
     }
     Ok(webview.app_handle().clone())
 }
@@ -1096,6 +1111,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Workspace::default(),
         Err(e) => return Err(e.to_string()),
     };
+    model.reset_window_views();
     let default_env = app.state::<SettingsStore>().read_settings(|settings| {
         settings
             .default_workspace_env
@@ -1171,7 +1187,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         path,
         generation: 0,
         saved: 0,
-        pending_plan: None,
+        pending_plans: Default::default(),
         deadline: Instant::now(),
         scheduled: false,
         published_diffs: HashSet::new(),
@@ -1218,7 +1234,8 @@ pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn workspace_boot(webview: Webview) -> Result<(), String> {
-    let app = main_app(&webview)?;
+    if webview.label() != "main" { return Err("only main can boot the workspace".into()); }
+    let app = webview.app_handle().clone();
     fs::blocking(move || boot(&app)).await
 }
 
@@ -1229,13 +1246,19 @@ pub(crate) async fn workspace_command(
     command: WorkspaceCommand,
     base: Stamp,
 ) -> Result<Option<TabId>, String> {
-    let app = main_app(&webview)?;
+    let label = webview.label().to_owned();
+    let app = workspace_app(&webview)?;
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
             check_base(&s.stamp, &base)?;
             let mut affected = s.model.affected_spaces(&command);
             let create = matches!(command, WorkspaceCommand::CreateSpace { .. });
+            let moved_from = match &command {
+                WorkspaceCommand::MoveTab { tab_id, .. } | WorkspaceCommand::PlaceTab { tab_id, .. } =>
+                    s.model.space_for_tab(*tab_id).map(|space| (*tab_id, space.meta.id.clone())),
+                _ => None,
+            };
             // Store a canonical root for locally-created spaces, so a symlink
             // alias picked in the UI cannot be retargeted later.
             let command = match command {
@@ -1262,8 +1285,13 @@ pub(crate) async fn workspace_command(
             let before = view_bytes(&s.model);
             let result = s
                 .model
-                .apply(command, now())
+                .apply_in_window(&label, command, now())
                 .map_err(|e| format!("{e:?}"))?;
+            if let Some((tab_id, from)) = moved_from {
+                if let Some(space) = s.model.space_for_tab(tab_id).filter(|s| s.meta.id != from) {
+                    move_pane_records(&app, space, &from, Some(tab_id));
+                }
+            }
             if create {
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
@@ -1276,6 +1304,66 @@ pub(crate) async fn workspace_command(
     .await
 }
 
+/// Shows a space in another window. If the target window never appears,
+/// the space returns to main (same as React `spaces_set_view`).
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_set_space_view(
+    webview: Webview,
+    space_id: String,
+    label: String,
+    base: Stamp,
+) -> Result<u32, String> {
+    let app = workspace_app(&webview)?;
+    if webview.label() != "main" || (label != "main" && label != crate::space_window_label(&space_id)) {
+        return Err("invalid window label".into());
+    }
+    let service = app.state::<WorkspaceService>();
+    let count = service.with_session(|s| {
+        check_base(&s.stamp, &base)?;
+        service.transfer(&app, s, &space_id, &label, true)
+    })?;
+    if label != "main" {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if app.get_webview_window(&label).is_none() {
+                app.state::<WorkspaceService>().reset_space_views_of(&app, &label);
+            }
+        });
+    }
+    Ok(count)
+}
+
+impl WorkspaceService {
+    pub(crate) fn remote_transfer(&self, app: &AppHandle, scope: &AccessScope, id: &str, label: &str, base: &Stamp) -> Result<(), AccessError> {
+        self.with_session_access(|s| {
+            if !scope.space_ids.contains(id) {
+                return Err(AccessError::denied("space not granted"));
+            }
+            if &s.stamp != base {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            self.transfer(app, s, id, label, false)
+                .map(|_| ()).map_err(|e| AccessError::invalid_request(&e))
+        })
+    }
+
+    fn transfer(&self, app: &AppHandle, s: &mut Session, id: &str, label: &str, activate: bool) -> Result<u32, String> {
+        let before = view_bytes(&s.model);
+        let (ids, stayed) = s.model.transfer_space(id, label, activate, now())
+            .map_err(|e| format!("{e:?}"))?;
+        if stayed > 0 {
+            if let Some(fallback) = s.model.spaces().iter().find(|s| Some(&s.meta.id) == ids.get(1)) {
+                move_pane_records(app, fallback, id, None);
+            }
+        }
+        if s.commit_publish(&app.state::<StateStream>(), &ids, &before)? {
+            self.changed(s);
+        }
+        Ok(stayed)
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn workspace_switch_environment(
@@ -1284,11 +1372,14 @@ pub(crate) async fn workspace_switch_environment(
     env: WorkspaceEnv,
     base: Stamp,
 ) -> Result<Vec<u32>, String> {
-    let app = main_app(&webview)?;
+    let app = workspace_app(&webview)?;
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         let changing = service.with_session(|s| {
             check_base(&s.stamp, &base)?;
+            if s.model.active_for_window(webview.label()) != Some(space_id.as_str()) {
+                return Err("space is not active in this window".into());
+            }
             s.model
                 .environment_change_needed(&space_id, &env)
                 .map_err(|e| format!("{e:?}"))
@@ -1337,7 +1428,7 @@ pub(crate) async fn workspace_pane(
     action: PaneAction,
     base: Stamp,
 ) -> Result<Option<u32>, String> {
-    let app = main_app(&webview)?;
+    let app = workspace_app(&webview)?;
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
@@ -1374,17 +1465,18 @@ pub(crate) async fn workspace_close_plan(
     webview: Webview,
     target: CloseTarget,
 ) -> Result<ClosePlan, String> {
-    let app = main_app(&webview)?;
+    let app = workspace_app(&webview)?;
     fs::blocking(move || {
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
         app.state::<WorkspaceService>().with_session(|s| {
-            let mut plan = s
-                .model
-                .close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
-                .map_err(|e| format!("{e:?}"))?;
+            let mut plan = match (webview.label().strip_prefix("space-"), &target) {
+                (Some(id), CloseTarget::Window) => s.model.focus_window_plan(id),
+                _ => s.model.close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
+                    .map_err(|e| format!("{e:?}"))?,
+            };
             plan.base = Some(s.stamp.clone());
-            s.pending_plan = Some(plan.clone());
+            s.pending_plans.insert(webview.label().to_owned(), plan.clone());
             Ok(plan)
         })
     })
@@ -1397,21 +1489,35 @@ pub(crate) async fn workspace_close(
     webview: Webview,
     confirmed: ClosePlan,
 ) -> Result<CloseOutcome, String> {
-    let app = main_app(&webview)?;
+    let app = workspace_app(&webview)?;
     fs::blocking(move || {
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
-            if s.pending_plan.as_ref() != Some(&confirmed) {
+            if s.pending_plans.get(webview.label()) != Some(&confirmed) {
                 return Err("StaleClosePlan".into());
             }
             if let Some(plan_base) = &confirmed.base {
-                check_base(&s.stamp, plan_base)?;
+                check_base(&s.stamp, plan_base).map_err(|_| "StaleClosePlan")?;
             }
-            s.pending_plan = None;
+            s.pending_plans.remove(webview.label());
             let before = view_bytes(&s.model);
-            let result = s
+            if let (Some(id), CloseTarget::Window) = (webview.label().strip_prefix("space-"), &confirmed.target) {
+                let result = s.model.close_focus_window(id, &confirmed).map_err(|e| format!("{e:?}"))?;
+                if s.commit_publish(&app.state::<StateStream>(), &result.affected_space_ids, &before)? {
+                    service.changed(s);
+                }
+                for leaf in &result.dispose_leaf_ids {
+                    ptys.stop_leaf("main", *leaf);
+                }
+                return Ok(result);
+            }
+            let last_exit = matches!(confirmed.target, CloseTarget::ExitedLeaf { .. })
+                && confirmed.close_tab_ids.len() == 1
+                && s.model.space_for_tab(confirmed.close_tab_ids[0]).is_some_and(|space|
+                    webview.label().starts_with("space-") && space.meta.window() == webview.label() && space.tabs.len() == 1);
+            let mut result = s
                 .model
                 .apply_close(confirmed, policy, |leaf| {
                     ptys.pane_has_process("main", leaf)
@@ -1426,6 +1532,7 @@ pub(crate) async fn workspace_close(
             {
                 service.changed(s);
             }
+            result.close_window |= last_exit;
             Ok(result)
         })
     })
@@ -1435,7 +1542,7 @@ pub(crate) async fn workspace_close(
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn workspace_flush(webview: Webview) -> Result<(), String> {
-    let app = main_app(&webview)?;
+    let app = workspace_app(&webview)?;
     fs::blocking(move || app.state::<WorkspaceService>().flush()).await
 }
 
@@ -1810,6 +1917,21 @@ impl WorkspaceService {
             .find(|leaf| &leaf.target.pane == pane)
     }
 
+    /// Resets every space shown in `label` back to main.
+    pub(crate) fn reset_space_views_of(&self, app: &AppHandle, label: &str) {
+        let ids = self.with_session(|session| {
+            session.pending_plans.remove(label);
+            let ids = session.model.reset_space_views_of(label);
+            if !ids.is_empty() {
+                bump_stamp(session).ok();
+                session.publish(&app.state::<StateStream>(), &ids);
+                self.changed(session);
+            }
+            Ok(ids)
+        }).unwrap_or_default();
+        let _ = ids;
+    }
+
     /// Forgets a pane's target whose shell is gone, so the pane is `New` and
     /// opens a fresh shell.
     pub(crate) fn clear_target(&self, app: &AppHandle, target: &Target) -> Result<(), String> {
@@ -1833,6 +1955,21 @@ impl WorkspaceService {
             }
             Ok(())
         })
+    }
+}
+
+fn move_pane_records(app: &AppHandle, space: &terax_state::workspace::Space, from: &str, tab_id: Option<u32>) {
+    let ptys = app.state::<PtyState>();
+    let mut panes = Vec::new();
+    for tab in &space.tabs {
+        if let TabKind::Terminal(term) = &tab.kind {
+            if tab_id.map_or(term.private, |id| tab.id == id) {
+                collect_pane_projections(&space.meta.id, tab.id, &term.tree, &mut panes);
+            }
+        }
+    }
+    for target in panes.into_iter().filter_map(|pane| pane.target) {
+        ptys.move_pane(from, &target);
     }
 }
 

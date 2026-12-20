@@ -15,6 +15,7 @@ import {
   Show,
 } from "solid-js";
 
+const MoveSpaceDialog = lazy(() => import("./MoveSpaceDialog"));
 const SpaceList = lazy(() => import("@/features/web-remote/panels"), {
   export: "SpaceList",
 });
@@ -23,6 +24,9 @@ export type SpaceSwitcherProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
   spaces: readonly SpaceMeta_Serialize[];
+  windowLabel?: string;
+  moveRequest?: string;
+  clearMoveRequest?(): void;
   activeId: string | null;
   activeView?: SpaceView_Serialize;
   root?: string | null;
@@ -33,6 +37,9 @@ export type SpaceSwitcherProps = {
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const id = createUniqueId();
+  const [requested, setRequested] = createSignal<string>();
+  const moving = () =>
+    props.spaces.find((s) => s.id === (requested() ?? props.moveRequest));
   const current = () =>
     props.spaces.find((space) => space.id === props.activeId);
   let trigger!: HTMLButtonElement;
@@ -74,6 +81,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         <Show when={props.open}>
           <Loading>
             <SpaceList
+              askMove={setRequested}
               id={id}
               trigger={trigger}
               state={props}
@@ -88,6 +96,20 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
             />
           </Loading>
         </Show>
+      </Show>
+      <Show when={moving()}>
+        {(space) => (
+          <Loading>
+            <MoveSpaceDialog
+              space={space()}
+              label={props.windowLabel ?? "main"}
+              dismiss={() => {
+                setRequested(undefined);
+                props.clearMoveRequest?.();
+              }}
+            />
+          </Loading>
+        )}
       </Show>
     </div>
   );

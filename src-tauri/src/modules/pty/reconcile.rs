@@ -86,6 +86,21 @@ impl ReconcileState {
         Ok(())
     }
 
+    /// A tab moved under the workspace lock. Only the containing space
+    /// changes, and every part of the previous process identity must match.
+    pub(crate) fn move_pane(&self, from: &str, target: &Target) {
+        let mut old = target.clone();
+        old.pane.space_id = DurableSpaceId(from.to_owned());
+        let mut owners = self.owners.lock().unwrap();
+        if owners.contains_key(&target.pane) || !owners.get(&old.pane).is_some_and(|record| record.target == old && !record.exited) {
+            return;
+        }
+        if let Some(mut record) = owners.remove(&old.pane) {
+            record.target = target.clone();
+            owners.insert(target.pane.clone(), record);
+        }
+    }
+
     pub fn owner(&self, pane: &PaneKey) -> Option<OwnerRecord> {
         self.owner_record(pane)
     }
@@ -261,6 +276,18 @@ mod tests {
         })
         .unwrap();
         s
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_only_the_original_process_generation() {
+        let original = target(&pane("a", "p", None).pane, "local", 9);
+        let state = state_with(&original);
+        let moved = target(&pane("b", "p", None).pane, "local", 9);
+        state.move_pane("a", &target(&moved.pane, "local", 10));
+        assert!(state.owner(&original.pane).is_some());
+        state.move_pane("a", &moved);
+        assert!(state.owner(&original.pane).is_none());
+        assert_eq!(state.owner(&moved.pane).unwrap().generation, 3);
     }
 
     #[test]

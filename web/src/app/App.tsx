@@ -211,10 +211,16 @@ export function App(props: {
   tabs?: typeof import("@/web/tabs");
   completeInline?: InlineCompletionProvider;
   reviewWrite?: (approvalId: string, approved: boolean) => Promise<void>;
+  spaceWindowId?: string | null;
 }) {
   const remote = isRemoteWorkspace();
   const remoteContext = remote ? getRemoteContext() : null;
   const native = isTauri() && !remote;
+  const windowLabel = props.spaceWindowId
+    ? `space-${props.spaceWindowId}`
+    : remote
+      ? (getRemoteContext()?.session.label ?? "remote-0")
+      : "main";
   const narrow = useNarrowViewport();
   // /app/ on a phone swaps the resizable sidebar for a drawer (§8.2).
   const drawerMode = () => remote && narrow();
@@ -228,7 +234,7 @@ export function App(props: {
     openSettings: () => settings("remote"),
   };
   const workspaceAvailable = native || remote;
-  const { workspace, space } = workspaceTopics(workspaceAvailable);
+  const { workspace, space } = workspaceTopics(workspaceAvailable, props.spaceWindowId);
   installThemeEditing({ native, workspace, space, reportError });
   const scopedTabs =
     remote && remoteContext && props.tabs
@@ -457,6 +463,7 @@ export function App(props: {
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   if (native) {
     installControlBridge({
+      secondary: !!props.spaceWindowId,
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,
     });
@@ -473,6 +480,7 @@ export function App(props: {
   createAgentDecisionReadiness(
     () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
   );
+  const [moveRequest, setMoveRequest] = createSignal<string>();
   const [overview, setOverview] = createSignal(false);
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
@@ -890,6 +898,7 @@ export function App(props: {
       .catch(reportError);
   }
   const { close } = createWindowLifecycle({
+    spaceGone: props.spaceWindowId ? () => !!workspace() && meta()?.view !== windowLabel : undefined,
     disposeLeaves: (ids) => terminalFeature?.dispose(ids),
     activeTab: active,
     root,
@@ -1041,6 +1050,18 @@ export function App(props: {
       setAssistantVisible(true);
     },
   });
+  if (native && terminalFeature) {
+    let previous = new Set<number>();
+    createEffect(
+      () => workspace()?.panes?.map((p) => p.leafId),
+      (ids) => {
+        const live = new Set(ids);
+        const released = [...previous].filter((id) => !live.has(id));
+        if (released.length) terminalFeature.dispose(released);
+        previous = live;
+      },
+    );
+  }
   const review = async () => {
     const { nativeAiIntegrations } = await loadChatIntegrations();
     return nativeAiIntegrations.reviewedWrites(
@@ -1159,6 +1180,14 @@ export function App(props: {
   });
   const askPresence = usePresence(() => Boolean(askPopup()), 120);
   const miniPresence = usePresence(() => mini(), 200);
+  function cycleSpace(delta: number) {
+    if (props.spaceWindowId) return;
+    if (!remote) return act({ kind: "cycleSpace", step: delta > 0 ? "next" : "previous" });
+    const hosted = workspace()?.spaces.filter((s) => s.view === windowLabel) ?? [];
+    if (hosted.length < 2) return;
+    const index = hosted.findIndex((s) => s.id === meta()?.id);
+    remoteTabs?.switchSpace(hosted[(index + delta + hosted.length) % hosted.length].id);
+  }
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -1183,8 +1212,8 @@ export function App(props: {
         act({ kind: "focusTabByIndex", spaceId: id, index: digit - 1 });
     },
     "space.overview": () => setOverview(true),
-    "space.next": () => act({ kind: "cycleSpace", step: "next" }),
-    "space.prev": () => act({ kind: "cycleSpace", step: "previous" }),
+    "space.next": () => cycleSpace(1),
+    "space.prev": () => cycleSpace(-1),
     "pane.splitRight": () => pane({ kind: "split", direction: "row" }),
     "pane.splitDown": () => pane({ kind: "split", direction: "col" }),
     "pane.focusNext": () => pane({ kind: "cycle", forward: true }),
@@ -1613,13 +1642,12 @@ export function App(props: {
               }
             >
               <DesktopTabsPanel
-                space={meta()}
-                tabs={space()?.tabs ?? []}
-                activeTabId={space()?.activeTabId}
-                onOpen={(tabId) => {
-                  remoteTabs?.focusTab(tabId);
-                  setDrawer(false);
-                }}
+                activeSpaceId={meta()?.id ?? "default"}
+                myLabel={windowLabel}
+                localTerminalTabs={(space()?.tabs ?? [])
+                  .filter((tab) => tab.kind === "terminal")
+                  .map((tab) => ({ id: tab.id, title: tab.title, spaceId: meta()?.id }))}
+                tabsSnapshot={scopedTabs ?? undefined}
               />
             </Show>
           </Loading>
@@ -1776,8 +1804,11 @@ export function App(props: {
           spaceSwitcher={
             <SpaceSwitcher
               open={overview()}
+              moveRequest={moveRequest()}
+              clearMoveRequest={() => setMoveRequest(undefined)}
               onOpenChange={setOverview}
               spaces={workspace()?.spaces ?? []}
+              windowLabel={windowLabel}
               activeId={meta()?.id ?? null}
               activeView={space()}
               root={root()}
@@ -2142,11 +2173,12 @@ export function App(props: {
                   env,
                 });
               }}
-              switchSpace={(spaceId) =>
-                remote && remoteTabs
-                  ? remoteTabs.switchSpace(spaceId)
-                  : act({ kind: "switchSpace", spaceId })
-              }
+              switchSpace={(spaceId) => {
+                const target = workspace()?.spaces.find((s) => s.id === spaceId);
+                if ((target?.view ?? "main") !== windowLabel) setMoveRequest(spaceId);
+                else if (remote && remoteTabs) remoteTabs.switchSpace(spaceId);
+                else act({ kind: "switchSpace", spaceId });
+              }}
               switchTab={(tabId) =>
                 remote && remoteTabs
                   ? remoteTabs.focusTab(tabId)

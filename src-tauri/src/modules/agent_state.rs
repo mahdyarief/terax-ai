@@ -382,10 +382,36 @@ pub(crate) fn reset_focus(app: &AppHandle, label: &str) {
     }
 }
 
+pub(crate) fn move_terminal(app: &AppHandle, id: u32, label: &str) {
+    let service = app.state::<AgentService>();
+    let mut registry = service.lock();
+    let windows = &mut registry.windows;
+    let Some(origin) = windows.iter().find(|(_, w)| w.agents.owns(id)).map(|(l, _)| l.clone()) else { return };
+    if origin == label { return; }
+    let mut source = windows.remove(&origin).unwrap();
+    let target = windows.entry(label.into()).or_default();
+    let (removed, added) = source.agents.move_to(id, &mut target.agents);
+    let stream = app.state::<StateStream>();
+    publish(&stream, &origin, &source.agents, removed);
+    publish(&stream, label, &target.agents, added);
+    windows.insert(origin, source);
+}
+
 pub(crate) fn close_window(app: &AppHandle, label: &str) {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
-    registry.windows.remove(label);
+    if label.starts_with("space-") {
+        if let Some(source) = registry.windows.remove(label) {
+            let mut agents = source.agents;
+            let main = registry.windows.entry("main".into()).or_default();
+            for id in agents.terminal_ids() {
+                let (_, added) = agents.move_to(id, &mut main.agents);
+                publish(&app.state::<StateStream>(), "main", &main.agents, added);
+            }
+        }
+    } else {
+        registry.windows.remove(label);
+    }
     app.state::<StateStream>().forget_private_topics(label);
 }
 

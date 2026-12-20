@@ -1437,3 +1437,22 @@ fn exit_after_output_is_delivered_right_after_the_last_parse_whatever_the_rates(
         }
     }
 }
+
+#[test]
+fn a_space_window_can_release_and_recover_the_same_output_queue() {
+    let mut h = Harness::new();
+    let token = h.open();
+    let queue = h.register(1, PresentationClass::Focused);
+    h.attach(token, &[1]);
+    let label: Arc<str> = Arc::from("space-a");
+    h.core.apply(Command::MoveView {id:1, label:label.clone()}, h.now);
+    assert!(!h.core.entries[&1].attached);
+    h.core.apply_acks(&h.label(), &[ack(1,0)]);
+    assert!(!h.core.entries[&1].attached);
+    h.core.apply_acks(&label, &[ack(1,0)]);
+    assert!(h.core.entries[&1].attached);
+    h.core.apply(Command::RemoveWebview {label},h.now);
+    h.core.apply_acks(&h.label(), &[ack(1,0)]);
+    assert!(h.core.entries[&1].attached);
+    assert!(Arc::ptr_eq(&h.core.entries[&1].queue, &queue));
+}

@@ -418,6 +418,10 @@ impl PtyState {
             Err(e) => log::warn!("hosted endpoint connect failed closed: {e}"),
         }
     }
+    pub(crate) fn move_pane(&self, from: &str, target: &reconcile::Target) {
+        self.reconcile.move_pane(from, target);
+    }
+
     pub(crate) fn owner_panes(&self) -> Vec<reconcile::PaneKey> {
         self.reconcile.owner_panes()
     }
@@ -574,7 +578,12 @@ pub async fn pty_open(
     let credential = control_env.clone();
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
     let control_app = app.clone();
-    let owner: Arc<str> = Arc::from(webview.label());
+    // A workspace process survives the window viewing it.
+    let owner: Arc<str> = Arc::from(if tab_id.is_some() && webview.label().starts_with("space-") {
+        "main"
+    } else {
+        webview.label()
+    });
     let begin = || {
         state.begin_open(id, owner.clone(), pane_id, || {
             app.get_webview_window(&owner).is_some()
@@ -584,7 +593,7 @@ pub async fn pty_open(
         if owner.as_ref() != "main" {
             return Err("workspace terminals belong to the main window".into());
         }
-        crate::modules::workspace_state::with_terminal_leaf(&app, tab, leaf, begin)?;
+        crate::modules::workspace_state::with_terminal_leaf(&app, webview.label(), tab, leaf, begin)?;
     } else {
         begin()?;
     }
@@ -718,7 +727,7 @@ pub async fn pty_write(
             log::warn!("pty_write: unknown id={id}");
             "no session".to_string()
         })?;
-    if session.owner.as_ref() != webview.label() {
+    if !can_present(&state, &session, webview.label(), id) {
         return Err("session belongs to another document".into());
     }
     if state.views.view_count(id) > 0 && !state.views.has_view(webview.label(), id) {
@@ -750,7 +759,7 @@ pub async fn pty_resize(
         .get(&id)
         .cloned()
         .ok_or_else(|| "no session".to_string())?;
-    if session.owner.as_ref() != webview.label() {
+    if !can_present(&state, &session, webview.label(), id) {
         return Err("session belongs to another document".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -791,6 +800,22 @@ pub async fn pty_set_colors(
         .map_err(|error| error.to_string())?
 }
 
+fn can_present(state: &PtyState, session: &Session, label: &str, id: u32) -> bool {
+    session.owner.as_ref() == label || (session.owner.as_ref() == "main"
+        && label.starts_with("space-") && state.views.has_view(label, id))
+}
+
+fn route_view(webview: &tauri::Webview, state: &PtyState, target: &reconcile::Target)
+    -> Result<(), reconcile::LifecycleError>
+{
+    let app = webview.app_handle();
+    app.state::<crate::modules::workspace_state::WorkspaceService>()
+        .with_space_window(&target.pane.space_id.0, webview.label(), || {
+            state.hub.submit(Command::MoveView { id: target.pty_id, label: Arc::from(webview.label()) });
+            crate::modules::agent_state::move_terminal(app, target.pty_id, webview.label());
+        })
+}
+
 #[cfg(feature = "native-vt")]
 fn owned_session(state: &PtyState, owner: &str, id: u32) -> Result<Arc<Session>, String> {
     state
@@ -798,7 +823,7 @@ fn owned_session(state: &PtyState, owner: &str, id: u32) -> Result<Arc<Session>,
         .read()
         .unwrap()
         .get(&id)
-        .filter(|session| session.owner.as_ref() == owner)
+        .filter(|session| can_present(state, session, owner, id))
         .cloned()
         .ok_or_else(|| "no session".to_string())
 }
@@ -825,7 +850,7 @@ pub async fn pty_native_tick(
                 .filter_map(|(id, refresh)| {
                     let session = sessions
                         .get(&id)
-                        .filter(|session| session.owner.as_ref() == webview.label())?;
+                        .filter(|session| can_present(&state, session, webview.label(), id))?;
                     Some((session.clone(), refresh))
                 })
                 .collect()
@@ -1062,7 +1087,7 @@ pub fn pty_session_shell(
 ) -> Result<String, String> {
     let sessions = state.sessions.read().unwrap();
     let session = sessions.get(&id).ok_or("no session")?;
-    if session.owner.as_ref() != webview.label() {
+    if !can_present(&state, &session, webview.label(), id) {
         return Err("session belongs to another webview".into());
     }
     Ok(session.shell_program.clone())
@@ -1127,6 +1152,7 @@ pub async fn pty_attach(
         return Err(reconcile::LifecycleError::stale("target is no longer live"));
     }
     let transport = hosted_unsupported::UnsupportedHosted::default();
+    route_view(&webview, &state, &target)?;
     let view_id = state
         .views
         .attach(&transport, target.pty_id, webview.label(), owner.generation);
@@ -1254,7 +1280,7 @@ pub fn pty_stop(
         let mut sessions = state.sessions.write().unwrap();
         let hit = sessions
             .get(&target.pty_id)
-            .is_some_and(|s| s.owner.as_ref() == webview.label());
+            .is_some_and(|s| can_present(&state, s, webview.label(), target.pty_id));
         if hit {
             sessions.remove(&target.pty_id)
         } else {
@@ -1430,6 +1456,7 @@ pub async fn pty_open_view(
         exited: false,
     })?;
     let transport = hosted_unsupported::UnsupportedHosted::default();
+    route_view(&webview, &state, &target)?;
     let view_id = state
         .views
         .attach(&transport, spawned_id, webview.label(), 0);

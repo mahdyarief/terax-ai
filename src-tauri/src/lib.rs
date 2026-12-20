@@ -202,9 +202,8 @@ fn space_window_label(space_id: &str) -> String {
     format!("{SPACE_WINDOW_PREFIX}{space_id}")
 }
 
-#[cfg(test)]
 fn space_id_from_label(label: &str) -> Option<String> {
-    label.strip_prefix(SPACE_WINDOW_PREFIX).map(str::to_string)
+    label.strip_prefix(SPACE_WINDOW_PREFIX).filter(|id| !id.is_empty()).map(str::to_string)
 }
 
 fn can_open_space_window(label: &str) -> bool {
@@ -259,7 +258,12 @@ async fn open_space_window(
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    let window = builder.build().map_err(|e| e.to_string())?;
+    let window = builder.build().map_err(|e| {
+        // The caller may still be rendering the pre-transfer stamp. Release
+        // only this label here so a failed build cannot strand the space.
+        app.state::<modules::workspace_state::WorkspaceService>().reset_space_views_of(&app, &label);
+        e.to_string()
+    })?;
 
     #[cfg(target_os = "linux")]
     {
@@ -299,6 +303,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::workspace_state::workspace_boot,
         modules::workspace_state::workspace_command,
         modules::workspace_state::workspace_switch_environment,
+        modules::workspace_state::workspace_set_space_view,
         modules::workspace_state::workspace_pane,
         modules::workspace_state::workspace_close_plan,
         modules::workspace_state::workspace_close,
@@ -886,6 +891,9 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    if space_id_from_label(&label).is_some() {
+                        app.state::<modules::workspace_state::WorkspaceService>().reset_space_views_of(app, &label);
+                    }
                     app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label, app);

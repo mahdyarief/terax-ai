@@ -147,6 +147,39 @@ impl Workspace {
         }
     }
 
+    /// Only private shells and unsaved buffers have a lifetime tied to
+    /// this window. The other tabs (including busy shells) remain live.
+    pub fn focus_window_plan(&self, id: &str) -> ClosePlan {
+        let mut plan = ClosePlan {
+            target: CloseTarget::Window, close_tab_ids: Vec::new(), leaf_ids: Vec::new(),
+            dirty_tab_ids: Vec::new(), busy_leaf_ids: Vec::new(), affected_space_ids: Vec::new(),
+            close_window: true, base: None,
+        };
+        if let Some(space) = self.spaces.iter().find(|s| s.meta.id == id) {
+            for tab in &space.tabs {
+                if matches!(&tab.kind, TabKind::Terminal(t) if t.private)
+                    || matches!(tab.kind, TabKind::Editor { dirty: true, .. }) {
+                    plan.add_tab(space, tab);
+                }
+            }
+        }
+        plan
+    }
+
+    pub fn close_focus_window(&mut self, id: &str, plan: &ClosePlan) -> Result<CloseOutcome, WorkspaceError> {
+        let current = self.focus_window_plan(id);
+        if !plan.accepts(&current) {
+            return Err(WorkspaceError::StaleClosePlan);
+        }
+        self.close_tabs(&CloseTarget::Window, &current.close_tab_ids)?;
+        self.prune_tab_order();
+        Ok(CloseOutcome {
+            close_window: true,
+            affected_space_ids: current.affected_space_ids,
+            dispose_leaf_ids: current.leaf_ids,
+        })
+    }
+
     pub fn close_plan(
         &self,
         target: CloseTarget,
@@ -353,7 +386,7 @@ impl Workspace {
     ) -> Result<(), WorkspaceError> {
         let remove = self.space_index(id)?;
         if self.active_id.as_deref() == Some(id) {
-            let fallback = &self.spaces[usize::from(remove == 0)];
+            let fallback = self.spaces.iter().find(|s| s.meta.id != id && s.meta.window() == "main").ok_or(WorkspaceError::LastSpace)?;
             let fallback_id = fallback.meta.id.clone();
             let fallback_index = self.space_index(&fallback_id)?;
             if self.spaces[fallback_index].tabs.is_empty() {

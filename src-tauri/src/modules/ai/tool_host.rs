@@ -112,8 +112,8 @@ impl NativeToolHost {
         document: Option<Document>,
     ) -> Self {
         let workspace = WorkspaceEnv::from_option(workspace);
-        let space = (owner == "main" && document.is_some())
-            .then(|| assistant::active_space(&app, &state_env(&workspace)))
+        let space = ((owner == "main" || crate::space_id_from_label(&owner).is_some()) && document.is_some())
+            .then(|| assistant::active_space(&app, &owner, &state_env(&workspace)))
             .flatten();
         Self {
             app,
@@ -242,7 +242,7 @@ impl NativeToolHost {
     fn pty_id(&self, leaf: u32) -> Option<u32> {
         self.app
             .state::<crate::modules::pty::PtyState>()
-            .pane_pty(&self.owner, leaf)
+            .pane_pty("main", leaf)
     }
 
     async fn send_pty(
@@ -277,7 +277,7 @@ impl NativeToolHost {
             })??;
         let state = self.app.state::<crate::modules::pty::PtyState>();
         state
-            .write_owned(&self.owner, agent.leaf, agent.pty, bytes, cancel)
+            .write_owned("main", agent.leaf, agent.pty, bytes, cancel)
             .await
     }
 

@@ -73,6 +73,7 @@ pub(super) enum Command {
     RemoveWebview {
         label: Arc<str>,
     },
+    MoveView { id: u32, label: Arc<str> },
     Register {
         id: u32,
         label: Arc<str>,
@@ -236,7 +237,23 @@ impl HubCore {
             Command::RemoveWebview { label } => {
                 self.reset(&label, now);
                 self.streams.remove(&label);
-                self.entries.retain(|_, entry| entry.label != label);
+                if label.starts_with("space-") {
+                    for entry in self.entries.values_mut().filter(|e| e.label == label) {
+                        entry.label = Arc::from("main");
+                        entry.reported_seq = 0;
+                    }
+                } else {
+                    self.entries.retain(|_, entry| entry.label != label);
+                }
+            }
+            Command::MoveView { id, label } => {
+                if let Some(entry) = self.entries.get_mut(&id).filter(|e| e.label != label) {
+                    entry.label = label;
+                    entry.reported_seq = 0;
+                    entry.attached = false;
+                    entry.nudged = None;
+                    entry.queue.restart_native(now);
+                }
             }
             Command::Register {
                 id,
