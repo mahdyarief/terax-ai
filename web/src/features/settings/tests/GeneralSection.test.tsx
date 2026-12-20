@@ -42,6 +42,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("renders the resume agents toggle", async () => {
+  topic.read = () => ({ ...defaults, revision: 0, schemaVersion: 1 }) as SettingsSnapshot_Serialize;
+  const view = render(() => (
+    <SettingsProvider>
+      <GeneralSection />
+    </SettingsProvider>
+  ));
+  await vi.waitFor(() => expect(view.getByText("Resume agents after a restart")).toBeTruthy());
+  const sw = view.getByRole("switch", { name: "Resume agents after a restart" });
+  expect(sw).toBeTruthy();
+});
+
 it("renders settings from the topic and sends typed patches for terminal and appearance changes", async () => {
   const [prefs, setPrefs] = createSignal({
     ...defaults,

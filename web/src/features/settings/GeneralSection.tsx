@@ -26,6 +26,7 @@ import {
   PreferenceSelect,
   ToggleRow,
 } from "./preferences/controls";
+import { ResumeAgents } from "./ResumeAgents";
 
 const APPEARANCE = [
   ["system", "System", ComputerIcon],
@@ -444,6 +445,7 @@ export function GeneralSection() {
           description="Ask before closing a terminal tab or quitting while a command is still running. Unsaved editor changes are always confirmed."
           field="confirmCloseRunningTerminal"
         />
+        <ResumeAgents />
         <ToggleRow
           label="Paste into the terminal without a prompt"
           description="In a browser on /app, Ctrl+V and Cmd+V use the browser's own paste, so the text lands in the terminal at once. Off, Terax reads the clipboard itself, which asks for permission, or over plain HTTP opens a box to paste into."
