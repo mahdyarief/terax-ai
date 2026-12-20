@@ -1280,6 +1280,13 @@ pub(crate) async fn workspace_set_space_view(
     label: String,
     base: Stamp,
 ) -> Result<(), String> {
+    let caller = webview.label().to_string();
+    if label != "main" && !label.starts_with("space-") && !label.starts_with("remote-") {
+        return Err("invalid window label".into());
+    }
+    if caller.starts_with("remote-") && label != "main" && label != caller {
+        return Err("a device may only move a space to main or to its own window".into());
+    }
     let app = main_app(&webview)?;
     fs::blocking({
         let app = app.clone();
