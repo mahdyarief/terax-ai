@@ -114,6 +114,7 @@ function MenuSubmenu(props: {
   disabled?: boolean;
   select?: () => void;
   class?: string;
+  submenuClass?: string;
 }) {
   const scope = useContext(MenuScope);
   const id = createUniqueId();
@@ -124,6 +125,9 @@ function MenuSubmenu(props: {
     },
     id,
     children: () => props.children,
+    get class() {
+      return props.submenuClass;
+    },
   };
   const open = () => scope?.submenu() === submenu;
   return (
@@ -222,6 +226,7 @@ export type MenuAction = {
   destructive?: boolean;
   submenu?: readonly MenuAction[];
   class?: string;
+  submenuClass?: string;
 };
 
 export function MenuActions(props: {
@@ -292,6 +297,7 @@ export function MenuActions(props: {
               disabled={action().disabled}
               select={action().select}
               class={cn(props.itemClass, action().class)}
+              submenuClass={action().submenuClass}
             >
               <MenuActions
                 actions={() => action().submenu ?? []}

@@ -4,6 +4,7 @@ export type Submenu = {
   trigger: HTMLButtonElement;
   id: string;
   children: () => Element;
+  class?: string;
 };
 
 export const MenuScope = createContext<{

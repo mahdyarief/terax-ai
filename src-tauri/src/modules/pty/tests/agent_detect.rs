@@ -12,6 +12,7 @@ fn run(d: &mut AgentDetector, input: &[u8]) -> Vec<Transition> {
         .filter_map(|signal| match signal {
             Signal::Transition(transition) => Some(transition),
             Signal::Notification(_) => None,
+            Signal::Prompt => None,
         })
         .collect()
 }
@@ -22,6 +23,7 @@ fn notifications(d: &mut AgentDetector, input: &[u8]) -> Vec<TerminalNotificatio
         .filter_map(|signal| match signal {
             Signal::Notification(notification) => Some(notification),
             Signal::Transition(_) => None,
+            Signal::Prompt => None,
         })
         .collect()
 }

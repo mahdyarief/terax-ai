@@ -79,6 +79,9 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
           triggerEl = el ?? undefined;
         }}
         as={props.children as (p: Record<string, unknown>) => Element}
+        onContextMenu={() => {
+          hoverCtx?.close();
+        }}
         onBlur={() => {
           queueMicrotask(() => {
             if (hoverCtx?.isOpen() && triggerEl?.matches(":hover")) {
