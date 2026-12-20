@@ -18,7 +18,7 @@ fn session(path: PathBuf) -> Session {
     Session {
         model,
         path,
-        pending_plan: None,
+        pending_plans: Default::default(),
         generation: 1,
         saved: 0,
         deadline: Instant::now(),
@@ -896,7 +896,7 @@ fn workspace_diff_topic_allowed_cases() {
     let sess = Session {
         model,
         path: std::path::PathBuf::from("unused"),
-        pending_plan: None,
+        pending_plans: Default::default(),
         generation: 1,
         saved: 0,
         deadline: Instant::now(),

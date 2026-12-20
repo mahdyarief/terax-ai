@@ -284,4 +284,66 @@ mod tests {
         assert_eq!(w.space_view(&b).unwrap().tabs, &[shell]);
         assert_eq!(w.active_id(), Some(a.as_str()));
     }
+    #[test]
+    fn closing_a_focus_window_only_ends_private_shells_and_prompts_for_its_dirty_tabs() {
+        let mut w = Workspace::new();
+        let a = add(&mut w, "A");
+        let b = add(&mut w, "B");
+        let label = format!("space-{b}");
+        w.transfer_space(&b, &label, true, 2.).unwrap();
+        let shell = w.space_view(&b).unwrap().tabs[0].clone();
+        let private = w
+            .apply_in_window(
+                &label,
+                WorkspaceCommand::OpenTab {
+                    space_id: b.clone(),
+                    tab: OpenTab::Terminal {
+                        cwd: None,
+                        blocks: false,
+                        private: true,
+                        shell: None,
+                    },
+                    activate: true,
+                },
+                3.,
+            )
+            .unwrap()
+            .unwrap();
+        let mut dirty = vec![];
+        for id in [&a, &b] {
+            let tab_id = w
+                .apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: id.clone(),
+                        tab: OpenTab::Editor {
+                            path: format!("/{id}"),
+                            pin: true,
+                        },
+                        activate: true,
+                    },
+                    4.,
+                )
+                .unwrap()
+                .unwrap();
+            w.apply(
+                WorkspaceCommand::SetEditorDirty {
+                    tab_id,
+                    dirty: true,
+                },
+                5.,
+            )
+            .unwrap();
+            dirty.push(tab_id);
+        }
+        let plan = w.focus_window_plan(&b);
+        assert_eq!(plan.dirty_tab_ids, vec![dirty[1]]);
+        assert!(plan.busy_leaf_ids.is_empty());
+        assert_eq!(plan.close_tab_ids, vec![private, dirty[1]]);
+        let out = w.close_focus_window(&b, &plan).unwrap();
+        assert!(out.close_window);
+        assert_eq!(out.dispose_leaf_ids.len(), 1);
+        w.reset_space_views_of(&label);
+        assert_eq!(w.space_view(&b).unwrap().tabs, &[shell]);
+        assert!(w.space_for_tab(dirty[0]).is_some());
+    }
 }

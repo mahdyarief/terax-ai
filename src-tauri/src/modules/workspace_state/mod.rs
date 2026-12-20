@@ -33,7 +33,7 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 struct Session {
     model: Workspace,
     path: PathBuf,
-    pending_plan: Option<ClosePlan>,
+    pending_plans: std::collections::HashMap<String, ClosePlan>,
     generation: u64,
     saved: u64,
     deadline: Instant,
@@ -1188,7 +1188,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         path,
         generation: 0,
         saved: 0,
-        pending_plan: None,
+        pending_plans: Default::default(),
         deadline: Instant::now(),
         scheduled: false,
         published_diffs: HashSet::new(),
@@ -1451,12 +1451,13 @@ pub(crate) async fn workspace_close_plan(
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
         app.state::<WorkspaceService>().with_session(|s| {
-            let mut plan = s
-                .model
-                .close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
-                .map_err(|e| format!("{e:?}"))?;
+            let mut plan = match (webview.label().strip_prefix("space-"), &target) {
+                (Some(id), CloseTarget::Window) => s.model.focus_window_plan(id),
+                _ => s.model.close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
+                    .map_err(|e| format!("{e:?}"))?,
+            };
             plan.base = Some(s.stamp.clone());
-            s.pending_plan = Some(plan.clone());
+            s.pending_plans.insert(webview.label().to_owned(), plan.clone());
             Ok(plan)
         })
     })
@@ -1475,14 +1476,24 @@ pub(crate) async fn workspace_close(
         let ptys = app.state::<PtyState>();
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
-            if s.pending_plan.as_ref() != Some(&confirmed) {
+            if s.pending_plans.get(webview.label()) != Some(&confirmed) {
                 return Err("StaleClosePlan".into());
             }
             if let Some(plan_base) = &confirmed.base {
-                check_base(&s.stamp, plan_base)?;
+                check_base(&s.stamp, plan_base).map_err(|_| "StaleClosePlan")?;
             }
-            s.pending_plan = None;
+            s.pending_plans.remove(webview.label());
             let before = view_bytes(&s.model);
+            if let (Some(id), CloseTarget::Window) = (webview.label().strip_prefix("space-"), &confirmed.target) {
+                let result = s.model.close_focus_window(id, &confirmed).map_err(|e| format!("{e:?}"))?;
+                if s.commit_publish(&app.state::<StateStream>(), &result.affected_space_ids, &before)? {
+                    service.changed(s);
+                }
+                for leaf in &result.dispose_leaf_ids {
+                    ptys.stop_leaf("main", *leaf);
+                }
+                return Ok(result);
+            }
             let result = s
                 .model
                 .apply_close(confirmed, policy, |leaf| {

@@ -642,7 +642,7 @@ mod tests {
         Session {
             model,
             path,
-            pending_plan: None,
+            pending_plans: Default::default(),
             generation: 1,
             saved: 0,
             deadline: std::time::Instant::now(),

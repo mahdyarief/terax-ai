@@ -897,6 +897,7 @@ export function App(props: {
       .catch(reportError);
   }
   const { close } = createWindowLifecycle({
+    spaceGone: props.spaceWindowId ? () => !!workspace() && meta()?.view !== windowLabel : undefined,
     disposeLeaves: (ids) => terminalFeature?.dispose(ids),
     activeTab: active,
     root,

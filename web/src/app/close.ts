@@ -46,6 +46,7 @@ export function createCloseController(
   closeWindow: () => Promise<void>,
   enabled = true,
   disposeLeaves?: (ids: number[]) => void,
+  cancelWindowClose?: () => boolean,
 ) {
   const [pending, setPending] = createSignal<ClosePlan | null>(null);
   let busy: CloseTarget["kind"] | undefined;
@@ -56,7 +57,7 @@ export function createCloseController(
   const exited = new Set<number>();
 
   async function finish() {
-    if (disposed || closing) return;
+    if (disposed || closing || cancelWindowClose?.()) return;
     closing = true;
     try {
       await closeWindow();
@@ -67,6 +68,7 @@ export function createCloseController(
   }
 
   async function apply(plan: ClosePlan) {
+    if (plan.target.kind === "window" && cancelWindowClose?.()) return;
     const result = await commands.workspaceClose(plan);
     disposeLeaves?.(result.disposeLeafIds);
     if (disposed || !result.closeWindow) return;
@@ -93,9 +95,9 @@ export function createCloseController(
 
   async function planAndMaybeClose(target: CloseTarget, reconfirm: boolean) {
     const plan = await commands.workspaceClosePlan(target);
-    if (disposed) return;
+    if (disposed || (target.kind === "window" && cancelWindowClose?.())) return;
     if (
-      target.kind !== "space" &&
+      (target.kind !== "space" || plan.dirtyTabIds.length) &&
       (reconfirm || plan.dirtyTabIds.length || plan.busyLeafIds.length)
     ) {
       setPending(plan);
@@ -184,6 +186,7 @@ export function createCloseController(
 
   return {
     pending,
+    resetClosing() { closing = false; },
     request,
     confirm,
     cancel() {

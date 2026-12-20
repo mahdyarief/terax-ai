@@ -886,6 +886,9 @@ pub fn run() {
                     event: tauri::WindowEvent::Destroyed,
                     ..
                 } => {
+                    if space_id_from_label(&label).is_some() {
+                        app.state::<modules::workspace_state::WorkspaceService>().reset_space_views_of(app, &label);
+                    }
                     app.state::<modules::palette::PaletteState>().close(&label);
                     if let Some(state) = app.try_state::<modules::state_stream::StateStream>() {
                         state.close(&label, app);
