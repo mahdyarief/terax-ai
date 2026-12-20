@@ -1018,42 +1018,24 @@ impl SolidAccess {
                         .try_state::<WebRemoteState>()
                         .map(|state| state.devices().has_app(&scope.device_id))
                         .unwrap_or(false);
-                    if can_create {
-                        if !std::path::Path::new(&root).is_absolute()
-                            || std::path::Path::new(&root)
-                                .components()
-                                .any(|c| c == std::path::Component::ParentDir)
-                        {
-                            return Err(AccessError::invalid_request("path must be absolute"));
-                        }
-                        let verified = std::fs::canonicalize(&root)
-                            .ok()
-                            .filter(|path| path.is_dir())
-                            .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
-                        let app = &self.app;
-                        if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
-                            let _ = registry.authorize(&verified);
-                        }
-                        crate::modules::fs::to_canon(&verified)
+                    let granted_local_roots = if can_create {
+                        Vec::new()
                     } else {
-                        let mut matched: Option<std::path::PathBuf> = None;
+                        let mut roots = Vec::new();
                         for sid in &scope.space_ids {
-                            if let Ok((_display, canonical)) = self.granted_local_root(scope, sid) {
-                                if scoped::confine(&canonical.to_string_lossy(), &canonical, &root).is_ok() {
-                                    matched = Some(canonical);
-                                    break;
-                                }
+                            if let Ok(pair) = self.granted_local_root(scope, sid) {
+                                roots.push(pair);
                             }
                         }
-                        let canonical = matched
-                            .ok_or_else(|| AccessError::denied("path is outside this space"))?;
-                        let verified = verify_local_space_root(&root, &canonical)?;
-                        let app = &self.app;
-                        if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
-                            let _ = registry.authorize(&verified);
-                        }
-                        verified
+                        roots
+                    };
+                    let verified =
+                        decide_local_folder_access(can_create, &root, &granted_local_roots)?;
+                    if let Some(registry) = self.app.try_state::<super::workspace::WorkspaceRegistry>()
+                    {
+                        let _ = registry.authorize(std::path::Path::new(&verified));
                     }
+                    verified
                 } else if let super::workspace::WorkspaceEnv::Ssh { host } = &meta.env {
                     let target_host = host.as_str();
                     if !ssh_space_root_allows(
@@ -2387,6 +2369,42 @@ pub(crate) fn verify_local_space_root(
     Ok(crate::modules::fs::to_canon(&verified))
 }
 
+/// Decide whether a local folder path may be used as a space root.
+/// `can_create` means the device holds the app grant (all spaces / may create).
+/// Limited devices may only pick a folder inside one of their granted local roots.
+pub(crate) fn decide_local_folder_access(
+    can_create: bool,
+    root: &str,
+    granted_local_roots: &[(String, std::path::PathBuf)],
+) -> Result<String, AccessError> {
+    if root.trim().is_empty() {
+        return Err(AccessError::invalid_request("missing root"));
+    }
+    if can_create {
+        if !std::path::Path::new(root).is_absolute()
+            || std::path::Path::new(root)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(AccessError::invalid_request("path must be absolute"));
+        }
+        let verified = std::fs::canonicalize(root)
+            .ok()
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
+        return Ok(crate::modules::fs::to_canon(&verified));
+    }
+    let mut matched: Option<std::path::PathBuf> = None;
+    for (display, canonical) in granted_local_roots {
+        if scoped::confine(display, canonical, root).is_ok() {
+            matched = Some(canonical.clone());
+            break;
+        }
+    }
+    let canonical = matched.ok_or_else(|| AccessError::denied("path is outside this space"))?;
+    verify_local_space_root(root, &canonical)
+}
+
 pub(crate) fn ssh_space_root_allows(
     target_host: &str,
     root: &str,
@@ -3310,6 +3328,46 @@ mod tests {
         std::fs::write(&f, "x").unwrap();
         // file itself is not a dir but canonicalize ok; filter requires is_dir, so rejected
         assert!(verify_local_space_root(&f.to_string_lossy(), &canon).is_err());
+    }
+
+    #[test]
+    fn decide_local_folder_access_cases() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let space_root = dir.path().join("space");
+        let inside = space_root.join("inner");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let space_canon = std::fs::canonicalize(&space_root).unwrap();
+        let inside_canon = std::fs::canonicalize(&inside).unwrap();
+        let space_display = space_canon.to_string_lossy().to_string();
+        let granted = vec![(space_display, space_canon.clone())];
+
+        // all-spaces device (can create): may open any real folder
+        let ok = decide_local_folder_access(true, &outside.to_string_lossy(), &[]).unwrap();
+        assert_eq!(ok, crate::modules::fs::to_canon(&std::fs::canonicalize(&outside).unwrap()));
+
+        // limited device: only its own space folder
+        let ok = decide_local_folder_access(false, &inside.to_string_lossy(), &granted).unwrap();
+        assert_eq!(ok, crate::modules::fs::to_canon(&inside_canon));
+        let err = decide_local_folder_access(false, &outside.to_string_lossy(), &granted).unwrap_err();
+        assert_eq!(err.code, "forbidden");
+
+        // monitor-only / no granted roots: denied
+        let err = decide_local_folder_access(false, &inside.to_string_lossy(), &[]).unwrap_err();
+        assert_eq!(err.code, "forbidden");
+
+        // .. rejected
+        let dotdot = space_root.join("..").join("outside");
+        assert!(decide_local_folder_access(true, &dotdot.to_string_lossy(), &[]).is_err());
+        assert!(decide_local_folder_access(false, &dotdot.to_string_lossy(), &granted).is_err());
+
+        // symlink escaping the granted root rejected
+        let link_out = space_root.join("link_out");
+        let _ = std::os::unix::fs::symlink(&outside, &link_out);
+        let err = decide_local_folder_access(false, &link_out.to_string_lossy(), &granted).unwrap_err();
+        assert_eq!(err.code, "forbidden");
     }
 
     #[test]
