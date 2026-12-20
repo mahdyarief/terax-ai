@@ -354,6 +354,7 @@ export function TabBar(props: {
       anchor: { trigger, initialFocus, align: "start" },
       actions: newActions,
       class: "[--menu-content-min-width:15rem]",
+      itemClass: "terax-new-tab-item",
     });
   }
   function actionsFor(tab: Tab_Serialize): MenuAction[] {

@@ -108,7 +108,9 @@ export function MenuPopup(props: MenuPopupProps) {
         preventDismissalClick();
         close();
       };
-      const scroll = (event: Event) => {
+      // Only the user's wheel closes it: a tab bar that scrolls its "+" into view
+      // or a terminal that prints must not.
+      const wheel = (event: Event) => {
         if (enabled && !inside(event)) {
           if (event.cancelable) event.preventDefault();
           close();
@@ -122,8 +124,7 @@ export function MenuPopup(props: MenuPopupProps) {
 
       document.addEventListener("pointerdown", pointerDown, true);
       document.addEventListener("focusin", focus, true);
-      document.addEventListener("scroll", scroll, true);
-      window.addEventListener("wheel", scroll, {
+      window.addEventListener("wheel", wheel, {
         capture: true,
         passive: false,
       });
@@ -132,8 +133,7 @@ export function MenuPopup(props: MenuPopupProps) {
         enabled = false;
         document.removeEventListener("pointerdown", pointerDown, true);
         document.removeEventListener("focusin", focus, true);
-        document.removeEventListener("scroll", scroll, true);
-        window.removeEventListener("wheel", scroll, true);
+        window.removeEventListener("wheel", wheel, true);
         window.removeEventListener("blur", blur);
       };
     },

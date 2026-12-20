@@ -90,7 +90,7 @@ function place(
         ? "left"
         : "right";
     left = side === "right" ? end : start - width;
-    top = point ? anchor.y : (rect?.top ?? 0) - 6;
+    top = point ? anchor.y : (rect?.top ?? 0);
   }
 
   panel.style.setProperty(
