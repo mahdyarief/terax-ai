@@ -165,6 +165,7 @@ function mount(
         terminalScrollSpeed: 1,
         terminalMacOptionAsAlt: "off",
         smartCopyPaste: true,
+        terminalPasteWithoutPrompt: true,
       }),
       pasteImage: async () => null,
       openPty,

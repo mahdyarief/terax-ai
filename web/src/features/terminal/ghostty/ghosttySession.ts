@@ -24,6 +24,7 @@ import {
 import { PtyResizeDelivery } from "@/features/terminal/lib/ptyResizeDelivery";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import type { createPtyBridge, PtySession } from "../lib/ptyBridge";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import {
   type PasteSnapshot,
   writeTerminalClipboard,
@@ -155,6 +156,7 @@ export type GhosttySessionPreferences = {
   terminalScrollSpeed: number;
   terminalMacOptionAsAlt: MacOptionAsAlt;
   smartCopyPaste: boolean;
+  terminalPasteWithoutPrompt: boolean;
 };
 
 type GhosttySessionServices = {
@@ -1008,6 +1010,9 @@ function createGhosttyInput(
     onText: (text) => insertPromptText(text, "type"),
     onPaste: insertPromptText,
     smartCopyPaste: () => session.services.getPreferences().smartCopyPaste,
+    nativePaste: () =>
+      isRemoteWorkspace() &&
+      session.services.getPreferences().terminalPasteWithoutPrompt,
     // An agent in this terminal reads the clipboard's image itself on
     // Ctrl+V, so the image path is never pasted behind its back (row 71).
     agentActive: () =>

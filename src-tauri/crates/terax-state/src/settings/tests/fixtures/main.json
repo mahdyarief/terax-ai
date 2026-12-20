@@ -112,5 +112,6 @@
       "widget"
     ]
   },
-  "smartCopyPaste": true
+  "smartCopyPaste": true,
+  "terminalPasteWithoutPrompt": true
 }
