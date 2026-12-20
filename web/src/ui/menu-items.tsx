@@ -125,7 +125,9 @@ function MenuSubmenu(props: {
     },
     id,
     children: () => props.children,
-    class: props.submenuClass,
+    get class() {
+      return props.submenuClass;
+    },
   };
   const open = () => scope?.submenu() === submenu;
   return (
