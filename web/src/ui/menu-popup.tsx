@@ -108,13 +108,10 @@ export function MenuPopup(props: MenuPopupProps) {
         preventDismissalClick();
         close();
       };
-      // Only the user's wheel closes it: a tab bar that scrolls its "+" into view
-      // or a terminal that prints must not.
+      // The page behind an open menu must not scroll away from it.
       const wheel = (event: Event) => {
-        if (enabled && !inside(event)) {
-          if (event.cancelable) event.preventDefault();
-          close();
-        }
+        if (enabled && !inside(event) && event.cancelable)
+          event.preventDefault();
       };
       const focus = (event: FocusEvent) => {
         // A newly opened dialog can take focus while the menu is active.

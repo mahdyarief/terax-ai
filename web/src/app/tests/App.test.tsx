@@ -426,8 +426,8 @@ it("anchors the agent launcher to the plus menu and restores its keyboard flow",
   const selectAgents = async () => {
     const menu = await screen.findByRole("menu");
     const item = screen.getByRole("menuitem", { name: "Agents" });
-    const first = screen.getByRole("menuitem", { name: "Terminal" });
-    await vi.waitFor(() => expect(document.activeElement).toBe(first));
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("menu")));
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(item);

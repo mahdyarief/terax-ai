@@ -57,8 +57,8 @@ it("consumes the outside click while the first dropdown is loading", async () =>
     flush();
     gate.open();
     await vi.dynamicImportSettled();
-    const item = await screen.findByRole("menuitem", { name: "First item" });
-    await waitFor(() => expect(document.activeElement).toBe(item));
+    await screen.findByRole("menuitem", { name: "First item" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("menu")));
   } finally {
     view.unmount();
     gate.open();
