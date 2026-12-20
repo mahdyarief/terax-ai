@@ -101,6 +101,28 @@ pub struct WindowAgents {
 }
 
 impl WindowAgents {
+    pub fn move_to(&mut self, id: u32, target: &mut Self) -> (Update, Update) {
+        let mut removed = Update::default();
+        let mut added = Update::default();
+        if let Some(terminal) = self.terminals.remove(&id) {
+            if let Some(leaf) = terminal.leaf_id {
+                if let Some(agent) = self.managed.remove(&leaf) {
+                    target.managed.insert(leaf, agent);
+                }
+            }
+            target.terminals.insert(id, terminal);
+            target.project(id, &mut added);
+            removed.entities.remove.insert(id.to_string());
+            removed.summary_changed = true;
+            added.summary_changed = true;
+        }
+        (removed, added)
+    }
+
+    pub fn terminal_ids(&self) -> Vec<u32> {
+        self.terminals.keys().copied().collect()
+    }
+
     pub fn owns(&self, pty_id: u32) -> bool {
         self.terminals.contains_key(&pty_id)
     }

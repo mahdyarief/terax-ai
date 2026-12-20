@@ -26,6 +26,7 @@ type ControlRequest = {
 };
 
 type Options = {
+  secondary?: boolean;
   ready(): boolean;
   navigate(tabId: number, line: number, focus: boolean): void;
 };
@@ -186,7 +187,7 @@ export function installControlBridge(options: Options): void {
           return;
         }
         unlisten = stop;
-        return setFrontendReady(true);
+        if (!options.secondary) return setFrontendReady(true);
       })
       .catch((error) =>
         console.error("[terax] control bridge setup failed:", error),
@@ -195,7 +196,7 @@ export function installControlBridge(options: Options): void {
     return () => {
       disposed = true;
       unlisten?.();
-      void setFrontendReady(false).catch((error) => {
+      if (!options.secondary) void setFrontendReady(false).catch((error) => {
         console.error("[terax] control bridge cleanup failed:", error);
       });
     };

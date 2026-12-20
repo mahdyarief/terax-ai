@@ -15,9 +15,15 @@ export function workspaceTopics(enabled: boolean, own?: string | null) {
   const activeId = createMemo(() => own ?? workspace.value?.activeId);
   const projected = createMemo(() => {
     const view = workspace.value;
-    return own && view
-      ? { ...view, activeId: own, spaces: view.spaces.filter((s) => s.id === own) }
-      : view;
+    if (!view || isRemoteWorkspace()) return view;
+    const spaces = own ? view.spaces.filter((s) => s.id === own) : view.spaces;
+    if (!own && !spaces.some((s) => s.view && s.view !== "main")) return view;
+    const hosted = new Set(spaces.filter((s) => own || !s.view || s.view === "main").map((s) => s.id));
+    return {
+      ...view, spaces, activeId: own ?? view.activeId,
+      openEditors: view.openEditors?.filter((e) => hosted.has(e.spaceId)),
+      panes: view.panes?.filter((p) => hosted.has(p.pane.spaceId)),
+    };
   });
   const space = keyedTopic<{ value?: SpaceView_Serialize }>(
     () => (enabled ? activeId() : undefined),

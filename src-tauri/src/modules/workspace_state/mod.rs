@@ -879,14 +879,27 @@ fn terminal_leaf(
     }
 }
 
+impl WorkspaceService {
+    pub(crate) fn with_space_window(&self, id: &str, label: &str, action: impl FnOnce()) -> Result<(), LifecycleError> {
+        self.with_session(|session| {
+            if !session.model.spaces().iter().any(|s| s.meta.id == id && s.meta.window() == label) {
+                return Err("space belongs to another window".into());
+            }
+            Ok(action())
+        }).map_err(LifecycleError::forbidden)
+    }
+}
+
 pub(crate) fn with_terminal_leaf<T>(
     app: &AppHandle,
+    label: &str,
     tab: TabId,
     leaf: u32,
     action: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     app.state::<WorkspaceService>().with_session(|session| {
         terminal_leaf(&session.model, tab, leaf)
+            .filter(|(_, meta)| meta.window() == label)
             .ok_or("workspace terminal is no longer available")?;
         action()
     })
@@ -894,7 +907,7 @@ pub(crate) fn with_terminal_leaf<T>(
 
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct ControlContext {
-    window_id: &'static str,
+    pub(crate) window_id: String,
     space_id: String,
     tab_id: Option<TabId>,
     pane_id: Option<u32>,
@@ -908,7 +921,7 @@ fn resolve_control_context(model: &Workspace, caller: Option<u32>) -> Option<Con
                 matches!(&tab.kind, TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf))
             }) {
                 return Some(ControlContext {
-                    window_id: "main",
+                    window_id: space.meta.window().to_owned(),
                     space_id: space.meta.id.clone(),
                     tab_id: Some(tab.id),
                     pane_id: Some(leaf),
@@ -925,7 +938,7 @@ fn resolve_control_context(model: &Workspace, caller: Option<u32>) -> Option<Con
         .iter()
         .find(|tab| Some(tab.id) == space.active_tab_id);
     Some(ControlContext {
-        window_id: "main",
+        window_id: space.meta.window().to_owned(),
         space_id: id.to_owned(),
         tab_id: tab.map(|tab| tab.id),
         pane_id: tab.and_then(|tab| match &tab.kind {

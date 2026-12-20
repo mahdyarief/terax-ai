@@ -461,8 +461,9 @@ export function App(props: {
     },
   );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
-  if (native && !props.spaceWindowId) {
+  if (native) {
     installControlBridge({
+      secondary: !!props.spaceWindowId,
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,
     });
@@ -1047,6 +1048,18 @@ export function App(props: {
       setAssistantVisible(true);
     },
   });
+  if (native && terminalFeature) {
+    let previous = new Set<number>();
+    createEffect(
+      () => workspace()?.panes?.map((p) => p.leafId),
+      (ids) => {
+        const live = new Set(ids);
+        const released = [...previous].filter((id) => !live.has(id));
+        if (released.length) terminalFeature.dispose(released);
+        previous = live;
+      },
+    );
+  }
   const review = async () => {
     const { nativeAiIntegrations } = await loadChatIntegrations();
     return nativeAiIntegrations.reviewedWrites(
