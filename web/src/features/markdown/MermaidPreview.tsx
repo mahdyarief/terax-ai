@@ -1,114 +1,100 @@
-import { MermaidCanvas } from "./MermaidCanvas";
-import { MermaidCopyButtons } from "./MermaidCopyButtons";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createMermaidCopy, MermaidCopyButtons } from "./lib/mermaidCopy";
 import {
   applyMermaidResult,
   initialMermaidPreview,
-  type MermaidPreviewState,
+  type MermaidRenderResult,
 } from "./lib/mermaidPreview";
+import { mermaidTheme, renderMermaid } from "./loadMermaid";
+import { MermaidCanvas } from "./MermaidCanvas";
 
-let mermaidSeq = 0;
+const ERROR_BAR =
+  "border-b border-destructive/30 bg-[color-mix(in_srgb,var(--destructive)_10%,var(--background))] px-4 py-1.5 text-[11.5px] text-destructive";
 
+/**
+ * Renders a whole `.mmd` / `.mermaid` file as one diagram, from the live
+ * editor buffer, and redraws it when the app's theme changes.
+ */
 export function MermaidPreview(props: { code: string }) {
-  const [dark, setDark] = createSignal(
-    document.documentElement.classList.contains("dark"),
-  );
-  const [state, setState] = createSignal<MermaidPreviewState>(
-    initialMermaidPreview,
-  );
-
-  const observer = new MutationObserver(() => {
-    setDark(document.documentElement.classList.contains("dark"));
-  });
+  const [theme, setTheme] = createSignal(mermaidTheme());
+  const observer = new MutationObserver(() => setTheme(mermaidTheme()));
   observer.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["class"],
   });
   onCleanup(() => observer.disconnect());
 
+  const [state, setState] = createSignal(initialMermaidPreview);
+  const copy = createMermaidCopy(
+    () => props.code,
+    () => state().svg,
+  );
+
   createEffect(
-    () => [props.code, dark()] as const,
-    ([code, isDark]) => {
-      let cancelled = false;
-      onCleanup(() => {
-        cancelled = true;
-      });
+    () => ({ code: props.code, theme: theme() }),
+    ({ code, theme }) => {
+      let alive = true;
       void (async () => {
-        if (!code.trim()) {
-          await Promise.resolve();
-          if (cancelled) return;
-          setState((prev) => applyMermaidResult(prev, { kind: "empty" }));
-          return;
-        }
-        await Promise.resolve();
-        if (cancelled) return;
-        setState((prev) => ({
-          ...prev,
-          loading: prev.svg === null,
-        }));
+        let result: MermaidRenderResult;
         try {
-          const mod = await import("mermaid");
-          const mermaid = (mod as { default?: any }).default ?? mod;
-          (mermaid as { initialize?: (o: unknown) => void }).initialize?.({
-            startOnLoad: false,
-            securityLevel: "strict",
-            suppressErrorRendering: true,
-            theme: isDark ? "dark" : "default",
-            htmlLabels: false,
-            flowchart: { htmlLabels: false },
-          });
-          const id = `terax-mermaid-preview-${++mermaidSeq}`;
-          const render = (mermaid as { render?: unknown }).render;
-          const result = await (render as (id: string, text: string) => Promise<{ svg: string }>)(
-            id,
-            code,
-          );
-          if (cancelled) return;
-          setState((prev) => applyMermaidResult(prev, { kind: "ok", svg: result.svg }));
+          result = code.trim()
+            ? { kind: "ok", svg: await renderMermaid(code, theme) }
+            : { kind: "empty" };
         } catch (error) {
-          if (cancelled) return;
-          setState((prev) =>
-            applyMermaidResult(prev, {
-              kind: "error",
-              message: error instanceof Error ? error.message : String(error),
-            }),
-          );
+          result = {
+            kind: "error",
+            message: error instanceof Error ? error.message : String(error),
+          };
         }
+        if (alive) setState((prev) => applyMermaidResult(prev, result));
       })();
+      return () => {
+        alive = false;
+      };
     },
   );
 
-  const svg = () => state().svg;
-  const error = () => state().error;
-  const loading = () => state().loading;
-  const empty = () => !loading() && !error() && !svg() && !props.code.trim();
-
   return (
-    <div class="flex min-h-0 flex-1 flex-col">
-      <Show when={loading() && !svg()}>
-        <p class="mb-2 text-[12px] text-muted-foreground">Rendering diagram…</p>
-      </Show>
-      <Show when={error()}>
-        <p role="alert" class="mb-2 shrink-0 text-[12px] text-destructive">
-          Diagram could not be rendered: {error()}
-          {svg() ? " · showing the last version that rendered" : null}
-        </p>
-      </Show>
-      <Show when={empty()}>
-        <p class="mb-2 text-[12px] text-muted-foreground">Empty diagram</p>
-      </Show>
-      <Show when={svg()}>
-        <div class="min-h-0 flex-1">
-          <MermaidCanvas svg={svg()!}>
-            <MermaidCopyButtons code={props.code} svg={svg()!} />
-          </MermaidCanvas>
+    <Show
+      when={state().svg}
+      fallback={
+        <div class="relative h-full min-h-0 bg-background">
+          <Show
+            when={state().error}
+            fallback={
+              <p class="p-6 pt-12 text-center text-xs text-muted-foreground">
+                {state().loading ? "Rendering diagram…" : "Empty diagram"}
+              </p>
+            }
+          >
+            <div role="alert" class={ERROR_BAR}>
+              Diagram could not be rendered: {state().error}
+            </div>
+          </Show>
         </div>
-      </Show>
-      <Show when={!svg() && !loading() && !error() && props.code.trim()}>
-        <pre class="overflow-x-auto font-mono text-[11.5px] text-muted-foreground">
-          {props.code}
-        </pre>
-      </Show>
-    </div>
+      }
+    >
+      {(svg) => (
+        <MermaidCanvas
+          svg={svg()}
+          topSlot={
+            <Show when={state().error}>
+              <div
+                role="alert"
+                class={`sticky top-0 left-0 z-10 pe-40 ${ERROR_BAR}`}
+              >
+                Diagram could not be rendered: {state().error}
+                <span class="text-muted-foreground">
+                  {" "}
+                  · showing the last version that rendered
+                </span>
+              </div>
+            </Show>
+          }
+        >
+          <MermaidCopyButtons copy={copy} />
+        </MermaidCanvas>
+      )}
+    </Show>
   );
 }

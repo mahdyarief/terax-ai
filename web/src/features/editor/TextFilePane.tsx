@@ -124,11 +124,9 @@ export function TextFilePane(props: TextFileProps) {
     if (!props.dirty) setBuffer(props.text.content);
     if (pendingSplitTabs.has(props.tab.id)) {
       setSplit(true);
-      if (isMermaidPath(path())) setMermaidMode("split");
       pendingSplitTabs.delete(props.tab.id);
     } else {
       setSplit(false);
-      if (isMermaidPath(path())) setMermaidMode("rendered");
     }
     const pendingLine = pendingSplitLine.get(props.tab.id);
     if (pendingLine !== undefined) {
@@ -356,9 +354,7 @@ export function TextFilePane(props: TextFileProps) {
       lsp.extension() ?? [],
       inline()?.extension ?? [],
     ];
-    const mdSplit = isMarkdownPath(path()) && split();
-    const mermaidSplit = isMermaidPath(path()) && mermaidMode() === "split";
-    if (!mdSplit && !mermaidSplit) return base;
+    if (!isMarkdownPath(path()) || !split()) return base;
     return [
       ...base,
       EditorView.updateListener.of((update) => {
@@ -503,16 +499,7 @@ export function TextFilePane(props: TextFileProps) {
           <MarkdownViewToggle
             mode={mermaidMode()}
             split
-            onChange={(mode) => {
-              if (mode === "rendered") {
-                pendingSplitTabs.delete(props.tab.id);
-                setMermaidMode("rendered");
-                return;
-              }
-              if (mode === "raw") pendingSplitTabs.delete(props.tab.id);
-              setMermaidMode(mode);
-              if (mode === "split") syncFromEditor();
-            }}
+            onChange={setMermaidMode}
           />
         </div>
       </Show>
@@ -626,7 +613,7 @@ export function TextFilePane(props: TextFileProps) {
                         isMermaidPath(path()) && mermaidMode() !== "raw"
                       }
                     >
-                      <div class="min-w-0 flex-1">
+                      <div class="min-h-0 min-w-0 flex-1">
                         <LazyMermaidPreview code={buffer()} />
                       </div>
                     </Show>

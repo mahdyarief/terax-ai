@@ -1,20 +1,20 @@
 import { useZoomPan } from "@/features/editor/lib/useZoomPan";
 import { ZoomControls } from "@/features/editor/lib/ZoomControls";
 import { svgNaturalSize } from "@/features/editor/lib/zoomPan";
-import { createMemo } from "solid-js";
-import { Show } from "solid-js";
+import { createMemo, type Element, Show } from "solid-js";
 
 const INSET = { width: 48, height: 72 };
 
 export function MermaidCanvas(props: {
   svg: string;
   resetKey?: unknown;
-  topSlot?: any;
-  children?: any;
+  topSlot?: Element;
+  children?: Element;
 }) {
   const natural = createMemo(() => svgNaturalSize(props.svg));
   const key = () =>
-    props.resetKey ?? (natural() ? `${natural()!.width}x${natural()!.height}` : "svg");
+    props.resetKey ??
+    (natural() ? `${natural()!.width}x${natural()!.height}` : "svg");
   const zoom = useZoomPan(natural, key, INSET);
 
   return (
@@ -23,7 +23,9 @@ export function MermaidCanvas(props: {
         ref={zoom.setViewport}
         class="terax-visible-scrollbar h-full min-h-0 overflow-auto bg-background"
         style={{ "touch-action": "pan-x pan-y" }}
-        onDblClick={(event) => zoom.toggle({ x: event.clientX, y: event.clientY })}
+        onDblClick={(event) =>
+          zoom.toggle({ x: event.clientX, y: event.clientY })
+        }
       >
         {props.topSlot}
         <div class="flex min-h-full w-max min-w-full items-center justify-center p-6 pt-12">
