@@ -3,8 +3,7 @@ import { activePane } from "@/web/tabs";
 import { RemoteTerminal } from "@/web/terminal/RemoteTerminal";
 import { Button } from "@/ui/button";
 import { createSignal, For, Show, createMemo } from "solid-js";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauri } from "@tauri-apps/api/core";
+import { emitTo } from "@tauri-apps/api/event";
 
 export type DesktopTabEntry = {
   windowLabel: string;
@@ -24,24 +23,34 @@ export function otherWindowTabs(
 export function DesktopTabsPanel(props: {
   activeSpaceId: string;
   myLabel: string;
-  localTerminalTabs: ReadonlyArray<{ id: number; title: string }>;
-  onSendBack: (tabId: number) => void;
+  localTerminalTabs: ReadonlyArray<{
+    id: number;
+    title: string;
+    spaceId?: string;
+  }>;
   tabsSnapshot?: TabsSnapshotController;
 }) {
   const [selected, setSelected] = createSignal<DesktopTabEntry | null>(null);
   const [canInput, setCanInput] = createSignal(false);
 
   void fetch("/api/me")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((me: { grant?: { input?: boolean } } | null) => {
-        setCanInput(Boolean(me?.grant?.input));
-      })
-      .catch(() => {});
+    .then((r) => (r.ok ? r.json() : null))
+    .then((me: { grant?: { input?: boolean } } | null) => {
+      setCanInput(Boolean(me?.grant?.input));
+    })
+    .catch(() => {});
 
-  const myLabel = () => props.myLabel || (isTauri() ? getCurrentWindow().label : "remote-0");
+  function takeOver(entry: DesktopTabEntry) {
+    void emitTo(entry.windowLabel, "remote:take-over-tab", {
+      tabId: entry.tab.id,
+      targetWindow: props.myLabel,
+      spaceId: props.activeSpaceId,
+    });
+    setSelected(null);
+  }
 
   const snapshot = () => props.tabsSnapshot?.snapshot() ?? null;
-  const entries = createMemo(() => otherWindowTabs(snapshot(), myLabel()));
+  const entries = createMemo(() => otherWindowTabs(snapshot(), props.myLabel));
 
   const selectedPane = () => {
     const s = selected();
@@ -81,7 +90,9 @@ export function DesktopTabsPanel(props: {
                           if (hasPty) setSelected(entry);
                         }}
                       >
-                        <div class="truncate font-medium">{entry.tab.title}</div>
+                        <div class="truncate font-medium">
+                          {entry.tab.title}
+                        </div>
                         <div class="truncate text-[10px] text-muted-foreground">
                           {entry.windowLabel}
                           {entry.tab.workspace?.label
@@ -94,18 +105,7 @@ export function DesktopTabsPanel(props: {
                           size="sm"
                           variant="outline"
                           class="h-6 shrink-0 px-2 text-[11px]"
-                          onClick={() => {
-                            void (async () => {
-                              const { emitTo } = await import(
-                                "@tauri-apps/api/event"
-                              );
-                              void emitTo(entry.windowLabel, "remote:take-over-tab", {
-                                tabId: entry.tab.id,
-                                targetWindow: myLabel(),
-                                spaceId: props.activeSpaceId,
-                              });
-                            })();
-                          }}
+                          onClick={() => takeOver(entry)}
                         >
                           Take over
                         </Button>
@@ -129,7 +129,14 @@ export function DesktopTabsPanel(props: {
                         size="sm"
                         variant="ghost"
                         class="h-6 shrink-0 px-2 text-[11px]"
-                        onClick={() => props.onSendBack(t.id)}
+                        onClick={() =>
+                          void emitTo("main", "remote:take-over-tab", {
+                            tabId: t.id,
+                            targetWindow: "main",
+                            spaceId: t.spaceId ?? props.activeSpaceId,
+                            fromWindow: props.myLabel,
+                          })
+                        }
                       >
                         Send back
                       </Button>
@@ -151,17 +158,7 @@ export function DesktopTabsPanel(props: {
                 size="sm"
                 variant="outline"
                 class="h-6 px-2 text-[11px]"
-                onClick={() => {
-                  void (async () => {
-                    const { emitTo } = await import("@tauri-apps/api/event");
-                    void emitTo(selected()!.windowLabel, "remote:take-over-tab", {
-                      tabId: selected()!.tab.id,
-                      targetWindow: myLabel(),
-                      spaceId: props.activeSpaceId,
-                    });
-                    setSelected(null);
-                  })();
-                }}
+                onClick={() => takeOver(selected()!)}
               >
                 Take over
               </Button>

@@ -1634,21 +1634,11 @@ export function App(props: {
               }
             >
               <DesktopTabsPanel
-                activeSpaceId={meta()?.id ?? ""}
+                activeSpaceId={meta()?.id ?? "default"}
                 myLabel={windowLabel}
                 localTerminalTabs={(space()?.tabs ?? [])
                   .filter((tab) => tab.kind === "terminal")
-                  .map((tab) => ({ id: tab.id, title: tab.title }))}
-                onSendBack={(tabId) => {
-                  void (async () => {
-                    const { emitTo } = await import("@tauri-apps/api/event");
-                    void emitTo("main", "remote:take-over-tab", {
-                      tabId,
-                      targetWindow: windowLabel,
-                      spaceId: meta()?.id ?? "",
-                    });
-                  })();
-                }}
+                  .map((tab) => ({ id: tab.id, title: tab.title, spaceId: meta()?.id }))}
                 tabsSnapshot={scopedTabs ?? undefined}
               />
             </Show>

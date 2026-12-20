@@ -48,7 +48,7 @@ it("opens after assigning the space and reports tabs left in the fallback", asyn
     expect.anything(),
   );
   expect(commands.workspaceSetSpaceView).toHaveBeenCalledBefore(
-    commands.openSpaceWindow,
+    vi.mocked(commands.openSpaceWindow),
   );
   expect(toast).toHaveBeenCalledWith(
     "3 tab(s) stayed in Second",
