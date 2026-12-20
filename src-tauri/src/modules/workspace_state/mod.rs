@@ -301,6 +301,9 @@ impl WorkspaceService {
             "createdAt": meta.created_at,
             "updatedAt": meta.updated_at,
         });
+        if let Some(view) = &meta.view {
+            out["view"] = serde_json::json!(view);
+        }
         if let Some(color) = meta.color {
             out["color"] = serde_json::json!(color);
         }
@@ -581,7 +584,7 @@ impl WorkspaceService {
                         ),
                     };
                     entries.push(RemoteTabEntry {
-                        window: "main".into(),
+                        window: space.meta.window().into(),
                         tab: RemoteTab {
                             id: tab.id,
                             title,
@@ -1322,6 +1325,19 @@ pub(crate) async fn workspace_set_space_view(
 }
 
 impl WorkspaceService {
+    pub(crate) fn remote_transfer(&self, app: &AppHandle, scope: &AccessScope, id: &str, label: &str, base: &Stamp) -> Result<(), AccessError> {
+        self.with_session_access(|s| {
+            if !scope.space_ids.contains(id) {
+                return Err(AccessError::denied("space not granted"));
+            }
+            if &s.stamp != base {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            self.transfer(app, s, id, label, false)
+                .map(|_| ()).map_err(|e| AccessError::invalid_request(&e))
+        })
+    }
+
     fn transfer(&self, app: &AppHandle, s: &mut Session, id: &str, label: &str, activate: bool) -> Result<u32, String> {
         let before = view_bytes(&s.model);
         let (ids, stayed) = s.model.transfer_space(id, label, activate, now())

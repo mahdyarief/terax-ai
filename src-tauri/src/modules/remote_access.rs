@@ -25,6 +25,13 @@ use super::web_remote::tabs::TabSnapshot;
 use super::web_remote::WebRemoteState;
 use super::workspace_state::WorkspaceService;
 
+fn authorize_space_view(scope: &AccessScope, app_grant: bool, caller: &str, id: &str, label: &str) -> Result<(), AccessError> {
+    if !app_grant || !scope.space_ids.contains(id) || (label != "main" && label != caller) {
+        return Err(AccessError::denied("space or target window not granted"));
+    }
+    Ok(())
+}
+
 pub fn web_remote_state() -> WebRemoteState {
     WebRemoteState::default()
 }
@@ -511,6 +518,34 @@ impl SolidAccess {
             }
             "state_poll" => self.poll(args, scope).await,
             "workspace_command" => self.workspace_command(scope, args),
+            "workspace_set_space_view" => {
+                let caller = self.relay_label_of(scope)?;
+                let id = args["spaceId"].as_str().ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
+                let label = args["label"].as_str().ok_or_else(|| AccessError::invalid_request("missing label"))?;
+                let grant = self.app.state::<WebRemoteState>().devices().has_app(&scope.device_id);
+                authorize_space_view(scope, grant, &caller, id, label)?;
+                let base = serde_json::from_value(args["base"].clone())
+                    .map_err(|_| AccessError::invalid_request("invalid base"))?;
+                let tokens = self.scoped_doc_tokens(scope)?;
+                self.workspace_service().remote_transfer(&self.app, scope, id, label, &base)?;
+                let mut docs = self.documents.lock().unwrap();
+                for token in tokens {
+                    if let Some(doc) = docs.get_mut(&token) {
+                        if label == caller {
+                            doc.selected_space = Some(id.into());
+                            doc.focused_tab = None;
+                        } else if doc.selected_space.as_deref() == Some(id) {
+                            doc.selected_space = None;
+                            doc.focused_tab = None;
+                        }
+                        doc.needs_snapshot = true;
+                        doc.bump();
+                    }
+                }
+                drop(docs);
+                self.touch();
+                Ok(serde_json::json!(0))
+            }
             "explorer_open" => self.explorer_open(scope, args).await,
             "explorer_set_expanded" | "explorer_refresh" | "explorer_set_preferences" => {
                 self.explorer_action(scope, cmd, args).await
@@ -2680,6 +2715,24 @@ pub(crate) fn null_on_topic_error(topic: &str) -> bool {
 mod tests {
     use super::*;
     use std::future::Future;
+
+    #[test]
+    fn only_the_granted_app_document_can_move_a_space_to_itself_or_main() {
+        let scope = AccessScope {
+            session_id: "s1".into(), device_id: "d1".into(), document_id: "doc1".into(),
+            grant_epoch: 1, tab: "tab1".into(), space_ids: ["sp1".to_string()].into_iter().collect(),
+        };
+        let own = "remote-d1-tab1";
+        for label in [own, "main"] {
+            assert!(authorize_space_view(&scope, true, own, "sp1", label).is_ok());
+            assert!(authorize_space_view(&scope, false, own, "sp1", label).is_err());
+            assert!(authorize_space_view(&scope, true, own, "sp2", label).is_err());
+        }
+        for label in ["remote-d2-tab1", "remote-d1-tab2", "space-sp1"] {
+            assert!(authorize_space_view(&scope, true, own, "sp1", label).is_err());
+        }
+        assert!(scoped::SCOPED_COMMANDS.contains(&"workspace_set_space_view"));
+    }
 
     #[test]
     fn ai_turn_touch_bumps_only_subscribed_doc() {

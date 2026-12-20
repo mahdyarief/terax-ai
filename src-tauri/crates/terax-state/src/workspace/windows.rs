@@ -28,6 +28,19 @@ impl Workspace {
         }
     }
 
+    pub fn apply_for_browser(
+        &mut self,
+        command: WorkspaceCommand,
+        now: f64,
+    ) -> Result<Option<TabId>, WorkspaceError> {
+        let main = self.active_id.clone();
+        let order = self.space_mru.clone();
+        let result = self.apply(command, now);
+        self.active_id = main;
+        self.space_mru = order;
+        result
+    }
+
     pub fn apply_in_window(
         &mut self,
         label: &str,

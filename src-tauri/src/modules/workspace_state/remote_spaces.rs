@@ -255,7 +255,7 @@ impl WorkspaceService {
             let before = view_bytes(&session.model);
             session
                 .model
-                .apply(
+                .apply_for_browser(
                     WorkspaceCommand::CreateSpace {
                         name,
                         root: Some(root.to_string()),
@@ -410,7 +410,7 @@ impl WorkspaceService {
             let before = view_bytes(&session.model);
             let id = session
                 .model
-                .apply(
+                .apply_for_browser(
                     WorkspaceCommand::OpenTab {
                         space_id: space_id.to_string(),
                         tab,
@@ -459,7 +459,7 @@ impl WorkspaceService {
             let before = view_bytes(&session.model);
             let id = session
                 .model
-                .apply(
+                .apply_for_browser(
                     WorkspaceCommand::OpenTab {
                         space_id: space_id.to_string(),
                         activate: true,
