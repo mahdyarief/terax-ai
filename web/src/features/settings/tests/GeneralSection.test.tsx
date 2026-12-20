@@ -165,7 +165,7 @@ it("keeps the selection while saving and restores it if Rust rejects the change"
 });
 
 it("renders the terminal paste toggle", async () => {
-  const [prefs, setPrefs] = createSignal({
+  const [prefs] = createSignal({
     ...defaults,
     revision: 0,
     schemaVersion: 1,
