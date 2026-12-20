@@ -1,105 +1,117 @@
+import { MermaidCanvas } from "./MermaidCanvas";
+import { MermaidCopyButtons } from "./MermaidCopyButtons";
 import {
-  initialMermaidPreview,
+  createRenderEffect,
+  createSignal,
+  onCleanup,
+  Show,
+} from "solid-js";
+import {
   applyMermaidResult,
+  initialMermaidPreview,
   type MermaidPreviewState,
 } from "./lib/mermaidPreview";
-import { copyMermaidPng, copySvgToClipboard } from "./lib/mermaidCopy";
-import { MermaidCanvas } from "./MermaidCanvas";
-import { createEffect, createSignal, Show } from "solid-js";
-import { toast } from "@/ui/toast";
 
-type MermaidApi = {
-  initialize: (config: Record<string, unknown>) => void;
-  render: (id: string, code: string) => Promise<{ svg: string }>;
-};
-
-let mermaidPromise: Promise<MermaidApi> | undefined;
-let mermaidId = 0;
-
-function loadMermaid(): Promise<MermaidApi> {
-  if (!mermaidPromise) {
-    mermaidPromise = import("mermaid").then(
-      (module) => (module as { default?: MermaidApi }).default ?? (module as unknown as MermaidApi),
-    );
-  }
-  return mermaidPromise;
-}
-
-function isDark(): boolean {
-  return document.documentElement.classList.contains("dark");
-}
+let mermaidSeq = 0;
 
 export function MermaidPreview(props: { code: string }) {
-  const [state, setState] = createSignal<MermaidPreviewState>(initialMermaidPreview);
-  const [busy, setBusy] = createSignal<"svg" | "png" | null>(null);
+  const [dark, setDark] = createSignal(
+    document.documentElement.classList.contains("dark"),
+  );
+  const [state, setState] = createSignal<MermaidPreviewState>(
+    initialMermaidPreview,
+  );
 
-  createEffect(
-    () => props.code,
-    (code) => {
-      const theme = isDark() ? "dark" : "light";
-      const id = `terax-mermaid-preview-${++mermaidId}`;
+  const observer = new MutationObserver(() => {
+    setDark(document.documentElement.classList.contains("dark"));
+  });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+  onCleanup(() => observer.disconnect());
+
+  createRenderEffect(
+    () => ({ code: props.code, dark: dark() }),
+    ({ code, dark: isDark }) => {
       let cancelled = false;
-      setState((prev) => ({ ...prev, error: null }));
+      onCleanup(() => {
+        cancelled = true;
+      });
       void (async () => {
+        if (!code.trim()) {
+          if (cancelled) return;
+          setState((prev) => applyMermaidResult(prev, { kind: "empty" }));
+          return;
+        }
+        if (cancelled) return;
+        setState((prev) => ({
+          ...prev,
+          loading: prev.svg === null,
+        }));
         try {
-          const mermaid = await loadMermaid();
-          mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme });
-          const { svg } = await mermaid.render(id, code);
+          const mod = await import("mermaid");
+          const mermaid = (mod as { default?: any }).default ?? mod;
+          (mermaid as { initialize?: (o: unknown) => void }).initialize?.({
+            startOnLoad: false,
+            securityLevel: "strict",
+            suppressErrorRendering: true,
+            theme: isDark ? "dark" : "default",
+            htmlLabels: false,
+            flowchart: { htmlLabels: false },
+          });
+          const id = `terax-mermaid-preview-${++mermaidSeq}`;
+          const render = (mermaid as { render?: unknown }).render;
+          const result = await (render as (id: string, text: string) => Promise<{ svg: string }>)(
+            id,
+            code,
+          );
           if (cancelled) return;
-          setState((prev) => applyMermaidResult(prev, { kind: "ok", svg }));
+          setState((prev) => applyMermaidResult(prev, { kind: "ok", svg: result.svg }));
         } catch (error) {
-          document.getElementById(id)?.remove();
-          document.getElementById(`d${id}`)?.remove();
           if (cancelled) return;
-          setState((prev) => applyMermaidResult(prev, { kind: "error", message: error instanceof Error ? error.message : String(error) }));
+          setState((prev) =>
+            applyMermaidResult(prev, {
+              kind: "error",
+              message: error instanceof Error ? error.message : String(error),
+            }),
+          );
         }
       })();
-      return () => { cancelled = true; };
     },
   );
 
-  const copySvg = async () => {
-    const svg = state().svg;
-    if (!svg || busy()) return;
-    setBusy("svg");
-    try {
-      await copySvgToClipboard(svg);
-      toast.success("Copied as SVG");
-    } catch (e) {
-      toast.error("Failed to copy", { description: String(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const copyPng = async () => {
-    const svg = state().svg;
-    if (!svg || busy()) return;
-    setBusy("png");
-    try {
-      await copyMermaidPng(props.code);
-      toast.success("Copied as PNG");
-    } catch (e) {
-      toast.error("Failed to copy", { description: String(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+  const svg = () => state().svg;
+  const error = () => state().error;
+  const loading = () => state().loading;
+  const empty = () => !loading() && !error() && !svg() && !props.code.trim();
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <Show when={state().error}>
-        {(error) => <pre class="m-0 whitespace-pre-wrap p-3 text-destructive">{error()}</pre>}
+    <div class="flex min-h-0 flex-1 flex-col">
+      <Show when={loading() && !svg()}>
+        <p class="mb-2 text-[12px] text-muted-foreground">Rendering diagram…</p>
       </Show>
-      <div class="relative min-h-0 flex-1">
-        <Show when={state().svg}>
-          {(svg) => <MermaidCanvas svg={svg()} resetKey={props.code} />}
-        </Show>
-        <div class="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border bg-popover/95 p-1 shadow-sm">
-          <button type="button" disabled={!state().svg || !!busy()} onClick={() => { void copySvg(); }} class="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50" title="Copy as SVG">SVG</button>
-          <button type="button" disabled={!state().svg || !!busy()} onClick={() => { void copyPng(); }} class="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50" title="Copy as PNG">PNG</button>
+      <Show when={error()}>
+        <p role="alert" class="mb-2 shrink-0 text-[12px] text-destructive">
+          Diagram could not be rendered: {error()}
+          {svg() ? " · showing the last version that rendered" : null}
+        </p>
+      </Show>
+      <Show when={empty()}>
+        <p class="mb-2 text-[12px] text-muted-foreground">Empty diagram</p>
+      </Show>
+      <Show when={svg()}>
+        <div class="min-h-0 flex-1">
+          <MermaidCanvas svg={svg()!}>
+            <MermaidCopyButtons code={props.code} svg={svg()!} />
+          </MermaidCanvas>
         </div>
-      </div>
+      </Show>
+      <Show when={!svg() && !loading() && !error() && props.code.trim()}>
+        <pre class="overflow-x-auto font-mono text-[11.5px] text-muted-foreground">
+          {props.code}
+        </pre>
+      </Show>
     </div>
   );
 }
