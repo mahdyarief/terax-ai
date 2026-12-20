@@ -262,6 +262,24 @@ impl WorkspaceService {
         })
     }
 
+    /// Returns the page's spaces to main, or how many tabs hold it back.
+    pub(crate) fn remote_leave_page(&self, app: &AppHandle, label: &str) -> Result<u32, AccessError> {
+        self.with_session_access(|session| {
+            let before = view_bytes(&session.model);
+            let ids = match session.model.leave_page(label) {
+                Ok(ids) => ids,
+                Err(stay) => return Ok(stay),
+            };
+            if session
+                .commit_publish(&app.state::<StateStream>(), &ids, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                self.changed(session);
+            }
+            Ok(0)
+        })
+    }
+
     /// Applies `CreateSpace` at a root the caller has already confined under a
     /// granted space, then adds the new space to the device's grants without
     /// bumping its epoch, so the creating session stays alive.

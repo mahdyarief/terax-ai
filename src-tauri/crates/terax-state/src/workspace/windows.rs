@@ -17,6 +17,15 @@ impl SpaceMeta {
     }
 }
 
+/// Private terminals, AI diffs and unsaved editors cannot change windows.
+fn must_stay(kind: &TabKind) -> bool {
+    match kind {
+        TabKind::Terminal(term) => term.private,
+        TabKind::AiDiff { .. } | TabKind::Editor { dirty: true, .. } => true,
+        _ => false,
+    }
+}
+
 impl Workspace {
     /// Only main has a mutable desktop selection. A focus window's label
     /// identifies its one space, and browser selection belongs to its document.
@@ -51,6 +60,22 @@ impl Workspace {
             }
         }
         ids
+    }
+
+    /// Gives a page's spaces back to main before it leaves. Tabs that cannot
+    /// move keep the page where it is: returns how many, and moves nothing.
+    pub fn leave_page(&mut self, label: &str) -> Result<Vec<SpaceId>, u32> {
+        let stay = self
+            .spaces
+            .iter()
+            .filter(|s| s.meta.window() == label)
+            .flat_map(|s| &s.tabs)
+            .filter(|tab| must_stay(&tab.kind))
+            .count() as u32;
+        if stay > 0 {
+            return Err(stay);
+        }
+        Ok(self.reset_space_views_of(label))
     }
 
     pub fn apply_for_browser(
@@ -108,11 +133,7 @@ impl Workspace {
                 .tabs
                 .iter()
                 .enumerate()
-                .filter_map(|(i, tab)| match &tab.kind {
-                    TabKind::Terminal(term) if term.private => Some(i),
-                    TabKind::AiDiff { .. } | TabKind::Editor { dirty: true, .. } => Some(i),
-                    _ => None,
-                })
+                .filter_map(|(i, tab)| must_stay(&tab.kind).then_some(i))
                 .collect();
             let fallback = self
                 .spaces
@@ -211,7 +232,20 @@ mod tests {
         assert_eq!(w.active_id(), Some(other.as_str()));
         // Only the focus window's space is left beside it: main keeps one.
         assert!(matches!(delete(&mut w, &other), Err(WorkspaceError::LastSpace)));
-        w.reset_space_views_of(page);
+        let private = OpenTab::Terminal { cwd: None, blocks: false, private: true, shell: None };
+        let tab = w
+            .apply_for_browser(
+                WorkspaceCommand::OpenTab { space_id: other.clone(), tab: private, activate: true },
+                3.,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(w.leave_page(page), Err(1));
+        assert!(w.active_for_window("main").is_none());
+        let policy = ClosePolicy { confirm_running_terminal: false };
+        let plan = w.close_plan(CloseTarget::Tab { tab_id: tab }, policy, |_| false).unwrap();
+        w.apply_close(plan, policy, |_| false).unwrap();
+        assert_eq!(w.leave_page(page), Ok(vec![other.clone()]));
         assert_eq!(w.active_for_window("main"), Some(other.as_str()));
         // A browser may also take main's last space by hand.
         w.transfer_space(&other, page, false, 3.).unwrap();

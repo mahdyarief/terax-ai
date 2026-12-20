@@ -1,3 +1,5 @@
+import { leaveToMonitor } from "@/features/web-remote/leaveToMonitor";
+import { toastEntries } from "@/ui/toast";
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteError } from "../api";
@@ -16,6 +18,11 @@ const coreMock = vi.hoisted(() => ({
   >,
 }));
 
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  invoke,
+}));
 vi.mock("@/core/commands", async () => {
   const { RemoteError } = await import("../api");
   coreMock.workspaceCommand = vi.fn(async (command: unknown, base: unknown) => {
@@ -588,4 +595,28 @@ describe("closeTab confirmation and error propagation", () => {
     expect(reportError).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+});
+
+it("hands the page's spaces back before the monitor, unless tabs must stay", async () => {
+  const dispose = createRoot((end) => {
+    createRemoteTabActions(
+      { tabs: () => [], version: () => 1 } as never,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [],
+      () => undefined,
+    );
+    return end;
+  });
+  const navigate = vi.fn();
+  invoke.mockResolvedValueOnce(2).mockResolvedValueOnce(0);
+  await expect(leaveToMonitor(navigate)).resolves.toBe(false);
+  expect(navigate).not.toHaveBeenCalled();
+  expect(toastEntries().map((entry) => entry.notification.title)).toContain(
+    "Save or close 2 tab(s) first",
+  );
+  await expect(leaveToMonitor(navigate)).resolves.toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith("workspace_leave_page");
+  expect(navigate).toHaveBeenCalledWith("/monitor");
+  dispose();
 });

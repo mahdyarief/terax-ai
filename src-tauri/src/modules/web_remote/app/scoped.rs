@@ -53,6 +53,8 @@ pub struct RemoteDocument {
     pub focused_tab: Option<u32>,
     /// This page already got a space of its own; it never gets a second one.
     pub own_space: bool,
+    /// This page is leaving for the monitor: main keeps its spaces.
+    pub leaving: bool,
     pub rev: u64,
     pub explorer_roots: HashMap<String, ExplorerRootRec>,
     /// Owned scoped Git repositories, keyed by `scm::ScmTopics::repo_id`.
@@ -76,6 +78,7 @@ impl RemoteDocument {
             selected_space: None,
             focused_tab: None,
             own_space: false,
+            leaving: false,
             rev: 1,
             explorer_roots: HashMap::new(),
             scm_repos: HashMap::new(),
@@ -403,6 +406,7 @@ pub const SCOPED_COMMANDS: &[&str] = &[
     "state_poll",
     "workspace_command",
     "workspace_set_space_view",
+    "workspace_leave_page",
     "explorer_open",
     "explorer_set_expanded",
     "explorer_refresh",

@@ -5,6 +5,9 @@ import {
   type WorkspaceCommand_Deserialize,
 } from "@/core/commands";
 import type { RemoteContext } from "@/core/remoteWorkspace";
+import { setLeaveToMonitorHandler } from "@/features/web-remote/leaveToMonitor";
+import { toast } from "@/ui/toast";
+import { invoke } from "@tauri-apps/api/core";
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   documentQuery,
@@ -476,6 +479,29 @@ export function createRemoteTabActions(
         reportError(error);
       });
   }
+  // The monitor lists the host's main window: this page's spaces go back
+  // there first, and their shells keep running.
+  onCleanup(
+    setLeaveToMonitorHandler(async () => {
+      let stay: number;
+      try {
+        stay = await invoke<number>("workspace_leave_page");
+      } catch (error) {
+        console.error("[terax] handing spaces to main failed:", error);
+        toast.error("Could not move your tabs", {
+          id: "leave-to-monitor",
+          description: "They are still here. Try again in a moment.",
+        });
+        return false;
+      }
+      if (stay > 0)
+        toast(`Save or close ${stay} tab(s) first`, {
+          description:
+            "Private terminals, AI diffs and unsaved editors cannot move to the monitor.",
+        });
+      return stay === 0;
+    }),
+  );
   return {
     focusTab(tabId: number) {
       workspaceAction({ kind: "focusTab", tabId });

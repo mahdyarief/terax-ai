@@ -523,6 +523,9 @@ impl SolidAccess {
         let mut scope = scope.clone();
         let state = self.app.state::<WebRemoteState>();
         let Ok(label) = self.relay_label_of(&scope) else { return Ok(scope) };
+        if self.documents.lock().unwrap().get(token).is_none_or(|doc| doc.leaving) {
+            return Ok(scope);
+        }
         if !state.devices().has_app(&scope.device_id)
             || self.workspace_service().remote_host_spaces(
                 &self.app,
@@ -599,6 +602,25 @@ impl SolidAccess {
                 drop(docs);
                 self.touch();
                 Ok(serde_json::json!(0))
+            }
+            "workspace_leave_page" => {
+                let label = self.relay_label_of(scope)?;
+                let tokens = self.scoped_doc_tokens(scope)?;
+                let leaving = |value: bool| {
+                    let mut docs = self.documents.lock().unwrap();
+                    for token in &tokens {
+                        if let Some(doc) = docs.get_mut(token) {
+                            doc.leaving = value;
+                        }
+                    }
+                };
+                // First, or this page's own poll takes the spaces back.
+                leaving(true);
+                let stay = self.workspace_service().remote_leave_page(&self.app, &label);
+                if !matches!(stay, Ok(0)) {
+                    leaving(false);
+                }
+                Ok(serde_json::json!(stay?))
             }
             "explorer_open" => self.explorer_open(scope, args).await,
             "explorer_set_expanded" | "explorer_refresh" | "explorer_set_preferences" => {
