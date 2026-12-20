@@ -4,8 +4,8 @@ import {
   createSignal,
   createUniqueId,
   type Element,
-  lazy,
   Loading,
+  lazy,
   onCleanup,
   Show,
 } from "solid-js";
@@ -102,8 +102,11 @@ export function MenuPopup(props: MenuPopupProps) {
         event.target instanceof window.Element &&
         layer?.contains(event.target) &&
         !!event.target.closest("[data-menu-panel]");
+      const onTrigger = (event: Event) =>
+        event.target instanceof window.Element &&
+        !!anchor.trigger?.contains(event.target);
       const pointerDown = (event: PointerEvent) => {
-        if (!enabled || inside(event)) return;
+        if (!enabled || inside(event) || onTrigger(event)) return;
         consumeMenuEvent(event);
         preventDismissalClick();
         close();
