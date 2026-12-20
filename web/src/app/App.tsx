@@ -2487,6 +2487,7 @@ export function App(props: {
             remote ? RemoteBlockPrompt : terminalFeature?.Prompt
           }
           leafId={activeTerminal()?.activeLeafId}
+          ptyId={paneRuntime.terminal()?.ptyId}
         />
       </div>
     </div>
