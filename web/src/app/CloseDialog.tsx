@@ -1,5 +1,8 @@
 import { canOptOutOfClosePrompt } from "@/app/close";
 import type { ClosePlan } from "@/core/commands";
+import { useTopic } from "@/core/state";
+import { hostStopAll } from "@/features/terminal/lib/host";
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
@@ -110,15 +113,46 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
 
 export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
   const [optOut, setOptOut] = createSignal(false);
+  const [stopHosted, setStopHosted] = createSignal(false);
   const id = createUniqueId();
+  const stopId = createUniqueId();
   const description = () => describe(props.plan, props.tabs);
   const eligible = () => canOptOutOfClosePrompt(props.plan);
+  const topic = useTopic("settings") as { value?: { terminalHost?: boolean } } | undefined;
+  const terminalHost = () => topic?.value?.terminalHost ?? false;
+  const canStopHosted = () =>
+    !isRemoteRuntime() &&
+    terminalHost() &&
+    props.plan.target.kind === "window" &&
+    props.plan.busyLeafIds.length > 0;
+  const confirm = async () => {
+    const optOutValue = eligible() && optOut();
+    if (canStopHosted() && stopHosted()) {
+      await hostStopAll().catch(() => 0);
+    }
+    setOptOut(false);
+    setStopHosted(false);
+    await props.onConfirm(optOutValue);
+  };
+  const cancel = () => {
+    setOptOut(false);
+    setStopHosted(false);
+    props.onCancel();
+  };
   return (
     <AlertDialog
       title={description().title}
       description={description().message}
-      onDismiss={props.onCancel}
+      onDismiss={cancel}
     >
+      <Show when={canStopHosted()}>
+        <div class="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
+          <Checkbox id={stopId} checked={stopHosted()} onCheckedChange={setStopHosted} />
+          <Label for={stopId} class="font-normal text-[12px] text-muted-foreground">
+            Stop background terminals too
+          </Label>
+        </div>
+      </Show>
       <Show when={eligible()}>
         <div class="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
           <Checkbox id={id} checked={optOut()} onCheckedChange={setOptOut} />
@@ -131,13 +165,11 @@ export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
         <Button
           data-dialog-initial-focus
           variant="ghost"
-          onClick={() => props.onCancel()}
+          onClick={() => cancel()}
         >
           Cancel
         </Button>
-        <Button
-          onClick={() => void props.onConfirm(eligible() && optOut())}
-        >
+        <Button onClick={() => void confirm()}>
           {description().action}
         </Button>
       </div>
