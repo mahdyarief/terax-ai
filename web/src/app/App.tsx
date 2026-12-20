@@ -208,10 +208,14 @@ export function App(props: {
   tabs?: typeof import("@/web/tabs");
   completeInline?: InlineCompletionProvider;
   reviewWrite?: (approvalId: string, approved: boolean) => Promise<void>;
+  spaceWindowId?: string | null;
 }) {
   const remote = isRemoteWorkspace();
   const remoteContext = remote ? getRemoteContext() : null;
   const native = isTauri() && !remote;
+  const windowLabel = props.spaceWindowId
+    ? `space-${props.spaceWindowId}`
+    : "main";
   const narrow = useNarrowViewport();
   // /app/ on a phone swaps the resizable sidebar for a drawer (§8.2).
   const drawerMode = () => remote && narrow();
@@ -1775,6 +1779,7 @@ export function App(props: {
               open={overview()}
               onOpenChange={setOverview}
               spaces={workspace()?.spaces ?? []}
+              windowLabel={windowLabel}
               activeId={meta()?.id ?? null}
               activeView={space()}
               root={root()}

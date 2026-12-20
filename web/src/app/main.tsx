@@ -44,6 +44,12 @@ async function start(root: HTMLElement) {
       ? await (await import("@/core/remoteResolve")).resolveRemoteWorkspace()
       : null;
   const remote = remoteContext !== null;
+  const params =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search)
+      : null;
+  const spaceWindowId =
+    params?.get("windowKind") === "space" ? params.get("spaceId") : null;
   if (__TERAX_BENCH__) {
     const { installBenchEarly } = await import("@/features/bench");
     await installBenchEarly();
@@ -68,7 +74,7 @@ async function start(root: HTMLElement) {
   render(
     () => (
       <ThemeProvider mainWindow>
-        <App terminals={terminals} tabs={tabs} />
+        <App terminals={terminals} tabs={tabs} spaceWindowId={spaceWindowId} />
         <Toaster position="bottom-right" />
       </ThemeProvider>
     ),
