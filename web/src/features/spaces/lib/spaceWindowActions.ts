@@ -6,6 +6,7 @@ import {
   canOpenInWindow,
   describeSpaceHost,
   isSpaceWindow,
+  relayDeviceId,
   pickFallbackSpace,
   planOpenInWindow,
 } from "./windows";
@@ -37,6 +38,7 @@ export async function bringBackSpace(args: {
     toast.error(`Could not bring ${space.name} here`, {
       id: `space-transfer-${space.id}`,
       description: String((e as Error)?.message ?? e),
+      action: { label: "Retry", onClick: () => void bringBackSpace({ space, windowLabel, onEnd }) },
     });
   } finally {
     onEnd();
@@ -56,6 +58,16 @@ export async function openSpaceInWindow(args: {
   const plan = planOpenInWindow({ spaceId: space.id, view: space.view ?? "main" }, windowLabel);
   if (!plan) return;
   if (plan.kind === "focus") {
+    const isRemoteOther =
+      plan.windowLabel.startsWith("remote-") &&
+      plan.windowLabel !== windowLabel &&
+      relayDeviceId(plan.windowLabel) !== relayDeviceId(windowLabel);
+    if (isRemoteOther) {
+      toast(`${space.name} is shown on another device`, {
+        description: 'Use “Bring back to this window” to show it here.',
+      });
+      return;
+    }
     if (!isSpaceWindow(plan.windowLabel)) {
       onAskMove();
       return;
