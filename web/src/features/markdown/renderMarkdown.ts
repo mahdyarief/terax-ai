@@ -113,56 +113,22 @@ function nodeText(node: HastNode): string {
   return node.children?.map(nodeText).join("") ?? "";
 }
 
-function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
-  void code;
-  const card = element(
-    "div",
-    "mermaid-block group relative my-4 overflow-x-auto rounded-lg border border-border/50 bg-muted/30 p-3",
+function mermaidBlock(text: string, signal: AbortSignal) {
+  const holder = element("div");
+  // The source shows until the lazy viewer takes over, or if it cannot load.
+  holder.append(
+    element(
+      "pre",
+      "my-4 overflow-x-auto font-mono text-[11.5px] text-muted-foreground",
+      text,
+    ),
   );
-  const status = element("p", "mb-2 text-[12px] text-muted-foreground");
-  status.textContent = "Rendering diagram…";
-  const source = element("pre", "overflow-x-auto font-mono text-[11.5px] text-muted-foreground");
-  source.textContent = text;
-  const toolbar = element("div", "absolute top-1 right-1 z-10 hidden items-center gap-1 group-hover:flex");
-  const mkBtn = (label: string) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] text-muted-foreground hover:text-foreground";
-    b.textContent = label;
-    return b;
-  };
-  const copySvgBtn = mkBtn("Copy SVG");
-  const copyPngBtn = mkBtn("Copy PNG");
-  const downloadPngBtn = mkBtn("Download PNG");
-  toolbar.append(copySvgBtn, copyPngBtn, copyPngBtn, downloadPngBtn);
-  // fix duplicate
-  toolbar.replaceChildren(copySvgBtn, copyPngBtn, downloadPngBtn);
-  card.append(status, source);
-
-  void import("mermaid")
-    .then(async (mod) => {
-      const mermaid = (mod as { default?: unknown }).default ?? mod;
-      const render = (mermaid as { render?: unknown }).render;
-      if (typeof render !== "function" || options.signal.aborted) return;
-      const id = `mermaid-${Math.random().toString(36).slice(2, 10)}`;
-      const result = await (render as (id: string, text: string) => Promise<{ svg: string }>) (id, text);
-      if (options.signal.aborted) return;
-      status.remove();
-      source.remove();
-      const svgWrap = element("div", "flex justify-center [&_svg]:h-auto [&_svg]:max-w-full");
-      svgWrap.innerHTML = result.svg;
-      card.append(toolbar, svgWrap);
-      const svg = result.svg;
-      copySvgBtn.onclick = () => void import("./lib/mermaidCopy").then((m) => m.copySvgToClipboard(svg));
-      copyPngBtn.onclick = () => void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(svg));
-      downloadPngBtn.onclick = () => void import("./lib/mermaidCopy").then((m) => m.downloadMermaidPng(svg));
+  void import("./MermaidBlock")
+    .then((m) => {
+      if (!signal.aborted) m.mountMermaidBlock(holder, text, signal);
     })
-    .catch((error) => {
-      status.textContent = `Diagram could not be rendered: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
-      status.className = "mb-2 text-[12px] text-destructive";
-      // Keep source visible.
-    });
-  return card;
+    .catch(() => {});
+  return holder;
 }
 
 function mathBlock(code: HastNode, text: string, options: RenderOptions) {
@@ -175,7 +141,8 @@ function mathBlock(code: HastNode, text: string, options: RenderOptions) {
   // markdown/katexStyles.ts); loaded on demand, source text is the
   // fallback so nothing disappears.
   void import("@/features/markdown/lib/katexStyles");
-  void import("katex").then((mod) => {
+  void import("katex")
+    .then((mod) => {
       const katex = (mod as { default?: unknown }).default ?? mod;
       const renderToString = (katex as { renderToString?: unknown })
         .renderToString;
@@ -194,7 +161,7 @@ function mathBlock(code: HastNode, text: string, options: RenderOptions) {
 function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   const text = nodeText(code).replace(/\n$/, "");
   const lower = language.toLowerCase();
-  if (lower === "mermaid") return mermaidBlock(code, text, options);
+  if (lower === "mermaid") return mermaidBlock(text, options.signal);
   if (lower === "math") return mathBlock(code, text, options);
   const prompt = posixShell.has(lower)
     ? "$"
@@ -465,7 +432,12 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
     }
     if (result instanceof HTMLTableElement) {
       tableCount += 1;
-      return wrapMarkdownTable(result, options.signal, options.path, tableCount);
+      return wrapMarkdownTable(
+        result,
+        options.signal,
+        options.path,
+        tableCount,
+      );
     }
     return result;
   }

@@ -1,8 +1,6 @@
 import type { ScmSummary_Serialize, WorkspaceEnv } from "@/core/commands";
 import { IS_WINDOWS } from "@/core/platform";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
-import { DevServersPill } from "@/features/statusbar/DevServersPill";
-import { DiagnosticsBadge } from "@/features/statusbar/DiagnosticsBadge";
 import { GitBranchPill } from "@/features/statusbar/GitBranchPill";
 import { ResourceUsagePill } from "@/features/statusbar/ResourceUsagePill";
 import {
@@ -17,6 +15,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { type Element, Loading, lazy, Show } from "solid-js";
 
+const DevServersPill = lazy(() => import("@/features/statusbar/DevServersPill"), { export: "DevServersPill" });
+const DiagnosticsBadge = lazy(() => import("@/features/statusbar/DiagnosticsBadge"), { export: "DiagnosticsBadge" });
 const PrivateBadge = lazy(() => import("./PrivateBadge"));
 
 type Diagnostics = { errors: number; warnings: number };
@@ -102,16 +102,20 @@ export function StatusBar(props: {
             />
           )}
         </Show>
-        <DevServersPill
-          devServers={props.devServers}
-          onOpenUrl={props.onOpenDevUrl}
-          onError={props.onError}
-        />
+        <Loading>
+          <DevServersPill
+            devServers={props.devServers}
+            onOpenUrl={props.onOpenDevUrl}
+            onError={props.onError}
+          />
+        </Loading>
         <SshStatusPill status={props.sshStatus} onError={props.onError} />
         {props.lspStatus}
         <Show when={props.diagnostics}>
           {(counts) => (
-            <DiagnosticsBadge counts={counts()} onOpen={props.onOpenProblems} />
+            <Loading>
+              <DiagnosticsBadge counts={counts()} onOpen={props.onOpenProblems} />
+            </Loading>
           )}
         </Show>
         <Show when={props.privateActive}>

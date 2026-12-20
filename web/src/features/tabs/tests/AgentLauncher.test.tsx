@@ -155,3 +155,18 @@ it("keeps a command for one workspace and resets back to the agent's own", () =>
   ).toBeUndefined();
   expect(input.value).toBe("claude");
 });
+
+it("Manage agents button calls onManageAgents", () => {
+  const onManage = vi.fn();
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+      onManageAgents={onManage}
+    />
+  ));
+  fireEvent.click(ui.getByText(/Manage agents/));
+  expect(onManage).toHaveBeenCalled();
+});

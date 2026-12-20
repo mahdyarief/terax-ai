@@ -310,6 +310,7 @@ export function TabBar(props: {
     trigger: HTMLElement,
     actions: Popup["actions"],
     point?: { x: number; y: number },
+    initialFocus?: "first" | "last",
   ) {
     const bounds = trigger.getBoundingClientRect();
     openMenu({
@@ -317,6 +318,7 @@ export function TabBar(props: {
         trigger,
         x: point?.x ?? bounds.left,
         y: point?.y ?? bounds.bottom,
+        initialFocus,
       },
       actions,
       class: "[--menu-content-min-width:8rem] p-1",
@@ -698,8 +700,11 @@ export function TabBar(props: {
                                 (event.key === "F10" && event.shiftKey)
                               ) {
                                 event.preventDefault();
-                                openTabContext(event.currentTarget, () =>
-                                  actionsFor(tab()),
+                                openTabContext(
+                                  event.currentTarget,
+                                  () => actionsFor(tab()),
+                                  undefined,
+                                  "first",
                                 );
                               } else focusRelative(event, tab().id);
                             }}
@@ -798,6 +803,11 @@ export function TabBar(props: {
           aria-controls={newTabMenuOpen() ? menuId : undefined}
           onClick={(event) => openNewTabMenu(event.currentTarget)}
           onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openNewTabMenu(event.currentTarget, "first");
+              return;
+            }
             if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
             event.preventDefault();
             openNewTabMenu(

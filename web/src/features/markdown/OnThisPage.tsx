@@ -1,9 +1,122 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { Icon } from "@/ui/Icon";
+import { ArrowDown01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import {
   buildOutlineModel,
   formatDepthLabel,
   type TocHeading,
 } from "./useMarkdownHeadings";
+
+const MAX_LEVELS = [1, 2, 3, 4, 5, 6];
+
+function rowPaddingLeft(depth: number): number {
+  return 6 + depth * 12;
+}
+
+function depthTone(depth: number): string {
+  return depth === 0 ? "font-medium text-foreground" : "text-muted-foreground";
+}
+
+function DepthMenu(props: {
+  maxHeadingLevel: number;
+  onChange: (level: number) => void;
+  canCollapseAll: boolean;
+  canExpandAll: boolean;
+  onCollapseAll: () => void;
+  onExpandAll: () => void;
+  onHide: () => void;
+}) {
+  const [open, setOpen] = createSignal(false);
+  let ref: HTMLDivElement | undefined;
+
+  createEffect(() => open(), (isOpen) => {
+    if (!isOpen) return;
+    const close = (event: MouseEvent) => {
+      if (ref && !ref.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    onCleanup(() => document.removeEventListener("mousedown", close));
+  });
+
+  return (
+    <div ref={ref} class="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open() ? "true" : "false"}
+        title="Outline options"
+        class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
+      >
+        {formatDepthLabel(props.maxHeadingLevel)}
+        <Icon icon={ArrowDown01Icon} size={10} strokeWidth={2.5} />
+      </button>
+      <Show when={open()}>
+        <div
+          role="menu"
+          class="absolute end-0 top-full z-20 mt-1 w-44 rounded-md border border-border bg-popover p-1 shadow-md"
+        >
+          <For each={MAX_LEVELS}>
+            {(level) => (
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={level === props.maxHeadingLevel ? "true" : "false"}
+                onClick={() => {
+                  props.onChange(level);
+                  setOpen(false);
+                }}
+                class={[
+                  "flex w-full items-center rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground",
+                  level === props.maxHeadingLevel ? "font-medium text-foreground" : "text-muted-foreground",
+                ].join(" ")}
+              >
+                {formatDepthLabel(level)}
+              </button>
+            )}
+          </For>
+          <div class="my-1 h-px bg-border" />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!props.canCollapseAll}
+            onClick={() => {
+              props.onCollapseAll();
+              setOpen(false);
+            }}
+            class="w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+          >
+            Collapse all
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!props.canExpandAll}
+            onClick={() => {
+              props.onExpandAll();
+              setOpen(false);
+            }}
+            class="w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+          >
+            Expand all
+          </button>
+          <div class="my-1 h-px bg-border" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              props.onHide();
+              setOpen(false);
+            }}
+            class="w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground"
+          >
+            Hide outline
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}
 
 export function OnThisPage(props: {
   headings: TocHeading[];
@@ -11,17 +124,15 @@ export function OnThisPage(props: {
   onNavigate: (heading: TocHeading) => void;
   onHide?: () => void;
 }) {
-  const [collapsedKeys, setCollapsedKeys] = createSignal<Set<string>>(
-    new Set(),
-  );
+  const [collapsedKeys, setCollapsedKeys] = createSignal<Set<string>>(new Set());
   const [maxHeadingLevel, setMaxHeadingLevel] = createSignal(3);
 
-  const visible = createMemo(() =>
-    props.headings.filter((h) => h.level <= maxHeadingLevel()),
-  );
+  const visible = createMemo(() => props.headings.filter((h) => h.level <= maxHeadingLevel()));
   const model = createMemo(() => buildOutlineModel(visible(), collapsedKeys()));
-  const canCollapseAll = createMemo(() => model().parentKeys.some((k) => !collapsedKeys().has(k)));
-  const canExpandAll = createMemo(() => collapsedKeys().size > 0);
+  const activeRowId = createMemo(() => {
+    const activeHeadingId = props.activeHeadingId;
+    return (activeHeadingId && model().visibleIdFor.get(activeHeadingId)) || activeHeadingId;
+  });
 
   const toggleCollapsed = (key: string) => {
     setCollapsedKeys((prev) => {
@@ -32,6 +143,10 @@ export function OnThisPage(props: {
     });
   };
 
+  const collapsedParentCount = createMemo(() => model().parentKeys.filter((key) => collapsedKeys().has(key)).length);
+  const hiddenCount = createMemo(() => props.headings.length - visible().length);
+  const showCollapseAll = createMemo(() => model().parentKeys.length > 0);
+
   return (
     <div class="flex h-full min-h-0 flex-col">
       <div class="flex items-center justify-between gap-1 border-b border-border/60 pb-1.5">
@@ -39,16 +154,15 @@ export function OnThisPage(props: {
           On this page
         </span>
         <div class="flex items-center gap-0.5">
-          <div class="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => setMaxHeadingLevel((l) => (l >= 6 ? 1 : l + 1))}
-              title="Outline options"
-              class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
-            >
-              {formatDepthLabel(maxHeadingLevel())}
-            </button>
-          </div>
+          <DepthMenu
+            maxHeadingLevel={maxHeadingLevel()}
+            onChange={setMaxHeadingLevel}
+            canCollapseAll={showCollapseAll() && collapsedParentCount() < model().parentKeys.length}
+            canExpandAll={collapsedParentCount() > 0}
+            onCollapseAll={() => setCollapsedKeys(new Set(model().parentKeys))}
+            onExpandAll={() => setCollapsedKeys(new Set())}
+            onHide={() => props.onHide?.()}
+          />
           <Show when={props.onHide}>
             <button
               type="button"
@@ -56,43 +170,23 @@ export function OnThisPage(props: {
               title="Hide outline"
               class="rounded p-0.5 text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
             >
-              ×
+              <Icon icon={Cancel01Icon} size={11} strokeWidth={2.5} />
             </button>
           </Show>
         </div>
-      </div>
-      <div class="flex items-center gap-2 py-1">
-        <button
-          type="button"
-          disabled={!canCollapseAll()}
-          onClick={() => setCollapsedKeys(new Set(model().parentKeys))}
-          class="text-[11px] text-muted-foreground/70 hover:text-foreground disabled:opacity-40"
-        >
-          Collapse all
-        </button>
-        <button
-          type="button"
-          disabled={!canExpandAll()}
-          onClick={() => setCollapsedKeys(new Set())}
-          class="text-[11px] text-muted-foreground/70 hover:text-foreground disabled:opacity-40"
-        >
-          Expand all
-        </button>
       </div>
 
       <Show
         when={visible().length > 0}
         fallback={
           <div class="px-2 py-3 text-[12px] text-muted-foreground">
-            {props.headings.length - visible().length > 0 ? (
+            {hiddenCount() > 0 ? (
               <button
                 type="button"
                 class="underline hover:text-foreground"
                 onClick={() => setMaxHeadingLevel(6)}
               >
-                {props.headings.length - visible().length} deeper heading
-                {props.headings.length - visible().length === 1 ? "" : "s"}{" "}
-                hidden — show all
+                {hiddenCount()} deeper heading{hiddenCount() === 1 ? "" : "s"} hidden — show all
               </button>
             ) : (
               "No headings"
@@ -100,73 +194,57 @@ export function OnThisPage(props: {
           </div>
         }
       >
-        <div class="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto py-1">
+        <div class="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto py-1" role="tree" aria-label="Headings">
           <For each={model().rows}>
-            {(row) => (
-              <div
-                class="group/row flex items-stretch rounded-md pr-1"
-                style={{ "padding-left": `${6 + row.depth * 12}px` }}
-              >
-                <Show
-                  when={row.hasChildren}
-                  fallback={
-                    <span class="me-1 w-4 shrink-0" aria-hidden="true" />
-                  }
+            {(row) => {
+              const active = () => activeRowId() === row.heading.id;
+              return (
+                <div
+                  class="group/row flex items-stretch rounded-md pr-1"
+                  style={{ "padding-left": `${rowPaddingLeft(row.depth)}px` }}
+                  role="none"
                 >
+                  {row.hasChildren ? (
+                    <button
+                      type="button"
+                      tabindex={-1}
+                      onClick={() => toggleCollapsed(row.key)}
+                      class="me-1 flex w-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
+                    >
+                      <Icon
+                        icon={ArrowDown01Icon}
+                        size={12}
+                        strokeWidth={2}
+                        class={row.isCollapsed ? "-rotate-90 transition-transform duration-150" : "transition-transform duration-150"}
+                      />
+                    </button>
+                  ) : (
+                    <span class="me-1 w-4 shrink-0" aria-hidden="true" />
+                  )}
                   <button
                     type="button"
-                    tabindex={-1}
-                    onClick={() => toggleCollapsed(row.key)}
-                    class="me-1 flex w-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
+                    onClick={() => props.onNavigate(row.heading)}
+                    title={row.heading.text}
+                    role="treeitem"
+                    aria-selected={active() ? "true" : "false"}
+                    aria-expanded={row.hasChildren ? (!row.isCollapsed ? "true" : "false") : undefined}
+                    aria-current={active() ? "location" : undefined}
+                    class={[
+                      "min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-[13px] leading-5 outline-none transition-colors",
+                      "focus-visible:ring-1 focus-visible:ring-ring",
+                      active()
+                        ? "bg-primary/10 font-medium text-primary"
+                        : `${depthTone(row.depth)} hover:bg-accent hover:text-accent-foreground`,
+                    ].join(" ")}
                   >
-                    <span
-                      class="transition-transform duration-150"
-                      style={{
-                        transform: row.isCollapsed ? "rotate(-90deg)" : "",
-                      }}
-                    >
-                      ▾
-                    </span>
+                    {row.heading.text}
+                    {row.isCollapsed && row.hiddenCount > 0 && (
+                      <span class="ms-1 text-[11px] text-muted-foreground/70">+{row.hiddenCount}</span>
+                    )}
                   </button>
-                </Show>
-                <button
-                  type="button"
-                  onClick={() => props.onNavigate(row.heading)}
-                  title={row.heading.text}
-                  role="treeitem"
-                  aria-selected={
-                    row.heading.id === props.activeHeadingId ? "true" : "false"
-                  }
-                  aria-expanded={
-                    row.hasChildren
-                      ? row.isCollapsed
-                        ? "false"
-                        : "true"
-                      : undefined
-                  }
-                  aria-current={
-                    row.heading.id === props.activeHeadingId
-                      ? "location"
-                      : undefined
-                  }
-                  class={[
-                    "min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-[13px] leading-5 outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
-                    row.heading.id === props.activeHeadingId
-                      ? "bg-primary/10 font-medium text-primary"
-                      : row.depth === 0
-                        ? "font-medium text-foreground hover:bg-accent hover:text-accent-foreground"
-                        : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-                  ].join(" ")}
-                >
-                  {row.heading.text}
-                  {row.isCollapsed && row.hiddenCount > 0 && (
-                    <span class="ms-1 text-[11px] text-muted-foreground/70">
-                      +{row.hiddenCount}
-                    </span>
-                  )}
-                </button>
-              </div>
-            )}
+                </div>
+              );
+            }}
           </For>
         </div>
       </Show>

@@ -4,7 +4,7 @@ import { Icon } from "@/ui/Icon";
 import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { gitBranchTitle, gitBranchView, newBranchName, switchableBranches } from "./lib/gitBranch";
-import { ArrowDown01Icon, ArrowUp01Icon, GitBranchIcon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowDown01Icon, ArrowUp01Icon, GitBranchIcon, SourceCodeIcon } from "@hugeicons/core-free-icons";
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 
 /**
@@ -118,13 +118,15 @@ export function GitBranchPill(props: {
               <MenuLabel>Branch</MenuLabel>
               <div class="px-2 pb-1 text-[11px] text-muted-foreground" title={v().repoRoot ?? undefined}>{v().repoRoot ?? ""}</div>
               <input
-                aria-label="Filter branches" placeholder="Filter or new branch…"
+                aria-label="Filter branches" placeholder="Switch branch, or name a new one"
                 value={filter()} onInput={(e) => setFilter(e.currentTarget.value)}
                 class="mx-2 mb-1 w-[calc(100%-1rem)] rounded border border-border bg-transparent px-2 py-1 text-xs"
               />
               <Show when={branchError()}>{(e) => <div class="px-3 py-2 text-[11px] text-destructive">{e()}</div>}</Show>
               <Show when={!branches() && !branchError()}>
-                <div class="px-3 py-2 text-[11px] text-muted-foreground">Loading branches…</div>
+                <div class="flex justify-center py-4">
+                  <span class="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
+                </div>
               </Show>
               <Show when={branches() && shown().length === 0 && !branchError()}>
                 <div class="px-3 py-2 text-[11px] text-muted-foreground">No branch matches.</div>
@@ -139,6 +141,7 @@ export function GitBranchPill(props: {
                         checkout(entry.name);
                       }}
                     >
+                      <Icon icon={GitBranchIcon} size={13} />
                       <span class="min-w-0 flex-1 truncate">{entry.name}</span>
                     </MenuItem>
                   ))}
@@ -148,16 +151,19 @@ export function GitBranchPill(props: {
                     <>
                       <MenuSeparator />
                       <MenuItem class="cursor-pointer gap-2 text-[12px]" onSelect={() => checkout(name())}>
-                        Create branch “{name()}”
+                        <Icon icon={Add01Icon} size={13} />
+                        <span class="truncate">Create branch <strong>{name()}</strong> from HEAD</span>
                       </MenuItem>
                     </>
                   )}
                 </Show>
-                <MenuSeparator />
-                <MenuItem class="cursor-pointer gap-2 text-[12px]" onSelect={() => { props.onOpenSourceControl?.(); }}>
-                  Open Source Control
-                </MenuItem>
+                <MenuLabel>Branches</MenuLabel>
               </Show>
+              <MenuSeparator />
+              <MenuItem class="cursor-pointer gap-2 text-[12px]" onSelect={() => { props.onOpenSourceControl?.(); }}>
+                <Icon icon={SourceCodeIcon} size={13} />
+                Open Source Control
+              </MenuItem>
             </>
           )}
         </DropdownMenu>
