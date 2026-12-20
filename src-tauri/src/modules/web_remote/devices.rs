@@ -540,6 +540,15 @@ impl DeviceStore {
             .any(|device| device.id == id && device.grant.app)
     }
 
+    /// The spaces a device may use now, if its grant is still `epoch`.
+    pub fn granted_spaces(&self, id: &str, epoch: u64) -> Option<std::collections::BTreeSet<String>> {
+        let devices = self.devices.lock().unwrap();
+        devices
+            .iter()
+            .find(|d| d.id == id && d.grant_epoch == epoch)
+            .map(|d| d.space_ids.clone())
+    }
+
     pub fn name(&self, id: &str) -> Option<String> {
         let devices = self.devices.lock().unwrap();
         devices.iter().find(|d| d.id == id).map(|d| d.name.clone())

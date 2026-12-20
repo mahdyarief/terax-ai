@@ -170,11 +170,7 @@ export default function SpaceList(props: {
       void action
         .then((result) => {
           const id = (result as { spaceId?: string } | null)?.spaceId;
-          if (!id) {
-            toast.error("Could not create space");
-            return;
-          }
-          void workspaceAction({ kind: "switchSpace", spaceId: id });
+          if (!id) toast.error("Could not create space");
         })
         .catch((error) => toast.error(errorMessage(error)));
   }

@@ -2158,11 +2158,6 @@ export function App(props: {
                       root,
                       env,
                     })
-                    .then((result) => {
-                      const id = (result as { spaceId?: string } | null)?.spaceId;
-                      if (!id) return;
-                      void commands.workspaceCommand({ kind: "switchSpace", spaceId: id }).catch(() => {});
-                    })
                     .catch(reportError);
                   return;
                 }

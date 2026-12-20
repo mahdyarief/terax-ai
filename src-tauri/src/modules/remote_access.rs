@@ -522,6 +522,10 @@ impl SolidAccess {
     fn host_page_spaces(&self, token: &str, scope: &AccessScope) -> Result<AccessScope, AccessError> {
         let mut scope = scope.clone();
         let state = self.app.state::<WebRemoteState>();
+        // A waiting poll began before this page was granted the space it made.
+        if let Some(spaces) = state.devices().granted_spaces(&scope.device_id, scope.grant_epoch) {
+            scope.space_ids = spaces;
+        }
         let Ok(label) = self.relay_label_of(&scope) else { return Ok(scope) };
         if self.documents.lock().unwrap().get(token).is_none_or(|doc| doc.leaving) {
             return Ok(scope);
@@ -1262,6 +1266,19 @@ impl SolidAccess {
                     .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
                 let (space_id, grant_epoch) =
                     self.create_space_at(scope, name, &verified, Some(&stamp))?;
+                // Shown right away: a second command from the page would carry
+                // the stamp from before this one.
+                let tokens = self.scoped_doc_tokens(scope)?;
+                {
+                    let mut docs = self.documents.lock().unwrap();
+                    for token in &tokens {
+                        if let Some(doc) = docs.get_mut(token) {
+                            doc.selected_space = Some(space_id.clone());
+                            doc.focused_tab = None;
+                        }
+                    }
+                }
+                self.touch();
                 return Ok(serde_json::json!({
                     "spaceId": space_id,
                     "grantEpoch": grant_epoch,

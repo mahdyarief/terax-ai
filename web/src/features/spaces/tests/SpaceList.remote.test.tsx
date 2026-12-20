@@ -237,9 +237,10 @@ it("remote: change folder failure shows toast", async () => {
 
 it("remote: a created space switches without reloading", async () => {
   publishRemote();
-  vi.mocked(commands.workspaceCommand)
-    .mockResolvedValueOnce({ spaceId: "c" } as never)
-    .mockResolvedValueOnce(null as never);
+  // The host shows the new space to this page itself.
+  vi.mocked(commands.workspaceCommand).mockResolvedValueOnce({
+    spaceId: "c",
+  } as never);
   render(() => (
     <SpaceSwitcher
       open
@@ -256,18 +257,16 @@ it("remote: a created space switches without reloading", async () => {
   );
   fireEvent.click(dialog.getByRole("button", { name: "New space" }));
   await vi.waitFor(() =>
-    expect(commands.workspaceCommand).toHaveBeenCalledTimes(2),
+    expect(commands.workspaceCommand).toHaveBeenCalledOnce(),
   );
-  expect(commands.workspaceCommand).toHaveBeenNthCalledWith(1, {
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
     kind: "createSpace",
     name: "Space 3",
     root: "/work",
     env: { kind: "local" },
   });
-  expect(commands.workspaceCommand).toHaveBeenNthCalledWith(2, {
-    kind: "switchSpace",
-    spaceId: "c",
-  });
+  const { toast } = await import("@/ui/toast");
+  expect(toast.error).not.toHaveBeenCalled();
 });
 
 it("remote: change folder success sends setSpaceRoot and renames Space N", async () => {
