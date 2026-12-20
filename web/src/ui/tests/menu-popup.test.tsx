@@ -245,3 +245,32 @@ it("flips and shifts anchored and context menus, and follows a moved trigger on 
     }
   });
 });
+
+it("stays open when the page scrolls and closes on the user's wheel", async () => {
+  render(() => {
+    const [anchor, setAnchor] = createSignal<MenuAnchor>();
+    return (
+      <>
+        <button
+          type="button"
+          onClick={(event) => setAnchor({ trigger: event.currentTarget })}
+        >
+          Scroll
+        </button>
+        <MenuPopup anchor={anchor()} onClose={() => setAnchor(undefined)}>
+          {() => <MenuItem>Open</MenuItem>}
+        </MenuPopup>
+      </>
+    );
+  });
+  const trigger = screen.getByRole("button", { name: "Scroll" });
+  fireEvent.click(trigger);
+  await screen.findByRole("menu", { name: "Scroll" });
+  fireEvent.scroll(document.body);
+  flush();
+  expect(screen.queryByRole("menu")).toBeTruthy();
+  expect(document.activeElement).not.toBe(trigger);
+  fireEvent.wheel(document.body);
+  flush();
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+});

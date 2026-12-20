@@ -191,7 +191,7 @@ function MenuSubmenu(props: {
       <Show when={props.icon}>
         {(icon) => <Icon icon={icon()} strokeWidth={1.75} />}
       </Show>
-      {props.label}
+      <span class="min-w-0 flex-1 truncate text-left">{props.label}</span>
       <Show when={props.shortcut}>
         <span
           aria-hidden="true"

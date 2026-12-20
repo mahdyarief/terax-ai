@@ -552,6 +552,20 @@ html *::-webkit-scrollbar {
   animation: terax-icon-in var(--dur-fast) var(--ease-soft);
 }
 
+/* Shortcut and icon in the "+" menu; plain CSS keeps the startup JS small. */
+.terax-new-tab-item > span[aria-hidden] {
+  margin-left: 1.5rem;
+  font-size: 11px;
+  letter-spacing: 0.025em;
+  font-variant-numeric: tabular-nums;
+}
+.terax-new-tab-item:not(:focus) > span[aria-hidden] {
+  color: color-mix(in oklab, var(--muted-foreground) 80%, transparent);
+}
+.terax-new-tab-item:not(:focus) > svg:first-child {
+  color: var(--muted-foreground);
+}
+
 @keyframes terax-pill-in {
   from {
     opacity: 0;
