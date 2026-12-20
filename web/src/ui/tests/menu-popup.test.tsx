@@ -247,6 +247,52 @@ it("flips and shifts anchored and context menus, and follows a moved trigger on 
   });
 });
 
+it("focuses the panel on mouse open and highlights the first item on keyboard open", async () => {
+  render(() => {
+    const [anchor, setAnchor] = createSignal<MenuAnchor>();
+    return (
+      <>
+        <button
+          type="button"
+          onClick={(event) => setAnchor({ trigger: event.currentTarget })}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "Enter") return;
+            event.preventDefault();
+            setAnchor({
+              trigger: event.currentTarget,
+              initialFocus: "first",
+            });
+          }}
+        >
+          Open
+        </button>
+        <MenuPopup anchor={anchor()} onClose={() => setAnchor(undefined)}>
+          {() => (
+            <>
+              <MenuItem>First</MenuItem>
+              <MenuItem>Second</MenuItem>
+            </>
+          )}
+        </MenuPopup>
+      </>
+    );
+  });
+
+  const trigger = screen.getByRole("button", { name: "Open" });
+  fireEvent.click(trigger);
+  const menu = await screen.findByRole("menu", { name: "Open" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(menu));
+  expect(menu.querySelector("[data-highlighted]")).toBeNull();
+
+  fireEvent.keyDown(menu, { key: "Escape" });
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const first = await screen.findByRole("menuitem", { name: "First" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(first));
+});
+
 it("stays open when the page scrolls and closes on the user's wheel", async () => {
   render(() => {
     const [anchor, setAnchor] = createSignal<MenuAnchor>();
