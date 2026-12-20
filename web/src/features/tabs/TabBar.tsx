@@ -453,6 +453,7 @@ export function TabBar(props: {
       label: "Terminal",
       shortcut: props.shortcut?.("tab.new"),
       icon: ComputerTerminal02Icon,
+      submenuClass: "[--menu-content-min-width:14rem]",
       submenu:
         (props.spaceEnv ? props.spaceEnv.kind === "local" : true) &&
         (props.shells?.length ?? 0) > 1 &&

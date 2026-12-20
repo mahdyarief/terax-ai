@@ -462,6 +462,7 @@ function MenuPanel(props: {
             }}
             open={props.open && !session().exit}
             close={props.close}
+            class={session().value.class}
             context={props.context ?? props.anchor.x !== undefined}
             onExit={finishSubmenu}
             closeSubmenu={() => {
