@@ -215,7 +215,9 @@ export function App(props: {
   const native = isTauri() && !remote;
   const windowLabel = props.spaceWindowId
     ? `space-${props.spaceWindowId}`
-    : "main";
+    : remote
+      ? (getRemoteContext()?.session.label ?? "remote-0")
+      : "main";
   const narrow = useNarrowViewport();
   // /app/ on a phone swaps the resizable sidebar for a drawer (§8.2).
   const drawerMode = () => remote && narrow();
@@ -1620,7 +1622,14 @@ export function App(props: {
                   .filter((tab) => tab.kind === "terminal")
                   .map((tab) => ({ id: tab.id, title: tab.title }))}
                 onSendBack={(tabId) => {
-                  void commands.workspaceCommand({ kind: "focusTab", tabId } as never);
+                  void (async () => {
+                    const { emitTo } = await import("@tauri-apps/api/event");
+                    void emitTo("main", "remote:take-over-tab", {
+                      tabId,
+                      targetWindow: windowLabel,
+                      spaceId: meta()?.id ?? "",
+                    });
+                  })();
                 }}
                 tabsSnapshot={scopedTabs ?? undefined}
               />
