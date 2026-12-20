@@ -16,6 +16,7 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
             hub: state.hub.clone(),
             class: PresentationClass::Hidden,
             signal: Arc::new(|_| {}),
+            agent_exited: Arc::new(|_| {}),
             notify: Arc::new(|_| {}),
             pane_id,
             link: agent_detect::AgentLink::new(),

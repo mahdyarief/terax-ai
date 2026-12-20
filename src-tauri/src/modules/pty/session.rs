@@ -138,6 +138,8 @@ pub struct Session {
     native: Option<Arc<NativePane>>,
     // Set only after output drains, so registration cannot reap a live queue.
     pub(super) finished: Arc<AtomicBool>,
+    /// One-time agent resume: typed after the shell's first prompt.
+    resume: Arc<Mutex<Option<ResumeLine>>>,
 }
 
 #[cfg(feature = "native-vt")]
@@ -307,6 +309,11 @@ impl Session {
         self.queue_write(bytes, None).await
     }
 
+    /// Arms a one-time resume line, typed on the first prompt the shell draws.
+    pub fn arm_resume(&self, resume: ResumeLine) {
+        *self.resume.lock().unwrap() = Some(resume);
+    }
+
     #[cfg(feature = "native-vt")]
     pub(super) async fn write_native(
         &self,
@@ -467,6 +474,24 @@ impl Drop for ChildKillGuard {
 
 type CommitOpen = Box<dyn FnOnce(&Arc<Session>) -> Result<(), String> + Send>;
 
+/// A command typed into a fresh shell once it draws its first prompt (a
+/// restored pane's agent resume), and what to do once it was typed.
+pub struct ResumeLine {
+    pub line: String,
+    /// Runs after the line is written: the store forgets the session, so a
+    /// crash loop cannot type it twice.
+    pub written: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Forgets the stored session only when the resume line reached the shell. A
+/// dropped write (full queue, finished session) leaves it stored so the next
+/// start tries again instead of opening a plain shell for a live conversation.
+pub fn forget_after_send(sent: bool, forget: &(dyn Fn() + Send + Sync)) {
+    if sent {
+        forget();
+    }
+}
+
 /// Everything a PTY needs from the host that is not the shell itself.
 pub(super) struct Host {
     pub id: u32,
@@ -475,6 +500,9 @@ pub(super) struct Host {
     pub class: PresentationClass,
     /// Agent detector transitions.
     pub signal: Arc<dyn Fn(Transition) + Send + Sync>,
+    /// Called when an agent is seen to exit (OSC 133;D while armed), so its
+    /// resumable session can be forgotten.
+    pub agent_exited: Arc<dyn Fn(u32) + Send + Sync>,
     /// Bell and OSC notifications from programs that are not known agents.
     pub notify: Arc<dyn Fn(TerminalNotificationEvent) + Send + Sync>,
     pub pane_id: Option<u32>,
@@ -574,6 +602,7 @@ pub(super) fn app_host(
         }
     }
     let emitter = app.clone();
+    let agent_exited_emitter = app.clone();
     let registrar = app.clone();
     let link = AgentLink::new();
     let signal_link = link.clone();
@@ -594,6 +623,13 @@ pub(super) fn app_host(
             let (kind, agent) = model_signal(&transition);
             agent_state::signal(&emitter, id, kind, agent, &signal_link);
             let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
+        }),
+        agent_exited: Arc::new(move |pty_id| {
+            if !crate::modules::workspace_state::session_ending() {
+                if let Some(service) = agent_exited_emitter.try_state::<crate::modules::workspace_state::WorkspaceService>() {
+                    service.set_leaf_session(&agent_exited_emitter, pty_id, None);
+                }
+            }
         }),
         notify: Arc::new(move |notification| {
             let _ = notifier.emit(NOTIFICATION_EVENT, notification);
@@ -650,6 +686,15 @@ pub(super) fn spawn_with(
     size: PtySize,
     build_command: impl FnOnce() -> Result<CommandBuilder, String>,
 ) -> Result<Arc<Session>, String> {
+    spawn_with_resume(host, size, build_command, None)
+}
+
+pub(super) fn spawn_with_resume(
+    host: Host,
+    size: PtySize,
+    build_command: impl FnOnce() -> Result<CommandBuilder, String>,
+    resume: Option<ResumeLine>,
+) -> Result<Arc<Session>, String> {
     #[cfg(windows)]
     let _spawn_guard = lock_lifecycle(&CONPTY_LIFECYCLE_LOCK);
 
@@ -686,12 +731,13 @@ pub(super) fn spawn_with(
             reader_control: Some(reader_control),
             hosted: false,
         },
+        resume,
     )
 }
 
 /// Runs a terminal's pieces: the output queue, and the writer, reader and
 /// waiter threads.
-pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
+pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Result<Arc<Session>, String> {
     let Host {
         id,
         owner,
@@ -707,6 +753,7 @@ pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
         colors,
         #[cfg(feature = "native-vt")]
         native,
+        agent_exited,
     } = host;
     let Parts {
         master,
@@ -772,6 +819,7 @@ pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
     };
 
     static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let resume = Arc::new(Mutex::new(resume));
     let session = Arc::new(Session {
         generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         #[cfg(unix)]
@@ -793,6 +841,7 @@ pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
         #[cfg(feature = "native-vt")]
         native: native.clone(),
         finished: finished.clone(),
+        resume: resume.clone(),
     });
 
     // The writer thread owns the PTY input: one ordered queue for keystrokes,
@@ -820,6 +869,9 @@ pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
 
     let spawn_at = Instant::now();
     let output_r = output.clone();
+    let input_r = input.clone();
+    let resume_r = session.resume.clone();
+    let agent_exited_r = agent_exited.clone();
     let (start_reader, reader_start) = std::sync::mpsc::channel();
     let reader_thread = thread::Builder::new()
         .name("terax-pty-reader".into())
@@ -854,8 +906,30 @@ pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
                         }
                         let read = &buf[..n];
                         agent_detect.process(read, |event| match event {
-                            Signal::Transition(t) => signal(t),
+                            Signal::Transition(t) => {
+                                if matches!(t, Transition::Exited) {
+                                    agent_exited_r(id);
+                                }
+                                signal(t);
+                            }
                             Signal::Notification(n) => notify(n.into_event(id)),
+                            Signal::Prompt => {
+                                if let Some(resume) = resume_r.lock().unwrap().take() {
+                                    let mut bytes = resume.line.into_bytes();
+                                    bytes.push(b'\n');
+                                    let sent = input_r
+                                        .try_send(InputMessage {
+                                            payload: InputPayload::Bytes(bytes),
+                                            cancel: None,
+                                            done: None,
+                                        })
+                                        .is_ok();
+                                    if !sent {
+                                        log::debug!("resume line dropped: input queue is full");
+                                    }
+                                    forget_after_send(sent, &*resume.written);
+                                }
+                            }
                         });
                         #[cfg(feature = "native-vt")]
                         if let Some(native) = &native {
@@ -902,6 +976,7 @@ pub(super) fn run(host: Host, parts: Parts) -> Result<Arc<Session>, String> {
                 if let Signal::Transition(t) = event {
                     signal(t);
                 }
+                // Prompt cannot arrive after finish; nothing to do.
             });
             output_r.finish_reading();
         })

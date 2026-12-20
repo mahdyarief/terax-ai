@@ -289,6 +289,7 @@ pub(super) fn open(state: &PtyState, pending: u32, request: Open) -> Result<u32,
     if let Err(error) = session::run(
         host,
         hosted_session::parts(ws.clone(), wire, events, Vec::new(), size, program),
+        None,
     ) {
         let _ = ws.pty_close(wire);
         // Hand the reservation back so the in-process fallback can use it.
@@ -374,6 +375,7 @@ pub(crate) fn attach(
                 size,
                 super::shell_init::detect_shell_name(),
             ),
+            None,
         ),
     };
     state.cancel_open(id);

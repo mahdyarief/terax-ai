@@ -1397,18 +1397,28 @@ pub async fn pty_open_view(
             let resume_enabled = app
                 .state::<terax_state::settings_store::SettingsStore>()
                 .read_settings(|s| s.terminal_resume_agents);
-            if !resume_enabled {
-                service.set_leaf_session(&app, spawned_id, None);
-            } else if let Some(line) = crate::modules::agent_resume::resume_line_for(&session_ref) {
-                let session = state
-                    .sessions
-                    .read()
-                    .unwrap()
-                    .get(&spawned_id)
-                    .cloned();
-                if let Some(session) = session {
-                    let _ = session.write(format!("{line}\n").into_bytes()).await;
-                    service.set_leaf_session(&app, spawned_id, None);
+            // Setting disabled: do not type, leave the id stored.
+            if resume_enabled {
+                if let Some(line) = crate::modules::agent_resume::resume_line_for(&session_ref) {
+                    let session = state
+                        .sessions
+                        .read()
+                        .unwrap()
+                        .get(&spawned_id)
+                        .cloned();
+                    if let Some(session) = session {
+                        let clear_app = app.clone();
+                        let clear_id = spawned_id;
+                        let resume = crate::modules::pty::session::ResumeLine {
+                            line,
+                            written: std::sync::Arc::new(move || {
+                                clear_app
+                                    .state::<crate::modules::workspace_state::WorkspaceService>()
+                                    .set_leaf_session(&clear_app, clear_id, None);
+                            }),
+                        };
+                        session.arm_resume(resume);
+                    }
                 }
             }
         }

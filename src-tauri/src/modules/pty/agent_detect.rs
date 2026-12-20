@@ -139,6 +139,7 @@ impl TerminalNotification {
 pub enum Signal {
     Transition(Transition),
     Notification(TerminalNotification),
+    Prompt,
 }
 
 /// What a structured agent hook means for the legacy state machine.
@@ -503,6 +504,7 @@ impl AgentDetector {
 
     fn handle_osc133<F: FnMut(Signal)>(&mut self, pt: &[u8], emit: &mut F) {
         match pt.first() {
+            Some(b'A') => emit(Signal::Prompt),
             Some(b'C') => {
                 if self.link.is_armed() {
                     return;
