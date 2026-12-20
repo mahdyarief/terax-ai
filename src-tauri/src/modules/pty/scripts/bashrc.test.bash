@@ -127,6 +127,21 @@ expect_contains "the skipped ble.sh entry preserves the status" "|status=5" "$sh
 array="$(integration "" 'printf "%s" "${PROMPT_COMMAND[*]}"' 'echo user;')"
 expect_contains "scalar PROMPT_COMMAND is kept after the hook" "_terax_precmd;echo user;" "$array"
 
+ps0_hex() {
+  printf 'true\n' | HOME="$empty_home" bash --rcfile "$rcfile" -i 2>&1 \
+    | od -An -tx1 | tr -d ' \n'
+}
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] \
+   || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then
+  ps0="$(ps0_hex)"
+  expect_contains "PS0 marks the command start" "1b5d3133333b43" "$ps0"
+  expect_lacks "PS0 carries no readline ignore markers" "011b5d3133333b43" "$ps0"
+  printf '%s\n' "PS0='\$((40+2))x'" > "$empty_home/.bashrc"
+  own="$(ps0_hex)"
+  rm "$empty_home/.bashrc"
+  expect_contains "a PS0 of the user still expands after the marker" "07343278" "$own"
+fi
+
 # --- precmd behaviour -------------------------------------------------------
 status_after="$(integration "" '(exit 7); _terax_precmd >/dev/null; printf "%s" "$?"')"
 check "precmd returns the status it was given" 7 "$status_after"
