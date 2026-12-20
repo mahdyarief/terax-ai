@@ -54,6 +54,29 @@ it("renders the resume agents toggle", async () => {
   expect(sw).toBeTruthy();
 });
 
+it("resume agents toggle sends a settings patch when clicked", async () => {
+  const [prefs] = createSignal({
+    ...defaults,
+    revision: 0,
+    schemaVersion: 1,
+    terminalResumeAgents: true,
+  } as SettingsSnapshot_Serialize);
+  topic.read = prefs;
+  const view = render(() => (
+    <SettingsProvider>
+      <GeneralSection />
+    </SettingsProvider>
+  ));
+  const toggle = await vi.waitFor(() =>
+    view.getByRole("switch", { name: /Resume agents after a restart/ }),
+  );
+  expect(toggle).toBeTruthy();
+  fireEvent.click(toggle);
+  await vi.waitFor(() =>
+    expect(commands.settingsUpdate).toHaveBeenCalled(),
+  );
+});
+
 it("renders settings from the topic and sends typed patches for terminal and appearance changes", async () => {
   const [prefs, setPrefs] = createSignal({
     ...defaults,
