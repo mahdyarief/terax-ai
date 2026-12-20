@@ -1916,32 +1916,65 @@ impl SolidAccess {
             Some(serde_json::Value::Null) | None => None,
             _ => return Err(AccessError::invalid_request("invalid path")),
         };
-        let (display, canonical) = self.granted_local_root(scope, space_id)?;
-        // A granted space already confines its own subtree. Browsing any
-        // other folder is only for devices that may create a space (the same
-        // permission createSpace requires); monitor-only devices stay inside
-        // their granted spaces.
-        let inside = match path {
-            None => true,
-            Some(p) => scoped::confine(&display, &canonical, p).is_ok(),
-        };
-        if inside {
-            return list_scoped_dirs(&display, &canonical, path);
-        }
-        // Outside any granted space: require create-space permission.
         let can_create = self
             .app
             .try_state::<WebRemoteState>()
             .map(|state| state.devices().has_app(&scope.device_id))
             .unwrap_or(false);
-        if !can_create {
+
+        // Local space without a folder: start from home (create-space
+        // devices only; monitor-only devices keep the old error).
+        let root_meta = self.workspace_service().remote_space_meta(space_id)?;
+        let local_no_folder = root_meta
+            .as_ref()
+            .is_some_and(|m| m.env.is_local() && m.root.is_none());
+        if local_no_folder {
+            if !can_create {
+                return Err(AccessError::not_found("space has no folder"));
+            }
+            let home = dirs::home_dir()
+                .ok_or_else(|| AccessError::not_found("home folder unavailable"))?;
+            let home = crate::modules::fs::to_canon(&home);
+            let target = match path {
+                None => home,
+                Some(p) => {
+                    if !std::path::Path::new(p).is_absolute() {
+                        return Err(AccessError::invalid_request("path must be absolute"));
+                    }
+                    p.to_string()
+                }
+            };
+            return list_scoped_dirs("/", std::path::Path::new("/"), Some(&target));
+        }
+
+        let (display, canonical) = self.granted_local_root(scope, space_id)?;
+        // Devices that may create a space can navigate up to /, even from the
+        // space root. Monitor-only devices stay inside their granted space.
+        if can_create {
+            let target = match path {
+                None => display.clone(),
+                Some(p) => {
+                    // Inside the granted space: accept (and keep canonical
+                    // confinement for the initial/root case). Outside: absolute only.
+                    if scoped::confine(&display, &canonical, p).is_err() {
+                        if !std::path::Path::new(p).is_absolute() {
+                            return Err(AccessError::invalid_request("path must be absolute"));
+                        }
+                    }
+                    p.to_string()
+                }
+            };
+            return list_scoped_dirs("/", std::path::Path::new("/"), Some(&target));
+        }
+
+        let inside = match path {
+            None => true,
+            Some(p) => scoped::confine(&display, &canonical, p).is_ok(),
+        };
+        if !inside {
             return Err(AccessError::denied("path is outside this space"));
         }
-        let target = path.unwrap();
-        if !std::path::Path::new(target).is_absolute() {
-            return Err(AccessError::invalid_request("path must be absolute"));
-        }
-        list_scoped_dirs("/", std::path::Path::new("/"), Some(target))
+        list_scoped_dirs(&display, &canonical, path)
     }
 }
 
