@@ -1270,10 +1270,78 @@ pub(crate) async fn workspace_command(
     .await
 }
 
+/// Shows a space in another window. If the target window never appears,
+/// the space returns to main (same as React `spaces_set_view`).
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn workspace_switch_environment(
+pub(crate) async fn workspace_set_space_view(
     webview: Webview,
+    space_id: String,
+    label: String,
+    base: Stamp,
+) -> Result<(), String> {
+    let app = main_app(&webview)?;
+    fs::blocking({
+        let app = app.clone();
+        let label2 = label.clone();
+        let space_id2 = space_id.clone();
+        move || {
+            let service = app.state::<WorkspaceService>();
+            service.with_session(|s| {
+                check_base(&s.stamp, &base)?;
+                if !s.model.spaces().iter().any(|sp| sp.meta.id == space_id2) {
+                    return Err(format!("no space {space_id2}"));
+                }
+                let before = view_bytes(&s.model);
+                let result = s.model.apply(
+                    WorkspaceCommand::SetSpaceView { space_id: space_id2.clone(), view: Some(label2.clone()) },
+                    now(),
+                ).map_err(|e| format!("{e:?}"))?;
+                let _ = result;
+                if s.commit_publish(&app.state::<StateStream>(), &[space_id2.clone()], &before)? {
+                    service.changed(s);
+                }
+                Ok(())
+            })
+        }
+    })
+    .await?;
+    if label != "main" {
+        let app2 = app.clone();
+        let space_id3 = space_id.clone();
+        let label3 = label.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            use tauri::Manager;
+            let shown = app2.get_webview_window(&label3).is_some();
+            let service = app2.state::<WorkspaceService>();
+            let should_reset = service.with_session(|s| {
+                let view_now = s.model.spaces().iter().find(|sp| sp.meta.id == space_id3)
+                    .and_then(|sp| sp.meta.view.as_deref()).unwrap_or("main").to_string();
+                Ok(view_now == label3 && label3 != "main" && !shown)
+            }).unwrap_or(false);
+            if should_reset {
+                log::warn!("space view space={space_id3} view={label3} never appeared; back to main");
+                let _ = service.with_session(|s| {
+                    let before = view_bytes(&s.model);
+                    let _ = s.model.apply(
+                        WorkspaceCommand::SetSpaceView { space_id: space_id3.clone(), view: None },
+                        now(),
+                    );
+                    if s.commit_publish(&app2.state::<StateStream>(), &[space_id3.clone()], &before)? {
+                        service.changed(s);
+                    }
+                    Ok(())
+                });
+            }
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_switch_environment(    webview: Webview,
     space_id: String,
     env: WorkspaceEnv,
     base: Stamp,
@@ -1802,6 +1870,20 @@ impl WorkspaceService {
             .ok()?
             .into_iter()
             .find(|leaf| &leaf.target.pane == pane)
+    }
+
+    /// Resets every space shown in `label` back to main.
+    pub(crate) fn reset_space_views_of(&self, app: &AppHandle, label: &str) {
+        let ids = self.with_session(|session| {
+            let ids = session.model.reset_space_views_of(label);
+            if !ids.is_empty() {
+                bump_stamp(session).ok();
+                session.publish(&app.state::<StateStream>(), &ids);
+                self.changed(session);
+            }
+            Ok(ids)
+        }).unwrap_or_default();
+        let _ = ids;
     }
 
     /// Forgets a pane's target whose shell is gone, so the pane is `New` and

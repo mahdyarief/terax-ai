@@ -296,7 +296,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // Updater.
         "updater_check_now" => Some(CommandClass::Control),
         // Desktop-affecting / React disallowed from browser: keep closed.
-        "updater_download_and_install" | "workspace_boot" | "workspace_close" | "workspace_switch_environment" => {
+        "updater_download_and_install" | "workspace_boot" | "workspace_close" | "workspace_switch_environment" | "workspace_set_space_view" => {
             Some(CommandClass::Native)
         }
         "updater_dismiss" => Some(CommandClass::Write),

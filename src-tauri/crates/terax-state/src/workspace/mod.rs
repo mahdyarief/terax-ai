@@ -221,6 +221,10 @@ pub enum WorkspaceCommand {
         space_id: SpaceId,
         color: Option<u8>,
     },
+    SetSpaceView {
+        space_id: SpaceId,
+        view: Option<String>,
+    },
     ReorderSpaces {
         ordered_ids: Vec<SpaceId>,
     },
@@ -499,6 +503,18 @@ impl Workspace {
 
     pub fn spaces_mut(&mut self) -> &mut [Space] {
         &mut self.spaces
+    }
+
+    /// Every space shown in `label` goes back to main. Returns their ids.
+    pub fn reset_space_views_of(&mut self, label: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        for space in &mut self.spaces {
+            if space.meta.view.as_deref() == Some(label) {
+                space.meta.view = None;
+                ids.push(space.meta.id.clone());
+            }
+        }
+        ids
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -1277,7 +1293,7 @@ impl Workspace {
                 };
                 vec![existing.map_or_else(|| space_id.clone(), id_of)]
             }
-            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } => vec![space_id.clone()],
+            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } | SetSpaceView { space_id, .. } => vec![space_id.clone()],
             RetargetPath { from, env, .. } => {
                 let from = normalize_path(from);
                 self.spaces.iter().filter(|space| {
@@ -1355,6 +1371,14 @@ impl Workspace {
                 let meta = self.meta_mut(&space_id)?;
                 if meta.color != color {
                     meta.color = color;
+                    meta.updated_at = now;
+                }
+            }
+            SetSpaceView { space_id, view } => {
+                validate_time(now)?;
+                let meta = self.meta_mut(&space_id)?;
+                if meta.view != view {
+                    meta.view = view.clone();
                     meta.updated_at = now;
                 }
             }

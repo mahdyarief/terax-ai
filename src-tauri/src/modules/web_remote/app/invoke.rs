@@ -941,6 +941,8 @@ mod tests {
             "workspace_boot",
             "workspace_close",
             "workspace_switch_environment",
+            "workspace_set_space_view",
+    "workspace_set_space_view",
             "remote_access_start",
             "remote_access_stop",
             "remote_device_update",

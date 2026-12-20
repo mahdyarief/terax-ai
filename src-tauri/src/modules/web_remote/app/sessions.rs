@@ -193,9 +193,10 @@ impl RelayHost for AppRelayHost {
         })
     }
 
-    fn release_relay(&self, _label: &str) {
-        // Solid `SpacesStore::reset_views_of` does not exist in this
-        // checkpoint; relay destruction destroys the relay only (no shell kill).
+    fn release_relay(&self, label: &str) {
+        let app = self.0.clone();
+        let service = app.state::<crate::modules::workspace_state::WorkspaceService>();
+        service.reset_space_views_of(&app, label);
     }
 
     fn closes_revoked_shells(&self) -> bool {

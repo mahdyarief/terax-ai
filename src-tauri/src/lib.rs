@@ -299,6 +299,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::workspace_state::workspace_boot,
         modules::workspace_state::workspace_command,
         modules::workspace_state::workspace_switch_environment,
+        modules::workspace_state::workspace_set_space_view,
         modules::workspace_state::workspace_pane,
         modules::workspace_state::workspace_close_plan,
         modules::workspace_state::workspace_close,
