@@ -58,6 +58,7 @@
   "terminalScrollSpeed": 1.25,
   "terminalMacOptionAsAlt": "left",
   "confirmCloseRunningTerminal": true,
+  "terminalResumeAgents": true,
   "lastWslDistro": null,
   "zoomLevel": 1.0,
   "agentNotifications": true,

@@ -1394,7 +1394,12 @@ pub async fn pty_open_view(
         // The leaf was just bound to the fresh pty by record_target above,
         // so the stored ref (if restored) is now readable by pty id.
         if let Some(session_ref) = service.leaf_session_ref(spawned_id) {
-            if let Some(line) = crate::modules::agent_resume::resume_line_for(&session_ref) {
+            let resume_enabled = app
+                .state::<terax_state::settings_store::SettingsStore>()
+                .read_settings(|s| s.terminal_resume_agents);
+            if !resume_enabled {
+                service.set_leaf_session(&app, spawned_id, None);
+            } else if let Some(line) = crate::modules::agent_resume::resume_line_for(&session_ref) {
                 let session = state
                     .sessions
                     .read()
