@@ -13,7 +13,6 @@ import {
 } from "@/app/repositoryViews";
 import { createTabSwitcher, TabSwitcherHud } from "@/app/TabSwitcher";
 import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
-import { HostBridge } from "@/features/terminal/lib/HostBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
   type AgentEntity_Serialize,
@@ -114,6 +113,9 @@ import {
   loadTerminalDiagnostics,
   terminalDiagnosticsEnabled,
 } from "@/features/terminal";
+const HostBridge = lazy(() => import("@/features/terminal/lib/HostBridge"), {
+  export: "HostBridge",
+});
 const UpdaterNotice = lazy(() =>
   import("@/features/updater").then((m) => ({ default: m.UpdaterNotice })),
 );
@@ -2033,7 +2035,11 @@ export function App(props: {
         closeAiDiffTab={closeAiDiffTab}
       />
       <LocalAgentNotificationsBridge onActivate={openConversation} />
-      <HostBridge />
+      <Show when={!remote}>
+        <Loading>
+          <HostBridge />
+        </Loading>
+      </Show>
       <Show when={askPresence.mounted()}>
         <SelectionAskAi
           state={askPresence.state()}
