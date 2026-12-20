@@ -1614,13 +1614,15 @@ export function App(props: {
               }
             >
               <DesktopTabsPanel
-                space={meta()}
-                tabs={space()?.tabs ?? []}
-                activeTabId={space()?.activeTabId}
-                onOpen={(tabId) => {
-                  remoteTabs?.focusTab(tabId);
-                  setDrawer(false);
+                activeSpaceId={meta()?.id ?? ""}
+                myLabel={windowLabel}
+                localTerminalTabs={(space()?.tabs ?? [])
+                  .filter((tab) => tab.kind === "terminal")
+                  .map((tab) => ({ id: tab.id, title: tab.title }))}
+                onSendBack={(tabId) => {
+                  void commands.workspaceCommand({ kind: "focusTab", tabId } as never);
                 }}
+                tabsSnapshot={scopedTabs ?? undefined}
               />
             </Show>
           </Loading>
