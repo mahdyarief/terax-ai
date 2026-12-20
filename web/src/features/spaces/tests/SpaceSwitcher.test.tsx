@@ -218,3 +218,24 @@ it("renders inactive topic tabs on expansion and dispatches cross-space drops", 
     targetSpaceId: "a",
   });
 });
+
+it("closes the menu and asks before switching to a space hosted elsewhere", async () => {
+  const [open, setOpen] = createSignal(true);
+  render(() => (
+    <SpaceSwitcher
+      open={open()}
+      onOpenChange={setOpen}
+      activeId="a"
+      spaces={[sample[0], { ...sample[1], view: "space-b" }]}
+      onClose={vi.fn()}
+    />
+  ));
+  fireEvent.click(await screen.findByRole("button", { name: "Second" }));
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Second is open in a focus window",
+  });
+  expect(open()).toBe(false);
+  expect(within(dialog).getByText("Yes, move here")).toBeTruthy();
+  fireEvent.click(within(dialog).getByText("No"));
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+});

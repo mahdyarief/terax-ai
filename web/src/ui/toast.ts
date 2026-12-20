@@ -23,7 +23,7 @@ interface ToastOptions {
 export interface ToastNotification extends ToastOptions {
   id: ToastId;
   title: ToastContent;
-  type: "default" | "success" | "info" | "warning" | "error";
+  type: "loading" | "default" | "success" | "info" | "warning" | "error";
 }
 
 interface ToastEntry {
@@ -109,6 +109,7 @@ function notifier(type: ToastNotification["type"]) {
 }
 
 export const toast = Object.assign(notifier("default"), {
+  loading: notifier("loading"),
   message: notifier("default"),
   success: notifier("success"),
   info: notifier("info"),

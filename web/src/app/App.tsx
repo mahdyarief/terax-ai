@@ -480,6 +480,7 @@ export function App(props: {
   createAgentDecisionReadiness(
     () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
   );
+  const [moveRequest, setMoveRequest] = createSignal<string>();
   const [overview, setOverview] = createSignal(false);
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
@@ -1805,6 +1806,8 @@ export function App(props: {
           spaceSwitcher={
             <SpaceSwitcher
               open={overview()}
+              moveRequest={moveRequest()}
+              clearMoveRequest={() => setMoveRequest(undefined)}
               onOpenChange={setOverview}
               spaces={workspace()?.spaces ?? []}
               windowLabel={windowLabel}
@@ -2172,11 +2175,12 @@ export function App(props: {
                   env,
                 });
               }}
-              switchSpace={(spaceId) =>
-                remote && remoteTabs
-                  ? remoteTabs.switchSpace(spaceId)
-                  : act({ kind: "switchSpace", spaceId })
-              }
+              switchSpace={(spaceId) => {
+                const target = workspace()?.spaces.find((s) => s.id === spaceId);
+                if ((target?.view ?? "main") !== windowLabel) setMoveRequest(spaceId);
+                else if (remote && remoteTabs) remoteTabs.switchSpace(spaceId);
+                else act({ kind: "switchSpace", spaceId });
+              }}
               switchTab={(tabId) =>
                 remote && remoteTabs
                   ? remoteTabs.focusTab(tabId)
