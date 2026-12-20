@@ -23,6 +23,8 @@ import { createEditorLsp } from "@/features/lsp";
 import {
   pendingSplitLine,
   pendingSplitTabs,
+  splitTabs,
+  mermaidModeTabs,
 } from "@/features/preview/splitIntent";
 import { Button } from "@/ui/button";
 import { lazy } from "solid-js";
@@ -108,12 +110,14 @@ export function TextFilePane(props: TextFileProps) {
   // One buffer for raw/split: CodeEditor stays mounted (undo stack, scroll,
   // selection, dirty) while the live preview renders from it in split mode.
   const [buffer, setBuffer] = createSignal(props.text.content);
-  const [split, setSplit] = createSignal(false);
+  const [split, setSplit] = createSignal(
+    splitTabs.has(props.tab.id) || pendingSplitTabs.has(props.tab.id),
+  );
   const [htmlRaw, setHtmlRaw] = createSignal(false);
   const [csvRaw, setCsvRaw] = createSignal(false);
   const [svgRaw, setSvgRaw] = createSignal(false);
   const [mermaidMode, setMermaidMode] = createSignal<"rendered" | "split" | "raw">(
-    "rendered",
+    mermaidModeTabs.get(props.tab.id) ?? "rendered",
   );
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
@@ -124,9 +128,10 @@ export function TextFilePane(props: TextFileProps) {
     if (!props.dirty) setBuffer(props.text.content);
     if (pendingSplitTabs.has(props.tab.id)) {
       setSplit(true);
+      splitTabs.add(props.tab.id);
       pendingSplitTabs.delete(props.tab.id);
     } else {
-      setSplit(false);
+      setSplit(splitTabs.has(props.tab.id));
     }
     const pendingLine = pendingSplitLine.get(props.tab.id);
     if (pendingLine !== undefined) {
@@ -136,7 +141,7 @@ export function TextFilePane(props: TextFileProps) {
     setHtmlRaw(false);
     setCsvRaw(false);
     setSvgRaw(false);
-    setMermaidMode("rendered");
+    setMermaidMode(mermaidModeTabs.get(props.tab.id) ?? "rendered");
     setSyncLine(null);
   });
   const name = () => path().split(/[\\/]/).pop() ?? path();
@@ -478,6 +483,7 @@ export function TextFilePane(props: TextFileProps) {
             onChange={(mode) => {
               if (mode === "rendered") {
                 pendingSplitTabs.delete(props.tab.id);
+                splitTabs.delete(props.tab.id);
                 void commands
                   .workspaceCommand({
                     kind: "setMarkdownView",
@@ -487,9 +493,15 @@ export function TextFilePane(props: TextFileProps) {
                   .catch(reportError);
                 return;
               }
-              if (mode === "raw") pendingSplitTabs.delete(props.tab.id);
+              if (mode === "raw") {
+                pendingSplitTabs.delete(props.tab.id);
+                splitTabs.delete(props.tab.id);
+              }
+              if (mode === "split") {
+                splitTabs.add(props.tab.id);
+                syncFromEditor();
+              }
               setSplit(mode === "split");
-              if (mode === "split") syncFromEditor();
             }}
           />
         </div>
@@ -499,7 +511,10 @@ export function TextFilePane(props: TextFileProps) {
           <MarkdownViewToggle
             mode={mermaidMode()}
             split
-            onChange={setMermaidMode}
+            onChange={(mode) => {
+              setMermaidMode(mode);
+              mermaidModeTabs.set(props.tab.id, mode);
+            }}
           />
         </div>
       </Show>
