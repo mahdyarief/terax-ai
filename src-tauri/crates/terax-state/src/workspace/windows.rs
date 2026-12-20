@@ -1,6 +1,17 @@
 use super::*;
 
 impl SpaceMeta {
+    /// Browser sessions stream from a desktop-owned PTY. A relay webview
+    /// does not run the native terminal frontend.
+    pub fn terminal_window(&self) -> &str {
+        let label = self.window();
+        if label.starts_with("space-") {
+            label
+        } else {
+            "main"
+        }
+    }
+
     pub fn window(&self) -> &str {
         self.view.as_deref().unwrap_or("main")
     }
@@ -345,5 +356,34 @@ mod tests {
         w.reset_space_views_of(&label);
         assert_eq!(w.space_view(&b).unwrap().tabs, &[shell]);
         assert!(w.space_for_tab(dirty[0]).is_some());
+    }
+    #[test]
+    fn a_browser_uses_main_for_shells_but_keeps_its_own_selection() {
+        let mut w = Workspace::new();
+        let a = add(&mut w, "A");
+        let b = add(&mut w, "B");
+        w.transfer_space(&b, "remote-device-tab", false, 3.)
+            .unwrap();
+        let meta = &w.spaces()[1].meta;
+        assert_eq!(meta.window(), "remote-device-tab");
+        assert_eq!(meta.terminal_window(), "main");
+        w.apply_for_browser(
+            WorkspaceCommand::OpenTab {
+                space_id: b.clone(),
+                tab: OpenTab::Preview {
+                    url: "http://example.org".into(),
+                },
+                activate: true,
+            },
+            4.,
+        )
+        .unwrap();
+        assert_eq!(w.active_for_window("main"), Some(a.as_str()));
+        w.reset_space_views_of("remote-device-tab");
+        assert_eq!(w.active_for_window("main"), Some(a.as_str()));
+        assert_eq!(w.spaces()[1].meta.window(), "main");
+        w.transfer_space(&b, &format!("space-{b}"), true, 5.)
+            .unwrap();
+        assert_eq!(w.spaces()[1].meta.terminal_window(), format!("space-{b}"));
     }
 }

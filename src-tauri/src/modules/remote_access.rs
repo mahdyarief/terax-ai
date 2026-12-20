@@ -218,10 +218,9 @@ impl SolidAccess {
         let (space_cwd, env) = workspace.space_root_env(&space_id).unwrap_or_default();
         let cwd = cwd_override.or(space_cwd);
         tauri::async_runtime::spawn(async move {
-            let Some(window) = app.get_webview_window("main") else {
-                return;
-            };
             let service = app.state::<WorkspaceService>();
+            let Ok(Some(meta)) = service.remote_space_meta(&space_id) else { return };
+            let Some(window) = app.get_webview_window(meta.terminal_window()) else { return };
             let mut tried = Vec::new();
             // One pane at a time: each open publishes a new stamp.
             loop {
