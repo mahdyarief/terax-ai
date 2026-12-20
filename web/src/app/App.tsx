@@ -1,4 +1,9 @@
-import { CloseDialog, Prompt } from "@/app/CloseDialog";
+const CloseDialog = lazy(() =>
+  import("@/app/CloseDialog").then((m) => ({ default: m.CloseDialog })),
+);
+const Prompt = lazy(() =>
+  import("@/app/CloseDialog").then((m) => ({ default: m.Prompt })),
+);
 import type { ClosePlan } from "@/core/commands";
 import { reportError } from "@/app/close";
 import { NewFileDialog } from "@/app/NewFileDialog";
@@ -2266,16 +2271,18 @@ export function App(props: {
           />
         </Loading>
       )}
-      <CloseDialog
-        plan={close.pending()}
-        tabs={panels()}
-        onCancel={() => {
-          close.cancel();
-        }}
-        onConfirm={async (optOut) => {
-          await close.confirm(optOut);
-        }}
-      />
+      <Loading>
+        <CloseDialog
+          plan={close.pending()}
+          tabs={panels()}
+          onCancel={() => {
+            close.cancel();
+          }}
+          onConfirm={async (optOut) => {
+            await close.confirm(optOut);
+          }}
+        />
+      </Loading>
       <Show when={pendingTabClose() !== null}>
         {(() => {
           const id = pendingTabClose()!;
@@ -2291,25 +2298,27 @@ export function App(props: {
             closeWindow: false,
           };
           return (
-            <Prompt
-              plan={plan}
-              tabs={panels()}
-              onCancel={() => setPendingTabClose(null)}
-              onConfirm={async (optOut) => {
-                setPendingTabClose(null);
-                if (optOut) {
-                  try {
-                    await commands.settingsUpdate(
-                      { confirmCloseRunningTerminal: false },
-                      true,
-                    );
-                  } catch (error) {
-                    console.error("close-confirmation opt-out failed", error);
+            <Loading>
+              <Prompt
+                plan={plan}
+                tabs={panels()}
+                onCancel={() => setPendingTabClose(null)}
+                onConfirm={async (optOut) => {
+                  setPendingTabClose(null);
+                  if (optOut) {
+                    try {
+                      await commands.settingsUpdate(
+                        { confirmCloseRunningTerminal: false },
+                        true,
+                      );
+                    } catch (error) {
+                      console.error("close-confirmation opt-out failed", error);
+                    }
                   }
-                }
-                void remoteTabs?.closeTab(id, true).catch(reportError);
-              }}
-            />
+                  void remoteTabs?.closeTab(id, true).catch(reportError);
+                }}
+              />
+            </Loading>
           );
         })()}
       </Show>
@@ -2331,20 +2340,22 @@ export function App(props: {
             closeWindow: false,
           };
           return (
-            <Prompt
-              plan={plan}
-              tabs={panels()}
-              onCancel={() => {
-                deletedCloseResolver()?.(false);
-                setDeletedCloseResolver(null);
-                setDeletedCloseIds([]);
-              }}
-              onConfirm={async () => {
-                deletedCloseResolver()?.(true);
-                setDeletedCloseResolver(null);
-                setDeletedCloseIds([]);
-              }}
-            />
+            <Loading>
+              <Prompt
+                plan={plan}
+                tabs={panels()}
+                onCancel={() => {
+                  deletedCloseResolver()?.(false);
+                  setDeletedCloseResolver(null);
+                  setDeletedCloseIds([]);
+                }}
+                onConfirm={async () => {
+                  deletedCloseResolver()?.(true);
+                  setDeletedCloseResolver(null);
+                  setDeletedCloseIds([]);
+                }}
+              />
+            </Loading>
           );
         })()}
       </Show>

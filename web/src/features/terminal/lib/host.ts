@@ -1,4 +1,4 @@
-import { commands } from "@/core/commands";
+import { hostCommands } from "@/core/commands";
 
 /** What Settings shows about the terminal host (Phase 5, Task 5.6). */
 export type HostStatus = {
@@ -19,14 +19,14 @@ export type DetachedShell = {
   startedMs: number;
 };
 
-export const hostStatus = () => commands.hostStatus();
+export const hostStatus = () => hostCommands.hostStatus();
 
 export const setHostEnabled = (enabled: boolean) =>
-  commands.hostSetEnabled(enabled);
+  hostCommands.hostSetEnabled(enabled);
 
-export const hostStopAll = () => commands.hostStopAll();
+export const hostStopAll = () => hostCommands.hostStopAll();
 
-export const hostDetached = () => commands.hostDetached();
+export const hostDetached = () => hostCommands.hostDetached();
 
 /** What the Settings row shows about the host. */
 export type HostRowState =

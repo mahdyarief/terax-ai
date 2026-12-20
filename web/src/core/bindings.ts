@@ -113,10 +113,6 @@ export const commands = {
 	 */
 	agentReviewDecide: (ticket: ReviewTicket, approved: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<QueuedEdit_Serialize>("agent_review_decide", { ticket, approved, workspace }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
-	hostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_status", undefined, options),
-	hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_set_enabled", { enabled }, options),
-	hostStopAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("host_stop_all", undefined, options),
-	hostDetached: (options?: InvokeOptions) => __TAURI_INVOKE<Detached_Serialize[]>("host_detached", undefined, options),
 	remoteConnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_connect", { host }, options),
 	remoteDisconnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_disconnect", { host }, options),
 	remoteState: (options?: InvokeOptions) => __TAURI_INVOKE<Snapshot[]>("remote_state", undefined, options),
@@ -3861,4 +3857,11 @@ export type WslDistro = {
 	name: string,
 	default: boolean,
 	running: boolean,
+};
+
+export const hostCommands = {
+  hostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_status", undefined, options),
+  hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_set_enabled", { enabled }, options),
+  hostStopAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("host_stop_all", undefined, options),
+  hostDetached: (options?: InvokeOptions) => __TAURI_INVOKE<Detached_Serialize[]>("host_detached", undefined, options),
 };

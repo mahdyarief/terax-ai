@@ -33,12 +33,27 @@ fn check_export(builder: tauri_specta::Builder<tauri::Wry>, filename: &str) {
     }
     // The exporter uses the wire key as a parameter name, but `class` is reserved in TypeScript.
     // Keep the existing IPC payload key and give the generated parameter a legal name.
-    let generated = generated
+    let mut generated = generated
         .replace(
             ", class: PresentationClass,",
             ", presentation: PresentationClass,",
         )
         .replace("{ ids, class, seq }", "{ ids, class: presentation, seq }");
+    // Terminal host commands live in a separate `hostCommands` export so the
+    // platform chunk does not pull them into every startup bundle. Only the
+    // command-bindings file defines their types.
+    if filename == "bindings.ts" {
+        for line in [
+            "\thostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>(\"host_status\", undefined, options),\n",
+            "\thostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>(\"host_set_enabled\", { enabled }, options),\n",
+            "\thostStopAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>(\"host_stop_all\", undefined, options),\n",
+            "\thostDetached: (options?: InvokeOptions) => __TAURI_INVOKE<Detached_Serialize[]>(\"host_detached\", undefined, options),\n",
+        ] {
+            generated = generated.replace(line, "");
+        }
+        let host_block = "\nexport const hostCommands = {\n  hostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>(\"host_status\", undefined, options),\n  hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>(\"host_set_enabled\", { enabled }, options),\n  hostStopAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>(\"host_stop_all\", undefined, options),\n  hostDetached: (options?: InvokeOptions) => __TAURI_INVOKE<Detached_Serialize[]>(\"host_detached\", undefined, options),\n};\n";
+        generated.push_str(&host_block);
+    }
     if std::env::var("TERAX_UPDATE_BINDINGS").as_deref() == Ok("1") {
         fs::write(&committed, generated).expect("update committed TypeScript bindings");
     } else {
