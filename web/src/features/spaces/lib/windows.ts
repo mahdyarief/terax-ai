@@ -85,3 +85,20 @@ export function planLastShellExit(
 ): "close-window" | "close-tab-then-window" {
   return isSpaceWindow(windowLabel) ? "close-tab-then-window" : "close-window";
 }
+
+export function describeSpaceHost(
+  host: string,
+  devices: readonly { id: string; name: string }[] = [],
+  windowLabel = "",
+): string {
+  if (host === "main") return "in the host's main window";
+  const deviceId = relayDeviceId(host);
+  if (deviceId) {
+    if (deviceId === relayDeviceId(windowLabel)) {
+      return "in another tab on this browser";
+    }
+    const device = devices.find((d) => d.id === deviceId);
+    return `on ${device ? device.name : "another device"}`;
+  }
+  return "in a focus window";
+}

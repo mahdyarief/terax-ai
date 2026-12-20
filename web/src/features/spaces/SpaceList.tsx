@@ -19,13 +19,15 @@ import {
 import { pickRemoteFolder } from "@/features/web-remote/folderPickerStore";
 import { workspacePickFolder } from "@/features/web-remote/nativeAdmin";
 import Panel from "@/ui/AnchoredPopover";
+import { AlertDialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import { InlineRename } from "@/ui/InlineRename";
 import { Kbd } from "@/ui/kbd";
 import {
   ArrowDown01Icon,
+  ArrowLeft02Icon,
   ArrowRight01Icon,
-  ArrowUpRight01Icon,
+  ArrowUpRight02Icon,
   Cancel01Icon,
   Delete02Icon,
   Folder01Icon,
@@ -40,6 +42,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
 import { filterSpaces } from "./spaceSearch";
+import {
+  canOpenInWindow,
+  describeSpaceHost,
+  isHomeWindow,
+  isSpaceWindow,
+  pickFallbackSpace,
+  planOpenInWindow,
+} from "./lib/windows";
 
 type Source =
   | { kind: "space"; id: string }
@@ -118,6 +128,12 @@ export default function SpaceList(props: {
   const [search, setSearch] = createSignal("");
   const visibleSpaces = createMemo(() => filterSpaces(state.spaces, search()));
   const [editing, setEditing] = createSignal<string>();
+  const [transfer, setTransfer] = createSignal<Record<string, "opening" | "returning">>({});
+  const [moveAsk, setMoveAsk] = createSignal<{
+    id: string;
+    name: string;
+    where: string;
+  } | null>(null);
   const [dragging, setDragging] = createSignal<Source>();
   const [drop, setDrop] = createSignal<Target>();
   const [overlay, setOverlay] = createSignal<{ x: number; y: number }>();
@@ -247,6 +263,120 @@ export default function SpaceList(props: {
   function jumpTo(tabId: number) {
     void workspaceAction({ kind: "focusTab", tabId });
     close();
+  }
+
+  const windowLabel = () => (state as { windowLabel?: string }).windowLabel ?? "main";
+  function beginTransfer(id: string, kind: "opening" | "returning") {
+    setTransfer((t) => ({ ...t, [id]: kind }));
+  }
+  function endTransfer(id: string) {
+    setTransfer((t) => {
+      const { [id]: _drop, ...rest } = t;
+      return rest;
+    });
+  }
+  async function askMove(id: string) {
+    const space = state.spaces.find((s) => s.id === id);
+    if (!space) return;
+    const host = space.view ?? "main";
+    setMoveAsk({ id, name: space.name, where: describeSpaceHost(host, [], windowLabel()) });
+    try {
+      const devices = await invoke<{ id: string; name: string }[]>("remote_devices_list");
+      setMoveAsk((ask) =>
+        ask?.id === id
+          ? { ...ask, where: describeSpaceHost(host, devices, windowLabel()) }
+          : ask,
+      );
+    } catch {
+      // keep fallback
+    }
+  }
+  async function bringBack(spaceId: string) {
+    const space = state.spaces.find((s) => s.id === spaceId);
+    if (!space) return;
+    if (transfer()[spaceId]) return;
+    beginTransfer(spaceId, "returning");
+    try {
+      const stamp = (await import("@/core/commands")).renderedWorkspaceStamp();
+      if (!stamp) throw new Error("workspace stamp is not available yet");
+      await commands.workspaceSetSpaceView(spaceId, windowLabel(), stamp);
+      await workspaceAction({ kind: "switchSpace", spaceId });
+      toast.dismiss(`space-transfer-${spaceId}`);
+    } catch (e) {
+      toast.error(`Could not bring ${space.name} here`, {
+        id: `space-transfer-${spaceId}`,
+        description: String((e as Error)?.message ?? e),
+        action: { label: "Retry", onClick: () => void bringBack(spaceId) },
+      });
+    } finally {
+      endTransfer(spaceId);
+    }
+  }
+  async function openInWindow(spaceId: string) {
+    const space = state.spaces.find((s) => s.id === spaceId);
+    if (!space) return;
+    const plan = planOpenInWindow(
+      { spaceId, view: space.view ?? "main" },
+      windowLabel(),
+    );
+    if (!plan) return;
+    if (plan.kind === "focus") {
+      if (!isSpaceWindow(plan.windowLabel)) {
+        void askMove(spaceId);
+        return;
+      }
+      try {
+        await commands.openSpaceWindow(spaceId);
+      } catch (e) {
+        toast.error(`Could not show ${space.name}'s window`, {
+          description: String((e as Error)?.message ?? e),
+        });
+      }
+      return;
+    }
+    const fallbackSpaceId = pickFallbackSpace(state.spaces, spaceId, windowLabel());
+    if (!canOpenInWindow({ fallbackSpaceId })) {
+      toast(`${space.name} is this window's only space`, {
+        description: "Create another space first: this window needs one to show.",
+      });
+      return;
+    }
+    if (transfer()[spaceId]) return;
+    const toastId = `space-transfer-${spaceId}`;
+    beginTransfer(spaceId, "opening");
+          toast(`Opening ${space.name} in a new window…`, {
+      id: toastId,
+      description: undefined,
+    });
+    const wasActive = state.activeId === spaceId;
+    try {
+      const { renderedWorkspaceStamp } = await import("@/core/commands");
+      const stamp = renderedWorkspaceStamp();
+      if (!stamp) throw new Error("workspace stamp is not available yet");
+      await commands.workspaceSetSpaceView(spaceId, plan.to, stamp);
+      await commands.openSpaceWindow(spaceId);
+      toast.success(`${space.name} opened in its own window`, {
+        id: toastId,
+        description: undefined,
+      });
+      if (wasActive && fallbackSpaceId) {
+        await workspaceAction({ kind: "switchSpace", spaceId: fallbackSpaceId });
+      }
+    } catch (e) {
+      try {
+        const { renderedWorkspaceStamp } = await import("@/core/commands");
+        const stamp = renderedWorkspaceStamp();
+        if (stamp) await commands.workspaceSetSpaceView(spaceId, windowLabel(), stamp);
+      } catch {
+        // best effort
+      }
+      toast.error("Could not open the space in a new window", {
+        id: toastId,
+        description: String((e as Error)?.message ?? e),
+      });
+    } finally {
+      endTransfer(spaceId);
+    }
   }
 
   function start(event: PointerEvent, source: Source) {
@@ -527,16 +657,38 @@ export default function SpaceList(props: {
                                     })
                                   }
                                 />
-                                <Show when={!remote}>
+                                <Show when={!remote && windowLabel() === "main"}>
                                   <RowAction
-                                    icon={ArrowUpRight01Icon}
-                                    label="Open in new window"
-                                    onClick={() =>
-                                      void invoke("open_space_window", {
-                                        spaceId: id,
-                                      }).catch(() => {})
+                                    icon={ArrowUpRight02Icon}
+                                    label={
+                                      (space().view ?? "main") === windowLabel()
+                                        ? "Open in new window"
+                                        : "Focus window"
                                     }
+                                    disabled={Boolean(transfer()[id])}
+                                    onClick={() => void openInWindow(id)}
                                   />
+                                </Show>
+                                <Show
+                                  when={
+                                    (space().view ?? "main") !== windowLabel() &&
+                                    isHomeWindow(windowLabel())
+                                  }
+                                >
+                                  <RowAction
+                                    icon={ArrowLeft02Icon}
+                                    label="Bring back to this window"
+                                    disabled={Boolean(transfer()[id])}
+                                    onClick={() => void bringBack(id)}
+                                  />
+                                </Show>
+                                <Show when={transfer()[id]}>
+                                  <span class="flex shrink-0 items-center gap-1 px-1 text-[10px] text-muted-foreground">
+                                    <span class="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                                    {transfer()[id] === "opening"
+                                      ? "Opening…"
+                                      : "Returning…"}
+                                  </span>
                                 </Show>
                                 <Show when={state.spaces.length > 1}>
                                   <RowAction
@@ -637,6 +789,41 @@ export default function SpaceList(props: {
           )}
         </Show>
       </Portal>
+      <Show when={moveAsk()}>
+        {(ask) => (
+          <AlertDialog
+            title={`${ask().name} is open ${ask().where}`}
+            description={
+              <p>
+                Want to move it here? It pauses there, and its terminals keep
+                running.
+              </p>
+            }
+            onDismiss={() => setMoveAsk(null)}
+          >
+            <div class="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                class="rounded-md border px-3 py-1.5 text-xs"
+                onClick={() => setMoveAsk(null)}
+              >
+                No
+              </button>
+              <button
+                type="button"
+                class="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+                onClick={() => {
+                  const id = ask().id;
+                  setMoveAsk(null);
+                  void bringBack(id);
+                }}
+              >
+                Yes, move here
+              </button>
+            </div>
+          </AlertDialog>
+        )}
+      </Show>
     </>
   );
 }
@@ -748,6 +935,7 @@ function RowAction(props: {
   icon: typeof Delete02Icon;
   label: string;
   destructive?: boolean;
+  disabled?: boolean;
   onClick(): void;
 }) {
   return (
@@ -755,9 +943,10 @@ function RowAction(props: {
       type="button"
       aria-label={props.label}
       title={props.label}
+      disabled={props.disabled}
       onClick={props.onClick}
       class={[
-        "flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors",
+        "flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors disabled:pointer-events-none disabled:opacity-50",
         props.destructive
           ? "hover:bg-destructive/10 hover:text-destructive"
           : "hover:bg-accent hover:text-foreground",
