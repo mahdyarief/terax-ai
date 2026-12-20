@@ -7,7 +7,6 @@ import {
 import type { RemoteContext } from "@/core/remoteWorkspace";
 import { setLeaveToMonitorHandler } from "@/features/web-remote/leaveToMonitor";
 import { toast } from "@/ui/toast";
-import { invoke } from "@tauri-apps/api/core";
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   documentQuery,
@@ -15,6 +14,7 @@ import {
   RemoteError,
   requestTabAction,
 } from "./api";
+import { leavePage } from "./remoteApi";
 
 export type RemotePane = {
   leafId: number;
@@ -485,7 +485,7 @@ export function createRemoteTabActions(
     setLeaveToMonitorHandler(async () => {
       let stay: number;
       try {
-        stay = await invoke<number>("workspace_leave_page");
+        stay = await leavePage();
       } catch (error) {
         console.error("[terax] handing spaces to main failed:", error);
         toast.error("Could not move your tabs", {

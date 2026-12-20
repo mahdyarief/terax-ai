@@ -64,3 +64,6 @@ export type ScopedDirListing = {
 
 export const fsListDirsScoped = (spaceId: string, path?: string) =>
   invoke<ScopedDirListing>("fs_list_dirs_scoped", { spaceId, path });
+
+/** Gives this page's spaces back to main; a count means that many tabs must stay. */
+export const leavePage = () => invoke<number>("workspace_leave_page");
