@@ -1,8 +1,6 @@
 import type { ScmSummary_Serialize, WorkspaceEnv } from "@/core/commands";
 import { IS_WINDOWS } from "@/core/platform";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
-const DevServersPill = lazy(() => import("@/features/statusbar/DevServersPill"), { export: "DevServersPill" });
-const DiagnosticsBadge = lazy(() => import("@/features/statusbar/DiagnosticsBadge"), { export: "DiagnosticsBadge" });
 import { GitBranchPill } from "@/features/statusbar/GitBranchPill";
 import { ResourceUsagePill } from "@/features/statusbar/ResourceUsagePill";
 import {
@@ -17,6 +15,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { type Element, Loading, lazy, Show } from "solid-js";
 
+const DevServersPill = lazy(() => import("@/features/statusbar/DevServersPill"), { export: "DevServersPill" });
+const DiagnosticsBadge = lazy(() => import("@/features/statusbar/DiagnosticsBadge"), { export: "DiagnosticsBadge" });
 const PrivateBadge = lazy(() => import("./PrivateBadge"));
 
 type Diagnostics = { errors: number; warnings: number };

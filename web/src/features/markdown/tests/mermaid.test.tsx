@@ -1,7 +1,7 @@
 import { MermaidPreview } from "@/features/markdown/MermaidPreview";
 import { renderMarkdown } from "@/features/markdown/renderMarkdown";
 import { toast } from "@/ui/toast";
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -31,6 +31,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  cleanup();
   document.documentElement.classList.remove("dark");
   vi.unstubAllGlobals();
   vi.clearAllMocks();
