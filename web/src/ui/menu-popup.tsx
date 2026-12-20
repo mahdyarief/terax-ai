@@ -108,14 +108,6 @@ export function MenuPopup(props: MenuPopupProps) {
         preventDismissalClick();
         close();
       };
-      // Only the user's wheel closes it: a tab bar that scrolls its "+" into view
-      // or a terminal that prints must not.
-      const wheel = (event: Event) => {
-        if (enabled && !inside(event)) {
-          if (event.cancelable) event.preventDefault();
-          close();
-        }
-      };
       const focus = (event: FocusEvent) => {
         // A newly opened dialog can take focus while the menu is active.
         if (enabled && !inside(event)) close(false);
@@ -124,16 +116,11 @@ export function MenuPopup(props: MenuPopupProps) {
 
       document.addEventListener("pointerdown", pointerDown, true);
       document.addEventListener("focusin", focus, true);
-      window.addEventListener("wheel", wheel, {
-        capture: true,
-        passive: false,
-      });
       window.addEventListener("blur", blur);
       return () => {
         enabled = false;
         document.removeEventListener("pointerdown", pointerDown, true);
         document.removeEventListener("focusin", focus, true);
-        window.removeEventListener("wheel", wheel, true);
         window.removeEventListener("blur", blur);
       };
     },
