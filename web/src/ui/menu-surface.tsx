@@ -239,9 +239,11 @@ function MenuPanel(props: {
       }
       const position = () => place(panel, content, anchor, child);
       position();
-      if (!child || anchor.initialFocus) {
+      if (anchor.initialFocus === "first" || anchor.initialFocus === "last") {
         const choices = items();
         focusItem(anchor.initialFocus === "last" ? choices.at(-1) : choices[0]);
+      } else if (!child) {
+        panel.focus({ preventScroll: true });
       }
       const resize =
         typeof ResizeObserver === "undefined"
@@ -255,9 +257,6 @@ function MenuPanel(props: {
 
       const mutation = new MutationObserver(() => {
         position();
-        if (document.activeElement === panel) {
-          focusItem(items()[0]);
-        }
       });
       mutation.observe(content, { childList: true, subtree: true });
 

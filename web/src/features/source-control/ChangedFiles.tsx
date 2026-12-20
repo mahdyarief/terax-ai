@@ -276,6 +276,7 @@ export function ChangedFiles(props: Props) {
                   trigger: view,
                   x: rect.left + 8,
                   y: rect.bottom,
+                  initialFocus: "first",
                 });
             }
             break;
@@ -452,14 +453,22 @@ function FileRow(props: {
           aria-controls={props.openMenuId}
           class="size-5"
           onClick={(event) => props.onMenu({ trigger: event.currentTarget })}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            props.onMenu({
-              trigger: event.currentTarget,
-              initialFocus: event.key === "ArrowUp" ? "last" : "first",
-            });
-          }}
+                      onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                props.onMenu({
+                  trigger: event.currentTarget,
+                  initialFocus: "first",
+                });
+                return;
+              }
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              props.onMenu({
+                trigger: event.currentTarget,
+                initialFocus: event.key === "ArrowUp" ? "last" : "first",
+              });
+            }}
         >
           <Icon icon={MoreHorizontalIcon} size={12} />
         </Button>

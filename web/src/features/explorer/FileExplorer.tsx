@@ -695,7 +695,7 @@ function Explorer(props: Props & { scope: Scope }) {
     if (target && !searchResult && next.length === 1) select(target.path);
     setConfirmDelete(false);
     setContext({
-      anchor: { ...point, trigger },
+      anchor: { ...point, trigger, initialFocus: event instanceof KeyboardEvent ? "first" : undefined },
       target,
       paths: next,
       search: searchResult,
