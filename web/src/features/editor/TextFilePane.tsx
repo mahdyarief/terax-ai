@@ -112,7 +112,9 @@ export function TextFilePane(props: TextFileProps) {
   const [htmlRaw, setHtmlRaw] = createSignal(false);
   const [csvRaw, setCsvRaw] = createSignal(false);
   const [svgRaw, setSvgRaw] = createSignal(false);
-  const [mermaidRaw, setMermaidRaw] = createSignal(false);
+  const [mermaidMode, setMermaidMode] = createSignal<"rendered" | "split" | "raw">(
+    "rendered",
+  );
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
   onCleanup(() => clearDiagnostics(path()));
@@ -122,9 +124,11 @@ export function TextFilePane(props: TextFileProps) {
     if (!props.dirty) setBuffer(props.text.content);
     if (pendingSplitTabs.has(props.tab.id)) {
       setSplit(true);
+      if (isMermaidPath(path())) setMermaidMode("split");
       pendingSplitTabs.delete(props.tab.id);
     } else {
       setSplit(false);
+      if (isMermaidPath(path())) setMermaidMode("rendered");
     }
     const pendingLine = pendingSplitLine.get(props.tab.id);
     if (pendingLine !== undefined) {
@@ -134,7 +138,7 @@ export function TextFilePane(props: TextFileProps) {
     setHtmlRaw(false);
     setCsvRaw(false);
     setSvgRaw(false);
-    setMermaidRaw(false);
+    setMermaidMode("rendered");
     setSyncLine(null);
   });
   const name = () => path().split(/[\\/]/).pop() ?? path();
@@ -352,7 +356,9 @@ export function TextFilePane(props: TextFileProps) {
       lsp.extension() ?? [],
       inline()?.extension ?? [],
     ];
-    if (!isMarkdownPath(path()) || !split()) return base;
+    const mdSplit = isMarkdownPath(path()) && split();
+    const mermaidSplit = isMermaidPath(path()) && mermaidMode() === "split";
+    if (!mdSplit && !mermaidSplit) return base;
     return [
       ...base,
       EditorView.updateListener.of((update) => {
@@ -466,23 +472,6 @@ export function TextFilePane(props: TextFileProps) {
     }
   }
 
-  if (isMermaidPath(path()) && !mermaidRaw()) {
-    return (
-      <div class="relative h-full min-h-0">
-        <LazyMermaidPreview code={buffer()} />
-        <div class="absolute right-3 top-3 z-10">
-          <button
-            type="button"
-            class="rounded-md border border-border/60 bg-card px-2 py-0.5 text-[11px] text-muted-foreground shadow-sm hover:text-foreground"
-            onClick={() => setMermaidRaw(true)}
-          >
-            Raw
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div class="relative flex h-full min-h-0 flex-col zoom-exempt">
       <Show when={isMarkdownPath(path())}>
@@ -504,6 +493,24 @@ export function TextFilePane(props: TextFileProps) {
               }
               if (mode === "raw") pendingSplitTabs.delete(props.tab.id);
               setSplit(mode === "split");
+              if (mode === "split") syncFromEditor();
+            }}
+          />
+        </div>
+      </Show>
+      <Show when={isMermaidPath(path())}>
+        <div class="flex items-center">
+          <MarkdownViewToggle
+            mode={mermaidMode()}
+            split
+            onChange={(mode) => {
+              if (mode === "rendered") {
+                pendingSplitTabs.delete(props.tab.id);
+                setMermaidMode("rendered");
+                return;
+              }
+              if (mode === "raw") pendingSplitTabs.delete(props.tab.id);
+              setMermaidMode(mode);
               if (mode === "split") syncFromEditor();
             }}
           />
@@ -573,9 +580,12 @@ export function TextFilePane(props: TextFileProps) {
                   <div class="flex min-h-0 flex-1">
                     <div
                       class={
-                        split()
+                        split() ||
+                        (isMermaidPath(path()) && mermaidMode() === "split")
                           ? "min-w-0 flex-1 border-r border-border/60"
-                          : "contents"
+                          : isMermaidPath(path()) && mermaidMode() === "rendered"
+                            ? "hidden"
+                            : "contents"
                       }
                     >
                       <CodeEditor
@@ -609,6 +619,15 @@ export function TextFilePane(props: TextFileProps) {
                             void props.onOpenFile?.(target)
                           }
                         />
+                      </div>
+                    </Show>
+                    <Show
+                      when={
+                        isMermaidPath(path()) && mermaidMode() !== "raw"
+                      }
+                    >
+                      <div class="min-w-0 flex-1">
+                        <LazyMermaidPreview code={buffer()} />
                       </div>
                     </Show>
                   </div>
