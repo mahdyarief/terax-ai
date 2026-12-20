@@ -14,6 +14,7 @@ import {
 import { getWindowInactive, subscribeWindowInactive } from "@/features/theme";
 import {
   createEffect,
+  createMemo,
   createSignal,
   Match,
   onSettled,
@@ -67,6 +68,15 @@ function Playback(props: {
   );
 }
 
+function sameWorkspace(
+  a: WorkspaceEnv | null,
+  b: WorkspaceEnv | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind !== "wsl" || (b.kind === "wsl" && a.distro === b.distro);
+}
+
 export function FileMedia(props: {
   kind: MediaPreviewKind;
   path: string;
@@ -74,10 +84,10 @@ export function FileMedia(props: {
   workspace: WorkspaceEnv | null;
   active: boolean;
 }) {
-  const grant = createAssetGrant(
-    () => props.path,
-    () => props.workspace,
-  );
+  const workspace = createMemo(() => props.workspace, {
+    equals: sameWorkspace,
+  });
+  const grant = createAssetGrant(() => props.path, workspace);
   const name = () => props.path.split(/[\\/]/).pop();
   const formatBytes = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;
