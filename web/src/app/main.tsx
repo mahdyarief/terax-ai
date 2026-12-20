@@ -44,26 +44,25 @@ async function start(root: HTMLElement) {
       ? await (await import("@/core/remoteResolve")).resolveRemoteWorkspace()
       : null;
   const remote = remoteContext !== null;
-  const params =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search)
-      : null;
-  const spaceWindowId =
-    params?.get("windowKind") === "space" ? params.get("spaceId") : null;
+  let spaceWindowId: string | null = null;
   if (__TERAX_BENCH__) {
     const { installBenchEarly } = await import("@/features/bench");
     await installBenchEarly();
   }
   const native = isTauri() && !remote;
-  if (native && !spaceWindowId) {
-    void migratePalette().catch((error) =>
-      console.error("Could not migrate palette and updater history", error),
-    );
-    // Boot, then reconcile. Mount is blocked on failure (the catch in the
-    // caller shows a recoverable disconnected message); no shell is closed
-    // or spawned here, and no eager subscription runs before reconcile.
-    await commands.workspaceBoot();
-    await ptyReconcile();
+  if (native) {
+    const label = getCurrentWindow().label;
+    if (label.startsWith("space-")) spaceWindowId = label.slice(6);
+    else {
+      void migratePalette().catch((error) =>
+        console.error("Could not migrate palette and updater history", error),
+      );
+      // Boot, then reconcile. Mount is blocked on failure (the catch in the
+      // caller shows a recoverable disconnected message); no shell is closed
+      // or spawned here, and no eager subscription runs before reconcile.
+      await commands.workspaceBoot();
+      await ptyReconcile();
+    }
   }
   const terminals = native
     ? (await loadTerminalFeature()).createTerminalFeature

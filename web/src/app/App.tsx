@@ -1180,6 +1180,14 @@ export function App(props: {
   });
   const askPresence = usePresence(() => Boolean(askPopup()), 120);
   const miniPresence = usePresence(() => mini(), 200);
+  function cycleSpace(delta: number) {
+    if (props.spaceWindowId) return;
+    if (!remote) return act({ kind: "cycleSpace", step: delta > 0 ? "next" : "previous" });
+    const hosted = workspace()?.spaces.filter((s) => s.view === windowLabel) ?? [];
+    if (hosted.length < 2) return;
+    const index = hosted.findIndex((s) => s.id === meta()?.id);
+    remoteTabs?.switchSpace(hosted[(index + delta + hosted.length) % hosted.length].id);
+  }
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -1204,8 +1212,8 @@ export function App(props: {
         act({ kind: "focusTabByIndex", spaceId: id, index: digit - 1 });
     },
     "space.overview": () => setOverview(true),
-    "space.next": () => act({ kind: "cycleSpace", step: "next" }),
-    "space.prev": () => act({ kind: "cycleSpace", step: "previous" }),
+    "space.next": () => cycleSpace(1),
+    "space.prev": () => cycleSpace(-1),
     "pane.splitRight": () => pane({ kind: "split", direction: "row" }),
     "pane.splitDown": () => pane({ kind: "split", direction: "col" }),
     "pane.focusNext": () => pane({ kind: "cycle", forward: true }),

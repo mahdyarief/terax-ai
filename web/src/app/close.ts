@@ -186,7 +186,9 @@ export function createCloseController(
 
   return {
     pending,
-    resetClosing() { closing = false; },
+    resetClosing() {
+      closing = false;
+    },
     request,
     confirm,
     cancel() {
