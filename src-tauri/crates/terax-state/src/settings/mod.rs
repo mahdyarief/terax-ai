@@ -251,6 +251,7 @@ settings! {
         patch = scaled_number::<10, 1000, 100>, disk = clamp_number::<10, 1000, 100>, wire = specta_typescript::Number;
     terminal_mac_option_as_alt: MacOptionAsAlt = MacOptionAsAlt::Off => "terminalMacOptionAsAlt";
     confirm_close_running_terminal: bool = true => "confirmCloseRunningTerminal";
+    terminal_resume_agents: bool = true => "terminalResumeAgents";
     last_wsl_distro: Option<String> = None => "lastWslDistro";
     zoom_level: f64 = 1.0 => "zoomLevel", patch = scaled_number::<50, 200, 100>, wire = specta_typescript::Number;
     agent_notifications: bool = true => "agentNotifications";

@@ -26,6 +26,7 @@ import {
   PreferenceSelect,
   ToggleRow,
 } from "./preferences/controls";
+import { ResumeAgents } from "./ResumeAgents";
 
 const APPEARANCE = [
   ["system", "System", ComputerIcon],
@@ -444,6 +445,7 @@ export function GeneralSection() {
           description="Ask before closing a terminal tab or quitting while a command is still running. Unsaved editor changes are always confirmed."
           field="confirmCloseRunningTerminal"
         />
+        <ResumeAgents />
       </SettingGroup>
 
       <SettingGroup title="Agents">

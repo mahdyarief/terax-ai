@@ -53,6 +53,7 @@
   "terminalFontSize": 14.0,
   "terminalScrollback": 250,
   "confirmCloseRunningTerminal": true,
+  "terminalResumeAgents": true,
   "lastWslDistro": null,
   "zoomLevel": 1.0,
   "agentNotifications": true,
