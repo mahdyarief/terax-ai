@@ -72,5 +72,6 @@
   "editorCustomFormatCommand": "",
   "lspActivation": {},
   "lspCustomServers": [],
-  "smartCopyPaste": true
+  "smartCopyPaste": true,
+  "terminalPasteWithoutPrompt": true
 }

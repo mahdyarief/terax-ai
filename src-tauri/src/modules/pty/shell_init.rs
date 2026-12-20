@@ -539,6 +539,27 @@ mod unix {
             assert!(matches!(Shell::classify("/usr/bin/nu"), Shell::Other));
         }
 
+        #[cfg(unix)]
+        #[test]
+        fn the_same_shell_through_a_linked_directory_is_listed_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("real");
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join("bash"), b"").unwrap();
+            std::os::unix::fs::symlink(real.join("bash"), real.join("rbash")).unwrap();
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let candidates = vec![
+                link.join("bash").to_string_lossy().into_owned(),
+                real.join("bash").to_string_lossy().into_owned(),
+                real.join("rbash").to_string_lossy().into_owned(),
+            ];
+            let kept = dedup_candidates(candidates);
+            assert_eq!(kept.len(), 2, "bash once (first spelling), rbash separate: {kept:?}");
+            assert_eq!(kept[0], link.join("bash").to_string_lossy().into_owned());
+            assert!(kept[1].ends_with("rbash"));
+        }
+
         #[test]
         fn resolve_uses_an_existing_override() {
             let exe = std::env::current_exe().unwrap();

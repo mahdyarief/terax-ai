@@ -1,4 +1,5 @@
 import { commands, type Tab_Serialize } from "@/core/commands";
+import { setRemoteContext } from "@/core/remoteWorkspace";
 import { TabBar } from "@/features/tabs/TabBar";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -440,6 +441,45 @@ it("opens the shell list on ArrowRight and marks Default and No blocks", async (
   expect(onPickShell).toHaveBeenCalledWith("/bin/sh");
 });
 
+
+it("shows the shell list in remote mode and picks the selected shell", async () => {
+  setRemoteContext({
+    session: { id: "s1", label: "l1" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "0123456789abcdef0123456789abcdef",
+  });
+  try {
+    const onPickShell = vi.fn();
+    const ui = render(() => (
+      <TabBar
+        tabs={[]}
+        activeId={null}
+        spaces={[]}
+        spaceId="a"
+        onClose={vi.fn()}
+        spaceEnv={{ kind: "local" } as any}
+        shells={[
+          { name: "bash", path: "/bin/bash", integrated: true },
+          { name: "zsh", path: "/bin/zsh", integrated: true },
+        ]}
+        terminalShell="/bin/bash"
+        onPickShell={onPickShell}
+      />
+    ));
+    flush();
+    fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+    flush();
+    const terminal = await screen.findByRole("menuitem", { name: "Terminal" });
+    fireEvent.keyDown(terminal, { key: "ArrowRight" });
+    flush();
+    const zsh = await screen.findByRole("menuitem", { name: /zsh/ });
+    fireEvent.click(zsh);
+    flush();
+    expect(onPickShell).toHaveBeenCalledWith("/bin/zsh");
+  } finally {
+    setRemoteContext(null);
+  }
+});
 it("shows no submenu for a single shell", async () => {
   const ui = render(() => (
     <TabBar

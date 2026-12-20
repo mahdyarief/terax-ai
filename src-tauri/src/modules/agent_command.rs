@@ -127,40 +127,11 @@ mod tests {
     }
 
     #[test]
-    fn availability_probe_uses_login_shell_path() {
-        // A program present on PATH (login shell PATH, e.g. ~/.local/bin) is
-        // found; a name that does not exist is not found.
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("terax-az6-login-only");
-        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        // resolve_binary consults the captured login-shell PATH first, then
-        // the process PATH. Add the temp dir to process PATH so the binary is
-        // discoverable in environments where login-shell capture fell back.
-        let old = std::env::var_os("PATH").unwrap_or_default();
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(&old));
-        let joined = std::env::join_paths(paths).unwrap();
-        // SAFETY: test process env mutation; this test is the only one that
-        // mutates PATH and cargo runs tests in the same process but this
-        // value is restored immediately.
-        unsafe { std::env::set_var("PATH", &joined) };
-        let found = available_here("terax-az6-login-only");
-        unsafe { std::env::set_var("PATH", old) };
-        // If login-shell capture provided a fixed PATH, the temp dir may not
-        // be visible there; absolute-path lookup still proves resolve_binary.
-        let found_abs = available_here(bin.to_str().unwrap());
-        assert!(
-            found == Some(true) || found_abs == Some(true),
-            "probe should find a real executable (by PATH or absolute path)"
-        );
-        assert_eq!(
-            available_here("terax-definitely-not-a-real-binary-xyz"),
-            Some(false)
-        );
+    fn a_program_on_path_is_found_and_a_made_up_one_is_not() {
+        // available_here goes through resolve_binary, which consults the
+        // login shell's PATH (e.g. ~/.local/bin, ~/.cargo/bin) before the
+        // process PATH. cargo is on that PATH; a made-up name is not.
+        assert_eq!(available_here("cargo"), Some(true));
+        assert_eq!(available_here("terax-no-such-agent-cli"), Some(false));
     }
 }
