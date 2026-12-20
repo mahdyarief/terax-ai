@@ -353,7 +353,7 @@ impl Workspace {
     ) -> Result<(), WorkspaceError> {
         let remove = self.space_index(id)?;
         if self.active_id.as_deref() == Some(id) {
-            let fallback = &self.spaces[usize::from(remove == 0)];
+            let fallback = self.spaces.iter().find(|s| s.meta.id != id && s.meta.window() == "main").ok_or(WorkspaceError::LastSpace)?;
             let fallback_id = fallback.meta.id.clone();
             let fallback_index = self.space_index(&fallback_id)?;
             if self.spaces[fallback_index].tabs.is_empty() {

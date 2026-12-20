@@ -31,7 +31,7 @@ export const commands = {
 	 *  Shows a space in another window. If the target window never appears,
 	 *  the space returns to main (same as React `spaces_set_view`).
 	 */
-	workspaceSetSpaceView: (spaceId: string, label: string, base: Stamp, options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_set_space_view", { spaceId, label, base }, options),
+	workspaceSetSpaceView: (spaceId: string, label: string, base: Stamp, options?: InvokeOptions) => __TAURI_INVOKE<number>("workspace_set_space_view", { spaceId, label, base }, options),
 	workspacePane: (tabId: number, action: PaneAction_Deserialize, base: Stamp, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action, base }, options),
 	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan_Serialize>("workspace_close_plan", { target }, options),
 	workspaceClose: (confirmed: ClosePlan_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),

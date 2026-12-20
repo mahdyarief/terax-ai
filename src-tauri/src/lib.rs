@@ -202,9 +202,8 @@ fn space_window_label(space_id: &str) -> String {
     format!("{SPACE_WINDOW_PREFIX}{space_id}")
 }
 
-#[cfg(test)]
 fn space_id_from_label(label: &str) -> Option<String> {
-    label.strip_prefix(SPACE_WINDOW_PREFIX).map(str::to_string)
+    label.strip_prefix(SPACE_WINDOW_PREFIX).filter(|id| !id.is_empty()).map(str::to_string)
 }
 
 fn can_open_space_window(label: &str) -> bool {

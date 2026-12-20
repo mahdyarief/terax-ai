@@ -8,11 +8,17 @@ import { keyedTopic } from "@/core/keyedTopic";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { createEffect, createMemo } from "solid-js";
 
-export function workspaceTopics(enabled: boolean) {
+export function workspaceTopics(enabled: boolean, own?: string | null) {
   const workspace: { value?: WorkspaceView_Serialize } = enabled
     ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
     : {};
-  const activeId = createMemo(() => workspace.value?.activeId);
+  const activeId = createMemo(() => own ?? workspace.value?.activeId);
+  const projected = createMemo(() => {
+    const view = workspace.value;
+    return own && view
+      ? { ...view, activeId: own, spaces: view.spaces.filter((s) => s.id === own) }
+      : view;
+  });
   const space = keyedTopic<{ value?: SpaceView_Serialize }>(
     () => (enabled ? activeId() : undefined),
     (id) => useTopic(`space:${id}`) as { value?: SpaceView_Serialize },
@@ -47,7 +53,7 @@ export function workspaceTopics(enabled: boolean) {
     return view?.stamp ? { stamp: view.stamp, panes: view.panes ?? [] } : null;
   });
   return {
-    workspace: () => workspace.value,
+    workspace: projected,
     space: () => space()?.value,
     stamp,
     projection,

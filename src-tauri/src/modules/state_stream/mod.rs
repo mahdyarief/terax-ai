@@ -76,7 +76,7 @@ struct DocumentState {
 
 #[derive(Clone)]
 pub(crate) struct Document {
-    label: String,
+    pub(crate) label: String,
     generation: u64,
 }
 
@@ -326,7 +326,7 @@ impl StateStream {
             return Err("state stream is closed");
         }
         if subscribed
-            && label != "main"
+            && label != "main" && crate::space_id_from_label(label).is_none()
             && (topic == "workspace"
                 || topic.starts_with("space:")
                 || topic.starts_with("workspace-diff:"))

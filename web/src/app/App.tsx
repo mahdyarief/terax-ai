@@ -234,7 +234,7 @@ export function App(props: {
     openSettings: () => settings("remote"),
   };
   const workspaceAvailable = native || remote;
-  const { workspace, space } = workspaceTopics(workspaceAvailable);
+  const { workspace, space } = workspaceTopics(workspaceAvailable, props.spaceWindowId);
   installThemeEditing({ native, workspace, space, reportError });
   const scopedTabs =
     remote && remoteContext && props.tabs
@@ -461,7 +461,7 @@ export function App(props: {
     },
   );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
-  if (native) {
+  if (native && !props.spaceWindowId) {
     installControlBridge({
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,

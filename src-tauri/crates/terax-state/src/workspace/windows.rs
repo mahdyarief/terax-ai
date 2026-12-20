@@ -1,0 +1,274 @@
+use super::*;
+
+impl SpaceMeta {
+    pub fn window(&self) -> &str {
+        self.view.as_deref().unwrap_or("main")
+    }
+}
+
+impl Workspace {
+    /// Only main has a mutable desktop selection. A focus window's label
+    /// identifies its one space, and browser selection belongs to its document.
+    pub fn active_for_window(&self, label: &str) -> Option<&str> {
+        let id = if label == "main" {
+            self.active_id()?
+        } else {
+            label.strip_prefix("space-")?
+        };
+        self.spaces
+            .iter()
+            .find(|s| s.meta.id == id && s.meta.window() == label)
+            .map(|s| s.meta.id.as_str())
+    }
+
+    pub fn reset_window_views(&mut self) {
+        for space in &mut self.spaces {
+            space.meta.view = None;
+            space.meta.host_window_label = None;
+        }
+    }
+
+    pub fn apply_in_window(
+        &mut self,
+        label: &str,
+        command: WorkspaceCommand,
+        now: f64,
+    ) -> Result<Option<TabId>, WorkspaceError> {
+        use WorkspaceCommand::*;
+        match &command {
+            SetSpaceView { .. } => return Err(WorkspaceError::InvalidValue),
+            CycleSpace { .. } if label != "main" => return Ok(None),
+            CreateSpace { .. } | ReorderSpaces { .. } if label != "main" => {
+                return Err(WorkspaceError::InvalidValue)
+            }
+            SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } => {
+                for id in self.affected_spaces(&command) {
+                    if self.spaces[self.space_index(&id)?].meta.window() != label {
+                        return Err(WorkspaceError::InvalidValue);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.apply(command, now)
+    }
+
+    pub fn transfer_space(
+        &mut self,
+        id: &str,
+        label: &str,
+        activate: bool,
+        now: f64,
+    ) -> Result<(Vec<SpaceId>, u32), WorkspaceError> {
+        validate_time(now)?;
+        let index = self.space_index(id)?;
+        let from = self.spaces[index].meta.window();
+        let mut affected = vec![id.to_owned()];
+        let mut stayed = 0;
+        if from == "main" && label != "main" {
+            let fallback = self
+                .spaces
+                .iter()
+                .position(|s| s.meta.id != id && s.meta.window() == "main")
+                .ok_or(WorkspaceError::LastSpace)?;
+            let fallback_id = self.spaces[fallback].meta.id.clone();
+            affected.push(fallback_id.clone());
+            let blocked: Vec<_> = self.spaces[index]
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tab)| match &tab.kind {
+                    TabKind::Terminal(term) if term.private => Some(i),
+                    TabKind::AiDiff { .. } | TabKind::Editor { dirty: true, .. } => Some(i),
+                    _ => None,
+                })
+                .collect();
+            if !blocked.is_empty() && self.spaces[index].meta.env != self.spaces[fallback].meta.env
+            {
+                return Err(WorkspaceError::InvalidValue);
+            }
+            stayed = blocked.len() as u32;
+            let insert = self.spaces[fallback].tabs.len();
+            for i in blocked.into_iter().rev() {
+                self.move_tab(index, i, fallback, insert)?;
+            }
+            if self.active_id() == Some(id) {
+                self.ensure_window_tab(fallback)?;
+                self.select_space(&fallback_id)?;
+            }
+            self.ensure_window_tab(index)?;
+        }
+        let space = &mut self.spaces[index];
+        if space.meta.window() != label {
+            space.meta.view = (label != "main").then(|| label.to_owned());
+            space.meta.host_window_label = None;
+            space.meta.updated_at = now;
+        }
+        if label == "main" && activate {
+            self.select_space(id)?;
+        } else if let Some(tab) = space.active_tab_id {
+            space.select_tab(tab);
+        }
+        Ok((affected, stayed))
+    }
+
+    fn ensure_window_tab(&mut self, index: usize) -> Result<(), WorkspaceError> {
+        if self.spaces[index].tabs.is_empty() {
+            let cwd = self.spaces[index].meta.root.clone();
+            let tab = self.fresh_terminal(cwd, false, false, false, None)?;
+            let id = tab.id;
+            self.spaces[index].tabs.push(tab);
+            self.spaces[index].select_tab(id);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::close::{ClosePolicy, CloseTarget};
+    use super::*;
+
+    fn add(w: &mut Workspace, name: &str) -> String {
+        w.apply(
+            WorkspaceCommand::CreateSpace {
+                name: name.into(),
+                root: None,
+                env: WorkspaceEnv::Local,
+            },
+            1.,
+        )
+        .unwrap();
+        w.active_id().unwrap().into()
+    }
+
+    #[test]
+    fn detached_selection_survives_main_navigation_and_returns_on_reboot() {
+        let mut w = Workspace::new();
+        let a = add(&mut w, "A");
+        assert_eq!(
+            w.transfer_space(&a, &format!("space-{a}"), true, 2.),
+            Err(WorkspaceError::LastSpace)
+        );
+        let b = add(&mut w, "B");
+        let c = add(&mut w, "C");
+        let label = format!("space-{c}");
+        w.transfer_space(&c, &label, true, 2.).unwrap();
+        assert_eq!(w.active_id(), Some(a.as_str()));
+        w.apply_in_window(
+            "main",
+            WorkspaceCommand::CycleSpace {
+                step: Step::Previous,
+            },
+            3.,
+        )
+        .unwrap();
+        assert_eq!(w.active_id(), Some(b.as_str()));
+        let tab = w
+            .apply_in_window(
+                &label,
+                WorkspaceCommand::OpenTab {
+                    space_id: c.clone(),
+                    tab: OpenTab::Preview { url: "url".into() },
+                    activate: true,
+                },
+                4.,
+            )
+            .unwrap();
+        assert_eq!(w.space_view(&c).unwrap().active_tab_id, tab);
+        assert_eq!(w.active_for_window(&label), Some(c.as_str()));
+        assert_eq!(w.active_for_window("main"), Some(b.as_str()));
+        assert!(w
+            .apply_in_window(
+                "main",
+                WorkspaceCommand::FocusTab {
+                    tab_id: tab.unwrap()
+                },
+                5.
+            )
+            .is_err());
+        assert!(w
+            .apply_in_window(
+                &label,
+                WorkspaceCommand::SwitchSpace {
+                    space_id: a.clone()
+                },
+                5.
+            )
+            .is_err());
+        let mut restored =
+            persistence::load_workspace(&persistence::save_workspace(&w).unwrap()).unwrap();
+        restored.reset_window_views();
+        assert!(restored.spaces().iter().all(|s| s.meta.window() == "main"));
+        w.transfer_space(&c, "main", true, 6.).unwrap();
+        assert!(w.active_for_window(&label).is_none());
+        assert_eq!(w.active_id(), Some(c.as_str()));
+        w.transfer_space(&c, &label, true, 7.).unwrap();
+        let policy = ClosePolicy {
+            confirm_running_terminal: false,
+        };
+        let plan = w
+            .close_plan(
+                CloseTarget::Space {
+                    space_id: c.clone(),
+                },
+                policy,
+                |_| false,
+            )
+            .unwrap();
+        w.apply_close(plan, policy, |_| false).unwrap();
+        assert!(w.active_for_window(&label).is_none());
+        assert!(w.space_view(&c).is_none());
+        assert_eq!(w.active_id(), Some(a.as_str()));
+    }
+
+    #[test]
+    fn private_and_dirty_tabs_stay_and_shell_identity_survives_the_round_trip() {
+        let mut w = Workspace::new();
+        let a = add(&mut w, "A");
+        let b = add(&mut w, "B");
+        let shell = w.space_view(&b).unwrap().tabs[0].clone();
+        let mut blocked = vec![];
+        for tab in [
+            OpenTab::Terminal {
+                cwd: None,
+                blocks: false,
+                private: true,
+                shell: None,
+            },
+            OpenTab::Editor {
+                path: "/file".into(),
+                pin: true,
+            },
+        ] {
+            blocked.push(
+                w.apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: b.clone(),
+                        tab,
+                        activate: true,
+                    },
+                    2.,
+                )
+                .unwrap()
+                .unwrap(),
+            );
+        }
+        w.apply(
+            WorkspaceCommand::SetEditorDirty {
+                tab_id: blocked[1],
+                dirty: true,
+            },
+            3.,
+        )
+        .unwrap();
+        let label = format!("space-{b}");
+        assert_eq!(w.transfer_space(&b, &label, true, 4.).unwrap().1, 2);
+        for id in blocked {
+            assert_eq!(w.space_for_tab(id).unwrap().meta.id, a);
+        }
+        w.reset_space_views_of(&label);
+        assert_eq!(w.space_view(&b).unwrap().tabs, &[shell]);
+        assert_eq!(w.active_id(), Some(a.as_str()));
+    }
+}

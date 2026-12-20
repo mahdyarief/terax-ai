@@ -1,3 +1,4 @@
+mod windows;
 pub mod close;
 pub mod identity;
 pub mod pane;
@@ -511,6 +512,7 @@ impl Workspace {
         for space in &mut self.spaces {
             if space.meta.view.as_deref() == Some(label) {
                 space.meta.view = None;
+                space.meta.host_window_label = None;
                 ids.push(space.meta.id.clone());
             }
         }
@@ -587,6 +589,7 @@ impl Workspace {
         if let Some(tab_id) = space.active_tab_id {
             space.select_tab(tab_id);
         }
+        if space.meta.window() != "main" { return Ok(()); }
         self.active_id = Some(id.to_owned());
         touch(&mut self.space_mru, id.to_owned());
         Ok(())
@@ -609,7 +612,7 @@ impl Workspace {
         env: &WorkspaceEnv,
     ) -> Result<bool, WorkspaceError> {
         let space = &self.spaces[self.space_index(space_id)?];
-        if self.active_id() != Some(space_id) {
+        if self.active_for_window(space.meta.window()) != Some(space_id) {
             return Err(WorkspaceError::InvalidValue);
         }
         validate_env(env)?;
@@ -619,6 +622,7 @@ impl Workspace {
         if self
             .spaces
             .iter()
+            .filter(|s| s.meta.window() == space.meta.window())
             .flat_map(|space| &space.tabs)
             .any(|tab| matches!(tab.kind, TabKind::Editor { dirty: true, .. }))
         {
@@ -646,7 +650,8 @@ impl Workspace {
         }
         let id = terminal.id;
         let mut disposed = Vec::new();
-        for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
+        let window = self.spaces[active].meta.window().to_owned();
+        for tab in self.spaces.iter_mut().filter(|s| s.meta.window() == window).flat_map(|space| &mut space.tabs) {
             if !tab.cold {
                 if let TabKind::Terminal(terminal) = &tab.kind {
                     disposed.extend(terminal.tree.leaf_ids());
@@ -1267,13 +1272,10 @@ impl Workspace {
             return self.active_id();
         }
         let active = self.active_id().and_then(|id| self.space_index(id).ok());
-        let next = match (active, step) {
-            (Some(index), Step::Previous) => (index + len - 1) % len,
-            (Some(index), Step::Next) => (index + 1) % len,
-            (None, Step::Previous) => len - 1,
-            (None, Step::Next) => 0,
-        };
-        Some(&self.spaces[next].meta.id)
+        (1..=len).map(|offset| match step {
+            Step::Previous => (active.unwrap_or(0) + len - offset) % len,
+            Step::Next => (active.unwrap_or(len - 1) + offset) % len,
+        }).map(|i| &self.spaces[i].meta).find(|m| m.window() == "main").map(|m| m.id.as_str())
     }
 
     pub fn affected_spaces(&self, command: &WorkspaceCommand) -> Vec<SpaceId> {

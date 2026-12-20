@@ -55,7 +55,7 @@ async function start(root: HTMLElement) {
     await installBenchEarly();
   }
   const native = isTauri() && !remote;
-  if (native) {
+  if (native && !spaceWindowId) {
     void migratePalette().catch((error) =>
       console.error("Could not migrate palette and updater history", error),
     );

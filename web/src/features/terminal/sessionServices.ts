@@ -60,9 +60,11 @@ export function useTerminalSessionServices(
   const workspace = isTauri()
     ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
     : undefined;
+  const params = new URLSearchParams(window.location.search);
+  const own = params.get("windowKind") === "space" ? params.get("spaceId") : null;
   const space = () => {
     const view = workspace?.value;
-    return view?.spaces.find(({ id }) => id === view.activeId);
+    return view?.spaces.find(({ id }) => id === (own ?? view.activeId));
   };
   const owner = untrack(space);
   const ownerId = owner?.id;
