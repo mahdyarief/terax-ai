@@ -540,6 +540,11 @@ impl DeviceStore {
             .any(|device| device.id == id && device.grant.app)
     }
 
+    pub fn name(&self, id: &str) -> Option<String> {
+        let devices = self.devices.lock().unwrap();
+        devices.iter().find(|d| d.id == id).map(|d| d.name.clone())
+    }
+
     fn save(&self) {
         let devices = self
             .devices

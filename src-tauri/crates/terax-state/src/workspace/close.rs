@@ -386,7 +386,14 @@ impl Workspace {
     ) -> Result<(), WorkspaceError> {
         let remove = self.space_index(id)?;
         if self.active_id.as_deref() == Some(id) {
-            let fallback = self.spaces.iter().find(|s| s.meta.id != id && s.meta.window() == "main").ok_or(WorkspaceError::LastSpace)?;
+            // On a headless host a browser page shows every space, so main may
+            // have none left; a focus window's space is never main's to show.
+            let fallback = self
+                .spaces
+                .iter()
+                .filter(|s| s.meta.id != id && s.meta.terminal_window() == "main")
+                .min_by_key(|s| s.meta.window() != "main")
+                .ok_or(WorkspaceError::LastSpace)?;
             let fallback_id = fallback.meta.id.clone();
             let fallback_index = self.space_index(&fallback_id)?;
             if self.spaces[fallback_index].tabs.is_empty() {
@@ -401,6 +408,7 @@ impl Workspace {
                 .id;
             self.spaces[fallback_index].remember_tab(next);
             self.select_space(&fallback_id)?;
+            self.active_id = Some(fallback_id.clone());
             affected_space_ids.push(fallback_id);
         }
         self.spaces.remove(remove);

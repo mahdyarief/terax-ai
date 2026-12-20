@@ -229,6 +229,39 @@ impl WorkspaceService {
         })
     }
 
+    /// Whether the page `label` shows a space. On a headless host a page that
+    /// shows none takes main's, which nobody sees there.
+    pub(crate) fn remote_host_spaces(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        label: &str,
+        headless: bool,
+    ) -> Result<bool, AccessError> {
+        self.with_session_access(|session| {
+            let hosted = session
+                .model
+                .spaces()
+                .iter()
+                .any(|s| s.meta.window() == label && scope.space_ids.contains(&s.meta.id));
+            if hosted || !headless {
+                return Ok(hosted);
+            }
+            let before = view_bytes(&session.model);
+            let ids = session.model.host_main_spaces(label, |id| scope.space_ids.contains(id));
+            if ids.is_empty() {
+                return Ok(false);
+            }
+            if session
+                .commit_publish(&app.state::<StateStream>(), &ids, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                self.changed(session);
+            }
+            Ok(true)
+        })
+    }
+
     /// Applies `CreateSpace` at a root the caller has already confined under a
     /// granted space, then adds the new space to the device's grants without
     /// bumping its epoch, so the creating session stays alive.
@@ -238,12 +271,13 @@ impl WorkspaceService {
         scope: &AccessScope,
         name: &str,
         root: &str,
-        expected_stamp: &Stamp,
+        label: &str,
+        expected_stamp: Option<&Stamp>,
     ) -> Result<(String, u64), AccessError> {
         let name = remote_name(name)?;
         let service = self.clone();
         let space_id = self.with_session_access(|session: &mut Session| {
-            if &session.stamp != expected_stamp {
+            if expected_stamp.is_some_and(|stamp| stamp != &session.stamp) {
                 return Err(AccessError::stale_revision("Workspace changed."));
             }
             let before_ids: BTreeSet<String> = session
@@ -271,6 +305,10 @@ impl WorkspaceService {
                 .map(|space| space.meta.id.clone())
                 .find(|id| !before_ids.contains(id))
                 .ok_or_else(|| AccessError::new("workspace_unavailable", "Space was not created"))?;
+            // A space belongs to the page that made it.
+            if let Some(space) = session.model.spaces_mut().iter_mut().find(|s| s.meta.id == new_id) {
+                space.meta.view = Some(label.to_string());
+            }
             if session
                 .commit_publish(&app.state::<StateStream>(), &[new_id.clone()], &before)
                 .map_err(|e| AccessError::new("workspace_unavailable", &e))?

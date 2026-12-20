@@ -39,6 +39,20 @@ impl Workspace {
         }
     }
 
+    /// Shows main's spaces in a browser page. Only for a headless host, where
+    /// nobody sees main: tabs stay in their space, main keeps its selection.
+    pub fn host_main_spaces(&mut self, label: &str, allowed: impl Fn(&str) -> bool) -> Vec<SpaceId> {
+        let mut ids = Vec::new();
+        for space in &mut self.spaces {
+            if space.meta.window() == "main" && allowed(&space.meta.id) {
+                space.meta.view = Some(label.to_owned());
+                space.meta.host_window_label = None;
+                ids.push(space.meta.id.clone());
+            }
+        }
+        ids
+    }
+
     pub fn apply_for_browser(
         &mut self,
         command: WorkspaceCommand,
@@ -90,13 +104,6 @@ impl Workspace {
         let mut affected = vec![id.to_owned()];
         let mut stayed = 0;
         if from == "main" && label != "main" {
-            let fallback = self
-                .spaces
-                .iter()
-                .position(|s| s.meta.id != id && s.meta.window() == "main")
-                .ok_or(WorkspaceError::LastSpace)?;
-            let fallback_id = self.spaces[fallback].meta.id.clone();
-            affected.push(fallback_id.clone());
             let blocked: Vec<_> = self.spaces[index]
                 .tabs
                 .iter()
@@ -107,6 +114,22 @@ impl Workspace {
                     _ => None,
                 })
                 .collect();
+            let fallback = self
+                .spaces
+                .iter()
+                .position(|s| s.meta.id != id && s.meta.window() == "main");
+            let Some(fallback) = fallback else {
+                // A browser may take main's last space, unless tabs must stay.
+                if !label.starts_with("remote-") || !blocked.is_empty() {
+                    return Err(WorkspaceError::LastSpace);
+                }
+                self.spaces[index].meta.view = Some(label.to_owned());
+                self.spaces[index].meta.host_window_label = None;
+                self.spaces[index].meta.updated_at = now;
+                return Ok((affected, 0));
+            };
+            let fallback_id = self.spaces[fallback].meta.id.clone();
+            affected.push(fallback_id.clone());
             if !blocked.is_empty() && self.spaces[index].meta.env != self.spaces[fallback].meta.env
             {
                 return Err(WorkspaceError::InvalidValue);
@@ -164,6 +187,35 @@ mod tests {
         )
         .unwrap();
         w.active_id().unwrap().into()
+    }
+
+    #[test]
+    fn a_headless_page_hosts_every_space_and_can_delete_them_until_the_last() {
+        let mut w = Workspace::new();
+        let a = add(&mut w, "A");
+        let b = add(&mut w, "B");
+        let c = add(&mut w, "C");
+        let page = "remote-d-t";
+        w.transfer_space(&c, &format!("space-{c}"), true, 2.).unwrap();
+        assert_eq!(w.host_main_spaces(page, |id| id != c), [a.clone(), b.clone()]);
+        assert!(w.host_main_spaces(page, |_| true).is_empty());
+        let delete = |w: &mut Workspace, id: &str| {
+            let policy = ClosePolicy { confirm_running_terminal: false };
+            let target = CloseTarget::Space { space_id: id.into() };
+            let plan = w.close_plan(target, policy, |_| false)?;
+            w.apply_close(plan, policy, |_| false)
+        };
+        let active = w.active_id().unwrap().to_owned();
+        let other = if active == a { b } else { a };
+        delete(&mut w, &active).unwrap();
+        assert_eq!(w.active_id(), Some(other.as_str()));
+        // Only the focus window's space is left beside it: main keeps one.
+        assert!(matches!(delete(&mut w, &other), Err(WorkspaceError::LastSpace)));
+        w.reset_space_views_of(page);
+        assert_eq!(w.active_for_window("main"), Some(other.as_str()));
+        // A browser may also take main's last space by hand.
+        w.transfer_space(&other, page, false, 3.).unwrap();
+        assert!(w.active_for_window("main").is_none());
     }
 
     #[test]

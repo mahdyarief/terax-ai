@@ -311,12 +311,13 @@ impl WorkspaceService {
 
     /// Scoped `workspace` topic projection. Selection is session-local:
     /// `selected_space` wins when granted+live, else the global active
-    /// space when granted, else the first granted space. Never mutates
-    /// the global activeId.
+    /// space when granted, else the first granted space; spaces shown in the
+    /// page `label` go before all others. Never mutates the global activeId.
     pub(crate) fn remote_workspace_view(
         &self,
         scope: &AccessScope,
         selected_space: Option<&str>,
+        label: Option<&str>,
     ) -> Result<serde_json::Value, AccessError> {
         self.with_session_access(|session| {
             let stamp = session.stamp.clone();
@@ -330,17 +331,17 @@ impl WorkspaceService {
             if allowed.is_empty() {
                 return Err(AccessError::unassigned());
             }
-            let active_id = selected_space
-                .filter(|id| allowed.iter().any(|m| m.id.as_str() == *id))
-                .map(str::to_string)
-                .or_else(|| {
-                    session
-                        .model
-                        .active_id()
-                        .filter(|id| allowed.iter().any(|m| m.id.as_str() == *id))
-                        .map(str::to_string)
-                })
-                .or_else(|| allowed.first().map(|m| m.id.to_string()));
+            let pick = |spaces: &[&SpaceMeta]| {
+                selected_space
+                    .into_iter()
+                    .chain(session.model.active_id())
+                    .find(|id| spaces.iter().any(|m| m.id.as_str() == *id))
+                    .or_else(|| spaces.first().map(|m| m.id.as_str()))
+                    .map(str::to_string)
+            };
+            let hosted: Vec<&SpaceMeta> =
+                allowed.iter().copied().filter(|m| Some(m.window()) == label).collect();
+            let active_id = pick(&hosted).or_else(|| pick(&allowed));
             let allowed_ids: std::collections::HashSet<&str> =
                 allowed.iter().map(|m| m.id.as_str()).collect();
             let space_mru: Vec<String> = session

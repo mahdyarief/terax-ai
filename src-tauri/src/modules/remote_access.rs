@@ -442,7 +442,11 @@ impl SolidAccess {
         match topic {
             "workspace" => self
                 .workspace_service()
-                .remote_workspace_view(scope, doc.selected_space.as_deref()),
+                .remote_workspace_view(
+                    scope,
+                    doc.selected_space.as_deref(),
+                    scoped::relay_label(&self.app, scope).ok().as_deref(),
+                ),
             _ if scoped::GLOBAL_APP_TOPICS.contains(&topic) => Ok(self
                 .app
                 .state::<StateStream>()
@@ -494,6 +498,57 @@ impl SolidAccess {
             }
             _ => Err(scoped::invalid_topic(topic)),
         }
+    }
+
+    fn create_space_at(
+        &self,
+        scope: &AccessScope,
+        name: &str,
+        root: &std::path::Path,
+        stamp: Option<&terax_state::workspace::Stamp>,
+    ) -> Result<(String, u64), AccessError> {
+        let label = self.relay_label_of(scope)?;
+        if let Some(registry) = self.app.try_state::<super::workspace::WorkspaceRegistry>() {
+            let _ = registry.authorize(root);
+        }
+        let root = crate::modules::fs::to_canon(root);
+        self.workspace_service()
+            .remote_create_space(&self.app, scope, name, &root, &label, stamp)
+    }
+
+    /// A page that shows no space would put new tabs where nothing shows them.
+    /// It takes main's spaces on a headless host, else gets one of its own,
+    /// once. Returns the grants to build its frames with.
+    fn host_page_spaces(&self, token: &str, scope: &AccessScope) -> Result<AccessScope, AccessError> {
+        let mut scope = scope.clone();
+        let state = self.app.state::<WebRemoteState>();
+        let Ok(label) = self.relay_label_of(&scope) else { return Ok(scope) };
+        if !state.devices().has_app(&scope.device_id)
+            || self.workspace_service().remote_host_spaces(
+                &self.app,
+                &scope,
+                &label,
+                super::web_remote::is_headless(),
+            )?
+        {
+            return Ok(scope);
+        }
+        let Some(home) = dirs::home_dir() else { return Ok(scope) };
+        {
+            let mut docs = self.documents.lock().unwrap();
+            let Some(doc) = docs.get_mut(token) else { return Ok(scope) };
+            if !doc.subscriptions.contains("workspace") || doc.own_space {
+                return Ok(scope);
+            }
+            doc.own_space = true;
+        }
+        let name = state.devices().name(&scope.device_id);
+        let (id, _) = self.create_space_at(&scope, name.as_deref().unwrap_or("Browser"), &home, None)?;
+        if let Some(doc) = self.documents.lock().unwrap().get_mut(token) {
+            doc.selected_space = Some(id.clone());
+        }
+        scope.space_ids.insert(id);
+        Ok(scope)
     }
 
     fn relay_label_of(&self, scope: &AccessScope) -> Result<String, AccessError> {
@@ -680,7 +735,8 @@ impl SolidAccess {
         // non-snapshot). Build frames from the live document captured
         // AFTER the wake, at the bumped rev — never from pre-wake state.
         let build_frames = |access: &Self,
-                            doc: &scoped::RemoteDocument|
+                            doc: &scoped::RemoteDocument,
+                            scope: &AccessScope|
          -> Result<Vec<serde_json::Value>, AccessError> {
             let mut out = Vec::new();
             for topic in doc.subscriptions.iter() {
@@ -715,8 +771,9 @@ impl SolidAccess {
         let _ = rx.borrow_and_update();
         let result: Result<serde_json::Value, AccessError> = (async {
             if needs_snapshot || since != rev {
+                let scope = &self.host_page_spaces(token, scope)?;
                 let doc = fresh_doc(self)?;
-                let frames = build_frames(self, &doc)?;
+                let frames = build_frames(self, &doc, scope)?;
                 let _ = label;
                 return Ok(serde_json::json!({
                     "rev": doc.rev,
@@ -757,8 +814,9 @@ impl SolidAccess {
                                     d.bump();
                                 }
                             }
+                            let scope = &self.host_page_spaces(token, scope)?;
                             let doc = fresh_doc(self)?;
-                            let frames = build_frames(self, &doc)?;
+                            let frames = build_frames(self, &doc, scope)?;
                             return Ok(serde_json::json!({
                                 "rev": doc.rev,
                                 "snapshot": true,
@@ -953,7 +1011,11 @@ impl SolidAccess {
                 };
                 let fallback = if selected.is_none() {
                     self.workspace_service()
-                        .remote_workspace_view(scope, None)
+                        .remote_workspace_view(
+                            scope,
+                            None,
+                            scoped::relay_label(&self.app, scope).ok().as_deref(),
+                        )
                         .ok()
                         .and_then(|view| {
                             view.get("activeId")
@@ -1176,14 +1238,8 @@ impl SolidAccess {
                     .ok()
                     .filter(|path| path.is_dir())
                     .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
-                let app = &self.app;
-                if let Some(registry) = app.try_state::<super::workspace::WorkspaceRegistry>() {
-                    let _ = registry.authorize(&verified);
-                }
-                let verified = crate::modules::fs::to_canon(&verified);
-                let (space_id, grant_epoch) = self
-                    .workspace_service()
-                    .remote_create_space(&self.app, scope, name, &verified, &stamp)?;
+                let (space_id, grant_epoch) =
+                    self.create_space_at(scope, name, &verified, Some(&stamp))?;
                 return Ok(serde_json::json!({
                     "spaceId": space_id,
                     "grantEpoch": grant_epoch,

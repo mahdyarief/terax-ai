@@ -51,6 +51,8 @@ pub struct RemoteDocument {
     pub subscriptions: BTreeSet<String>,
     pub selected_space: Option<String>,
     pub focused_tab: Option<u32>,
+    /// This page already got a space of its own; it never gets a second one.
+    pub own_space: bool,
     pub rev: u64,
     pub explorer_roots: HashMap<String, ExplorerRootRec>,
     /// Owned scoped Git repositories, keyed by `scm::ScmTopics::repo_id`.
@@ -73,6 +75,7 @@ impl RemoteDocument {
             subscriptions: BTreeSet::new(),
             selected_space: None,
             focused_tab: None,
+            own_space: false,
             rev: 1,
             explorer_roots: HashMap::new(),
             scm_repos: HashMap::new(),
