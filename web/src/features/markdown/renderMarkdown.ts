@@ -126,23 +126,6 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
     "overflow-x-auto font-mono text-[11.5px] text-muted-foreground",
   );
   source.textContent = text;
-  const toolbar = element(
-    "div",
-    "absolute top-1 right-1 z-10 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
-  );
-  const mkBtn = (label: string) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className =
-      "flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] shadow-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
-    b.textContent = label;
-    return b;
-  };
-  const expandBtn = mkBtn("Expand");
-  const copyPngBtn = mkBtn("Copy PNG");
-  const copySvgBtn = mkBtn("Copy SVG");
-  const downloadPngBtn = mkBtn("Download PNG");
-  toolbar.append(expandBtn, copyPngBtn, copySvgBtn, downloadPngBtn);
   card.append(status, source);
 
   void import("mermaid")
@@ -169,101 +152,9 @@ function mermaidBlock(code: HastNode, text: string, options: RenderOptions) {
         "flex justify-center overflow-x-auto [&_svg]:h-auto [&_svg]:max-w-full",
       );
       svgWrap.innerHTML = result.svg;
-      svgWrap.setAttribute("role", "button");
-      svgWrap.setAttribute("tabindex", "0");
-      svgWrap.setAttribute("aria-label", "Diagram: open large view");
-      card.append(toolbar, svgWrap);
-
-      const openViewer = () => {
-        const overlay = document.createElement("div");
-        overlay.className =
-          "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4";
-        const dialog = document.createElement("div");
-        dialog.className =
-          "flex h-[min(90vh,900px)] w-[min(94vw,1200px)] max-w-none flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg";
-        const header = document.createElement("div");
-        header.className = "flex items-center justify-between gap-2";
-        const title = document.createElement("span");
-        title.className = "text-xs";
-        title.textContent = "Diagram";
-        const controls = document.createElement("div");
-        controls.className = "flex items-center gap-1";
-        const copyPng = mkBtn("Copy PNG");
-        const copySvg = mkBtn("Copy SVG");
-        const download = mkBtn("Download PNG");
-        const close = mkBtn("Close");
-        controls.append(copyPng, copySvg, download, close);
-        header.append(title, controls);
-        const viewport = document.createElement("div");
-        viewport.className = "min-h-0 flex-1 overflow-auto bg-background";
-        const content = document.createElement("div");
-        content.className =
-          "flex min-h-full w-max min-w-full items-center justify-center p-6";
-        content.innerHTML = result.svg;
-        viewport.append(content);
-        dialog.append(header, viewport);
-        overlay.append(dialog);
-        document.body.append(overlay);
-        const cleanup = () => overlay.remove();
-        overlay.addEventListener("click", (e) => {
-          if (e.target === overlay) cleanup();
-        });
-        close.addEventListener("click", cleanup);
-        copySvg.addEventListener(
-          "click",
-          () =>
-            void import("./lib/mermaidCopy").then((m) =>
-              m.copySvgToClipboard(result.svg),
-            ),
-        );
-        copyPng.addEventListener(
-          "click",
-          () =>
-            void import("./lib/mermaidCopy").then((m) =>
-              m.copyMermaidPng(text),
-            ),
-        );
-        download.addEventListener(
-          "click",
-          () =>
-            void import("./lib/mermaidCopy").then((m) =>
-              m.downloadMermaidPng(text),
-            ),
-        );
-        const onKey = (e: KeyboardEvent) => {
-          if (e.key === "Escape") {
-            cleanup();
-            document.removeEventListener("keydown", onKey);
-          }
-        };
-        document.addEventListener("keydown", onKey);
-      };
-      expandBtn.addEventListener("click", openViewer);
-      svgWrap.addEventListener("click", openViewer);
-      svgWrap.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          openViewer();
-        }
-      });
-      copySvgBtn.addEventListener(
-        "click",
-        () =>
-          void import("./lib/mermaidCopy").then((m) =>
-            m.copySvgToClipboard(result.svg),
-          ),
-      );
-      copyPngBtn.addEventListener(
-        "click",
-        () =>
-          void import("./lib/mermaidCopy").then((m) => m.copyMermaidPng(text)),
-      );
-      downloadPngBtn.addEventListener(
-        "click",
-        () =>
-          void import("./lib/mermaidCopy").then((m) =>
-            m.downloadMermaidPng(text),
-          ),
+      card.append(svgWrap);
+      void import("./mermaidMarkdownBlock").then((m) =>
+        m.mountMermaidBlock(card, svgWrap, text, result.svg, options.signal),
       );
     })
     .catch((error) => {
