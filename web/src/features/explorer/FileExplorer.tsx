@@ -357,6 +357,14 @@ function Explorer(props: ExplorerProps) {
     const next = treeRows(meta, shownNodes(), edit());
     return previous && equalTreeRows(previous, next) ? previous : next;
   });
+  const editKey = () => {
+    const current = edit();
+    if (!current) return;
+    return rowKey({
+      kind: current.kind === "rename" ? "entry" : "create",
+      path: current.path,
+    });
+  };
   const node = (path: string) => shownNodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
@@ -1587,6 +1595,7 @@ function Explorer(props: ExplorerProps) {
             topRow = Math.round(event.currentTarget.scrollTop / ROW_HEIGHT);
         }}
         overscan={8}
+        keepMountedKey={editKey()}
         role="tree"
         inert={!!held()}
         tabindex={0}
