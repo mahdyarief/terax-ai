@@ -90,7 +90,11 @@ it("keeps a focus window on its own tabs and isolates its warm editors and PTYs"
         get value() {
           return {
             activeId: active(),
-            spaces: [{ id: "a" }, { id: "b", view: "space-b" }, { id: "c" }],
+            spaces: [
+              { id: "a", view: "main" },
+              { id: "b", view: "space-b" },
+              { id: "c", view: "main" },
+            ],
             panes: [
               { leafId: 1, pane: { spaceId: "a" } },
               { leafId: 2, pane: { spaceId: "b" } },
