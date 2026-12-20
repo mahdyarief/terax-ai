@@ -258,7 +258,12 @@ async fn open_space_window(
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    let window = builder.build().map_err(|e| e.to_string())?;
+    let window = builder.build().map_err(|e| {
+        // The caller may still be rendering the pre-transfer stamp. Release
+        // only this label here so a failed build cannot strand the space.
+        app.state::<modules::workspace_state::WorkspaceService>().reset_space_views_of(&app, &label);
+        e.to_string()
+    })?;
 
     #[cfg(target_os = "linux")]
     {

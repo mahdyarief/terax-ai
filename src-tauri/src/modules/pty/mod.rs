@@ -418,6 +418,10 @@ impl PtyState {
             Err(e) => log::warn!("hosted endpoint connect failed closed: {e}"),
         }
     }
+    pub(crate) fn move_pane(&self, from: &str, target: &reconcile::Target) {
+        self.reconcile.move_pane(from, target);
+    }
+
     pub(crate) fn owner_panes(&self) -> Vec<reconcile::PaneKey> {
         self.reconcile.owner_panes()
     }
