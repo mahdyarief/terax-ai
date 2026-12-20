@@ -12,8 +12,8 @@ import {
   type TabPointerGesture,
   tabDragStarted,
 } from "@/features/tabs/tabPointerGesture";
-import { defaultShellPath } from "@/features/terminal/lib/shells";
 import { Icon } from "@/ui/Icon";
+import { defaultShellPath } from "@/features/terminal/lib/shells";
 import { type MenuAction, MenuActions } from "@/ui/menu-items";
 import { type MenuAnchor, MenuPopup } from "@/ui/menu-popup";
 import {
@@ -23,9 +23,9 @@ import {
   CancelCircleIcon,
   ComputerTerminal02Icon,
   GitBranchIcon,
+  LayoutTwoColumnIcon,
   Globe02Icon,
   IncognitoIcon,
-  LayoutTwoColumnIcon,
   PencilEdit02Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
@@ -52,7 +52,6 @@ type Popup = {
   anchor: MenuAnchor;
   class: string;
   itemClass?: string;
-  newTab?: boolean;
   actions: () => readonly MenuAction[];
 };
 
@@ -355,7 +354,7 @@ export function TabBar(props: {
       anchor: { trigger, initialFocus, align: "start" },
       actions: newActions,
       class: "[--menu-content-min-width:15rem]",
-      newTab: true,
+      itemClass: "terax-new-tab-item",
     });
   }
   function actionsFor(tab: Tab_Serialize): MenuAction[] {
@@ -459,7 +458,7 @@ export function TabBar(props: {
       submenu:
         (props.spaceEnv ? props.spaceEnv.kind === "local" : true) &&
         (props.shells?.length ?? 0) > 1 &&
-        props.onPickShell
+        !!props.onPickShell
           ? props.shells!.map((shell) => ({
               label: shell.name,
               title: shell.path,
@@ -795,7 +794,6 @@ export function TabBar(props: {
           aria-haspopup="menu"
           disabled={props.spaceId === null}
           class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-muted-foreground ring-1 ring-inset ring-foreground/[0.04] hover:bg-foreground/[0.12] hover:text-foreground"
-          style={{ "touch-action": "manipulation" }}
           aria-expanded={newTabMenuOpen() ? "true" : "false"}
           aria-controls={newTabMenuOpen() ? menuId : undefined}
           onClick={(event) => openNewTabMenu(event.currentTarget)}
@@ -822,7 +820,6 @@ export function TabBar(props: {
           <MenuActions
             actions={() => popup()?.actions() ?? []}
             itemClass={popup()?.itemClass}
-            newTab={popup()?.newTab}
           />
         )}
       </MenuPopup>

@@ -27,7 +27,6 @@ type MenuItemProps = {
   label?: string;
   class?: string;
   inset?: boolean;
-  newTab?: boolean;
   children: Element;
 };
 
@@ -70,11 +69,7 @@ export function MenuItem(props: MenuItemProps) {
       <Show when={props.shortcut}>
         <span
           aria-hidden="true"
-          class={
-            props.newTab
-              ? "ml-6 shrink-0 whitespace-nowrap text-[11px] tabular-nums tracking-wide text-muted-foreground/80"
-              : "ml-auto shrink-0 text-xs tracking-widest whitespace-nowrap text-muted-foreground group-focus/menu-item:text-accent-foreground"
-          }
+          class="ml-auto shrink-0 text-xs tracking-widest whitespace-nowrap text-muted-foreground group-focus/menu-item:text-accent-foreground"
         >
           {props.shortcut}
         </span>
@@ -120,7 +115,6 @@ function MenuSubmenu(props: {
   select?: () => void;
   class?: string;
   submenuClass?: string;
-  newTab?: boolean;
 }) {
   const scope = useContext(MenuScope);
   const id = createUniqueId();
@@ -170,7 +164,10 @@ function MenuSubmenu(props: {
           (event) => {
             if (props.disabled) return;
             const key = (event as KeyboardEvent).key;
-            if (props.select && (key === "Enter" || key === " ")) {
+            if (
+              props.select &&
+              (key === "Enter" || key === " ")
+            ) {
               event.preventDefault();
               event.stopImmediatePropagation();
               props.select();
@@ -192,23 +189,13 @@ function MenuSubmenu(props: {
       }}
     >
       <Show when={props.icon}>
-        {(icon) => (
-          <Icon
-            icon={icon()}
-            strokeWidth={1.75}
-            class={props.newTab ? "text-muted-foreground" : undefined}
-          />
-        )}
+        {(icon) => <Icon icon={icon()} strokeWidth={1.75} />}
       </Show>
       <span class="min-w-0 flex-1 truncate text-left">{props.label}</span>
       <Show when={props.shortcut}>
         <span
           aria-hidden="true"
-          class={
-            props.newTab
-              ? "ml-6 shrink-0 whitespace-nowrap text-[11px] tabular-nums tracking-wide text-muted-foreground/80"
-              : "ml-auto shrink-0 text-xs tracking-widest whitespace-nowrap text-muted-foreground"
-          }
+          class="ml-auto shrink-0 text-xs tracking-widest whitespace-nowrap text-muted-foreground"
         >
           {props.shortcut}
         </span>
@@ -245,7 +232,6 @@ export type MenuAction = {
 export function MenuActions(props: {
   actions: Accessor<readonly MenuAction[]>;
   itemClass?: string;
-  newTab?: boolean;
 }) {
   return (
     <For each={props.actions()} keyed={(action) => action.id ?? action.label}>
@@ -258,7 +244,6 @@ export function MenuActions(props: {
               title={action().title}
               onSelect={action().select}
               disabled={action().disabled}
-              newTab={props.newTab}
               kind={
                 action().kind === "checkbox"
                   ? "checkbox"
@@ -272,13 +257,7 @@ export function MenuActions(props: {
               destructive={action().destructive}
             >
               <Show when={action().icon}>
-                {(icon) => (
-                  <Icon
-                    icon={icon()}
-                    strokeWidth={1.75}
-                    class={props.newTab ? "text-muted-foreground" : undefined}
-                  />
-                )}
+                {(icon) => <Icon icon={icon()} strokeWidth={1.75} />}
               </Show>
               <Show when={action().file}>
                 {(file) => (
@@ -319,12 +298,10 @@ export function MenuActions(props: {
               select={action().select}
               class={cn(props.itemClass, action().class)}
               submenuClass={action().submenuClass}
-              newTab={props.newTab}
             >
               <MenuActions
                 actions={() => action().submenu ?? []}
                 itemClass={props.itemClass}
-                newTab={props.newTab}
               />
             </MenuSubmenu>
           </Match>
