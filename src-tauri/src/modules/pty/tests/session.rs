@@ -113,6 +113,7 @@ fn host(id: u32, hub: &Hub) -> (Host, std_mpsc::Receiver<()>) {
             hub: hub.clone(),
             class: PresentationClass::Focused,
             signal: Arc::new(|_| {}),
+            agent_exited: Arc::new(|_| {}),
             notify: Arc::new(|_| {}),
             pane_id: None,
             link: AgentLink::new(),
@@ -440,6 +441,182 @@ fn the_reader_is_released_before_the_lifecycle_lock_is_taken() {
     drop(spawning);
     closer.join().unwrap();
     reader.join().unwrap();
+}
+
+
+fn host_that_reports_exits(
+    id: u32,
+    hub: &Hub,
+    record_exits: bool,
+) -> (Host, std_mpsc::Receiver<()>, std_mpsc::Receiver<u32>) {
+    let (reaped, reaped_rx) = std_mpsc::channel();
+    let (exited, exited_rx) = std_mpsc::channel();
+    let exit_sender = record_exits.then_some(exited);
+    (
+        Host {
+            id,
+            owner: Arc::from("main"),
+            hub: hub.clone(),
+            class: PresentationClass::Focused,
+            signal: Arc::new(|_| {}),
+            agent_exited: Arc::new(move |id| {
+                if let Some(tx) = &exit_sender {
+                    let _ = tx.send(id);
+                }
+            }),
+            notify: Arc::new(|_| {}),
+            pane_id: None,
+            link: AgentLink::new(),
+            close_agent: None,
+            commit_open: None,
+            reap: Box::new(move || {
+                let _ = reaped.send(());
+            }),
+            colors: None,
+            #[cfg(feature = "native-vt")]
+            native: None,
+        },
+        reaped_rx,
+        exited_rx,
+    )
+}
+
+
+#[test]
+fn a_restored_pane_types_its_resume_line_once_the_shell_draws_a_prompt() {
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (host, reaped) = host(2, &hub);
+    let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let flag = written.clone();
+    let resume = ResumeLine {
+        line: "echo resumed-ok".into(),
+        written: Arc::new(move || {
+            flag.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    // Two prompt marks, then the shell answers every line it is given:
+    // the resume line is typed after the first prompt and never again.
+    let session = spawn_with_resume(
+        host,
+        PtySize::default(),
+        || {
+            Ok(sh(
+                "printf '\\033]133;A\\007'; printf '\\033]133;A\\007'; while read line; do echo \"GOT:$line\"; done",
+            ))
+        },
+        Some(resume),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !String::from_utf8_lossy(&frontend.received).contains("GOT:echo resumed-ok")
+        && Instant::now() < deadline
+    {
+        frontend.poll_once(2, vec![Ack { id: 2, bytes: frontend.received.len() as u64 }]);
+    }
+    assert!(
+        String::from_utf8_lossy(&frontend.received).contains("GOT:echo resumed-ok"),
+        "the resume line reached the shell"
+    );
+    thread::sleep(Duration::from_millis(300));
+    let output = String::from_utf8_lossy(&frontend.received).into_owned();
+    assert_eq!(
+        output.matches("GOT:echo resumed-ok").count(),
+        1,
+        "typed exactly once, after the first prompt"
+    );
+    assert_eq!(written.load(Ordering::SeqCst), 1, "the store cleared once");
+    session.close_output();
+    let _ = session.killer.lock().unwrap().kill();
+    let _ = reaped;
+}
+
+#[test]
+fn a_resume_line_armed_after_the_first_prompt_is_still_typed() {
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (host, _reaped) = host(5, &hub);
+    let session = spawn_with(host, PtySize::default(), || {
+        Ok(sh(
+            "printf '\\033]133;A\\007READY'; while read line; do echo \"GOT:$line\"; done",
+        ))
+    })
+    .unwrap();
+    let mut wait_for = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !String::from_utf8_lossy(&frontend.received).contains(text) {
+            assert!(Instant::now() < deadline, "no {text}");
+            frontend.poll_once(5, vec![Ack { id: 5, bytes: frontend.received.len() as u64 }]);
+        }
+    };
+    wait_for("READY");
+    session.arm_resume(ResumeLine {
+        line: "late".into(),
+        written: Arc::new(|| {}),
+    });
+    wait_for("GOT:late");
+    session.close_output();
+    let _ = session.killer.lock().unwrap().kill();
+}
+
+#[test]
+fn a_resume_line_that_never_reached_the_shell_keeps_its_session() {
+    // The input queue can be full; the store must not forget a session
+    // nobody resumed.
+    let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let flag = written.clone();
+    let forget = Arc::new(move || {
+        flag.fetch_add(1, Ordering::SeqCst);
+    });
+    forget_after_send(false, &*forget);
+    assert_eq!(written.load(Ordering::SeqCst), 0, "a dropped line forgets nothing");
+    forget_after_send(true, &*forget);
+    assert_eq!(written.load(Ordering::SeqCst), 1, "a sent line forgets once");
+}
+
+#[test]
+fn an_agent_seen_to_exit_forgets_its_session() {
+    let hub = Hub::new();
+    let (host, _reaped, exited) = host_that_reports_exits(3, &hub, true);
+    // The shell integration says `claude` started, then that the command
+    // ended: the agent's conversation is over, so its session is cleared.
+    let session = spawn_with(host, PtySize::default(), || {
+        Ok(sh(
+            "printf '\\033]133;C;claude\\007'; sleep 0.1; printf '\\033]133;D;0\\007'; sleep 5",
+        ))
+    })
+    .unwrap();
+    assert_eq!(
+        exited.recv_timeout(Duration::from_secs(5)).unwrap(),
+        3,
+        "the pane's shell said the agent exited"
+    );
+    assert!(
+        exited.recv_timeout(Duration::from_millis(300)).is_err(),
+        "a session is forgotten once"
+    );
+    session.close_output();
+    let _ = session.killer.lock().unwrap().kill();
+}
+
+#[test]
+fn a_shell_that_ends_is_not_an_agent_exit() {
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (host, reaped, exited) = host_that_reports_exits(4, &hub, true);
+    // An app quit hangs every agent up, so the end of the shell must not
+    // count: those are the sessions a restart resumes.
+    let session = spawn_with(host, PtySize::default(), || {
+        Ok(sh("printf '\\033]133;C;claude\\007'; exit 0"))
+    })
+    .unwrap();
+    frontend.run_until_exit(4, &session);
+    reaped.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        exited.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the shell ending is not the agent ending"
+    );
+    session.close_output();
 }
 
 #[test]

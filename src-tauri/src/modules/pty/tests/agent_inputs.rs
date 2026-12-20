@@ -15,6 +15,7 @@ fn pty_reader_supplies_agent_inputs_before_session_close() {
                 let (kind, agent) = model_signal(&transition);
                 events.send(Some((kind, agent.map(str::to_owned)))).unwrap();
             }),
+            agent_exited: Arc::new(|_| {}),
             notify: Arc::new(|_| {}),
             pane_id: Some(7),
             link: AgentLink::new(),
