@@ -113,6 +113,10 @@ export const commands = {
 	 */
 	agentReviewDecide: (ticket: ReviewTicket, approved: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<QueuedEdit_Serialize>("agent_review_decide", { ticket, approved, workspace }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
+	hostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_status", undefined, options),
+	hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_set_enabled", { enabled }, options),
+	hostStopAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("host_stop_all", undefined, options),
+	hostDetached: (options?: InvokeOptions) => __TAURI_INVOKE<Detached_Serialize[]>("host_detached", undefined, options),
 	remoteConnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_connect", { host }, options),
 	remoteDisconnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_disconnect", { host }, options),
 	remoteState: (options?: InvokeOptions) => __TAURI_INVOKE<Snapshot[]>("remote_state", undefined, options),
@@ -934,6 +938,27 @@ export type CustomEndpoint = {
 	baseURL: string,
 	modelId: string,
 	contextLimit: number | null,
+};
+
+/**  A shell the host holds that no window is showing. */
+export type Detached = Detached_Serialize | Detached_Deserialize;
+
+/**  A shell the host holds that no window is showing. */
+export type Detached_Deserialize = {
+	id: number,
+	cwd?: string | null,
+	title?: string | null,
+	agent?: string | null,
+	startedMs: number,
+};
+
+/**  A shell the host holds that no window is showing. */
+export type Detached_Serialize = {
+	id: number,
+	cwd: string | null,
+	title: string | null,
+	agent: string | null,
+	startedMs: number,
 };
 
 export type DeviceInfo = DeviceInfo_Serialize | DeviceInfo_Deserialize;
@@ -2799,6 +2824,7 @@ export type SettingsPatchFields_Deserialize = {
 	terminalMacOptionAsAlt?: MacOptionAsAlt,
 	confirmCloseRunningTerminal?: boolean,
 	terminalResumeAgents?: boolean,
+	terminalHost?: boolean,
 	lastWslDistro?: string | null,
 	zoomLevel?: number,
 	agentNotifications?: boolean,
@@ -2871,6 +2897,7 @@ export type SettingsPatchFields_Serialize = {
 	terminalMacOptionAsAlt?: MacOptionAsAlt,
 	confirmCloseRunningTerminal?: boolean,
 	terminalResumeAgents?: boolean,
+	terminalHost?: boolean,
 	lastWslDistro?: string | null,
 	zoomLevel?: number,
 	agentNotifications?: boolean,
@@ -2966,6 +2993,7 @@ export type Settings_Deserialize = {
 	terminalMacOptionAsAlt: MacOptionAsAlt,
 	confirmCloseRunningTerminal: boolean,
 	terminalResumeAgents: boolean,
+	terminalHost: boolean,
 	lastWslDistro?: string | null,
 	zoomLevel: number | null,
 	agentNotifications: boolean,
@@ -3039,6 +3067,7 @@ export type Settings_Serialize = {
 	terminalMacOptionAsAlt: MacOptionAsAlt,
 	confirmCloseRunningTerminal: boolean,
 	terminalResumeAgents: boolean,
+	terminalHost: boolean,
 	lastWslDistro: string | null,
 	zoomLevel: number | null,
 	agentNotifications: boolean,
@@ -3191,10 +3220,33 @@ export type State = { state: "idle" } | { state: "connecting" } | { state: "inst
 /**  Waiting to try again after a drop; `retry` counts the attempts so far. */
 { state: "reconnecting"; retry: number; reason: string } | { state: "failed"; reason: string };
 
+/**  What Settings shows about the terminal host. */
+export type Status = Status_Serialize | Status_Deserialize;
+
 export type StatusConsumers = {
 	panel: boolean,
 	gitTab: boolean,
 	explorerDecorations: boolean,
+};
+
+/**  What Settings shows about the terminal host. */
+export type Status_Deserialize = {
+	enabled: boolean,
+	running: boolean,
+	version?: string | null,
+	instance?: string | null,
+	shells: number,
+	reason?: string | null,
+};
+
+/**  What Settings shows about the terminal host. */
+export type Status_Serialize = {
+	enabled: boolean,
+	running: boolean,
+	version: string | null,
+	instance: string | null,
+	shells: number,
+	reason: string | null,
 };
 
 export type Step = "previous" | "next";

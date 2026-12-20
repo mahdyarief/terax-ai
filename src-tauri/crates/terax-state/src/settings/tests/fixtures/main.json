@@ -114,5 +114,6 @@
     ]
   },
   "smartCopyPaste": true,
-  "terminalPasteWithoutPrompt": true
+  "terminalPasteWithoutPrompt": true,
+  "terminalHost": false
 }

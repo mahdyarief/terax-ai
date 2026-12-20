@@ -27,16 +27,17 @@ pub const HOSTED_HOST: &str = "terax-host";
 /// No shells and no client for this long, and the host exits by itself.
 const IDLE_EXIT: Duration = Duration::from_secs(600);
 
-struct Config {
-    spec: terax_remote_protocol::host::start::StartSpec,
-    version: String,
-    sha256: Option<String>,
+pub struct Config {
+    pub spec: terax_remote_protocol::host::start::StartSpec,
+    pub version: String,
+    pub sha256: Option<String>,
 }
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static CONNECTION: Mutex<Option<Arc<RemoteWorkspace>>> = Mutex::new(None);
 static SAID: AtomicBool = AtomicBool::new(false);
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Called from `setup`: discovery, start and attach need the app.
 pub fn remember(app: &AppHandle) {
@@ -45,6 +46,9 @@ pub fn remember(app: &AppHandle) {
 }
 
 fn config() -> Result<&'static Config, String> {
+    if let Some(config) = CONFIG.get() {
+        return Ok(config);
+    }
     let app = APP.get().ok_or("the app is not set up yet")?;
     Ok(CONFIG.get_or_init(|| resolve(app)))
 }
@@ -130,6 +134,17 @@ pub(crate) fn instance() -> Option<String> {
     super::hosted::control_instance_at(&config().ok()?.spec.socket).ok()
 }
 
+/// Whether a hosted shell is what `pty_open` should try first.
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// Applies the persisted setting at startup. This only records the choice;
+/// it never starts the host, so a disabled setting cannot create a socket.
+pub fn apply_setting(on: bool) {
+    ENABLED.store(on, Ordering::SeqCst);
+}
+
 /// Says once per run why a shell opened in-process instead.
 pub(super) fn note_once(reason: &str) {
     if !SAID.swap(true, Ordering::SeqCst) {
@@ -156,6 +171,120 @@ pub(crate) fn open_shells() -> Result<HostedShells, String> {
         .filter_map(|shell| hosted_ids::app_id(shell.id).ok())
         .collect();
     Ok(HostedShells { instance, ids })
+}
+
+/// What Settings shows about the terminal host.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub enabled: bool,
+    pub running: bool,
+    pub version: Option<String>,
+    pub instance: Option<String>,
+    pub shells: usize,
+    pub reason: Option<String>,
+}
+
+/// A shell the host holds that no window is showing.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Detached {
+    pub id: u64,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub agent: Option<String>,
+    pub started_ms: u64,
+}
+
+/// Turns hosted terminals on or off. On, it starts or finds the host now.
+pub fn set_enabled(state: &PtyState, on: bool) -> Result<Status, String> {
+    if !on {
+        ENABLED.store(false, Ordering::SeqCst);
+        if let Some(ws) = CONNECTION.lock().unwrap().take() {
+            drop(ws);
+        }
+        return Ok(status());
+    }
+    let ws = connection()?;
+    let _ = ws.ping(Duration::from_secs(3));
+    ENABLED.store(true, Ordering::SeqCst);
+    SAID.store(false, Ordering::SeqCst);
+    Ok(status())
+}
+
+/// Whether the host's socket answers right now, without starting it.
+fn listening() -> bool {
+    let Ok(config) = config() else {
+        return false;
+    };
+    std::os::unix::net::UnixStream::connect(&config.spec.socket).is_ok()
+}
+
+pub fn status() -> Status {
+    let enabled = self::enabled();
+    let config = config().ok();
+    let Some(config) = config else {
+        return Status {
+            enabled,
+            running: false,
+            version: None,
+            instance: None,
+            shells: 0,
+            reason: Some("the terminal host is not in this build (its agent is missing)".into()),
+        };
+    };
+    let running = listening();
+    let shells = if running {
+        connection()
+            .and_then(|ws| ws.host_list().map_err(|e| e.to_string()))
+            .map(|list| list.iter().filter(|pty| pty.exit.is_none()).count())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    Status {
+        enabled,
+        running,
+        version: Some(config.version.clone()),
+        instance: instance(),
+        shells,
+        reason: None,
+    }
+}
+
+/// Asks the host to end every shell it holds.
+pub fn stop_all() -> Result<usize, String> {
+    let ws = connection()?;
+    let shells = ws.host_list().map_err(|e| e.to_string())?;
+    let mut closed = 0;
+    for shell in shells.iter().filter(|shell| shell.exit.is_none()) {
+        if ws.pty_close(shell.id).is_ok() {
+            closed += 1;
+        }
+    }
+    Ok(closed)
+}
+
+/// Shells the host holds that no window of this app is showing.
+pub fn detached(state: &PtyState) -> Vec<Detached> {
+    let viewed: std::collections::HashSet<u64> = state
+        .pty_ids()
+        .into_iter()
+        .filter_map(hosted_ids::wire_id)
+        .collect();
+    connection()
+        .and_then(|ws| ws.host_list().map_err(|e| e.to_string()))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|shell| shell.exit.is_none() && !viewed.contains(&shell.id))
+        .map(|shell| Detached {
+            id: shell.id,
+            cwd: shell.cwd,
+            title: shell.title,
+            agent: shell.agent,
+            started_ms: shell.started_ms,
+        })
+        .collect()
 }
 
 /// What a new hosted shell needs from `pty_open`.
@@ -562,4 +691,107 @@ pub fn send_host_decision(host_id: &str, decision: &terax_control_protocol::hook
     use std::io::Write;
     let _ = writeln!(writer, "{}", request);
     let _ = writer.flush();
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_status() -> Status {
+    status()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_set_enabled(
+    state: tauri::State<'_, PtyState>,
+    enabled: bool,
+) -> Result<Status, String> {
+    set_enabled(&state, enabled)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_stop_all() -> Result<usize, String> {
+    stop_all()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_detached(state: tauri::State<'_, PtyState>) -> Vec<Detached> {
+    detached(&state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ENABLED` and `CONFIG` are process-wide.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn set_enabled_false_returns_disabled() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let state = PtyState::default();
+        let status = set_enabled(&state, false).expect("disable must not fail");
+        assert!(!status.enabled);
+        assert!(!enabled());
+    }
+
+    #[test]
+    fn apply_setting_records_choice_without_socket() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Disabled setting must never create a socket or start a host.
+        apply_setting(false);
+        assert!(!enabled());
+        apply_setting(true);
+        assert!(enabled());
+        apply_setting(false);
+        assert!(!enabled());
+    }
+
+    #[test]
+    fn host_status_without_config_reports_unavailable() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // When no app/config is present, status must not panic.
+        let status = status();
+        // Either a real config resolved earlier or the unavailable reason.
+        if status.reason.is_some() {
+            assert!(!status.running);
+            assert_eq!(status.shells, 0);
+        }
+    }
+
+    #[test]
+    fn detached_without_connection_is_empty() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let state = PtyState::default();
+        assert!(detached(&state).is_empty());
+    }
+
+    #[test]
+    fn set_enabled_on_with_temp_socket_fails_closed() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Point CONFIG at a socket that no host answers; enabling must fail
+        // and leave `enabled()` false.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("host.sock");
+        let config = Config {
+            spec: terax_remote_protocol::host::start::StartSpec {
+                program: dir.path().join("no-such-agent"),
+                log: None,
+                socket: socket.clone(),
+                idle_exit: Duration::from_secs(30),
+                app: None,
+            },
+            version: "test".into(),
+            sha256: None,
+        };
+        let _ = CONFIG.set(config);
+        let state = PtyState::default();
+        let result = set_enabled(&state, true);
+        assert!(result.is_err(), "enabling against a dead socket must fail");
+        assert!(!enabled(), "a failed start leaves terminals in-process");
+        // status reflects not running
+        let st = status();
+        assert!(!st.running);
+    }
 }

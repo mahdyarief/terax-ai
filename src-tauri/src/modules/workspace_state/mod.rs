@@ -1144,9 +1144,15 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     // Local shells die with the previous process: drop their durable target
     // identities so the pane becomes `New` and reopens a fresh shell in the
     // saved cwd. Hosted targets are kept while the host holds their shell.
-    let hosted = crate::modules::pty::hosted_client::open_shells()
-        .inspect_err(|error| log::warn!("terminal host unavailable at boot: {error}"))
-        .ok();
+    // With background terminals off the host is not even started: asking it
+    // would launch it, and the panes open in the app.
+    let hosted = crate::modules::pty::hosted_client::enabled()
+        .then(crate::modules::pty::hosted_client::open_shells)
+        .and_then(|shells| {
+            shells
+                .inspect_err(|error| log::warn!("terminal host unavailable at boot: {error}"))
+                .ok()
+        });
     clear_local_pane_targets(&mut model, hosted.as_ref());
     for (env, cwd) in persistence::restored_cwds(&model) {
         let _ = registry.authorize(workspace::resolve_path(&cwd, &workspace::core_env(&env)));

@@ -73,5 +73,6 @@
   "editorCustomFormatCommand": "",
   "lspActivation": {},
   "lspCustomServers": [],
-  "showHiddenDirectories": true
+  "showHiddenDirectories": true,
+  "terminalHost": false
 }

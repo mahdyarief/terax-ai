@@ -113,6 +113,9 @@ import {
   loadTerminalDiagnostics,
   terminalDiagnosticsEnabled,
 } from "@/features/terminal";
+const HostBridge = lazy(() => import("@/features/terminal/lib/HostBridge"), {
+  export: "HostBridge",
+});
 const UpdaterNotice = lazy(() =>
   import("@/features/updater").then((m) => ({ default: m.UpdaterNotice })),
 );
@@ -2032,6 +2035,11 @@ export function App(props: {
         closeAiDiffTab={closeAiDiffTab}
       />
       <LocalAgentNotificationsBridge onActivate={openConversation} />
+      <Show when={!remote}>
+        <Loading>
+          <HostBridge />
+        </Loading>
+      </Show>
       <Show when={askPresence.mounted()}>
         <SelectionAskAi
           state={askPresence.state()}

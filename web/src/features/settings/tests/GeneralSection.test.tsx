@@ -43,15 +43,66 @@ afterEach(() => {
 });
 
 it("renders the resume agents toggle", async () => {
-  topic.read = () => ({ ...defaults, revision: 0, schemaVersion: 1 }) as SettingsSnapshot_Serialize;
+  topic.read = () =>
+    ({
+      ...defaults,
+      revision: 0,
+      schemaVersion: 1,
+    }) as SettingsSnapshot_Serialize;
   const view = render(() => (
     <SettingsProvider>
       <GeneralSection />
     </SettingsProvider>
   ));
-  await vi.waitFor(() => expect(view.getByText("Resume agents after a restart")).toBeTruthy());
-  const sw = view.getByRole("switch", { name: "Resume agents after a restart" });
+  await vi.waitFor(() =>
+    expect(view.getByText("Resume agents after a restart")).toBeTruthy(),
+  );
+  const sw = view.getByRole("switch", {
+    name: "Resume agents after a restart",
+  });
   expect(sw).toBeTruthy();
+});
+
+it("background terminals row is a switch that saves the setting and tells the host", async () => {
+  const [prefs] = createSignal({
+    ...defaults,
+    revision: 0,
+    schemaVersion: 1,
+    terminalHost: false,
+  } as SettingsSnapshot_Serialize);
+  topic.read = prefs;
+  const status = {
+    enabled: true,
+    running: true,
+    version: "1.2.3",
+    instance: null,
+    shells: 2,
+    reason: null,
+  };
+  Object.assign(commands, {
+    hostStatus: vi.fn(async () => status),
+    hostDetached: vi.fn(async () => [
+      { id: 7, cwd: "/work", title: null, agent: "claude", startedMs: 0 },
+    ]),
+    hostSetEnabled: vi.fn(async () => status),
+  });
+  const view = render(() => (
+    <SettingsProvider>
+      <GeneralSection />
+    </SettingsProvider>
+  ));
+  const toggle = await view.findByRole("switch", {
+    name: "Background terminals",
+  });
+  await view.findByText("2 running · v1.2.3");
+  await view.findByText("terminal 7 · /work · claude");
+  fireEvent.click(toggle);
+  await vi.waitFor(() =>
+    expect(commands.hostSetEnabled).toHaveBeenCalledWith(true),
+  );
+  expect(vi.mocked(commands.settingsUpdate).mock.calls[0][0]).toMatchObject({
+    terminalHost: true,
+  });
 });
 
 it("resume agents toggle sends a settings patch when clicked", async () => {
@@ -72,9 +123,7 @@ it("resume agents toggle sends a settings patch when clicked", async () => {
   );
   expect(toggle).toBeTruthy();
   fireEvent.click(toggle);
-  await vi.waitFor(() =>
-    expect(commands.settingsUpdate).toHaveBeenCalled(),
-  );
+  await vi.waitFor(() => expect(commands.settingsUpdate).toHaveBeenCalled());
 });
 
 it("renders settings from the topic and sends typed patches for terminal and appearance changes", async () => {
@@ -145,7 +194,11 @@ it("renders settings from the topic and sends typed patches for terminal and app
 
 it("commits a trimmed terminal font on blur and displays a rejected Rust patch", async () => {
   topic.read = () =>
-    ({ ...defaults, revision: 0, schemaVersion: 1 }) as SettingsSnapshot_Serialize;
+    ({
+      ...defaults,
+      revision: 0,
+      schemaVersion: 1,
+    }) as SettingsSnapshot_Serialize;
   vi.mocked(commands.settingsUpdate).mockRejectedValueOnce({
     terminalFontFamily: "Invalid font family",
   });
@@ -175,7 +228,11 @@ it("commits a trimmed terminal font on blur and displays a rejected Rust patch",
 
 it("keeps the selection while saving and restores it if Rust rejects the change", async () => {
   topic.read = () =>
-    ({ ...defaults, revision: 0, schemaVersion: 1 }) as SettingsSnapshot_Serialize;
+    ({
+      ...defaults,
+      revision: 0,
+      schemaVersion: 1,
+    }) as SettingsSnapshot_Serialize;
   let reject!: (error: Error) => void;
   vi.mocked(commands.settingsUpdate).mockImplementationOnce(
     () =>
@@ -212,11 +269,11 @@ it("renders the terminal paste toggle", async () => {
     </SettingsProvider>
   ));
   const toggle = await vi.waitFor(() =>
-    view.getByRole("switch", { name: /Paste into the terminal without a prompt/ }),
+    view.getByRole("switch", {
+      name: /Paste into the terminal without a prompt/,
+    }),
   );
   expect(toggle).toBeTruthy();
   fireEvent.click(toggle);
-  await vi.waitFor(() =>
-    expect(commands.settingsUpdate).toHaveBeenCalled(),
-  );
+  await vi.waitFor(() => expect(commands.settingsUpdate).toHaveBeenCalled());
 });

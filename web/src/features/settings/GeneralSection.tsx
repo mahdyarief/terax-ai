@@ -19,14 +19,19 @@ import {
   Sun03Icon,
 } from "@hugeicons/core-free-icons";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";
 import {
   PreferenceInput,
   PreferenceSelect,
   ToggleRow,
 } from "./preferences/controls";
-import { ResumeAgents } from "./ResumeAgents";
+const ResumeAgents = lazy(() => import("./ResumeAgents").then((m) => ({ default: m.ResumeAgents })));
+const BackgroundTerminalsRow = lazy(() =>
+  import("./BackgroundTerminalsRow").then((m) => ({
+    default: m.BackgroundTerminalsRow,
+  })),
+);
 
 const APPEARANCE = [
   ["system", "System", ComputerIcon],
@@ -445,6 +450,7 @@ export function GeneralSection() {
           description="Ask before closing a terminal tab or quitting while a command is still running. Unsaved editor changes are always confirmed."
           field="confirmCloseRunningTerminal"
         />
+        <BackgroundTerminalsRow Switch={Switch} />
         <ResumeAgents />
         <ToggleRow
           label="Paste into the terminal without a prompt"
