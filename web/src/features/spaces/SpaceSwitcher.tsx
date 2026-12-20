@@ -3,7 +3,6 @@ import type {
   SpaceMeta_Serialize,
   SpaceView_Serialize,
 } from "@/core/commands";
-import { visibleSpacesForWindow } from "@/features/spaces/lib/windows";
 import type { TabAgents } from "@/features/tabs";
 import { Icon } from "@/ui/Icon";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
@@ -78,7 +77,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
             <SpaceList
               id={id}
               trigger={trigger}
-              state={{ ...props, spaces: visibleSpacesForWindow(props.spaces, props.windowLabel ?? "main") }}
+              state={{ ...props, spaces: props.spaces }}
               expanded={expanded}
               toggle={(id) =>
                 setExpanded((previous) => {

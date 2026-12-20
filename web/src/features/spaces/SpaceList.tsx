@@ -38,17 +38,12 @@ import {
 } from "@hugeicons/core-free-icons";
 import { type JSX, Portal } from "@solidjs/web";
 import { toast } from "@/ui/toast";
-import { invoke } from "@tauri-apps/api/core";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
 import { filterSpaces } from "./spaceSearch";
 import {
-  canOpenInWindow,
   describeSpaceHost,
   isHomeWindow,
-  isSpaceWindow,
-  pickFallbackSpace,
-  planOpenInWindow,
 } from "./lib/windows";
 
 type Source =
@@ -126,7 +121,14 @@ export default function SpaceList(props: {
   const state = props.state;
   const remote = isRemoteWorkspace();
   const [search, setSearch] = createSignal("");
-  const visibleSpaces = createMemo(() => filterSpaces(state.spaces, search()));
+  const visibleSpaces = createMemo(() => {
+    const wl = state.windowLabel ?? "main";
+    const base =
+      wl.startsWith("space-")
+        ? state.spaces.filter((s) => s.id === wl.slice(6))
+        : state.spaces;
+    return filterSpaces(base, search());
+  });
   const [editing, setEditing] = createSignal<string>();
   const [transfer, setTransfer] = createSignal<Record<string, "opening" | "returning">>({});
   const [moveAsk, setMoveAsk] = createSignal<{
@@ -280,104 +282,32 @@ export default function SpaceList(props: {
     if (!space) return;
     const host = space.view ?? "main";
     setMoveAsk({ id, name: space.name, where: describeSpaceHost(host, [], windowLabel()) });
-    try {
-      const devices = await invoke<{ id: string; name: string }[]>("remote_devices_list");
-      setMoveAsk((ask) =>
-        ask?.id === id
-          ? { ...ask, where: describeSpaceHost(host, devices, windowLabel()) }
-          : ask,
-      );
-    } catch {
-      // keep fallback
-    }
+    const { describeHost } = await import("./lib/spaceWindowActions");
+    const where = await describeHost(host, windowLabel());
+    setMoveAsk((ask) => (ask?.id === id ? { ...ask, where } : ask));
   }
   async function bringBack(spaceId: string) {
     const space = state.spaces.find((s) => s.id === spaceId);
-    if (!space) return;
-    if (transfer()[spaceId]) return;
+    if (!space || transfer()[spaceId]) return;
     beginTransfer(spaceId, "returning");
-    try {
-      const stamp = (await import("@/core/commands")).renderedWorkspaceStamp();
-      if (!stamp) throw new Error("workspace stamp is not available yet");
-      await commands.workspaceSetSpaceView(spaceId, windowLabel(), stamp);
-      await workspaceAction({ kind: "switchSpace", spaceId });
-      toast.dismiss(`space-transfer-${spaceId}`);
-    } catch (e) {
-      toast.error(`Could not bring ${space.name} here`, {
-        id: `space-transfer-${spaceId}`,
-        description: String((e as Error)?.message ?? e),
-        action: { label: "Retry", onClick: () => void bringBack(spaceId) },
-      });
-    } finally {
-      endTransfer(spaceId);
-    }
+    const { bringBackSpace } = await import("./lib/spaceWindowActions");
+    await bringBackSpace({ space, windowLabel: windowLabel(), onEnd: () => endTransfer(spaceId) });
   }
   async function openInWindow(spaceId: string) {
     const space = state.spaces.find((s) => s.id === spaceId);
-    if (!space) return;
-    const plan = planOpenInWindow(
-      { spaceId, view: space.view ?? "main" },
-      windowLabel(),
-    );
-    if (!plan) return;
-    if (plan.kind === "focus") {
-      if (!isSpaceWindow(plan.windowLabel)) {
-        void askMove(spaceId);
-        return;
-      }
-      try {
-        await commands.openSpaceWindow(spaceId);
-      } catch (e) {
-        toast.error(`Could not show ${space.name}'s window`, {
-          description: String((e as Error)?.message ?? e),
-        });
-      }
-      return;
-    }
-    const fallbackSpaceId = pickFallbackSpace(state.spaces, spaceId, windowLabel());
-    if (!canOpenInWindow({ fallbackSpaceId })) {
-      toast(`${space.name} is this window's only space`, {
-        description: "Create another space first: this window needs one to show.",
-      });
-      return;
-    }
-    if (transfer()[spaceId]) return;
-    const toastId = `space-transfer-${spaceId}`;
-    beginTransfer(spaceId, "opening");
-          toast(`Opening ${space.name} in a new window…`, {
-      id: toastId,
-      description: undefined,
+    if (!space || transfer()[spaceId]) return;
+    const { openSpaceInWindow } = await import("./lib/spaceWindowActions");
+    await openSpaceInWindow({
+      space,
+      spaces: state.spaces,
+      activeId: state.activeId ?? null,
+      windowLabel: windowLabel(),
+      onBegin: () => beginTransfer(spaceId, "opening"),
+      onEnd: () => endTransfer(spaceId),
+      onAskMove: () => void askMove(spaceId),
     });
-    const wasActive = state.activeId === spaceId;
-    try {
-      const { renderedWorkspaceStamp } = await import("@/core/commands");
-      const stamp = renderedWorkspaceStamp();
-      if (!stamp) throw new Error("workspace stamp is not available yet");
-      await commands.workspaceSetSpaceView(spaceId, plan.to, stamp);
-      await commands.openSpaceWindow(spaceId);
-      toast.success(`${space.name} opened in its own window`, {
-        id: toastId,
-        description: undefined,
-      });
-      if (wasActive && fallbackSpaceId) {
-        await workspaceAction({ kind: "switchSpace", spaceId: fallbackSpaceId });
-      }
-    } catch (e) {
-      try {
-        const { renderedWorkspaceStamp } = await import("@/core/commands");
-        const stamp = renderedWorkspaceStamp();
-        if (stamp) await commands.workspaceSetSpaceView(spaceId, windowLabel(), stamp);
-      } catch {
-        // best effort
-      }
-      toast.error("Could not open the space in a new window", {
-        id: toastId,
-        description: String((e as Error)?.message ?? e),
-      });
-    } finally {
-      endTransfer(spaceId);
-    }
   }
+
 
   function start(event: PointerEvent, source: Source) {
     if (event.button !== 0 || drag) return;
