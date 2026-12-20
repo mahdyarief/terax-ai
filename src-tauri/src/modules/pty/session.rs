@@ -139,7 +139,7 @@ pub struct Session {
     // Set only after output drains, so registration cannot reap a live queue.
     pub(super) finished: Arc<AtomicBool>,
     /// One-time agent resume: typed after the shell's first prompt.
-    resume: Arc<Mutex<Option<ResumeLine>>>,
+    resume: Arc<Mutex<ResumeSlot>>,
 }
 
 #[cfg(feature = "native-vt")]
@@ -309,9 +309,17 @@ impl Session {
         self.queue_write(bytes, None).await
     }
 
-    /// Arms a one-time resume line, typed on the first prompt the shell draws.
+    /// Arms a one-time resume line, typed on the first prompt the shell draws,
+    /// or now if a fast shell already drew it.
     pub fn arm_resume(&self, resume: ResumeLine) {
-        *self.resume.lock().unwrap() = Some(resume);
+        {
+            let mut slot = self.resume.lock().unwrap();
+            if !slot.prompted {
+                slot.line = Some(resume);
+                return;
+            }
+        }
+        type_resume(&self.input, resume);
     }
 
     #[cfg(feature = "native-vt")]
@@ -481,6 +489,27 @@ pub struct ResumeLine {
     /// Runs after the line is written: the store forgets the session, so a
     /// crash loop cannot type it twice.
     pub written: Arc<dyn Fn() + Send + Sync>,
+}
+
+struct ResumeSlot {
+    line: Option<ResumeLine>,
+    prompted: bool,
+}
+
+fn type_resume(input: &mpsc::Sender<InputMessage>, resume: ResumeLine) {
+    let mut bytes = resume.line.into_bytes();
+    bytes.push(b'\n');
+    let sent = input
+        .try_send(InputMessage {
+            payload: InputPayload::Bytes(bytes),
+            cancel: None,
+            done: None,
+        })
+        .is_ok();
+    if !sent {
+        log::debug!("resume line dropped: input queue is full");
+    }
+    forget_after_send(sent, &*resume.written);
 }
 
 /// Forgets the stored session only when the resume line reached the shell. A
@@ -819,7 +848,10 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
     };
 
     static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let resume = Arc::new(Mutex::new(resume));
+    let resume = Arc::new(Mutex::new(ResumeSlot {
+        line: resume,
+        prompted: false,
+    }));
     let session = Arc::new(Session {
         generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         #[cfg(unix)]
@@ -914,20 +946,13 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                             }
                             Signal::Notification(n) => notify(n.into_event(id)),
                             Signal::Prompt => {
-                                if let Some(resume) = resume_r.lock().unwrap().take() {
-                                    let mut bytes = resume.line.into_bytes();
-                                    bytes.push(b'\n');
-                                    let sent = input_r
-                                        .try_send(InputMessage {
-                                            payload: InputPayload::Bytes(bytes),
-                                            cancel: None,
-                                            done: None,
-                                        })
-                                        .is_ok();
-                                    if !sent {
-                                        log::debug!("resume line dropped: input queue is full");
-                                    }
-                                    forget_after_send(sent, &*resume.written);
+                                let line = {
+                                    let mut slot = resume_r.lock().unwrap();
+                                    slot.prompted = true;
+                                    slot.line.take()
+                                };
+                                if let Some(resume) = line {
+                                    type_resume(&input_r, resume);
                                 }
                             }
                         });

@@ -532,6 +532,34 @@ fn a_restored_pane_types_its_resume_line_once_the_shell_draws_a_prompt() {
 }
 
 #[test]
+fn a_resume_line_armed_after_the_first_prompt_is_still_typed() {
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (host, _reaped) = host(5, &hub);
+    let session = spawn_with(host, PtySize::default(), || {
+        Ok(sh(
+            "printf '\\033]133;A\\007READY'; while read line; do echo \"GOT:$line\"; done",
+        ))
+    })
+    .unwrap();
+    let mut wait_for = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !String::from_utf8_lossy(&frontend.received).contains(text) {
+            assert!(Instant::now() < deadline, "no {text}");
+            frontend.poll_once(5, vec![Ack { id: 5, bytes: frontend.received.len() as u64 }]);
+        }
+    };
+    wait_for("READY");
+    session.arm_resume(ResumeLine {
+        line: "late".into(),
+        written: Arc::new(|| {}),
+    });
+    wait_for("GOT:late");
+    session.close_output();
+    let _ = session.killer.lock().unwrap().kill();
+}
+
+#[test]
 fn a_resume_line_that_never_reached_the_shell_keeps_its_session() {
     // The input queue can be full; the store must not forget a session
     // nobody resumed.
