@@ -49,6 +49,7 @@ vi.mock("@/core/commands", () => ({
     scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
     ptyShellName: vi.fn(async () => "sh"),
     ptyListShells: vi.fn(async () => []),
+    hostSetEnabled: vi.fn(async () => null),
     explorerOpen: vi.fn(async () => "root-id"),
   },
   setRenderedWorkspaceStamp: vi.fn(),

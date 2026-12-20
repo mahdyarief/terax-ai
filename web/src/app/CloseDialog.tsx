@@ -1,5 +1,8 @@
 import { canOptOutOfClosePrompt } from "@/app/close";
-import type { ClosePlan } from "@/core/commands";
+import { commands, type ClosePlan } from "@/core/commands";
+import { useTopic } from "@/core/state";
+
+import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { AlertDialog } from "@/ui/dialog";
@@ -14,7 +17,25 @@ type Props = {
   onCancel: () => void;
 };
 
-function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
+function appCloseMessage(plan: ClosePlan, hosted: boolean): string {
+  const dirty = plan.dirtyTabIds.length;
+  const unsaved =
+    dirty === 1
+      ? "1 file has unsaved changes"
+      : `${dirty} files have unsaved changes`;
+  const process = hosted
+    ? "A process is still running. It keeps running in the background after Terax quits."
+    : "A process is still running. Quitting will terminate it.";
+  if (dirty > 0 && plan.busyLeafIds.length > 0) {
+    return `${process} ${unsaved.charAt(0).toUpperCase()}${unsaved.slice(1)}; quitting will discard the changes.`;
+  }
+  if (dirty > 0) {
+    return `${unsaved.charAt(0).toUpperCase()}${unsaved.slice(1)}. Quitting will discard them.`;
+  }
+  return process;
+}
+
+function describe(plan: ClosePlan, tabs: readonly TabTitle[], hosted: boolean) {
   const dirty = plan.dirtyTabIds.length;
   const busy = plan.busyLeafIds.length;
   const target = plan.target.kind;
@@ -30,14 +51,7 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
     return {
       title: "Quit Terax?",
       action: "Quit Anyway",
-      message:
-        dirty && busy
-          ? `A process is still running and ${unsaved}. Quitting will terminate it and discard the changes.`
-          : dirty
-            ? `${unsaved}. Quitting will discard them.`
-            : busy
-              ? "A process is still running in a terminal. Quitting will terminate it."
-              : "This will close the Terax window.",
+      message: appCloseMessage(plan, hosted),
     };
   }
   if (target === "deletedPaths") {
@@ -108,17 +122,69 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[]) {
   };
 }
 
+async function persistOptOut(): Promise<void> {
+  try {
+    await commands.settingsUpdate({ confirmCloseRunningTerminal: false }, true);
+  } catch (e) {
+    console.error("close-confirmation opt-out failed", e);
+  }
+}
+
 export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
   const [optOut, setOptOut] = createSignal(false);
+  const [stopHosted, setStopHosted] = createSignal(false);
   const id = createUniqueId();
-  const description = () => describe(props.plan, props.tabs);
+  const stopId = createUniqueId();
+  const topic = useTopic("settings") as
+    | { value?: { terminalHost?: boolean } }
+    | undefined;
+  const terminalHost = () => topic?.value?.terminalHost ?? false;
+  const description = () => describe(props.plan, props.tabs, terminalHost());
   const eligible = () => canOptOutOfClosePrompt(props.plan);
+  const canStopHosted = () =>
+    !isRemoteRuntime() &&
+    terminalHost() &&
+    props.plan.target.kind === "window" &&
+    props.plan.busyLeafIds.length > 0;
+  // The pref write has to land before the window closes, or quitting drops it.
+  const confirm = async () => {
+    const optOutValue = eligible() && optOut();
+    const stop = canStopHosted() && stopHosted();
+    setOptOut(false);
+    setStopHosted(false);
+    if (optOutValue) await persistOptOut();
+    if (stop) {
+      const { hostStopAll } = await import("@/features/terminal/lib/host");
+      await hostStopAll().catch(() => 0);
+    }
+    await props.onConfirm(false);
+  };
+  const cancel = () => {
+    setOptOut(false);
+    setStopHosted(false);
+    props.onCancel();
+  };
   return (
     <AlertDialog
       title={description().title}
       description={description().message}
-      onDismiss={props.onCancel}
+      onDismiss={cancel}
     >
+      <Show when={canStopHosted()}>
+        <div class="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
+          <Checkbox
+            id={stopId}
+            checked={stopHosted()}
+            onCheckedChange={setStopHosted}
+          />
+          <Label
+            for={stopId}
+            class="font-normal text-[12px] text-muted-foreground"
+          >
+            Stop background terminals too
+          </Label>
+        </div>
+      </Show>
       <Show when={eligible()}>
         <div class="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
           <Checkbox id={id} checked={optOut()} onCheckedChange={setOptOut} />
@@ -131,15 +197,11 @@ export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
         <Button
           data-dialog-initial-focus
           variant="ghost"
-          onClick={() => props.onCancel()}
+          onClick={() => cancel()}
         >
           Cancel
         </Button>
-        <Button
-          onClick={() => void props.onConfirm(eligible() && optOut())}
-        >
-          {description().action}
-        </Button>
+        <Button onClick={() => void confirm()}>{description().action}</Button>
       </div>
     </AlertDialog>
   );

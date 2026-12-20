@@ -121,7 +121,7 @@ it.each([
     title: "Quit Terax?",
     dirty: [9],
     busy: [12],
-    message: "Quitting will terminate it and discard the changes",
+    message: "1 file has unsaved changes; quitting will discard the changes",
   },
   {
     target: {

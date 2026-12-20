@@ -351,6 +351,10 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::agent_command::agent_command_available,
         modules::ai::agent_review_decide,
         pty::pty_list_shells,
+        pty::hosted_client::host_status,
+        pty::hosted_client::host_set_enabled,
+        pty::hosted_client::host_stop_all,
+        pty::hosted_client::host_detached,
         remote::commands::remote_connect,
         remote::commands::remote_disconnect,
         remote::commands::remote_state,
@@ -754,6 +758,12 @@ pub fn run() {
             _app.state::<pty::PtyState>().discover_hosted_endpoints();
             // Shells open in the terminal host (found or started on first use).
             pty::hosted_client::remember(_app.handle());
+            // Apply the persisted preference before any shell opens, so a
+            // disabled setting never starts the host.
+            let terminal_host = _app
+                .state::<SettingsStore>()
+                .read_settings(|s| s.terminal_host);
+            pty::hosted_client::apply_setting(terminal_host);
             if serve_opts_for_setup.is_some() {
                 let app_h = _app.handle().clone();
                 tauri::async_runtime::spawn(async move {
