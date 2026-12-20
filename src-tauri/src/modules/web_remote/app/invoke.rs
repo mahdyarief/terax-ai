@@ -243,6 +243,15 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "settings_edit_endpoint",
 ];
 
+/// The one backend event a browser may follow: the state of the app's SSH
+/// connections, which `remote_state` already lets it read. Every other event
+/// may name folders of spaces this device was not given.
+fn is_browser_event(cmd: &str, body: &InvokeRequestBody) -> bool {
+    matches!(cmd, "plugin:event|listen" | "plugin:event|unlisten")
+        && matches!(body, InvokeRequestBody::Json(args)
+            if args.get("event").and_then(|e| e.as_str()) == Some(crate::modules::remote::commands::STATE_EVENT))
+}
+
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_CONTROL_BYTES: usize = 8 * 1024 * 1024;
@@ -673,6 +682,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
 
     if !super::scoped::SCOPED_COMMANDS.contains(&cmd.as_str())
         && !RELAY_ALLOWLIST.contains(&cmd.as_str())
+        && !is_browser_event(&cmd, &body)
     {
         return super::super::server::access_error_response(
             crate::modules::web_remote::access::AccessError::denied(
@@ -992,6 +1002,21 @@ mod tests {
         fn authorize_pty(&self, _s: &crate::modules::web_remote::access::AccessScope, _p: u32) -> Result<(), crate::modules::web_remote::access::AccessError> { Ok(()) }
         fn granted_space_roots(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> std::vec::Vec<std::path::PathBuf> { self.0.clone() }
         fn granted_ssh_space_roots(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> std::vec::Vec<(String, String)> { self.1.clone() }
+    }
+
+    #[test]
+    fn a_browser_follows_only_the_ssh_state_event() {
+        let ask = |cmd: &str, event: &str| {
+            is_browser_event(cmd, &InvokeRequestBody::Json(serde_json::json!({ "event": event })))
+        };
+        assert!(ask("plugin:event|listen", "remote://state"));
+        assert!(ask("plugin:event|unlisten", "remote://state"));
+        assert!(!ask("plugin:event|emit", "remote://state"));
+        assert!(!ask("plugin:event|listen", "fs:changed"));
+        assert!(!is_browser_event(
+            "plugin:event|listen",
+            &InvokeRequestBody::Json(serde_json::json!({}))
+        ));
     }
 
     #[test]

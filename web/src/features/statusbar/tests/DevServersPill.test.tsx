@@ -8,12 +8,12 @@ import { DevServersPill } from "../DevServersPill";
 describe("DevServersPill", () => {
   it("hides when no valid servers", () => {
     const { queryByLabelText } = render(() => <DevServersPill devServers={["not a url" as any]} />);
-    expect(queryByLabelText(/Dev servers/)).toBeNull();
+    expect(queryByLabelText(/server/i)).toBeNull();
   });
-  it("shows count of deduped valid URLs", () => {
+  it("shows the first port and how many more deduped servers there are", () => {
     const { getByLabelText } = render(() => (
       <DevServersPill devServers={["http://localhost:5173/", "http://localhost:5173/", "http://127.0.0.1:3000/"]} onOpenUrl={vi.fn()} />
     ));
-    expect(getByLabelText(/Dev servers \(2\)/)).toBeTruthy();
+    expect(getByLabelText("2 servers").textContent).toBe(":5173+1");
   });
 });

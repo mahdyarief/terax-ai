@@ -620,3 +620,36 @@ it("hands the page's spaces back before the monitor, unless tabs must stay", asy
   expect(navigate).toHaveBeenCalledWith("/monitor");
   dispose();
 });
+
+it("sends quick tab actions one at a time and waits while there is no version", async () => {
+  let version: number | null = 1;
+  const sent: Array<string | null> = [];
+  let open = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init: RequestInit) => {
+      expect(++open).toBe(1);
+      sent.push(new Headers(init.headers).get("X-Terax-Version"));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      open -= 1;
+      version = null;
+      setTimeout(() => (version = sent.length + 1), 30);
+      return new Response(JSON.stringify({ tabId: null }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+  const reportError = vi.fn();
+  const actions = createRemoteTabActions(
+    { nonce: () => "n1", snapshot: () => null, refresh: vi.fn() } as never,
+    { session: { id: "s1" }, documentNonce: "n1" } as never,
+    () => "space1",
+    () => [1],
+    reportError,
+    () => version,
+  );
+  await Promise.all([1, 2, 3].map((id) => actions.closeTab(id)));
+  expect(sent).toEqual(["1", "2", "3"]);
+  expect(reportError).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});

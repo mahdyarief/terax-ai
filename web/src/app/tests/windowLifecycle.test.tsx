@@ -157,11 +157,14 @@ it("guards the native close event and preserves normal native close after flushi
   expect(approved.preventDefault).not.toHaveBeenCalled();
 });
 
-it("presents a revised close plan when new hazards invalidate a confirmed plan", async () => {
+it.each([
+  ["StaleClosePlan"],
+  [{ code: "stale_revision", message: "Workspace changed.", version: 0 }],
+])("presents a revised close plan when new hazards invalidate a confirmed plan (%j)", async (refusal) => {
   vi.mocked(commands.workspaceClosePlan)
     .mockResolvedValueOnce({ ...closePlan, busyLeafIds: [14] })
     .mockResolvedValueOnce({ ...closePlan, busyLeafIds: [14, 17] });
-  vi.mocked(commands.workspaceClose).mockRejectedValueOnce("StaleClosePlan");
+  vi.mocked(commands.workspaceClose).mockRejectedValueOnce(refusal);
   const { close } = mount();
   await close.request({ kind: "window" });
   flush();

@@ -1,9 +1,9 @@
 // I-owned wrapper: generated bindings stay the wire source; mutating
 // workspace commands gain the rendered document's stamp here so existing
 // callers never issue a stale action under a newer global stamp. The
-// stamp comes from the published workspace view (`stamp` field). On a
-// revision conflict the caller must refetch and deliberately reapply —
-// this wrapper does not silently retry under a fresh stamp.
+// stamp comes from the published workspace view (`stamp` field). Any change on
+// the host advances it, so a refused action is sent again under the newer
+// stamp. A caller that passes its own `base` handles the conflict itself.
 export * from "@/core/bindings";
 import {
   commands as generated,
@@ -47,10 +47,20 @@ function requireStamp(): Stamp {
   const stamp = renderedStamp;
   if (!stamp) {
     throw new Error(
-      "workspace stamp is not available yet; refetch the workspace projection first",
+      "workspace stamp is not available yet",
     );
   }
   return stamp;
+}
+
+async function stamped<T>(
+  base: Stamp | undefined,
+  send: (base: Stamp) => Promise<T>,
+): Promise<T> {
+  if (base) return send(base);
+  // Loaded on first use: the settings window never sends these.
+  const { sendStamped } = await import("@/core/sendStamped");
+  return sendStamped(requireStamp, send);
 }
 
 export const commands = {
@@ -60,7 +70,9 @@ export const commands = {
     base?: Stamp,
     options?: Parameters<typeof generated.workspaceCommand>[2],
   ) {
-    return generated.workspaceCommand(command, base ?? requireStamp(), options);
+    return stamped(base, (base) =>
+      generated.workspaceCommand(command, base, options),
+    );
   },
   workspacePane(
     tabId: number,
@@ -68,7 +80,9 @@ export const commands = {
     base?: Stamp,
     options?: Parameters<typeof generated.workspacePane>[3],
   ) {
-    return generated.workspacePane(tabId, action, base ?? requireStamp(), options);
+    return stamped(base, (base) =>
+      generated.workspacePane(tabId, action, base, options),
+    );
   },
   workspaceSwitchEnvironment(
     spaceId: string,

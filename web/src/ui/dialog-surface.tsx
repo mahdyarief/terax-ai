@@ -171,11 +171,12 @@ export function DialogSurface(
           >
             <Title
               data-slot={`${slot}-title`}
-              class={
+              class={cn(
                 props.alert
                   ? "font-heading text-lg font-medium"
-                  : "font-heading text-base leading-none font-medium"
-              }
+                  : "font-heading text-base leading-none font-medium",
+                props.titleClass,
+              )}
             >
               {props.title}
             </Title>

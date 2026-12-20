@@ -513,7 +513,7 @@ impl SolidAccess {
         }
         let root = crate::modules::fs::to_canon(root);
         self.workspace_service()
-            .remote_create_space(&self.app, scope, name, &root, &label, stamp)
+            .remote_create_space(&self.app, scope, name, &root, WorkspaceEnv::Local, &label, stamp)
     }
 
     /// A page that shows no space would put new tabs where nothing shows them.
@@ -1233,12 +1233,12 @@ impl SolidAccess {
                     .and_then(|v| serde_json::from_value(v).ok())
                     .ok_or_else(|| {
                         AccessError::invalid_request(
-                            "remote space creation requires a local folder",
+                            "space creation requires a local or SSH folder",
                         )
                     })?;
-                if !matches!(env, WorkspaceEnv::Local) {
+                if matches!(env, WorkspaceEnv::Wsl { .. }) {
                     return Err(AccessError::invalid_request(
-                        "remote space creation requires a local folder",
+                        "space creation requires a local or SSH folder",
                     ));
                 }
                 // Permission to create a space is the same gate as browsing
@@ -1260,12 +1260,24 @@ impl SolidAccess {
                 }
                 // Store the verified canonical root, never the caller's alias:
                 // a symlink retargeted later must not re-canonicalize elsewhere.
-                let verified = std::fs::canonicalize(root)
-                    .ok()
-                    .filter(|path| path.is_dir())
-                    .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
-                let (space_id, grant_epoch) =
-                    self.create_space_at(scope, name, &verified, Some(&stamp))?;
+                let (space_id, grant_epoch) = if env.is_ssh() {
+                    // The server resolves it, and only while it is connected.
+                    let verified = self
+                        .app
+                        .state::<super::workspace::WorkspaceRegistry>()
+                        .authorize_in(&env, root)
+                        .map_err(|error| AccessError::invalid_request(&error.to_string()))?;
+                    let label = self.relay_label_of(scope)?;
+                    self.workspace_service().remote_create_space(
+                        &self.app, scope, name, &verified, env, &label, Some(&stamp),
+                    )?
+                } else {
+                    let verified = std::fs::canonicalize(root)
+                        .ok()
+                        .filter(|path| path.is_dir())
+                        .ok_or_else(|| AccessError::invalid_request("folder unavailable"))?;
+                    self.create_space_at(scope, name, &verified, Some(&stamp))?
+                };
                 // Shown right away: a second command from the page would carry
                 // the stamp from before this one.
                 let tokens = self.scoped_doc_tokens(scope)?;

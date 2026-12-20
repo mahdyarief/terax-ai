@@ -289,6 +289,7 @@ impl WorkspaceService {
         scope: &AccessScope,
         name: &str,
         root: &str,
+        env: WorkspaceEnv,
         label: &str,
         expected_stamp: Option<&Stamp>,
     ) -> Result<(String, u64), AccessError> {
@@ -311,7 +312,7 @@ impl WorkspaceService {
                     WorkspaceCommand::CreateSpace {
                         name,
                         root: Some(root.to_string()),
-                        env: WorkspaceEnv::Local,
+                        env,
                     },
                     now(),
                 )

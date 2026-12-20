@@ -1,11 +1,15 @@
 import { commands, type GitBranchEntry_Serialize, type ScmSummary_Serialize, type WorkspaceEnv } from "@/core/commands";
 import { notifyRepositoryChanged } from "@/core/gitChanges";
 import { Icon } from "@/ui/Icon";
-import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
+import { CommandInput, commandHeadingClass } from "@/ui/command";
+import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
+import { Spinner } from "@/ui/spinner";
 import { gitBranchTitle, gitBranchView, newBranchName, switchableBranches } from "./lib/gitBranch";
 import { Add01Icon, ArrowDown01Icon, ArrowUp01Icon, GitBranchIcon, SourceCodeIcon } from "@hugeicons/core-free-icons";
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+
+const row = "gap-2 rounded-3xl text-xs focus:bg-muted focus:text-foreground";
 
 /**
  * The repository's branch in the status bar. Clicking it switches to another
@@ -96,7 +100,7 @@ export function GitBranchPill(props: {
           }
         >
         <DropdownMenu
-          class="w-64" side="top"
+          class="w-72 rounded-2xl p-1" side="top"
           align="start"
           onOpen={openBranches}
           trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
@@ -115,55 +119,61 @@ export function GitBranchPill(props: {
         >
           {() => (
             <>
-              <MenuLabel>Branch</MenuLabel>
-              <div class="px-2 pb-1 text-[11px] text-muted-foreground" title={v().repoRoot ?? undefined}>{v().repoRoot ?? ""}</div>
-              <input
-                aria-label="Filter branches" placeholder="Switch branch, or name a new one"
-                value={filter()} onInput={(e) => setFilter(e.currentTarget.value)}
-                class="mx-2 mb-1 w-[calc(100%-1rem)] rounded border border-border bg-transparent px-2 py-1 text-xs"
+              <CommandInput
+                aria-label="Filter branches"
+                placeholder="Switch branch, or name a new one"
+                value={filter()}
+                onInput={(e) => setFilter(e.currentTarget.value)}
               />
-              <Show when={branchError()}>{(e) => <div class="px-3 py-2 text-[11px] text-destructive">{e()}</div>}</Show>
-              <Show when={!branches() && !branchError()}>
-                <div class="flex justify-center py-4">
-                  <span class="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
-                </div>
-              </Show>
-              <Show when={branches() && shown().length === 0 && !branchError()}>
-                <div class="px-3 py-2 text-[11px] text-muted-foreground">No branch matches.</div>
-              </Show>
-              <Show when={branches()}>
-                <fieldset aria-label="Local branches">
-                  {shown().map((entry) => (
-                    <MenuItem
-                      kind="radio" checked={entry.isHead} disabled={entry.isHead}
-                      class="cursor-pointer gap-2 text-[12px]"
-                      onSelect={() => {
-                        checkout(entry.name);
-                      }}
-                    >
-                      <Icon icon={GitBranchIcon} size={13} />
-                      <span class="min-w-0 flex-1 truncate">{entry.name}</span>
-                    </MenuItem>
-                  ))}
-                </fieldset>
-                <Show when={createName()}>
-                  {(name) => (
-                    <>
-                      <MenuSeparator />
-                      <MenuItem class="cursor-pointer gap-2 text-[12px]" onSelect={() => checkout(name())}>
-                        <Icon icon={Add01Icon} size={13} />
-                        <span class="truncate">Create branch <strong>{name()}</strong> from HEAD</span>
-                      </MenuItem>
-                    </>
-                  )}
+              <div class="no-scrollbar max-h-72 overflow-x-hidden overflow-y-auto">
+                <Show when={branchError()}>{(e) => <div class="px-3 py-2 text-xs text-destructive">{e()}</div>}</Show>
+                <Show when={!branches() && !branchError()}>
+                  <div class="flex justify-center py-4">
+                    <Spinner />
+                  </div>
                 </Show>
-                <MenuLabel>Branches</MenuLabel>
-              </Show>
-              <MenuSeparator />
-              <MenuItem class="cursor-pointer gap-2 text-[12px]" onSelect={() => { props.onOpenSourceControl?.(); }}>
-                <Icon icon={SourceCodeIcon} size={13} />
-                Open Source Control
-              </MenuItem>
+                <Show when={branches()}>
+                  <Show when={createName()}>
+                    {(name) => (
+                      <div class="p-1.5">
+                        <MenuItem class={row} onSelect={() => checkout(name())}>
+                          <Icon icon={Add01Icon} />
+                          <span class="truncate">Create branch <strong>{name()}</strong> from HEAD</span>
+                        </MenuItem>
+                      </div>
+                    )}
+                  </Show>
+                  <Show
+                    when={shown().length}
+                    fallback={
+                      <Show when={!createName()}>
+                        <div class="py-6 text-center text-sm">No branch matches.</div>
+                      </Show>
+                    }
+                  >
+                    <fieldset aria-label="Branches" class="p-1.5">
+                      <div class={commandHeadingClass}>Branches</div>
+                      {shown().map((entry) => (
+                        <MenuItem
+                          kind="radio" checked={entry.isHead} disabled={entry.isHead}
+                          class={row}
+                          onSelect={() => checkout(entry.name)}
+                        >
+                          <Icon icon={GitBranchIcon} />
+                          <span class="truncate">{entry.name}</span>
+                        </MenuItem>
+                      ))}
+                    </fieldset>
+                  </Show>
+                </Show>
+                <div class="my-1.5 h-px bg-border/50" />
+                <div class="p-1.5">
+                  <MenuItem class={row} onSelect={() => props.onOpenSourceControl?.()}>
+                    <Icon icon={SourceCodeIcon} />
+                    Open Source Control
+                  </MenuItem>
+                </div>
+              </div>
             </>
           )}
         </DropdownMenu>

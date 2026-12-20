@@ -47,7 +47,9 @@ export function useCredentials(accounts: () => string) {
       } finally {
         if (active) setReady(true);
       }
-    });
+      // No report: over plain HTTP the host never answers a browser about
+      // stored keys, and the cards then just show none.
+    }, null);
     return () => {
       active = false;
     };

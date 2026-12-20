@@ -1,4 +1,4 @@
-import { MenuItem } from "@/ui/menu-items";
+import { MenuItem, statusMenuClass } from "@/ui/menu-items";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { type Segment, segmentsFromCwd } from "@/features/statusbar/pathUtils";
@@ -53,7 +53,7 @@ export function CwdBreadcrumb(props: {
       }
     >
       <Breadcrumb>
-        <BreadcrumbList class="gap-1 text-xs sm:gap-1.5">
+        <BreadcrumbList class="gap-1 text-[11px] sm:gap-1.5">
           <Show when={parents()[0]}>
             {(first) => (
               <BreadcrumbSegment segment={first()} onCd={props.onCd} />
@@ -64,7 +64,7 @@ export function CwdBreadcrumb(props: {
               <DropdownMenu
                 label="Hidden folders"
                 side="top"
-                class="[--menu-content-min-width:11rem]"
+                class={`[--menu-content-min-width:11rem] ${statusMenuClass}`}
                 trigger={(trigger) => (
                   <button
                     type="button"
@@ -166,7 +166,7 @@ function BreadcrumbSegment(props: {
         >
           <Badge
             variant="outline"
-            class="gap-1 text-muted-foreground hover:text-foreground"
+            class="gap-1 text-[11px] text-muted-foreground hover:text-foreground"
           >
             <SegmentLabel segment={props.segment} />
           </Badge>
@@ -187,7 +187,7 @@ function CurrentDirectory(props: {
     <DropdownMenu
       label="Subfolders"
       side="top"
-      class="[--menu-content-max-height:18rem]"
+      class={statusMenuClass}
       trigger={(trigger) => (
         <button
           type="button"
@@ -265,7 +265,7 @@ function DirectoryEntries(props: {
     <Show
       when={names().length}
       fallback={
-        <div role="status" class="px-2 py-1.5 text-xs text-muted-foreground">
+        <div role="status" class="px-2 py-1.5 text-[11px] text-muted-foreground">
           {message()}
         </div>
       }

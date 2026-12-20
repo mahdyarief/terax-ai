@@ -105,11 +105,17 @@ async function postChecked(
 }
 
 const inputQueues = new Map<number, Promise<void>>();
+/** Input per terminal that has not left yet, behind a request in flight. */
+const waitingInput = new Map<
+  number,
+  { identity: string; chunks: Uint8Array[]; sent: Promise<void> }
+>();
 
 /**
  * Types raw bytes into a terminal, after any earlier input to it has landed.
+ * Keys typed while a request is in flight leave together in the next one, so
+ * fast typing does not wait a round trip per key.
  * A paste larger than 64 KiB is split so no single request is refused.
- * FIFO per PTY; interactive (single small) writes chain behind pastes.
  */
 export function sendInput(
   ptyId: number,
@@ -117,17 +123,32 @@ export function sendInput(
   documentNonce = "",
   session?: string,
 ): Promise<void> {
+  const identity = `${documentNonce}\n${session ?? ""}`;
+  const waiting = waitingInput.get(ptyId);
+  if (waiting?.identity === identity) {
+    waiting.chunks.push(bytes);
+    return waiting.sent;
+  }
+  const chunks = [bytes];
   const send = async () => {
+    if (waitingInput.get(ptyId)?.chunks === chunks) waitingInput.delete(ptyId);
+    const body = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let end = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, end);
+      end += chunk.length;
+    }
     const limit = 64 * 1024;
-    for (let at = 0; at < bytes.length; at += limit) {
+    for (let at = 0; at < body.length; at += limit) {
       await postChecked(
         `/api/pty/${ptyId}/input`,
-        bytes.slice(at, Math.min(at + limit, bytes.length)) as BodyInit,
+        body.slice(at, at + limit),
         identityHeaders(documentNonce, session),
       );
     }
   };
   const sent = (inputQueues.get(ptyId) ?? Promise.resolve()).then(send, send);
+  waitingInput.set(ptyId, { identity, chunks, sent });
   const settled = sent.catch(() => undefined);
   inputQueues.set(ptyId, settled);
   void settled.then(() => {

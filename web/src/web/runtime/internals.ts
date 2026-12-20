@@ -230,7 +230,11 @@ export function createTauriInternals(options: {
     if (LOCAL_NOOP_COMMANDS.has(cmd)) {
       return null;
     }
-    if (cmd === "plugin:event|listen" || cmd === "plugin:event|unlisten") {
+    // The server refuses a browser every backend event but the SSH state.
+    if (
+      (cmd === "plugin:event|listen" || cmd === "plugin:event|unlisten") &&
+      (args as { event?: unknown } | undefined)?.event !== "remote://state"
+    ) {
       return null;
     }
     if (cmd === "plugin:opener|open_url") {

@@ -130,7 +130,12 @@ export function createCloseController(
         else await planAndMaybeClose(target, false);
       } catch (error) {
         if (disposed) return;
-        if (error !== "StaleClosePlan") throw error;
+        // The browser's host answers with a code instead.
+        if (
+          error !== "StaleClosePlan" &&
+          (error as { code?: unknown } | null)?.code !== "stale_revision"
+        )
+          throw error;
         await planAndMaybeClose(target, !!plan);
       }
     } catch (error) {

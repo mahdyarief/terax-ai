@@ -2,7 +2,8 @@ import type { JSX } from "@solidjs/web";
 import { type Element, Loading, lazy } from "solid-js";
 
 export type DialogProps = {
-  title: string;
+  title: Element;
+  titleClass?: string;
   onDismiss: () => void;
   children?: Element;
   description?: Element;

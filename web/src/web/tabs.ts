@@ -119,6 +119,8 @@ const MAX_EXPIRED_REOPENS = 2;
 /** Bounded stale-revision recovery: 1 initial attempt + this many retries. */
 export const MAX_STALE_RETRIES = 3;
 const STALE_RETRY_WAIT_MS = 3000;
+/** The stream normally delivers the newer version on its own this fast. */
+const STALE_PUSH_WAIT_MS = 1000;
 
 /**
  * The registry's whole snapshot over SSE, as Solid signals.
@@ -333,6 +335,9 @@ export function createRemoteTabActions(
 ) {
   const [pending, setPending] = createSignal<number | null>(null);
   const pendingMode = { current: null as "terminal" | "blocks" | null };
+  // One at a time: each action moves the version, so quick repeats would
+  // refuse one another.
+  let last: Promise<unknown> = Promise.resolve();
   createEffect(
     () => [pending(), tabIds(), tabs.snapshot()] as const,
     ([id, ids]) => {
@@ -360,9 +365,12 @@ export function createRemoteTabActions(
   );
   // Wait until a refreshed snapshot delivers a version newer than the one
   // that just went stale, so the retry carries the latest stamp.
-  function waitFreshVersion(stale: number | null): Promise<number | null> {
+  function waitFreshVersion(
+    stale: number | null,
+    wait = STALE_RETRY_WAIT_MS,
+  ): Promise<number | null> {
     return new Promise((resolve) => {
-      const deadline = Date.now() + STALE_RETRY_WAIT_MS;
+      const deadline = Date.now() + wait;
       const poll = () => {
         const current = version();
         if (current !== null && current !== stale) return resolve(current);
@@ -387,9 +395,10 @@ export function createRemoteTabActions(
     const body = { ...payload, spaceId: id };
     const mode =
       payload.action === "new" && payload.mode === "blocks" ? "blocks" : "terminal";
-    // Always stamp with the latest delivered snapshot version at dispatch.
-    let base = version();
     const run = async (): Promise<number | null> => {
+      // Always stamp with the latest delivered snapshot version at dispatch;
+      // there is none while the stream reconnects.
+      let base = version() ?? (await waitFreshVersion(null));
       try {
         const tabId = await requestTabAction(body, base, tabs.nonce(), context.session.id);
         if (tabId !== null && select) markPending(tabId, mode);
@@ -401,8 +410,13 @@ export function createRemoteTabActions(
         // up to MAX_STALE_RETRIES times, each with a strictly newer version.
         for (let attempt = 0; attempt < MAX_STALE_RETRIES; attempt += 1) {
           if (!isConflictError(current)) break;
-          tabs.refresh();
-          const fresh = await waitFreshVersion(base);
+          let fresh = await waitFreshVersion(base, STALE_PUSH_WAIT_MS);
+          if (fresh === null || fresh === base) {
+            // Reopening drops the snapshot, and the host refuses this page
+            // until the new stream is bound: only when nothing was pushed.
+            tabs.refresh();
+            fresh = await waitFreshVersion(base);
+          }
           if (fresh === null || fresh === base) break;
           base = fresh;
           try {
@@ -428,7 +442,9 @@ export function createRemoteTabActions(
         return null;
       }
     };
-    return run();
+    const result = last.then(run);
+    last = result.catch(() => {});
+    return result;
   }
   // Wait for the next workspace revision, so a stale command retries against
   // a stamp the host has already published.
@@ -450,34 +466,37 @@ export function createRemoteTabActions(
       poll();
     });
   }
-  function workspaceAction(
-    command: WorkspaceCommand_Deserialize,
-    attempt = 0,
-  ): void {
-    const base = stamp();
-    if (!base) {
-      reportError(new Error("workspace stamp is not available yet"));
-      return;
-    }
-    void commands
-      .workspaceCommand(command, base)
-      .catch(async (error: unknown) => {
-        // Bounded multi-revision recovery: new terminal tabs publish two
-        // successive revs (open_tab, then PTY attach), so a single retry
-        // still races. Retry up to MAX_STALE_RETRIES times (4 attempts max),
-        // each waiting for a strictly newer rendered stamp.
-        if (attempt < MAX_STALE_RETRIES && isStaleRevisionError(error)) {
-          const fresh = await waitFreshStamp(base);
+  function workspaceAction(command: WorkspaceCommand_Deserialize): void {
+    last = last.then(async () => {
+      let base = stamp();
+      if (!base) {
+        reportError(new Error("workspace stamp is not available yet"));
+        return;
+      }
+      // Bounded multi-revision recovery: new terminal tabs publish two
+      // successive revs (open_tab, then PTY attach), so a single retry
+      // still races. Retry up to MAX_STALE_RETRIES times (4 attempts max),
+      // each waiting for a strictly newer rendered stamp.
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await commands.workspaceCommand(command, base);
+          return;
+        } catch (error) {
+          const fresh: Stamp | null =
+            attempt < MAX_STALE_RETRIES && isStaleRevisionError(error)
+              ? await waitFreshStamp(base)
+              : null;
           if (
-            fresh &&
-            (fresh.rev !== base.rev || fresh.bootId !== base.bootId)
+            !fresh ||
+            (fresh.rev === base.rev && fresh.bootId === base.bootId)
           ) {
-            workspaceAction(command, attempt + 1);
+            reportError(error);
             return;
           }
+          base = fresh;
         }
-        reportError(error);
-      });
+      }
+    });
   }
   // The monitor lists the host's main window: this page's spaces go back
   // there first, and their shells keep running.

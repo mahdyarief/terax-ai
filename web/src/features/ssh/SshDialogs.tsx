@@ -1,6 +1,8 @@
 import { commands } from "@/core/commands";
 import { cn } from "@/core/utils";
 import { Button } from "@/ui/button";
+import { CommandInput, commandHeadingClass, commandItemClass } from "@/ui/command";
+import { CopyButton } from "@/ui/copy-button";
 import { Dialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
@@ -11,7 +13,7 @@ import {
   Folder01Icon,
   ServerStack03Icon,
 } from "@hugeicons/core-free-icons";
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   answerAskpass,
   type AskpassQuestion,
@@ -34,6 +36,7 @@ import {
   sshLogHost,
   sshPickerOpen,
   sshRecents,
+  startSshState,
 } from "./connections";
 
 const GROUPS: { source: PickerEntry["source"]; heading: string }[] = [
@@ -44,6 +47,7 @@ const GROUPS: { source: PickerEntry["source"]; heading: string }[] = [
 
 /** Every SSH dialog the app can show; each renders only while it is open. */
 export function SshDialogs() {
+  startSshState();
   return (
     <>
       <Show when={sshPickerOpen()}>
@@ -84,9 +88,16 @@ function ConnectSshDialog() {
     openSshFolderPicker(host);
   };
   return (
-    <Dialog title="Connect to SSH Host" hideHeader onDismiss={close} class="p-0">
-      <div class="flex flex-col">
-        <Input
+    <Dialog
+      title="Connect to SSH Host"
+      description="Pick a host from ~/.ssh/config or type user@host"
+      hideHeader
+      showCloseButton={false}
+      onDismiss={close}
+      class="top-1/3 translate-y-0 overflow-hidden p-0"
+    >
+      <div class="flex flex-col overflow-hidden rounded-4xl p-1">
+        <CommandInput
           autofocus
           value={query()}
           onInput={(e) => {
@@ -109,13 +120,15 @@ function ConnectSshDialog() {
           }}
           placeholder="Host from ~/.ssh/config, or user@host"
           aria-label="SSH host"
-          class="m-2 w-auto"
         />
-        <div class="max-h-80 overflow-y-auto px-2 pb-2" role="listbox">
+        <div
+          class="no-scrollbar max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto"
+          role="listbox"
+        >
           <Show
             when={entries().length}
             fallback={
-              <div class="px-3 py-6 text-center text-sm text-muted-foreground">
+              <div class="py-6 text-center text-sm">
                 No hosts in ~/.ssh/config. Type user@host to connect.
               </div>
             }
@@ -123,30 +136,36 @@ function ConnectSshDialog() {
             <For each={GROUPS}>
               {(group) => (
                 <Show when={entries().some((e) => e.source === group.source)}>
-                  <div class="px-3 pt-2 pb-1 text-xs text-muted-foreground">
-                    {group.heading}
+                  <div class="overflow-hidden p-1.5">
+                    <div class={commandHeadingClass}>{group.heading}</div>
+                    <For each={entries().filter((e) => e.source === group.source)}>
+                      {(entry) => (
+                        <button
+                          type="button"
+                          role="option"
+                          tabindex={-1}
+                          aria-selected={entries()[active()] === entry ? "true" : "false"}
+                          ref={(el) =>
+                            createEffect(
+                              () => entries()[active()] === entry,
+                              (selected) => {
+                                if (selected) el.scrollIntoView?.({ block: "nearest" });
+                              },
+                            )
+                          }
+                          onPointerMove={() => setActive(entries().indexOf(entry))}
+                          onClick={() => pick(entry.host)}
+                          class={cn(commandItemClass, "aria-selected:bg-muted")}
+                        >
+                          <Icon
+                            icon={group.source === "recent" ? Clock01Icon : ServerStack03Icon}
+                            strokeWidth={1.75}
+                          />
+                          <span class="truncate">{entry.host}</span>
+                        </button>
+                      )}
+                    </For>
                   </div>
-                  <For each={entries().filter((e) => e.source === group.source)}>
-                    {(entry) => (
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={entries()[active()] === entry ? "true" : "false"}
-                        onClick={() => pick(entry.host)}
-                        class={cn(
-                          "flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-accent",
-                          entries()[active()] === entry && "bg-accent",
-                        )}
-                      >
-                        <Icon
-                          icon={group.source === "recent" ? Clock01Icon : ServerStack03Icon}
-                          size={14}
-                          strokeWidth={1.75}
-                        />
-                        <span class="truncate">{entry.host}</span>
-                      </button>
-                    )}
-                  </For>
                 </Show>
               )}
             </For>
@@ -223,6 +242,7 @@ function FolderPicker(props: { host: string }) {
       title={`Open Folder on ${host}`}
       description="Pick a folder on the server. It opens as a new space."
       onDismiss={close}
+      class="sm:max-w-lg"
     >
       <form
         class="flex gap-2"
@@ -280,7 +300,7 @@ function FolderPicker(props: { host: string }) {
           </div>
         );
       })()}
-      <div class="flex justify-end gap-2">
+      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button variant="outline" onClick={close}>
           Cancel
         </Button>
@@ -320,23 +340,18 @@ function LogDialog(props: { host: string }) {
     <Dialog
       title={`SSH log: ${props.host}`}
       description="The last 500 lines from ssh and the connection. Answers to prompts are never logged."
-      wide
+      class="sm:max-w-2xl"
       onDismiss={() => showSshLog(null)}
     >
       <pre class="max-h-[50vh] select-text overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed">
         {text()}
       </pre>
-      <div class="flex justify-end gap-2">
-        <Button
-          variant="outline"
-          onClick={() =>
-            void navigator.clipboard
-              ?.writeText(error() ?? `SSH log: ${props.host}\n${(lines() ?? []).join("\n")}`)
-              .catch(() => {})
-          }
-        >
-          Copy log
-        </Button>
+      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <CopyButton
+          label="Copy log"
+          size="default"
+          text={error() ?? `SSH log: ${props.host}\n${(lines() ?? []).join("\n")}`}
+        />
         <Button variant="outline" onClick={refresh}>
           Refresh
         </Button>
@@ -366,11 +381,17 @@ function AskpassDialog(props: { question: AskpassQuestion }) {
         ? `Trust the host key of ${host}?`
         : `SSH: ${host}`;
   return (
-    <Dialog title={title} onDismiss={cancel}>
-      {/* OpenSSH's own text, verbatim: fingerprints must be exact. */}
-      <pre class="select-text whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">
-        {prompt.trim()}
-      </pre>
+    <Dialog
+      title={title}
+      // OpenSSH's own text, verbatim: fingerprints must be exact.
+      description={
+        <span class="block select-text whitespace-pre-wrap break-words font-mono text-xs">
+          {prompt.trim()}
+        </span>
+      }
+      class="sm:max-w-lg"
+      onDismiss={cancel}
+    >
       <Show when={kind === "changed_host_key"}>
         <div class="text-xs text-destructive">
           This can mean someone is intercepting the connection. Terax will not
@@ -395,7 +416,7 @@ function AskpassDialog(props: { question: AskpassQuestion }) {
           }}
         />
       </Show>
-      <div class="flex justify-end gap-2">
+      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         {kind === "secret" ? (
           <>
             <Button variant="ghost" onClick={cancel}>
@@ -404,7 +425,7 @@ function AskpassDialog(props: { question: AskpassQuestion }) {
             <Button onClick={() => reply(secret())}>Continue</Button>
           </>
         ) : kind === "changed_host_key" ? (
-          <Button variant="ghost" onClick={cancel}>
+          <Button variant="ghost" onClick={cancel} autofocus>
             Close
           </Button>
         ) : kind === "confirm" ? (
@@ -412,15 +433,15 @@ function AskpassDialog(props: { question: AskpassQuestion }) {
             <Button variant="ghost" onClick={() => reply("", false)}>
               Deny
             </Button>
-            <Button onClick={() => reply("", true)}>Allow</Button>
+            <Button onClick={() => reply("", true)} autofocus>Allow</Button>
           </>
         ) : kind === "notice" ? (
-          <Button variant="ghost" onClick={() => reply("")}>
+          <Button variant="ghost" onClick={() => reply("")} autofocus>
             OK
           </Button>
         ) : (
           <>
-            <Button variant="ghost" onClick={() => reply("no")}>
+            <Button variant="ghost" onClick={() => reply("no")} autofocus>
               {hostKey ? "Cancel" : "No"}
             </Button>
             <Button onClick={() => reply("yes")}>{hostKey ? "Trust and connect" : "Yes"}</Button>

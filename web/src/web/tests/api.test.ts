@@ -96,6 +96,22 @@ describe("input FIFO and resize", () => {
     expect((first[1].body as Uint8Array).length).toBe(64 * 1024);
     expect((first[1].headers as Record<string, string>)["X-Terax-Document"]).toBe("doc1");
   });
+  it("sends keys typed during a request together, in order", async () => {
+    const bodies: string[] = [];
+    let release = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(new TextDecoder().decode(init.body as Uint8Array));
+      if (bodies.length === 1) await new Promise<void>((r) => (release = r));
+      return { ok: true, status: 200 } as Response;
+    }));
+    const type = (text: string) => sendInput(8, new TextEncoder().encode(text), "doc1");
+    const first = type("a");
+    await vi.waitFor(() => expect(bodies).toEqual(["a"]));
+    const rest = [type("b"), type("c"), type("d")];
+    release();
+    await Promise.all([first, ...rest]);
+    expect(bodies).toEqual(["a", "bcd"]);
+  });
   it("resize carries document header", async () => {
     const fn = mockFetch(200);
     await sendResize(7, { cols: 80, rows: 24 }, "doc2");

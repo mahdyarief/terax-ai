@@ -33,6 +33,11 @@ type MenuItemProps = {
 const itemStyle =
   "group/menu-item relative flex w-full cursor-default items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-sm font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-9.5 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive";
 
+/** Menus opened from the status bar: rows, labels and icons the size of its
+ * own text, in a list that scrolls. Goes on the menu and on each submenu. */
+export const statusMenuClass =
+  "terax-visible-scrollbar [--menu-content-max-height:20rem] [&_[data-slot^=menu-]]:gap-1.5 [&_[data-slot^=menu-]]:text-[11px] [&_svg]:size-3";
+
 export function MenuItem(props: MenuItemProps) {
   const scope = useContext(MenuScope);
   return (
@@ -108,6 +113,7 @@ export function MenuSeparator(props: { class?: string }) {
 
 function MenuSubmenu(props: {
   label: string;
+  content?: () => Element;
   children: Element;
   icon?: ComponentProps<typeof Icon>["icon"];
   shortcut?: string;
@@ -191,7 +197,9 @@ function MenuSubmenu(props: {
       <Show when={props.icon}>
         {(icon) => <Icon icon={icon()} strokeWidth={1.75} />}
       </Show>
-      <span class="min-w-0 flex-1 truncate text-left">{props.label}</span>
+      <span class="min-w-0 flex-1 truncate text-left">
+        {props.content?.() ?? props.label}
+      </span>
       <Show when={props.shortcut}>
         <span
           aria-hidden="true"
@@ -211,6 +219,8 @@ function MenuSubmenu(props: {
 
 export type MenuAction = {
   label: string;
+  /** Shown in place of `label` on an item with a submenu. */
+  content?: () => Element;
   title?: string;
   id?: string;
   detail?: string;
@@ -292,6 +302,7 @@ export function MenuActions(props: {
           <Match when={action().submenu}>
             <MenuSubmenu
               label={action().label}
+              content={action().content}
               icon={action().icon}
               shortcut={action().shortcut}
               disabled={action().disabled}

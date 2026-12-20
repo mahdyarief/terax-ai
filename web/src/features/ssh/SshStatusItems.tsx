@@ -1,6 +1,6 @@
 import { cn } from "@/core/utils";
 import { Icon } from "@/ui/Icon";
-import { type MenuAction, MenuActions } from "@/ui/menu-items";
+import { type MenuAction, MenuActions, statusMenuClass } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { toast } from "@/ui/toast";
 import { ServerStack03Icon } from "@hugeicons/core-free-icons";
@@ -63,10 +63,13 @@ export function SshStatusItems() {
           return {
             id: `host:${host}`,
             label: `SSH: ${host} · ${shown.label}`,
+            content: () => <SshStatusLabel host={host} state={state} />,
+            submenuClass: `[--menu-content-min-width:12rem] max-w-80 ${statusMenuClass}`,
             submenu: [
               {
                 label: shown.detail ? `${host}: ${shown.detail}` : host,
                 kind: "label",
+                class: "select-text text-[11px] font-normal",
               },
               { label: "sep-1", kind: "separator" },
               {
@@ -90,7 +93,7 @@ export function SshStatusItems() {
       label="SSH connections"
       side="top"
       align="start"
-      class="[--menu-content-min-width:14rem]"
+      class={`max-w-80 [--menu-content-min-width:14rem] ${statusMenuClass}`}
       trigger={(trigger) => (
         <button
           type="button"

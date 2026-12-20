@@ -356,7 +356,8 @@ function AgentEditorDialog(props: {
 
   return (
     <Dialog
-      class="sm:max-w-lg"
+      class="max-w-lg"
+      titleClass="text-[14px]"
       onDismiss={props.onClose}
       title={isNew() ? "New agent" : "Edit agent"}
     >
@@ -461,7 +462,8 @@ function SnippetEditorDialog(props: {
 
   return (
     <Dialog
-      class="sm:max-w-lg"
+      class="max-w-lg"
+      titleClass="text-[14px]"
       onDismiss={props.onClose}
       title={
         props.existing.some((s) => s.id === draft().id)

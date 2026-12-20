@@ -176,6 +176,7 @@ type FolderHandler = (host: string, path: string) => Promise<void>;
 
 const store = createRoot(() => {
   const [hosts, setHosts] = createSignal<Record<string, RemoteState>>({});
+  const [readyEpochs, setReadyEpochs] = createSignal<Record<string, number>>({});
   const [recents, setRecents] = createSignal<string[]>(loadRecents());
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [logHost, setLogHost] = createSignal<string | null>(null);
@@ -183,6 +184,8 @@ const store = createRoot(() => {
   return {
     hosts,
     setHosts,
+    readyEpochs,
+    setReadyEpochs,
     recents,
     setRecents,
     pickerOpen,
@@ -195,6 +198,8 @@ const store = createRoot(() => {
 });
 
 export const sshHosts = store.hosts;
+/** Times each host became ready: a new connection, so views reload. */
+export const sshReadyEpochs = store.readyEpochs;
 export const sshRecents = store.recents;
 export const sshPickerOpen = store.pickerOpen;
 export const sshLogHost = store.logHost;
@@ -212,10 +217,16 @@ export function setSshFolderHandler(handler: FolderHandler | null) {
 }
 export const sshFolderHandler = () => folderHandler;
 
-const waiters = new Set<() => void>();
-function apply({ host, state }: RemoteSnapshot) {
+// Signals read their old value until Solid flushes, so waiters get the state.
+const waiters = new Set<(snapshot: RemoteSnapshot) => void>();
+const lastState = new Map<string, RemoteState["state"]>();
+export function applySnapshot(snapshot: RemoteSnapshot) {
+  const { host, state } = snapshot;
+  if (state.state === "ready" && lastState.get(host) !== "ready")
+    store.setReadyEpochs((all) => ({ ...all, [host]: (all[host] ?? 0) + 1 }));
+  lastState.set(host, state.state);
   store.setHosts((all) => ({ ...all, [host]: state }));
-  for (const wake of [...waiters]) wake();
+  for (const wake of [...waiters]) wake(snapshot);
 }
 
 let started = false;
@@ -225,7 +236,7 @@ export function startSshState(): void {
   started = true;
   void listen(STATE_EVENT, (event) => {
     const snapshot = parseSnapshot(event.payload);
-    if (snapshot) apply(snapshot);
+    if (snapshot) applySnapshot(snapshot);
   }).catch(() => {
     started = false;
   });
@@ -234,7 +245,7 @@ export function startSshState(): void {
     .then((all) => {
       for (const raw of all) {
         const snapshot = parseSnapshot(raw);
-        if (snapshot) apply(snapshot);
+        if (snapshot) applySnapshot(snapshot);
       }
     })
     .catch(() => {});
@@ -260,15 +271,12 @@ const ATTEMPTING = new Set(["connecting", "installing", "handshaking"]);
 /** Resolves once `host` is ready, connecting it if needed. Rejects with
  * ssh's reason if that attempt fails. */
 export function ensureConnected(host: string): Promise<void> {
-  if (store.hosts()[host]?.state === "ready") return Promise.resolve();
+  if (lastState.get(host) === "ready") return Promise.resolve();
   return new Promise((resolve, reject) => {
     // A `failed` left from an earlier attempt is not this one's outcome.
     let attempted = false;
-    let last = store.hosts()[host];
-    const wake = () => {
-      const state = store.hosts()[host];
-      if (!state || state === last) return;
-      last = state;
+    const wake = ({ host: changed, state }: RemoteSnapshot) => {
+      if (changed !== host) return;
       if (state.state === "ready") {
         waiters.delete(wake);
         resolve();

@@ -2,8 +2,10 @@ import { commands, type WorkspaceEnv } from "@/core/commands";
 import { openPinnedEditor } from "@/features/panes";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
+import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
-import { createSignal } from "solid-js";
+import { File02Icon } from "@hugeicons/core-free-icons";
+import { createSignal, Show } from "solid-js";
 
 export function NewFileDialog(props: {
   root: string | null;
@@ -15,6 +17,11 @@ export function NewFileDialog(props: {
   let submitting = false;
   let created: { path: string; spaceId: string } | undefined;
   const [error, setError] = createSignal("");
+  const [typed, setTyped] = createSignal("untitled.txt");
+  const target = (root: string, name: string) =>
+    /^(?:[\\/]|[a-z]:[\\/])/i.test(name)
+      ? name
+      : `${root.replace(/[\\/]+$/, "")}/${name}`;
   async function create(event: SubmitEvent) {
     event.preventDefault();
     if (submitting) return;
@@ -29,9 +36,7 @@ export function NewFileDialog(props: {
       );
       return;
     }
-    const path = /^(?:[\\/]|[a-z]:[\\/])/i.test(name)
-      ? name
-      : `${props.root.replace(/[\\/]+$/, "")}/${name}`;
+    const path = target(props.root, name);
     const { spaceId, root, env } = props;
     submitting = true;
     try {
@@ -49,28 +54,45 @@ export function NewFileDialog(props: {
   }
   return (
     <Dialog
-      title="New file"
+      title={
+        <>
+          <Icon icon={File02Icon} size={16} strokeWidth={1.75} />
+          New file
+        </>
+      }
+      titleClass="flex gap-1.75"
+      description="Filename (relative to workspace root). The extension determines the language mode."
       onDismiss={props.dismiss}
       initialFocus={() => {
         input.setSelectionRange(0, 8);
         return input;
       }}
     >
-      <form onSubmit={create} class="flex flex-col gap-3">
-        <label for="shell-filename" class="text-xs text-muted-foreground">
-          Filename (relative to workspace root). The extension determines the
-          language mode.
-        </label>
+      <form onSubmit={create} class="flex flex-col gap-6">
         <Input
           id="shell-filename"
+          aria-label="Filename"
+          placeholder="example.ts"
           ref={input}
           value="untitled.txt"
-          onInput={() => setError("")}
+          onInput={(event) => {
+            setTyped(event.currentTarget.value.trim());
+            setError("");
+          }}
         />
-        <span role="status" class="text-xs text-destructive">
-          {error()}
-        </span>
-        <div class="flex justify-end gap-2">
+        <Show
+          when={error()}
+          fallback={
+            <div class="truncate text-xs text-muted-foreground">
+              {props.root ? target(props.root, typed() || "…") : "—"}
+            </div>
+          }
+        >
+          <div role="status" class="text-xs text-destructive">
+            {error()}
+          </div>
+        </Show>
+        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button type="button" variant="ghost" onClick={props.dismiss}>
             Cancel
           </Button>

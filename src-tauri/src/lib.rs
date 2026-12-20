@@ -645,6 +645,7 @@ pub fn run() {
         fs::file::fs_read_bytes,
         web_remote::app::audit::remote_audit_log,
         web_remote::app::proxy::remote_report_ports,
+        web_remote::app::sessions::remote_relay_push,
         web_remote::app::download::fs_download_grant,
     ];
 
@@ -853,6 +854,7 @@ pub fn run() {
                 | "pty_write" | "remote_devices_inventory"                 | "remote_device_set_spaces"
                 | "remote_audit_log"
                 | "remote_report_ports"
+                | "remote_relay_push"
                 | "fs_download_grant" => {
                     raw_handler(invoke)
                 }

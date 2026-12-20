@@ -1,4 +1,4 @@
-import { MenuItem, MenuSeparator } from "@/ui/menu-items";
+import { MenuItem, MenuSeparator, statusMenuClass } from "@/ui/menu-items";
 import { commands, type WorkspaceEnv, type WslDistro } from "@/core/commands";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { Icon } from "@/ui/Icon";
@@ -41,7 +41,7 @@ export function WorkspaceEnvSelector(props: {
     <DropdownMenu
       label="Workspace environment"
       side="top"
-      class="[--menu-content-min-width:12rem]"
+      class={`[--menu-content-min-width:12rem] ${statusMenuClass}`}
       onOpen={() => {
         if (!distros().length) void refresh();
       }}

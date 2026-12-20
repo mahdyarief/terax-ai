@@ -662,11 +662,11 @@ export function ShellPalette(props: Props) {
         }
       }}
       onKeyDown={keyDown}
-      class="w-[min(680px,calc(100vw-32px))] max-w-none overflow-hidden p-0 sm:max-w-none"
+      class="w-[min(680px,calc(100vw-32px))] overflow-hidden p-0"
     >
       <div class="flex flex-col overflow-hidden rounded-4xl p-1">
         <div class="p-1 pb-0">
-          <div class="relative flex h-9 w-full items-center gap-2 rounded-4xl border border-transparent bg-input/50 px-3">
+          <div class="relative flex h-9 w-full items-center rounded-4xl border border-transparent bg-input/50 pl-3">
             <Icon
               icon={SearchIcon}
               size={16}
@@ -686,7 +686,7 @@ export function ShellPalette(props: Props) {
               value={query()}
               placeholder={PLACEHOLDER[mode()]}
               onInput={(event) => setQuery(event.currentTarget.value)}
-              class="w-full text-sm outline-hidden placeholder:text-muted-foreground"
+              class="w-full text-sm outline-hidden"
             />
           </div>
         </div>

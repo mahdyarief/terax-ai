@@ -181,5 +181,10 @@ describe("internals 403 classification (command policy vs access loss)", () => {
       tauriInternals.invoke("plugin:event|unlisten", { event: "x" }),
     ).resolves.toBeNull();
     expect(fetchFn).not.toHaveBeenCalled();
+    // The one event the server lets a browser follow.
+    await tauriInternals
+      .invoke("plugin:event|listen", { event: "remote://state" })
+      .catch(() => {});
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

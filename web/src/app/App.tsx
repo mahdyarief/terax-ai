@@ -1,7 +1,6 @@
 import { CloseDialog, Prompt } from "@/app/CloseDialog";
 import type { ClosePlan } from "@/core/commands";
 import { reportError } from "@/app/close";
-import { NewFileDialog } from "@/app/NewFileDialog";
 import { providerAvailability } from "@/app/providerAvailability";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
@@ -179,6 +178,12 @@ const BrowserFolderPicker = lazy(() => import("@/features/web-remote/panels"), {
   export: "BrowserFolderPicker",
 });
 
+const NewFileDialog = lazy(() => import("@/app/NewFileDialog"), {
+  export: "NewFileDialog",
+});
+const RemoteGate = lazy(() => import("@/features/ssh/RemoteGate"), {
+  export: "RemoteGate",
+});
 const SshDialogs = lazy(() => import("@/features/ssh/SshDialogs"), {
   export: "SshDialogs",
 });
@@ -400,6 +405,10 @@ export function App(props: {
           ? { kind: "wsl", distro: key.slice(4) }
           : { kind: "ssh", host: key.slice(4) };
   });
+  const sshHost = () => {
+    const env = environment();
+    return env?.kind === "ssh" ? env.host : null;
+  };
   const active = createMemo(() =>
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
   );
@@ -790,11 +799,13 @@ export function App(props: {
   }
   // A folder picked on an SSH server opens as a new space there.
   setSshFolderHandler(async (host, path) => {
-    act({
+    const env = { kind: "ssh", host } as const;
+    const root = await commands.workspaceAuthorize(path, env);
+    await commands.workspaceCommand({
       kind: "createSpace",
-      name: folderName(path),
-      root: path,
-      env: { kind: "ssh", host },
+      name: `${folderName(root)} (${host})`,
+      root,
+      env,
     });
   });
 
@@ -1452,77 +1463,91 @@ export function App(props: {
               </div>
             }
           >
-            {(_key) => (
-              <FileExplorer
-                visible={p.visible}
-                rootPath={remote ? (meta()?.root ?? null) : (root() ?? null)}
-                spaceId={meta()?.id ?? null}
-                workspace={environment()}
-                preferences={
-                  remote
-                    ? {
-                        showHidden: remotePrefs?.value?.showHidden ?? false,
-                        gitDecorations:
-                          remotePrefs?.value?.explorerGitDecorations ?? true,
-                      }
-                    : {
-                        showHidden: prefs?.value?.showHidden ?? false,
-                        gitDecorations:
-                          prefs?.value?.explorerGitDecorations ?? true,
-                      }
-                }
-                activeFilePath={explorerActiveFile()}
-                onOpenFile={(path) => {
-                  openFile(path);
-                  setDrawer(false);
-                }}
-                onOpenFileToSide={(path) => {
-                  void openFileToSide(path).catch(reportError);
-                  setDrawer(false);
-                }}
-                onPickFolder={
-                  !remote
-                    ? openFolder
-                    : () => {
-                        setDrawer(false);
-                        openFolder();
-                      }
-                }
-                onRevealInTerminal={openTerminal}
-                onOpenInSourceControl={
-                  (path) => void pinRepository(path).catch(reportError)
-                }
-                onOpenGitHistory={(path) =>
-                  void openGitHistory(path).catch(reportError)
-                }
-                onServeLive={serveWithLiveServer}
-                onPathRenamed={(from, to, env) =>
-                  act({
-                    kind: "retargetPath",
-                    from,
-                    to,
-                    env: env ?? { kind: "local" },
-                  })
-                }
-                onPathsDeleted={closeDeleted}
-                canReplacePath={canReplace}
-                pathDropTarget={p.pathDrop}
-                onAttachToAgent={attachFile}
-                transfer={transferBridge}
-                register={(handle) => {
-                  explorer = handle;
-                  if (handle && pendingFocus) {
-                    pendingFocus = false;
-                    handle.focus();
+            {(_key) => {
+              const tree = () => (
+                <FileExplorer
+                  visible={p.visible}
+                  rootPath={remote ? (meta()?.root ?? null) : (root() ?? null)}
+                  spaceId={meta()?.id ?? null}
+                  workspace={environment()}
+                  preferences={
+                    remote
+                      ? {
+                          showHidden: remotePrefs?.value?.showHidden ?? false,
+                          gitDecorations:
+                            remotePrefs?.value?.explorerGitDecorations ?? true,
+                        }
+                      : {
+                          showHidden: prefs?.value?.showHidden ?? false,
+                          gitDecorations:
+                            prefs?.value?.explorerGitDecorations ?? true,
+                        }
                   }
-                  if (handle && pendingSearch) {
-                    pendingSearch = false;
-                    handle.focusSearch();
+                  activeFilePath={explorerActiveFile()}
+                  onOpenFile={(path) => {
+                    openFile(path);
+                    setDrawer(false);
+                  }}
+                  onOpenFileToSide={(path) => {
+                    void openFileToSide(path).catch(reportError);
+                    setDrawer(false);
+                  }}
+                  onPickFolder={
+                    !remote
+                      ? openFolder
+                      : () => {
+                          setDrawer(false);
+                          openFolder();
+                        }
                   }
-                }}
-                onError={reportError}
-              />
-            )}
+                  onRevealInTerminal={openTerminal}
+                  onOpenInSourceControl={
+                    (path) => void pinRepository(path).catch(reportError)
+                  }
+                  onOpenGitHistory={(path) =>
+                    void openGitHistory(path).catch(reportError)
+                  }
+                  onServeLive={serveWithLiveServer}
+                  onPathRenamed={(from, to, env) =>
+                    act({
+                      kind: "retargetPath",
+                      from,
+                      to,
+                      env: env ?? { kind: "local" },
+                    })
+                  }
+                  onPathsDeleted={closeDeleted}
+                  canReplacePath={canReplace}
+                  pathDropTarget={p.pathDrop}
+                  onAttachToAgent={attachFile}
+                  transfer={transferBridge}
+                  register={(handle) => {
+                    explorer = handle;
+                    if (handle && pendingFocus) {
+                      pendingFocus = false;
+                      handle.focus();
+                    }
+                    if (handle && pendingSearch) {
+                      pendingSearch = false;
+                      handle.focusSearch();
+                    }
+                  }}
+                  onError={reportError}
+                />
+              );
+              return (
+                <Show when={sshHost()} keyed fallback={tree()}>
+                  {(host) => (
+                    <RemoteGate
+                      host={host}
+                      root={(remote ? meta()?.root : root()) ?? null}
+                    >
+                      {tree()}
+                    </RemoteGate>
+                  )}
+                </Show>
+              );
+            }}
           </Show>
         </Loading>
       </AfterFirstShow>
@@ -2205,12 +2230,14 @@ export function App(props: {
       </Show>
       <Show when={dialog()?.kind === "editor" && meta()}>
         {(s) => (
-          <NewFileDialog
-            root={root()}
-            spaceId={s().id}
-            env={s().env}
-            dismiss={() => setDialog(null)}
-          />
+          <Loading>
+            <NewFileDialog
+              root={root()}
+              spaceId={s().id}
+              env={s().env}
+              dismiss={() => setDialog(null)}
+            />
+          </Loading>
         )}
       </Show>
       <Show when={agentLaunchDialog()} keyed>

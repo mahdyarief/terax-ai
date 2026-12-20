@@ -363,3 +363,11 @@ it("removes an endpoint after deleting its credential", async () => {
   ui.patch({ customEndpoints: [] });
   expect(ui.queryByRole("button", { name: "Remove endpoint" })).toBeNull();
 });
+
+it("shows no error when the host refuses to answer about stored keys", async () => {
+  ipc.settingsKeyMasks.mockRejectedValue("Command is not allowed.");
+  setup();
+  await vi.waitFor(() => expect(ipc.settingsKeyMasks).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(toast.error).not.toHaveBeenCalled();
+});

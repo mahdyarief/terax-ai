@@ -256,7 +256,12 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
 
   return (
     <Show when={props.open}>
-      <Dialog title="Custom language server" onDismiss={props.onClose}>
+      <Dialog
+        class="max-w-sm"
+        titleClass="text-sm"
+        title="Custom language server"
+        onDismiss={props.onClose}
+      >
         <form
           class="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -357,6 +362,7 @@ function InstallDialog(props: {
 
   return (
     <Dialog
+      class="max-w-md"
       title={`Install ${props.server.name} language server`}
       onDismiss={props.onClose}
       description={

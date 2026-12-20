@@ -10,32 +10,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { PORT_PRESETS } from "./lib/portPresets";
 import { isAllowedPreviewUrl } from "./previewUrl";
-
-type PortPreset = {
-  port: number;
-  label: string;
-};
-
-// Curated dev-server ports. Ordered by frontend frequency, then backend.
-const PORT_PRESETS: readonly PortPreset[] = [
-  { port: 5173, label: "Vite" },
-  { port: 5174, label: "Vite (alt)" },
-  { port: 3000, label: "Next.js" },
-  { port: 3001, label: "Next.js (alt)" },
-  { port: 4173, label: "Vite preview" },
-  { port: 4200, label: "Angular" },
-  { port: 4321, label: "Astro" },
-  { port: 5500, label: "Live Server" },
-  { port: 6006, label: "Storybook" },
-  { port: 8080, label: "Webpack" },
-  { port: 8081, label: "Metro" },
-  { port: 8000, label: "Django / FastAPI" },
-  { port: 8888, label: "Jupyter" },
-  { port: 5000, label: "Flask" },
-  { port: 7860, label: "Gradio" },
-  { port: 11434, label: "Ollama" },
-];
 
 export function PreviewAddressBar(props: {
   url: string;
