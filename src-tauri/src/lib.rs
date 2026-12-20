@@ -757,6 +757,12 @@ pub fn run() {
             _app.state::<pty::PtyState>().discover_hosted_endpoints();
             // Shells open in the terminal host (found or started on first use).
             pty::hosted_client::remember(_app.handle());
+            // Apply the persisted preference before any shell opens, so a
+            // disabled setting never starts the host.
+            let terminal_host = _app
+                .state::<SettingsStore>()
+                .read_settings(|s| s.terminal_host);
+            pty::hosted_client::apply_setting(terminal_host);
             if serve_opts_for_setup.is_some() {
                 let app_h = _app.handle().clone();
                 tauri::async_runtime::spawn(async move {

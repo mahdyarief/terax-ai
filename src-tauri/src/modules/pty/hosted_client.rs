@@ -139,6 +139,12 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// Applies the persisted setting at startup. This only records the choice;
+/// it never starts the host, so a disabled setting cannot create a socket.
+pub fn apply_setting(on: bool) {
+    ENABLED.store(on, Ordering::SeqCst);
+}
+
 /// Says once per run why a shell opened in-process instead.
 pub(super) fn note_once(reason: &str) {
     if !SAID.swap(true, Ordering::SeqCst) {
@@ -717,17 +723,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn enabled_defaults_to_false() {
-        // ENABLED is a process global; other tests may flip it, so only
-        // assert the type round-trips rather than a fixed value.
-        let _ = enabled();
-    }
-
-    #[test]
     fn set_enabled_false_returns_disabled() {
         let state = PtyState::default();
         let status = set_enabled(&state, false).expect("disable must not fail");
         assert!(!status.enabled);
+        assert!(!enabled());
+    }
+
+    #[test]
+    fn apply_setting_records_choice_without_socket() {
+        // Disabled setting must never create a socket or start a host.
+        apply_setting(false);
+        assert!(!enabled());
+        apply_setting(true);
+        assert!(enabled());
+        apply_setting(false);
         assert!(!enabled());
     }
 
