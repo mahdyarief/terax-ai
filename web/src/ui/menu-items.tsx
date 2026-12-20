@@ -200,7 +200,7 @@ function MenuSubmenu(props: {
           />
         )}
       </Show>
-      {props.label}
+      <span class="min-w-0 flex-1 truncate text-left">{props.label}</span>
       <Show when={props.shortcut}>
         <span
           aria-hidden="true"
