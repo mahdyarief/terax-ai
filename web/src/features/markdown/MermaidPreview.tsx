@@ -1,11 +1,6 @@
 import { MermaidCanvas } from "./MermaidCanvas";
 import { MermaidCopyButtons } from "./MermaidCopyButtons";
-import {
-  createRenderEffect,
-  createSignal,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import {
   applyMermaidResult,
   initialMermaidPreview,
@@ -31,19 +26,21 @@ export function MermaidPreview(props: { code: string }) {
   });
   onCleanup(() => observer.disconnect());
 
-  createRenderEffect(
-    () => ({ code: props.code, dark: dark() }),
-    ({ code, dark: isDark }) => {
+  createEffect(
+    () => [props.code, dark()] as const,
+    ([code, isDark]) => {
       let cancelled = false;
       onCleanup(() => {
         cancelled = true;
       });
       void (async () => {
         if (!code.trim()) {
+          await Promise.resolve();
           if (cancelled) return;
           setState((prev) => applyMermaidResult(prev, { kind: "empty" }));
           return;
         }
+        await Promise.resolve();
         if (cancelled) return;
         setState((prev) => ({
           ...prev,
