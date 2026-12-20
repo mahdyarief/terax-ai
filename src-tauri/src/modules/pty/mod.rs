@@ -604,7 +604,8 @@ pub async fn pty_open(
         );
         // Every local shell opens in the terminal host first, so it
         // survives the app (React parity); in-process is the fallback.
-        if workspace.is_local() {
+        // Off by default: hosted terminals are opt-in (`terminalHost`).
+        if workspace.is_local() && hosted_client::enabled() {
             let state = app.state::<PtyState>();
             match hosted_client::open(
                 &state,

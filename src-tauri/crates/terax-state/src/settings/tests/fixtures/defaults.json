@@ -74,5 +74,6 @@
   "lspActivation": {},
   "lspCustomServers": [],
   "smartCopyPaste": true,
-  "terminalPasteWithoutPrompt": true
+  "terminalPasteWithoutPrompt": true,
+  "terminalHost": false
 }
