@@ -77,7 +77,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
             <SpaceList
               id={id}
               trigger={trigger}
-              state={{ ...props, spaces: props.spaces }}
+              state={props}
               expanded={expanded}
               toggle={(id) =>
                 setExpanded((previous) => {
