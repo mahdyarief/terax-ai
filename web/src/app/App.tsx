@@ -1725,6 +1725,7 @@ export function App(props: {
               <div class="absolute inset-y-0 right-0 z-20 max-w-full">
                 <Loading>
                   <WorkerPanel
+                    activePane={activeTerminal()?.activeLeafId}
                     {...context()}
                     close={() => setWorkerPanelSpace(undefined)}
                     focus={(tabId) => remote && remoteTabs

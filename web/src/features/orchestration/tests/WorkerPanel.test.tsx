@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import WorkerPanel, {
@@ -7,17 +7,18 @@ import WorkerPanel, {
 } from "../WorkerPanel";
 
 afterEach(cleanup);
-function setup() {
+function setup(options: { activePane?: number; initial?: WorkerResult } = {}) {
   const [id, change] = createSignal("A");
   const send = vi
     .fn<(r: WorkerRequest) => Promise<WorkerResult>>()
-    .mockResolvedValue({ approvalId: "ticket", runs: [] });
+    .mockResolvedValue(options.initial ?? { approvalId: "ticket", runs: [] });
   const view = render(() => (
     <WorkerPanel
       spaceId={id()}
       name={id()}
       activationEpoch={1}
       bootId="boot"
+      activePane={options.activePane}
       send={send}
       focus={vi.fn()}
       close={vi.fn()}
@@ -27,7 +28,7 @@ function setup() {
   expect(send).toHaveBeenCalledWith(
     expect.objectContaining({ kind: "list", spaceId: "A" }),
   );
-  send.mockClear();
+  if (!options.initial) send.mockClear();
   const briefs = () =>
     view.getAllByRole("textbox", {
       name: /brief/i,
@@ -330,4 +331,167 @@ it("freezes worker fields while a request is in flight or under review", async (
   expect(name.readOnly).toBe(true);
   expect(provider.disabled).toBe(true);
   expect(remove.disabled).toBe(true);
+});
+
+it("binds and unbinds the current terminal when MCP is available, refreshing the list", async () => {
+  const send = vi
+    .fn<(r: WorkerRequest) => Promise<WorkerResult>>()
+    .mockResolvedValueOnce({ runs: [], canManage: true, mcp: true })
+    .mockResolvedValueOnce({ runs: [] })
+    .mockResolvedValueOnce({
+      runs: [],
+      canManage: true,
+      mcp: true,
+      coordinator: 4,
+    });
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId="boot"
+      activePane={4}
+      send={send}
+      focus={vi.fn()}
+      close={vi.fn()}
+    />
+  ));
+  flush();
+  fireEvent.click(
+    await view.findByRole("button", { name: "Bind current terminal" }),
+  );
+  await view.findByRole("button", { name: "Unbind coordinator" });
+  expect(send.mock.calls[1][0]).toMatchObject({
+    kind: "bindCoordinator",
+    pane: 4,
+    spaceId: "A",
+  });
+  expect(send.mock.calls[2][0]).toMatchObject({ kind: "list" });
+  send
+    .mockResolvedValueOnce({ runs: [] })
+    .mockResolvedValueOnce({ runs: [], canManage: true, mcp: true });
+  fireEvent.click(view.getByRole("button", { name: "Unbind coordinator" }));
+  await view.findByRole("button", { name: "Bind current terminal" });
+  expect(send.mock.calls[3][0]).toMatchObject({
+    kind: "bindCoordinator",
+    pane: null,
+  });
+  expect(send.mock.calls[4][0]).toMatchObject({ kind: "list" });
+});
+
+it("hides coordinator binding without manage access or MCP", () => {
+  const notMcp = setup({
+    activePane: 4,
+    initial: { runs: [], canManage: true, mcp: false },
+  });
+  expect(
+    notMcp.view.queryByRole("button", { name: "Bind current terminal" }),
+  ).toBeNull();
+  cleanup();
+  const noAccess = setup({
+    activePane: 4,
+    initial: { runs: [], canManage: false, mcp: true },
+  });
+  expect(
+    noAccess.view.queryByRole("button", { name: "Bind current terminal" }),
+  ).toBeNull();
+});
+
+it("loads a proposal into the draft only when the user claims it", async () => {
+  const member = {
+    provider: "codex" as const,
+    tabName: "reviewer",
+    brief: "Review the diff",
+  };
+  const { view, send, briefs } = setup({
+    activePane: 4,
+    initial: {
+      runs: [],
+      canManage: true,
+      mcp: true,
+      proposals: [{ id: "p1", member }],
+    },
+  });
+  send.mockResolvedValueOnce({ runs: [], member }).mockResolvedValueOnce({
+    runs: [],
+    canManage: true,
+    mcp: true,
+    proposals: [],
+  });
+  expect(send.mock.calls.map(([r]) => r.kind)).toEqual(["list"]);
+  fireEvent.click(
+    await view.findByRole("button", { name: "Load proposal p1" }),
+  );
+  await waitFor(() => expect(briefs()).toHaveLength(1));
+  expect(send.mock.calls[1][0]).toMatchObject({
+    kind: "claimProposal",
+    id: "p1",
+    spaceId: "A",
+  });
+  expect(send.mock.calls[2][0]).toMatchObject({ kind: "list" });
+  expect(send.mock.calls.map(([r]) => r.kind)).toEqual([
+    "list",
+    "claimProposal",
+    "list",
+  ]);
+  expect(briefs().map((b) => b.value)).toEqual(["Review the diff"]);
+});
+
+it("disables binding and proposal loading under review or while busy", async () => {
+  const { view, fill } = setup({
+    activePane: 4,
+    initial: {
+      approvalId: "ticket",
+      runs: [],
+      canManage: true,
+      mcp: true,
+      proposals: [
+        {
+          id: "p1",
+          member: { provider: "claude", tabName: "reviewer", brief: "Check" },
+        },
+      ],
+    },
+  });
+  await view.findByRole("button", { name: "Bind current terminal" });
+  fill();
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await view.findByText("Approve 2 workers");
+  expect(
+    (
+      view.getByRole("button", {
+        name: "Bind current terminal",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(
+    (
+      view.getByRole("button", {
+        name: "Load proposal p1",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+});
+
+it("shows run provider, completion and report", async () => {
+  const { view } = setup({
+    initial: {
+      runs: [
+        {
+          runId: "r1",
+          tabName: "implement",
+          status: "done",
+          revision: 1,
+          canTakeover: false,
+          provider: "claude",
+          complete: true,
+          report: "All checks passed",
+        },
+      ],
+    },
+  });
+  const row = await view.findByRole("button", { name: /implement · done/ });
+  expect(row.textContent).toContain("claude");
+  expect(row.textContent).toContain("complete");
+  expect(view.getByText("All checks passed")).toBeTruthy();
 });

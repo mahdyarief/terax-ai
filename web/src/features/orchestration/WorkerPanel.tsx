@@ -23,6 +23,8 @@ type Request =
   | { kind: "takeover"; runId: string; revision: number }
   | { kind: "settings" }
   | { kind: "saveSettings"; team: Team }
+  | { kind: "bindCoordinator"; pane: number | null }
+  | { kind: "claimProposal"; id: string }
   | { kind: "list" };
 export type WorkerRequest = Request & {
   spaceId: string;
@@ -36,6 +38,9 @@ type Run = {
   revision: number;
   canTakeover: boolean;
   tabId?: number;
+  report?: string;
+  provider?: string;
+  complete?: boolean;
 };
 export type WorkerResult = {
   approvalId?: string;
@@ -45,6 +50,10 @@ export type WorkerResult = {
   canManage?: boolean;
   roles?: Team["roles"][number][];
   skills?: string[];
+  mcp?: boolean;
+  coordinator?: number;
+  proposals?: { id: string; member: Member }[];
+  member?: Member;
 };
 type Props = {
   spaceId: string;
@@ -54,6 +63,7 @@ type Props = {
   send: (request: WorkerRequest) => Promise<WorkerResult>;
   focus: (tabId: number) => void;
   close: () => void;
+  activePane?: number;
 };
 
 const MAX_WORKERS = 3;
@@ -141,6 +151,19 @@ function Session(props: Props) {
       if (request.kind === "reserve") {
         setApproval(result.approvalId);
         setBriefs(result.briefs ?? []);
+      }
+      if (request.kind === "claimProposal" && result.member) {
+        requestId = "";
+        setDraft([result.member]);
+      }
+      if (
+        request.kind === "bindCoordinator" ||
+        request.kind === "claimProposal"
+      ) {
+        const listed = await props.send({ ...scope, kind: "list" });
+        if (current !== generation) return;
+        setRuns(listed.runs);
+        setCatalog(listed);
       }
       if (request.kind === "approve" || request.kind === "cancel") {
         setApproval(undefined);
@@ -239,6 +262,58 @@ function Session(props: Props) {
           >
             Roles, skills &amp; instructions
           </Button>
+        </Show>
+        <Show when={catalog()?.canManage && catalog()?.mcp}>
+          <Show
+            when={catalog()?.coordinator !== undefined}
+            fallback={
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={frozen() || props.activePane === undefined}
+                onClick={() =>
+                  props.activePane !== undefined &&
+                  void act({ kind: "bindCoordinator", pane: props.activePane })
+                }
+              >
+                Bind current terminal
+              </Button>
+            }
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={frozen()}
+              onClick={() => void act({ kind: "bindCoordinator", pane: null })}
+            >
+              Unbind coordinator
+            </Button>
+          </Show>
+        </Show>
+        <Show when={catalog()?.proposals?.length}>
+          <div class="flex flex-col gap-1 border-t border-koma-border pt-2">
+            <strong>Coordinator proposals</strong>
+            <For each={catalog()?.proposals}>
+              {(proposal) => (
+                <div class="flex items-center gap-2">
+                  <span class="flex-1 truncate">
+                    {proposal.member.tabName} · {proposal.member.provider}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={frozen()}
+                    aria-label={`Load proposal ${proposal.id}`}
+                    onClick={() =>
+                      void act({ kind: "claimProposal", id: proposal.id })
+                    }
+                  >
+                    Load
+                  </Button>
+                </div>
+              )}
+            </For>
+          </div>
         </Show>
         <p class="text-koma-dim">
           Coordinator stays in focus. 1–3 CLI workers open in background tabs.
@@ -448,30 +523,42 @@ function Session(props: Props) {
         </Show>
         <For each={runs()}>
           {(run) => (
-            <div class="flex items-center gap-2 border-t border-koma-border py-2">
-              <button
-                type="button"
-                class="flex-1 text-left"
-                disabled={!run.tabId}
-                onClick={() => run.tabId && props.focus(run.tabId)}
-              >
-                {run.tabName} · {run.status}
-              </button>
-              <Show when={run.canTakeover}>
-                <Button
-                  size="sm"
-                  disabled={busy()}
-                  variant="outline"
-                  onClick={() =>
-                    void act({
-                      kind: "takeover",
-                      runId: run.runId,
-                      revision: run.revision,
-                    })
-                  }
+            <div class="flex flex-col gap-1 border-t border-koma-border py-2">
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="flex-1 text-left"
+                  disabled={!run.tabId}
+                  onClick={() => run.tabId && props.focus(run.tabId)}
                 >
-                  Take over
-                </Button>
+                  {run.tabName} · {run.status}
+                  <Show when={run.provider}>
+                    {" · "}
+                    {run.provider}
+                  </Show>
+                  <Show when={run.complete}>{" · complete"}</Show>
+                </button>
+                <Show when={run.canTakeover}>
+                  <Button
+                    size="sm"
+                    disabled={busy()}
+                    variant="outline"
+                    onClick={() =>
+                      void act({
+                        kind: "takeover",
+                        runId: run.runId,
+                        revision: run.revision,
+                      })
+                    }
+                  >
+                    Take over
+                  </Button>
+                </Show>
+              </div>
+              <Show when={run.report}>
+                <p class="select-text whitespace-pre-wrap break-all text-koma-dim">
+                  {run.report}
+                </p>
               </Show>
             </div>
           )}
