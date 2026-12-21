@@ -1,6 +1,7 @@
 pub mod agent;
 mod agent_adapters;
 mod agent_tasks;
+pub(crate) mod agent_usage;
 pub mod agent_command;
 pub mod agent_events;
 pub mod agent_json;

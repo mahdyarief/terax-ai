@@ -45,6 +45,8 @@ pub struct OrchestrationGrant {
     pub assign: bool,
     pub stop: bool,
     pub cli_decisions: bool,
+    pub usage_read: bool,
+    pub usage_quota: bool,
 }
 
 impl OrchestrationGrant {
@@ -1877,6 +1879,54 @@ mod owner_tests {
                 ..OrchestrationGrant::default()
             }
         );
+    }
+
+    #[test]
+    fn usage_grants_default_false_persist_and_revoke() {
+        let parsed: OrchestrationGrant =
+            serde_json::from_str(r#"{"usageRead":true,"usageQuota":true}"#).unwrap();
+        assert!(parsed.usage_read && parsed.usage_quota);
+        assert!(!parsed.view && !parsed.manage && !parsed.stop);
+        assert!(serde_json::from_str::<OrchestrationGrant>(r#"{"usageRead":true,"bogus":1}"#).is_err());
+        let json = serde_json::to_value(OrchestrationGrant {
+            usage_read: true,
+            usage_quota: true,
+            ..OrchestrationGrant::default()
+        })
+        .unwrap();
+        assert_eq!(json["usageRead"], true);
+        assert_eq!(json["usageQuota"], true);
+        assert_eq!(json["cliDecisions"], false);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let grant = OrchestrationGrant {
+            usage_read: true,
+            usage_quota: true,
+            ..OrchestrationGrant::default()
+        };
+        store.set_orchestration_grant(&id, epoch, "sp-a", grant).unwrap();
+        let reloaded = DeviceStore::load(Some(path.clone()));
+        let entry = reloaded.inventory().into_iter().next().unwrap();
+        let epoch = entry.grant_epoch;
+        assert_eq!(reloaded.orchestration_grant(&id, epoch, "sp-a"), Some(grant));
+
+        reloaded
+            .set_orchestration_grant(&id, epoch, "sp-a", OrchestrationGrant {
+                usage_read: true,
+                ..OrchestrationGrant::default()
+            })
+            .unwrap();
+        let entry = reloaded.inventory().into_iter().next().unwrap();
+        let epoch = entry.grant_epoch;
+        assert_eq!(
+            reloaded.orchestration_grant(&id, epoch, "sp-a").map(|g| (g.usage_read, g.usage_quota)),
+            Some((true, false))
+        );
+        assert!(reloaded.revoke(&id));
+        assert_eq!(reloaded.orchestration_grant(&id, epoch, "sp-a"), None);
     }
 
     #[test]

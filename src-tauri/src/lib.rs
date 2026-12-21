@@ -592,6 +592,7 @@ pub fn run() {
         modules::web_remote::remote_device_set_orchestration,
         modules::workspace_state::orchestration_settings_snapshot,
         modules::workspace_state::worker_host::orchestration_workers,
+        modules::workspace_state::usage::agent_usage_snapshot,
         modules::workspace::workspace_pick_folder,
         fs::file::fs_read_bytes,
         web_remote::app::audit::remote_audit_log,
@@ -792,6 +793,7 @@ pub fn run() {
                 | "remote_device_set_orchestration"
                 | "orchestration_settings_snapshot"
                 | "orchestration_workers"
+                | "agent_usage_snapshot"
                 | "remote_audit_log"
                 | "remote_report_ports"
                 | "remote_relay_push"

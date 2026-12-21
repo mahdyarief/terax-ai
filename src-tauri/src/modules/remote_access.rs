@@ -533,6 +533,17 @@ impl SolidAccess {
                     .await
                     .map_err(|reason| AccessError::denied(&reason))
             }
+            "agent_usage_snapshot" => {
+                use super::workspace_state::worker_host::Caller;
+                self.scoped_doc_tokens(scope)?;
+                super::workspace_state::usage::dispatch(
+                    self.app.clone(),
+                    Caller::Browser(scope.clone()),
+                    args["request"].clone(),
+                )
+                .await
+                .map_err(|reason| AccessError::denied(&reason))
+            }
             "workspace_set_space_view" => {
                 let caller = self.relay_label_of(scope)?;
                 let id = args["spaceId"].as_str().ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;

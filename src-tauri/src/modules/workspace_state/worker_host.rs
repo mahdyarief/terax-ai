@@ -96,6 +96,15 @@ pub(crate) struct Workers {
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
 }
+
+impl Workers {
+    pub(super) fn run_for_pty(&self, space_id: &str, pty: u32) -> Option<String> {
+        self.live
+            .iter()
+            .find(|(_, run)| run.space == space_id && run.pty == pty)
+            .map(|(id, _)| id.clone())
+    }
+}
 pub(crate) enum Caller {
     Desktop(String),
     Browser(AccessScope),
