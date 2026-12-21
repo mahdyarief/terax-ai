@@ -660,6 +660,14 @@ impl Workspace {
         validate_name(&resolved_home)?;
         validate_time(now)?;
         let active = self.space_index(space_id)?;
+        // Invalidate pending settings writes even if the old environment was OFF.
+        let prior = self.spaces[active].meta.orchestration.unwrap_or_default();
+        let reset = Orchestration {
+            enabled: false,
+            revision: prior.revision.checked_add(1).ok_or(WorkspaceError::InvalidValue)?,
+            activation_epoch: prior.activation_epoch.checked_add(u32::from(prior.enabled))
+                .ok_or(WorkspaceError::InvalidValue)?,
+        };
         let terminal = self.fresh_terminal(Some(resolved_home), false, false, false, None)?;
         if let Some(raw) = self.retained.raw_env.remove(space_id) {
             let _ = raw;
@@ -676,6 +684,7 @@ impl Workspace {
             }
         }
         let space = &mut self.spaces[active];
+        space.meta.orchestration = Some(reset);
         space.meta.env = env;
         space.meta.updated_at = now;
         space.tabs = vec![terminal];

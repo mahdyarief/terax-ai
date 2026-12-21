@@ -81,3 +81,34 @@ fn opt_in_roundtrips_without_enabling_a_neighbor_or_accepting_stale_changes() {
         assert_eq!(saved["spaces"][0]["extension"], 42);
     }
 }
+
+#[test]
+fn changing_environment_disables_workers_and_invalidates_old_settings() {
+    let mut ws = Workspace::new();
+    ws.apply(
+        WorkspaceCommand::CreateSpace {
+            name: "Local".into(),
+            root: None,
+            env: WorkspaceEnv::Local,
+        },
+        1.,
+    )
+    .unwrap();
+    let id = ws.active_id().unwrap().to_owned();
+    ws.apply(toggle(&id, 0, 0, true), 2.).unwrap();
+    ws.switch_environment(
+        &id,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+        "/home/user".into(),
+        3.,
+    )
+    .unwrap();
+    let pref = ws.spaces()[0].meta.orchestration.unwrap();
+    assert_eq!(
+        (pref.enabled, pref.activation_epoch, pref.revision),
+        (false, 2, 2)
+    );
+    assert!(ws.apply(toggle(&id, 1, 1, true), 4.).is_err());
+}
