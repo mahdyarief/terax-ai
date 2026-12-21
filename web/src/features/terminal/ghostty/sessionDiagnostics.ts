@@ -1,6 +1,7 @@
 import { ghosttyBlocks } from "./blockSessionRegistry";
 import { ghosttySessionsForDiagnostics } from "./ghosttySession";
 import { webGpuTerminalRuntimeDiagnostics } from "./gpu/WebGpuTerminalRuntime";
+import { TextTerminalSurface } from "./TextTerminalSurface";
 
 export function ghosttySessionDiagnostics() {
   return [...ghosttySessionsForDiagnostics()].map((session) => ({
@@ -15,7 +16,10 @@ export function ghosttySessionDiagnostics() {
     startupError: session.startupError,
     rendererError: session.rendererError,
     model: session.model?.diagnostics() ?? null,
-    surface: session.surface?.diagnostics() ?? null,
+    surface:
+      session.surface instanceof TextTerminalSurface
+        ? { kind: "text-fallback" }
+        : (session.surface?.diagnostics() ?? null),
     ptyResize: session.ptyResize.diagnostics(),
     pendingInputBytes: session.writer.pendingBytes,
     startup: {
@@ -48,6 +52,7 @@ export function ghosttySessionResourceTotals() {
     scrollbackLines += model?.scrollbackLines ?? 0;
     const surface = session.surface;
     if (!surface) continue;
+    if (surface instanceof TextTerminalSurface) continue;
     if (surface.backend === "ghostty-webgpu") {
       const stats = surface.diagnostics();
       surfaceCpuBytes += stats.cpuBufferBytes;

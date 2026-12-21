@@ -1,11 +1,22 @@
 import { render } from "@solidjs/web";
 import "./web.css";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, lazy, Loading, Show } from "solid-js";
 import { fetchDevice, type Device } from "./api";
 import { PairingScreen } from "./PairingScreen";
-import RemoteApp from "./RemoteApp";
+
+const RemoteApp = lazy(() => import("./RemoteApp"));
 
 type Phase = "loading" | "pair" | "monitor" | "error";
+
+function BootLoading() {
+  return (
+    <div id="boot-loading" role="status" aria-live="polite" aria-label="Loading Terax">
+      <img src="/logo.png" alt="" />
+      <div class="bar" aria-hidden="true" />
+      <span>Loading Terax…</span>
+    </div>
+  );
+}
 
 function Root() {
   const [phase, setPhase] = createSignal<Phase>("loading");
@@ -52,7 +63,7 @@ function Root() {
           fallback={
             <Show
               when={phase() === "error"}
-              fallback={<p class="p-6 text-sm text-muted-foreground">Connecting to Terax…</p>}
+              fallback={<BootLoading />}
             >
               <main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col items-center justify-center gap-3 p-4">
                 <p role="alert" class="text-sm text-destructive">{error()}</p>
@@ -73,16 +84,19 @@ function Root() {
         </Show>
       }
     >
-      <RemoteApp
-        device={device()!}
-        onUnauthorized={handleUnauthorized}
-        onDeviceRefresh={(next) => setDevice(next)}
-      />
+      <Loading fallback={<BootLoading />}>
+        <RemoteApp
+          device={device()!}
+          onUnauthorized={handleUnauthorized}
+          onDeviceRefresh={(next) => setDevice(next)}
+        />
+      </Loading>
     </Show>
   );
 }
 
 const root = document.getElementById("root");
 if (root) {
+  root.replaceChildren();
   render(() => <Root />, root);
 }

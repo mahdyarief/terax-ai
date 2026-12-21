@@ -325,6 +325,19 @@ textarea,
   user-select: text;
 }
 
+/* Error text stays selectable even where the app disables selection globally. */
+[role="alert"],
+[role="alertdialog"],
+[role="alert"] :not(button):not(input):not(textarea):not([role="button"]),
+[role="alertdialog"] :not(button):not(input):not(textarea):not([role="button"]),
+.text-destructive,
+.text-destructive :not(button):not(input):not(textarea):not([role="button"]),
+.terax-toast-copy,
+.terax-toast-copy * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .cm-color-swatch {
   display: inline-block;
   width: 0.85em;

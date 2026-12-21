@@ -8,6 +8,8 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Terax</title>
+    <link rel="stylesheet" href="/boot.css" />
+    <script src="/theme-boot.js"></script>
     <!-- Never cache private app data: the document and API are no-store. -->
     <meta http-equiv="Cache-Control" content="no-store" />
     <script type="module" src="/src/web/main.tsx"></script>
@@ -17,6 +19,12 @@
     </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-loading" role="status" aria-live="polite" aria-label="Loading Terax">
+        <img src="/logo.png" alt="" />
+        <div class="bar" aria-hidden="true"></div>
+        <span>Loading Terax…</span>
+      </div>
+    </div>
   </body>
 </html>

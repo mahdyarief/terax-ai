@@ -8,6 +8,7 @@ export default function TerminalAccessibleOutput(props: {
   visible: boolean;
   focused: boolean;
   onExit: () => void;
+  forceVisible?: boolean;
 }) {
   const [text, setText] = createSignal("");
   const [announcement, setAnnouncement] = createSignal("");
@@ -88,7 +89,11 @@ export default function TerminalAccessibleOutput(props: {
         role="document"
         tabindex={props.visible ? 0 : -1}
         aria-label="Terminal output. Page Up and Page Down browse history."
-        class="sr-only focus:not-sr-only focus:absolute focus:inset-0 focus:z-20 focus:overflow-auto focus:bg-background focus:p-3 focus:text-foreground"
+        class={
+          props.forceVisible
+            ? "absolute inset-0 z-10 overflow-auto bg-background p-3 pt-16 font-mono text-xs text-foreground select-text"
+            : "sr-only focus:not-sr-only focus:absolute focus:inset-0 focus:z-20 focus:overflow-auto focus:bg-background focus:p-3 focus:text-foreground"
+        }
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();

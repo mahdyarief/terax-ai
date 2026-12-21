@@ -70,6 +70,7 @@ async function start(root: HTMLElement) {
   // Remote monitoring pulls the tabs snapshot module; keep it out of the
   // native startup graph.
   const tabs = remote ? await import("@/web/tabs") : undefined;
+  root.querySelector("#boot-loading")?.remove();
   render(
     () => (
       <ThemeProvider mainWindow>

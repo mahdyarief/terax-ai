@@ -61,6 +61,11 @@ export function TerminalPane(props: TerminalPaneProps) {
     shell: props.shell,
   }));
   const focused = () => props.focused ?? true;
+  const rendererFallback = () =>
+    session.error()?.kind === "renderer" &&
+    /webgl2 is unavailable in this webview/i.test(
+      session.error()?.message ?? "",
+    );
   const session = createTerminalSession({
     leafId,
     tabId,
@@ -161,7 +166,11 @@ export function TerminalPane(props: TerminalPaneProps) {
       data-terminal-drop-leaf={props.visible ? leafId : undefined}
     >
       <div ref={setContainer} class="absolute inset-0" />
-      <Show when={session.screenReader() && session.model()}>
+      <Show
+        when={
+          session.screenReader() || rendererFallback() ? session.model() : null
+        }
+      >
         {(model) => (
           <Loading>
             <AccessibleOutput
@@ -169,6 +178,7 @@ export function TerminalPane(props: TerminalPaneProps) {
               visible={props.visible}
               focused={focused()}
               onExit={session.focus}
+              forceVisible={rendererFallback()}
             />
           </Loading>
         )}
@@ -189,7 +199,10 @@ export function TerminalPane(props: TerminalPaneProps) {
       </Show>
       <Show
         when={
-          props.visible && session.model() && session.scrolledUp() && !session.error()
+          props.visible &&
+          session.model() &&
+          session.scrolledUp() &&
+          !session.error()
         }
       >
         <button
@@ -206,7 +219,11 @@ export function TerminalPane(props: TerminalPaneProps) {
         {(error) => (
           <div
             role="alert"
-            class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center text-sm"
+            class={
+              rendererFallback()
+                ? "absolute inset-x-0 top-0 z-20 flex flex-col items-center gap-2 border-b border-border bg-background/95 p-3 text-center text-xs"
+                : "absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center text-sm"
+            }
           >
             <strong>
               {error().kind === "renderer"
@@ -216,19 +233,35 @@ export function TerminalPane(props: TerminalPaneProps) {
             <p class="max-w-md break-words text-muted-foreground">
               {error().message}
             </p>
-            <Show when={error().kind === "renderer"}>
+            <Show when={error().kind === "renderer" && !rendererFallback()}>
               <p class="text-muted-foreground">
                 Your terminal session is preserved. Retry to restore its
                 display.
               </p>
             </Show>
-            <button
-              type="button"
-              class="rounded-md border px-3 py-1.5 hover:bg-accent focus-visible:outline-2"
-              onClick={session.retry}
-            >
-              {error().kind === "renderer" ? "Retry display" : "Retry"}
-            </button>
+            <Show when={rendererFallback()}>
+              <p class="text-muted-foreground">
+                The terminal session and input controller are still active.
+                Focus terminal input to keep typing; output below follows the
+                live session.
+              </p>
+              <button
+                type="button"
+                class="rounded-md border px-3 py-1.5 hover:bg-accent focus-visible:outline-2"
+                onClick={session.focus}
+              >
+                Focus terminal input
+              </button>
+            </Show>
+            <Show when={!rendererFallback()}>
+              <button
+                type="button"
+                class="rounded-md border px-3 py-1.5 hover:bg-accent focus-visible:outline-2"
+                onClick={session.retry}
+              >
+                {error().kind === "renderer" ? "Retry display" : "Retry"}
+              </button>
+            </Show>
           </div>
         )}
       </Show>

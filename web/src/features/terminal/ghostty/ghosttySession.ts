@@ -50,6 +50,7 @@ import {
   NativeTerminalInitializationError,
 } from "./initializeTerminalCore";
 import { GhosttyInputController } from "./input/GhosttyInputController";
+import { TextTerminalSurface } from "./TextTerminalSurface";
 import type { MacOptionAsAlt } from "./input/macOptionAsAlt";
 import {
   encodeTerminalSubmission,
@@ -61,7 +62,10 @@ import type {
 } from "./webgl/WebGlTerminalSurface";
 
 export type GhosttyBackend = Extract<TerminalBackendKind, `ghostty-${string}`>;
-type GhosttySurface = WebGpuTerminalSurface | WebGlTerminalSurface;
+type GhosttySurface =
+  | WebGpuTerminalSurface
+  | WebGlTerminalSurface
+  | TextTerminalSurface;
 type GhosttySurfaceBaseOptions = Omit<WebGlTerminalSurfaceOptions, "onError">;
 export type GhosttySessionFailure = {
   kind: "startup" | "renderer";
@@ -295,7 +299,11 @@ function updatePresentation(
     session.pty?.requestNativeRefresh?.();
   ghosttyBlocks(leafId)?.setVisible(visible);
   const surface = session.surface;
-  if (!surface || session.rendererError) return;
+  if (
+    !surface ||
+    (session.rendererError && !(surface instanceof TextTerminalSurface))
+  )
+    return;
   if (visible && session.container) {
     try {
       attachGhosttySurface(session, surface);
@@ -827,18 +835,26 @@ async function initializeSessionGeneration(
     }
   }
   if (!surface) {
-    surface = await loadSessionRenderer(
-      session,
-      generation,
-      () => import("@/features/terminal/ghostty/webgl/WebGlTerminalSurface"),
-      (renderer) =>
-        createWebGlFallbackSurface(
-          session,
-          generation,
-          surfaceBaseOptions,
-          renderer.WebGlTerminalSurface,
-        ),
-    );
+    try {
+      surface = await loadSessionRenderer(
+        session,
+        generation,
+        () => import("@/features/terminal/ghostty/webgl/WebGlTerminalSurface"),
+        (renderer) =>
+          createWebGlFallbackSurface(
+            session,
+            generation,
+            surfaceBaseOptions,
+            renderer.WebGlTerminalSurface,
+          ),
+      );
+    } catch (error) {
+      const failure = toError(error);
+      if (!isWebGlUnavailable(failure)) throw failure;
+      surface = new TextTerminalSurface(surfaceBaseOptions);
+      session.rendererError = failure.message;
+      session.callbacks.onError?.(sessionFailure(session));
+    }
     if (!surface) return;
   }
 
@@ -1213,22 +1229,35 @@ async function replaceGhosttySurface(
       ]),
     ([renderer, { replaceSessionSurface }]) => {
       const currentOptions = session.surfaceOptions ?? options;
+      const fallbackFailure: { error: Error | null } = { error: null };
       const replacement = replaceSessionSurface(
         session,
-        () =>
-          createWebGlFallbackSurface(
-            session,
-            generation,
-            currentOptions,
-            renderer.WebGlTerminalSurface,
-          ),
+        () => {
+          try {
+            return createWebGlFallbackSurface(
+              session,
+              generation,
+              currentOptions,
+              renderer.WebGlTerminalSurface,
+            );
+          } catch (error) {
+            fallbackFailure.error = toError(error);
+            if (!isWebGlUnavailable(fallbackFailure.error))
+              throw fallbackFailure.error;
+            return new TextTerminalSurface(currentOptions);
+          }
+        },
         (surface) => {
           if (session.visible && session.container)
             attachGhosttySurface(session, surface);
         },
         (surface) => createGhosttyInput(session, currentOptions.model, surface),
       );
-      session.rendererError = null;
+      session.rendererError =
+        replacement instanceof TextTerminalSurface
+          ? (fallbackFailure.error?.message ??
+            "WebGL2 is unavailable in this webview")
+          : null;
       session.callbacks.onError?.(sessionFailure(session));
       session.callbacks.onSearchReady?.(replacement.searchController());
       return replacement;
@@ -1256,6 +1285,10 @@ function sessionFailure(session: GhosttySession): GhosttySessionFailure | null {
 
 function logSurfaceError(backend: GhosttyBackend, error: Error): void {
   console.error(`[terax] ${backend} surface failed:`, error);
+}
+
+function isWebGlUnavailable(error: Error): boolean {
+  return /webgl2 is unavailable in this webview/i.test(error.message);
 }
 
 export function toError(e: unknown): Error {
