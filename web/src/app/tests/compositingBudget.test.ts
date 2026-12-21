@@ -19,7 +19,7 @@ const FORCED_LAYER_PATTERNS: Record<string, RegExp> = {
   "backdrop filter":
     /backdrop-(?:blur|filter|brightness|saturate)|backdropFilter|supports-backdrop/,
   "filter blur":
-    /(?<![-\w])blur-(?:\[|xs|sm|md|lg|xl|2xl|3xl)|filter:\s*blur|drop-shadow/,
+    /(?<![-\w])blur-(?:\[|xs|sm|md|lg|xl|2xl|3xl)|filter:\s*blur|(?<!\[filter\*=")drop-shadow/,
 };
 
 /** File (relative to src/) -> constructs it may contain, with the reason. */
@@ -66,6 +66,13 @@ const files = sources(SRC)
   .filter((path) => !SKIPPED.some((skip) => path.startsWith(skip)));
 
 describe("compositing budget", () => {
+  it("distinguishes shadow removal selectors from active shadow effects", () => {
+    const effect = FORCED_LAYER_PATTERNS["filter blur"];
+    expect(effect.test('[filter*="drop-shadow"] { filter: none; }')).toBe(false);
+    expect(effect.test("filter: drop-shadow(1px 2px 3px red)")).toBe(true);
+    expect(effect.test('class="drop-shadow-sm"')).toBe(true);
+  });
+
   it("scans the shell sources", () => {
     expect(files.length).toBeGreaterThan(100);
     expect(files).toContain(join("app", "styles", "globals.css"));
