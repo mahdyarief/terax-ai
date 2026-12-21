@@ -88,7 +88,7 @@ export function AboutSection() {
         <div class="flex min-w-0 flex-col">
           <span class="text-[15px] font-semibold tracking-tight">{name()}</span>
           <span class="text-[11px] text-muted-foreground">
-            Open-source AI-native terminal emulator
+            Open-source terminal emulator
           </span>
           <span class="mt-1 font-mono text-[11px] text-muted-foreground">
             v{version() || "—"}

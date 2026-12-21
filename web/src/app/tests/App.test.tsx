@@ -60,9 +60,6 @@ vi.mock("@/core/commands", () => ({
   useWorkspaceStamp: vi.fn(() => () => null),
 }));
 
-vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
-}));
 
 beforeEach(() => {
   vi.stubGlobal(

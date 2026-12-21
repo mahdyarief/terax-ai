@@ -56,9 +56,6 @@ vi.mock("@/core/commands", () => ({
   renderedWorkspaceStamp: vi.fn(() => null),
   useWorkspaceStamp: vi.fn(() => () => null),
 }));
-vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => [true]) },
-}));
 vi.mock("@/web/remoteApi", () => ({
   scmOpenScoped: vi.fn(async () => null),
   fsReadFileScoped: vi.fn(async () => null),

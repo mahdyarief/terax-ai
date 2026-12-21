@@ -41,9 +41,6 @@ vi.mock("@/app/windowLifecycle", () => ({
     close: { pending: () => null, request: vi.fn(), cancel: vi.fn() },
   }),
 }));
-vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
-}));
 
 const ipc = vi.hoisted(() => ({
   openSettingsWindow: vi.fn(async () => null),

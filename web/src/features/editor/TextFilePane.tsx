@@ -93,7 +93,6 @@ import type {
   PendingJump,
   TextPaneRuntime,
 } from "./filePaneTypes";
-import type { createInlineCompletion } from "./inlineCompletion";
 
 type TextFileProps = FilePaneProps & {
   text: Extract<DocumentState, { kind: "text" }>;
@@ -185,41 +184,6 @@ export function TextFilePane(props: TextFileProps) {
     settings: prefs.value,
     navigate: (target, line) => void props.onOpenFile?.(target, line),
   }));
-  const [inline, setInline] =
-    createSignal<ReturnType<typeof createInlineCompletion>>();
-  createEffect(
-    () =>
-      props.visible &&
-      prefs.value?.autocompleteEnabled &&
-      props.text.size <= SYNTAX_MAX_BYTES
-        ? props.completeInline
-        : undefined,
-    (request) => {
-      let current = true;
-      setInline(undefined);
-      if (request)
-        void import("./inlineCompletion")
-          .then(({ createInlineCompletion }) => {
-            if (current)
-              setInline(
-                createInlineCompletion({
-                  request,
-                  trigger: () => prefs.value?.autocompleteTrigger ?? "auto",
-                  path,
-                  language: langId,
-                }),
-              );
-          })
-          .catch((error) =>
-            toast.error("Could not load inline completion", {
-              description: String(error),
-            }),
-          );
-      return () => {
-        current = false;
-      };
-    },
-  );
   let view: EditorView | null = null;
   let copySubmitting = false;
   let writtenCopy: string | undefined;
@@ -283,14 +247,6 @@ export function TextFilePane(props: TextFileProps) {
         jumpTo,
         focus: () => view?.focus(),
         diagnostics,
-        get aiComplete() {
-          const completion = inline();
-          return completion
-            ? () => {
-                if (view) completion.trigger(view);
-              }
-            : undefined;
-        },
         codeComplete: () => {
           view?.focus();
           if (view) startCompletion(view);
@@ -387,11 +343,7 @@ export function TextFilePane(props: TextFileProps) {
   });
 
   const editorExtension = createMemo(() => {
-    const base = [
-      diagnosticCounts,
-      lsp.extension() ?? [],
-      inline()?.extension ?? [],
-    ];
+    const base = [diagnosticCounts, lsp.extension() ?? []];
     if (!isMarkdownPath(path()) || !split()) return base;
     return [
       ...base,

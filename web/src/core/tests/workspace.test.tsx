@@ -39,7 +39,7 @@ it("keeps a single space subscription across focus changes and disposes it on un
   expect(subscribed.size).toBe(0);
 });
 
-it("subscribes to diff content only while the diff tab is active", () => {
+it("never subscribes to retired diff content for a legacy tab", () => {
   const [activeTabId, setActiveTabId] = createSignal(1);
   const subscribed = new Set<string>();
   vi.mocked(useTopic).mockImplementation((topic) => {
@@ -69,11 +69,7 @@ it("subscribes to diff content only while the diff tab is active", () => {
   expect([...subscribed]).toEqual(["workspace", "space:first"]);
   setActiveTabId(2);
   flush();
-  expect([...subscribed]).toEqual([
-    "workspace",
-    "space:first",
-    "workspace-diff:2",
-  ]);
+  expect([...subscribed]).toEqual(["workspace", "space:first"]);
   setActiveTabId(1);
   flush();
   expect([...subscribed]).toEqual(["workspace", "space:first"]);

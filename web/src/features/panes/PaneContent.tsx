@@ -54,7 +54,6 @@ const LABELS: Record<PaneKind, string> = {
   editor: "Editor",
   preview: "Preview",
   markdown: "Markdown preview",
-  "ai-diff": "AI diff",
   "git-diff": "Git diff",
   "git-history": "Git history",
   "git-commit-file": "Commit file",

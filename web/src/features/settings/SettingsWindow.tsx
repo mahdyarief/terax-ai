@@ -2,7 +2,6 @@ import { WindowControls } from "@/app/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { Icon } from "@/ui/Icon";
 import {
-  AiScanIcon,
   ComputerTerminal02Icon,
   InformationCircleIcon,
   KeyboardIcon,
@@ -60,22 +59,6 @@ const tabs = [
     ),
   },
   {
-    id: "models",
-    label: "Models",
-    icon: AiScanIcon,
-    section: lazy(() =>
-      import("./ModelsSection").then((m) => ({ default: m.ModelsSection })),
-    ),
-  },
-  {
-    id: "agents",
-    label: "Agents",
-    icon: UserMultiple02Icon,
-    section: lazy(() =>
-      import("./AgentsSection").then((m) => ({ default: m.AgentsSection })),
-    ),
-  },
-  {
     id: "orchestration",
     label: "Agent Orchestration",
     icon: UserMultiple02Icon,
@@ -112,8 +95,9 @@ const tabs = [
     ),
   },
 ] as const;
+const LEGACY_TABS = new Set(["agents", "models", "ai", "connections"]);
 function findTab(input: string | null) {
-  const id = input === "ai" || input === "connections" ? "models" : input;
+  const id = input && LEGACY_TABS.has(input) ? "general" : input;
   return tabs.find((t) => t.id === id);
 }
 

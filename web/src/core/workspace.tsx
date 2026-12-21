@@ -35,25 +35,12 @@ export function workspaceTopics(enabled: boolean, own?: string | null) {
     () => (enabled ? activeId() : undefined),
     (id) => useTopic(`space:${id}`) as { value?: SpaceView_Serialize },
   );
-  const activeDiff = createMemo(() => {
-    if (isRemoteWorkspace()) return undefined;
-    const view = space()?.value;
-    const tab = view?.tabs.find((tab) => tab.id === view.activeTabId);
-    return tab?.kind === "ai-diff" ? tab.id : undefined;
-  });
   createEffect(
     () => {
       const stamp = (workspace.value as { stamp?: unknown } | undefined)?.stamp;
       return stamp && typeof stamp === "object" ? (stamp as never) : null;
     },
     (stamp) => setRenderedWorkspaceStamp(stamp),
-  );
-  createEffect(
-    () => {
-      const id = activeDiff();
-      if (id !== undefined) useTopic(`workspace-diff:${id}`);
-    },
-    () => {},
   );
   const stamp = createMemo(
     () => (workspace.value as { stamp?: never } | undefined)?.stamp,

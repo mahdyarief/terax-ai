@@ -357,7 +357,7 @@ export function GeneralSection() {
         >
           <SettingRow
             label="Workspace environment"
-            description="Where new spaces run, terminal and AI agent alike: Windows or a WSL distro. Existing spaces keep theirs; switch any from the status bar."
+            description="Where new spaces run, including terminal sessions: Windows or a WSL distro. Existing spaces keep theirs; switch any from the status bar."
           >
             <PreferenceSelect
               label="Workspace environment"

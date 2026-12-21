@@ -34,7 +34,6 @@ export type PaneCapabilities = {
     jumpTo?(line: number, column?: number, focus?: boolean): void;
     focus?(): void;
     diagnostics?(): { errors: number; warnings: number };
-    aiComplete?(): void;
     codeComplete?(): void;
   };
   "git-history": { search?: PaneSearch<"git-history"> };

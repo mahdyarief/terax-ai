@@ -86,9 +86,6 @@ vi.mock("@/core/commands", () => {
     untrack: (fn: unknown) => (fn as () => void)(),
   };
 });
-vi.mock("@/core/settingsBindings", () => ({
-  commands: { settingsKeyMasks: vi.fn(async () => []) },
-}));
 vi.mock("@/web/remoteApi", () => ({
   scmOpenScoped: vi.fn(async () => null),
   fsReadFileScoped: vi.fn(async () => null),

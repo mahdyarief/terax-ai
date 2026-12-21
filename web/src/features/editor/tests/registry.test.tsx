@@ -4,25 +4,18 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
-const { request, controller } = vi.hoisted(() => ({
-  request: {
-    filename: "/work/file.ts",
-    prefix: "const ",
-    suffix: "",
-    language: "typescript",
-    indentUnit: "  ",
-  },
-  controller: new AbortController(),
-}));
-
 vi.mock("@/features/editor/FilePane", () => ({
   FilePane(props: ComponentProps<typeof FilePane>) {
     return (
       <button
+        data-root={props.workspaceRoot}
         type="button"
-        onClick={() => void props.completeInline?.(request, controller.signal)}
+        onClick={() => {
+          props.onClose?.();
+          void props.onOpenFile?.("/work/other.ts", 2, 3);
+        }}
       >
-        Complete
+        Open
       </button>
     );
   },
@@ -30,9 +23,8 @@ vi.mock("@/features/editor/FilePane", () => ({
 
 afterEach(cleanup);
 
-it("passes the editor's owning workspace and cancellation signal to native completion", async () => {
+it("passes the editor's owning workspace and callbacks to the file pane", async () => {
   const env = { kind: "wsl", distro: "Debian" } as const;
-  const nativeCompletion = vi.fn(async () => "name");
   const spaceFor = vi.fn((_id: number) => ({
     id: "space-a",
     name: "Work",
@@ -41,19 +33,16 @@ it("passes the editor's owning workspace and cancellation signal to native compl
     updatedAt: null,
     env,
   }));
-  const Editor = editorRegistry({
-    spaceFor,
-    open: vi.fn(),
-    close: vi.fn(),
-    nativeCompletion,
-  }).editor!;
+  const close = vi.fn();
+  const open = vi.fn(async () => {});
+  const Editor = editorRegistry({ spaceFor, open, close }).editor!;
   const view = render(() => (
     <Editor
       kind="editor"
       tab={{
         kind: "editor",
         id: 8,
-        path: request.filename,
+        path: "/work/file.ts",
         title: "file.ts",
         preview: false,
         cold: false,
@@ -64,11 +53,19 @@ it("passes the editor's owning workspace and cancellation signal to native compl
       registerCapabilities={() => () => {}}
     />
   ));
-  fireEvent.click(await view.findByRole("button", { name: "Complete" }));
+  const button = await view.findByRole("button", { name: "Open" });
+  expect(button.dataset.root).toBe("/work");
   expect(spaceFor).toHaveBeenCalledWith(8);
-  expect(nativeCompletion).toHaveBeenCalledExactlyOnceWith(
-    request,
-    controller.signal,
-    env,
-  );
+  fireEvent.click(button);
+  expect(close).toHaveBeenCalledExactlyOnceWith(8);
+  expect(open).toHaveBeenCalledExactlyOnceWith("/work/other.ts", 2, 3);
+});
+
+it("does not register a built-in AI diff pane", () => {
+  const registry = editorRegistry({
+    spaceFor: vi.fn(),
+    open: vi.fn(),
+    close: vi.fn(),
+  });
+  expect(Object.keys(registry)).toEqual(["editor"]);
 });
