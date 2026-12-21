@@ -671,6 +671,8 @@ export function App(props: {
           reportError,
           () => scopedTabs.snapshot()?.version ?? null,
           () => renderedWorkspaceStamp(),
+          undefined,
+          () => space()?.activeTabId ?? undefined,
         )
       : undefined;
   // In /app/ this reaches the scoped workspace_command, which opens editor,
@@ -1271,6 +1273,7 @@ export function App(props: {
       scopedTabs={scopedTabs}
       context={remoteContext}
       grant={remoteGrant}
+      allowInput={remoteTabs?.allowInput}
       typingBar={remoteGrant.input && narrow()}
       onPending={(tabId) => {
         if (pane.focused) remoteTabs?.focusTab(tabId);

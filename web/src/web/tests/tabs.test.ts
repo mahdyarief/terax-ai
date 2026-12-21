@@ -653,3 +653,167 @@ it("sends quick tab actions one at a time and waits while there is no version", 
   expect(reportError).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
 });
+
+describe("inputPending until the target tab renders", () => {
+  const tabsStub = () =>
+    ({
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    }) as never;
+
+  it("is true immediately on focusTab to another tab, stays true after success until that tab is active", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    setMockBehavior(() => undefined);
+    const view = createRoot((dispose) => {
+      const [active, setActive] = createSignal<number | undefined>(1);
+      const reportError = vi.fn();
+      const actions = createRemoteTabActions(
+        tabsStub(),
+        { session: { id: "s1" }, documentNonce: "n1" } as never,
+        () => "space1",
+        () => [1, 7],
+        reportError,
+        () => 1,
+        () => coreMock.stamp as never,
+        () => true,
+        () => active(),
+      );
+      return { actions, reportError, setActive, dispose };
+    });
+    view.actions.focusTab(7);
+    expect(view.actions.inputPending()).toBe(true);
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    flush();
+    expect(view.actions.allowInput(Uint8Array.of(101))).toBe(false);
+    // Request succeeded, but the target tab has not rendered as active yet.
+    expect(view.actions.inputPending()).toBe(true);
+    view.setActive(7);
+    flush();
+    expect(view.actions.inputPending()).toBe(false);
+    expect(view.actions.allowInput(Uint8Array.of(99))).toBe(false);
+    expect(view.actions.allowInput(Uint8Array.of(13))).toBe(false);
+    expect(view.actions.allowInput(Uint8Array.of(101))).toBe(true);
+    expect(view.reportError).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
+  it("retries when a live stamp changes in place during dispatch", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "8" };
+    coreMock.calls = [];
+    setMockBehavior((calls) => {
+      if (calls.length === 1) {
+        coreMock.stamp.rev = "9";
+        throw plainStale;
+      }
+    });
+    const view = createRoot((dispose) => ({
+      dispose,
+      actions: createRemoteTabActions(
+        tabsStub(),
+        { session: { id: "s1" } } as never,
+        () => "space1",
+        () => [1, 7],
+        vi.fn(),
+      ),
+    }));
+    view.actions.focusTab(7);
+    await vi.waitFor(() => expect(coreMock.calls.map(({ base }) => base)).toEqual([
+      { bootId: "b1", rev: "8" },
+      { bootId: "b1", rev: "9" },
+    ]));
+    expect(view.actions.inputPending()).toBe(false);
+    view.dispose();
+  });
+
+  it("restores input after a definitive focusTab failure", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    setMockBehavior(() => {
+      throw new Error("boom");
+    });
+    const view = createRoot((dispose) => {
+      const [active, setActive] = createSignal<number | undefined>(1);
+      const reportError = vi.fn();
+      const actions = createRemoteTabActions(
+        tabsStub(),
+        { session: { id: "s1" }, documentNonce: "n1" } as never,
+        () => "space1",
+        () => [1, 7],
+        reportError,
+        () => 1,
+        () => coreMock.stamp as never,
+        () => true,
+        () => active(),
+      );
+      return { actions, reportError, setActive, dispose };
+    });
+    view.actions.focusTab(7);
+    expect(view.actions.inputPending()).toBe(true);
+    await vi.waitFor(() => expect(view.reportError).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(view.actions.inputPending()).toBe(false));
+    view.dispose();
+  });
+
+  it("is pending for a new terminal tab until it becomes active", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ tabId: 42 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+    coreMock.stamp = { bootId: "b1", rev: "6" };
+    coreMock.calls = [];
+    setMockBehavior(() => undefined);
+    const view = createRoot((dispose) => {
+      const [active, setActive] = createSignal<number | undefined>(1);
+      const reportError = vi.fn();
+      const tabs = {
+        snapshot: () => ({
+          version: 1,
+          tabs: [
+            {
+              window: "main",
+              id: 42,
+              title: "shell",
+              kind: "terminal",
+              panes: [{ leafId: 42, ptyId: 42, active: true }],
+            } as RemoteTab,
+          ],
+        }),
+        status: () => "live",
+        nonce: () => "n1",
+        refresh: vi.fn(),
+        retry: vi.fn(),
+      } as never;
+      const actions = createRemoteTabActions(
+        tabs,
+        { session: { id: "s1" }, documentNonce: "n1" } as never,
+        () => "space1",
+        () => [42],
+        reportError,
+        () => 1,
+        () => coreMock.stamp as never,
+        () => true,
+        () => active(),
+      );
+      actions.newTab("terminal");
+      return { actions, reportError, setActive, dispose };
+    });
+    await vi.waitFor(() => expect(coreMock.calls).toHaveLength(1));
+    flush();
+    expect(view.actions.inputPending()).toBe(true);
+    view.setActive(42);
+    flush();
+    expect(view.actions.inputPending()).toBe(false);
+    expect(view.reportError).not.toHaveBeenCalled();
+    view.dispose();
+  });
+});

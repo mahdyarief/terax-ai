@@ -14,6 +14,7 @@ import {
   RemoteError,
   requestTabAction,
 } from "./api";
+import { createInputGuard } from "./terminal/inputGuard";
 import { leavePage } from "./remoteApi";
 
 export type RemotePane = {
@@ -332,9 +333,47 @@ export function createRemoteTabActions(
    */
   /** Defaults to the tabs snapshot (`ptyId` there); injectable for tests. */
   hasPty: (tabId: number) => boolean = (tabId) => hasPtyInSnapshot(tabs, tabId),
+  /** The active tab id as currently rendered; observed by `inputPending`. */
+  activeTabId?: () => number | undefined,
 ) {
   const [pending, setPending] = createSignal<number | null>(null);
   const pendingMode = { current: null as "terminal" | "blocks" | null };
+  // Keyboard handlers can run before Solid flushes signal writes. Close the
+  // gate synchronously, then wait for both the command and its projection.
+  let inputGen = 0;
+  let waitingFor: (() => boolean) | null = null;
+  function beginInputGate() {
+    waitingFor = () => true;
+    return ++inputGen;
+  }
+  function inputPending() {
+    if (waitingFor?.()) return true;
+    waitingFor = null;
+    return false;
+  }
+  createEffect(
+    () => [activeTabId?.(), spaceId()] as const,
+    () => {
+      inputPending();
+    },
+  );
+  async function selectTarget(
+    gen: number,
+    command: Extract<WorkspaceCommand_Deserialize, { kind: "focusTab" | "switchSpace" }>,
+  ) {
+    const ok = await workspaceAction(command);
+    if (gen !== inputGen) return;
+    waitingFor = !ok
+      ? null
+      : command.kind === "switchSpace"
+        ? () => spaceId() !== command.spaceId
+        : () => !!activeTabId && activeTabId() !== command.tabId;
+    inputPending();
+  }
+  let pendingGen = 0;
+  function focusPending(tabId: number) {
+    if (pendingGen === inputGen) void selectTarget(pendingGen, { kind: "focusTab", tabId });
+  }
   // One at a time: each action moves the version, so quick repeats would
   // refuse one another.
   let last: Promise<unknown> = Promise.resolve();
@@ -345,7 +384,7 @@ export function createRemoteTabActions(
       if (pendingMode.current === "terminal" && !hasPty(id)) return;
       setPending(null);
       pendingMode.current = null;
-      workspaceAction({ kind: "focusTab", tabId: id });
+      focusPending(id);
     },
   );
   // Bounded fallback: a terminal tab whose PTY never arrives still focuses
@@ -358,7 +397,7 @@ export function createRemoteTabActions(
         if (pending() !== id) return;
         setPending(null);
         pendingMode.current = null;
-        workspaceAction({ kind: "focusTab", tabId: id });
+        focusPending(id);
       }, STALE_RETRY_WAIT_MS);
       onCleanup(() => clearTimeout(timer));
     },
@@ -380,8 +419,13 @@ export function createRemoteTabActions(
       poll();
     });
   }
-  function markPending(tabId: number | null, mode: "terminal" | "blocks") {
-    if (tabId === null) return;
+  function markPending(gen: number, tabId: number | null, mode: "terminal" | "blocks") {
+    if (gen !== inputGen) return;
+    if (tabId === null) {
+      waitingFor = null;
+      return;
+    }
+    pendingGen = gen;
     pendingMode.current = mode;
     setPending(tabId);
   }
@@ -392,6 +436,7 @@ export function createRemoteTabActions(
   ): Promise<number | null> {
     const id = spaceId();
     if (!id) return Promise.resolve(null);
+    const gateGen = select ? beginInputGate() : 0;
     const body = { ...payload, spaceId: id };
     const mode =
       payload.action === "new" && payload.mode === "blocks" ? "blocks" : "terminal";
@@ -401,7 +446,7 @@ export function createRemoteTabActions(
       let base = version() ?? (await waitFreshVersion(null));
       try {
         const tabId = await requestTabAction(body, base, tabs.nonce(), context.session.id);
-        if (tabId !== null && select) markPending(tabId, mode);
+        if (select) markPending(gateGen, tabId, mode);
         return tabId;
       } catch (error: unknown) {
         let current = error;
@@ -426,7 +471,7 @@ export function createRemoteTabActions(
               tabs.nonce(),
               context.session.id,
             );
-            if (tabId !== null && select) markPending(tabId, mode);
+            if (select) markPending(gateGen, tabId, mode);
             return tabId;
           } catch (retryError) {
             current = retryError;
@@ -436,6 +481,7 @@ export function createRemoteTabActions(
           typeof current === "object" && current !== null
             ? (current as { code?: unknown }).code
             : null;
+        if (select && gateGen === inputGen) waitingFor = null;
         if (code === "confirmation_required") throw current;
         if (propagate) throw current;
         reportError(current);
@@ -466,21 +512,24 @@ export function createRemoteTabActions(
       poll();
     });
   }
-  function workspaceAction(command: WorkspaceCommand_Deserialize): void {
-    last = last.then(async () => {
+  function workspaceAction(command: WorkspaceCommand_Deserialize): Promise<boolean> {
+    const result = last.then(async (): Promise<boolean> => {
       let base = stamp();
       if (!base) {
         reportError(new Error("workspace stamp is not available yet"));
-        return;
+        return false;
       }
       // Bounded multi-revision recovery: new terminal tabs publish two
       // successive revs (open_tab, then PTY attach), so a single retry
       // still races. Retry up to MAX_STALE_RETRIES times (4 attempts max),
       // each waiting for a strictly newer rendered stamp.
-      for (let attempt = 0; ; attempt += 1) {
+      for (let attempt = 0; attempt <= MAX_STALE_RETRIES; attempt += 1) {
         try {
+          // The rendered stamp is a live Solid store. Keep the revision we
+          // sent even when a new snapshot mutates that store during the RPC.
+          base = { bootId: base.bootId, rev: base.rev };
           await commands.workspaceCommand(command, base);
-          return;
+          return true;
         } catch (error) {
           const fresh: Stamp | null =
             attempt < MAX_STALE_RETRIES && isStaleRevisionError(error)
@@ -491,12 +540,15 @@ export function createRemoteTabActions(
             (fresh.rev === base.rev && fresh.bootId === base.bootId)
           ) {
             reportError(error);
-            return;
+            return false;
           }
           base = fresh;
         }
       }
+      return false;
     });
+    last = result.catch(() => {});
+    return result;
   }
   // The monitor lists the host's main window: this page's spaces go back
   // there first, and their shells keep running.
@@ -522,11 +574,13 @@ export function createRemoteTabActions(
     }),
   );
   return {
+    inputPending,
+    allowInput: createInputGuard(inputPending, (message) => toast(message, { id: "terminal-input-transition" })),
     focusTab(tabId: number) {
-      workspaceAction({ kind: "focusTab", tabId });
+      void selectTarget(beginInputGate(), { kind: "focusTab", tabId });
     },
     switchSpace(spaceId: string) {
-      workspaceAction({ kind: "switchSpace", spaceId });
+      void selectTarget(beginInputGate(), { kind: "switchSpace", spaceId });
     },
     newTab(mode: "terminal" | "blocks" | "private", shell?: string) {
       void action({ action: "new", spaceId: spaceId() ?? "", mode, shell }, true).catch(() => {});

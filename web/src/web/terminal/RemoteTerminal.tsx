@@ -105,6 +105,7 @@ export function RemoteTerminal(props: {
    * and shows the desktop's one-row key bar. The monitor keeps the host's
    * colors and its composer. */
   app?: boolean;
+  allowInput?: (bytes: Uint8Array, paste?: boolean) => boolean;
   focused?: boolean;
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
@@ -591,8 +592,8 @@ export function RemoteTerminal(props: {
     return dispose;
   }
 
-  const sendBytes = (bytes: Uint8Array) => {
-    if (!props.typing) return;
+  const sendBytes = (bytes: Uint8Array, paste = false) => {
+    if (!props.typing || props.allowInput?.(bytes, paste) === false) return;
     void sendInput(
       props.ptyId,
       bytes,
@@ -629,7 +630,7 @@ export function RemoteTerminal(props: {
     const text = event.clipboardData?.getData("text") ?? "";
     if (!props.typing || !model || !text) return;
     event.preventDefault();
-    sendBytes(encodePaste(model, text));
+    sendBytes(encodePaste(model, text), true);
   };
 
   const scrollback = (dy: number) => {
@@ -839,7 +840,7 @@ export function RemoteTerminal(props: {
           onChar={sendChar}
           onText={(text) => {
             const model = modelRef;
-            if (model) sendBytes(encodePaste(model, text));
+            if (model) sendBytes(encodePaste(model, text), true);
           }}
           onInterrupt={() => {
             sendBytes(Uint8Array.of(3));
@@ -857,7 +858,7 @@ export function RemoteTerminal(props: {
             }
             const model = modelRef;
             if (!text) toast.info("Nothing to paste");
-            else if (model) sendBytes(encodePaste(model, text));
+            else if (model) sendBytes(encodePaste(model, text), true);
           }}
           onCopy={async () => {
             const copied = await copySelection();
@@ -921,6 +922,7 @@ export function RemoteTerminalView(props: {
   tabId: number;
   leafId: number;
   visible: boolean;
+  allowInput?: (bytes: Uint8Array, paste?: boolean) => boolean;
   focused: boolean;
   spaceId: () => string | null;
   scopedTabs?: Pick<ScopedTabs, "snapshot">;
@@ -992,6 +994,7 @@ export function RemoteTerminalView(props: {
               <RemoteTerminal
                 ptyId={id}
                 leafId={props.leafId}
+                allowInput={props.allowInput}
                 focused={props.focused}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
