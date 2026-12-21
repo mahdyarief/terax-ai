@@ -288,21 +288,9 @@ export function ResizablePanelGroup(props: GroupProps) {
     pixels = available;
     let sourceMeasured: readonly number[];
     if (isInitial) {
-      // First normalization uses the group width including separator lines.
-      pixels = groupSize;
+      // Size against usable space. The common normalization below handles
+      // mixed pixel and percentage defaults without counting dividers twice.
       sourceMeasured = defaults(declaredLayout);
-      // Normalize mixed pixel and percentage defaults together once.
-      // Reapplying the original percentages shrinks pixel-sized sidebars.
-      sourceMeasured = normalize(
-        sourceMeasured,
-        ordered.map((panel) => limits(panel, groupSize)),
-      );
-      pixels = available;
-      sourceMeasured = sourceMeasured.map((size, index) =>
-        size === limits(ordered[index], groupSize).collapsed
-          ? (limits(ordered[index], available).collapsed ?? size)
-          : size,
-      );
     } else if (isTopology) {
       pixels = groupSize;
       sourceMeasured = recentLayouts.get(topologyKey) ?? defaults(declaredLayout);

@@ -99,6 +99,23 @@ it("uses the current panel ID when a mounted panel is retargeted", async () => {
   );
 });
 
+it("matches the desktop sidebar after subtracting the separator", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(780);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(4);
+  let sidebar!: ResizablePanelHandle;
+  render(() => (
+    <ResizablePanelGroup>
+      <ResizablePanel id="sidebar" defaultSize={260} minSize={220}
+        panelRef={(handle) => { sidebar = handle; }} />
+      <ResizableHandle />
+      <ResizablePanel id="workspace" defaultSize="78%" minSize="30%" />
+    </ResizablePanelGroup>
+  ));
+  await Promise.resolve();
+  flush();
+  expect(Math.round(sidebar.getSize().inPixels)).toBe(233);
+});
+
 it("applies pixel limits, collapses, restores and marks keyboard layout commits", async () => {
   let panel!: ResizablePanelHandle;
   const commit = vi.fn();

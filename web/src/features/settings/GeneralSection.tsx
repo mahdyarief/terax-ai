@@ -171,7 +171,7 @@ export function GeneralSection() {
       </SettingGroup>
 
       <SettingGroup title="Zoom">
-        <div class="flex flex-col gap-1 rounded-lg border border-border/60 p-3">
+        <div class="flex flex-col gap-3 rounded-lg border border-border/60 p-3 [&_input]:-my-1">
           <Slider
             label="UI zoom level"
             min={0.5}
