@@ -336,6 +336,10 @@ impl PtyState {
         });
         self.views
             .revoke_document(&hosted_unsupported::UnsupportedHosted::default(), label);
+        self.pending_opens
+            .lock()
+            .unwrap()
+            .retain(|_, open| open.owner.as_ref() != label);
     }
 
     /// The webview is gone: revoke its views and pending opens only.

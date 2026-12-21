@@ -79,6 +79,32 @@ fn reloading_a_page_revokes_views_but_leaves_processes_owned_and_alive() {
     state.reset_webview("main");
 }
 
+#[test]
+fn reloading_a_page_invalidates_its_pending_opens_before_publication() {
+    // #1640: a page reload must drop pending opens owned by the reloading
+    // page so late shells cannot be published into its replacement, while
+    // pending opens owned by other pages survive.
+    let state = Arc::new(PtyState::default());
+    let session = open(&state, 1, "survivor");
+    state
+        .begin_open(2, Arc::from("main"), None, || true)
+        .unwrap();
+    state
+        .begin_open(3, Arc::from("survivor"), None, || true)
+        .unwrap();
+
+    state.reset_webview("main");
+    assert!(state
+        .finish_open(2, &session, || panic!("published after reload"))
+        .is_err());
+    assert!(state.pending_opens.lock().unwrap().contains_key(&3));
+
+    state.pending_opens.lock().unwrap().remove(&3);
+    if let Some(session) = state.take(1) {
+        reap(1, session, "test cleanup");
+    }
+}
+
 #[tokio::test]
 async fn a_pane_resolves_to_its_newest_live_terminal_only() {
     let state = Arc::new(PtyState::default());
