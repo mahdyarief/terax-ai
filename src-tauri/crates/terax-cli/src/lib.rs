@@ -18,6 +18,7 @@ pub mod askpass;
 pub mod hook;
 pub mod serve;
 mod public;
+mod mcp;
 // Trusted profile-specific app resolution is supplied by the integrator
 // (deliverable 5); until that file lands this declaration is the exact
 // seam I fills. `pub(crate)` keeps the resolver off the public API.
@@ -185,6 +186,10 @@ pub fn main_entry() -> ExitCode {
 }
 
 fn run(args: Vec<OsString>) -> Result<(), CliError> {
+    if args.first().is_some_and(|arg| arg=="mcp") {
+        if args.len()!=1 { return Err(usage_error("Usage: terax mcp")); }
+        return mcp::run().map_err(io_error);
+    }
     // P2-D: --remote-serve is parsed before normal launch routing and
     // hands off to the verified Solid app; never auto-starts otherwise.
     if let Some(opts) = serve::parse_serve_args(args.iter()).map_err(|e| CliError::new("usage", e, EXIT_USAGE))? {
@@ -801,7 +806,7 @@ fn print_result(method: &str, result: Value, as_json: bool) {
 fn print_help() {
     println!(
         "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax context [--json]\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
+Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax context [--json]\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
 The app must be running. Commands launched in a Terax pane target that pane's space."
     );
 }
