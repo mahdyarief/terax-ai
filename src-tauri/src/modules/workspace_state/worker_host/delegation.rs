@@ -6,9 +6,26 @@ pub(super) struct Proposal {
     pub(super) until: u64,
     pub(super) member: Option<Member>,
 }
+pub(super) struct Stop {
+    pub(super) run: String,
+    name: String,
+    revision: u64,
+    pub(super) until: u64,
+}
+impl Stop {
+    pub(super) fn matches(&self, r: &Live, session: &str, pty: u32) -> bool {
+        r.owner_session == session
+            && r.coordinator == Some(pty)
+            && !r.hidden
+            && !r.manual
+            && r.name == self.name
+            && r.revision == self.revision
+    }
+}
 pub(super) struct Coordinator {
+    pub(super) stops: HashMap<String, Stop>,
     pub(super) pane: u32,
-    pty: u32,
+    pub(super) pty: u32,
     tab: u32,
     epoch: u32,
     revision: u32,
@@ -112,6 +129,7 @@ pub(super) fn bind(
         revision,
         epoch: meta.orchestration.unwrap_or_default().activation_epoch,
         proposals: HashMap::new(),
+        stops: HashMap::new(),
     })
 }
 
@@ -174,23 +192,46 @@ pub(crate) fn public_agent(
         let c=coordinators.get_mut(&meta.id).filter(|c|c.pane==pane&&c.pty==pty&&c.valid(app,model,meta,&team)).ok_or("permission_denied")?;
         let ids=&team.shared;
         let mut runs=Vec::new();
-        for (id,run) in live.iter_mut().filter(|(_,r)|current(r)){
+        for (id,run) in live.iter_mut().filter(|(_,r)|current(r)&&r.coordinator==Some(pty)){
             if let Some(tab)=model.spaces().iter().find(|s|s.meta.id==meta.id).and_then(|s|s.tabs.iter().find(|t|t.id==run.tab)){run.name.clone_from(&tab.title);}
             runs.push(json!({"runId":id,"name":run.name,"provider":run.provider,"revision":run.task_revision,"report":run.report,"complete":run.complete}));
         }
         match op {
-            ""=>Ok(json!(["agent_list","agent_status","agent_spawn","role_list","skill_list","skill_read","task_complete"])),
+            ""=>Ok(json!(["agent_list","agent_status","agent_spawn","agent_stop","task_create","agent_assign","role_list","skill_list","skill_read","task_complete"])),
             "role_list"=>Ok(json!(team.roles.iter().map(|r|json!({"id":r.id,"provider":r.provider})).collect::<Vec<_>>())),
             "skill_list"=>Ok(json!(ids)),
             "skill_read"=>read_skill(&team,&args["id"],ids),
             "agent_list"=>Ok(json!(runs)),
             "agent_spawn"=>c.propose(args,&team),
-            "agent_status"|"task_complete"=>{
+            "agent_status"|"task_complete"|"agent_stop"|"task_create"|"agent_assign"=>{
                 let mut matching=runs.iter().filter(|r|r["name"]==args["name"]);
                 let item=matching.next().ok_or("not_found")?;
                 if matching.next().is_some(){return Err("ambiguous_name".into())}
                 if op=="agent_status"{return Ok(item.clone())}
                 let r=live.get_mut(item["runId"].as_str().ok_or("not_found")?).ok_or("not_found")?;
+                if op=="agent_stop" {
+                    let key=fingerprint((&args["requestId"],pty,c.epoch))?;
+                    let now=clock();
+                    c.stops.retain(|_,v|v.until>now);
+                    if let Some(old)=c.stops.get(&key){
+                        if old.run!=item["runId"]||old.name!=r.name{return Err("request_conflict".into())}
+                    }else{
+                        if c.stops.len()>=16{return Err("queue_full".into())}
+                        c.stops.insert(key.clone(),Stop{run:item["runId"].as_str().ok_or("not_found")?.into(),name:r.name.clone(),revision:r.revision,until:now+60000});
+                    }
+                    return Ok(json!({"status":"pending_confirmation","id":key}))
+                }
+                if op=="agent_assign"||op=="task_create"{
+                    let role=r.role.as_ref().ok_or("unsupported")?;
+                    let mut request=args.clone();
+                    request["role"]=json!(role);
+                    request["name"]=json!(format!("{}-next",r.name));
+                    request["operation"]=json!(op);
+                    request["origin"]=item["runId"].clone();
+                    let mut result=c.propose(&request,&team)?;
+                    result["delivery"]=json!("new_run_requires_review");
+                    return Ok(result)
+                }
                 if item["revision"]!=args["revision"]||r.report.is_none()||r.complete{return Err("stale_context".into())}
                 r.complete=true;r.task_revision+=1;Ok(json!({"status":"complete"}))
             }
@@ -212,6 +253,7 @@ mod tests {
             epoch: 4,
             revision: 0,
             proposals: HashMap::new(),
+            stops: HashMap::new(),
         };
         let team = Team {
             roles: vec![Role {

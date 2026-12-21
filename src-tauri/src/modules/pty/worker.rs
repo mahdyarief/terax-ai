@@ -139,6 +139,13 @@ pub(crate) fn spawn_worker(
     spawned
 }
 
+pub(crate) fn stop(state: &PtyState, id: u32) -> Result<(), String> {
+    let session = state.take(id).ok_or("worker exited")?;
+    super::reap(id, session, "worker-stop");
+    state.notify_invalidated();
+    Ok(())
+}
+
 /// Reap only the unpublished process created by this admission. A leaf
 /// identifier alone can be reused after a failed workspace transaction.
 pub(crate) fn rollback(state: &PtyState, id: u32, target: Option<&super::reconcile::Target>) {

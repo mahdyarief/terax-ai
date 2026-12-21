@@ -62,6 +62,9 @@ struct Live {
     provider: String,
     skills: Vec<String>,
     team_revision: u32,
+    owner_session: String,
+    coordinator: Option<u32>,
+    role: Option<String>,
     report: Option<String>,
     task_revision: u32,
     complete: bool,
@@ -98,7 +101,8 @@ impl Caller {
                 permissions = permissions
                     .allow(Permission::Assign)
                     .allow(Permission::Approve)
-                    .allow(Permission::Takeover);
+                    .allow(Permission::Takeover)
+                    .allow(Permission::Stop);
                 fingerprint(("desktop", label))?
             }
             Caller::Browser(scope) => {
@@ -111,6 +115,9 @@ impl Caller {
                     .orchestration_grant(&scope.device_id, scope.grant_epoch, &meta.id)
                     .filter(|g| g.view)
                     .ok_or("view permission required")?;
+                if grant.stop {
+                    permissions = permissions.allow(Permission::Stop);
+                }
                 if grant.assign {
                     permissions = permissions.allow(Permission::Assign);
                 }
@@ -268,6 +275,19 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     .is_some_and(|g| g.manage),
             };
             match &req.action {
+                Action::DecideStop{id,allow}=>{
+                    if !permissions.allows(Permission::Stop){return Err("permission denied".into())}
+                    let team=super::team_store::load(&team_path)?;
+                    let c=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)).ok_or("stale_context")?;
+                    let stop=c.stops.get(id).filter(|p|p.until>clock()).ok_or("expired")?;
+                    let run=host.live.get(&stop.run).filter(|r|stop.matches(r,&session,c.pty)).ok_or("stale_context")?;
+                    let pty=run.pty;
+                    let pane=run.pane;
+                    let target=app.state::<PtyState>();
+                    if target.pane_target(pane,Some(pty)).is_none(){return Err("stale_context".into())}
+                    host.coordinators.get_mut(&req.space_id).ok_or("stale_context")?.stops.remove(id);
+                    if *allow {crate::modules::pty::worker::stop(&target,pty)?;}
+                }
                 Action::BindCoordinator { pane } => {
                     if !manage {
                         return Err("permission denied".into());
@@ -304,6 +324,15 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                 }
                 Action::List => {
                     response["canManage"] = json!(manage);
+                    if permissions.allows(Permission::Stop){
+                        let team=super::team_store::load(&team_path)?;
+                        if let Some(c)=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)){
+                            response["stops"]=json!(c.stops.iter().filter_map(|(id,p)|{
+                                let run=host.live.get(&p.run)?;
+                                (p.until>clock()&&p.matches(run,&session,c.pty)).then(||json!({"id":id,"tabName":run.name,"provider":run.provider,"runId":p.run}))
+                            }).collect::<Vec<_>>());
+                        }
+                    }
                     if manage || permissions.allows(Permission::Assign) {
                         let team = super::team_store::load(&team_path)?;
                         response["mcp"] = json!(team.mcp);
@@ -392,8 +421,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let effective = super::team_store::compose(&team, members)?;
                     let members = &effective;
                     let profiles = resolve(members)?;
+                    let coordinator=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)).map(|c|c.pty);
                     let digest = fingerprint((
-                        team.revision,
+                        coordinator,team.revision,
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
                     ))?;
                     let key = key(request_id)?;
@@ -468,8 +498,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let effective = super::team_store::compose(&team, members)?;
                     let members = &effective;
                     let profiles = resolve(members)?;
+                    let coordinator=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)).map(|c|c.pty);
                     let digest = fingerprint((
-                        team.revision,
+                        coordinator,team.revision,
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
                     ))?;
                     let ticket = host
@@ -599,7 +630,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                                 provider: members[i].provider.clone(),
                                 team_revision: team.revision,
                                 report: None,
-                                task_revision: 1,
+                                coordinator,owner_session:session.clone(),role:members[i].role.clone(),task_revision: 1,
                                 complete: false,
                                 skills: delegation::skills(&team, &members[i]),
                                 space: req.space_id.clone(),

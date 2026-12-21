@@ -38,6 +38,10 @@ pub(crate) enum Action {
         revision: u64,
     },
     List,
+    DecideStop {
+        id: String,
+        allow: bool,
+    },
     BindCoordinator {
         pane: Option<u32>,
     },

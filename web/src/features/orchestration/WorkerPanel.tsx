@@ -1,6 +1,7 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import StopRequests, { type StopRequest } from "./StopRequests";
 import TeamSettings, { type Team } from "./TeamSettings";
 
 type Member = {
@@ -26,6 +27,7 @@ type Request =
   | { kind: "saveSettings"; team: Team }
   | { kind: "bindCoordinator"; pane: number | null }
   | { kind: "claimProposal"; id: string }
+  | { kind: "decideStop"; id: string; allow: boolean }
   | { kind: "list" };
 export type WorkerRequest = Request & {
   spaceId: string;
@@ -54,6 +56,7 @@ export type WorkerResult = {
   skills?: string[];
   mcp?: boolean;
   coordinator?: number;
+  stops?: StopRequest[];
   proposals?: { id: string; member: Member }[];
   member?: Member;
 };
@@ -160,6 +163,7 @@ function Session(props: Props) {
       }
       if (
         request.kind === "bindCoordinator" ||
+        request.kind === "decideStop" ||
         request.kind === "claimProposal"
       ) {
         const listed = await props.send({ ...scope, kind: "list" });
@@ -296,6 +300,11 @@ function Session(props: Props) {
             </Button>
           </Show>
         </Show>
+        <StopRequests
+          requests={catalog()?.stops ?? []}
+          disabled={frozen()}
+          decide={(id, allow) => void act({ kind: "decideStop", id, allow })}
+        />
         <Show when={catalog()?.proposals?.length}>
           <div class="flex flex-col gap-1 border-t border-koma-border pt-2">
             <strong>Coordinator proposals</strong>
