@@ -9,6 +9,7 @@ use std::collections::HashMap;
 enum TicketState {
     Pending,
     InFlight,
+    Failed,
     Partial,
     Committed,
 }
@@ -32,6 +33,7 @@ impl Ticket {
             }
             TicketState::Committed => Ok(true),
             TicketState::InFlight => Err("approval_in_flight".into()),
+            TicketState::Failed => Err("launch_failed".into()),
             TicketState::Partial => Err("partial_approval".into()),
         }
     }
@@ -48,8 +50,14 @@ impl Ticket {
         }
     }
 
-    fn fail_approval(&mut self) {
-        self.state = TicketState::Partial;
+    fn fail_approval(&mut self, published: usize) {
+        // The registry has abandoned the reservation. A new launch must
+        // receive a fresh approval even if the first child failed.
+        self.state = if published == 0 {
+            TicketState::Failed
+        } else {
+            TicketState::Partial
+        };
     }
 
     fn is_pending(&self) -> bool {
@@ -275,19 +283,52 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     .orchestration_grant(&scope.device_id, scope.grant_epoch, &req.space_id)
                     .is_some_and(|g| g.manage),
             };
+            // Repeat under the workspace lock for every admission. A space
+            // may change location while a human reviews the assignment.
+            if !matches!(
+                &req.action,
+                Action::List | Action::Takeover { .. } | Action::Cancel { .. }
+            ) && (!meta.env.is_local()
+                || s.model.is_remote_preserved(&meta.id)
+                || !Path::new(root).is_absolute())
+            {
+                return Err("local workspace root required".into());
+            }
             match &req.action {
-                Action::DecideStop{id,allow}=>{
-                    if !permissions.allows(Permission::Stop){return Err("permission denied".into())}
-                    let team=super::team_store::load(&team_path)?;
-                    let c=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)).ok_or("stale_context")?;
-                    let stop=c.stops.get(id).filter(|p|p.until>clock()).ok_or("expired")?;
-                    let run=host.live.get(&stop.run).filter(|r|stop.matches(r,&session,c.pty)).ok_or("stale_context")?;
-                    let pty=run.pty;
-                    let pane=run.pane;
-                    let target=app.state::<PtyState>();
-                    if target.pane_target(pane,Some(pty)).is_none(){return Err("stale_context".into())}
-                    host.coordinators.get_mut(&req.space_id).ok_or("stale_context")?.stops.remove(id);
-                    if *allow {crate::modules::pty::worker::stop(&target,pty)?;}
+                Action::DecideStop { id, allow } => {
+                    if !permissions.allows(Permission::Stop) {
+                        return Err("permission denied".into());
+                    }
+                    let team = super::team_store::load(&team_path)?;
+                    let c = host
+                        .coordinators
+                        .get(&req.space_id)
+                        .filter(|c| c.valid(app, &s.model, meta, &team))
+                        .ok_or("stale_context")?;
+                    let stop = c
+                        .stops
+                        .get(id)
+                        .filter(|p| p.until > clock())
+                        .ok_or("expired")?;
+                    let run = host
+                        .live
+                        .get(&stop.run)
+                        .filter(|r| stop.matches(r, &session, c.pty))
+                        .ok_or("stale_context")?;
+                    let pty = run.pty;
+                    let pane = run.pane;
+                    let target = app.state::<PtyState>();
+                    if target.pane_target(pane, Some(pty)).is_none() {
+                        return Err("stale_context".into());
+                    }
+                    if *allow {
+                        crate::modules::pty::worker::stop(&target, pty)?;
+                    }
+                    host.coordinators
+                        .get_mut(&req.space_id)
+                        .ok_or("stale_context")?
+                        .stops
+                        .remove(id);
                 }
                 Action::BindCoordinator { pane } => {
                     if !manage {
@@ -305,9 +346,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     }
                 }
                 Action::ClaimProposal { id } => {
-                    if !permissions.allows(Permission::Assign)
-                        || !permissions.allows(Permission::Approve)
-                    {
+                    if !permissions.allows(Permission::Assign) || !permissions.allows(Permission::Approve) {
                         return Err("permission denied".into());
                     }
                     let team = super::team_store::load(&team_path)?;
@@ -325,13 +364,17 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                 }
                 Action::List => {
                     response["canManage"] = json!(manage);
-                    if permissions.allows(Permission::Stop){
-                        let team=super::team_store::load(&team_path)?;
-                        if let Some(c)=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)){
+                    if permissions.allows(Permission::Stop) {
+                        let team = super::team_store::load(&team_path)?;
+                        if let Some(c) = host
+                            .coordinators
+                            .get(&req.space_id)
+                            .filter(|c| c.valid(app, &s.model, meta, &team))
+                        {
                             response["stops"]=json!(c.stops.iter().filter_map(|(id,p)|{
-                                let run=host.live.get(&p.run)?;
-                                (p.until>clock()&&p.matches(run,&session,c.pty)).then(||json!({"id":id,"tabName":run.name,"provider":run.provider,"runId":p.run}))
-                            }).collect::<Vec<_>>());
+                                        let run=host.live.get(&p.run)?;
+                                        (p.until>clock()&&p.matches(run,&session,c.pty)).then(||json!({"id":id,"tabName":run.name,"provider":run.provider,"runId":p.run}))
+                                    }).collect::<Vec<_>>());
                         }
                     }
                     if manage || permissions.allows(Permission::Assign) {
@@ -359,23 +402,18 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             .iter()
                             .map(|r| json!({"id":r.id,"provider":r.provider}))
                             .collect::<Vec<_>>());
-                        response["skills"] =
-                            json!(team.skills.iter().map(|s| &s.id).collect::<Vec<_>>());
+                        response["skills"] = json!(team.skills.iter().map(|s| &s.id).collect::<Vec<_>>());
                     }
                 }
                 Action::DiscoverSkills => {
-                    if !manage
-                        || !meta.env.is_local()
-                        || !std::path::Path::new(root).is_absolute()
-                        || s.model.is_remote_preserved(&meta.id)
-                    {
+                    if !manage {
                         return Err("permission denied".into());
                     }
                     response["discovered"] =
                         json!(super::skill_import::discover(std::path::Path::new(root))?);
                 }
                 Action::Settings | Action::SaveSettings { .. } => {
-                    if !manage || !meta.env.is_local() {
+                    if !manage {
                         return Err("manage permission required".into());
                     }
                     let team = if let Action::SaveSettings { team } = &req.action {
@@ -407,26 +445,21 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     request_id,
                     members,
                 } => {
-                    if !permissions.allows(Permission::Approve)
-                        || !permissions.allows(Permission::Assign)
-                    {
+                    if !permissions.allows(Permission::Approve) || !permissions.allows(Permission::Assign) {
                         return Err("assign and approve required".into());
-                    }
-                    if !meta.env.is_local()
-                        || s.model.is_remote_preserved(&meta.id)
-                        || !Path::new(root).is_absolute()
-                    {
-                        return Err("local workspace root required".into());
                     }
                     let team = super::team_store::load(&team_path)?;
                     let effective = super::team_store::compose(&team, members)?;
                     let members = &effective;
                     let profiles = resolve(members)?;
-                    let coordinator = host.coordinators.get(&req.space_id)
-                        .filter(|c| c.valid(app,&s.model,meta,&team))
+                    let coordinator = host
+                        .coordinators
+                        .get(&req.space_id)
+                        .filter(|c| c.valid(app, &s.model, meta, &team))
                         .map(|c| c.pty);
                     let digest = fingerprint((
-                        coordinator,team.revision,
+                        coordinator,
+                        team.revision,
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
                     ))?;
                     let key = key(request_id)?;
@@ -457,8 +490,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         )
                         .map_err(failure)?;
                     response["approvalId"] = json!(batch.approval_id);
-                    response["briefs"] =
-                        json!(members.iter().map(|m| &m.brief).collect::<Vec<_>>());
+                    response["briefs"] = json!(members.iter().map(|m| &m.brief).collect::<Vec<_>>());
                     host.tickets
                         .entry(batch.approval_id.clone())
                         .or_insert(Ticket {
@@ -491,9 +523,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     approval_id,
                     members,
                 } => {
-                    if !permissions.allows(Permission::Assign)
-                        || !permissions.allows(Permission::Approve)
-                    {
+                    if !permissions.allows(Permission::Assign) || !permissions.allows(Permission::Approve) {
                         return Err("permission denied".into());
                     }
                     let key = key(request_id)?;
@@ -501,11 +531,14 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let effective = super::team_store::compose(&team, members)?;
                     let members = &effective;
                     let profiles = resolve(members)?;
-                    let coordinator = host.coordinators.get(&req.space_id)
-                        .filter(|c| c.valid(app,&s.model,meta,&team))
+                    let coordinator = host
+                        .coordinators
+                        .get(&req.space_id)
+                        .filter(|c| c.valid(app, &s.model, meta, &team))
                         .map(|c| c.pty);
                     let digest = fingerprint((
-                        coordinator,team.revision,
+                        coordinator,
+                        team.revision,
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
                     ))?;
                     let ticket = host
@@ -527,8 +560,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     }
                     let prepared = (|| -> Result<super::worker_tabs::StagedTab, String> {
                         let member = batch.members.get(i).ok_or("missing member")?;
-                        let staged =
-                            super::worker_tabs::stage(&s.model, &req.space_id, &member.tab_name)?;
+                        let staged = super::worker_tabs::stage(&s.model, &req.space_id, &member.tab_name)?;
                         if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
                             || !app
                                 .state::<workspace::WorkspaceRegistry>()
@@ -550,11 +582,10 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         }
                     };
                     if i == 0 {
-                        if let Err(error) = host.registry.decide_approval(
-                            &view,
-                            approval_id,
-                            ApprovalDecision::Allow,
-                        ) {
+                        if let Err(error) =
+                            host.registry
+                                .decide_approval(&view, approval_id, ApprovalDecision::Allow)
+                        {
                             if let Some(t) = host.tickets.get_mut(approval_id) {
                                 t.abandon_approval();
                             }
@@ -588,20 +619,13 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             }),
                             Err(_) => SpawnOutcome::Failed,
                         };
-                        let recorded = host.registry.finish_spawn(
-                            &view,
-                            &batch.batch_id,
-                            &member.member_id,
-                            outcome,
-                        );
+                        let recorded =
+                            host.registry
+                                .finish_spawn(&view, &batch.batch_id, &member.member_id, outcome);
                         let pty = match (spawn, recorded) {
                             (Ok(pty), Ok(record)) if record.status == MemberStatus::Started => pty,
                             (Ok(pty), other) => {
-                                crate::modules::pty::worker::rollback(
-                                    &app.state::<PtyState>(),
-                                    pty,
-                                    None,
-                                );
+                                crate::modules::pty::worker::rollback(&app.state::<PtyState>(), pty, None);
                                 return Err(match other {
                                     Ok(_) => "spawn_not_recorded".into(),
                                     Err(error) => failure(error),
@@ -618,11 +642,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             }) {
                             Ok(target) => target,
                             Err(error) => {
-                                let _ = host.registry.record_exit(
-                                    &view,
-                                    &start.run_id,
-                                    &pty.to_string(),
-                                );
+                                let _ = host
+                                    .registry
+                                    .record_exit(&view, &start.run_id, &pty.to_string());
                                 crate::modules::pty::worker::rollback(&ptys, pty, None);
                                 return Err(error);
                             }
@@ -635,7 +657,10 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                                 provider: members[i].provider.clone(),
                                 team_revision: team.revision,
                                 report: None,
-                                coordinator,owner_session:session.clone(),role:members[i].role.clone(),task_revision: 1,
+                                coordinator,
+                                owner_session: session.clone(),
+                                role: members[i].role.clone(),
+                                task_revision: 1,
                                 complete: false,
                                 skills: delegation::skills(&team, &members[i]),
                                 space: req.space_id.clone(),
@@ -656,9 +681,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         ) {
                             s.model = original;
                             host.live.remove(&start.run_id);
-                            let _ =
-                                host.registry
-                                    .record_exit(&view, &start.run_id, &pty.to_string());
+                            let _ = host
+                                .registry
+                                .record_exit(&view, &start.run_id, &pty.to_string());
                             crate::modules::pty::worker::rollback(&ptys, pty, Some(&target));
                             return Err(error);
                         }
@@ -681,7 +706,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let mut host = state.lock().map_err(|_| "worker registry unavailable")?;
                     host.registry.abandon_batch(&batch);
                     if let Some(t) = host.tickets.get_mut(&ticket) {
-                        t.fail_approval();
+                        t.fail_approval(i);
                     }
                 }
                 return Err(error);
@@ -745,11 +770,18 @@ mod tests {
         let mut ticket = ticket();
         assert_eq!(ticket.begin_approval(), Ok(false));
         ticket.commit_member(false);
-        ticket.fail_approval();
+        ticket.fail_approval(1);
         assert_eq!(ticket.begin_approval(), Err("partial_approval".into()));
         assert!(!ticket.is_pending());
     }
 
+    #[test]
+    fn failed_first_launch_is_not_a_partial_batch() {
+        let mut ticket = ticket();
+        assert_eq!(ticket.begin_approval(), Ok(false));
+        ticket.fail_approval(0);
+        assert_eq!(ticket.begin_approval(), Err("launch_failed".into()));
+    }
     #[test]
     fn pre_start_failure_restores_pending_for_retry() {
         let mut ticket = ticket();
