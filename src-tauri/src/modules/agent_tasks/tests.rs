@@ -226,7 +226,10 @@ fn two_workers_bind_attempt_pane_and_pty() {
     assert_eq!(registry.active_slots(&scope_a.key()), 2);
 
     assert_eq!(
-        registry.reserve_batch(&view_a, request("batch-2", NOW + 100, &[("backend", "claude")])),
+        registry.reserve_batch(
+            &view_a,
+            request("batch-2", NOW + 100, &[("backend", "claude")])
+        ),
         Err(RegistryError::AmbiguousTab)
     );
     assert_eq!(
@@ -611,7 +614,11 @@ fn approval_expiry_session_binding_and_denial() {
         NOW,
     );
     assert_eq!(
-        registry.decide_approval(&no_approve, &pending_batch.approval_id, ApprovalDecision::Allow),
+        registry.decide_approval(
+            &no_approve,
+            &pending_batch.approval_id,
+            ApprovalDecision::Allow
+        ),
         Err(RegistryError::MissingPermission)
     );
 
@@ -637,10 +644,7 @@ fn approval_expiry_session_binding_and_denial() {
     );
 
     let denied_batch = registry
-        .reserve_batch(
-            &view_a,
-            request("deny-1", NOW + 100, &[("two", "codex")]),
-        )
+        .reserve_batch(&view_a, request("deny-1", NOW + 100, &[("two", "codex")]))
         .unwrap();
     let denied = registry
         .decide_approval(&view_a, &denied_batch.approval_id, ApprovalDecision::Deny)
@@ -659,6 +663,209 @@ fn approval_expiry_session_binding_and_denial() {
         ),
         Err(RegistryError::ApprovalDenied)
     );
+}
+
+#[test]
+fn reserve_retry_after_deadline_expires_without_holding_slot() {
+    let mut registry = Registry::new();
+    let scope_a = scope("space-a", "session-a");
+    let view_a = make_view(&scope_a, 1, true);
+    let req = request("dl-1", NOW + 100, &[("backend", "claude")]);
+    let first = registry.reserve_batch(&view_a, req.clone()).unwrap();
+    assert_eq!(registry.active_slots(&scope_a.key()), 1);
+
+    let late = view_with(&scope_a, 1, true, all_permissions(), NOW + 101);
+    assert_eq!(
+        registry.reserve_batch(&late, req.clone()),
+        Err(RegistryError::InvalidParams)
+    );
+    assert_eq!(registry.active_slots(&scope_a.key()), 0);
+    assert_eq!(registry.runs.len(), 0);
+
+    let mut fresh_deadline = req.clone();
+    fresh_deadline.deadline_ms = NOW + 500;
+    assert_eq!(
+        registry.reserve_batch(&late, fresh_deadline),
+        Err(RegistryError::ApprovalExpired)
+    );
+    assert_eq!(registry.active_slots(&scope_a.key()), 0);
+
+    assert_eq!(
+        registry.decide_approval(&late, &first.approval_id, ApprovalDecision::Allow),
+        Err(RegistryError::ApprovalExpired)
+    );
+    assert_eq!(
+        registry.begin_member(&late, &first.batch_id, &first.members[0].member_id, |_| {
+            true
+        }),
+        Err(RegistryError::ApprovalExpired)
+    );
+    let reuse = reserve_approved(
+        &mut registry,
+        &late,
+        request("dl-2", NOW + 200, &[("backend", "claude")]),
+    );
+    assert_ne!(reuse.batch_id, first.batch_id);
+    assert_eq!(reuse.members.len(), 1);
+    assert_eq!(registry.active_slots(&scope_a.key()), 1);
+}
+
+#[test]
+fn failed_second_member_after_first_spawn_frees_only_second_tab() {
+    let mut registry = Registry::new();
+    let scope_a = scope("space-a", "session-a");
+    let view_a = make_view(&scope_a, 1, true);
+    let batch = reserve_approved(
+        &mut registry,
+        &view_a,
+        request(
+            "partial-1",
+            NOW + 100,
+            &[("backend", "claude"), ("frontend", "codex")],
+        ),
+    );
+    let first_start = start_member(&mut registry, &view_a, &batch, 0);
+    let first_record = spawn_started(&mut registry, &view_a, &first_start, "pane-backend");
+    assert_eq!(first_record.status, MemberStatus::Started);
+    let run_id = first_record.run_id.clone().unwrap();
+
+    let second_start = start_member(&mut registry, &view_a, &batch, 1);
+    let second_record = registry
+        .finish_spawn(
+            &view_a,
+            &second_start.batch_id,
+            &second_start.member_id,
+            SpawnOutcome::Failed,
+        )
+        .unwrap();
+    assert_eq!(second_record.status, MemberStatus::Failed);
+    assert!(second_record.run_id.is_none());
+    assert_eq!(registry.active_slots(&scope_a.key()), 1);
+    assert_eq!(registry.runs.len(), 1);
+    assert_eq!(registry.runs.get(&run_id).unwrap().tab_name, "backend");
+    assert_eq!(
+        registry.begin_member(
+            &view_a,
+            &batch.batch_id,
+            &batch.members[1].member_id,
+            |_| true
+        ),
+        Err(RegistryError::MemberNotReserved)
+    );
+    assert_eq!(
+        registry.finish_spawn(
+            &view_a,
+            &batch.batch_id,
+            &batch.members[1].member_id,
+            SpawnOutcome::Failed
+        ),
+        Err(RegistryError::MemberNotStarting)
+    );
+    assert_eq!(
+        registry.decide_approval(&view_a, &batch.approval_id, ApprovalDecision::Allow),
+        Err(RegistryError::ApprovalNotPending)
+    );
+
+    assert_eq!(
+        registry.reserve_batch(
+            &view_a,
+            request("partial-2", NOW + 100, &[("backend", "claude")])
+        ),
+        Err(RegistryError::AmbiguousTab)
+    );
+    let reuse = reserve_approved(
+        &mut registry,
+        &view_a,
+        request("partial-3", NOW + 100, &[("frontend", "claude")]),
+    );
+    assert_eq!(reuse.members.len(), 1);
+    assert_eq!(registry.active_slots(&scope_a.key()), 2);
+}
+
+#[test]
+fn retry_never_duplicates_spawn_attempts_or_runs() {
+    let mut registry = Registry::new();
+    let scope_a = scope("space-a", "session-a");
+    let view_a = make_view(&scope_a, 1, true);
+    let req = request(
+        "dup-spawn-1",
+        NOW + 100,
+        &[("backend", "claude"), ("frontend", "codex")],
+    );
+    let batch = reserve_approved(&mut registry, &view_a, req.clone());
+
+    let start = start_member(&mut registry, &view_a, &batch, 0);
+    assert_eq!(
+        registry.begin_member(
+            &view_a,
+            &batch.batch_id,
+            &batch.members[0].member_id,
+            |_| true
+        ),
+        Err(RegistryError::MemberNotReserved)
+    );
+    let record = spawn_started(&mut registry, &view_a, &start, "pane-backend");
+    let run_id = record.run_id.clone().unwrap();
+    assert_eq!(
+        registry.begin_member(
+            &view_a,
+            &batch.batch_id,
+            &batch.members[0].member_id,
+            |_| true
+        ),
+        Err(RegistryError::MemberNotReserved)
+    );
+    assert_eq!(
+        registry.finish_spawn(
+            &view_a,
+            &start.batch_id,
+            &start.member_id,
+            SpawnOutcome::Unknown
+        ),
+        Err(RegistryError::MemberNotStarting)
+    );
+    assert_eq!(registry.runs.len(), 1);
+
+    let retry = registry.reserve_batch(&view_a, req.clone()).unwrap();
+    assert_eq!(retry.batch_id, batch.batch_id);
+    assert_eq!(retry.members[0].attempt_id, start.attempt_id);
+    assert_eq!(retry.members[0].run_id, run_id);
+    assert_eq!(retry.members[0].status, MemberStatus::Started);
+    assert_eq!(registry.runs.len(), 1);
+    assert_eq!(registry.active_slots(&scope_a.key()), 2);
+
+    assert_eq!(
+        registry.reserve_batch(
+            &view_a,
+            request("dup-spawn-2", NOW + 100, &[("backend", "claude")])
+        ),
+        Err(RegistryError::AmbiguousTab)
+    );
+
+    let second = start_member(&mut registry, &view_a, &batch, 1);
+    registry
+        .finish_spawn(
+            &view_a,
+            &second.batch_id,
+            &second.member_id,
+            SpawnOutcome::Failed,
+        )
+        .unwrap();
+    let replay = registry.reserve_batch(&view_a, req).unwrap();
+    assert_eq!(replay.batch_id, batch.batch_id);
+    assert_eq!(replay.members[1].attempt_id, second.attempt_id);
+    assert_eq!(replay.members[1].status, MemberStatus::Failed);
+    assert_eq!(
+        registry.finish_spawn(
+            &view_a,
+            &second.batch_id,
+            &second.member_id,
+            SpawnOutcome::Failed
+        ),
+        Err(RegistryError::MemberNotStarting)
+    );
+    assert_eq!(registry.runs.len(), 1);
+    assert_eq!(registry.active_slots(&scope_a.key()), 1);
 }
 
 #[test]

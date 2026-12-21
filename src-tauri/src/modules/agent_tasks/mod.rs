@@ -391,7 +391,6 @@ enum ApprovalTarget {
 
 #[derive(Debug, Clone)]
 struct Approval {
-    id: String,
     scope: ScopeKey,
     session_id: String,
     deadline_ms: u64,
@@ -426,7 +425,6 @@ struct WorkerRun {
 struct IdempotencyRecord {
     fingerprint: String,
     batch_id: String,
-    seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -505,7 +503,10 @@ impl Registry {
     }
 
     fn take_seq(&mut self) -> Result<u64, RegistryError> {
-        let next = self.next_seq.checked_add(1).ok_or(RegistryError::Capacity)?;
+        let next = self
+            .next_seq
+            .checked_add(1)
+            .ok_or(RegistryError::Capacity)?;
         self.next_seq = next;
         Ok(next)
     }
@@ -516,7 +517,10 @@ impl Registry {
 
     fn scope_has_records(&self, key: &ScopeKey) -> bool {
         self.batches.values().any(|batch| &batch.scope == key)
-            || self.approvals.values().any(|approval| &approval.scope == key)
+            || self
+                .approvals
+                .values()
+                .any(|approval| &approval.scope == key)
             || self.runs.values().any(|run| &run.scope == key)
     }
 
@@ -714,13 +718,15 @@ impl Registry {
             let candidate = self
                 .followup_idempotency
                 .iter()
-                .filter(|(_, record)| match self.approvals.get(&record.approval_id) {
-                    Some(approval) => !matches!(
-                        approval.state,
-                        ApprovalStatus::Pending | ApprovalStatus::Allowed
-                    ),
-                    None => true,
-                })
+                .filter(
+                    |(_, record)| match self.approvals.get(&record.approval_id) {
+                        Some(approval) => !matches!(
+                            approval.state,
+                            ApprovalStatus::Pending | ApprovalStatus::Allowed
+                        ),
+                        None => true,
+                    },
+                )
                 .min_by_key(|(_, record)| record.seq)
                 .map(|(key, _)| key.clone());
             match candidate {
@@ -841,6 +847,26 @@ impl Registry {
                     {
                         return Err(RegistryError::IdempotencyUnknown);
                     }
+                    let approval = self
+                        .approvals
+                        .get(&batch.approval_id)
+                        .ok_or(RegistryError::ApprovalNotFound)?;
+                    if approval.session_id != view.scope.session_id {
+                        return Err(RegistryError::SessionMismatch);
+                    }
+                    if batch.activation_epoch != view.activation_epoch {
+                        return Err(RegistryError::StaleContext);
+                    }
+                    if view.now_ms > approval.deadline_ms
+                        || approval.state == ApprovalStatus::Expired
+                    {
+                        return Err(RegistryError::ApprovalExpired);
+                    }
+                    match approval.state {
+                        ApprovalStatus::Denied => return Err(RegistryError::ApprovalDenied),
+                        ApprovalStatus::Cancelled => return Err(RegistryError::Cancelled),
+                        _ => {}
+                    }
                     return Ok(batch.reserved_snapshot());
                 }
                 None => {
@@ -862,7 +888,6 @@ impl Registry {
 
         let batch_seq = self.take_seq()?;
         let approval_seq = self.take_seq()?;
-        let idem_seq = self.take_seq()?;
         let mut members = Vec::with_capacity(request.members.len());
         for spec in &request.members {
             let member_seq = self.take_seq()?;
@@ -892,7 +917,6 @@ impl Registry {
         };
         let snapshot = batch.reserved_snapshot();
         let approval = Approval {
-            id: approval_id.clone(),
             scope: key.clone(),
             session_id: view.scope.session_id.clone(),
             deadline_ms: request.deadline_ms,
@@ -909,7 +933,6 @@ impl Registry {
             IdempotencyRecord {
                 fingerprint: request.fingerprint,
                 batch_id,
-                seq: idem_seq,
             },
         );
         Ok(snapshot)
@@ -1287,10 +1310,7 @@ impl Registry {
             return Err(RegistryError::MissingPermission);
         }
         {
-            let run = self
-                .runs
-                .get(run_id)
-                .ok_or(RegistryError::WorkerNotFound)?;
+            let run = self.runs.get(run_id).ok_or(RegistryError::WorkerNotFound)?;
             if run.scope != key {
                 return Err(RegistryError::CrossScope);
             }
@@ -1381,10 +1401,7 @@ impl Registry {
         }
 
         {
-            let run = self
-                .runs
-                .get(run_id)
-                .ok_or(RegistryError::WorkerNotFound)?;
+            let run = self.runs.get(run_id).ok_or(RegistryError::WorkerNotFound)?;
             if run.scope != key {
                 return Err(RegistryError::CrossScope);
             }
@@ -1403,7 +1420,6 @@ impl Registry {
         self.approvals.insert(
             approval_id.clone(),
             Approval {
-                id: approval_id.clone(),
                 scope: key.clone(),
                 session_id: view.scope.session_id.clone(),
                 deadline_ms,
