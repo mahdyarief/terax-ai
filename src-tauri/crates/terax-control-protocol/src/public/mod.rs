@@ -9,6 +9,10 @@ use serde_json::{json, Map, Value};
 pub mod agents;
 pub const OPS: &[&str] = &[
     "get_context",
+    "get_selection",
+    "notify",
+    "list_terminals",
+    "manage_layout",
     "show_diff",
     "open_file",
     "show_preview",
@@ -32,13 +36,41 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         .as_object()
         .ok_or_else(|| invalid("args must be an object"))?;
     match op {
-        "get_context" => {
+        "notify" => {
+            no_extra_fields(obj, &["message"])?;
+            let text = obj
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
+                })
+                .ok_or_else(|| invalid("expected a short status"))?;
+            Ok(json!({"message":text}))
+        }
+        "manage_layout" => {
+            no_extra_fields(obj, &["action", "tabId", "percent"])?;
+            let action = obj
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("missing action"))?;
+            let tab = opt_positive_u32(obj, "tabId")?;
+            let percent = opt_positive_u32(obj, "percent")?;
+            match (action, tab, percent) {
+                ("split" | "focus", Some(_), None)
+                | ("restore", None, None)
+                | ("resize", None, Some(20..=80)) => Ok(args),
+                _ => Err(invalid("invalid layout parameters")),
+            }
+        }
+        "get_context" | "get_selection" | "list_terminals" => {
             no_extra_fields(obj, &[])?;
             Ok(Value::Object(Map::new()))
         }
         "show_diff" => {
             no_extra_fields(obj, &["path", "staged", "focus"])?;
-            Ok(json!({"path":path_field(obj,"path")?, "staged":opt_bool(obj,"staged",false)?, "focus":opt_bool(obj,"focus",false)?}))
+            Ok(
+                json!({"path":path_field(obj,"path")?, "staged":opt_bool(obj,"staged",false)?, "focus":opt_bool(obj,"focus",false)?}),
+            )
         }
         "open_file" => {
             no_extra_fields(obj, &["path", "line", "column", "focus"])?;
@@ -155,11 +187,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn layout_and_notification_are_strict() {
+        assert!(validate("manage_layout", json!({"action":"split","tabId":1})).is_ok());
+        assert!(validate("manage_layout", json!({"action":"resize","percent":10})).is_err());
+        assert!(validate("manage_layout", json!({"action":"close","tabId":1})).is_err());
+        assert!(validate("notify", json!({"message":"bad\ntext"})).is_err());
+        assert!(validate("get_selection", json!({"approved":true})).is_err());
+    }
+    #[test]
     fn ops_lists_the_public_operations() {
         assert_eq!(
             OPS,
             &[
                 "get_context",
+                "get_selection",
+                "notify",
+                "list_terminals",
+                "manage_layout",
                 "show_diff",
                 "open_file",
                 "show_preview",

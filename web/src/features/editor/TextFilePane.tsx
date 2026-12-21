@@ -79,6 +79,7 @@ import {
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
+import { selectionReader } from "@/features/control/workspaceTools";
 import { EditorView } from "@codemirror/view";
 import {
   createEffect,
@@ -305,6 +306,14 @@ export function TextFilePane(props: TextFileProps) {
     const line = view.state.doc.lineAt(view.state.selection.main.head).number;
     setSyncLine(line);
   }
+
+  onCleanup(selectionReader(props.tab.id,()=>{
+    if (!props.visible || !view) return;
+    const state=view.state;
+    const {from,to}=state.selection.main;
+    if (from===to||to-from>8192) return;
+    return {version:state,text:state.sliceDoc(from,to)};
+  }));
 
   function viewChanged(next: EditorView | null) {
     view = next;

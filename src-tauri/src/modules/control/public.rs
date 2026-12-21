@@ -83,27 +83,32 @@ pub(super) fn dispatch(
             json!({"spaceId":context.space_id,"host":"local","paneId":request.caller.pane_id,"tabId":context.tab_id}),
         );
     }
-    let Some(path) = args["path"]
-        .as_str()
-        .and_then(|p| scoped_file(Path::new(&root), Path::new(p)))
-    else {
-        return fail("path_not_accessible");
-    };
-    if !app
-        .state::<workspace::WorkspaceRegistry>()
-        .is_authorized(&path)
-    {
-        return fail("path_not_accessible");
-    }
-    if op == "show_diff" {
-        let registry = app.state::<workspace::WorkspaceRegistry>();
-        let staged = args["staged"] == true;
-        match diff_target(&registry, &root, &path, staged) {
-            Ok(target) => args["target"] = target,
-            Err(code) => return fail(code),
+    if matches!(
+        op.as_str(),
+        "show_diff" | "open_file" | "show_preview" | "get_diagnostics"
+    ) {
+        let Some(path) = args["path"]
+            .as_str()
+            .and_then(|p| scoped_file(Path::new(&root), Path::new(p)))
+        else {
+            return fail("path_not_accessible");
+        };
+        if !app
+            .state::<workspace::WorkspaceRegistry>()
+            .is_authorized(&path)
+        {
+            return fail("path_not_accessible");
         }
+        if op == "show_diff" {
+            let registry = app.state::<workspace::WorkspaceRegistry>();
+            let staged = args["staged"] == true;
+            match diff_target(&registry, &root, &path, staged) {
+                Ok(target) => args["target"] = target,
+                Err(code) => return fail(code),
+            }
+        }
+        args["path"] = json!(fs::to_canon(path));
     }
-    args["path"] = json!(fs::to_canon(path));
     request.params = args;
     let Some((now, current, latest)) = scope(app, &request, credential) else {
         return fail("no_context");

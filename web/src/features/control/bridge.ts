@@ -27,6 +27,7 @@ type ControlRequest = {
 
 type Options = {
   secondary?: boolean;
+  toolView?: () => import("./workspaceTools").ToolView | undefined;
   ready(): boolean;
   navigate(tabId: number, line: number, focus: boolean, column?: number): void;
   editor?(spaceId: string, path: string): number | undefined;
@@ -107,6 +108,22 @@ async function handleRequest(
   const { method, params, context } = request;
   if (method === "askpass") return answerAskpass(request);
   if (method === "identify") return { ok: true, result: context };
+  if (
+    ["get_selection", "notify", "list_terminals", "manage_layout"].includes(
+      method,
+    )
+  ) {
+    if (!options.toolView || context.source !== "caller")
+      throw new RequestError("no_context", "Missing caller");
+    const { workspaceTool } = await import("./workspaceTools");
+    return workspaceTool(
+      options.toolView,
+      context.space_id,
+      context.tab_id,
+      method,
+      params as Parameters<typeof workspaceTool>[4],
+    );
+  }
   if (method === "show_diff") {
     if (context.source !== "caller")
       throw new RequestError("no_context", "Missing caller");

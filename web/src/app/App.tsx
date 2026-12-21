@@ -467,6 +467,7 @@ export function App(props: {
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   if (native) {
     installControlBridge({
+      toolView:()=>({space:meta()?.id??"",tabs:space()?.tabs??[],active:space()?.activeTabId??undefined,secondary:secondaryTabId(),ratio:splitRatio(),split:setSecondaryTabId,resize:setSplitRatio,focus:async(tabId)=>commands.workspaceCommand({kind:"focusTab",tabId})}),
       secondary: !!props.spaceWindowId,
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,

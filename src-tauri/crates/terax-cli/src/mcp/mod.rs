@@ -304,6 +304,10 @@ fn error_response(id: &Value, code: i64, message: impl Into<String>) -> Value {
 fn description(op: &str) -> &'static str {
     match op {
         "get_context" => "Inspect the active Terax tab and workspace context.",
+        "get_selection" => "Ask the user to share the active editor selection once.",
+        "list_terminals" => "List non-private terminal tabs in this workspace without screen contents.",
+        "notify" => "Show a brief status in the current workspace.",
+        "manage_layout" => "Split existing tabs, resize, focus or restore the terminal layout without closing sessions.",
         "show_diff" => "Show a working-tree or staged Git diff without editing the repository.",
         "open_file" => "Open a file in the Terax editor.",
         "show_preview" => "Show a file preview in the Terax editor.",
@@ -314,7 +318,9 @@ fn description(op: &str) -> &'static str {
 
 fn schema(op: &str) -> Value {
     match op {
-        "get_context" => json!({
+        "notify" => json!({"type":"object","properties":{"message":{"type":"string","maxLength":256}},"required":["message"],"additionalProperties":false}),
+        "manage_layout"=>json!({"type":"object","properties":{"action":{"enum":["focus","split","resize","restore"]},"tabId":{"type":"integer","minimum":1},"percent":{"type":"integer","minimum":20,"maximum":80}},"required":["action"],"additionalProperties":false}),
+        "get_context" | "get_selection" | "list_terminals" => json!({
             "type": "object",
             "properties": {},
             "additionalProperties": false,

@@ -8,6 +8,29 @@ pub(super) fn parse(method: &'static str, args: Vec<OsString>) -> Result<Action,
         .collect::<Result<Vec<_>, _>>()?
         .into_iter();
     let mut params = json!({});
+    if matches!(method, "notify" | "manage_layout") {
+        let first = args.next().ok_or_else(|| usage_error("Missing argument"))?;
+        if method == "notify" {
+            params["message"] = json!(first)
+        } else {
+            let field = if first == "resize" {
+                "percent"
+            } else {
+                "tabId"
+            };
+            params["action"] = json!(first);
+            if let Some(n) = args.next() {
+                params[field] = json!(n
+                    .parse::<u32>()
+                    .map_err(|_| usage_error("Expected a number"))?)
+            }
+        }
+        if args.next().is_some() {
+            return Err(usage_error("Too many arguments"));
+        }
+        terax_control_protocol::public::validate(method, params.clone()).map_err(usage_error)?;
+        return Ok(Action::Request { method, params });
+    }
     let mut literal = false;
     while let Some(arg) = args.next() {
         if !literal && arg == "--" {
