@@ -184,6 +184,33 @@ describe("file document", () => {
     expect(dirty).toHaveBeenLastCalledWith(true);
   });
 
+  it("keeps the draft and original version when copying unsaved changes fails", async () => {
+    const { doc, dirty, saveCopy, write, saved } = fixture();
+    await doc.load();
+    doc.change("draft copy\n");
+    saveCopy.mockRejectedValueOnce(new Error("disk full"));
+    await expect(doc.saveAs("/workspace/copy.txt")).rejects.toThrow("disk full");
+    expect(saveCopy).toHaveBeenCalledExactlyOnceWith(
+      "/workspace/copy.txt",
+      "draft copy\r\n",
+    );
+    expect(write).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(doc.draft()).toMatchObject({
+      buffer: "draft copy\n",
+      saved: "first\n",
+      eol: "\r\n",
+      version: diskRead(text("first\r\n")).version,
+    });
+    expect(await doc.save()).toBe(true);
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      "draft copy\r\n",
+      diskRead(text("first\r\n")).version,
+    );
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+
   it("forces a large-file read only after Open anyway", async () => {
     const { doc, read, state } = fixture({
       kind: "toolarge",
