@@ -1,5 +1,5 @@
 //! Private 0P messages. Identity, permissions, executable and root are host-owned.
-use crate::modules::agent_adapters::{interactive_argv, TrustedProfile};
+use crate::modules::agent_adapters::{interactive_argv, AgentProvider, TrustedProfile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -53,10 +53,27 @@ pub(super) fn fingerprint(value: impl Serialize) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-pub(super) fn resolve(members: &[Member]) -> Result<Vec<TrustedProfile>, String> {
-    if members.len() != 2 || members[0].provider != "claude" || members[1].provider != "codex" {
-        return Err("unsupported worker profile".into());
+fn check_batch(members: &[Member]) -> Result<(), String> {
+    if !(1..=crate::modules::agent_tasks::MAX_BATCH_MEMBERS).contains(&members.len()) {
+        return Err("expected one to three workers".into());
     }
+    let mut names = std::collections::HashSet::new();
+    for m in members {
+        AgentProvider::parse(&m.provider).map_err(|_| "unsupported worker profile")?;
+        if m.tab_name.is_empty()
+            || m.tab_name.len() > 64
+            || m.tab_name.trim() != m.tab_name
+            || m.tab_name.chars().any(char::is_control)
+            || !names.insert(m.tab_name.to_lowercase())
+        {
+            return Err("invalid or duplicate tab name".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn resolve(members: &[Member]) -> Result<Vec<TrustedProfile>, String> {
+    check_batch(members)?;
     members
         .iter()
         .map(|member| {
@@ -77,13 +94,41 @@ pub(super) fn batch_digest(
     session: &str,
     epoch: u64,
 ) -> Result<String, String> {
-    let programs = profiles.iter().map(|p| p.executable()).collect::<Vec<_>>();
+    let programs = profiles
+        .iter()
+        .map(|p| (p.provider().as_str(), p.executable()))
+        .collect::<Vec<_>>();
     fingerprint((root, members, programs, session, epoch))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_workers_can_share_a_provider_but_not_an_alias() {
+        let member = |name: &str| Member {
+            provider: "codex".into(),
+            brief: "run checks".into(),
+            tab_name: name.into(),
+        };
+        assert!(check_batch(&[]).is_err());
+        assert!(check_batch(&[member("one")]).is_ok());
+        assert!(check_batch(&[member("one"), member("two"), member("three")]).is_ok());
+        assert!(check_batch(&[
+            member("one"),
+            member("two"),
+            member("three"),
+            member("four")
+        ])
+        .is_err());
+        assert!(check_batch(&[member("one"), member("ONE")]).is_err());
+        assert!(check_batch(&[Member {
+            provider: "/bin/sh".into(),
+            ..member("one")
+        }])
+        .is_err());
+    }
+
     #[test]
     fn approval_binds_scope_content_and_program() {
         let profiles = [TrustedProfile::new("codex", "codex").unwrap()];

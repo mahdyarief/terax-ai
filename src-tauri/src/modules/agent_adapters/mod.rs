@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::path::{Component, Path};
+#[cfg(test)]
 use std::process::Command;
 
 // Windows caps a process command line at 32767 UTF-16 units, so keep the
@@ -87,6 +88,7 @@ pub fn interactive_argv(
     Ok(vec![profile.executable.clone(), brief.to_string()])
 }
 
+#[cfg(test)]
 pub fn interactive_command(profile: &TrustedProfile, brief: &str) -> Result<Command, AdapterError> {
     let argv = interactive_argv(profile, brief)?;
     let mut command = Command::new(&argv[0]);
