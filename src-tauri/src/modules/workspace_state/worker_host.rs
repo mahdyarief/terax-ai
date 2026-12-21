@@ -56,7 +56,16 @@ impl Ticket {
         self.state == TicketState::Pending
     }
 }
+mod delegation;
+pub(crate) use delegation::public_agent;
 struct Live {
+    provider: String,
+    skills: Vec<String>,
+    team_revision: u32,
+    report: Option<String>,
+    task_revision: u32,
+    complete: bool,
+
     space: String,
     tab: u32,
     pane: u32,
@@ -70,6 +79,7 @@ struct Live {
 #[derive(Default)]
 pub(crate) struct Workers {
     registry: Registry,
+    coordinators: HashMap<String, delegation::Coordinator>,
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
 }
@@ -143,6 +153,14 @@ impl Workers {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
                 return false;
             }
+            if let Some(tab) = model
+                .spaces()
+                .iter()
+                .find(|s| s.meta.id == run.space)
+                .and_then(|s| s.tabs.iter().find(|t| t.id == run.tab))
+            {
+                run.name.clone_from(&tab.title);
+            }
             run.hidden = terminal_leaf(model, run.tab, run.pane)
                 .is_none_or(|(t, m)| t.private || m.id != run.space);
             if view.activation_epoch != run.epoch || run.hidden {
@@ -161,7 +179,7 @@ impl Workers {
             }
             runs.push(
                 json!({"runId":id,"tabId":run.tab,"tabName":run.name,"revision":run.revision,
-                "status":if run.manual{"manual"}else{"running"},
+                "provider":run.provider,"report":run.report,"complete":run.complete,"status":if run.manual{"manual"}else{"running"},
                 "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover)}),
             );
         }
@@ -250,10 +268,62 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     .is_some_and(|g| g.manage),
             };
             match &req.action {
+                Action::BindCoordinator { pane } => {
+                    if !manage {
+                        return Err("permission denied".into());
+                    }
+                    let team = super::team_store::load(&team_path)?;
+                    if !team.mcp {
+                        return Err("MCP disabled".into());
+                    }
+                    if let Some(pane) = pane {
+                        let c = delegation::bind(app, &s.model, meta, *pane, team.revision, &host)?;
+                        host.coordinators.insert(req.space_id.clone(), c);
+                    } else {
+                        host.coordinators.remove(&req.space_id);
+                    }
+                }
+                Action::ClaimProposal { id } => {
+                    if !permissions.allows(Permission::Assign)
+                        || !permissions.allows(Permission::Approve)
+                    {
+                        return Err("permission denied".into());
+                    }
+                    let team = super::team_store::load(&team_path)?;
+                    let c = host
+                        .coordinators
+                        .get_mut(&req.space_id)
+                        .filter(|c| c.valid(app, &s.model, meta, &team))
+                        .ok_or("stale_context")?;
+                    let proposal = c
+                        .proposals
+                        .get_mut(id)
+                        .filter(|v| v.until > clock())
+                        .ok_or("expired")?;
+                    response["member"] = json!(proposal.member.take().ok_or("already claimed")?);
+                }
                 Action::List => {
                     response["canManage"] = json!(manage);
                     if manage || permissions.allows(Permission::Assign) {
                         let team = super::team_store::load(&team_path)?;
+                        response["mcp"] = json!(team.mcp);
+                        if let Some(c) = host
+                            .coordinators
+                            .get(&req.space_id)
+                            .filter(|c| c.valid(app, &s.model, meta, &team))
+                        {
+                            response["coordinator"] = json!(c.pane);
+                            if permissions.allows(Permission::Assign)
+                                && permissions.allows(Permission::Approve)
+                            {
+                                response["proposals"] = json!(c
+                                    .proposals
+                                    .iter()
+                                    .filter(|(_, p)| p.until > clock() && p.member.is_some())
+                                    .map(|(id, p)| json!({"id":id,"member":p.member}))
+                                    .collect::<Vec<_>>());
+                            }
+                        }
                         response["roles"] = json!(team
                             .roles
                             .iter()
@@ -515,6 +585,12 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         host.live.insert(
                             start.run_id.clone(),
                             Live {
+                                provider: members[i].provider.clone(),
+                                team_revision: team.revision,
+                                report: None,
+                                task_revision: 1,
+                                complete: false,
+                                skills: delegation::skills(&team, &members[i]),
                                 space: req.space_id.clone(),
                                 tab: staged.tab,
                                 pane: staged.leaf,

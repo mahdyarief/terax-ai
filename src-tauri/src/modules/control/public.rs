@@ -1,5 +1,5 @@
 use super::*;
-use crate::modules::workspace_state::{public_context, ControlContext};
+use crate::modules::workspace_state::{public_context, worker_host::public_agent, ControlContext};
 use terax_control_protocol::public::{validate, OPS};
 
 fn scope(
@@ -17,12 +17,17 @@ pub(super) fn operations(
     app: &tauri::AppHandle,
     request: &ControlRequest,
     credential: Option<u32>,
-) -> &'static [&'static str] {
-    if scope(app, request, credential).is_some() {
-        OPS
-    } else {
-        &[]
+) -> Vec<String> {
+    if scope(app, request, credential).is_none() {
+        return vec![];
     }
+    let mut ops: Vec<_> = OPS.iter().map(|s| s.to_string()).collect();
+    if let (Some(pane), Some(pty)) = (request.caller.pane_id, credential) {
+        if let Ok(Value::Array(extra)) = public_agent(app, pane, pty, "", &Value::Null) {
+            ops.extend(extra.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+        }
+    }
+    ops
 }
 
 fn scoped_file(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -59,6 +64,19 @@ pub(super) fn dispatch(
         Ok(args) => args,
         Err(code) => return fail(code.split(':').next().unwrap_or("invalid_params")),
     };
+    if !OPS.contains(&op.as_str()) {
+        let (Some(pane), Some(pty)) = (request.caller.pane_id, credential) else {
+            return fail("no_context");
+        };
+        return match public_agent(app, pane, pty, &op, &args) {
+            Ok(result) => ControlResponse::success(id, result),
+            Err(e) => fail(match e.as_str() {
+                "stale_context" | "unsupported" | "not_found" | "ambiguous_name"
+                | "unknown_role" | "queue_full" | "request_conflict" => &e,
+                _ => "permission_denied",
+            }),
+        };
+    }
     if op == "get_context" {
         return ControlResponse::success(
             id,

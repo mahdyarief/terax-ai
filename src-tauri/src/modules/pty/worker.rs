@@ -15,6 +15,8 @@ use super::presentation::PresentationClass;
 use super::session;
 use super::PtyState;
 use crate::modules::agent_adapters::{interactive_argv, TrustedProfile};
+use crate::modules::agent_events::TauriAgentHost;
+use crate::modules::control::{ControlState, ShellControlEnv};
 
 const WORKER_COLS: u16 = 120;
 const WORKER_ROWS: u16 = 30;
@@ -33,6 +35,7 @@ fn command_for(
     profile: &TrustedProfile,
     brief: &str,
     root: &Path,
+    control: Option<&ShellControlEnv>,
 ) -> Result<CommandBuilder, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("workspace root is not an absolute directory".into());
@@ -47,6 +50,22 @@ fn command_for(
     for key in INHERITED_CONTROL_VARS {
         command.env_remove(key);
     }
+    if let Some(control) = control {
+        command.env("TERAX_CONTROL_ADDR", &control.address);
+        command.env("TERAX_CONTROL_TOKEN", &control.token);
+        command.env("TERAX_PANE_ID", control.pane_id.to_string());
+        if let Some(cli) = &control.cli_path {
+            command.env("TERAX_CLI", cli);
+        }
+        if let Some(bin_dir) = &control.cli_bin_dir {
+            let base = std::env::var_os("PATH");
+            let paths = std::iter::once(bin_dir.clone())
+                .chain(base.as_deref().into_iter().flat_map(std::env::split_paths));
+            if let Ok(path) = std::env::join_paths(paths) {
+                command.env("PATH", path);
+            }
+        }
+    }
     Ok(command)
 }
 
@@ -60,7 +79,17 @@ pub(crate) fn spawn_worker(
     profile: &TrustedProfile,
     brief: &str,
 ) -> Result<u32, String> {
-    let command = command_for(profile, brief, root)?;
+    let (control_env, pending) = match app.try_state::<ControlState>() {
+        Some(control) => match control.shell_env(pane_id) {
+            Some(env) => {
+                let pending = control.pending_shell(&env);
+                (Some(env), Some(pending))
+            }
+            None => (None, None),
+        },
+        None => (None, None),
+    };
+    let command = command_for(profile, brief, root, control_env.as_ref())?;
 
     let state = app
         .try_state::<PtyState>()
@@ -101,6 +130,12 @@ pub(crate) fn spawn_worker(
         .map(|_| id)
     })();
     state.cancel_open(id);
+    if spawned.is_ok() {
+        if let (Some(env), Some(control)) = (&control_env, app.try_state::<ControlState>()) {
+            control.activate_shell(env, id, &TauriAgentHost(app));
+        }
+    }
+    drop(pending);
     spawned
 }
 
@@ -125,7 +160,7 @@ mod tests {
         let root = std::env::temp_dir();
         let profile = TrustedProfile::new("claude", "claude").unwrap();
         let brief = "review the staged tab\nsecond line";
-        let command = command_for(&profile, brief, &root).unwrap();
+        let command = command_for(&profile, brief, &root, None).unwrap();
         assert_eq!(
             command.get_argv(),
             &vec![OsString::from("claude"), OsString::from(brief)]
@@ -141,9 +176,40 @@ mod tests {
     fn invalid_brief_or_root_is_rejected_without_spawning() {
         let profile = TrustedProfile::new("codex", "codex").unwrap();
         let root = std::env::temp_dir();
-        assert!(command_for(&profile, "-flag", &root).is_err());
-        assert!(command_for(&profile, "a brief", Path::new("relative/root")).is_err());
+        assert!(command_for(&profile, "-flag", &root, None).is_err());
+        assert!(command_for(&profile, "a brief", Path::new("relative/root"), None).is_err());
         let missing = root.join("terax-koma-ui-worker-root-does-not-exist");
-        assert!(command_for(&profile, "a brief", &missing).is_err());
+        assert!(command_for(&profile, "a brief", &missing, None).is_err());
+    }
+
+    #[test]
+    fn fresh_control_env_owns_credentials_and_launcher_path() {
+        let root = std::env::temp_dir();
+        let profile = TrustedProfile::new("claude", "claude").unwrap();
+        let bin_dir = root.join("terax-koma-ui-worker-bin");
+        let env = ShellControlEnv {
+            address: "127.0.0.1:4000".into(),
+            token: "worker-token".into(),
+            pane_id: 17,
+            cli_path: Some("/opt/terax/terax-cli".into()),
+            cli_bin_dir: Some(bin_dir.clone()),
+        };
+        let command = command_for(&profile, "a brief", &root, Some(&env)).unwrap();
+        assert_eq!(
+            command.get_env("TERAX_CONTROL_ADDR"),
+            Some(OsStr::new("127.0.0.1:4000"))
+        );
+        assert_eq!(
+            command.get_env("TERAX_CONTROL_TOKEN"),
+            Some(OsStr::new("worker-token"))
+        );
+        assert_eq!(command.get_env("TERAX_PANE_ID"), Some(OsStr::new("17")));
+        assert_eq!(
+            command.get_env("TERAX_CLI"),
+            Some(OsStr::new("/opt/terax/terax-cli"))
+        );
+        let path = command.get_env("PATH").unwrap();
+        let first = std::env::split_paths(&path).next();
+        assert_eq!(first, Some(bin_dir));
     }
 }

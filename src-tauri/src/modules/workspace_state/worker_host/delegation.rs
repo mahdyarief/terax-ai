@@ -1,0 +1,272 @@
+use super::super::{team_store, worker_request::Member, worker_roles::Team};
+use super::*;
+
+pub(super) struct Proposal {
+    digest: String,
+    pub(super) until: u64,
+    pub(super) member: Option<Member>,
+}
+pub(super) struct Coordinator {
+    pub(super) pane: u32,
+    pty: u32,
+    tab: u32,
+    epoch: u32,
+    revision: u32,
+    pub(super) proposals: HashMap<String, Proposal>,
+}
+impl Coordinator {
+    pub(super) fn valid(
+        &self,
+        app: &AppHandle,
+        model: &Workspace,
+        meta: &SpaceMeta,
+        team: &Team,
+    ) -> bool {
+        let pref = meta.orchestration.unwrap_or_default();
+        pref.enabled
+            && team.mcp
+            && team.revision == self.revision
+            && pref.activation_epoch == self.epoch
+            && terminal_leaf(model, self.tab, self.pane)
+                .is_some_and(|(t, m)| !t.private && m.id == meta.id && m.env.is_local())
+            && app
+                .state::<PtyState>()
+                .pane_target(self.pane, Some(self.pty))
+                .is_some_and(|t| t.owner.as_ref() == meta.terminal_window())
+    }
+    fn propose(&mut self, request: &Value, team: &Team) -> Result<Value, String> {
+        let role = team
+            .roles
+            .iter()
+            .find(|r| r.id == request["role"])
+            .ok_or("unknown_role")?;
+        let id = fingerprint((&request["requestId"], self.pty, self.epoch))?;
+        let digest = fingerprint(request)?;
+        let now = clock();
+        self.proposals.retain(|_, p| p.until > now);
+        if let Some(old) = self.proposals.get(&id) {
+            if old.digest != digest {
+                return Err("request_conflict".into());
+            }
+            return Ok(
+                json!({"proposalId":id,"status":if old.member.is_some(){"pending_review"}else{"claimed"}}),
+            );
+        }
+        if self.proposals.len() >= 16 {
+            return Err("queue_full".into());
+        }
+        let member = Member {
+            provider: role.provider.clone(),
+            role: Some(role.id.clone()),
+            tab_name: request["name"]
+                .as_str()
+                .ok_or("invalid_params")?
+                .to_string(),
+            brief: request["brief"]
+                .as_str()
+                .ok_or("invalid_params")?
+                .to_string(),
+            ..Default::default()
+        };
+        team_store::compose(team, std::slice::from_ref(&member))?;
+        self.proposals.insert(
+            id.clone(),
+            Proposal {
+                digest,
+                until: now + 60000,
+                member: Some(member),
+            },
+        );
+        Ok(json!({"proposalId":id,"status":"pending_review"}))
+    }
+}
+
+pub(super) fn bind(
+    app: &AppHandle,
+    model: &Workspace,
+    meta: &SpaceMeta,
+    pane: u32,
+    revision: u32,
+    host: &Workers,
+) -> Result<Coordinator, String> {
+    let tab = resolve_control_context(model, Some(pane))
+        .filter(|c| c.source == "caller" && c.space_id == meta.id)
+        .and_then(|c| c.tab_id)
+        .ok_or("no_context")?;
+    let target = app
+        .state::<PtyState>()
+        .pane_target(pane, None)
+        .ok_or("no_context")?;
+    if !meta.env.is_local()
+        || model.is_remote_preserved(&meta.id)
+        || host.live.values().any(|r| r.pty == target.pty_id)
+        || target.owner.as_ref() != meta.terminal_window()
+        || terminal_leaf(model, tab, pane).is_none_or(|(t, _)| t.private)
+    {
+        return Err("ineligible terminal".into());
+    }
+    Ok(Coordinator {
+        pane,
+        pty: target.pty_id,
+        tab,
+        revision,
+        epoch: meta.orchestration.unwrap_or_default().activation_epoch,
+        proposals: HashMap::new(),
+    })
+}
+
+pub(super) fn skills(team: &Team, m: &Member) -> Vec<String> {
+    let mut ids = Vec::new();
+    let role = team.roles.iter().find(|r| Some(&r.id) == m.role.as_ref());
+    for id in team
+        .shared
+        .iter()
+        .chain(role.into_iter().flat_map(|r| &r.skills))
+        .chain(&m.skills)
+        .chain(&m.task_skills)
+    {
+        if !ids.contains(id) {
+            ids.push(id.clone())
+        }
+    }
+    ids
+}
+
+fn read_skill(team: &Team, id: &Value, allowed: &[String]) -> Result<Value, String> {
+    team.skills
+        .iter()
+        .find(|s| s.id == *id && allowed.contains(&s.id))
+        .map(|s| json!(s))
+        .ok_or("permission_denied".into())
+}
+
+pub(crate) fn public_agent(
+    app: &AppHandle,
+    pane: u32,
+    pty: u32,
+    op: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    app.state::<WorkspaceService>().with_session(|s|{
+        let model=&s.model;
+        let ctx=resolve_control_context(model,Some(pane)).filter(|c|c.source=="caller").ok_or("no_context")?;
+        let (t,meta)=terminal_leaf(model,ctx.tab_id.ok_or("no_context")?,pane).ok_or("no_context")?;
+        let pref=meta.orchestration.unwrap_or_default();
+        let state=app.state::<PtyState>();
+        if !pref.enabled||t.private||!meta.env.is_local()||model.is_remote_preserved(&meta.id)||state.pane_target(pane,Some(pty)).is_none_or(|p|p.owner.as_ref()!=meta.terminal_window()){return Err("no_context".into())}
+        let team=team_store::load(&team_store::path(&s.path,&meta.id,meta.root.as_deref().ok_or("no_context")?)?)?;
+        if !team.mcp{return Err("permission_denied".into())}
+        let registry=app.state::<Mutex<Workers>>();
+        let mut host=registry.lock().map_err(|_|"unavailable")?;
+        let Workers{live,coordinators,..}=&mut *host;
+        let current=|r:&Live| r.space==meta.id&&!r.manual&&!r.hidden&&r.epoch==u64::from(pref.activation_epoch)&&
+            state.pane_target(r.pane,Some(r.pty)).is_some()&&terminal_leaf(model,r.tab,r.pane).is_some_and(|(t,m)|!t.private&&m.id==meta.id);
+        if let Some(run)=live.values_mut().find(|r|r.pty==pty&&r.pane==pane&&current(r)){
+            if run.team_revision!=team.revision||run.complete{return Err("stale_context".into())}
+            return match op{
+                ""=>Ok(json!(["skill_list","skill_read","task_report"])),
+                "skill_list"=>Ok(json!(run.skills)),
+                "skill_read"=>read_skill(&team,&args["id"],&run.skills),
+                "task_report"=>{run.report=Some(args["message"].as_str().ok_or("invalid_params")?.to_string());run.task_revision+=1;Ok(json!({"status":"reported"}))},
+                _=>Err("permission_denied".into()),
+            }
+        }
+        let c=coordinators.get_mut(&meta.id).filter(|c|c.pane==pane&&c.pty==pty&&c.valid(app,model,meta,&team)).ok_or("permission_denied")?;
+        let ids=&team.shared;
+        let mut runs=Vec::new();
+        for (id,run) in live.iter_mut().filter(|(_,r)|current(r)){
+            if let Some(tab)=model.spaces().iter().find(|s|s.meta.id==meta.id).and_then(|s|s.tabs.iter().find(|t|t.id==run.tab)){run.name.clone_from(&tab.title);}
+            runs.push(json!({"runId":id,"name":run.name,"provider":run.provider,"revision":run.task_revision,"report":run.report,"complete":run.complete}));
+        }
+        match op {
+            ""=>Ok(json!(["agent_list","agent_status","agent_spawn","role_list","skill_list","skill_read","task_complete"])),
+            "role_list"=>Ok(json!(team.roles.iter().map(|r|json!({"id":r.id,"provider":r.provider})).collect::<Vec<_>>())),
+            "skill_list"=>Ok(json!(ids)),
+            "skill_read"=>read_skill(&team,&args["id"],ids),
+            "agent_list"=>Ok(json!(runs)),
+            "agent_spawn"=>c.propose(args,&team),
+            "agent_status"|"task_complete"=>{
+                let mut matching=runs.iter().filter(|r|r["name"]==args["name"]);
+                let item=matching.next().ok_or("not_found")?;
+                if matching.next().is_some(){return Err("ambiguous_name".into())}
+                if op=="agent_status"{return Ok(item.clone())}
+                let r=live.get_mut(item["runId"].as_str().ok_or("not_found")?).ok_or("not_found")?;
+                if item["revision"]!=args["revision"]||r.report.is_none()||r.complete{return Err("stale_context".into())}
+                r.complete=true;r.task_revision+=1;Ok(json!({"status":"complete"}))
+            }
+            _=>Err("unsupported".into())
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::worker_roles::{Role, Skill};
+    use super::*;
+    #[test]
+    fn retries_never_recreate_claimed_drafts() {
+        let mut c = Coordinator {
+            pane: 1,
+            pty: 2,
+            tab: 3,
+            epoch: 4,
+            revision: 0,
+            proposals: HashMap::new(),
+        };
+        let team = Team {
+            roles: vec![Role {
+                id: "review".into(),
+                provider: "codex".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
+        let first = c.propose(&args, &team).unwrap();
+        assert_eq!(first, c.propose(&args, &team).unwrap());
+        let key = first["proposalId"].as_str().unwrap();
+        assert_eq!(
+            c.proposals
+                .get_mut(key)
+                .unwrap()
+                .member
+                .take()
+                .unwrap()
+                .provider,
+            "codex"
+        );
+        assert_eq!(c.propose(&args, &team).unwrap()["status"], "claimed");
+        args["brief"] = json!("different");
+        assert_eq!(c.propose(&args, &team).unwrap_err(), "request_conflict");
+    }
+    #[test]
+    fn role_skill_visibility_is_assignment_scoped() {
+        let team = Team {
+            skills: vec![Skill {
+                id: "restricted".into(),
+                text: "content".into(),
+            }],
+            roles: vec![Role {
+                id: "review".into(),
+                provider: "codex".into(),
+                skills: vec!["restricted".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let id = json!("restricted");
+        assert!(read_skill(&team, &id, &skills(&team, &Member::default())).is_err());
+        assert!(read_skill(
+            &team,
+            &id,
+            &skills(
+                &team,
+                &Member {
+                    role: Some("review".into()),
+                    ..Default::default()
+                }
+            )
+        )
+        .is_ok());
+    }
+}

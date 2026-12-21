@@ -38,6 +38,12 @@ pub(crate) enum Action {
         revision: u64,
     },
     List,
+    BindCoordinator {
+        pane: Option<u32>,
+    },
+    ClaimProposal {
+        id: String,
+    },
     Settings,
     SaveSettings {
         team: super::worker_roles::Team,
