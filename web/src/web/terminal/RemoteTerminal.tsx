@@ -22,7 +22,6 @@ import {
   createMemo,
   createSignal,
   Loading,
-  onSettled,
   Show,
 } from "solid-js";
 import { documentQuery, sendInput, sendResize } from "../api";
@@ -139,22 +138,25 @@ export function RemoteTerminal(props: {
   let input: HTMLTextAreaElement | undefined;
   // A shown terminal takes the keyboard, as on the desktop. The browser
   // refuses it while the pane is still hidden, so try once more.
-  onSettled(() => {
-    if (!props.app || props.focused === false) return;
-    // The shell can arrive late: never pull the keyboard out of a field the
-    // user is typing in meanwhile.
-    const typing = (el: Element | null) =>
-      el instanceof HTMLElement &&
-      (el.isContentEditable || el.matches("input, textarea, select")) &&
-      !el.closest("[data-terminal-drop-leaf]");
-    const take = () => {
-      if (document.activeElement !== input && !typing(document.activeElement))
-        input?.focus({ preventScroll: true });
-    };
-    take();
-    const frame = requestAnimationFrame(take);
-    return () => cancelAnimationFrame(frame);
-  });
+  createEffect(
+    () => props.app && props.focused !== false,
+    (focused) => {
+      if (!focused) return;
+      // The shell can arrive late: never pull the keyboard out of a field the
+      // user is typing in meanwhile.
+      const typing = (el: Element | null) =>
+        el instanceof HTMLElement &&
+        (el.isContentEditable || el.matches("input, textarea, select")) &&
+        !el.closest("[data-terminal-drop-leaf]");
+      const take = () => {
+        if (document.activeElement !== input && !typing(document.activeElement))
+          input?.focus({ preventScroll: true });
+      };
+      take();
+      const frame = requestAnimationFrame(take);
+      return () => cancelAnimationFrame(frame);
+    },
+  );
   const [hostEl, setHostEl] = createSignal<HTMLDivElement | null>(null);
   let modelRef: AdaptedGhosttyTerminalModel | null = null;
   let cellWidth = 0;

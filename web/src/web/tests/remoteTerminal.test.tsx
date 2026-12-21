@@ -144,6 +144,28 @@ function stubDom() {
 }
 
 describe("RemoteTerminal stream lifecycle", () => {
+  it("takes focus on activation without stealing it from another input", async () => {
+    stubDom();
+    const [focused, setFocused] = createSignal(false);
+    const view = render(() => (
+      <>
+        <input aria-label="Other field" />
+        <RemoteTerminal ptyId={9} app focused={focused()} />
+      </>
+    ));
+    const terminal = await view.findByLabelText("Terminal input");
+    setFocused(true);
+    await vi.waitFor(() => expect(document.activeElement).toBe(terminal));
+    setFocused(false);
+    const field = view.getByLabelText("Other field");
+    field.focus();
+    await Promise.resolve();
+    setFocused(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(field);
+    view.unmount();
+  });
+
   it("cancels pending resize when a tab disappears before the debounce", async () => {
     stubDom();
     apiMock.sendResize.mockClear();

@@ -38,6 +38,12 @@ describe("PtyPresentationReporter", () => {
     );
   });
 
+  it("publishes the current class when attaching to a browser-created PTY", async () => {
+    reporter.bind(1, 10);
+    await flush();
+    expect(send).toHaveBeenCalledWith([10], "focused", expect.any(Number));
+  });
+
   it("derives the class from tab visibility and pane focus", () => {
     expect(reporter.classFor(1)).toBe("focused"); // unknown leaves start eager
     reporter.setLeaf(1, true, true);

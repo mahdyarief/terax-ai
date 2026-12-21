@@ -63,8 +63,8 @@ export class PtyPresentationReporter {
     this.schedule();
   }
 
-  /** A PTY opened for this leaf, already told to start as `openedAs`. */
-  bind(leafId: number, ptyId: number, openedAs: PtyPresentationClass): void {
+  /** Only fresh opens know the initial class. Republish it on attachment. */
+  bind(leafId: number, ptyId: number, openedAs?: PtyPresentationClass): void {
     const leaf = this.leaves.get(leafId) ?? {
       visible: true,
       focused: true,
@@ -72,7 +72,8 @@ export class PtyPresentationReporter {
     };
     this.leaves.set(leafId, leaf);
     leaf.pty = ptyId;
-    this.reported.set(ptyId, openedAs);
+    if (openedAs === undefined) this.reported.delete(ptyId);
+    else this.reported.set(ptyId, openedAs);
     this.stopWatching ??= this.watchWindow(() => this.schedule());
     this.schedule();
   }
@@ -180,7 +181,7 @@ export function leafPresentationClass(leafId: number): PtyPresentationClass {
 export function bindLeafPty(
   leafId: number,
   ptyId: number,
-  openedAs: PtyPresentationClass,
+  openedAs?: PtyPresentationClass,
 ): void {
   instance().bind(leafId, ptyId, openedAs);
 }

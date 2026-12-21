@@ -240,7 +240,12 @@ impl SolidAccess {
                     workspace: Some(env.clone()),
                     blocks: Some(blocks),
                     shell: shell.clone(),
-                    presentation: None,
+                    // Web reads raw replay. Keep a native model from the first
+                    // byte so a desktop taking over this space can render it.
+                    presentation: Some(super::pty::PtyOpenPresentation::Options {
+                        class: super::pty::PresentationClass::Hidden,
+                        native_vt: cfg!(feature = "native-vt"),
+                    }),
                     colors: None,
                 };
                 let state = app.state::<PtyState>();

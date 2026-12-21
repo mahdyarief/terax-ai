@@ -674,7 +674,7 @@ describe("PtyOutputHub", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("feeds raw data frames to a native terminal instead of failing (F5)", async () => {
+  it("rejects raw output without passing it to the native frame decoder", async () => {
     await hub.ensureStream();
     const receiver = new PtyOutputReceiver(vi.fn(), vi.fn(), vi.fn());
     receiver.start();
@@ -689,8 +689,8 @@ describe("PtyOutputHub", () => {
       { kind: "data", id: 9, offset: 0, bytes: bytes(64) },
     ]);
     await flush();
-    expect(native.receive).toHaveBeenCalledWith(bytes(64));
-    expect(receiver.hasFailed ?? false).toBe(false);
+    expect(native.receive).not.toHaveBeenCalled();
+    expect(receiver.hasFailed).toBe(true);
   });
 
 });

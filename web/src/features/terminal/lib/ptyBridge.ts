@@ -237,6 +237,7 @@ export function createPtyBridge(deps: PtyBridgeServices) {
       leafId === undefined ? undefined : leafPresentationClass(leafId);
     const tabId = typeof paneId === "number" ? undefined : paneId?.tabId;
     let attachment: Attachment | null = null;
+    let openedAs = presentation;
     let detached = false;
     const detachOnce = async () => {
       if (detached || !attachment) return;
@@ -295,6 +296,7 @@ export function createPtyBridge(deps: PtyBridgeServices) {
               ? await lifecycle.attach(opened.target)
               : opened;
         } else {
+          openedAs = undefined;
           attachment = await lifecycle.attach(pane.target);
         }
         id = attachment.target.ptyId;
@@ -333,6 +335,10 @@ export function createPtyBridge(deps: PtyBridgeServices) {
         void lifecycle.detach(attachment).catch(() => {});
       }
     } else {
+      // An existing PTY may have started in a browser without desktop colors.
+      if (attachment && openedAs === undefined && handlers.native && colors) {
+        void ipc.setColors(sessionId, colors).catch(() => {});
+      }
       receivers.set(sessionId, receiver);
       nativeOutput = handlers.native?.(sessionId, (error) =>
         receiver.fail(error),
@@ -352,7 +358,7 @@ export function createPtyBridge(deps: PtyBridgeServices) {
         nativeOutput,
       ).progress;
       if (leafId !== undefined && presentation !== undefined)
-        bindLeafPty(leafId, sessionId, presentation);
+        bindLeafPty(leafId, sessionId, openedAs);
     }
     receiver.start();
 
