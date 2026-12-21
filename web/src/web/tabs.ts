@@ -516,7 +516,7 @@ export function createRemoteTabActions(
       if (stay > 0)
         toast(`Save or close ${stay} tab(s) first`, {
           description:
-            "Private terminals, AI diffs and unsaved editors cannot move to the monitor.",
+            "Private terminals and unsaved editors cannot move to the monitor.",
         });
       return stay === 0;
     }),

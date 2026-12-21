@@ -123,7 +123,7 @@ export async function openSpaceInWindow(args: {
         spaces.find((s) => s.id === fallbackSpaceId)?.name ?? "another space";
       toast(`${stayed} tab(s) stayed in ${name}`, {
         description:
-          "Private terminals, AI diffs and unsaved editors cannot move between windows.",
+          "Private terminals and unsaved editors cannot move between windows.",
       });
     }
   } catch (e) {

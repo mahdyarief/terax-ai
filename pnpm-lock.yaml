@@ -182,9 +182,6 @@ importers:
       mammoth:
         specifier: ^1.13.1
         version: 1.13.1
-      marked:
-        specifier: 17.0.6
-        version: 17.0.6
       mermaid:
         specifier: ^12.4.1
         version: 12.4.1

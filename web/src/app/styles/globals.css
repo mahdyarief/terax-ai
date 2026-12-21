@@ -543,15 +543,6 @@ html *::-webkit-scrollbar {
   animation: terax-tab-in var(--dur-base) var(--ease-premium);
 }
 
-/* Long AI chats: older messages skip layout and paint while off screen.
- * `auto` in contain-intrinsic-size makes the browser remember each message's
- * last rendered height, so the inline estimate only applies to messages that
- * have never been on screen. The newest messages opt out (see AiChat). */
-.terax-chat-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
-
 /* File icons load lazily; a slot that was blank at mount fades its icon in. */
 @keyframes terax-icon-in {
   from {
@@ -590,46 +581,6 @@ html *::-webkit-scrollbar {
   animation: terax-pill-in var(--dur-base) var(--ease-premium);
 }
 
-/* Text shimmer loop (replaces motion background-position animation). Driven by
- * --shimmer-duration / --shimmer-spread set inline per instance. */
-@keyframes terax-shimmer {
-  from {
-    background-position: 100% center;
-  }
-  to {
-    background-position: 0% center;
-  }
-}
-.terax-shimmer {
-  background-repeat: no-repeat, padding-box;
-  background-size:
-    250% 100%,
-    auto;
-  background-image:
-    linear-gradient(
-      90deg,
-      transparent calc(50% - var(--shimmer-spread)),
-      var(--color-background),
-      transparent calc(50% + var(--shimmer-spread))
-    ),
-    linear-gradient(
-      var(--color-muted-foreground),
-      var(--color-muted-foreground)
-    );
-  /* 40 ticks per sweep (20 fps at the 2s default) rather than 60+ repaints/s. */
-  animation: terax-shimmer var(--shimmer-duration, 2s) steps(40, end) infinite;
-}
-
-/* Recording indicator: a hard on/off blink, two repaints per cycle. */
-@keyframes terax-blink {
-  50% {
-    opacity: 0.2;
-  }
-}
-.terax-blink {
-  animation: terax-blink 1.2s steps(1, end) infinite;
-}
-
 /* Draws the eye to a pending prompt for a few beats, then settles to a static
  * dot: a waiting approval must not animate for as long as it sits there. */
 @keyframes terax-attention {
@@ -661,11 +612,6 @@ html[data-window-inactive] *::after {
   .terax-reveal {
     transition: none;
   }
-  .terax-shimmer {
-    animation: none;
-    background-position: 0% center;
-  }
-  .terax-blink,
   .terax-attention-pulse {
     animation: none;
   }

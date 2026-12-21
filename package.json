@@ -96,7 +96,6 @@
     "diff": "8.0.4",
     "katex": "^0.19.1",
     "mammoth": "^1.13.1",
-    "marked": "17.0.6",
     "mermaid": "^12.4.1",
     "read-excel-file": "9.3.14",
     "rehype-raw": "7.0.0",
