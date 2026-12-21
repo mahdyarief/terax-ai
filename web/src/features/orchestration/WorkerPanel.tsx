@@ -70,6 +70,8 @@ function Session(props: Props) {
   const [error, setError] = createSignal("");
   let requestId = "";
   let generation = 0;
+  // Solid may batch two clicks before the disabled state is committed.
+  let pending = false;
   onSettled(() => {
     const initial = ++generation;
     void props.send({ ...scope, kind: "list" }).then(
@@ -85,12 +87,14 @@ function Session(props: Props) {
     };
   });
   async function act(request: Request) {
-    generation++;
-    if (busy()) return;
+    if (pending) return;
+    pending = true;
+    const current = ++generation;
     setBusy(true);
     setError("");
     try {
       const result = await props.send({ ...scope, ...request });
+      if (current !== generation) return;
       setRuns(result.runs);
       if (request.kind === "reserve") setApproval(result.approvalId);
       if (request.kind === "approve" || request.kind === "cancel") {
@@ -100,8 +104,19 @@ function Session(props: Props) {
           setDraft(draft().map((m) => ({ ...m, brief: "" })));
       }
     } catch (e) {
+      if (current !== generation) return;
       setError(errorMessage(e));
+      if (request.kind === "approve") {
+        // A partial launch may have escaped; read current runs once, never retry the launch.
+        void props.send({ ...scope, kind: "list" }).then(
+          (result) => {
+            if (current === generation) setRuns(result.runs);
+          },
+          () => {},
+        );
+      }
     } finally {
+      pending = false;
       setBusy(false);
     }
   }
@@ -167,7 +182,7 @@ function Session(props: Props) {
         }
       >
         {(id) => (
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <Button
               size="sm"
               disabled={busy()}
@@ -192,6 +207,20 @@ function Session(props: Props) {
             >
               Cancel
             </Button>
+            <Show when={error()}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy()}
+                onClick={() => {
+                  // Drop the stale approval locally so edits need a fresh review, with no request sent.
+                  setApproval(undefined);
+                  requestId = "";
+                }}
+              >
+                Edit draft
+              </Button>
+            </Show>
           </div>
         )}
       </Show>
