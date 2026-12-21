@@ -384,39 +384,17 @@ fn a_one_shot_theme_lookup_reads_the_latest_reducer_value() {
 }
 
 #[test]
-fn separate_endpoint_edits_compose_and_cannot_revive_a_removed_endpoint() {
-    use crate::settings::EndpointEdit;
-    let directory = tempfile::tempdir().unwrap();
-    let store = load_store(directory.path(), &Arc::new(StateHub::default()));
-    let edit = |action| store.edit_endpoint("one".into(), action, false);
-    edit(EndpointEdit::Add).unwrap();
-    edit(EndpointEdit::Name("Local".into())).unwrap();
-    edit(EndpointEdit::ModelId("model".into())).unwrap();
-    assert!(edit(EndpointEdit::ContextLimit(5.0)).is_err());
-    store.read_settings(|s| {
-        assert_eq!(s.custom_endpoints[0].name, "Local");
-        assert_eq!(s.custom_endpoints[0].model_id, "model");
-        assert_eq!(s.custom_endpoints[0].context_limit, 128_000.0);
-    });
-    store
-        .update(patch(json!({
-            "autocompleteProvider": "openai-compatible",
-            "autocompleteModelId": "compat-one",
-            "favoriteModelIds": ["compat-one"]
-        })))
-        .unwrap();
-    edit(EndpointEdit::Remove).unwrap();
-    store.read_settings(|s| {
-        assert!(s.favorite_model_ids.is_empty());
-        assert_eq!(
-            s.autocomplete_model_id,
-            Settings::default().autocomplete_model_id
-        );
-        assert_eq!(
-            s.autocomplete_provider,
-            Settings::default().autocomplete_provider
-        );
-    });
-    assert!(edit(EndpointEdit::Name("old draft".into())).is_err());
-    assert!(store.read_settings(|s| s.custom_endpoints.is_empty()));
+fn retired_preferences_only_round_trip_on_disk() {
+    let mut settings = Settings::from_store(serde_json::Map::from_iter([
+        ("customInstructions".into(), json!("old")),
+        ("customEndpoints".into(), json!([{"id":"legacy"}])),
+    ]));
+    assert_eq!(settings_value(&settings)["customInstructions"], "old");
+    let live = settings_snapshot(&settings, 4);
+    assert!(live.get("customInstructions").is_none());
+    assert!(live.get("customEndpoints").is_none());
+    assert_eq!(live["revision"], 4);
+    assert!(settings.apply_patch(serde_json::Map::from_iter([
+        ("defaultModelId".into(), json!("disabled"))
+    ])).is_err());
 }

@@ -11,7 +11,7 @@ use specta::Type;
 use tempfile::NamedTempFile;
 
 use crate::settings::{
-    CustomEndpoint, EndpointEdit, FieldErrors, LspActivation, Settings, SCHEMA_VERSION,
+    FieldErrors, LspActivation, Settings, SCHEMA_VERSION,
 };
 use crate::themes::{validate_theme, Theme};
 use crate::Change;
@@ -148,73 +148,6 @@ impl SettingsStore {
     pub fn reset(&self, keys: &[String]) -> Result<(), FieldErrors> {
         self.change_settings(false, |settings| settings.reset(keys))
             .map(|_| ())
-    }
-
-    pub fn edit_endpoint(
-        &self,
-        id: String,
-        edit: EndpointEdit,
-        durable: bool,
-    ) -> Result<(), FieldErrors> {
-        self.change_settings(durable, |settings| {
-            let mut endpoints = settings.custom_endpoints.clone();
-            let mut patch = Map::new();
-            match edit {
-                EndpointEdit::Add => endpoints.push(CustomEndpoint {
-                    id,
-                    name: String::new(),
-                    base_url: String::new(),
-                    model_id: String::new(),
-                    context_limit: 128_000.0,
-                }),
-                EndpointEdit::Remove => {
-                    endpoints.retain(|e| e.id != id);
-                    if settings.autocomplete_provider
-                        == crate::settings::AutocompleteProvider::OpenaiCompatible
-                        && settings.autocomplete_model_id == format!("compat-{id}")
-                    {
-                        if let Some(next) = endpoints
-                            .iter()
-                            .find(|endpoint| !endpoint.model_id.is_empty())
-                        {
-                            patch.insert(
-                                "autocompleteModelId".into(),
-                                Value::String(format!("compat-{}", next.id)),
-                            );
-                        } else {
-                            let defaults = Settings::default();
-                            patch.insert(
-                                "autocompleteProvider".into(),
-                                serde_json::to_value(defaults.autocomplete_provider).unwrap(),
-                            );
-                            patch.insert(
-                                "autocompleteModelId".into(),
-                                Value::String(defaults.autocomplete_model_id),
-                            );
-                        }
-                    }
-                }
-                field => {
-                    let endpoint = endpoints.iter_mut().find(|e| e.id == id).ok_or_else(|| {
-                        FieldErrors::from([(
-                            "customEndpoints".into(),
-                            "The endpoint was removed".into(),
-                        )])
-                    })?;
-                    match field {
-                        EndpointEdit::Name(value) => endpoint.name = value,
-                        EndpointEdit::BaseUrl(value) => endpoint.base_url = value,
-                        EndpointEdit::ModelId(value) => endpoint.model_id = value,
-                        EndpointEdit::ContextLimit(value) => endpoint.context_limit = value,
-                        EndpointEdit::Add | EndpointEdit::Remove => unreachable!(),
-                    }
-                }
-            }
-            let value = serde_json::to_value(endpoints).expect("serializable custom endpoints");
-            patch.insert("customEndpoints".into(), value);
-            settings.apply_patch(patch)
-        })
-        .map(|_| ())
     }
 
     pub fn set_lsp_activation(
@@ -454,8 +387,13 @@ fn settings_value(settings: &Settings) -> Value {
 }
 
 fn settings_snapshot(settings: &Settings, revision: u64) -> Value {
-    serde_json::to_value(SettingsSnapshot { settings, revision })
-        .expect("serializable settings snapshot")
+    let mut snapshot = serde_json::to_value(SettingsSnapshot { settings, revision })
+        .expect("serializable settings snapshot");
+    // Unknown keys survive on disk for rollback but are never broadcast.
+    if let Some(fields) = snapshot.as_object_mut() {
+        fields.retain(|key, _| matches!(key.as_str(), "schemaVersion" | "revision") || Settings::KEYS.contains(&key.as_str()));
+    }
+    snapshot
 }
 
 fn themes_value(themes: &Map<String, Value>) -> Value {

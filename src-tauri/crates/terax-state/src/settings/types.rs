@@ -40,23 +40,6 @@ choices!(EditorTheme {
     XcodeDark = "xcode-dark",
     XcodeLight = "xcode-light",
 });
-choices!(AutocompleteTrigger { Auto = "auto", Manual = "manual" });
-choices!(AutocompleteProvider {
-    Openai = "openai",
-    Anthropic = "anthropic",
-    Google = "google",
-    Xai = "xai",
-    Cerebras = "cerebras",
-    Groq = "groq",
-    Deepseek = "deepseek",
-    Mistral = "mistral",
-    Openrouter = "openrouter",
-    OpenaiCompatible = "openai-compatible",
-    Lmstudio = "lmstudio",
-    Mlx = "mlx",
-    Ollama = "ollama",
-});
-choices!(SttProvider { Openai = "openai", Groq = "groq", Whispercpp = "whispercpp" });
 choices!(TerminalRenderer { Auto = "auto", Webgpu = "webgpu", Webgl = "webgl" });
 choices!(TerminalCursorStyle { Bar = "bar", Block = "block", Underline = "underline" });
 choices!(TerminalFontWeight { Normal = "normal", Medium = "500", Semibold = "600", Bold = "bold" });
@@ -74,29 +57,6 @@ choices!(EditorFormatter {
     Custom = "custom",
 });
 choices!(LspActivation { Enabled = "enabled", Dismissed = "dismissed" });
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomEndpoint {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "baseURL")]
-    pub base_url: String,
-    pub model_id: String,
-    pub context_limit: f64,
-}
-
-#[derive(Debug, Deserialize, Type)]
-#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
-pub enum EndpointEdit {
-    Add,
-    Name(String),
-    #[serde(rename = "baseURL")]
-    BaseUrl(String),
-    ModelId(String),
-    ContextLimit(f64),
-    Remove,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

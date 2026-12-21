@@ -1,6 +1,5 @@
 //! Settings shared by the webviews and the flat terax-settings.json store.
 
-mod model_ids;
 mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +10,6 @@ use specta::Type;
 
 use crate::shortcuts::{load_shortcuts, parse_shortcuts, ShortcutBindings};
 
-use model_ids::is_known_model;
 pub use types::*;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -92,20 +90,12 @@ macro_rules! settings {
                 )+
 
                 settings.extras = fields;
-                settings.migrate(version);
                 settings
             }
 
             pub fn apply_patch(&mut self, patch: Map<String, Value>) -> Result<(), FieldErrors> {
                 let mut candidate = self.clone();
                 let mut errors = FieldErrors::new();
-                let provider_changed = patch.contains_key("autocompleteProvider");
-                let model_changed = patch.contains_key("autocompleteModelId");
-                let endpoints_changed = patch.contains_key("customEndpoints");
-                let default_model_changed = patch.contains_key("defaultModelId");
-                let favorites_changed = patch.contains_key("favoriteModelIds");
-                let recents_changed = patch.contains_key("recentModelIds");
-
                 for (key, value) in patch {
                     let result = match key.as_str() {
                         $(
@@ -116,38 +106,6 @@ macro_rules! settings {
                     };
                     if let Err(error) = result {
                         errors.insert(key, error);
-                    }
-                }
-
-                if !candidate.valid_autocomplete_model()
-                    && !errors.contains_key("autocompleteProvider")
-                    && !errors.contains_key("autocompleteModelId")
-                {
-                    if model_changed {
-                        errors.insert("autocompleteModelId".into(), "Unknown Groq autocomplete model".into());
-                    } else if provider_changed {
-                        candidate.repair_autocomplete_model();
-                    }
-                }
-
-                if default_model_changed {
-                    if !is_available_model(&candidate.default_model_id, &candidate.custom_endpoints) {
-                        errors.insert("defaultModelId".into(), "Unknown model".into());
-                    }
-                } else if endpoints_changed {
-                    candidate.repair_default_model();
-                }
-
-                for (key, changed, models) in [
-                    ("favoriteModelIds", favorites_changed, &mut candidate.favorite_model_ids),
-                    ("recentModelIds", recents_changed, &mut candidate.recent_model_ids),
-                ] {
-                    if changed && !errors.contains_key(key) {
-                        if let Some(id) = models.iter().find(|id| !is_available_model(id, &candidate.custom_endpoints)) {
-                            errors.insert(key.into(), format!("Unknown model: {id}"));
-                        }
-                    } else if endpoints_changed {
-                        models.retain(|id| is_available_model(id, &candidate.custom_endpoints));
                     }
                 }
 
@@ -175,8 +133,6 @@ macro_rules! settings {
                         self.$field = defaults.$field;
                     }
                 )+
-                self.repair_autocomplete_model();
-                self.repair_model_lists();
                 Ok(())
             }
         }
@@ -200,34 +156,11 @@ settings! {
     background_blur: i32 = 0 => "backgroundBlur",
         patch = integer::<0, 64>, disk = load_blur;
     window_vibrancy: bool = false => "windowVibrancy";
-    default_model_id: String = "gpt-5.4-mini".into() => "defaultModelId";
     editor_theme: EditorTheme = EditorTheme::Auto => "editorTheme";
     editor_font_size: i32 = 13 => "editorFontSize",
         patch = integer::<8, 32>, disk = clamp_integer::<8, 32>;
-    custom_instructions: String = String::new() => "customInstructions";
     autostart: bool = false => "autostart";
     restore_window_state: bool = true => "restoreWindowState";
-    autocomplete_enabled: bool = false => "autocompleteEnabled";
-    autocomplete_trigger: AutocompleteTrigger = AutocompleteTrigger::Auto => "autocompleteTrigger";
-    autocomplete_provider: AutocompleteProvider = AutocompleteProvider::Cerebras => "autocompleteProvider";
-    autocomplete_model_id: String = "gpt-oss-120b".into() => "autocompleteModelId";
-    lmstudio_base_url: String = "http://localhost:1234/v1".into() => "lmstudioBaseURL";
-    lmstudio_model_id: String = String::new() => "lmstudioModelId";
-    mlx_base_url: String = "http://127.0.0.1:8080/v1".into() => "mlxBaseURL";
-    mlx_model_id: String = String::new() => "mlxModelId";
-    ollama_base_url: String = "http://localhost:11434/v1".into() => "ollamaBaseURL";
-    ollama_model_id: String = String::new() => "ollamaModelId";
-    openai_compatible_base_url: String = String::new() => "openaiCompatibleBaseURL";
-    openai_compatible_model_id: String = String::new() => "openaiCompatibleModelId";
-    openai_compatible_context_limit: f64 = 128_000.0 => "openaiCompatibleContextLimit", patch = context_limit, wire = specta_typescript::Number;
-    custom_endpoints: Vec<CustomEndpoint> = Vec::new() => "customEndpoints",
-        patch = custom_endpoints, disk = load_list;
-    openrouter_model_id: String = String::new() => "openrouterModelId";
-    stt_provider: SttProvider = SttProvider::Openai => "sttProvider";
-    groq_stt_model: String = "whisper-large-v3-turbo".into() => "groqSttModel", patch = trimmed;
-    whispercpp_base_url: String = "http://127.0.0.1:8080".into() => "whispercppBaseURL", patch = trimmed;
-    favorite_model_ids: Vec<String> = Vec::new() => "favoriteModelIds", disk = load_list;
-    recent_model_ids: Vec<String> = Vec::new() => "recentModelIds", disk = load_list;
     vim_mode: bool = false => "vimMode";
     editor_word_wrap: bool = true => "editorWordWrap";
     editor_word_wrap_column: i32 = 80 => "editorWordWrapColumn",
@@ -275,60 +208,6 @@ settings! {
     lsp_activation: BTreeMap<String, LspActivation> = BTreeMap::new() => "lspActivation", disk = load_dictionary;
     lsp_custom_servers: Vec<LspCustomServer> = Vec::new() => "lspCustomServers",
         patch = lsp_custom_servers, disk = load_list;
-}
-
-impl Settings {
-    fn migrate(&mut self, version: u32) {
-        self.repair_autocomplete_model();
-
-        // Versioned files may intentionally have an empty list after a reset.
-        if version < 1
-            && self.custom_endpoints.is_empty()
-            && !self.openai_compatible_base_url.trim().is_empty()
-            && !self.openai_compatible_model_id.trim().is_empty()
-        {
-            self.custom_endpoints.push(CustomEndpoint {
-                id: uuid::Uuid::new_v4().simple().to_string()[..8].to_owned(),
-                name: "Custom endpoint".into(),
-                base_url: self.openai_compatible_base_url.clone(),
-                model_id: self.openai_compatible_model_id.clone(),
-                context_limit: self.openai_compatible_context_limit,
-            });
-        }
-        self.repair_model_lists();
-    }
-
-    fn repair_default_model(&mut self) {
-        if is_available_model(&self.default_model_id, &self.custom_endpoints) {
-            return;
-        }
-        self.default_model_id = self
-            .default_model_id
-            .strip_prefix("compat-")
-            .and_then(|_| self.custom_endpoints.first())
-            .map(|endpoint| format!("compat-{}", endpoint.id))
-            .unwrap_or_else(|| Self::default().default_model_id);
-    }
-
-    fn repair_model_lists(&mut self) {
-        self.repair_default_model();
-        self.favorite_model_ids
-            .retain(|id| is_available_model(id, &self.custom_endpoints));
-        self.recent_model_ids
-            .retain(|id| is_available_model(id, &self.custom_endpoints));
-    }
-
-    fn valid_autocomplete_model(&self) -> bool {
-        self.autocomplete_provider != AutocompleteProvider::Groq
-            || self.autocomplete_model_id.is_empty()
-            || is_known_model(&self.autocomplete_model_id)
-    }
-
-    fn repair_autocomplete_model(&mut self) {
-        if !self.valid_autocomplete_model() {
-            self.autocomplete_model_id = "openai/gpt-oss-20b".into();
-        }
-    }
 }
 
 fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, String> {
@@ -401,26 +280,6 @@ fn load_blur(value: Value) -> Result<i32, String> {
     Ok(clamp_integer::<0, 64>(value).unwrap_or(16))
 }
 
-fn context_limit(value: Value) -> Result<f64, String> {
-    let value = from_value(value)?;
-    if valid_context_limit(value) {
-        Ok(value)
-    } else {
-        Err("Expected a whole-number context limit of at least 1000".into())
-    }
-}
-
-fn valid_context_limit(value: f64) -> bool {
-    value >= 1000.0 && value.fract() == 0.0
-}
-
-fn is_available_model(id: &str, endpoints: &[CustomEndpoint]) -> bool {
-    is_known_model(id)
-        || id
-            .strip_prefix("compat-")
-            .is_some_and(|id| endpoints.iter().any(|endpoint| endpoint.id == id))
-}
-
 fn load_list<T: DeserializeOwned>(value: Value) -> Result<Vec<T>, String> {
     Ok(from_value::<Vec<Value>>(value)?
         .into_iter()
@@ -433,23 +292,6 @@ fn load_dictionary<T: DeserializeOwned>(value: Value) -> Result<BTreeMap<String,
         .into_iter()
         .filter_map(|(key, value)| from_value(value).ok().map(|value| (key, value)))
         .collect())
-}
-
-fn custom_endpoints(value: Value) -> Result<Vec<CustomEndpoint>, String> {
-    let endpoints = from_value::<Vec<CustomEndpoint>>(value)?;
-    let mut ids = BTreeSet::new();
-    for endpoint in &endpoints {
-        if endpoint.id.trim().is_empty() || !ids.insert(&endpoint.id) {
-            return Err("Custom endpoint IDs must be unique and nonempty".into());
-        }
-        if !valid_context_limit(endpoint.context_limit) {
-            return Err(format!(
-                "Endpoint {} requires a whole-number context limit of at least 1000",
-                endpoint.id
-            ));
-        }
-    }
-    Ok(endpoints)
 }
 
 fn lsp_custom_servers(value: Value) -> Result<Vec<LspCustomServer>, String> {

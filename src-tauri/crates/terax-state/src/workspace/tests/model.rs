@@ -531,35 +531,10 @@ fn commands_reject_invalid_targets_without_touching_live_state() {
 }
 
 #[test]
-fn ai_diff_and_commit_file_dedupe_across_spaces() {
+fn commit_files_dedupe_across_spaces() {
     let mut ws = Workspace::new();
     let a = create(&mut ws, "A");
     let b = create(&mut ws, "B");
-    let ai = OpenTab::AiDiff {
-        path: "/repo/one".to_owned(),
-        original_content: "original".to_owned(),
-        proposed_content: "proposed".to_owned(),
-        approval_id: "approval".to_owned(),
-        is_new_file: false,
-    };
-    let id = open(&mut ws, &a, ai.clone(), true);
-    assert_eq!(open(&mut ws, &b, ai, true), id);
-    assert_eq!(ws.active_id(), Some(a.as_str()));
-    apply(
-        &mut ws,
-        WorkspaceCommand::SetAiDiffStatus {
-            approval_id: "approval".to_owned(),
-            status: AiDiffStatus::Approved,
-        },
-    );
-    assert!(matches!(
-        tab(&ws, id).kind,
-        TabKind::AiDiff {
-            status: AiDiffStatus::Approved,
-            ..
-        }
-    ));
-
     let commit = |subject: &str, original_path: Option<&str>| OpenTab::GitCommitFile {
         path: "/repo/one".to_owned(),
         repo_root: "/repo".to_owned(),

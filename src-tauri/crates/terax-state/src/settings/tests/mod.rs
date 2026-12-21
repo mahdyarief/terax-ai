@@ -21,7 +21,7 @@ fn defaults_match_current_webview_preferences() {
     let mut actual = object(to_value(&defaults).unwrap());
     assert_eq!(actual.remove("schemaVersion"), Some(json!(SCHEMA_VERSION)));
     assert_eq!(actual, expected);
-    assert_eq!(Settings::KEYS.len(), 70);
+    assert_eq!(Settings::KEYS.len(), 48);
     assert_eq!(actual.len(), Settings::KEYS.len());
     assert_eq!(Settings::from_store(Map::new()), defaults);
 }
@@ -42,23 +42,10 @@ fn legacy_090_store_migrates_without_losing_downgrade_keys() {
     assert_eq!(settings.terminal_scrollback, 250);
     assert_eq!(settings.terminal_scroll_speed, 1.0);
     assert_eq!(settings.terminal_mac_option_as_alt, MacOptionAsAlt::Off);
-    assert_eq!(settings.autocomplete_model_id, "openai/gpt-oss-20b");
-    assert_eq!(settings.favorite_model_ids, ["gpt-5.4-mini"]);
-    assert_eq!(settings.recent_model_ids, ["gpt-5.4-mini"]);
     assert_eq!(settings.agent_launch_commands.claude, "claude --continue");
     assert_eq!(settings.agent_launch_commands.codex, "codex");
     assert_eq!(settings.agent_launch_commands.gemini, "gemini");
     assert_eq!(settings.agent_launch_commands.pi, "pi");
-
-    let [endpoint] = settings.custom_endpoints.as_slice() else {
-        panic!("expected exactly one migrated endpoint");
-    };
-    assert_eq!(endpoint.id.len(), 8);
-    assert!(endpoint.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert_eq!(endpoint.name, "Custom endpoint");
-    assert_eq!(endpoint.base_url, "http://127.0.0.1:9000/v1");
-    assert_eq!(endpoint.model_id, "legacy-local-coder");
-    assert_eq!(endpoint.context_limit, 32000.0);
 
     let canonical = object(to_value(&settings).unwrap());
     for key in [
@@ -77,7 +64,6 @@ fn current_store_round_trips_flat_with_unknown_keys() {
     let mut raw = fixture(include_str!("fixtures/main.json"));
     let settings = Settings::from_store(raw.clone());
     assert_eq!(settings.terminal_renderer, TerminalRenderer::Webgpu);
-    assert_eq!(settings.autocomplete_model_id, "qwen2.5-coder:7b");
     assert_eq!(settings.shortcuts.len(), 1);
     assert!(settings.window_vibrancy);
     assert!(!settings.show_hidden);
@@ -98,43 +84,6 @@ fn explicit_hidden_preference_takes_precedence() {
         })));
         assert_eq!(settings.show_hidden, expected);
     }
-}
-
-#[test]
-fn compatible_endpoint_migrates_only_when_all_legacy_data_is_present() {
-    let populated = json!({
-        "customEndpoints": [
-            { "id": "current", "name": "", "baseURL": "", "modelId": "", "contextLimit": 128000 }
-        ],
-        "openaiCompatibleBaseURL": "http://localhost:9000",
-        "openaiCompatibleModelId": "legacy"
-    });
-    let settings = Settings::from_store(object(populated));
-    assert_eq!(settings.custom_endpoints[0].id, "current");
-
-    for (url, model) in [
-        ("", "legacy"),
-        ("http://localhost:9000", "  "),
-        (" ", "legacy"),
-    ] {
-        let settings = Settings::from_store(object(json!({
-            "openaiCompatibleBaseURL": url,
-            "openaiCompatibleModelId": model,
-        })));
-        assert!(settings.custom_endpoints.is_empty());
-    }
-
-    let mut settings = Settings::from_store(object(json!({
-        "openaiCompatibleBaseURL": " http://localhost:9000 ",
-        "openaiCompatibleModelId": " legacy ",
-    })));
-    assert_eq!(settings.custom_endpoints[0].context_limit, 128_000.0);
-    assert_eq!(settings.custom_endpoints[0].model_id, " legacy ");
-
-    settings.reset(&["customEndpoints".into()]).unwrap();
-    assert!(Settings::from_store(object(to_value(settings).unwrap()))
-        .custom_endpoints
-        .is_empty());
 }
 
 #[test]
@@ -165,7 +114,6 @@ fn renderer_migration_and_other_legacy_coercions() {
     })));
     assert_eq!(settings.background_opacity, 0.7);
     assert_eq!(settings.background_blur, 16);
-    assert_eq!(settings.default_model_id, "gpt-5.4-mini");
     assert_eq!(settings.editor_theme, EditorTheme::Auto);
     assert!(!settings.terminal_screen_reader);
     assert_eq!(settings.terminal_cursor_style, TerminalCursorStyle::Bar);
@@ -291,63 +239,6 @@ fn patches_keep_null_distinct_from_absence() {
 }
 
 #[test]
-fn groq_requires_the_catalog_and_other_providers_keep_runtime_models() {
-    let mut settings = Settings::default();
-    settings
-        .apply_patch(object(json!({
-            "autocompleteProvider": "ollama",
-            "autocompleteModelId": "private-coder"
-        })))
-        .unwrap();
-    let errors = settings
-        .apply_patch(object(json!({
-            "autocompleteProvider": "groq",
-            "autocompleteModelId": "private-coder"
-        })))
-        .unwrap_err();
-    assert!(errors.contains_key("autocompleteModelId"));
-    assert_eq!(settings.autocomplete_provider, AutocompleteProvider::Ollama);
-
-    settings
-        .apply_patch(object(json!({"autocompleteProvider": "groq"})))
-        .unwrap();
-    assert_eq!(settings.autocomplete_model_id, "openai/gpt-oss-20b");
-    settings
-        .apply_patch(object(json!({"autocompleteModelId": ""})))
-        .unwrap();
-    assert!(settings.autocomplete_model_id.is_empty());
-}
-
-#[test]
-fn favorites_and_recents_keep_only_available_catalog_and_endpoint_models() {
-    let mut settings = Settings::default();
-    settings
-        .apply_patch(object(json!({
-            "customEndpoints":[
-                { "id": "local", "name": "", "baseURL": "", "modelId": "", "contextLimit": 128000 }
-            ],
-            "favoriteModelIds": ["compat-local"],
-            "recentModelIds": ["compat-local", "gpt-5.4-mini"]
-        })))
-        .unwrap();
-    let mut raw = object(to_value(&settings).unwrap());
-    raw.insert(
-        "favoriteModelIds".into(),
-        json!(["compat-local", "compat-missing"]),
-    );
-    assert_eq!(Settings::from_store(raw), settings);
-    assert!(settings
-        .apply_patch(object(json!({"favoriteModelIds":["compat-missing"]})))
-        .is_err());
-
-    settings
-        .apply_patch(object(json!({"customEndpoints":[]})))
-        .unwrap();
-    assert!(settings.favorite_model_ids.is_empty());
-    assert_eq!(settings.recent_model_ids, ["gpt-5.4-mini"]);
-}
-
-#[test]
 fn edits_shortcuts_without_rejecting_untouched_legacy_conflicts() {
     let mut settings = Settings::from_store(object(json!({
         "shortcuts": {
@@ -373,36 +264,4 @@ fn edits_shortcuts_without_rejecting_untouched_legacy_conflicts() {
         .apply_patch(Map::from_iter([("shortcuts".into(), shortcuts)]))
         .unwrap_err()
         .contains_key("shortcuts"));
-}
-
-#[test]
-fn chat_model_selection_follows_custom_endpoint_lifetime() {
-    let endpoint = |id: &str| {
-        json!({
-            "id": id, "name": id, "baseURL": "http://localhost:8080",
-            "modelId": "local", "contextLimit": 32000,
-        })
-    };
-    let mut settings = Settings::default();
-    settings
-        .apply_patch(object(json!({
-            "defaultModelId": "compat-one", "customEndpoints": [endpoint("one"), endpoint("two")]
-        })))
-        .unwrap();
-    let mut restored = Settings::from_store(object(serde_json::to_value(settings).unwrap()));
-    assert_eq!(restored.default_model_id, "compat-one");
-    restored
-        .apply_patch(object(json!({"customEndpoints": [endpoint("two")]})))
-        .unwrap();
-    assert_eq!(restored.default_model_id, "compat-two");
-    assert!(restored
-        .apply_patch(object(json!({"defaultModelId": "compat-one"})))
-        .is_err());
-    restored
-        .apply_patch(object(json!({"customEndpoints": []})))
-        .unwrap();
-    assert_eq!(
-        restored.default_model_id,
-        Settings::default().default_model_id
-    );
 }

@@ -90,16 +90,6 @@ pub enum TabKind {
         path: String,
         override_language: Option<String>,
     },
-    AiDiff {
-        path: String,
-        #[serde(skip_serializing, default)]
-        original_content: String,
-        #[serde(skip_serializing, default)]
-        proposed_content: String,
-        approval_id: String,
-        status: AiDiffStatus,
-        is_new_file: bool,
-    },
     GitDiff {
         path: String,
         repo_root: String,
@@ -118,14 +108,6 @@ pub enum TabKind {
         path: String,
         original_path: Option<String>,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum AiDiffStatus {
-    Pending,
-    Approved,
-    Rejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -164,13 +146,6 @@ pub enum OpenTab {
     },
     Preview {
         url: String,
-    },
-    AiDiff {
-        path: String,
-        original_content: String,
-        proposed_content: String,
-        approval_id: String,
-        is_new_file: bool,
     },
     GitDiff {
         path: String,
@@ -298,10 +273,6 @@ pub enum WorkspaceCommand {
     SetPreviewUrl {
         tab_id: TabId,
         url: String,
-    },
-    SetAiDiffStatus {
-        approval_id: String,
-        status: AiDiffStatus,
     },
     RetargetPath {
         #[serde(default)]
@@ -1099,36 +1070,6 @@ impl Workspace {
             OpenTab::Preview { url } => {
                 self.make_tab(title_from_url(&url), TabKind::Preview { url })?
             }
-            OpenTab::AiDiff {
-                path,
-                original_content,
-                proposed_content,
-                approval_id,
-                is_new_file,
-            } => {
-                validate_name(&path)?;
-                validate_name(&approval_id)?;
-                if let Some((space, index)) = self.find_tab(|kind| {
-                    matches!(kind, TabKind::AiDiff { approval_id: candidate, .. } if *candidate == approval_id)
-                }) {
-                    let id = self.spaces[space].tabs[index].id;
-                    if activate {
-                        self.focus_tab(space, id)?;
-                    }
-                    return Ok(id);
-                }
-                self.make_tab(
-                    format!("{} (AI diff)", basename(&path)),
-                    TabKind::AiDiff {
-                        path,
-                        original_content,
-                        proposed_content,
-                        approval_id,
-                        status: AiDiffStatus::Pending,
-                        is_new_file,
-                    },
-                )?
-            }
             OpenTab::GitDiff {
                 path,
                 repo_root,
@@ -1310,9 +1251,6 @@ impl Workspace {
         match command {
             OpenTab { space_id, tab, .. } => {
                 let existing = match tab {
-                    self::OpenTab::AiDiff { approval_id, .. } => self.find_tab(|kind| {
-                        matches!(kind, TabKind::AiDiff { approval_id: candidate, .. } if candidate == approval_id)
-                    }),
                     self::OpenTab::GitCommitFile { repo_root, sha, path, .. } => self.find_tab(|kind| {
                         matches!(kind, TabKind::GitCommitFile { repo_root: repo, sha: commit, path: candidate, .. }
                             if repo == repo_root && commit == sha && candidate == path)
@@ -1356,9 +1294,6 @@ impl Workspace {
             PinTab { tab_id } | SetEditorDirty { tab_id, .. } | SetOverrideLanguage { tab_id, .. } |
             SetMarkdownView { tab_id, .. } | SetPreviewUrl { tab_id, .. } =>
                 self.tab_location(*tab_id).map(id_of).into_iter().collect(),
-            SetAiDiffStatus { approval_id, .. } => self.find_tab(|kind| {
-                matches!(kind, TabKind::AiDiff { approval_id: candidate, .. } if candidate == approval_id)
-            }).map(id_of).into_iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -1553,20 +1488,6 @@ impl Workspace {
                 if *current != url {
                     tab.title = title_from_url(&url);
                     *current = url;
-                }
-            }
-            SetAiDiffStatus {
-                approval_id,
-                status,
-            } => {
-                let (space, index) = self.find_tab(|kind| {
-                    matches!(kind, TabKind::AiDiff { approval_id: candidate, .. } if *candidate == approval_id)
-                }).ok_or(WorkspaceError::UnknownTab)?;
-                if let TabKind::AiDiff {
-                    status: current, ..
-                } = &mut self.spaces[space].tabs[index].kind
-                {
-                    *current = status;
                 }
             }
             RetargetPath { from, to, env } => {

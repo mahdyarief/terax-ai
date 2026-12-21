@@ -21,7 +21,7 @@ impl SpaceMeta {
 fn must_stay(kind: &TabKind) -> bool {
     match kind {
         TabKind::Terminal(term) => term.private,
-        TabKind::AiDiff { .. } | TabKind::Editor { dirty: true, .. } => true,
+        TabKind::Editor { dirty: true, .. } => true,
         _ => false,
     }
 }
