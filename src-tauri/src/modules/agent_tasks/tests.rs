@@ -711,6 +711,51 @@ fn reserve_retry_after_deadline_expires_without_holding_slot() {
 }
 
 #[test]
+fn consumed_partial_batch_expires_reserved_members_on_deadline() {
+    let mut registry = Registry::new();
+    let scope_a = scope("space-a", "session-a");
+    let view_a = make_view(&scope_a, 1, true);
+    let batch = reserve_approved(
+        &mut registry,
+        &view_a,
+        request("partial-1", NOW + 100, &[("one", "claude"), ("two", "codex")]),
+    );
+    let start_one = start_member(&mut registry, &view_a, &batch, 0);
+    spawn_started(&mut registry, &view_a, &start_one, "pane-one");
+    assert_eq!(registry.active_slots(&scope_a.key()), 2);
+
+    let late = view_with(&scope_a, 1, true, all_permissions(), NOW + 101);
+    registry.observe_control(&late).unwrap();
+    let stored = registry.batches.get(&batch.batch_id).unwrap();
+    assert_eq!(stored.members[0].state, MemberStatus::Started);
+    assert_eq!(stored.members[1].state, MemberStatus::Cancelled);
+    assert_eq!(
+        registry.approvals.get(&batch.approval_id).unwrap().state,
+        ApprovalStatus::Expired
+    );
+    assert_eq!(registry.active_slots(&scope_a.key()), 1);
+    assert_eq!(
+        registry.begin_member(&late, &batch.batch_id, &batch.members[1].member_id, |_| true),
+        Err(RegistryError::ApprovalExpired)
+    );
+
+    let abandon = reserve_approved(
+        &mut registry,
+        &late,
+        request("partial-2", NOW + 200, &[("three", "claude")]),
+    );
+    registry.abandon_batch(&abandon.batch_id);
+    assert_eq!(
+        registry.batches.get(&abandon.batch_id).unwrap().members[0].state,
+        MemberStatus::Cancelled
+    );
+    assert_eq!(
+        registry.begin_member(&late, &abandon.batch_id, &abandon.members[0].member_id, |_| true),
+        Err(RegistryError::Cancelled)
+    );
+}
+
+#[test]
 fn failed_second_member_after_first_spawn_frees_only_second_tab() {
     let mut registry = Registry::new();
     let scope_a = scope("space-a", "session-a");

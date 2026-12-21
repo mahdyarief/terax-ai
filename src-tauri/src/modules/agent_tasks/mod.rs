@@ -572,7 +572,7 @@ impl Registry {
             .filter(|(_, approval)| {
                 matches!(
                     approval.state,
-                    ApprovalStatus::Pending | ApprovalStatus::Allowed
+                    ApprovalStatus::Pending | ApprovalStatus::Allowed | ApprovalStatus::Consumed
                 )
             })
             .filter(|(_, approval)| {
@@ -622,6 +622,10 @@ impl Registry {
     pub fn observe_control(&mut self, view: &HostView<'_>) -> Result<(), RegistryError> {
         self.sync_scope(view)?;
         Ok(())
+    }
+
+    pub fn abandon_batch(&mut self, batch_id: &str) {
+        self.cancel_reserved_members(batch_id);
     }
 
     fn cancel_reserved_members(&mut self, batch_id: &str) {

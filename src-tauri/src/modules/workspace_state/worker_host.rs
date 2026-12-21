@@ -203,8 +203,11 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
     };
     let mut result = Value::Null;
     let mut replay = false;
+    // Only the invocation that won approval may release the rest of the batch.
+    // A concurrent retry must not cancel another caller's in-flight work.
+    let mut admitted = None;
     for i in 0..count {
-        result = service.with_session(|s| {
+        let admission = service.with_session(|s| {
             if s.stamp.boot_id.as_str() != req.boot_id {
                 return Err("stale_context".into());
             }
@@ -397,6 +400,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             return Err(failure(error));
                         }
                     }
+                    admitted = Some((approval_id.clone(), batch.batch_id.clone()));
                     let attempt = (|| -> Result<(), String> {
                         let member = batch.members.get(i).ok_or("missing member")?;
                         let start = host
@@ -497,17 +501,25 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         }
                         Ok(())
                     })();
-                    if let Err(error) = attempt {
-                        if let Some(t) = host.tickets.get_mut(approval_id) {
-                            t.fail_approval();
-                        }
-                        return Err(error);
-                    }
+                    attempt?;
                     response = host.snapshot(&view);
                 }
             }
             Ok(response)
-        })?;
+        });
+        result = match admission {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some((ticket, batch)) = admitted {
+                    let mut host = state.lock().map_err(|_| "worker registry unavailable")?;
+                    host.registry.abandon_batch(&batch);
+                    if let Some(t) = host.tickets.get_mut(&ticket) {
+                        t.fail_approval();
+                    }
+                }
+                return Err(error);
+            }
+        };
         if replay {
             break;
         }
