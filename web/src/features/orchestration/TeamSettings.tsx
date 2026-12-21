@@ -16,10 +16,18 @@ export type Team = {
   mcp: boolean;
 };
 
+export type DiscoveredSkill = {
+  id: string;
+  text: string;
+  source: string;
+  revision: string;
+};
+
 type Props = {
   team: Team;
   save: (team: Team) => Promise<void>;
   close: () => void;
+  discover?: () => Promise<DiscoveredSkill[]>;
 };
 
 const MAX_SKILLS = 32;
@@ -101,6 +109,39 @@ export default function TeamSettings(props: Props) {
       ? [...role.skills.filter((ref) => ref !== id), id]
       : role.skills.filter((ref) => ref !== id);
     setRole(i, { skills });
+  }
+
+  const [discovering, setDiscovering] = createSignal(false);
+  const [discovered, setDiscovered] = createSignal<DiscoveredSkill[]>([]);
+  const [discoverError, setDiscoverError] = createSignal("");
+  let discoverPending = false;
+
+  async function discoverSkills() {
+    if (!props.discover || discoverPending) return;
+    discoverPending = true;
+    setDiscovering(true);
+    setDiscoverError("");
+    try {
+      setDiscovered(await props.discover());
+    } catch (e) {
+      setDiscoverError(errorMessage(e));
+    } finally {
+      discoverPending = false;
+      setDiscovering(false);
+    }
+  }
+
+  const draftSkillIds = createMemo(
+    () => new Set(draft().skills.map((skill) => skill.id)),
+  );
+
+  function addDiscoveredSkill(skill: DiscoveredSkill) {
+    if (draft().skills.length >= MAX_SKILLS || draftSkillIds().has(skill.id))
+      return;
+    setDraft({
+      ...draft(),
+      skills: [...draft().skills, { id: skill.id, text: skill.text }],
+    });
   }
 
   function addSkill() {
@@ -273,6 +314,58 @@ export default function TeamSettings(props: Props) {
           >
             Add skill
           </Button>
+        </Show>
+        <Show when={props.discover}>
+          <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy() || discovering()}
+              onClick={() => void discoverSkills()}
+            >
+              Discover workspace skills
+            </Button>
+            <Show when={discoverError()}>
+              <p role="alert" class="select-text text-destructive">
+                {discoverError()}
+              </p>
+            </Show>
+            <Show when={discovered().length}>
+              <ul class="flex flex-col gap-2">
+                <For each={discovered()}>
+                  {(skill) => (
+                    <li class="flex flex-col gap-1 border border-koma-border p-2">
+                      <div class="flex items-center gap-2">
+                        <strong class="min-w-0 flex-1 truncate">
+                          {skill.id}
+                        </strong>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            busy() ||
+                            discovering() ||
+                            draftSkillIds().has(skill.id) ||
+                            draft().skills.length >= MAX_SKILLS
+                          }
+                          aria-label={`Add ${skill.id} to draft`}
+                          onClick={() => addDiscoveredSkill(skill)}
+                        >
+                          Add to draft
+                        </Button>
+                      </div>
+                      <span class="truncate text-koma-dim">
+                        {skill.source} · {skill.revision}
+                      </span>
+                      <p class="whitespace-pre-wrap break-words">
+                        {skill.text}
+                      </p>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          </div>
         </Show>
       </section>
       <Show when={skillIds().length}>

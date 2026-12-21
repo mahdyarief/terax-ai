@@ -65,7 +65,7 @@ fn valid_provider(provider: &str) -> bool {
 
 /// Append a skill id unless already present, keeping first-seen order.
 fn push_ref<'a>(refs: &mut Vec<&'a str>, id: &'a str) {
-    if !refs.iter().any(|existing| *existing == id) {
+    if !refs.contains(&id) {
         refs.push(id);
     }
 }

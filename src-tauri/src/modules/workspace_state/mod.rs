@@ -2258,6 +2258,7 @@ mod remote_visible_tests {
 
 mod worker_tabs;
 mod worker_roles;
+mod skill_import;
 mod team_store;
 mod worker_request;
 pub(crate) mod worker_host;

@@ -333,6 +333,17 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             json!(team.skills.iter().map(|s| &s.id).collect::<Vec<_>>());
                     }
                 }
+                Action::DiscoverSkills => {
+                    if !manage
+                        || !meta.env.is_local()
+                        || !std::path::Path::new(root).is_absolute()
+                        || s.model.is_remote_preserved(&meta.id)
+                    {
+                        return Err("permission denied".into());
+                    }
+                    response["discovered"] =
+                        json!(super::skill_import::discover(std::path::Path::new(root))?);
+                }
                 Action::Settings | Action::SaveSettings { .. } => {
                     if !manage || !meta.env.is_local() {
                         return Err("manage permission required".into());

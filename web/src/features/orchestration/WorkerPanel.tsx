@@ -22,6 +22,7 @@ type Request =
   | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
   | { kind: "settings" }
+  | { kind: "discoverSkills" }
   | { kind: "saveSettings"; team: Team }
   | { kind: "bindCoordinator"; pane: number | null }
   | { kind: "claimProposal"; id: string }
@@ -47,6 +48,7 @@ export type WorkerResult = {
   runs: Run[];
   briefs?: string[];
   team?: Team;
+  discovered?: { id: string; text: string; source: string; revision: string }[];
   canManage?: boolean;
   roles?: Team["roles"][number][];
   skills?: string[];
@@ -228,6 +230,10 @@ function Session(props: Props) {
         {(config) => (
           <TeamSettings
             team={config()}
+            discover={async () =>
+              (await props.send({ ...scope, kind: "discoverSkills" }))
+                .discovered ?? []
+            }
             close={() => setTeam(undefined)}
             save={async (team) => {
               await props.send({ ...scope, kind: "saveSettings", team });

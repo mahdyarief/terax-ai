@@ -15,12 +15,17 @@ const makeTeam = (patch: Partial<Team> = {}): Team => ({
   ...patch,
 });
 
-function setup(patch: Partial<Team> = {}) {
+function setup(
+  patch: Partial<Team> = {},
+  discover?: () => Promise<
+    { id: string; text: string; source: string; revision: string }[]
+  >,
+) {
   const team = makeTeam(patch);
   const save = vi.fn<(team: Team) => Promise<void>>().mockResolvedValue();
   const close = vi.fn();
   const view = render(() => (
-    <TeamSettings team={team} save={save} close={close} />
+    <TeamSettings team={team} save={save} close={close} discover={discover} />
   ));
   flush();
   return { view, save, close, team };
@@ -265,6 +270,98 @@ it("adds and removes roles, supports both providers, and closes without saving",
   fireEvent.click(view.getByRole("button", { name: "Close" }));
   flush();
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("discovers workspace skills, previews them, and adds only unchosen ids to the draft", async () => {
+  const discover = vi.fn().mockResolvedValue([
+    {
+      id: "style",
+      text: "Use tabs",
+      source: ".claude/skills/style/SKILL.md",
+      revision: "rev-1",
+    },
+    {
+      id: "review",
+      text: "Check diffs",
+      source: "skills/review/SKILL.md",
+      revision: "rev-2",
+    },
+  ]);
+  const { view, save } = setup(
+    { skills: [{ id: "style", text: "Keep me" }], instructions: "Manual" },
+    discover,
+  );
+  fireEvent.click(
+    view.getByRole("button", { name: "Discover workspace skills" }),
+  );
+  flush();
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+  const addReview = await view.findByRole("button", {
+    name: "Add review to draft",
+  });
+  const addStyle = view.getByRole("button", {
+    name: "Add style to draft",
+  }) as HTMLButtonElement;
+  expect(addStyle.disabled).toBe(true);
+  expect(view.getByText(".claude/skills/style/SKILL.md · rev-1")).toBeTruthy();
+  expect(view.getByText("Check diffs")).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.click(addReview);
+  flush();
+  const secondId = view.getByRole("textbox", {
+    name: "Skill 2 id",
+  }) as HTMLInputElement;
+  const secondText = view.getByRole("textbox", {
+    name: "Skill 2 text",
+  }) as HTMLTextAreaElement;
+  expect(secondId.value).toBe("review");
+  expect(secondText.value).toBe("Check diffs");
+  expect(
+    (
+      view.getByRole("button", {
+        name: "Add review to draft",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+
+  fireEvent.input(secondText, { target: { value: "Edited draft" } });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0]).toMatchObject({
+    instructions: "Manual",
+    skills: [
+      { id: "style", text: "Keep me" },
+      { id: "review", text: "Edited draft" },
+    ],
+  });
+});
+
+it("retains discover errors without dropping manual edits and disables while discovering", async () => {
+  let rejectDiscover!: (e: Error) => void;
+  const discover = vi.fn(
+    () => new Promise<never>((_, reject) => (rejectDiscover = reject)),
+  );
+  const { view } = setup({ instructions: "Draft" }, discover);
+  const instructions = view.getByRole("textbox", {
+    name: "Shared instructions",
+  }) as HTMLTextAreaElement;
+  fireEvent.input(instructions, { target: { value: "Typed" } });
+  flush();
+  const button = view.getByRole("button", {
+    name: "Discover workspace skills",
+  }) as HTMLButtonElement;
+  fireEvent.click(button);
+  flush();
+  expect(button.disabled).toBe(true);
+  rejectDiscover(new Error("scan failed"));
+  flush();
+  const alert = await view.findByRole("alert");
+  expect(alert.textContent).toContain("scan failed");
+  expect(instructions.value).toBe("Typed");
+  expect(button.disabled).toBe(false);
 });
 
 it("submits once while a save is in flight and never issues a nested call", async () => {

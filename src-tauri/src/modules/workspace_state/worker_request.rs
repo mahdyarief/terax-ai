@@ -45,6 +45,7 @@ pub(crate) enum Action {
         id: String,
     },
     Settings,
+    DiscoverSkills,
     SaveSettings {
         team: super::worker_roles::Team,
     },
