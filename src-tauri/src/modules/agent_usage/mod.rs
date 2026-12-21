@@ -52,6 +52,7 @@ const MAX_BINDINGS: usize = 128;
 const MAX_QUOTA_PROVIDERS: usize = 8;
 const MAX_QUOTA_WINDOWS: usize = 8;
 const MAX_QUOTA_WORKSPACES: usize = 16;
+const CODEX_META_BYTES: usize = 64 * 1024;
 
 static PATH_LOCKS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 static QUOTA_CACHE: OnceLock<Mutex<BTreeMap<PathBuf, BTreeMap<String, Vec<Quota>>>>> =
@@ -87,6 +88,14 @@ pub(crate) fn execute(
         now_ms(),
         &inventory::clients,
     )
+}
+
+/// Cheap outside-lock check before spawning a background finish scan.
+pub(crate) fn is_enabled(path: &Path) -> bool {
+    path.is_file()
+        && ledger::Ledger::load(path)
+            .map(|ledger| ledger.enabled_since.is_some())
+            .unwrap_or(false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -165,6 +174,43 @@ fn execute_inner(
     snapshot(&ledger, path, clients, show_quota, now)
 }
 
+/// Codex rollouts are discovered by session id alone; verify the rollout's own
+/// session metadata cwd against the workspace root before attributing events.
+fn codex_matches_root(path: &Path, root: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; CODEX_META_BYTES];
+    let Ok(read) = file.read(&mut buf) else {
+        return false;
+    };
+    buf.truncate(read);
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let expected = canonical(root);
+    let mut declared: Option<PathBuf> = None;
+    for line in buf.split(|byte| *byte == b'\n') {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("session_meta") {
+            continue;
+        }
+        let Some(cwd) = value.pointer("/payload/cwd").and_then(Value::as_str) else {
+            continue;
+        };
+        if cwd.trim().is_empty() {
+            return false;
+        }
+        let resolved = canonical(Path::new(cwd.trim()));
+        match &declared {
+            Some(first) if *first != resolved => return false,
+            None => declared = Some(resolved),
+            _ => {}
+        }
+    }
+    declared.as_deref() == Some(expected.as_path())
+}
+
 fn scan_bindings(
     ledger: &mut ledger::Ledger,
     ledger_path: &Path,
@@ -192,6 +238,10 @@ fn scan_bindings(
         let Some(file) = adapters::discover(&provider, home, root, session) else {
             continue;
         };
+        if provider == "codex" && !codex_matches_root(&file, root) {
+            ledger.partial = true;
+            continue;
+        }
         let used = scan_file(
             ledger,
             ledger_path,
@@ -588,6 +638,19 @@ mod tests {
         .to_string()
     }
 
+    fn codex_meta(cwd: &Path) -> String {
+        json!({
+            "timestamp": SAMPLE_AT,
+            "type": "session_meta",
+            "payload": {
+                "id": SESSION,
+                "cwd": cwd.to_string_lossy(),
+                "originator": "codex_cli_rs"
+            }
+        })
+        .to_string()
+    }
+
     fn codex_path(home: &Path, session: &str) -> PathBuf {
         let dir = home.join(".codex").join("sessions").join("2027").join("01");
         fs::create_dir_all(&dir).unwrap();
@@ -795,7 +858,7 @@ mod tests {
         fs::create_dir_all(&root_a).unwrap();
         fs::create_dir_all(&root_b).unwrap();
         let file = codex_path(&home, SESSION);
-        fs::write(&file, format!("{}\n", codex_quota_line())).unwrap();
+        fs::write(&file, format!("{}\n{}\n", codex_meta(&root_a), codex_quota_line())).unwrap();
         let path_a = dir.join("a").join("ledger.json");
         let path_b = dir.join("b").join("ledger.json");
         let bindings = vec![binding("codex", SESSION, None)];
@@ -830,7 +893,7 @@ mod tests {
         let root = dir.join("root");
         fs::create_dir_all(&root).unwrap();
         let file = codex_path(&home, SESSION);
-        fs::write(&file, format!("{}\n", codex_token_line(SAMPLE_AT, 100))).unwrap();
+        fs::write(&file, format!("{}\n{}\n", codex_meta(&root), codex_token_line(SAMPLE_AT, 100))).unwrap();
         let ledger_path = dir.join("ledger.json");
         let bindings = vec![binding("codex", SESSION, None)];
         call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
@@ -1230,7 +1293,7 @@ mod tests {
                 }
             }
         });
-        fs::write(&file, format!("{line}\n")).unwrap();
+        fs::write(&file, format!("{}\n{line}\n", codex_meta(&root))).unwrap();
         let ledger_path = dir.join("ledger.json");
         let bindings = vec![binding("codex", SESSION, None)];
         call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
@@ -1275,5 +1338,56 @@ mod tests {
         assert_eq!(primary["usedPercent"], json!(42.5));
         assert_eq!(primary["resetsAt"], json!(1_800_000_500_000u64));
         assert_eq!(shown["rows"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn codex_resumed_in_other_root_fails_closed_partial() {
+        let dir = temp_dir("codex-root");
+        let home = dir.join("home");
+        let root_a = dir.join("root-a");
+        let root_b = dir.join("root-b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        let file = codex_path(&home, SESSION);
+        fs::write(
+            &file,
+            format!(
+                "{}\n{}\n",
+                codex_meta(&root_a),
+                codex_token_line(SAMPLE_AT, 100)
+            ),
+        )
+        .unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let bindings = vec![binding("codex", SESSION, None)];
+        call(&ledger_path, &root_b, &home, bindings.clone(), "enable", false, ACTIVATION);
+        let mismatch = call(
+            &ledger_path,
+            &root_b,
+            &home,
+            bindings.clone(),
+            "refresh",
+            false,
+            ACTIVATION + 1,
+        );
+        assert_eq!(mismatch["rows"].as_array().unwrap().len(), 0);
+        assert_eq!(mismatch["partial"], json!(true));
+
+        let mut content = fs::read_to_string(&file).unwrap();
+        content.push_str(&codex_token_line("2027-01-15T08:00:01Z", 140));
+        content.push('\n');
+        fs::write(&file, content).unwrap();
+        let matching = call(
+            &ledger_path,
+            &root_a,
+            &home,
+            bindings,
+            "refresh",
+            false,
+            ACTIVATION + 2,
+        );
+        let rows = matching["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["input"], json!(40));
     }
 }

@@ -117,11 +117,13 @@ fn ledger_path(workspace: &Path, space_id: &str, root: &str) -> Result<PathBuf, 
     Ok(workspace.with_file_name(format!("usage-{key}.json")))
 }
 
+type Occurrence = (String, Binding);
+
 fn collect_leaf_bindings(
     node: &PaneNode,
     space_id: &str,
     run: &dyn Fn(&str, u32) -> Option<String>,
-    out: &mut Vec<Binding>,
+    out: &mut Vec<Occurrence>,
 ) {
     match node {
         PaneNode::Leaf {
@@ -135,14 +137,21 @@ fn collect_leaf_bindings(
                 return;
             }
             let worker = run(space_id, *pty);
-            if !out.iter().any(|b| {
-                b.provider == provider && b.session == session_id && b.worker == worker
-            }) {
-                out.push(Binding {
-                    provider,
-                    session: session_id,
-                    worker,
-                });
+            let duplicate = out.iter().any(|(space, binding)| {
+                space == space_id
+                    && binding.provider == provider
+                    && binding.session == session_id
+                    && binding.worker == worker
+            });
+            if !duplicate {
+                out.push((
+                    space_id.to_string(),
+                    Binding {
+                        provider,
+                        session: session_id,
+                        worker,
+                    },
+                ));
             }
         }
         PaneNode::Leaf { .. } => {}
@@ -154,63 +163,116 @@ fn collect_leaf_bindings(
     }
 }
 
-fn collect_bindings(model: &Workspace, space_id: &str, workers: &Workers) -> Vec<Binding> {
+fn collect_occurrences(model: &Workspace, workers: &Workers) -> Vec<Occurrence> {
     let run = |space: &str, pty: u32| workers.run_for_pty(space, pty);
     let mut out = Vec::new();
-    for space in model.spaces().iter().filter(|space| space.meta.id == space_id) {
+    for space in model.spaces() {
         for tab in &space.tabs {
             if let TabKind::Terminal(terminal) = &tab.kind {
-                collect_leaf_bindings(&terminal.tree, space_id, &run, &mut out);
+                collect_leaf_bindings(&terminal.tree, &space.meta.id, &run, &mut out);
             }
         }
     }
     out
 }
 
-fn leaf_has_session(node: &PaneNode, pty_id: u32) -> bool {
+/// Same session bound in another space or to another worker cannot be
+/// attributed without guessing; skip it.
+fn ambiguous(all: &[Occurrence], space_id: &str, binding: &Binding) -> bool {
+    all.iter().any(|(space, other)| {
+        other.provider == binding.provider
+            && other.session == binding.session
+            && (space != space_id || other.worker != binding.worker)
+    })
+}
+
+fn unambiguous_for(all: &[Occurrence], space_id: &str) -> Vec<Binding> {
+    all.iter()
+        .filter(|(space, binding)| space == space_id && !ambiguous(all, space_id, binding))
+        .map(|(_, binding)| binding.clone())
+        .collect()
+}
+
+fn collect_bindings(model: &Workspace, space_id: &str, workers: &Workers) -> Vec<Binding> {
+    unambiguous_for(&collect_occurrences(model, workers), space_id)
+}
+
+fn ending_leaf_session(node: &PaneNode, pty_id: u32) -> Option<(String, String)> {
     match node {
         PaneNode::Leaf {
             pty_id: Some(pty),
-            session: Some(_),
+            session: Some(session),
             ..
-        } => *pty == pty_id,
-        PaneNode::Leaf { .. } => false,
-        PaneNode::Split { children, .. } => children.iter().any(|c| leaf_has_session(c, pty_id)),
+        } if *pty == pty_id => {
+            let provider = session.agent.trim().to_ascii_lowercase();
+            let session_id = session.session_id.trim().to_string();
+            (provider != "" && session_id != "").then_some((provider, session_id))
+        }
+        PaneNode::Leaf { .. } => None,
+        PaneNode::Split { children, .. } => children
+            .iter()
+            .find_map(|child| ending_leaf_session(child, pty_id)),
     }
 }
 
 /// Capture the scan inputs for a leaf whose session identity is about to be
-/// cleared. Returns None unless a session was actually bound in a local space.
+/// cleared. Only the ending leaf's binding is returned, never other sessions.
 pub(super) fn finish_target(
     model: &Workspace,
     workspace_path: &Path,
     pty_id: u32,
     workers: &Workers,
 ) -> Option<(PathBuf, PathBuf, Vec<Binding>)> {
+    let all = collect_occurrences(model, workers);
+    let mut ending: Vec<(String, String, Binding)> = Vec::new();
     for space in model.spaces() {
         if !space.meta.env.is_local() || model.is_remote_preserved(&space.meta.id) {
             continue;
         }
-        let bound = space.tabs.iter().any(|tab| match &tab.kind {
-            TabKind::Terminal(terminal) => leaf_has_session(&terminal.tree, pty_id),
-            _ => false,
+        let session = space.tabs.iter().find_map(|tab| match &tab.kind {
+            TabKind::Terminal(terminal) => ending_leaf_session(&terminal.tree, pty_id),
+            _ => None,
         });
-        if !bound {
-            continue;
+        if let Some((provider, session_id)) = session {
+            let Some(root) = space
+                .meta
+                .root
+                .clone()
+                .filter(|root| !root.is_empty() && Path::new(root).is_absolute())
+            else {
+                continue;
+            };
+            ending.push((
+                space.meta.id.clone(),
+                root,
+                Binding {
+                    provider,
+                    session: session_id,
+                    worker: workers.run_for_pty(&space.meta.id, pty_id),
+                },
+            ));
         }
-        let root = space
-            .meta
-            .root
-            .clone()
-            .filter(|root| !root.is_empty() && Path::new(root).is_absolute())?;
-        let path = ledger_path(workspace_path, &space.meta.id, &root).ok()?;
-        let bindings = collect_bindings(model, &space.meta.id, workers);
-        return Some((path, PathBuf::from(root), bindings));
     }
-    None
+    if ending.len() != 1 {
+        return None;
+    }
+    let (space_id, root, binding) = ending.pop()?;
+    if ambiguous(&all, &space_id, &binding) {
+        return None;
+    }
+    let path = ledger_path(workspace_path, &space_id, &root).ok()?;
+    Some((path, PathBuf::from(root), vec![binding]))
+}
+
+fn should_finish(path: &Path) -> bool {
+    crate::modules::agent_usage::is_enabled(path)
 }
 
 pub(super) fn finish_scan(path: PathBuf, root: PathBuf, bindings: Vec<Binding>) {
+    // Absent or disabled store means usage is known OFF: skip before spawning.
+    if !should_finish(&path) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let _ = fs::blocking(move || {
             run_ledger(&path, &root, bindings, "finish", false).map(|_| ())
@@ -342,30 +404,33 @@ mod tests {
         assert_ne!(ledger_path(workspace, "sp-a", "/other").unwrap(), usage);
     }
 
-    #[test]
-    fn bindings_follow_live_leaf_sessions_and_worker_runs() {
+    fn test_leaf(pty: u32, agent: &str, session_id: &str) -> PaneNode {
         let mut leaf = PaneNode::leaf(1, None);
         if let PaneNode::Leaf {
             session, pty_id, ..
         } = &mut leaf
         {
             *session = Some(AgentSessionRef {
-                agent: "Claude".into(),
-                session_id: "sess-1".into(),
+                agent: agent.into(),
+                session_id: session_id.into(),
             });
-            *pty_id = Some(7);
+            *pty_id = Some(pty);
         }
-        let mut duplicate = PaneNode::leaf(2, None);
-        if let PaneNode::Leaf {
-            session, pty_id, ..
-        } = &mut duplicate
-        {
-            *session = Some(AgentSessionRef {
-                agent: "claude".into(),
-                session_id: "sess-1".into(),
-            });
-            *pty_id = Some(8);
+        leaf
+    }
+
+    fn test_binding(provider: &str, session: &str, worker: Option<&str>) -> Binding {
+        Binding {
+            provider: provider.into(),
+            session: session.into(),
+            worker: worker.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn bindings_follow_live_leaf_sessions_and_worker_runs() {
+        let leaf = test_leaf(7, "Claude", "sess-1");
+        let duplicate = test_leaf(8, "claude", "sess-1");
         let mut out = Vec::new();
         collect_leaf_bindings(
             &leaf,
@@ -376,9 +441,11 @@ mod tests {
             &mut out,
         );
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].provider, "claude");
-        assert_eq!(out[0].session, "sess-1");
-        assert_eq!(out[0].worker.as_deref(), Some("run-1"));
+        let (space, binding) = &out[0];
+        assert_eq!(space, "sp");
+        assert_eq!(binding.provider, "claude");
+        assert_eq!(binding.session, "sess-1");
+        assert_eq!(binding.worker.as_deref(), Some("run-1"));
         let tree = PaneNode::Split {
             id: 3,
             dir: SplitDir::Row,
@@ -393,6 +460,101 @@ mod tests {
             &|_: &str, _: u32| -> Option<String> { None },
             &mut out,
         );
-        assert_eq!(out.len(), 1, "same provider/session deduped");
+        assert_eq!(out.len(), 1, "same workspace/provider/session/worker deduped");
+    }
+
+    #[test]
+    fn ambiguous_session_across_spaces_or_workers_is_skipped() {
+        let across_spaces = vec![
+            ("sp-a".to_string(), test_binding("claude", "sess-1", None)),
+            ("sp-b".to_string(), test_binding("claude", "sess-1", None)),
+        ];
+        assert!(unambiguous_for(&across_spaces, "sp-a").is_empty());
+        assert!(unambiguous_for(&across_spaces, "sp-b").is_empty());
+
+        let across_workers = vec![
+            ("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-1"))),
+            ("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-2"))),
+        ];
+        assert!(unambiguous_for(&across_workers, "sp-a").is_empty());
+
+        let distinct = vec![
+            ("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-1"))),
+            ("sp-b".to_string(), test_binding("claude", "sess-2", None)),
+        ];
+        assert_eq!(unambiguous_for(&distinct, "sp-a").len(), 1);
+        assert_eq!(unambiguous_for(&distinct, "sp-b").len(), 1);
+    }
+
+    #[test]
+    fn ending_leaf_only_returns_the_cleared_pty_session() {
+        let tree = PaneNode::Split {
+            id: 3,
+            dir: SplitDir::Row,
+            children: vec![
+                test_leaf(7, "Claude", "sess-1"),
+                test_leaf(8, "codex", "sess-2"),
+            ],
+            ratios: vec![0.5, 0.5],
+            sizes: Vec::new(),
+        };
+        assert_eq!(
+            ending_leaf_session(&tree, 7),
+            Some(("claude".into(), "sess-1".into()))
+        );
+        assert_eq!(
+            ending_leaf_session(&tree, 8),
+            Some(("codex".into(), "sess-2".into()))
+        );
+        assert_eq!(ending_leaf_session(&tree, 9), None);
+        let other = PaneNode::Split {
+            id: 4,
+            dir: SplitDir::Row,
+            children: vec![test_leaf(7, "claude", "sess-1")],
+            ratios: vec![1.0],
+            sizes: Vec::new(),
+        };
+        let all = vec![
+            ("sp-a".to_string(), test_binding("claude", "sess-1", None)),
+            ("sp-b".to_string(), test_binding("claude", "sess-1", None)),
+        ];
+        assert!(ambiguous(&all, "sp-a", &test_binding("claude", "sess-1", None)));
+        assert!(!ambiguous(
+            &[("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-1")))],
+            "sp-a",
+            &test_binding("claude", "sess-1", Some("run-1"))
+        ));
+        // Only the ending binding would be returned, not unrelated sibling sessions.
+        assert_eq!(
+            ending_leaf_session(&other, 7),
+            Some(("claude".into(), "sess-1".into()))
+        );
+    }
+
+    #[test]
+    fn finish_skips_store_that_is_missing_or_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "terax-usage-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("usage.json");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!should_finish(&path));
+
+        let bindings = vec![test_binding("claude", "sess-1", None)];
+        run_ledger(&path, &root, bindings.clone(), "enable", false).unwrap();
+        assert!(should_finish(&path));
+        run_ledger(&path, &root, vec![], "disable", false).unwrap();
+        assert!(!should_finish(&path));
+
+        // Missing store returns before spawning any scan task.
+        finish_scan(dir.join("missing.json"), root, bindings);
     }
 }
