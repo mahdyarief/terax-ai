@@ -17,7 +17,10 @@ const ENV_ADDR: &str = "TERAX_CONTROL_ADDR";
 const ENV_TOKEN: &str = "TERAX_CONTROL_TOKEN";
 const ENV_PANE: &str = "TERAX_PANE_ID";
 const METHOD_PUBLIC_CALL: &str = "public.call";
-use terax_control_protocol::public::OPS as ALLOWED_PUBLIC_OPS;
+use terax_control_protocol::public::{agents::AGENT_OPS, OPS};
+fn allowed(op: &str) -> bool {
+    OPS.contains(&op) || AGENT_OPS.contains(&op)
+}
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,9 +109,7 @@ impl Client {
     }
 
     pub fn call(&self, op: &str, params: Value) -> Result<Value, Error> {
-        if !ALLOWED_PUBLIC_OPS.contains(&op)
-            || !self.operations.iter().any(|available| available == op)
-        {
+        if !allowed(op) || !self.operations.iter().any(|available| available == op) {
             return Err(Error::new(
                 "unsupported",
                 format!("operation `{op}` is not available"),
@@ -161,7 +162,7 @@ fn public_operations(capabilities: &Value) -> Vec<String> {
     };
     let mut operations = Vec::new();
     for op in items.iter().filter_map(Value::as_str) {
-        if ALLOWED_PUBLIC_OPS.contains(&op) && !operations.iter().any(|existing| existing == op) {
+        if allowed(op) && !operations.iter().any(|existing| existing == op) {
             operations.push(op.to_string());
         }
     }

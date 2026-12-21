@@ -1,0 +1,210 @@
+//! Strict validation for the public agent operations exposed to MCP callers.
+
+use serde_json::{Map, Value};
+pub const AGENT_OPS: &[&str] = &[
+    "agent_list",
+    "agent_status",
+    "agent_spawn",
+    "agent_assign",
+    "agent_stop",
+    "task_create",
+    "task_report",
+    "task_complete",
+    "skill_list",
+    "skill_read",
+    "role_list",
+];
+
+fn invalid(message: impl Into<String>) -> String {
+    format!("invalid_params: {}", message.into())
+}
+
+pub fn validate(op: &str, args: Value) -> Result<Value, String> {
+    if !AGENT_OPS.contains(&op) {
+        return Err(format!("unsupported: {op}"));
+    }
+    let obj = args
+        .as_object()
+        .ok_or_else(|| invalid("args must be an object"))?;
+    let fields: &[(&str, usize, bool)] = match op {
+        "agent_list" | "skill_list" | "role_list" => &[],
+        "agent_status" => &[("name", 64, false)],
+        "agent_spawn" => &[
+            ("name", 64, false),
+            ("role", 128, false),
+            ("brief", 8192, true),
+            ("requestId", 128, false),
+        ],
+        "agent_assign" | "task_create" => &[
+            ("name", 64, false),
+            ("brief", 8192, true),
+            ("requestId", 128, false),
+        ],
+        "agent_stop" => &[("name", 64, false), ("requestId", 128, false)],
+        "task_report" => &[("message", 2048, true)],
+        "task_complete" => &[("name", 64, false), ("revision", 0, false)],
+        "skill_read" => &[("id", 128, false)],
+        _ => unreachable!("AGENT_OPS covers every handled operation"),
+    };
+    if let Some(extra) = obj
+        .keys()
+        .find(|k| !fields.iter().any(|(f, _, _)| *f == k.as_str()))
+    {
+        return Err(invalid(format!("unexpected field: {extra}")));
+    }
+    let mut out = Map::new();
+    for &(key, max, multiline) in fields {
+        let value = obj
+            .get(key)
+            .ok_or_else(|| invalid(format!("{key} is required")))?;
+        if key == "revision" {
+            let revision = value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| invalid("revision must be a u32"))?;
+            out.insert(key.to_string(), Value::from(revision));
+        } else {
+            out.insert(
+                key.to_string(),
+                Value::String(text(value, key, max, multiline)?),
+            );
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+fn text(value: &Value, key: &str, max: usize, multiline: bool) -> Result<String, String> {
+    let s = value
+        .as_str()
+        .ok_or_else(|| invalid(format!("{key} must be a string")))?;
+    if s.trim().is_empty() {
+        return Err(invalid(format!("{key} must not be blank")));
+    }
+    if s.len() > max {
+        return Err(invalid(format!("{key} exceeds {max} bytes")));
+    }
+    let bad = |c: char| c.is_control() && !(multiline && (c == '\n' || c == '\t'));
+    if s.chars().any(bad) {
+        return Err(invalid(format!("{key} contains control characters")));
+    }
+    Ok(s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn assert_invalid(op: &str, args: Value) {
+        let e = validate(op, args.clone()).unwrap_err();
+        assert!(e.starts_with("invalid_params:"), "{op} {args}: {e}");
+    }
+    #[test]
+    fn ops_lists_and_unknown_ops_are_rejected() {
+        assert_eq!(
+            (AGENT_OPS.len(), AGENT_OPS[0], AGENT_OPS[10]),
+            (11, "agent_list", "role_list")
+        );
+        assert!(validate("run_command", json!({}))
+            .unwrap_err()
+            .starts_with("unsupported:"));
+        for op in AGENT_OPS {
+            assert_invalid(op, json!(null));
+            assert_invalid(op, json!([]));
+            assert_invalid(op, json!("x"));
+        }
+    }
+    #[test]
+    fn empty_ops_accept_only_an_empty_object() {
+        for op in ["agent_list", "skill_list", "role_list"] {
+            assert_eq!(validate(op, json!({})).unwrap(), json!({}));
+            let extras = [
+                json!({"origin": 1}),
+                json!({"pane": 1}),
+                json!({"token": "x"}),
+                json!({"name": "x"}),
+            ];
+            for extra in extras {
+                assert_invalid(op, extra);
+            }
+        }
+    }
+    #[test]
+    fn valid_args_are_normalized() {
+        let cases = [
+            ("agent_status", json!({"name": "a"})),
+            (
+                "agent_spawn",
+                json!({"name": "a", "role": "r", "brief": "line\n\tend", "requestId": "q"}),
+            ),
+            (
+                "agent_assign",
+                json!({"name": "a", "brief": "b", "requestId": "q"}),
+            ),
+            ("agent_stop", json!({"name": "a", "requestId": "q"})),
+            (
+                "task_create",
+                json!({"name": "a", "brief": "b", "requestId": "q"}),
+            ),
+            ("task_report", json!({"message": "ok\n\t"})),
+            ("task_complete", json!({"name": "a", "revision": 3})),
+            ("skill_read", json!({"id": "s"})),
+        ];
+        for (op, args) in cases {
+            assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
+        }
+    }
+    #[test]
+    fn rejects_bad_fields_and_enforces_bounds() {
+        let invalid = [
+            ("agent_status", json!({})),
+            ("agent_status", json!({"name": "a", "origin": "remote"})),
+            ("agent_status", json!({"name": "a\nb"})),
+            ("agent_status", json!({"name": "a\u{0}b"})),
+            ("task_report", json!({"message": "a\rb"})),
+            (
+                "agent_spawn",
+                json!({"name": "a", "role": "r", "brief": "b"}),
+            ),
+            ("agent_stop", json!({"name": "a"})),
+            ("task_report", json!({"message": 1})),
+            ("skill_read", json!({"id": "   "})),
+            ("task_complete", json!({"name": "a"})),
+            ("task_complete", json!({"name": "a", "revision": -1})),
+            ("task_complete", json!({"name": "a", "revision": 1.5})),
+            ("task_complete", json!({"name": "a", "revision": "1"})),
+            (
+                "task_complete",
+                json!({"name": "a", "revision": 4294967296u64}),
+            ),
+            ("agent_status", json!({"name": "é".repeat(33)})),
+            (
+                "agent_stop",
+                json!({"name": "a", "requestId": "q".repeat(129)}),
+            ),
+            (
+                "task_create",
+                json!({"name": "a", "brief": "b".repeat(8193), "requestId": "q"}),
+            ),
+            ("task_report", json!({"message": "m".repeat(2049)})),
+        ];
+        for (op, args) in invalid {
+            assert_invalid(op, args);
+        }
+        let ok = [
+            ("agent_status", json!({"name": "é".repeat(32)})),
+            ("skill_read", json!({"id": "a".repeat(128)})),
+            (
+                "agent_assign",
+                json!({"name": "a", "brief": "b".repeat(8192), "requestId": "q"}),
+            ),
+            ("task_report", json!({"message": "m".repeat(2048)})),
+            (
+                "task_complete",
+                json!({"name": "a", "revision": 4294967295u64}),
+            ),
+        ];
+        for (op, args) in ok {
+            assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
+        }
+    }
+}

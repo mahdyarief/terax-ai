@@ -4,9 +4,15 @@
 //! with defaults filled in. Anything else, including transport metadata such
 //! as `origin`, `pane` or `token`, is rejected as `invalid_params`.
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
-pub const OPS: &[&str] = &["get_context", "open_file", "show_preview", "get_diagnostics"];
+pub mod agents;
+pub const OPS: &[&str] = &[
+    "get_context",
+    "open_file",
+    "show_preview",
+    "get_diagnostics",
+];
 
 const MAX_PATH_BYTES: usize = 4096;
 
@@ -15,6 +21,9 @@ fn invalid(message: impl Into<String>) -> String {
 }
 
 pub fn validate(op: &str, args: Value) -> Result<Value, String> {
+    if agents::AGENT_OPS.contains(&op) {
+        return agents::validate(op, args);
+    }
     if !OPS.contains(&op) {
         return Err(format!("unsupported: {op}"));
     }
@@ -48,9 +57,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             let path = path_field(obj, "path")?;
             let mode = match obj.get("mode") {
                 None => "preview",
-                Some(Value::String(mode)) if mode == "preview" || mode == "split" => {
-                    mode.as_str()
-                }
+                Some(Value::String(mode)) if mode == "preview" || mode == "split" => mode.as_str(),
                 Some(_) => return Err(invalid("mode must be preview or split")),
             };
             let beside = opt_bool(obj, "beside", true)?;
@@ -146,7 +153,12 @@ mod tests {
     fn ops_lists_the_public_operations() {
         assert_eq!(
             OPS,
-            &["get_context", "open_file", "show_preview", "get_diagnostics"][..]
+            &[
+                "get_context",
+                "open_file",
+                "show_preview",
+                "get_diagnostics"
+            ][..]
         );
     }
 
@@ -267,13 +279,19 @@ mod tests {
             json!({"path": "/tmp/a.rs", "offset": 0})
         );
         assert_eq!(
-            validate("get_diagnostics", json!({"path": "/tmp/a.rs", "offset": 0, "revision": 4}))
-                .unwrap(),
+            validate(
+                "get_diagnostics",
+                json!({"path": "/tmp/a.rs", "offset": 0, "revision": 4})
+            )
+            .unwrap(),
             json!({"path": "/tmp/a.rs", "offset": 0, "revision": 4})
         );
         assert_eq!(
-            validate("get_diagnostics", json!({"path": "/tmp/a.rs", "offset": 5, "revision": 0}))
-                .unwrap(),
+            validate(
+                "get_diagnostics",
+                json!({"path": "/tmp/a.rs", "offset": 5, "revision": 0})
+            )
+            .unwrap(),
             json!({"path": "/tmp/a.rs", "offset": 5, "revision": 0})
         );
         let err =
