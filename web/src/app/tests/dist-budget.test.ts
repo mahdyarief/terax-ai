@@ -279,8 +279,24 @@ describe("built startup graph", () => {
         ...analyzeDist(outDir, [html])[html].trace.files.keys(),
       ]),
     );
+    // The editor can share TextFilePane's lazy chunk once its second
+    // importer is removed. Check the actual module in every emitted chunk.
+    const editorChunks = chunks.filter((file) => {
+      const map = join(assets, `${file}.map`);
+      if (!existsSync(map)) return false;
+      return JSON.parse(readFileSync(map, "utf8")).sources.some(
+        (source: string) => source.endsWith("/features/editor/CodeEditor.tsx"),
+      );
+    });
+    expect(editorChunks.length).toBeGreaterThan(0);
+    for (const file of editorChunks) {
+      expect(startup.has(`assets/${file}`)).toBe(false);
+      expect([...texts].some(([other, code]) =>
+        other !== file && code.includes(file),
+      )).toBe(true);
+    }
     for (const stem of [
-      "CodeEditor",
+      "TextFilePane",
       "markdown",
       "iconEngine",
       // Terminal code the primary chunk (size-limit) must not carry.
