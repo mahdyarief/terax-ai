@@ -76,6 +76,7 @@ describe("native terminal model", () => {
         resize: vi.fn(),
         setColors: vi.fn(),
         close: vi.fn(),
+        detach: vi.fn(),
       },
     };
     const { model } = createNativeSession(

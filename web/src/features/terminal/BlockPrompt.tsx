@@ -38,10 +38,6 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import {
-  type PasteSnapshot,
-  terminalPasteSnapshot,
-} from "./lib/terminalClipboard";
 import { createTerminalVisualSettings } from "./terminalSettings";
 
 const COMMAND_LIMIT = 2000;
