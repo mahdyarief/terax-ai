@@ -86,7 +86,7 @@ pub(crate) fn spawn_worker(
             None,
             Some(pane_id),
             Some(tab_id),
-            false,
+            cfg!(feature = "native-vt"),
         )?;
         session::spawn_with(
             host,
@@ -102,6 +102,17 @@ pub(crate) fn spawn_worker(
     })();
     state.cancel_open(id);
     spawned
+}
+
+/// Reap only the unpublished process created by this admission. A leaf
+/// identifier alone can be reused after a failed workspace transaction.
+pub(crate) fn rollback(state: &PtyState, id: u32, target: Option<&super::reconcile::Target>) {
+    if let Some(target) = target {
+        state.reconcile.remove_target(&target.pane, target);
+    }
+    if let Some(session) = state.take(id) {
+        super::reap(id, session, "worker-rollback");
+    }
 }
 
 #[cfg(test)]

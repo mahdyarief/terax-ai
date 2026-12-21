@@ -5,12 +5,56 @@ use crate::modules::{agent_tasks::*, web_remote::WebRemoteState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TicketState {
+    Pending,
+    InFlight,
+    Partial,
+    Committed,
+}
+
 struct Ticket {
     batch: ReservedBatch,
     key: String,
     digest: String,
     deadline: u64,
-    consumed: bool,
+    state: TicketState,
+}
+
+impl Ticket {
+    /// Returns `true` for a committed replay; in-flight and partial approvals
+    /// fail explicitly instead of replaying as success.
+    fn begin_approval(&mut self) -> Result<bool, String> {
+        match self.state {
+            TicketState::Pending => {
+                self.state = TicketState::InFlight;
+                Ok(false)
+            }
+            TicketState::Committed => Ok(true),
+            TicketState::InFlight => Err("approval_in_flight".into()),
+            TicketState::Partial => Err("partial_approval".into()),
+        }
+    }
+
+    fn abandon_approval(&mut self) {
+        if self.state == TicketState::InFlight {
+            self.state = TicketState::Pending;
+        }
+    }
+
+    fn commit_member(&mut self, last: bool) {
+        if last {
+            self.state = TicketState::Committed;
+        }
+    }
+
+    fn fail_approval(&mut self) {
+        self.state = TicketState::Partial;
+    }
+
+    fn is_pending(&self) -> bool {
+        self.state == TicketState::Pending
+    }
 }
 struct Live {
     space: String,
@@ -20,6 +64,7 @@ struct Live {
     name: String,
     revision: u64,
     manual: bool,
+    hidden: bool,
     epoch: u64,
 }
 #[derive(Default)]
@@ -98,10 +143,9 @@ impl Workers {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
                 return false;
             }
-            if view.activation_epoch != run.epoch
-                || terminal_leaf(model, run.tab, run.pane)
-                    .is_none_or(|(t, m)| t.private || m.id != run.space)
-            {
+            run.hidden = terminal_leaf(model, run.tab, run.pane)
+                .is_none_or(|(t, m)| t.private || m.id != run.space);
+            if view.activation_epoch != run.epoch || run.hidden {
                 run.manual = true;
             }
             true
@@ -112,7 +156,7 @@ impl Workers {
     fn snapshot(&self, view: &HostView) -> Value {
         let mut runs = Vec::new();
         for (id, run) in &self.live {
-            if run.space != view.scope.space_id {
+            if run.hidden || run.space != view.scope.space_id {
                 continue;
             }
             runs.push(
@@ -151,13 +195,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
         Action::Reserve { members, .. } | Action::Approve { members, .. } => Some(members),
         _ => None,
     };
-    let profiles = members
-        .map(|items| resolve(items))
-        .transpose()?
-        .unwrap_or_default();
     // Release the workspace lock between admissions so OFF can cancel pending work.
     let count = if matches!(&req.action, Action::Approve { .. }) {
-        profiles.len()
+        members.map_or(1, |items| items.len().max(1))
     } else {
         1
     };
@@ -232,11 +272,12 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     {
                         return Err("local workspace root required".into());
                     }
+                    let profiles = resolve(members)?;
                     let digest =
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?;
                     let key = key(request_id)?;
                     let deadline = view.now_ms + 60000;
-                    if host.tickets.len() >= 128 {
+                    if host.tickets.len() >= 128 && !host.tickets.values().any(|t| t.key == key) {
                         return Err("busy".into());
                     }
                     let specs = members
@@ -269,7 +310,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             digest,
                             batch,
                             deadline,
-                            consumed: false,
+                            state: TicketState::Pending,
                         });
                 }
                 Action::Cancel {
@@ -280,7 +321,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     if !host
                         .tickets
                         .get(approval_id)
-                        .is_some_and(|t| t.key == key && !t.consumed)
+                        .is_some_and(|t| t.key == key && t.is_pending())
                     {
                         return Err("stale_context".into());
                     }
@@ -294,7 +335,13 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     approval_id,
                     members,
                 } => {
+                    if !permissions.allows(Permission::Assign)
+                        || !permissions.allows(Permission::Approve)
+                    {
+                        return Err("permission denied".into());
+                    }
                     let key = key(request_id)?;
+                    let profiles = resolve(members)?;
                     let digest =
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?;
                     let ticket = host
@@ -302,89 +349,160 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         .get(approval_id)
                         .filter(|t| t.key == key && t.digest == digest)
                         .ok_or("stale_context")?;
-                    if !permissions.allows(Permission::Assign)
-                        || !permissions.allows(Permission::Approve)
-                    {
-                        return Err("permission denied".into());
-                    }
-                    if i == 0 && ticket.consumed {
-                        replay = true;
-                        return Ok(response);
-                    }
                     let batch = ticket.batch.clone();
-                    let member = batch.members.get(i).ok_or("missing member")?;
-                    let staged =
-                        super::worker_tabs::stage(&s.model, &req.space_id, &member.tab_name)?;
-                    if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
-                        || !app
-                            .state::<workspace::WorkspaceRegistry>()
-                            .is_authorized(&staged.root)
-                    {
-                        return Err("workspace root is no longer authorized".into());
-                    }
                     if i == 0 {
-                        host.registry
-                            .decide_approval(&view, approval_id, ApprovalDecision::Allow)
-                            .map_err(failure)?;
-                        host.tickets
+                        let committed = host
+                            .tickets
                             .get_mut(approval_id)
                             .ok_or("stale_context")?
-                            .consumed = true;
+                            .begin_approval()?;
+                        if committed {
+                            replay = true;
+                            return Ok(response);
+                        }
                     }
-                    let start = host
-                        .registry
-                        .begin_member(&view, &batch.batch_id, &member.member_id, |m| {
-                            m.fingerprint == member.fingerprint
-                        })
-                        .map_err(failure)?;
-                    let spawn = crate::modules::pty::worker::spawn_worker(
-                        app,
-                        staged.tab,
-                        staged.leaf,
-                        &staged.root,
-                        &profiles[i],
-                        &members[i].brief,
-                    );
-                    let outcome = match &spawn {
-                        Ok(pty) => SpawnOutcome::Started(SpawnBinding {
-                            pane_id: staged.leaf.to_string(),
-                            pty_instance_id: pty.to_string(),
-                            pty_generation: u64::from(*pty),
-                            boot_id: Some(req.boot_id.clone()),
-                            provider_session_id: None,
-                        }),
-                        Err(_) => SpawnOutcome::Failed,
+                    let prepared = (|| -> Result<super::worker_tabs::StagedTab, String> {
+                        let member = batch.members.get(i).ok_or("missing member")?;
+                        let staged =
+                            super::worker_tabs::stage(&s.model, &req.space_id, &member.tab_name)?;
+                        if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
+                            || !app
+                                .state::<workspace::WorkspaceRegistry>()
+                                .is_authorized(&staged.root)
+                        {
+                            return Err("workspace root is no longer authorized".into());
+                        }
+                        Ok(staged)
+                    })();
+                    let mut staged = match prepared {
+                        Ok(staged) => staged,
+                        Err(error) => {
+                            if i == 0 {
+                                if let Some(t) = host.tickets.get_mut(approval_id) {
+                                    t.abandon_approval();
+                                }
+                            }
+                            return Err(error);
+                        }
                     };
-                    let recorded = host.registry.finish_spawn(
-                        &view,
-                        &batch.batch_id,
-                        &member.member_id,
-                        outcome,
-                    );
-                    let pty = spawn?;
-                    let before = view_bytes(&s.model);
-                    s.model = staged.model;
-                    host.live.insert(
-                        start.run_id,
-                        Live {
-                            space: req.space_id.clone(),
-                            tab: staged.tab,
-                            pane: staged.leaf,
-                            pty,
-                            name: member.tab_name.clone(),
-                            revision: 1,
-                            manual: false,
-                            epoch: req.activation_epoch,
-                        },
-                    );
-                    if s.commit_publish(
-                        &app.state::<StateStream>(),
-                        std::slice::from_ref(&req.space_id),
-                        &before,
-                    )? {
-                        service.changed(s)
+                    if i == 0 {
+                        if let Err(error) = host.registry.decide_approval(
+                            &view,
+                            approval_id,
+                            ApprovalDecision::Allow,
+                        ) {
+                            if let Some(t) = host.tickets.get_mut(approval_id) {
+                                t.abandon_approval();
+                            }
+                            return Err(failure(error));
+                        }
                     }
-                    recorded.map_err(failure)?;
+                    let attempt = (|| -> Result<(), String> {
+                        let member = batch.members.get(i).ok_or("missing member")?;
+                        let start = host
+                            .registry
+                            .begin_member(&view, &batch.batch_id, &member.member_id, |m| {
+                                m.fingerprint == member.fingerprint
+                            })
+                            .map_err(failure)?;
+                        let spawn = crate::modules::pty::worker::spawn_worker(
+                            app,
+                            staged.tab,
+                            staged.leaf,
+                            &staged.root,
+                            &profiles[i],
+                            &members[i].brief,
+                        );
+                        let outcome = match &spawn {
+                            Ok(pty) => SpawnOutcome::Started(SpawnBinding {
+                                pane_id: staged.leaf.to_string(),
+                                pty_instance_id: pty.to_string(),
+                                pty_generation: u64::from(*pty),
+                                boot_id: Some(req.boot_id.clone()),
+                                provider_session_id: None,
+                            }),
+                            Err(_) => SpawnOutcome::Failed,
+                        };
+                        let recorded = host.registry.finish_spawn(
+                            &view,
+                            &batch.batch_id,
+                            &member.member_id,
+                            outcome,
+                        );
+                        let pty = match (spawn, recorded) {
+                            (Ok(pty), Ok(record)) if record.status == MemberStatus::Started => pty,
+                            (Ok(pty), other) => {
+                                crate::modules::pty::worker::rollback(
+                                    &app.state::<PtyState>(),
+                                    pty,
+                                    None,
+                                );
+                                return Err(match other {
+                                    Ok(_) => "spawn_not_recorded".into(),
+                                    Err(error) => failure(error),
+                                });
+                            }
+                            (Err(error), _) => return Err(error),
+                        };
+                        // Publish a bound pane so a renderer attaches instead of opening a second shell.
+                        let ptys = app.state::<PtyState>();
+                        let target = match super::worker_tabs::bind(&mut staged, &req.space_id, pty)
+                            .and_then(|target| {
+                                ptys.record_workspace_target(target.clone())?;
+                                Ok(target)
+                            }) {
+                            Ok(target) => target,
+                            Err(error) => {
+                                let _ = host.registry.record_exit(
+                                    &view,
+                                    &start.run_id,
+                                    &pty.to_string(),
+                                );
+                                crate::modules::pty::worker::rollback(&ptys, pty, None);
+                                return Err(error);
+                            }
+                        };
+                        let before = view_bytes(&s.model);
+                        let original = std::mem::replace(&mut s.model, staged.model);
+                        host.live.insert(
+                            start.run_id.clone(),
+                            Live {
+                                space: req.space_id.clone(),
+                                tab: staged.tab,
+                                pane: staged.leaf,
+                                pty,
+                                name: member.tab_name.clone(),
+                                revision: 1,
+                                manual: false,
+                                hidden: false,
+                                epoch: req.activation_epoch,
+                            },
+                        );
+                        if let Err(error) = s.commit_publish(
+                            &app.state::<StateStream>(),
+                            std::slice::from_ref(&req.space_id),
+                            &before,
+                        ) {
+                            s.model = original;
+                            host.live.remove(&start.run_id);
+                            let _ =
+                                host.registry
+                                    .record_exit(&view, &start.run_id, &pty.to_string());
+                            crate::modules::pty::worker::rollback(&ptys, pty, Some(&target));
+                            return Err(error);
+                        }
+                        service.changed(s);
+                        if let Some(t) = host.tickets.get_mut(approval_id) {
+                            t.commit_member(i + 1 == count);
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = attempt {
+                        if let Some(t) = host.tickets.get_mut(approval_id) {
+                            t.fail_approval();
+                        }
+                        return Err(error);
+                    }
                     response = host.snapshot(&view);
                 }
             }
@@ -395,4 +513,71 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket() -> Ticket {
+        Ticket {
+            batch: ReservedBatch {
+                batch_id: "batch".into(),
+                approval_id: "approval".into(),
+                members: vec![ReservedMember {
+                    member_id: "member".into(),
+                    tab_name: "tab".into(),
+                    provider: "claude".into(),
+                    fingerprint: "fp".into(),
+                    task_id: "task".into(),
+                    attempt_id: "attempt".into(),
+                    run_id: "run".into(),
+                    status: MemberStatus::Reserved,
+                }],
+            },
+            key: "key".into(),
+            digest: "digest".into(),
+            deadline: 0,
+            state: TicketState::Pending,
+        }
+    }
+
+    #[test]
+    fn committed_replay_only_after_last_member_publishes() {
+        let mut ticket = ticket();
+        assert_eq!(ticket.begin_approval(), Ok(false));
+        assert_eq!(
+            ticket.begin_approval(),
+            Err("approval_in_flight".into()),
+            "a concurrent retry must fail while members are starting"
+        );
+        ticket.commit_member(false);
+        assert_eq!(
+            ticket.begin_approval(),
+            Err("approval_in_flight".into()),
+            "a partial batch that published only one member is not a replay"
+        );
+        ticket.commit_member(true);
+        assert_eq!(ticket.begin_approval(), Ok(true));
+    }
+
+    #[test]
+    fn partial_approval_retry_fails_explicitly() {
+        let mut ticket = ticket();
+        assert_eq!(ticket.begin_approval(), Ok(false));
+        ticket.commit_member(false);
+        ticket.fail_approval();
+        assert_eq!(ticket.begin_approval(), Err("partial_approval".into()));
+        assert!(!ticket.is_pending());
+    }
+
+    #[test]
+    fn pre_start_failure_restores_pending_for_retry() {
+        let mut ticket = ticket();
+        assert_eq!(ticket.begin_approval(), Ok(false));
+        assert!(!ticket.is_pending());
+        ticket.abandon_approval();
+        assert!(ticket.is_pending());
+        assert_eq!(ticket.begin_approval(), Ok(false));
+    }
 }
