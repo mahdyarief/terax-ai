@@ -525,6 +525,13 @@ impl SolidAccess {
             }
             "state_poll" => self.poll(args, scope).await,
             "workspace_command" => self.workspace_command(scope, args),
+            "orchestration_workers" => {
+                use super::workspace_state::worker_host::{dispatch, Caller};
+                self.scoped_doc_tokens(scope)?;
+                dispatch(self.app.clone(), Caller::Browser(scope.clone()), args["request"].clone())
+                    .await
+                    .map_err(|reason| AccessError::denied(&reason))
+            }
             "workspace_set_space_view" => {
                 let caller = self.relay_label_of(scope)?;
                 let id = args["spaceId"].as_str().ok_or_else(|| AccessError::invalid_request("missing spaceId"))?;
@@ -907,6 +914,13 @@ impl SolidAccess {
             .get("base")
             .ok_or_else(|| AccessError::invalid_request("missing base"))?;
         let (boot, rev) = scoped::parse_base(base)?;
+        let command = args
+            .get("command")
+            .ok_or_else(|| AccessError::invalid_request("missing command"))?;
+        let kind = command
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| AccessError::invalid_request("missing command.kind"))?;
         let stamp = self.workspace_service().remote_stamp()?;
         let stamp_rev: u64 = stamp
             .rev
@@ -916,16 +930,11 @@ impl SolidAccess {
         if boot != stamp_boot {
             return Err(AccessError::stale_revision("base boot changed"));
         }
-        if rev != stamp_rev {
+        // setOrchestration checks its own expected revision against the
+        // space's orchestration counter; every other command uses stamp rev.
+        if kind != "setOrchestration" && rev != stamp_rev {
             return Err(AccessError::stale_revision("base rev is stale"));
         }
-        let command = args
-            .get("command")
-            .ok_or_else(|| AccessError::invalid_request("missing command"))?;
-        let kind = command
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| AccessError::invalid_request("missing command.kind"))?;
         match kind {
             "switchSpace" => {
                 let space_id = command
@@ -1025,6 +1034,29 @@ impl SolidAccess {
                     }
                 }
                 self.touch();
+            }
+            "setOrchestration" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid setOrchestration"))?;
+                let terax_state::workspace::WorkspaceCommand::SetOrchestration {
+                    space_id,
+                    enabled,
+                    expected_revision,
+                    activation_epoch,
+                } = parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid setOrchestration"));
+                };
+                self.workspace_service().remote_set_orchestration(
+                    &self.app,
+                    scope,
+                    &space_id,
+                    enabled,
+                    expected_revision,
+                    activation_epoch,
+                    &stamp,
+                )?;
             }
             "renameSpace" => {
                 let space_id = command

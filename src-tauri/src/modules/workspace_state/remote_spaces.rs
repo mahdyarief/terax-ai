@@ -112,6 +112,61 @@ impl WorkspaceService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remote_set_orchestration(
+        &self,
+        app: &AppHandle,
+        scope: &AccessScope,
+        space_id: &str,
+        enabled: bool,
+        expected_revision: u32,
+        activation_epoch: u32,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        if !scope.space_ids.contains(space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if session.stamp.boot_id != expected_stamp.boot_id {
+                return Err(AccessError::stale_revision("stale_context"));
+            }
+            let manage = app
+                .state::<WebRemoteState>()
+                .devices()
+                .orchestration_grant(&scope.device_id, scope.grant_epoch, space_id)
+                .is_some_and(|grant| grant.manage);
+            if !manage {
+                return Err(AccessError::denied("manage permission required"));
+            }
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(
+                    WorkspaceCommand::SetOrchestration {
+                        space_id: space_id.to_owned(),
+                        enabled,
+                        expected_revision,
+                        activation_epoch,
+                    },
+                    now(),
+                )
+                .map_err(|error| match error {
+                    WorkspaceError::InvalidValue => {
+                        AccessError::stale_revision("stale_context")
+                    }
+                    other => apply_error(other),
+                })?;
+            if session
+                .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn remote_set_space_root(
         &self,
         app: &AppHandle,

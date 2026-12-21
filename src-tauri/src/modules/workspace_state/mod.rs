@@ -2316,5 +2316,6 @@ mod remote_visible_tests {
     }
 }
 
-#[cfg(test)]
 mod worker_tabs;
+mod worker_request;
+pub(crate) mod worker_host;

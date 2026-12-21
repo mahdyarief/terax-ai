@@ -30,6 +30,7 @@ mod unix_reader;
 mod view;
 mod wake;
 mod wire;
+pub(crate) mod worker;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};

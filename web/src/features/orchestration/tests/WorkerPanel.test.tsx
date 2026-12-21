@@ -23,6 +23,11 @@ function setup() {
       close={vi.fn()}
     />
   ));
+  flush();
+  expect(send).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "list", spaceId: "A" }),
+  );
+  send.mockClear();
   const fill = () =>
     view.getAllByRole("textbox").forEach((input, i) => {
       fireEvent.input(input, { target: { value: `Task\n${i}` } });
@@ -64,5 +69,23 @@ it("cannot approve A or see its briefs after switching to B", async () => {
   expect((view.getAllByRole("textbox")[0] as HTMLTextAreaElement).value).toBe(
     "",
   );
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.map(([r]) => r.kind)).toEqual(["reserve", "list"]);
+});
+
+it("retries lost approval replies with the same ticket and exact task text", async () => {
+  const { view, send, fill } = setup();
+  fill();
+  fireEvent.click(view.getByText("Review tasks"));
+  const approve = await view.findByText("Approve 2 workers");
+  send.mockRejectedValueOnce(new Error("lost reply"));
+  fireEvent.click(approve);
+  await view.findByRole("alert");
+  fireEvent.click(approve);
+  await view.findByText("Review tasks");
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[2]);
+  expect(send.mock.calls[1][0]).toMatchObject({
+    kind: "approve",
+    approvalId: "ticket",
+    members: [{ brief: "Task\n0" }, { brief: "Task\n1" }],
+  });
 });

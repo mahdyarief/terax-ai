@@ -646,6 +646,7 @@ pub fn run() {
         modules::web_remote::remote_device_set_spaces,
         modules::web_remote::remote_device_set_orchestration,
         modules::workspace_state::orchestration_settings_snapshot,
+        modules::workspace_state::worker_host::orchestration_workers,
         modules::workspace::workspace_pick_folder,
         fs::file::fs_read_bytes,
         web_remote::app::audit::remote_audit_log,
@@ -843,6 +844,7 @@ pub fn run() {
             ..Default::default()
         }))
         .manage(modules::workspace_state::WorkspaceService::default())
+        .manage(Mutex::new(modules::workspace_state::worker_host::Workers::default()))
         .manage(modules::live_server::LiveServers::default())
         .manage(modules::sysmon::SysMonState::default())
         .manage(modules::remote_access::web_remote_state())
@@ -859,6 +861,7 @@ pub fn run() {
                 | "pty_write" | "remote_devices_inventory" | "remote_device_set_spaces"
                 | "remote_device_set_orchestration"
                 | "orchestration_settings_snapshot"
+                | "orchestration_workers"
                 | "remote_audit_log"
                 | "remote_report_ports"
                 | "remote_relay_push"

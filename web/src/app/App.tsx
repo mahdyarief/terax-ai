@@ -148,6 +148,7 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 // native startup graph.
 const TabSwitcherHud = lazy(() => import("@/app/TabSwitcherHud"));
 const DiagramPanel = lazy(() => import("@/features/diagram/DiagramPanel"));
+const WorkerPanel = lazy(() => import("@/features/orchestration/WorkerPanel"));
 const WorkspaceAgents = lazy(() => import("@/features/sidebar/WorkspaceAgents"));
 const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
   export: "RemoteTerminalView",
@@ -392,6 +393,18 @@ export function App(props: {
   const meta = createMemo(() =>
     workspace()?.spaces.find((s) => s.id === workspace()?.activeId),
   );
+  const [workerPanelSpace, setWorkerPanelSpace] = createSignal<string>();
+  const workerSpace = createMemo(() => {
+    const current = meta();
+    const bootId = workspace()?.stamp?.bootId;
+    const control = current?.orchestration;
+    if (!bootId || !current || !control?.enabled) return;
+    return {
+      name: current.name, spaceId: current.id, bootId,
+      activationEpoch: control.activationEpoch,
+      key: JSON.stringify([bootId, current.id, control.activationEpoch]),
+    };
+  });
   const environmentKey = createMemo(() => {
     const env = meta()?.env;
     if (env?.kind === "wsl") return `wsl:${env.distro}`;
@@ -1964,6 +1977,28 @@ export function App(props: {
             {paneChildren()}
           </Sidebar>
         </Show>
+        <Show when={workerSpace()}>
+          {(context) => (
+            <Show when={workerPanelSpace() === context().key}>
+              <div class="absolute inset-y-0 right-0 z-20 max-w-full">
+                <Loading>
+                  <WorkerPanel
+                    {...context()}
+                    close={() => setWorkerPanelSpace(undefined)}
+                    focus={(tabId) => remote && remoteTabs
+                      ? remoteTabs.focusTab(tabId)
+                      : act({ kind: "focusTab", tabId })}
+                    send={({spaceId, bootId, activationEpoch, ...action}) =>
+                      invoke("orchestration_workers", {
+                        request: { spaceId, bootId, activationEpoch, action },
+                      })
+                    }
+                  />
+                </Loading>
+              </div>
+            </Show>
+          )}
+        </Show>
       </main>
       <Show when={!zen()}>
         <StatusBar
@@ -2029,6 +2064,17 @@ export function App(props: {
                 <RemoteStatusControls />
               </Loading>
             ) : undefined
+          }
+          workerControls={
+            <Show when={workerSpace()}>
+              {(context) => (
+                <button type="button"
+                  class="h-6 border border-koma-border px-2 text-xs text-koma-fg hover:bg-koma-hover"
+                  aria-expanded={workerPanelSpace() === context().key ? "true" : "false"}
+                  onClick={() => setWorkerPanelSpace((id) => id === context().key ? undefined : context().key)}
+                >Workers</button>
+              )}
+            </Show>
           }
           agentControls={
             <Show when={agentStatus()}>

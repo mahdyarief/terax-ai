@@ -959,3 +959,36 @@ fn workspace_diff_topic_allowed_cases() {
     let err = workspace_diff_topic_allowed(&service, &scope_other, &format!("workspace-diff:{}", tab_id)).unwrap_err();
     assert_eq!(err.code, "not_found");
 }
+
+#[test]
+fn browser_workspace_only_projects_orchestration_with_a_live_space_grant() {
+    use crate::modules::web_remote::devices::{DeviceStore, Grant, OrchestrationGrant};
+    let service = WorkspaceService::default();
+    let mut current = session(PathBuf::new());
+    let id = current.model.active_id().unwrap().to_owned();
+    current.model.apply(WorkspaceCommand::SetOrchestration {
+        space_id: id.clone(), enabled: true, expected_revision: 0, activation_epoch: 0,
+    }, 2.).unwrap();
+    *service.0.session.lock().unwrap() = Some(current);
+    let devices = DeviceStore::load(None);
+    let (device, _) = devices.add_with_grant_and_spaces("browser", Grant::ALL, [id.clone()].into());
+    let mut scope = AccessScope {
+        space_ids: [id.clone()].into(), device_id: device.id,
+        grant_epoch: devices.inventory()[0].grant_epoch,
+        session_id: "session".into(), document_id: "document".into(), tab: "tab".into(),
+    };
+    let project = |scope: &AccessScope| {
+        service.remote_workspace_view(scope, &devices, None, None).unwrap()["spaces"][0].clone()
+    };
+    assert!(project(&scope).get("orchestration").is_none());
+    devices.set_orchestration_grant(&scope.device_id, scope.grant_epoch, &id,
+        OrchestrationGrant {view: true, ..Default::default()}).unwrap();
+    assert!(project(&scope).get("orchestration").is_none());
+    scope.grant_epoch += 1;
+    assert_eq!(project(&scope)["orchestration"]["enabled"], true);
+    assert_eq!(project(&scope)["orchestrationManage"], false);
+    devices.set_orchestration_grant(&scope.device_id, scope.grant_epoch, &id,
+        OrchestrationGrant {manage: true, ..Default::default()}).unwrap();
+    scope.grant_epoch += 1;
+    assert_eq!(project(&scope)["orchestrationManage"], true);
+}

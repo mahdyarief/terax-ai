@@ -1,11 +1,17 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 type Member = { provider: "claude" | "codex"; tabName: string; brief: string };
 type Request =
   | { kind: "reserve"; requestId: string; members: Member[] }
-  | { kind: "approve" | "cancel"; requestId: string; approvalId: string }
+  | {
+      kind: "approve";
+      members: Member[];
+      requestId: string;
+      approvalId: string;
+    }
+  | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
   | { kind: "list" };
 export type WorkerRequest = Request & {
@@ -63,7 +69,23 @@ function Session(props: Props) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   let requestId = "";
+  let generation = 0;
+  onSettled(() => {
+    const initial = ++generation;
+    void props.send({ ...scope, kind: "list" }).then(
+      (result) => {
+        if (initial === generation) setRuns(result.runs);
+      },
+      (e) => {
+        if (initial === generation) setError(errorMessage(e));
+      },
+    );
+    return () => {
+      generation++;
+    };
+  });
   async function act(request: Request) {
+    generation++;
     if (busy()) return;
     setBusy(true);
     setError("");
@@ -150,7 +172,12 @@ function Session(props: Props) {
               size="sm"
               disabled={busy()}
               onClick={() =>
-                void act({ kind: "approve", requestId, approvalId: id() })
+                void act({
+                  kind: "approve",
+                  members: draft(),
+                  requestId,
+                  approvalId: id(),
+                })
               }
             >
               Approve 2 workers

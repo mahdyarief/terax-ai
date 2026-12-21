@@ -187,7 +187,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "explorer_set_preferences" | "fs_read_file_scoped"
         | "sys_resource_snapshot" | "scm_open_scoped" | "git_diff_scoped"
         | "fs_list_dirs_scoped" => Some(CommandClass::Read),
-        "workspace_command" => Some(CommandClass::Control),
+        "workspace_command" | "orchestration_workers" => Some(CommandClass::Control),
 
         // Settings in /app/: the same store the desktop writes.
         "settings_assistant_library" => Some(CommandClass::Read),

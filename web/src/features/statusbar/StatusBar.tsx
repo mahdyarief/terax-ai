@@ -35,6 +35,7 @@ export function StatusBar(props: {
   diagnostics?: Diagnostics;
   lspStatus?: Element;
   agentControls?: Element;
+  workerControls?: Element;
   composerControls?: Element;
   /** Remote access pill, rendered first in the right cluster (§4.2). */
   remoteAccess?: Element;
@@ -133,6 +134,7 @@ export function StatusBar(props: {
             compact={props.compact}
           />
         </Show>
+        {props.workerControls}
         {props.agentControls}
         {props.composerControls ?? (
           <button

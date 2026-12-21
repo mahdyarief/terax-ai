@@ -404,6 +404,7 @@ pub const SCOPED_COMMANDS: &[&str] = &[
     "state_unsubscribe",
     "state_poll",
     "workspace_command",
+    "orchestration_workers",
     "workspace_set_space_view",
     "workspace_leave_page",
     "explorer_open",
