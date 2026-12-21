@@ -1,3 +1,4 @@
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import { ghosttyWasmPath } from "../ghosttyWasmPath";
 import { readFile } from "node:fs/promises";
 import {
@@ -8,6 +9,7 @@ import {
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AdaptedGhosttyTerminalModel } from "../../ghostty/AdaptedGhosttyTerminalModel";
 import { linkUriAt } from "../../ghostty/core/ViewportLinkResolver";
+import { GhosttySearchEngine } from "../../ghostty/search/GhosttySearchEngine";
 import type { GhosttyGpuFrame } from "../../ghostty/GhosttyTerminalModel";
 
 const encoder = new TextEncoder();
@@ -281,6 +283,99 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
         model.dispose();
       }
     });
+
+    it("includes output coalesced with a search jump before the next draw", () => {
+      const { model, write, frame } = create(20, 4);
+      const search = new GhosttySearchEngine(
+        model,
+        vi.fn(),
+        requestTerminalFrame,
+      );
+      const damage = vi.fn(() => search.invalidate());
+      try {
+        write("ready\r\n");
+        frame();
+        model.subscribeDamage(damage);
+        search.findNext("ready");
+        expect(search.matchAt(0, 0)).toBe(2);
+        write("ready\r\n");
+        expect(damage).toHaveBeenCalledOnce();
+        search.refreshOverlay();
+        expect(search.matchAt(1, 0)).toBe(1);
+        const step = vi.spyOn(model, "stepSearch");
+        frame();
+        search.refreshOverlay();
+        expect(step).not.toHaveBeenCalled();
+      } finally {
+        search.dispose();
+        model.dispose();
+      }
+    });
+
+    it("moves search highlights with a scroll coalesced into the same draw", () => {
+      const { model, write, frame } = create(20, 4);
+      const search = new GhosttySearchEngine(
+        model,
+        vi.fn(),
+        requestTerminalFrame,
+      );
+      try {
+        write(`ready\r\n${"other\r\n".repeat(12)}`);
+        frame();
+        model.subscribeDamage(() => search.invalidate());
+        search.findNext("ready");
+        expect(search.matchAt(0, 0)).toBe(2);
+        expect(model.scrollToBottom()).toBe(true);
+        search.refreshOverlay();
+        expect(search.viewportMaskBytes()).toBeNull();
+      } finally {
+        search.dispose();
+        model.dispose();
+      }
+    });
+
+    it("keeps the scrollbar and hit testing on the same row after a search jump", () => {
+      const { model, write } = create();
+      try {
+        write(`target\r\n${"other\r\n".repeat(90)}prompt`);
+        const bottom = model.scrollPosition();
+        expect(bottom.history).toBeGreaterThan(0);
+        model.setSearchQuery("target");
+        expect(model.stepSearch(4096).totalMatches).toBe(1);
+        model.selectSearchMatch("next");
+        expect(model.bufferLineAtViewportRow(0)).toBe(0);
+        expect(model.scrollPosition().offset).toBe(bottom.history);
+        expect(model.grapheme(0, 0)).toBe("t");
+
+        model.clearSearch();
+        expect(model.scrollToBottom()).toBe(true);
+        expect(model.viewportOriginLine()).toBe(bottom.history);
+        expect(model.scrollPosition()).toEqual(bottom);
+        expect(model.grapheme(model.rows - 1, 0)).toBe("p");
+      } finally {
+        model.dispose();
+      }
+    });
+
+    it.each(["primary", "alternate"])(
+      "does not jump to matches left over from the %s screen",
+      (screen) => {
+        const { model, write } = create();
+        try {
+          if (screen === "alternate") write("\x1b[?1049h");
+          write("before target\r\n".repeat(4));
+          model.setSearchQuery("target");
+          expect(model.stepSearch(4096).totalMatches).toBe(4);
+          write(screen === "alternate" ? "\x1b[?1049l" : "\x1b[?1049h");
+          const status = model.selectSearchMatch("next");
+          expect(status.selectedIndex).toBe(-1);
+          expect(model.stepSearch(4096).totalMatches).toBe(0);
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
 
     it("switches formats on demand and forces full damage each way", () => {
       const { model, write } = create(20, 4);
