@@ -88,7 +88,6 @@ const defaults = {
   activeTab: () => tab,
   root: () => "/projects/terax",
   agents: () => undefined,
-  assistantVisible: () => false,
   activateAgent: vi.fn(),
 };
 
@@ -214,12 +213,10 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
   const [visible, setVisible] = createSignal<readonly number[] | undefined>([
     14,
   ]);
-  const [assistant, setAssistant] = createSignal(false);
   const [active, setActive] = createSignal<Tab>(tab);
   const { focused } = mount({
     activeTab: active,
     visiblePaneIds: visible,
-    assistantVisible: assistant,
     agents: () => ({
       8: { leafId: 14, ptyId: 8, activity: "attention" },
       9: { leafId: 17, ptyId: 9, activity: "finished" },
@@ -231,7 +228,6 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
       windowFocused: true,
       visibleLeaves: [14],
       focusedLeaf: 14,
-      assistantVisible: false,
     }),
   );
   expect(commands.agentAcknowledge).toHaveBeenCalledExactlyOnceWith({
@@ -243,14 +239,12 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
 
   setVisible([14, 17]);
   setActive({ ...tab, activeLeafId: 17 });
-  setAssistant(true);
   flush();
   await vi.waitFor(() =>
     expect(commands.agentFocus).toHaveBeenLastCalledWith({
       windowFocused: true,
       visibleLeaves: [14, 17],
       focusedLeaf: 17,
-      assistantVisible: true,
     }),
   );
   expect(commands.agentAcknowledge).toHaveBeenLastCalledWith({
@@ -272,7 +266,6 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
       windowFocused: false,
       visibleLeaves: [],
       focusedLeaf: null,
-      assistantVisible: false,
     }),
   );
   expect(commands.agentAcknowledge).toHaveBeenCalledTimes(2);
@@ -331,12 +324,10 @@ it("orders focus IPC and coalesces state while a commit is pending", async () =>
     }),
   );
   const [visible, setVisible] = createSignal<readonly number[]>([14]);
-  const [assistant, setAssistant] = createSignal(false);
-  mount({ visiblePaneIds: visible, assistantVisible: assistant });
+  mount({ visiblePaneIds: visible });
   await vi.waitFor(() => expect(commands.agentFocus).toHaveBeenCalledOnce());
   setVisible([17]);
   flush();
-  setAssistant(true);
   flush();
   expect(commands.agentFocus).toHaveBeenCalledOnce();
   resolveFirst();
@@ -345,7 +336,6 @@ it("orders focus IPC and coalesces state while a commit is pending", async () =>
     windowFocused: true,
     visibleLeaves: [17],
     focusedLeaf: null,
-    assistantVisible: true,
   });
 });
 

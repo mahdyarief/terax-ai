@@ -57,7 +57,6 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
       onOpenCommandPalette={onOpenCommandPalette}
       onOpenSettings={onOpenSettings}
       onActivateAgent={vi.fn()}
-      onActivateLocalAgent={vi.fn()}
       renderTabs={(compact) => (
         <span>{compact() ? "Compact tabs" : "Tabs"}</span>
       )}
@@ -112,7 +111,6 @@ it("uses the Rust badge, acknowledges history and activates a notification", asy
       onOpenCommandPalette={vi.fn()}
       onOpenSettings={vi.fn()}
       onActivateAgent={onActivate}
-      onActivateLocalAgent={vi.fn()}
       renderTabs={() => null}
       agents={{
         activeCount: 0,

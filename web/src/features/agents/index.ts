@@ -33,13 +33,6 @@ export {
   checkAgentCommand,
   type CommandAvailabilityEnv,
 } from "./lib/commandAvailability";
-export {
-  contentHashOf,
-  createMockReviewDecidePort,
-  reviewTicketForEdit,
-  type ReviewDecidePort,
-  type ReviewTicket,
-} from "./lib/reviewTicket";
 export { AgentPermission } from "./AgentPermission";
 export { createAgentDecisionReadiness } from "./decisionReadiness";
 export { displayAgent } from "./lib/format";

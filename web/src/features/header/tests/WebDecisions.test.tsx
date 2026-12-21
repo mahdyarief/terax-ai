@@ -35,16 +35,14 @@ const permission: PendingPermission = {
 
 function openWebDecisions() {
   const onActivate = vi.fn();
-  const onActivateLocal = vi.fn();
   render(() => (
     <NotificationBell
       webDecisions={[{ tabId: 4, leafId: 7, permission }]}
       onActivate={onActivate}
-      onActivateLocal={onActivateLocal}
     />
   ));
   fireEvent.click(screen.getByRole("button", { name: "Agent notifications" }));
-  return { onActivate, onActivateLocal };
+  return { onActivate };
 }
 
 it("sends Allow once for a web decision", async () => {

@@ -55,15 +55,6 @@ export function AgentMark(props: { agent: string; size: number }) {
           <path fill="currentColor" d="M517.36 400H634.72V634.72H517.36Z" />
         </svg>
       </Match>
-      <Match when={name().includes("terax")}>
-        <img
-          src="/logo.png"
-          alt=""
-          width={props.size}
-          height={props.size}
-          class={className}
-        />
-      </Match>
     </Switch>
   );
 }

@@ -794,7 +794,6 @@ export function App(props: {
     activeTab: active,
     root,
     agents: () => entities?.value,
-    assistantVisible: () => false,
     visiblePaneIds: () =>
       visible()?.tab === active()?.id ? visible()?.leaves : undefined,
     activateAgent: (notification) => {
@@ -1602,7 +1601,6 @@ export function App(props: {
           onOpenCommandPalette={() => setPalette("commands")}
           onOpenSettings={() => settings()}
           onActivateAgent={activateAgent}
-          onActivateLocalAgent={() => {}}
           webDecisions={remote ? decisions?.value ?? [] : undefined}
           agents={summary?.value}
           agentEntities={Object.values(entities?.value ?? {})}

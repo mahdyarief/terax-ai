@@ -1,8 +1,5 @@
 import { MenuItem } from "@/ui/menu-items";
-import type { Settings_Serialize } from "@/core/commands";
-import { useTopic } from "@/core/state";
 import { DropdownMenu } from "@/ui/menu-popup";
-import { shortcutLabel } from "@/features/shortcuts";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
 import { homeRelativePath } from "@/core/homeRelativePath";
@@ -34,7 +31,6 @@ import {
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import { writeTerminalClipboard } from "@/features/terminal/lib/terminalClipboard";
-import { isTauri } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import {
   type Accessor,
@@ -487,9 +483,6 @@ function SearchButton(props: {
 }
 
 function Watermark(props: { state: GhosttyBlockSession }) {
-  const topic = isTauri()
-    ? (useTopic("settings") as { value?: Settings_Serialize })
-    : undefined;
   const [status, setStatus] = createSignal<WatermarkState>("hidden");
   const [gone, setGone] = createSignal(false);
   createEffect(gone, (removed) => {
@@ -526,10 +519,6 @@ function Watermark(props: { state: GhosttyBlockSession }) {
         <div class="grid grid-cols-[auto_auto] items-center gap-x-12 gap-y-3 text-[13px]">
           <Hint label="Browse your command history" keys="↑" />
           <Hint label="Autocomplete paths and commands" keys="Tab" />
-          <Hint
-            label="Open the AI assistant"
-            keys={shortcutLabel("ai.toggle", topic?.value?.shortcuts)}
-          />
         </div>
       </div>
     </Show>

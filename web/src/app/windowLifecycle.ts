@@ -20,7 +20,6 @@ type Options = {
   activeTab: () => Tab | null | undefined;
   root: () => string | null | undefined;
   agents: () => Readonly<Record<string, AgentEntity | undefined>> | undefined;
-  assistantVisible: () => boolean;
   visiblePaneIds?: () => readonly number[] | undefined;
   activateAgent: (notification: AgentNotification) => void | Promise<void>;
 };
@@ -134,15 +133,13 @@ export function createWindowLifecycle(options: Options) {
         windowFocused: focused(),
         visibleLeaves: leaves,
         focusedLeaf: active !== null && leaves.includes(active) ? active : null,
-        assistantVisible: documentVisible() && options.assistantVisible(),
       };
     },
     {
       equals: (previous, next) =>
         previous.windowFocused === next.windowFocused &&
         previous.visibleLeaves === next.visibleLeaves &&
-        previous.focusedLeaf === next.focusedLeaf &&
-        previous.assistantVisible === next.assistantVisible,
+        previous.focusedLeaf === next.focusedLeaf,
     },
   );
   createEffect(

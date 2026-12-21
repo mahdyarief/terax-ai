@@ -26,7 +26,6 @@ const summary: AgentsSummary = {
   waitingCount: 2,
   unreadCount: 0,
   attentionQueue: [1],
-  local: "waiting",
   history: [],
 };
 
@@ -68,19 +67,17 @@ async function openBell(
 ) {
   const [entities, setEntities] = createSignal([agent(state, requests)]);
   const onActivate = vi.fn();
-  const onActivateLocal = vi.fn();
   render(() => (
     <NotificationBell
       summary={summary}
       entities={entities()}
       onActivate={onActivate}
-      onActivateLocal={onActivateLocal}
     />
   ));
   screen.getByRole("button", { name: "Agent notifications" }).click();
   flush();
   await screen.findByRole("dialog");
-  return { setEntities, onActivate, onActivateLocal };
+  return { setEntities, onActivate };
 }
 
 it("renders session updates and activates the owning terminal", async () => {
@@ -92,14 +89,6 @@ it("renders session updates and activates the owning terminal", async () => {
   screen.getByRole("button", { name: "Codex finished" }).click();
   flush();
   expect(onActivate).toHaveBeenCalledWith(2, 3);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-it("opens the local assistant from its status row", async () => {
-  const { onActivateLocal } = await openBell("working", []);
-  screen.getByRole("button", { name: "Terax waiting" }).click();
-  flush();
-  expect(onActivateLocal).toHaveBeenCalledOnce();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

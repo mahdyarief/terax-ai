@@ -38,7 +38,7 @@ it("loads native subfolders for the active workspace and keeps the path topic au
       diagnostics={{ errors: 1, warnings: 2 }}
     />
   ));
-  expect(await view.findByText("Private: hidden from AI")).toBeDefined();
+  expect(await view.findByText("Private terminal")).toBeDefined();
   expect(view.getByText("1")).toBeDefined();
   expect(view.getByText("2")).toBeDefined();
   expect(native.listSubdirs).not.toHaveBeenCalled();

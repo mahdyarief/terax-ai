@@ -23,7 +23,6 @@ type Props = {
   onOpenCommandPalette?: () => void;
   onOpenSettings?: () => void;
   onActivateAgent: (tabId: number, leafId: number) => void;
-  onActivateLocalAgent: () => void;
   agents?: AgentsSummary;
   agentEntities?: readonly AgentEntity[];
   spaceSwitcher?: Element;
@@ -54,7 +53,6 @@ export function Header(props: Props) {
       summary={props.agents}
       entities={props.agentEntities}
       onActivate={props.onActivateAgent}
-      onActivateLocal={props.onActivateLocalAgent}
     />
   );
 

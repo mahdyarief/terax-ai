@@ -128,7 +128,7 @@ it("guard: the allowlist is read from Rust and contains key commands, excludes n
   const allowed = loadAllowedCommands();
   expect(allowed.has("workspace_command")).toBe(true);
   expect(allowed.has("scm_open")).toBe(true);
-  expect(allowed.has("ai_start_turn")).toBe(true);
+  expect(allowed.has("ai_start_turn")).toBe(false);
   expect(allowed.has("open_settings_window")).toBe(false);
   expect(allowed.has("secrets_get")).toBe(false);
 });

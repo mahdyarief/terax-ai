@@ -57,7 +57,6 @@ export function NotificationBell(props: {
     permission: PendingPermission;
   }[];
   onActivate: (tabId: number, leafId: number) => void;
-  onActivateLocal: () => void;
 }) {
   const active = createMemo(
     () =>
@@ -76,8 +75,7 @@ export function NotificationBell(props: {
 
   const activate = (item: AgentNotification, close: () => void) => {
     close();
-    if (item.source === "local") props.onActivateLocal();
-    else if (item.tabId != null) props.onActivate(item.tabId, item.leafId);
+    if (item.tabId != null) props.onActivate(item.tabId, item.leafId);
   };
 
   return (
@@ -135,7 +133,6 @@ export function NotificationBell(props: {
           <Show
             when={
               active().length ||
-              props.summary?.local ||
               history().length ||
               decisions().length
             }
@@ -143,23 +140,11 @@ export function NotificationBell(props: {
               <div class="border-t border-border/60 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
                 No agent activity yet.
                 <br />
-                Run the Terax agent or a coding agent to track it here.
+                Run a coding agent to track it here.
               </div>
             }
           >
             <div class="max-h-80 overflow-y-auto border-t border-border/60 p-1">
-              <Show when={props.summary?.local}>
-                {(status) => (
-                  <StatusRow
-                    agent="Terax"
-                    state={status() === "waiting" ? "needs-input" : "working"}
-                    onClick={() => {
-                      close();
-                      props.onActivateLocal();
-                    }}
-                  />
-                )}
-              </Show>
               <For each={active()} keyed={(entity) => entity.session?.ptyId}>
                 {(entity) => (
                   <Show when={entity().session}>
@@ -232,7 +217,7 @@ export function NotificationBell(props: {
               </For>
               <Show
                 when={
-                  (active().length || props.summary?.local || decisions().length) &&
+                  (active().length || decisions().length) &&
                   history().length
                 }
               >
@@ -243,9 +228,7 @@ export function NotificationBell(props: {
                   <button
                     type="button"
                     class={rowClass}
-                    disabled={
-                      item().source === "terminal" && item().tabId == null
-                    }
+                    disabled={item().tabId == null}
                     onClick={() => activate(item(), close)}
                   >
                     <span class="flex w-4 shrink-0 items-center justify-center">

@@ -20,7 +20,6 @@ import { DropdownMenu } from "@/ui/menu-popup";
 import { Spinner } from "@/ui/spinner";
 import { Textarea } from "@/ui/textarea";
 import {
-  AiContentGenerator02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   ArrowUp01Icon,
@@ -61,10 +60,6 @@ type Props = {
     tab: Extract<OpenTab_Deserialize, { kind: "gitDiff" }>,
   ): void | Promise<void>;
   onOpenHistory?(): void | Promise<void>;
-  generateCommitMessage?(
-    repo: string,
-    workspace: WorkspaceEnv | null,
-  ): Promise<string>;
 };
 
 /** The header the panel keeps while no repository is open: the same pill and
@@ -382,8 +377,6 @@ function RepositoryPanel(props: {
 
   const canCommit = () =>
     !busy() && (amend() || (!!summary()?.stagedCount && !!message().trim()));
-  const canGenerate = () =>
-    !busy() && !!summary()?.stagedCount && !!panel().generateCommitMessage;
   const commitHint = () => {
     if (busy()) return "Wait for the current Git action to finish.";
     if (!amend() && !summary()?.stagedCount)
@@ -392,36 +385,6 @@ function RepositoryPanel(props: {
       return "Enter a commit message to enable commit.";
     return `Commit with ${IS_MAC ? "⌘↩" : "Ctrl+Enter"}.`;
   };
-  const generateHint = () => {
-    const reason = !panel().generateCommitMessage
-      ? "Connect an AI provider to generate a commit message"
-      : busy() === "Generating commit message…"
-        ? busy()
-        : busy()
-          ? "Wait for the current Git action to finish"
-          : !summary()?.stagedCount
-            ? "Stage changes to generate a commit message"
-            : "Generate commit message";
-    return `${reason} (${IS_MAC ? "⌘G" : "Ctrl+G"})`;
-  };
-  function generateCommitMessage() {
-    const generate = panel().generateCommitMessage;
-    if (!generate || !canGenerate()) return;
-    const env = workspace();
-    const original = draft()?.edit;
-    void props.run("Generating commit message…", async () => {
-      const message = await generate(repo(), env);
-      if (!active || workspace() !== env) return;
-      props.updateDraft((current) => {
-        if (current?.edit !== original) return current;
-        return {
-          ...(current ?? emptyDraft(topics.repoId)),
-          message,
-          edit: Symbol(),
-        };
-      });
-    });
-  }
 
   function commit() {
     if (!canCommit()) return;
@@ -825,7 +788,7 @@ function RepositoryPanel(props: {
                 placeholder="Commit message"
                 value={message()}
                 disabled={!!busy()}
-                class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pr-8 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
+                class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
                 onInput={(event) =>
                   editDraft({ message: event.currentTarget.value })
                 }
@@ -835,38 +798,9 @@ function RepositoryPanel(props: {
                   if (event.key === "Enter" && canCommit()) {
                     event.preventDefault();
                     commit();
-                  } else if (event.key.toLowerCase() === "g" && canGenerate()) {
-                    event.preventDefault();
-                    generateCommitMessage();
                   }
                 }}
               />
-              <span class="absolute right-1 top-1">
-                <ScmTooltip
-                  label={generateHint()}
-                  side="left"
-                  size="icon-xs"
-                  variant="ghost"
-                  type="button"
-                  aria-label="Generate commit message"
-                  disabled={!canGenerate()}
-                  onClick={generateCommitMessage}
-                  class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-                >
-                  <Show
-                    when={busy() === "Generating commit message…"}
-                    fallback={
-                      <Icon
-                        icon={AiContentGenerator02Icon}
-                        size={14}
-                        strokeWidth={1.75}
-                      />
-                    }
-                  >
-                    <Spinner class="size-3" />
-                  </Show>
-                </ScmTooltip>
-              </span>
               <span class="pointer-events-none absolute bottom-2.5 left-3 text-[10px] text-muted-foreground">
                 {message().length
                   ? `Ch: ${message().length}`
