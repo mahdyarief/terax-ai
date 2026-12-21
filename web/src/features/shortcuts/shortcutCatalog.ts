@@ -133,11 +133,6 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
     group: "Panes",
   },
   {
-    id: "terminal.toggleInput",
-    label: "Toggle Shell / AI input",
-    group: "Terminal",
-  },
-  {
     id: "blocks.prev",
     label: "Previous command block",
     group: "Terminal",
@@ -190,21 +185,6 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
     id: "search.focus",
     label: "Find in tab",
     group: "Search",
-  },
-  {
-    id: "ai.toggle",
-    label: "Toggle AI agent",
-    group: "AI",
-  },
-  {
-    id: "ai.toggleMini",
-    label: "Toggle AI chat window",
-    group: "AI",
-  },
-  {
-    id: "ai.askSelection",
-    label: "Ask AI about selection",
-    group: "AI",
   },
   {
     id: "agent.focusAttention",
@@ -261,11 +241,6 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
   {
     id: "editor.save",
     label: "Save file",
-    group: "Editor",
-  },
-  {
-    id: "editor.aiComplete",
-    label: "Trigger AI completion",
     group: "Editor",
   },
   {

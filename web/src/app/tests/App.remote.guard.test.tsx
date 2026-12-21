@@ -150,10 +150,9 @@ it("remote /app/ opens settings and palette without invoking disallowed commands
   view.getByRole("button", { name: "Command palette" }).click();
 });
 
-it("remote /app/ toggles AI via the status bar button without disallowed commands", async () => {
+it("keeps the built-in assistant out of the remote workspace", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
-  const btn = view.getByTitle("Open AI agent");
-  (btn as HTMLButtonElement).click();
-  // panel opens; no throw
+  expect(view.queryByTitle("Open AI agent")).toBeNull();
+  view.unmount();
 });

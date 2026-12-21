@@ -1,6 +1,5 @@
 import { App } from "@/app/App";
 import { type ClosePlan, commands } from "@/core/commands";
-import { commands as keys } from "@/core/settingsBindings";
 import { useTopic } from "@/core/state";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { homeDir } from "@tauri-apps/api/path";
@@ -555,40 +554,10 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
   expect(await view.findByText("PTY leaf 91")).toBeTruthy();
 });
 
-it("opens Models and shows Connect provider until a cloud key or a local model is configured", async () => {
-  const [local, setLocal] = createSignal(false);
-  vi.mocked(useTopic).mockImplementation((name) => {
-    if (name === "settings")
-      return {
-        get value() {
-          return {
-            ollamaBaseURL: "http://localhost:11434",
-            ollamaModelId: local() ? "local-chat" : "",
-            lspActivation: {},
-          };
-        },
-      };
-    return {};
-  });
-  const chat = vi.fn(() => <textarea aria-label="Local composer" />);
-  const ui = render(() => <App registry={{ chat, explorer: () => null }} />);
-  await vi.waitFor(() => expect(keys.settingsKeyMasks).toHaveBeenCalledOnce());
-  fireEvent.click(ui.getByTitle("Open AI agent"));
-  await ui.findByText("Connect provider");
-  expect(commands.openSettingsWindow).toHaveBeenCalledWith("models");
-  expect(chat).not.toHaveBeenCalled();
-  setLocal(true);
-  flush();
-  await ui.findByLabelText("Local composer");
+it("keeps the terminal shell free of built-in assistant controls", async () => {
+  const ui = render(() => <App />);
+  await vi.dynamicImportSettled();
   expect(ui.queryByTitle("Open AI agent")).toBeNull();
-  fireEvent.click(ui.getByLabelText("Open AI chat window"));
-  flush();
-  fireEvent.click(ui.getByLabelText("Close AI panel"));
-  flush();
-  fireEvent.click(ui.getByTitle("Open AI agent"));
-  flush();
-  expect(ui.getByLabelText("Close AI chat window")).toBeTruthy();
-  expect(chat).toHaveBeenCalledOnce();
 });
 
 it("names an unsaved editor in an inactive space and blocks global shortcuts during the close prompt", async () => {

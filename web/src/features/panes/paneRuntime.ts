@@ -17,7 +17,6 @@ export type PaneCapabilities = {
     focus?(): void;
     insertCommand?(text: string): boolean | Promise<boolean>;
     clear?(): void;
-    toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;
     scrollToBottom?(): void;
     writeShellKey?(data: string): void;

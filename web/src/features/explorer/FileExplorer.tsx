@@ -81,7 +81,6 @@ type Props = {
   onOpenInSourceControl?(path: string): void;
   onOpenGitHistory?(path: string): void;
   onServeLive?(path: string): void;
-  onAttachToAgent?(path: string): void;
   onPathRenamed?(
     from: string,
     to: string,
@@ -798,8 +797,6 @@ function Explorer(props: Props & { scope: Scope }) {
       }
       separator("Copy paths");
       item("Copy Path", () => clipboard(searchPath));
-      separator("");
-      item("Attach to Agent", () => props.onAttachToAgent?.(searchPath));
       return actions;
     }
     const destination = directory ? path : parentDir(path, windows, root());
@@ -885,11 +882,6 @@ function Explorer(props: Props & { scope: Scope }) {
           if (explorer.isCurrent(id)) await writeText(relative);
         }, "Could not copy relative path"),
       );
-
-      if (props.onAttachToAgent) {
-        separator("Agent");
-        item("Attach to Agent", () => props.onAttachToAgent?.(path));
-      }
 
       separator("Delete actions");
       item("Rename", () => setEdit({ path, kind: "rename" }), { shortcut: "F2" });

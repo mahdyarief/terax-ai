@@ -5,7 +5,6 @@ import {
   isTheShellsOwnChord,
 } from "@/features/shortcuts/lib/shellKeys";
 import {
-  shouldDisableAskSelection,
   shouldDisablePaneSwapShortcut,
 } from "@/features/shortcuts/lib/shortcutScope";
 import {
@@ -99,7 +98,6 @@ export function shellShortcutDisabled(
   event: KeyboardEvent,
   context: {
     activeTab: Tab | null | undefined;
-    hasSelection?: () => boolean;
   },
 ): boolean {
   const { activeTab } = context;
@@ -117,14 +115,6 @@ export function shellShortcutDisabled(
   if (id.startsWith("editor.")) return activeTab?.kind !== "editor";
   const inTerminal = () =>
     isTerminalSurfaceTarget(event.target ?? document.activeElement);
-  if (id === "ai.askSelection") {
-    return shouldDisableAskSelection(
-      event,
-      inTerminal,
-      context.hasSelection ??
-        (() => !!window.getSelection()?.toString().trim()),
-    );
-  }
   if (id === "terminal.clear" || id === "terminal.scrollToBottom")
     return !inTerminal();
   if (isShellKeyShortcut(id)) {
@@ -138,7 +128,6 @@ export function shellShortcutDisabled(
     );
   }
   if (
-    id === "terminal.toggleInput" ||
     id === "blocks.prev" ||
     id === "blocks.next"
   ) {

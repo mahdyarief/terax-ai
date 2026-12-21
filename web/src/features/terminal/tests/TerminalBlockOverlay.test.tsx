@@ -81,10 +81,9 @@ async function chooseAction(label: string) {
   flush();
 }
 
-it("copies command and native output, restores prompt focus, and forwards attachments", async () => {
-  const onAttachToChat = vi.fn();
+it("copies command and native output and restores prompt focus", async () => {
   render(() => (
-    <TerminalBlockOverlay leafId={7} visible onAttachToChat={onAttachToChat} />
+    <TerminalBlockOverlay leafId={7} visible />
   ));
   flush();
 
@@ -93,11 +92,6 @@ it("copies command and native output, restores prompt focus, and forwards attach
   expect(await mocks.copy.mock.calls[0][0]).toBe("$ ls\nfoo\nbar");
   expect(mocks.state.focus).toHaveBeenCalledOnce();
 
-  await chooseAction("Attach to AI chat");
-  await waitFor(() =>
-    expect(onAttachToChat).toHaveBeenCalledWith("$ ls\nfoo\nbar"),
-  );
-
   fireEvent.click(screen.getByRole("button", { name: "Block actions" }));
   flush();
   fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Run again" }), {
@@ -105,7 +99,7 @@ it("copies command and native output, restores prompt focus, and forwards attach
   });
   flush();
   expect(screen.queryByRole("menu")).toBeNull();
-  expect(mocks.state.focus).toHaveBeenCalledTimes(3);
+  expect(mocks.state.focus).toHaveBeenCalledTimes(2);
 
   await chooseAction("Run again");
   expect(mocks.submit).toHaveBeenCalledWith(7, "ls");

@@ -52,8 +52,6 @@ pub enum ShortcutId {
     PaneSwapDown,
     #[serde(rename = "pane.source")]
     PaneSource,
-    #[serde(rename = "terminal.toggleInput")]
-    TerminalToggleInput,
     #[serde(rename = "blocks.prev")]
     BlocksPrev,
     #[serde(rename = "blocks.next")]
@@ -74,12 +72,6 @@ pub enum ShortcutId {
     ExplorerSearch,
     #[serde(rename = "search.focus")]
     SearchFocus,
-    #[serde(rename = "ai.toggle")]
-    AiToggle,
-    #[serde(rename = "ai.toggleMini")]
-    AiToggleMini,
-    #[serde(rename = "ai.askSelection")]
-    AiAskSelection,
     #[serde(rename = "agent.focusAttention")]
     AgentFocusAttention,
     #[serde(rename = "sidebar.toggle")]
@@ -102,8 +94,6 @@ pub enum ShortcutId {
     EditorRedo,
     #[serde(rename = "editor.save")]
     EditorSave,
-    #[serde(rename = "editor.aiComplete")]
-    EditorAiComplete,
     #[serde(rename = "editor.codeComplete")]
     EditorCodeComplete,
 }
@@ -187,10 +177,10 @@ impl Chord {
         const ALL: u8 = EDITOR | TERMINAL_SURFACE | TERMINAL_CHROME | OTHER;
 
         match id {
-            EditorUndo | EditorRedo | EditorSave | EditorAiComplete | EditorCodeComplete => EDITOR,
+            EditorUndo | EditorRedo | EditorSave | EditorCodeComplete => EDITOR,
             TerminalClear | TerminalScrollToBottom => TERMINAL_SURFACE,
             TerminalHistoryPrev | TerminalHistoryNext => ALL,
-            TerminalToggleInput | BlocksPrev | BlocksNext | PaneSwapLeft | PaneSwapRight
+            BlocksPrev | BlocksNext | PaneSwapLeft | PaneSwapRight
             | PaneSwapUp | PaneSwapDown => TERMINAL_SURFACE | TERMINAL_CHROME,
             SidebarToggle if !self.shift => ALL & !TERMINAL_SURFACE,
             _ => ALL,

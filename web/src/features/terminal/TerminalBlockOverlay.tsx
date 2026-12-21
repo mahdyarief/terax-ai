@@ -18,14 +18,12 @@ import {
   MoreHorizontalIcon,
   Refresh01Icon,
   Search01Icon,
-  SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import type {
   BlockMatch,
   PositionedBlock,
   VisibleBlocks,
 } from "@/features/terminal/block/lib/blockTypes";
-import { capAttachOutput } from "@/features/terminal/block/lib/outputCap";
 import {
   ensureGhosttyBlocks,
   type GhosttyBlockSession,
@@ -122,7 +120,6 @@ function getHomeDirectory() {
 export default function TerminalBlockOverlay(props: {
   leafId: number;
   visible: boolean;
-  onAttachToChat?: (text: string) => void;
 }) {
   const leafId = untrack(() => props.leafId);
   const state = ensureGhosttyBlocks(leafId);
@@ -186,9 +183,6 @@ export default function TerminalBlockOverlay(props: {
       setSearchId(id);
     },
     onRestoreFocus: restoreFocus,
-    get onAttachToChat() {
-      return props.onAttachToChat;
-    },
   };
 
   return (
@@ -265,7 +259,6 @@ function Toolbar(props: {
   onRunAgain: (command: string) => void;
   onSearch: (id: string) => void;
   onRestoreFocus: () => void;
-  onAttachToChat?: (text: string) => void;
 }) {
   const duration = () => {
     const block = props.block();
@@ -355,23 +348,6 @@ function Toolbar(props: {
                 copy(
                   readOutput().then((output) => `$ ${command}\n${output}`),
                   "Block copied",
-                );
-              }}
-            />
-            <BlockAction
-              icon={SparklesIcon}
-              label="Attach to AI chat"
-              disabled={!props.onAttachToChat}
-              onClick={() => {
-                const command = props.block().command;
-                void readOutput().then(
-                  (output) => {
-                    const capped = capAttachOutput(output);
-                    props.onAttachToChat?.(
-                      capped ? `$ ${command}\n${capped}` : `$ ${command}`,
-                    );
-                  },
-                  () => toast.error("Could not read this block"),
                 );
               }}
             />
@@ -550,13 +526,6 @@ function Watermark(props: { state: GhosttyBlockSession }) {
         <div class="grid grid-cols-[auto_auto] items-center gap-x-12 gap-y-3 text-[13px]">
           <Hint label="Browse your command history" keys="↑" />
           <Hint label="Autocomplete paths and commands" keys="Tab" />
-          <Hint
-            label="Switch between Shell and AI"
-            keys={shortcutLabel(
-              "terminal.toggleInput",
-              topic?.value?.shortcuts,
-            )}
-          />
           <Hint
             label="Open the AI assistant"
             keys={shortcutLabel("ai.toggle", topic?.value?.shortcuts)}

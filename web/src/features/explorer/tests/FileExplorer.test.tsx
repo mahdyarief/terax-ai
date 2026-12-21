@@ -644,7 +644,6 @@ it("shows the same context menu order for search results as React", async () => 
     "Open",
     "Reveal in File Manager",
     "Copy Path",
-    "Attach to Agent",
   ]);
 });
 

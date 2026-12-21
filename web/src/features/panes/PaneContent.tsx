@@ -15,7 +15,7 @@ type TerminalPathDrop = {
   clearTarget(): void;
 };
 
-type AuxiliaryKind = "chat" | "explorer" | "source-control";
+type AuxiliaryKind = "explorer" | "source-control";
 type PaneKind = Tab["kind"] | AuxiliaryKind;
 
 export type PaneContentData<K extends PaneKind = PaneKind> =
@@ -27,13 +27,6 @@ export type PaneContentData<K extends PaneKind = PaneKind> =
         visible: boolean;
         focused: boolean;
       }
-    : K extends "chat"
-      ? {
-          kind: K;
-          visible: boolean;
-          attachment?: string;
-          consumeAttachment?(): void;
-        }
       : K extends "explorer"
         ? {
             kind: K;
@@ -65,7 +58,6 @@ const LABELS: Record<PaneKind, string> = {
   "git-diff": "Git diff",
   "git-history": "Git history",
   "git-commit-file": "Commit file",
-  chat: "Chat",
   explorer: "Explorer",
   "source-control": "Source control",
 };

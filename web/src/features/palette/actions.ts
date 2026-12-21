@@ -28,7 +28,6 @@ import {
   Settings01Icon,
   SidebarLeftIcon,
   SourceCodeIcon,
-  SparklesIcon,
   TerminalIcon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
@@ -221,22 +220,6 @@ const catalogue: Entry[] = [
     keywords: ["dotfiles", "hidden", "explorer", "gitignore", "env"],
     icon: ViewIcon,
     shortcutId: "explorer.toggleHidden",
-  },
-  {
-    id: "ai.toggle",
-    title: "Toggle AI agent",
-    group: "AI",
-    keywords: ["assistant", "chat", "agent"],
-    icon: SparklesIcon,
-    shortcutId: "ai.toggle",
-  },
-  {
-    id: "ai.askSelection",
-    title: "Ask AI about selection",
-    group: "AI",
-    keywords: ["selection", "explain", "assistant", "chat"],
-    icon: SparklesIcon,
-    shortcutId: "ai.askSelection",
   },
 ];
 

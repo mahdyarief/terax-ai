@@ -8,11 +8,6 @@ import {
   SshStatusPill,
 } from "@/features/statusbar/SshStatusPill";
 import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
-import { Icon } from "@/ui/Icon";
-import { Kbd } from "@/ui/kbd";
-import {
-  BrainIcon,
-} from "@hugeicons/core-free-icons";
 import { type Element, Loading, lazy, Show } from "solid-js";
 
 const DevServersPill = lazy(() => import("@/features/statusbar/DevServersPill"), { export: "DevServersPill" });
@@ -34,13 +29,9 @@ export function StatusBar(props: {
   spaceId?: string | null;
   diagnostics?: Diagnostics;
   lspStatus?: Element;
-  agentControls?: Element;
   workerControls?: Element;
-  composerControls?: Element;
   /** Remote access pill, rendered first in the right cluster (§4.2). */
   remoteAccess?: Element;
-  onOpenAi: () => void;
-  aiShortcut?: string;
   /** Row 149: SCM summary for the active space/workspace (from I's wiring). */
   scmSummary?: ScmSummary_Serialize | null;
   /** Rows 161/162/189: dev-server URLs + SSH state (filtered by I/B). */
@@ -135,26 +126,6 @@ export function StatusBar(props: {
           />
         </Show>
         {props.workerControls}
-        {props.agentControls}
-        {props.composerControls ?? (
-          <button
-            type="button"
-            onClick={() => props.onOpenAi()}
-            class="flex h-6 items-center gap-1.5 rounded-md border border-border/60 bg-card px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground animate-in slide-in-from-top-2 duration-200 ease-out"
-            title="Open AI agent"
-            aria-label={props.compact ? "Open AI agent" : undefined}
-          >
-            <Show
-              when={!props.compact}
-              fallback={<Icon icon={BrainIcon} size={13} strokeWidth={1.8} />}
-            >
-              <span>Open AI agent</span>
-              <Show when={props.aiShortcut}>
-                <Kbd class="h-4 min-w-4 px-1">{props.aiShortcut}</Kbd>
-              </Show>
-            </Show>
-          </button>
-        )}
       </div>
     </footer>
   );

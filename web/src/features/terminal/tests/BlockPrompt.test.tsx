@@ -94,7 +94,7 @@ vi.mock("@codemirror/view", () => ({
 }));
 vi.mock("@/features/terminal/block/lib/shellEditorCore", () => ({
   createShellEditor: mocks.createEditor,
-  shellPlaceholder: (shortcut: string) => `Hint ${shortcut}`,
+  shellPlaceholder: "Run a command",
 }));
 vi.mock("@/features/terminal/ghostty/ghosttyBlockSessions", () => ({
   ensureGhosttyBlocks: (id: number) => mocks.states.get(id),
@@ -144,7 +144,7 @@ it("retargets drafts and editor hooks through prompt, running, hidden and plain 
   const [leaf, setLeaf] = createSignal(7);
   const [focused, setFocused] = createSignal(false);
   render(() => (
-    <BlockPrompt leafId={leaf()} focused={focused()} shortcut="Ctrl U" />
+    <BlockPrompt leafId={leaf()} focused={focused()} />
   ));
   flush();
 
@@ -197,7 +197,7 @@ it("keeps delayed clipboard text in the original editable prompt", () => {
   const leaf = mocks.leaf("prompt", "");
   mocks.states.set(3, leaf);
   settings();
-  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  render(() => <BlockPrompt leafId={3} focused />);
   flush();
   const { view, options } = lastEditor();
   const paste = (deferred: boolean) => {
@@ -249,7 +249,7 @@ it("captures the prompt selection when the terminal input receives a paste", () 
   const leaf = mocks.leaf("prompt", "git status");
   mocks.states.set(3, leaf);
   settings();
-  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  render(() => <BlockPrompt leafId={3} focused />);
   flush();
   const { view, options, focus } = lastEditor();
   focus.mockClear();
@@ -280,8 +280,7 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   mocks.states.set(3, leaf);
   mocks.commands.historyCommands.mockResolvedValueOnce(["git", "rg"]);
   const { setFont, setThemeRevision } = settings();
-  const [shortcut, setShortcut] = createSignal("Ctrl U");
-  render(() => <BlockPrompt leafId={3} focused shortcut={shortcut()} />);
+  render(() => <BlockPrompt leafId={3} focused />);
   flush();
 
   const handle = lastEditor();
@@ -325,10 +324,8 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   );
 
   setFont({ family: "Menlo", size: 17, weight: "500" });
-  setShortcut("Alt S");
   flush();
   expect(handle.retheme).toHaveBeenLastCalledWith("Menlo", 17, "500");
-  expect(handle.setPlaceholder).toHaveBeenLastCalledWith("Hint Alt S");
   const earlier = handle.retheme.mock.calls.length;
   setThemeRevision(1);
   flush();
@@ -341,7 +338,7 @@ it.each(["copy", "cut"])(
   (type) => {
     mocks.states.set(3, mocks.leaf("prompt", "git status"));
     settings();
-    render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+    render(() => <BlockPrompt leafId={3} focused />);
     flush();
     const handle = lastEditor();
     const setData = vi.fn();
@@ -381,7 +378,7 @@ it.each(["copy", "cut"])(
   (type) => {
     mocks.states.set(3, mocks.leaf("prompt", "git status"));
     settings();
-    render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+    render(() => <BlockPrompt leafId={3} focused />);
     flush();
     const handle = lastEditor();
     const target = handle.options.parent;
@@ -422,7 +419,7 @@ it.each(["copy", "cut"])(
 it("does not enqueue the viewport preview after a full native copy", () => {
   mocks.states.set(3, mocks.leaf("prompt", "git status"));
   settings();
-  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  render(() => <BlockPrompt leafId={3} focused />);
   flush();
   mocks.copyNativeSelection.mockReturnValueOnce(true);
   mocks.pendingCopy.mockReturnValue(true);
@@ -446,7 +443,7 @@ it("handles Ctrl+Shift+C before the editor can treat it as Ctrl+C", () => {
   const leaf = mocks.leaf("prompt", "git status");
   mocks.states.set(3, leaf);
   settings();
-  render(() => <BlockPrompt leafId={3} focused shortcut="Ctrl U" />);
+  render(() => <BlockPrompt leafId={3} focused />);
   flush();
   const { options, view } = lastEditor();
   const chord = (key = "c", shiftKey = true) =>

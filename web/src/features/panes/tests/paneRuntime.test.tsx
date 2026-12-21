@@ -119,7 +119,6 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
   const terminalQuery = vi.fn();
   const clear = vi.fn();
   const cd = vi.fn();
-  const toggleInput = vi.fn();
   const blocks = vi.fn();
   const registry: PaneContentRegistry = {
     terminal(props) {
@@ -134,7 +133,6 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
           },
           clear: () => clear(id),
           cd: (path) => cd(id, path),
-          toggleInput: () => toggleInput(id),
           navigateBlocks: (direction) => blocks(id, direction),
         });
       });
@@ -174,8 +172,7 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
   expect(clear).toHaveBeenCalledExactlyOnceWith(3);
   expect(shortcut(window, "ArrowUp")).toBe(true);
   expect(blocks).toHaveBeenCalledExactlyOnceWith(3, -1);
-  expect(shortcut(window, "u")).toBe(true);
-  expect(toggleInput).toHaveBeenCalledExactlyOnceWith(3);
+  expect(shortcut(window, "u")).toBe(false);
   expect(shortcut(window, "z")).toBe(false);
   expect(shortcut(window, "f")).toBe(true);
   expect(state.headerSearchFocus).toHaveBeenCalledOnce();

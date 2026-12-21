@@ -122,12 +122,9 @@ it("remote /app/ remove space server rejection shows toast", async () => {
   );
 });
 
-it("remote /app/ toggles AI panel", async () => {
+it("keeps the built-in assistant out of the remote workspace", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
-  expect(view.queryByLabelText("Close AI panel")).toBeNull();
-  const btn = view.getByTitle("Open AI agent");
-  fireEvent.click(btn);
-  await vi.waitFor(() => expect(view.getByLabelText("Close AI panel")).toBeTruthy());
+  expect(view.queryByTitle("Open AI agent")).toBeNull();
   view.unmount();
 });

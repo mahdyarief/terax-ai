@@ -1,5 +1,1 @@
-export {
-  activeTerminalCwd,
-  type InputMode,
-  WorkspaceInputBar,
-} from "./WorkspaceInputBar";
+export { activeTerminalCwd, WorkspaceInputBar } from "./WorkspaceInputBar";

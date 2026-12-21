@@ -42,8 +42,6 @@ export function createTerminalFeature(options: {
   environment: Accessor<WorkspaceEnv | undefined>;
   close(target: CloseTarget): void;
   beginEditorNavigation: BeginEditorNavigation;
-  attach?(text: string): void;
-  toggleAssistant(): void;
   /** Frozen dev-server sink (space/pane/instance enriched here). */
   onDevServer?(event: {
     spaceId: string;
@@ -120,9 +118,6 @@ export function createTerminalFeature(options: {
         clear: () => {
           clearGhosttySession(leafId);
         },
-        get toggleInput() {
-          return props.tab.blocks ? options.toggleAssistant : undefined;
-        },
         get navigateBlocks() {
           return props.tab.blocks
             ? (direction: -1 | 1) => {
@@ -193,7 +188,6 @@ export function createTerminalFeature(options: {
             .catch(reportError);
         }}
         onExit={() => options.close({ kind: "exitedLeaf", leafId })}
-        onAttachToChat={options.attach}
         beginEditorNavigation={options.beginEditorNavigation}
       />
     );
@@ -206,7 +200,7 @@ export function createTerminalFeature(options: {
     dispose(leaves: readonly number[]) {
       for (const leaf of leaves) disposeGhosttySession(leaf);
     },
-    Prompt(props: { leafId: number; focused: boolean; shortcut: string }) {
+    Prompt(props: { leafId: number; focused: boolean }) {
       return (
         <Loading>
           <BlockPrompt {...props} environment={options.environment()} />

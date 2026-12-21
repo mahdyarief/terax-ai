@@ -3,7 +3,7 @@ import {
   activeTerminalCwd,
   WorkspaceInputBar,
 } from "@/features/input-bar/WorkspaceInputBar";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -27,13 +27,9 @@ it("keeps a block tab footer open and renders live OS, directory, branch and she
       cwd="/Users/dev/project"
       home="/Users/dev"
       branch={branch()}
-      assistantVisible={false}
-      onMode={() => {}}
     />
   ));
-  expect(
-    container.querySelector("[data-ai-input-bar]")?.getAttribute("data-state"),
-  ).toBe("open");
+  expect(container.querySelector("[data-input-bar]")).toBeTruthy();
   expect(getByTitle("macOS").querySelector("svg")).toBeTruthy();
   expect(getByTitle("/Users/dev/project").textContent).toBe("~/project");
   expect(getByTitle("Branch: main")).toBeTruthy();
@@ -44,74 +40,18 @@ it("keeps a block tab footer open and renders live OS, directory, branch and she
   expect(commands.ptyShellName).toHaveBeenCalledOnce();
 });
 
-it("reveals a compact composer, focuses it, and keeps it mounted when closed", async () => {
-  const [assistant, setAssistant] = createSignal(false);
-  const chat = vi.fn((props: { visible: boolean }) => (
-    <textarea aria-label="Prompt" disabled={!props.visible} />
-  ));
-  const { container, getByRole, getByLabelText } = render(() => (
-    <>
-      <button type="button" onClick={() => setAssistant((value) => !value)}>
-        Open AI agent
-      </button>
-      <WorkspaceInputBar
-        native={false}
-        block={false}
-        terminal={false}
-        cwd={null}
-        home={null}
-        assistantVisible={assistant()}
-        onMode={() => {}}
-        registry={{ chat }}
-      />
-    </>
-  ));
-  const trigger = getByRole("button", { name: "Open AI agent" });
-  expect(container.querySelector("[data-ai-input-bar]")).toBeNull();
-  fireEvent.click(trigger);
-  flush();
-  const prompt = getByLabelText("Prompt") as HTMLTextAreaElement;
-  await vi.waitFor(() => expect(document.activeElement).toBe(prompt));
-  fireEvent.input(prompt, { target: { value: "draft" } });
-  fireEvent.click(trigger);
-  flush();
-  const bar = container.querySelector("[data-ai-input-bar]");
-  expect(bar?.getAttribute("data-state")).toBe("closed");
-  expect(bar?.hasAttribute("inert")).toBe(true);
-  expect(prompt.disabled).toBe(true);
-  fireEvent.click(trigger);
-  flush();
-  expect(getByRole("textbox", { name: "Prompt" })).toBe(prompt);
-  expect(prompt.value).toBe("draft");
-  expect(chat).toHaveBeenCalledOnce();
-  expect(commands.ptyShellName).not.toHaveBeenCalled();
-});
-
-it("switches between Shell and AI in a block tab via visible controls", () => {
-  const [assistant, setAssistant] = createSignal(false);
-  const { getByRole, queryByRole } = render(() => (
+it("hides the footer when block is off and skips shell lookup", () => {
+  const { container } = render(() => (
     <WorkspaceInputBar
-      native={false}
-      block
-      terminal
+      native
+      block={false}
+      terminal={false}
       cwd={null}
       home={null}
-      assistantVisible={assistant()}
-      onMode={(mode) => setAssistant(mode === "ai")}
-      registry={{ chat: () => <textarea aria-label="Composer" /> }}
     />
   ));
-  const shell = getByRole("button", { name: "Shell" });
-  const ai = getByRole("button", { name: "AI" });
-  expect(shell.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(ai);
-  flush();
-  expect(ai.getAttribute("aria-pressed")).toBe("true");
-  expect(getByRole("textbox", { name: "Composer" })).toBeTruthy();
-  fireEvent.click(shell);
-  flush();
-  expect(shell.getAttribute("aria-pressed")).toBe("true");
-  expect(queryByRole("textbox", { name: "Composer" })).toBeNull();
+  expect(container.querySelector("[data-input-bar]")).toBeNull();
+  expect(commands.ptyShellName).not.toHaveBeenCalled();
 });
 
 it("resolves cwd from a focused nested leaf and falls back to tab cwd", () => {
@@ -149,24 +89,27 @@ it("resolves cwd from a focused nested leaf and falls back to tab cwd", () => {
   expect(activeTerminalCwd(undefined)).toBeNull();
 });
 
-it("keeps the block shell prompt active when an AI action opens provider settings", () => {
+it("renders the block shell prompt focused with cwd", () => {
   const ui = render(() => (
     <WorkspaceInputBar
       native={false}
       block
       terminal
       leafId={2}
-      prompt={(p) => <input aria-label="Shell prompt" disabled={!p.focused} />}
-      cwd={null}
+      prompt={(p) => (
+        <input
+          aria-label="Shell prompt"
+          data-leaf={p.leafId}
+          disabled={!p.focused}
+        />
+      )}
+      cwd="/repo"
       home={null}
-      assistantVisible
-      providerConfigured={false}
-      onMode={vi.fn()}
     />
   ));
-  expect(
-    (ui.getByRole("textbox", { name: "Shell prompt" }) as HTMLInputElement)
-      .disabled,
-  ).toBe(false);
-  expect(ui.queryByRole("button", { name: "AI" })).toBeNull();
+  const prompt = ui.getByRole("textbox", {
+    name: "Shell prompt",
+  }) as HTMLInputElement;
+  expect(prompt.disabled).toBe(false);
+  expect(prompt.dataset.leaf).toBe("2");
 });

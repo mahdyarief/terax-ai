@@ -140,11 +140,9 @@ it("gates editor, Blocks, pane swapping, sidebar and selection in their existing
   const disabled = (
     id: ShortcutId,
     activeTab: Tab | null = tab,
-    hasSelection = false,
   ) =>
     shellShortcutDisabled(id, event, {
       activeTab,
-      hasSelection: () => hasSelection,
     });
   expect(disabled("editor.save")).toBe(true);
   expect(
@@ -162,6 +160,4 @@ it("gates editor, Blocks, pane swapping, sidebar and selection in their existing
   expect(disabled("blocks.prev", { ...tab, blocks: false })).toBe(true);
   expect(disabled("pane.swapLeft")).toBe(true);
   expect(disabled("sidebar.toggle")).toBe(true);
-  expect(disabled("ai.askSelection")).toBe(true);
-  expect(disabled("ai.askSelection", tab, true)).toBe(false);
 });

@@ -46,7 +46,6 @@ export type TerminalPaneProps = {
     url: string;
     port: number;
   }): void;
-  onAttachToChat?(text: string): void;
   beginEditorNavigation?: BeginEditorNavigation;
 };
 
@@ -188,7 +187,6 @@ export function TerminalPane(props: TerminalPaneProps) {
           <BlockOverlay
             leafId={leafId}
             visible={props.visible}
-            onAttachToChat={props.onAttachToChat}
           />
         </Loading>
       )}

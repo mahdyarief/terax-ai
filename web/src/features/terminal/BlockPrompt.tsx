@@ -45,7 +45,6 @@ const COMMAND_LIMIT = 2000;
 type PromptProps = {
   leafId: number;
   focused: boolean;
-  shortcut: string;
   cwd?: string | null;
   environment?: WorkspaceEnv;
 };
@@ -57,7 +56,6 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     createSignal<ReturnType<typeof createShellEditor>>();
   const { font, themeRevision } = createTerminalVisualSettings(false);
   const prompt = () => props.mode === "prompt";
-  const hint = () => shellPlaceholder(props.shortcut);
   onSettled(() => {
     const leaf = props.leafId;
     const state = ensureGhosttyBlocks(leaf);
@@ -84,7 +82,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       fontFamily: font().family,
       fontSize: font().size,
       fontWeight: font().weight,
-      placeholderText: hint(),
+      placeholderText: shellPlaceholder,
       environment: {
         windows: () => IS_WINDOWS && props.environment?.kind === "local",
         paths(token, cwd) {
@@ -264,10 +262,6 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
       handle?.setEditable(editable);
       if (editable && focused) handle?.focus();
     },
-  );
-  createEffect(
-    () => [editor(), hint()] as const,
-    ([handle, text]) => handle?.setPlaceholder(text),
   );
   createEffect(
     () => [editor(), font(), themeRevision()] as const,

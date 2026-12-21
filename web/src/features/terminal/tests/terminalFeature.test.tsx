@@ -86,7 +86,6 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
       environment: () => ({ kind: "local" }),
       close,
       beginEditorNavigation: vi.fn(),
-      toggleAssistant: vi.fn(),
     });
     return (
       <feature.Terminal
@@ -142,7 +141,6 @@ function renderTerminal() {
       environment: () => ({ kind: "local" }),
       close: vi.fn(),
       beginEditorNavigation: vi.fn(),
-      toggleAssistant: vi.fn(),
     });
     return (
       <feature.Terminal

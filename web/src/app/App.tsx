@@ -1,7 +1,6 @@
 import { CloseDialog, Prompt } from "@/app/CloseDialog";
 import type { ClosePlan } from "@/core/commands";
 import { reportError } from "@/app/close";
-import { providerAvailability } from "@/app/providerAvailability";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
   AfterFirstShow,
@@ -16,7 +15,6 @@ import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
   type AgentEntity_Serialize,
   type AgentsSummary_Serialize,
-  type Attachment,
   type CloseTarget,
   commands,
   type OpenTab_Deserialize,
@@ -35,23 +33,12 @@ import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness } from "@/features/agents";
 import { loadBenchBridge } from "@/features/bench";
-import { loadChatIntegrations, loadChatSurface } from "@/features/chat";
-import {
-  AgentRunBridge,
-  LocalAgentNotificationsBridge,
-} from "@/features/chat/bridges";
-import { AiMiniWindow } from "@/features/chat/AiMiniWindow";
-import { AiStatusBarControls } from "@/features/chat/AiStatusBarControls";
-import { SelectionAskAi } from "@/features/chat/SelectionAskAi";
-import { useSelectionAskAi } from "@/features/chat/useSelectionAskAi";
 import { installControlBridge } from "@/features/control";
-import type { InlineCompletionProvider } from "@/features/editor";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
 import { Header } from "@/features/header";
 import {
   activeTerminalCwd,
-  type InputMode,
   WorkspaceInputBar,
 } from "@/features/input-bar";
 import { LspProvider, loadLspStatusPill } from "@/features/lsp";
@@ -90,7 +77,6 @@ import {
 } from "@/features/ssh/connections";
 import { dyPrefs } from "@/core/dyPrefs";
 import { useNarrowViewport } from "@/core/useNarrowViewport";
-import { usePresence } from "@/lib/usePresence";
 import { isRemoteRuntime } from "@/lib/remoteRuntime";
 import {
   remoteScmSummarySignal,
@@ -118,14 +104,7 @@ const HostBridge = lazy(() => import("@/features/terminal/lib/HostBridge"), {
 const UpdaterNotice = lazy(() =>
   import("@/features/updater").then((m) => ({ default: m.UpdaterNotice })),
 );
-import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
-import { Icon } from "@/ui/Icon";
-import {
-  AlertCircleIcon,
-  Loading03Icon,
-  Message01Icon,
-} from "@hugeicons/core-free-icons";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
@@ -194,7 +173,6 @@ const SshDialogs = lazy(() => import("@/features/ssh/SshDialogs"), {
 
 const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
 const AgentLauncherPopover = lazy(() => import("@/ui/AnchoredPopover"));
-const ChatSurface = lazy(loadChatSurface);
 const WorkspacePalette = lazy(loadWorkspacePalette);
 const BenchBridge = __TERAX_BENCH__ ? lazy(loadBenchBridge) : null;
 
@@ -218,8 +196,6 @@ export function App(props: {
   registry?: PaneContentRegistry;
   terminals?: typeof createTerminalFeature;
   tabs?: typeof import("@/web/tabs");
-  completeInline?: InlineCompletionProvider;
-  reviewWrite?: (approvalId: string, approved: boolean) => Promise<void>;
   spaceWindowId?: string | null;
 }) {
   const remote = isRemoteWorkspace();
@@ -525,7 +501,6 @@ export function App(props: {
   function launchAgents(back?: () => void, anchor?: HTMLButtonElement) {
     setDialog({ kind: "agents", back, anchor });
   }
-  const [assistantVisible, setAssistantVisible] = createSignal(false);
   const [deletedCloseResolver, setDeletedCloseResolver] =
     createSignal<((value: boolean) => void) | null>(null);
   const [deletedCloseIds, setDeletedCloseIds] = createSignal<number[]>([]);
@@ -533,19 +508,6 @@ export function App(props: {
   const pendingTabCloseTab = () =>
     panels().find((t) => t.id === pendingTabClose()) ??
     (space()?.tabs ?? []).find((t) => t.id === pendingTabClose());
-  const [mini, setMini] = createSignal(false);
-  const [selection, setSelection] =
-    createSignal<Extract<Attachment, { kind: "selection" }>>();
-  const providers = providerAvailability(
-    native || remote,
-    () => (native ? prefs?.value : remotePrefs?.value),
-    reportError,
-    remote,
-  );
-  const [agentStatus, setAgentStatus] = createSignal<{
-    label: string;
-    error?: boolean;
-  }>();
   // Live-output dev-server URLs (row 188): enriched by the terminal
   // feature, filtered here to the active space, shown by the StatusBar.
   const [devServers, setDevServers] = createSignal<
@@ -573,68 +535,10 @@ export function App(props: {
       .then(setShells)
       .catch(() => setShells([]));
   }
-  const controlsHost = document.createElement("div");
-  controlsHost.className = "flex items-center gap-1";
-  const [awaitingProvider, setAwaitingProvider] = createSignal(false);
-  createEffect(
-    () =>
-      awaitingProvider() && providers.ready()
-        ? providers.configured()
-        : undefined,
-    (configured) => {
-      if (configured === undefined) return;
-      setAwaitingProvider(false);
-      if (!configured) {
-        setAssistantVisible(true);
-        setMini(false);
-        setSelection(undefined);
-        setAttachment(undefined);
-        settings("models");
-      }
-    },
-  );
-  function canOpenAssistant() {
-    if (providers.configured()) return true;
-    if (!providers.ready()) {
-      setAwaitingProvider(true);
-      return true;
-    }
-    setAssistantVisible(true);
-    settings("models");
-    return false;
-  }
-  const openAssistant = () => {
-    if (canOpenAssistant()) setAssistantVisible(true);
-  };
-  const openConversation = () => setMini(true);
-  const toggleMini = () => {
-    if (mini()) setMini(false);
-    else if (canOpenAssistant()) openConversation();
-  };
-  function privateTerminal() {
-    const tab = active();
-    return tab?.kind === "terminal" && tab.private;
-  }
-
-  const toggleAssistant = () => {
-    if (assistantVisible() && providers.configured())
-      setAssistantVisible(false);
-    else openAssistant();
-  };
-  const setInputMode = (mode: InputMode) => {
-    if (mode === "ai") openAssistant();
-    else setAssistantVisible(false);
-  };
   const [visible, setVisible] = createSignal<{
     tab: number;
     leaves: readonly number[];
   }>();
-  const [attachment, setAttachment] = createSignal<string>();
-  function attachFile(path: string) {
-    if (privateTerminal() || !canOpenAssistant()) return;
-    setAttachment(path);
-    setAssistantVisible(true);
-  }
   let explorer: FileExplorerHandle | undefined;
   let pendingSearch = false;
   let explorerSearch: (() => void) | undefined;
@@ -694,7 +598,7 @@ export function App(props: {
     },
     collapsed: sidebar.collapsed,
     decorations: () => prefs?.value?.explorerGitDecorations ?? true,
-    showBranch: () => !!cwd() && (blockTab() || assistantVisible()),
+    showBranch: () => !!cwd() && blockTab(),
   });
   const repo = repository.summary;
   // Opened once per space in /app/, even while the panel is hidden (§7.3).
@@ -752,49 +656,6 @@ export function App(props: {
     const id = meta()?.id;
     if (id) act({ kind: "openTab", spaceId: id, tab, activate: true });
   }
-  function openAiDiffTab(input: {
-    path: string;
-    originalContent: string;
-    proposedContent: string;
-    approvalId: string;
-    isNewFile: boolean;
-  }): number | null {
-    const spaceId = meta()?.id;
-    if (!spaceId) return null;
-    void commands
-      .workspaceCommand({
-        kind: "openTab",
-        spaceId,
-        tab: {
-          kind: "aiDiff",
-          path: input.path,
-          originalContent: input.originalContent,
-          proposedContent: input.proposedContent,
-          approvalId: input.approvalId,
-          isNewFile: input.isNewFile,
-        },
-        activate: true,
-      })
-      .catch(reportError);
-    return null;
-  }
-  function closeAiDiffTab(approvalId: string) {
-    const tab = space()?.tabs.find(
-      (entry) =>
-        entry.kind === "ai-diff" &&
-        (entry as { approvalId?: string }).approvalId === approvalId,
-    );
-    if (tab) requestClose({ kind: "tab", tabId: tab.id });
-    else
-      void commands
-        .workspaceCommand({
-          kind: "setAiDiffStatus",
-          approvalId,
-          status: "approved",
-        })
-        .catch(reportError);
-  }
-
   createEffect(() => undefined, () => {
     setPreviewNavigator({
       openUrl: (url) => {
@@ -933,12 +794,11 @@ export function App(props: {
     activeTab: active,
     root,
     agents: () => entities?.value,
-    assistantVisible: () => assistantVisible() || mini(),
+    assistantVisible: () => false,
     visiblePaneIds: () =>
       visible()?.tab === active()?.id ? visible()?.leaves : undefined,
     activateAgent: (notification) => {
-      if (notification.source === "local") openConversation();
-      else if (notification.tabId != null)
+      if (notification.tabId != null)
         activateAgent(notification.tabId, notification.leafId);
     },
   });
@@ -1073,12 +933,6 @@ export function App(props: {
     onDevServer,
     close: close.request,
     beginEditorNavigation: paneRuntime.beginEditorNavigation,
-    toggleAssistant,
-    attach: (text) => {
-      if (privateTerminal() || !canOpenAssistant()) return;
-      setSelection({ kind: "selection", source: "terminal", text });
-      setAssistantVisible(true);
-    },
   });
   if (native && terminalFeature) {
     let previous = new Set<number>();
@@ -1092,12 +946,6 @@ export function App(props: {
       },
     );
   }
-  const review = async () => {
-    const { nativeAiIntegrations } = await loadChatIntegrations();
-    return nativeAiIntegrations.reviewedWrites(
-      (id) => workspace()?.spaces.find((space) => space.id === id)?.env,
-    );
-  };
   const editorViews = editorRegistry({
     spaceFor: (tabId) => {
       const id = editorSpaces().get(tabId);
@@ -1105,38 +953,6 @@ export function App(props: {
     },
     open: openEditor,
     close: (tabId) => void close.request({ kind: "tab", tabId }),
-    review:
-      (props.reviewWrite
-        ? async (ticket: { approvalId: string }, approved: boolean) =>
-            props.reviewWrite!(ticket.approvalId, approved)
-        : undefined) ??
-      (async (ticket, approved) => {
-        if (typeof ticket === "object" && ticket !== null) {
-          const space = workspace()?.spaces.find(
-            (s) => s.id === ticket.spaceId,
-          );
-          const env = space?.env ?? environment() ?? null;
-          await commands.agentReviewDecide(
-            // Wire `base` is opaque serde Value on the Rust side.
-            { ...ticket, base: ticket.base as never },
-            approved,
-            // The generated wrapper takes the Deserialize env shape.
-            (env ?? { kind: "local" }) as never,
-          );
-          return;
-        }
-        await (await review()).decide(ticket as never, approved);
-      }),
-    completeInline: props.completeInline,
-    nativeCompletion: native
-      ? async (request, signal, workspace) => {
-          const { nativeAiIntegrations } = await loadChatIntegrations();
-          return nativeAiIntegrations.inlineCompletion(workspace)(
-            request,
-            signal,
-          );
-        }
-      : undefined,
   });
   const switcher = createTabSwitcher(space, (tabId) =>
     remote && remoteTabs
@@ -1193,23 +1009,6 @@ export function App(props: {
     }
     void commands.openSettingsWindow(section).catch(reportError);
   };
-  function askFromSelection() {
-    if (privateTerminal() || !canOpenAssistant()) return;
-    const text = activeSelection();
-    if (!text?.trim()) return;
-    setSelection({
-      kind: "selection",
-      source: active()?.kind === "terminal" ? "terminal" : "editor",
-      text,
-    });
-    setAssistantVisible(true);
-  }
-  const { askPopup, setAskPopup, onAskFromSelection } = useSelectionAskAi({
-    captureActiveSelection: activeSelection,
-    askFromSelection,
-  });
-  const askPresence = usePresence(() => Boolean(askPopup()), 120);
-  const miniPresence = usePresence(() => mini(), 200);
   function cycleSpace(delta: number) {
     if (props.spaceWindowId) return;
     if (!remote) return act({ kind: "cycleSpace", step: delta > 0 ? "next" : "previous" });
@@ -1283,9 +1082,6 @@ export function App(props: {
     "commandPalette.open": () => setPalette("commands"),
     "commandPalette.files": () => setPalette("files"),
     "commandPalette.content": () => setPalette("content"),
-    "ai.toggle": toggleAssistant,
-    "ai.toggleMini": toggleMini,
-    "ai.askSelection": onAskFromSelection,
     "agent.focusAttention": () => {
       const id = summary?.value?.nextWaiting;
       const agent = id != null ? entities?.value?.[id] : undefined;
@@ -1308,8 +1104,6 @@ export function App(props: {
         terminal?.writeShellKey &&
         (() =>
           terminal.writeShellKey?.(SHELL_KEYS["terminal.historyNext"].data)),
-      "terminal.toggleInput":
-        terminal?.toggleInput ?? (blockTab() ? toggleAssistant : undefined),
       "blocks.prev":
         terminal?.navigateBlocks && (() => terminal.navigateBlocks?.(-1)),
       "blocks.next":
@@ -1321,7 +1115,6 @@ export function App(props: {
         (() => {
           void runPaneAction(() => editor.save?.());
         }),
-      "editor.aiComplete": editor?.aiComplete && (() => editor.aiComplete?.()),
       "editor.codeComplete":
         editor?.codeComplete && (() => editor.codeComplete?.()),
     };
@@ -1330,13 +1123,6 @@ export function App(props: {
     ...shellHandlers,
     ...runtimeHandlers(),
   }));
-  function activeSelection() {
-    return (
-      paneRuntime.terminal()?.selection?.() ??
-      paneRuntime.editor()?.selection?.()
-    );
-  }
-  const hasSelection = () => !!activeSelection()?.trim();
   const overrides = () => prefs?.value?.shortcuts;
   const shortcut = (id: keyof ShortcutHandlers) =>
     shortcutLabel(id, overrides());
@@ -1346,7 +1132,7 @@ export function App(props: {
     isDisabled: (id, e) =>
       !!close.pending() ||
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
-      shellShortcutDisabled(id, e, { activeTab: active(), hasSelection }),
+      shellShortcutDisabled(id, e, { activeTab: active() }),
   });
   async function openGitHistory(path = repository.graphPath() ?? root()) {
     const spaceId = meta()?.id,
@@ -1542,7 +1328,6 @@ export function App(props: {
                   onPathsDeleted={closeDeleted}
                   canReplacePath={canReplace}
                   pathDropTarget={p.pathDrop}
-                  onAttachToAgent={attachFile}
                   transfer={transferBridge}
                   register={(handle) => {
                     explorer = handle;
@@ -1595,13 +1380,6 @@ export function App(props: {
             onOpenFile={openFile}
             onOpenDiff={open}
             onOpenHistory={() => openGitHistory().catch(reportError)}
-            generateCommitMessage={async (repoRoot, workspace) => {
-              const { nativeAiIntegrations } = await loadChatIntegrations();
-              return nativeAiIntegrations.generateCommitMessage(
-                repoRoot,
-                workspace ?? undefined,
-              );
-            }}
           />
         </Loading>
       </AfterFirstShow>
@@ -1633,43 +1411,6 @@ export function App(props: {
         ? terminalFeature?.Terminal
         : undefined;
     },
-    chat: (pane) => (
-      <Loading>
-        <ChatSurface
-          visible={pane.visible}
-          mini={mini()}
-          expand={openAssistant}
-          onOpenConversation={() => setMini(true)}
-          settings={(native ? prefs?.value : remotePrefs?.value)}
-          cwd={privateTerminal() ? null : cwd()}
-          workspaceRoot={meta()?.root}
-          activeFile={filePath(active())}
-          terminalPrivate={privateTerminal()}
-          workspace={environment()}
-          selection={selection()}
-          onSelectionConsumed={() => setSelection(undefined)}
-          onRunInTerminal={
-            !privateTerminal()
-              ? paneRuntime.terminal()?.insertCommand
-              : undefined
-          }
-          controlsHost={assistantVisible() && !zen() ? controlsHost : undefined}
-          providerAvailable={providers.available}
-          onApprovalPending={openConversation}
-          onAgentStatus={setAgentStatus}
-          attachmentPath={pane.attachment}
-          onAttachmentConsumed={pane.consumeAttachment}
-          onReviewEdit={async (sessionId, edit) => {
-            const id = meta()?.id;
-            if (!id) throw new Error("The review workspace is unavailable");
-            await (await review()).open(id, sessionId, edit);
-            setMini(false);
-          }}
-          onClose={() => setMini(false)}
-          onOpenSettings={(section = "models") => settings(section)}
-        />
-      </Loading>
-    ),
     ...props.registry,
   };
   const renderSidebarView = (view: SidebarView) => view === "diagrams" ? (
@@ -1841,16 +1582,6 @@ export function App(props: {
             remote ? RemoteBlockPrompt : terminalFeature?.Prompt
           }
           leafId={activeTerminal()?.activeLeafId}
-          shortcut={shortcut("terminal.toggleInput")}
-          attachment={attachment()}
-          consumeAttachment={() => setAttachment(undefined)}
-          conversationVisible={mini()}
-          assistantVisible={assistantVisible()}
-          providerConfigured={providers.configured()}
-          providersLoading={!providers.ready()}
-          onConnect={() => settings("models")}
-          onMode={setInputMode}
-          registry={registry}
         />
       </div>
     </div>
@@ -1871,7 +1602,7 @@ export function App(props: {
           onOpenCommandPalette={() => setPalette("commands")}
           onOpenSettings={() => settings()}
           onActivateAgent={activateAgent}
-          onActivateLocalAgent={openConversation}
+          onActivateLocalAgent={() => {}}
           webDecisions={remote ? decisions?.value ?? [] : undefined}
           agents={summary?.value}
           agentEntities={Object.values(entities?.value ?? {})}
@@ -2080,56 +1811,6 @@ export function App(props: {
               )}
             </Show>
           }
-          agentControls={
-            <Show when={agentStatus()}>
-              {(status) => (
-                <button
-                  type="button"
-                  title="Open AI log"
-                  onClick={openConversation}
-                  class={[
-                    "flex h-6 items-center gap-1.5 rounded-md border px-1.5 text-[11px]",
-                    status().error
-                      ? "border-destructive/40 text-destructive"
-                      : "border-border/60 text-muted-foreground",
-                  ]}
-                >
-                  <Icon
-                    icon={status().error ? AlertCircleIcon : Loading03Icon}
-                    size={12}
-                    class={status().error ? "" : "animate-spin"}
-                  />
-                  <span class="max-w-[180px] truncate">{status().label}</span>
-                </button>
-              )}
-            </Show>
-          }
-          composerControls={
-            assistantVisible() && providers.configured() ? (
-              <div class="flex items-center gap-1">
-                {controlsHost}
-                <AiStatusBarControls
-                  onClosePanel={() => setAssistantVisible(false)}
-                  onToggleMini={toggleMini}
-                  miniOpen={mini()}
-                  toggleHint={shortcut("ai.toggle")}
-                />
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  title={
-                    mini() ? "Close AI chat window" : "Open AI chat window"
-                  }
-                  aria-label={
-                    mini() ? "Close AI chat window" : "Open AI chat window"
-                  }
-                  onClick={toggleMini}
-                >
-                  <Icon icon={Message01Icon} size={13} />
-                </Button>
-              </div>
-            ) : undefined
-          }
           scmSummary={
             !dyPrefs().statusBarGitBranch
               ? null
@@ -2141,8 +1822,6 @@ export function App(props: {
           devServers={meta()?.id ? (devServers().get(meta()!.id) ?? []) : []}
           onOpenDevUrl={(url) => open({ kind: "preview", url })}
           onError={reportError}
-          onOpenAi={openAssistant}
-          aiShortcut={shortcut("ai.toggle").split(" ").join(KEY_SEP)}
         />
       </Show>
       {native && (
@@ -2172,62 +1851,10 @@ export function App(props: {
           <BrowserFolderPicker />
         </Loading>
       </Show>
-      <AgentRunBridge
-        openAiDiffTab={openAiDiffTab}
-        closeAiDiffTab={closeAiDiffTab}
-      />
-      <LocalAgentNotificationsBridge onActivate={openConversation} />
       <Show when={!remote}>
         <Loading>
           <HostBridge />
         </Loading>
-      </Show>
-      <Show when={askPresence.mounted()}>
-        <SelectionAskAi
-          state={askPresence.state()}
-          x={askPopup()?.x ?? 0}
-          y={askPopup()?.y ?? 0}
-          onAsk={onAskFromSelection}
-          onDismiss={() => setAskPopup(null)}
-          shortcut={shortcut("ai.askSelection")}
-        />
-      </Show>
-      <Show when={miniPresence.mounted()}>
-        <AiMiniWindow state={miniPresence.state()}>
-          <ChatSurface
-            visible={true}
-            mini={mini()}
-            expand={openAssistant}
-            onOpenConversation={() => setMini(true)}
-            settings={(native ? prefs?.value : remotePrefs?.value)}
-            cwd={privateTerminal() ? null : cwd()}
-            workspaceRoot={meta()?.root}
-            activeFile={filePath(active())}
-            terminalPrivate={privateTerminal()}
-            workspace={environment()}
-            selection={selection()}
-            onSelectionConsumed={() => setSelection(undefined)}
-            onRunInTerminal={
-              !privateTerminal()
-                ? paneRuntime.terminal()?.insertCommand
-                : undefined
-            }
-            controlsHost={assistantVisible() && !zen() ? controlsHost : undefined}
-            providerAvailable={providers.available}
-            onApprovalPending={openConversation}
-            onAgentStatus={setAgentStatus}
-            attachmentPath={undefined}
-            onAttachmentConsumed={() => {}}
-            onReviewEdit={async (sessionId, edit) => {
-              const id = meta()?.id;
-              if (!id) throw new Error("The review workspace is unavailable");
-              await (await review()).open(id, sessionId, edit);
-              setMini(false);
-            }}
-            onClose={() => setMini(false)}
-            onOpenSettings={(section = "models") => settings(section)}
-          />
-        </AiMiniWindow>
       </Show>
       <Show when={switcher.state()}>
         <Loading>

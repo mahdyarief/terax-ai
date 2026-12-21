@@ -27,13 +27,11 @@ it("loads native subfolders for the active workspace and keeps the path topic au
   const [cwd, setCwd] = createSignal("/home/dev/project");
   const [privateActive, setPrivateActive] = createSignal(true);
   const onCd = vi.fn();
-  const onOpenAi = vi.fn();
   const view = render(() => (
     <StatusBar
       cwd={cwd()}
       home="/home/dev"
       onCd={onCd}
-      onOpenAi={onOpenAi}
       privateActive={privateActive()}
       showHidden
       environment={{ kind: "wsl", distro: "Debian" }}
@@ -70,8 +68,7 @@ it("loads native subfolders for the active workspace and keeps the path topic au
   setPrivateActive(false);
   flush();
   expect(view.getByRole("button", { name: "src" })).toBeDefined();
-  view.getByRole("button", { name: "Open AI agent" }).click();
-  expect(onOpenAi).toHaveBeenCalledOnce();
+  expect(view.queryByRole("button", { name: "Open AI agent" })).toBeNull();
 });
 
 it("queries WSL distros on demand and routes workspace selection through the supplied action", async () => {
@@ -83,7 +80,6 @@ it("queries WSL distros on demand and routes workspace selection through the sup
       home={null}
       privateActive={false}
       onCd={vi.fn()}
-      onOpenAi={vi.fn()}
       onWorkspaceChange={onWorkspaceChange}
     />
   ));
@@ -107,7 +103,6 @@ it("compact keeps the breadcrumb, dev servers and environment, as the React bar 
       compact
       spaceName="Mobile app"
       onCd={vi.fn()}
-      onOpenAi={vi.fn()}
       devServers={[{ port: 3000, url: "http://localhost:3000", host: null }]}
       environment={{ kind: "wsl", distro: "Debian" }}
       onWorkspaceChange={vi.fn()}

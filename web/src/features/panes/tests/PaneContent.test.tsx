@@ -11,7 +11,7 @@ it("recovers a failed panel in place while preserving its sibling", async () => 
       if (failing) throw new Error("Missing tree");
       return <div>Recovered files</div>;
     },
-    chat: () => <textarea aria-label="Draft" />,
+    "source-control": () => <textarea aria-label="Draft" />,
   };
   const ui = render(() => (
     <>
@@ -20,7 +20,7 @@ it("recovers a failed panel in place while preserving its sibling", async () => 
         registry={registry}
       />
       <PaneContent
-        content={{ kind: "chat", visible: true }}
+        content={{ kind: "source-control", visible: true }}
         registry={registry}
       />
     </>
