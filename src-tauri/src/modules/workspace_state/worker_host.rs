@@ -82,6 +82,7 @@ struct Live {
 #[derive(Default)]
 pub(crate) struct Workers {
     registry: Registry,
+    report_seq: u32,
     coordinators: HashMap<String, delegation::Coordinator>,
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
@@ -421,7 +422,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let effective = super::team_store::compose(&team, members)?;
                     let members = &effective;
                     let profiles = resolve(members)?;
-                    let coordinator=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)).map(|c|c.pty);
+                    let coordinator = host.coordinators.get(&req.space_id)
+                        .filter(|c| c.valid(app,&s.model,meta,&team))
+                        .map(|c| c.pty);
                     let digest = fingerprint((
                         coordinator,team.revision,
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
@@ -498,7 +501,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let effective = super::team_store::compose(&team, members)?;
                     let members = &effective;
                     let profiles = resolve(members)?;
-                    let coordinator=host.coordinators.get(&req.space_id).filter(|c|c.valid(app,&s.model,meta,&team)).map(|c|c.pty);
+                    let coordinator = host.coordinators.get(&req.space_id)
+                        .filter(|c| c.valid(app,&s.model,meta,&team))
+                        .map(|c| c.pty);
                     let digest = fingerprint((
                         coordinator,team.revision,
                         batch_digest(root, members, &profiles, &session, req.activation_epoch)?,

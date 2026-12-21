@@ -165,79 +165,188 @@ pub(crate) fn public_agent(
     op: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    app.state::<WorkspaceService>().with_session(|s|{
-        let model=&s.model;
-        let ctx=resolve_control_context(model,Some(pane)).filter(|c|c.source=="caller").ok_or("no_context")?;
-        let (t,meta)=terminal_leaf(model,ctx.tab_id.ok_or("no_context")?,pane).ok_or("no_context")?;
-        let pref=meta.orchestration.unwrap_or_default();
-        let state=app.state::<PtyState>();
-        if !pref.enabled||t.private||!meta.env.is_local()||model.is_remote_preserved(&meta.id)||state.pane_target(pane,Some(pty)).is_none_or(|p|p.owner.as_ref()!=meta.terminal_window()){return Err("no_context".into())}
-        let team=team_store::load(&team_store::path(&s.path,&meta.id,meta.root.as_deref().ok_or("no_context")?)?)?;
-        if !team.mcp{return Err("permission_denied".into())}
-        let registry=app.state::<Mutex<Workers>>();
-        let mut host=registry.lock().map_err(|_|"unavailable")?;
-        let Workers{live,coordinators,..}=&mut *host;
-        let current=|r:&Live| r.space==meta.id&&!r.manual&&!r.hidden&&r.epoch==u64::from(pref.activation_epoch)&&
-            state.pane_target(r.pane,Some(r.pty)).is_some()&&terminal_leaf(model,r.tab,r.pane).is_some_and(|(t,m)|!t.private&&m.id==meta.id);
-        if let Some(run)=live.values_mut().find(|r|r.pty==pty&&r.pane==pane&&current(r)){
-            if run.team_revision!=team.revision||run.complete{return Err("stale_context".into())}
-            return match op{
-                ""=>Ok(json!(["skill_list","skill_read","task_report"])),
-                "skill_list"=>Ok(json!(run.skills)),
-                "skill_read"=>read_skill(&team,&args["id"],&run.skills),
-                "task_report"=>{run.report=Some(args["message"].as_str().ok_or("invalid_params")?.to_string());run.task_revision+=1;Ok(json!({"status":"reported"}))},
-                _=>Err("permission_denied".into()),
+    app.state::<WorkspaceService>()
+        .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args))
+}
+
+fn dispatch_scoped(
+    s: &super::super::Session,
+    app: &AppHandle,
+    pane: u32,
+    pty: u32,
+    op: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let model = &s.model;
+    let ctx = resolve_control_context(model, Some(pane))
+        .filter(|c| c.source == "caller")
+        .ok_or("no_context")?;
+    let (t, meta) =
+        terminal_leaf(model, ctx.tab_id.ok_or("no_context")?, pane).ok_or("no_context")?;
+    let pref = meta.orchestration.unwrap_or_default();
+    let state = app.state::<PtyState>();
+    if !pref.enabled
+        || t.private
+        || !meta.env.is_local()
+        || model.is_remote_preserved(&meta.id)
+        || state
+            .pane_target(pane, Some(pty))
+            .is_none_or(|p| p.owner.as_ref() != meta.terminal_window())
+    {
+        return Err("no_context".into());
+    }
+    let team = team_store::load(&team_store::path(
+        &s.path,
+        &meta.id,
+        meta.root.as_deref().ok_or("no_context")?,
+    )?)?;
+    if !team.mcp {
+        return Err("permission_denied".into());
+    }
+    let registry = app.state::<Mutex<Workers>>();
+    let mut host = registry.lock().map_err(|_| "unavailable")?;
+    let Workers {
+        live,
+        coordinators,
+        report_seq,
+        ..
+    } = &mut *host;
+    let current = |r: &Live| {
+        r.space == meta.id
+            && r.team_revision == team.revision
+            && !r.manual
+            && !r.hidden
+            && r.epoch == u64::from(pref.activation_epoch)
+            && state.pane_target(r.pane, Some(r.pty)).is_some()
+            && terminal_leaf(model, r.tab, r.pane)
+                .is_some_and(|(t, m)| !t.private && m.id == meta.id)
+    };
+    if let Some(run) = live
+        .values_mut()
+        .find(|r| r.pty == pty && r.pane == pane && current(r))
+    {
+        if run.complete {
+            return Err("stale_context".into());
+        }
+        return match op {
+            "" => Ok(json!(["skill_list", "skill_read", "task_report"])),
+            "skill_list" => Ok(json!(run.skills)),
+            "skill_read" => read_skill(&team, &args["id"], &run.skills),
+            "task_report" => {
+                run.report = Some(
+                    args["message"]
+                        .as_str()
+                        .ok_or("invalid_params")?
+                        .to_string(),
+                );
+                // A name can move to another tab after a report. The approval
+                // revision must not match a different worker's report.
+                *report_seq = report_seq.checked_add(1).ok_or("revision_overflow")?;
+                run.task_revision = *report_seq;
+                Ok(json!({"status":"reported"}))
             }
+            _ => Err("permission_denied".into()),
+        };
+    }
+    let c = coordinators
+        .get_mut(&meta.id)
+        .filter(|c| c.pane == pane && c.pty == pty && c.valid(app, model, meta, &team))
+        .ok_or("permission_denied")?;
+    let ids = &team.shared;
+    let mut runs = Vec::new();
+    for (id, run) in live
+        .iter_mut()
+        .filter(|(_, r)| current(r) && r.coordinator == Some(pty))
+    {
+        if let Some(tab) = model
+            .spaces()
+            .iter()
+            .find(|s| s.meta.id == meta.id)
+            .and_then(|s| s.tabs.iter().find(|t| t.id == run.tab))
+        {
+            run.name.clone_from(&tab.title);
         }
-        let c=coordinators.get_mut(&meta.id).filter(|c|c.pane==pane&&c.pty==pty&&c.valid(app,model,meta,&team)).ok_or("permission_denied")?;
-        let ids=&team.shared;
-        let mut runs=Vec::new();
-        for (id,run) in live.iter_mut().filter(|(_,r)|current(r)&&r.coordinator==Some(pty)){
-            if let Some(tab)=model.spaces().iter().find(|s|s.meta.id==meta.id).and_then(|s|s.tabs.iter().find(|t|t.id==run.tab)){run.name.clone_from(&tab.title);}
-            runs.push(json!({"runId":id,"name":run.name,"provider":run.provider,"revision":run.task_revision,"report":run.report,"complete":run.complete}));
-        }
-        match op {
-            ""=>Ok(json!(["agent_list","agent_status","agent_spawn","agent_stop","task_create","agent_assign","role_list","skill_list","skill_read","task_complete"])),
-            "role_list"=>Ok(json!(team.roles.iter().map(|r|json!({"id":r.id,"provider":r.provider})).collect::<Vec<_>>())),
-            "skill_list"=>Ok(json!(ids)),
-            "skill_read"=>read_skill(&team,&args["id"],ids),
-            "agent_list"=>Ok(json!(runs)),
-            "agent_spawn"=>c.propose(args,&team),
-            "agent_status"|"task_complete"|"agent_stop"|"task_create"|"agent_assign"=>{
-                let mut matching=runs.iter().filter(|r|r["name"]==args["name"]);
-                let item=matching.next().ok_or("not_found")?;
-                if matching.next().is_some(){return Err("ambiguous_name".into())}
-                if op=="agent_status"{return Ok(item.clone())}
-                let r=live.get_mut(item["runId"].as_str().ok_or("not_found")?).ok_or("not_found")?;
-                if op=="agent_stop" {
-                    let key=fingerprint((&args["requestId"],pty,c.epoch))?;
-                    let now=clock();
-                    c.stops.retain(|_,v|v.until>now);
-                    if let Some(old)=c.stops.get(&key){
-                        if old.run!=item["runId"]||old.name!=r.name{return Err("request_conflict".into())}
-                    }else{
-                        if c.stops.len()>=16{return Err("queue_full".into())}
-                        c.stops.insert(key.clone(),Stop{run:item["runId"].as_str().ok_or("not_found")?.into(),name:r.name.clone(),revision:r.revision,until:now+60000});
+        runs.push(json!({"runId":id,"name":run.name,"provider":run.provider,"revision":run.task_revision,"report":run.report,"complete":run.complete}));
+    }
+    match op {
+        "" => Ok(json!([
+            "agent_list",
+            "agent_status",
+            "agent_spawn",
+            "agent_stop",
+            "task_create",
+            "agent_assign",
+            "role_list",
+            "skill_list",
+            "skill_read",
+            "task_complete"
+        ])),
+        "role_list" => Ok(json!(team
+            .roles
+            .iter()
+            .map(|r| json!({"id":r.id,"provider":r.provider}))
+            .collect::<Vec<_>>())),
+        "skill_list" => Ok(json!(ids)),
+        "skill_read" => read_skill(&team, &args["id"], ids),
+        "agent_list" => Ok(json!(runs)),
+        "agent_spawn" => c.propose(args, &team),
+        "agent_status" | "task_complete" | "agent_stop" | "task_create" | "agent_assign" => {
+            let mut matching = runs.iter().filter(|r| r["name"] == args["name"]);
+            let item = matching.next().ok_or("not_found")?;
+            if matching.next().is_some() {
+                return Err("ambiguous_name".into());
+            }
+            if op == "agent_status" {
+                return Ok(item.clone());
+            }
+            let r = live
+                .get_mut(item["runId"].as_str().ok_or("not_found")?)
+                .ok_or("not_found")?;
+            if op == "agent_stop" {
+                let key =
+                    fingerprint((&args["requestId"], pty, c.epoch, &item["runId"], r.revision))?;
+                let now = clock();
+                c.stops.retain(|_, v| v.until > now);
+                if let Some(old) = c.stops.get(&key) {
+                    if old.run != item["runId"] || old.name != r.name {
+                        return Err("request_conflict".into());
                     }
-                    return Ok(json!({"status":"pending_confirmation","id":key}))
+                } else {
+                    if c.stops.len() >= 16 {
+                        return Err("queue_full".into());
+                    }
+                    c.stops.insert(
+                        key.clone(),
+                        Stop {
+                            run: item["runId"].as_str().ok_or("not_found")?.into(),
+                            name: r.name.clone(),
+                            revision: r.revision,
+                            until: now + 60000,
+                        },
+                    );
                 }
-                if op=="agent_assign"||op=="task_create"{
-                    let role=r.role.as_ref().ok_or("unsupported")?;
-                    let mut request=args.clone();
-                    request["role"]=json!(role);
-                    request["name"]=json!(format!("{}-next",r.name));
-                    request["operation"]=json!(op);
-                    request["origin"]=item["runId"].clone();
-                    let mut result=c.propose(&request,&team)?;
-                    result["delivery"]=json!("new_run_requires_review");
-                    return Ok(result)
-                }
-                if item["revision"]!=args["revision"]||r.report.is_none()||r.complete{return Err("stale_context".into())}
-                r.complete=true;r.task_revision+=1;Ok(json!({"status":"complete"}))
+                return Ok(json!({"status":"pending_confirmation","id":key}));
             }
-            _=>Err("unsupported".into())
+            if op == "agent_assign" || op == "task_create" {
+                let role = r.role.as_ref().ok_or("unsupported")?;
+                let mut request = args.clone();
+                request["role"] = json!(role);
+                request["name"] = json!(format!("{}-next", r.name));
+                request["operation"] = json!(op);
+                request["origin"] = item["runId"].clone();
+                let mut result = c.propose(&request, &team)?;
+                result["delivery"] = json!("new_run_requires_review");
+                return Ok(result);
+            }
+            if item["revision"] != args["revision"] || r.report.is_none() || r.complete {
+                return Err("stale_context".into());
+            }
+            r.complete = true;
+
+            Ok(json!({"status":"complete"}))
         }
-    })
+        _ => Err("unsupported".into()),
+    }
 }
 
 #[cfg(test)]

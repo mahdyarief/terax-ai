@@ -45,6 +45,8 @@ impl<B: Backend + ?Sized> Backend for &mut B {
 
 impl Backend for Live {
     fn operations(&mut self) -> Result<Vec<String>, Error> {
+        // An MCP process can outlive a takeover or an OFF/ON transition.
+        self.0 = Some(Client::connect()?);
         Ok(self.client()?.operations().to_vec())
     }
 
