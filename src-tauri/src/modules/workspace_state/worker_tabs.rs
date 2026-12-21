@@ -19,7 +19,7 @@ pub(super) fn stage(
         .find(|s| s.meta.id == space_id)
         .ok_or("unknown workspace")?
         .meta;
-    if !meta.env.is_local() {
+    if !meta.env.is_local() || original.is_remote_preserved(space_id) {
         return Err("worker requires a local workspace".into());
     }
     let cwd = meta

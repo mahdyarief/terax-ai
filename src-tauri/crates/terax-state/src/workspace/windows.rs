@@ -104,7 +104,7 @@ impl Workspace {
             CreateSpace { .. } | ReorderSpaces { .. } if label != "main" => {
                 return Err(WorkspaceError::InvalidValue)
             }
-            SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } => {
+            SetOrchestration { .. } | SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } => {
                 for id in self.affected_spaces(&command) {
                     if self.spaces[self.space_index(&id)?].meta.window() != label {
                         return Err(WorkspaceError::InvalidValue);

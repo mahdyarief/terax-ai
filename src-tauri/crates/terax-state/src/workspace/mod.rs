@@ -26,6 +26,14 @@ pub use terax_workspace_core::env::{SshHost, WorkspaceEnv};
 /// space remembers which local window it returns to). Anything else is
 /// preserved opaquely in the retained document instead of being typed.
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Orchestration {
+    pub enabled: bool,
+    pub revision: u32,
+    pub activation_epoch: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceMeta {
@@ -43,6 +51,8 @@ pub struct SpaceMeta {
     pub host_window_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<Orchestration>,
     #[serde(default)]
     pub created_at: f64,
     #[serde(default)]
@@ -213,6 +223,12 @@ pub enum WorkspaceCommand {
     RenameSpace {
         space_id: SpaceId,
         name: String,
+    },
+    SetOrchestration {
+        space_id: SpaceId,
+        enabled: bool,
+        expected_revision: u32,
+        activation_epoch: u32,
     },
     SetSpaceRoot {
         space_id: SpaceId,
@@ -850,6 +866,7 @@ impl Workspace {
                 view: None,
                 host_window_label: None,
                 return_to: None,
+                orchestration: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -1295,7 +1312,7 @@ impl Workspace {
                 };
                 vec![existing.map_or_else(|| space_id.clone(), id_of)]
             }
-            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } | SetSpaceView { space_id, .. } => vec![space_id.clone()],
+            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } | SetSpaceView { space_id, .. } | SetOrchestration { space_id, .. } => vec![space_id.clone()],
             RetargetPath { from, env, .. } => {
                 let from = normalize_path(from);
                 self.spaces.iter().filter(|space| {
@@ -1354,6 +1371,24 @@ impl Workspace {
                 let meta = self.meta_mut(&space_id)?;
                 if meta.name != name {
                     meta.name = name;
+                    meta.updated_at = now;
+                }
+            }
+            SetOrchestration { space_id, enabled, expected_revision, activation_epoch } => {
+                validate_time(now)?;
+                let meta = self.meta_mut(&space_id)?;
+                let current = meta.orchestration;
+                let revision = current.map_or(0, |o| o.revision);
+                let epoch = current.map_or(0, |o| o.activation_epoch);
+                if revision != expected_revision || epoch != activation_epoch {
+                    return Err(WorkspaceError::InvalidValue);
+                }
+                if current.is_some_and(|o| o.enabled) != enabled {
+                    meta.orchestration = Some(Orchestration {
+                        enabled,
+                        revision: revision.checked_add(1).ok_or(WorkspaceError::InvalidValue)?,
+                        activation_epoch: epoch.checked_add(1).ok_or(WorkspaceError::InvalidValue)?,
+                    });
                     meta.updated_at = now;
                 }
             }

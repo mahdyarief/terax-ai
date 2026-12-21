@@ -2055,6 +2055,17 @@ export type OpenViewRequest_Serialize = {
 	colors: TerminalColors | null,
 };
 
+/**
+ *  React stores `returnTo` as a plain window-label string (a remote
+ *  space remembers which local window it returns to). Anything else is
+ *  preserved opaquely in the retained document instead of being typed.
+ */
+export type Orchestration = {
+	enabled: boolean,
+	revision: number,
+	activationEpoch: number,
+};
+
 export type Outcome = {
 	steps: number,
 	hitStepCap: boolean,
@@ -3142,18 +3153,8 @@ export type Snippet = {
 	content: string,
 };
 
-/**
- *  React stores `returnTo` as a plain window-label string (a remote
- *  space remembers which local window it returns to). Anything else is
- *  preserved opaquely in the retained document instead of being typed.
- */
 export type SpaceMeta = SpaceMeta_Serialize | SpaceMeta_Deserialize;
 
-/**
- *  React stores `returnTo` as a plain window-label string (a remote
- *  space remembers which local window it returns to). Anything else is
- *  preserved opaquely in the retained document instead of being typed.
- */
 export type SpaceMeta_Deserialize = {
 	id: string,
 	name: string,
@@ -3163,15 +3164,11 @@ export type SpaceMeta_Deserialize = {
 	view?: string | null,
 	hostWindowLabel?: string | null,
 	returnTo?: string | null,
+	orchestration?: Orchestration | null,
 	createdAt?: number | null,
 	updatedAt?: number | null,
 };
 
-/**
- *  React stores `returnTo` as a plain window-label string (a remote
- *  space remembers which local window it returns to). Anything else is
- *  preserved opaquely in the retained document instead of being typed.
- */
 export type SpaceMeta_Serialize = {
 	id: string,
 	name: string,
@@ -3181,6 +3178,7 @@ export type SpaceMeta_Serialize = {
 	view?: string,
 	hostWindowLabel?: string,
 	returnTo?: string,
+	orchestration?: Orchestration,
 	createdAt: number | null,
 	updatedAt: number | null,
 };
@@ -3668,9 +3666,9 @@ export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "a
 
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
 
-export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
 /**

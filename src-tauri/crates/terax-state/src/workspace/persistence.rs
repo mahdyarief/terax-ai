@@ -273,6 +273,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
                 "view",
                 "hostWindowLabel",
                 "returnTo",
+                "orchestration",
                 "createdAt",
                 "updatedAt",
             ],
@@ -297,7 +298,22 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             },
         };
 
+        // A saved opt-in belongs to one space on one environment. Legacy,
+        // malformed, copied and unrecognized environments fail closed.
+        let orchestration = map.get("orchestration").and_then(|saved| {
+            if workspace.retained.raw_env.contains_key(&id)
+                || saved.get("spaceId")?.as_str()? != id
+                || saved.get("env")? != &serde_json::to_value(&env).ok()?
+            {
+                return None;
+            }
+            let control: super::Orchestration = serde_json::from_value(saved.get("control")?.clone()).ok()?;
+            (control.activation_epoch <= control.revision
+                && (control.activation_epoch % 2 == 1) == control.enabled)
+                .then_some(control)
+        });
         let meta = SpaceMeta {
+            orchestration,
             id: id.clone(),
             name,
             root,
@@ -1021,6 +1037,11 @@ fn space_value(meta: &SpaceMeta, workspace: &Workspace) -> Value {
             serde_json::to_value(&meta.env).unwrap_or(Value::Null),
         );
     }
+    if let Some(control) = &meta.orchestration {
+        map.insert("orchestration".into(), serde_json::json!({
+            "spaceId": meta.id, "env": meta.env, "control": control
+        }));
+    }
     if let Some(color) = meta.color {
         map.insert("color".into(), Value::from(color));
     }
@@ -1197,6 +1218,7 @@ pub fn boot_workspace(
         let id = DEFAULT_SPACE_ID.to_owned();
         let meta = SpaceMeta {
             id: id.clone(),
+            orchestration: None,
             name: "Default".to_owned(),
             root: explicit_launch_dir
                 .clone()
@@ -1373,3 +1395,7 @@ pub fn rollback(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
 #[cfg(test)]
 #[path = "tests/persistence.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/orchestration.rs"]
+mod orchestration_tests;
