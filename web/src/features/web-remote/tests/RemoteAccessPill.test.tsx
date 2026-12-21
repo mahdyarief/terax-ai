@@ -77,7 +77,9 @@ describe("RemoteAccessPill", () => {
       />
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
-    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const pill = view.getByRole("button", { name: "Remote access off" });
+    expect(pill.textContent?.trim()).toBe("Remote");
+    fireEvent.click(pill);
     const toggle = await view.findByRole("switch", { name: "Toggle remote access" });
     fireEvent.change(toggle, { target: { checked: true } });
     await vi.waitFor(() =>

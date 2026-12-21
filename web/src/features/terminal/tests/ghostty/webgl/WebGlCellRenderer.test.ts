@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { GhosttyTerminalModelApi } from "../../../ghostty/GhosttyTerminalModel";
 import { GLYPH_SHADER } from "../../../ghostty/gpu/shaders";
 import type { TerminalGpuTheme } from "../../../ghostty/gpu/terminalVisuals";
 import {
+  WebGlCellRenderer,
   COLOR_FRAGMENT_SHADER,
   COLOR_VERTEX_SHADER,
   GLYPH_FRAGMENT_SHADER,
@@ -147,7 +149,9 @@ describe("WebGL shaders", () => {
   });
 
   it("passes the text colour through unquantised and blends it by glyph coverage", () => {
-    expect(GLYPH_FRAGMENT_SHADER).toMatch(/outColor = vec4\(rgb, alpha \* coverage\);/);
+    expect(GLYPH_FRAGMENT_SHADER).toMatch(
+      /outColor = vec4\(rgb, alpha \* coverage\);/,
+    );
     expect(GLYPH_FRAGMENT_SHADER).toMatch(/vec3 rgb = v_color\.rgb;/);
   });
 
@@ -197,4 +201,59 @@ describe("WebGL shaders", () => {
       /v_intrinsic_color > 0\.5 && v_intrinsic_color < 1\.5/,
     );
   });
+});
+
+it("draws the current viewport on Canvas 2D when WebGL2 is unavailable", () => {
+  const ctx = { fillText: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn() };
+  const canvas = document.createElement("canvas");
+  Object.defineProperty(canvas, "getContext", {
+    value: (kind: string) => (kind === "2d" ? ctx : null),
+  });
+  const create = vi
+    .spyOn(document, "createElement")
+    .mockReturnValueOnce(canvas);
+  try {
+    const renderer = new WebGlCellRenderer();
+    renderer.configure(
+      profile(),
+      () => {},
+      () => {},
+    );
+    renderer.resize(2, 1);
+    const model = {
+      cols: 2,
+      rows: 1,
+      renderCells: () => ({
+        width: () => 1,
+        flags: () => 0,
+        foreground: () => theme.foreground,
+        background: () => theme.background,
+        codepoint: (i: number) => (i ? 32 : 65),
+        graphemeLength: () => 0,
+      }),
+      viewportOriginLine: () => 2,
+      cursor: () => ({ x: 1, y: 0, visible: true }),
+      scrollPosition: () => ({ offset: 0 }),
+    } as unknown as GhosttyTerminalModelApi;
+    expect(
+      renderer.render({
+        model,
+        damage: { kind: "full" },
+        cursorVisible: true,
+        textBlinkVisible: true,
+        selection: null,
+        searchMatchAt: () => 0,
+      }),
+    ).toBe(true);
+    expect(ctx.fillText).toHaveBeenCalledWith("A", 0, 28, 18);
+    expect(ctx.strokeRect).toHaveBeenCalledOnce();
+    expect(canvas.style.width).toBe("18px");
+    renderer.resetModel();
+    renderer.resize(3, 1);
+    expect(canvas.width).toBe(54);
+    renderer.dispose();
+    expect(canvas.width).toBe(1);
+  } finally {
+    create.mockRestore();
+  }
 });

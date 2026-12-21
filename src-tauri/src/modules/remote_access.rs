@@ -2822,6 +2822,11 @@ mod tests {
     use super::*;
     use std::future::Future;
 
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as create_test_dir_link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as create_test_dir_link;
+
     #[test]
     fn only_the_granted_app_document_can_move_a_space_to_itself_or_main() {
         let scope = AccessScope {
@@ -3516,7 +3521,7 @@ mod tests {
 
         // symlink escaping the granted root rejected
         let link_out = space_root.join("link_out");
-        let _ = std::os::unix::fs::symlink(&outside, &link_out);
+        create_test_dir_link(&outside, &link_out).unwrap();
         let err = decide_local_folder_access(false, &link_out.to_string_lossy(), &granted).unwrap_err();
         assert_eq!(err.code, "forbidden");
     }
@@ -3537,14 +3542,14 @@ mod tests {
         assert!(verify_local_space_root(&escape.to_string_lossy(), &canon).is_err());
         // symlink inside pointing out -> rejected
         let link_out = root.join("link_out");
-        let _ = std::os::unix::fs::symlink(&outside_dir, &link_out);
+        create_test_dir_link(&outside_dir, &link_out).unwrap();
         assert!(verify_local_space_root(&link_out.to_string_lossy(), &canon).is_err());
         // symlink inside pointing in -> saved as canonical path
         let inner = root.join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         let inner_canon = std::fs::canonicalize(&inner).unwrap();
         let link_in = root.join("link_in");
-        let _ = std::os::unix::fs::symlink(&inner, &link_in);
+        create_test_dir_link(&inner, &link_in).unwrap();
         let res = verify_local_space_root(&link_in.to_string_lossy(), &canon);
         assert!(res.is_ok());
         assert_eq!(res.unwrap(), crate::modules::fs::to_canon(&inner_canon));

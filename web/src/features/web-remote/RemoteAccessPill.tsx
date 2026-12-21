@@ -1,3 +1,5 @@
+import { Icon } from "@/ui/Icon";
+import { Wifi01Icon, WifiOff01Icon } from "@hugeicons/core-free-icons";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "@/core/errorMessage";
 import type {
@@ -185,10 +187,15 @@ export function RemoteAccessPill(props: {
         aria-expanded={open() ? "true" : "false"}
         aria-label={running() ? "Remote access on" : "Remote access off"}
         onClick={togglePopover}
-        class="flex items-center gap-1.5 rounded-full border border-border px-2 py-1 text-[11px] hover:bg-accent"
+        class={`flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+          running()
+            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+            : "text-muted-foreground hover:bg-accent"
+        }`}
       >
-        <span aria-hidden="true" class={running() ? "size-1.5 rounded-full bg-emerald-500" : "size-1.5 rounded-full bg-muted-foreground"} />
-        <span>{running() ? "Remote" : "Remote off"}</span>
+        <Icon icon={running() ? Wifi01Icon : WifiOff01Icon} size={12} strokeWidth={2} />
+        Remote
+        {running() && (info()?.viewers ?? 0) > 0 ? ` · ${info()?.viewers}` : ""}
       </button>
       <Show when={open()}>
         <div role="dialog" aria-label="Remote access" class="absolute right-0 bottom-full z-50 mb-2 max-h-[70vh] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-card p-3 shadow-md">

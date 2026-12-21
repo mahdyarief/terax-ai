@@ -16,6 +16,7 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 // for metadata or canonicalization. A check-then-follow would race renames.
 pub(super) fn open(path: &str, workspace: &WorkspaceEnv) -> Result<File, String> {
     let (path, wsl) = match workspace {
+        WorkspaceEnv::Ssh { .. } => return Err("SSH paths are not local files".into()),
         WorkspaceEnv::Local => (path.replace('/', "\\"), false),
         WorkspaceEnv::Wsl { distro } => {
             validate_wsl_distro_name(distro)?;

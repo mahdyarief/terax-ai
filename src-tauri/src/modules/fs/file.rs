@@ -767,6 +767,7 @@ pub async fn fs_canonicalize(
             return match &workspace {
                 WorkspaceEnv::Wsl { distro } => canonical_wsl_path(&canon, distro),
                 WorkspaceEnv::Local => Ok(canon),
+                WorkspaceEnv::Ssh { .. } => Err("SSH paths are not local files".into()),
             };
         }
         let p = resolve_path(&path, &workspace);

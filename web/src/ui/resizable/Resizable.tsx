@@ -291,19 +291,8 @@ export function ResizablePanelGroup(props: GroupProps) {
       // First normalization uses the group width including separator lines.
       pixels = groupSize;
       sourceMeasured = defaults(declaredLayout);
-      const rawDefaults = [...sourceMeasured];
-      sourceMeasured = normalize(
-        sourceMeasured,
-        ordered.map((panel) => limits(panel, groupSize)),
-      );
-      // Percentage-default panels keep their raw value for the second pass,
-      // matching react-resizable-panels' repeated initial normalization.
-      sourceMeasured = sourceMeasured.map((size, index) => {
-        const defaultSize = ordered[index].props.defaultSize;
-        const isPercentage =
-          typeof defaultSize === "string" && defaultSize.trim().endsWith("%");
-        return isPercentage ? rawDefaults[index] : size;
-      });
+      // Normalize mixed pixel and percentage defaults together once.
+      // Reapplying the original percentages shrinks pixel-sized sidebars.
       sourceMeasured = normalize(
         sourceMeasured,
         ordered.map((panel) => limits(panel, groupSize)),

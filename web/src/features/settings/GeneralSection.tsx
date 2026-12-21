@@ -171,7 +171,7 @@ export function GeneralSection() {
       </SettingGroup>
 
       <SettingGroup title="Zoom">
-        <div class="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
+        <div class="flex flex-col gap-1 rounded-lg border border-border/60 p-3">
           <Slider
             label="UI zoom level"
             min={0.5}
@@ -249,7 +249,7 @@ export function GeneralSection() {
       <SettingGroup title="Terminal">
         <SettingRow
           label="Terminal renderer"
-          description="Automatic and WebGPU draw with WebGPU and fall back to WebGL where the webview has none. WebGL is a compatibility mode: it uses more CPU and holds at most 12 visible panes per window. Applies to new terminals."
+          description="Automatic and WebGPU try WebGPU first, then WebGL. If WebGL2 is unavailable, Terax uses Canvas 2D. Compatibility mode supports up to 12 visible panes per window. Applies to new terminals."
         >
           <PreferenceSelect
             label="Terminal renderer"

@@ -262,6 +262,12 @@ pub fn set_enabled(state: &PtyState, on: bool) -> Result<Status, String> {
     Ok(status())
 }
 
+#[cfg(not(unix))]
+fn listening() -> bool {
+    false
+}
+
+#[cfg(unix)]
 /// Whether the host's socket answers right now, without starting it.
 fn listening() -> bool {
     let Ok(config) = config() else {
@@ -783,6 +789,10 @@ pub fn take_host_decision(broker_id: &str) -> Option<String> {
     host_decisions().as_mut().unwrap().remove(broker_id)
 }
 
+#[cfg(not(unix))]
+pub fn send_host_decision(_host_id: &str, _decision: &terax_control_protocol::hook::HookDecision) {}
+
+#[cfg(unix)]
 pub fn send_host_decision(host_id: &str, decision: &terax_control_protocol::hook::HookDecision) {
     // Remove any broker mapping that pointed at this host id.
     {

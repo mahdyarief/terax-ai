@@ -27,7 +27,6 @@ import {
   Show,
 } from "solid-js";
 import { documentQuery, sendInput, sendResize } from "../api";
-import { createCanvasRenderer } from "./canvasRenderer";
 import { RemoteTerminalFeed } from "./feed";
 import { encodeKeydown, encodePaste } from "./input";
 import {
@@ -290,7 +289,6 @@ export function RemoteTerminal(props: {
   function startFeed(hostEl: HTMLDivElement, ptyId: number): () => void {
     let disposed = false;
     let source: EventSource | null = null;
-    let canvas: ReturnType<typeof createCanvasRenderer> | null = null;
     let renderer: WebGlCellRenderer | null = null;
     let model: AdaptedGhosttyTerminalModel | null = null;
     let m: TerminalFontMetrics | null = null;
@@ -359,7 +357,6 @@ export function RemoteTerminal(props: {
       }
       model?.dispose();
       renderer?.dispose();
-      canvas?.dispose();
     }
 
     function reconnectLater() {
@@ -372,21 +369,18 @@ export function RemoteTerminal(props: {
 
     const paint = () => {
       frame = 0;
-      if (!model || !m || disposed || model.deferPresentation()) return;
-      const damage = model.consumeDamage();
-      if (renderer) {
-        renderer.resize(model.cols, model.rows);
-        renderer.render({
-          model,
-          damage,
-          cursorVisible: true,
-          textBlinkVisible: true,
-          selection: null,
-          searchMatchAt: () => 0,
-        });
-      } else if (canvas) {
-        canvas.paint(model, { metrics: m, theme, scale: m.scale, contrast: NO_TEXT_CONTRAST });
-      }
+      if (!renderer || !model || disposed) return;
+      if (model.deferPresentation()) return;
+      renderer.resize(model.cols, model.rows);
+      renderer.render({
+        model,
+        damage: model.consumeDamage(),
+        cursorVisible: true,
+        textBlinkVisible: true,
+        selection: null,
+        searchMatchAt: () => 0,
+      });
+      if (!m) return;
       const size = gridCssSize(model.cols, model.rows, m);
       setNatural((prev) =>
         prev.width === size.width && prev.height === size.height ? prev : size,
@@ -443,14 +437,9 @@ export function RemoteTerminal(props: {
         }
         const initial = profile();
         if (!initial) return;
-        try {
-          renderer = new WebGlCellRenderer();
-        } catch (error) {
-          if (!(error instanceof Error) || !error.message.includes("WebGL2 is unavailable")) throw error;
-          canvas = createCanvasRenderer(hostEl);
-        }
-        renderer?.configure(initial, schedule, failed);
-        renderer?.attach(hostEl);
+        renderer = new WebGlCellRenderer();
+        renderer.configure(initial, schedule, failed);
+        renderer.attach(hostEl);
         unsubDamage = model.subscribeDamage(schedule);
         if (disposed) return;
         modelRef = model;

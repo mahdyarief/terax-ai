@@ -118,7 +118,13 @@ export class WebGlCellRenderer {
   readonly canvas = document.createElement("canvas");
 
   private readonly backingStore = new CanvasBackingStore(this.canvas);
-  private readonly gl: WebGL2RenderingContext;
+  private readonly context: WebGL2RenderingContext | null;
+  private readonly fallback: CanvasRenderingContext2D | null;
+
+  private get gl(): WebGL2RenderingContext {
+    if (!this.context) throw new Error("WebGL2 is not active");
+    return this.context;
+  }
   private resources: RendererResources | null = null;
   private profile: WebGlRendererProfile | null = null;
   private atlas: WebGlGlyphAtlas | null = null;
@@ -186,11 +192,23 @@ export class WebGlCellRenderer {
       desynchronized: true,
       failIfMajorPerformanceCaveat: false,
       powerPreference: "low-power",
-      preserveDrawingBuffer: false,
+      // WebKitGTK can repaint an idle pane from a cleared back buffer
+      // when compositing is disabled (for example after a split).
+      preserveDrawingBuffer:
+        /Linux/.test(navigator.userAgent) &&
+        /AppleWebKit/.test(navigator.userAgent) &&
+        !/Chrome|Chromium|Android/.test(navigator.userAgent),
       stencil: false,
     });
-    if (!context) throw new Error("WebGL2 is unavailable in this webview");
-    this.gl = context;
+    this.context = context;
+    this.fallback = context
+      ? null
+      : this.canvas.getContext("2d", { alpha: false });
+    if (!context) {
+      if (!this.fallback)
+        throw new Error("WebGL2 is unavailable in this webview and Canvas 2D failed");
+      return;
+    }
     this.resources = this.createResources();
     this.canvas.addEventListener("webglcontextlost", this.handleContextLost);
     this.canvas.addEventListener(
@@ -211,7 +229,7 @@ export class WebGlCellRenderer {
       !this.profile ||
       rendererProfileKey(this.profile) !== rendererProfileKey(profile);
     this.profile = profile;
-    if (fontChanged && !this.contextLost) {
+    if (this.context && fontChanged && !this.contextLost) {
       this.atlas?.dispose();
       this.atlas = new WebGlGlyphAtlas(this.gl, profile.metrics, profile.scale);
       this.forceFullRedraw = true;
@@ -251,6 +269,18 @@ export class WebGlCellRenderer {
     this.rows = rows;
     const width = Math.max(1, cols * this.profile.metrics.deviceCellWidth);
     const height = Math.max(1, rows * this.profile.metrics.deviceCellHeight);
+    if (this.fallback) {
+      const resized =
+        this.canvas.width !== width || this.canvas.height !== height;
+      if (resized) {
+        this.canvas.width = width;
+        this.canvas.height = height;
+        this.backingStoreResizeCount++;
+      }
+      this.canvas.style.width = `${width / this.profile.scale}px`;
+      this.canvas.style.height = `${height / this.profile.scale}px`;
+      return changed || resized;
+    }
     if (width !== this.gridWidth || height !== this.gridHeight) {
       this.gridWidth = width;
       this.gridHeight = height;
@@ -275,6 +305,11 @@ export class WebGlCellRenderer {
 
   render(frame: WebGlRendererFrame): boolean {
     this.assertLive();
+    if (this.fallback && this.profile && this.cols && this.rows) {
+      paintCanvasFrame(this.fallback, frame, this.profile);
+      this.frameCount++;
+      return true;
+    }
     if (
       this.contextLost ||
       !this.resources ||
@@ -327,6 +362,7 @@ export class WebGlCellRenderer {
   }
 
   resetModel(): void {
+    if (this.fallback) return;
     this.uploadedCursorCount = -1;
     this.forceFullRedraw = true;
     resetGlyphGrid(this.glyphAttributes, this.cols, this.rows);
@@ -397,7 +433,7 @@ export class WebGlCellRenderer {
     this.atlas?.dispose();
     this.atlas = null;
     this.deleteResources();
-    this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    this.context?.getExtension("WEBGL_lose_context")?.loseContext();
     this.canvas.width = 1;
     this.canvas.height = 1;
     this.glyphAttributes = new Float32Array(0);
@@ -1635,3 +1671,62 @@ void main() {
     outColor = vec4(rgb, alpha * coverage);
   }
 }`;
+
+function paintCanvasFrame(
+  ctx: CanvasRenderingContext2D,
+  frame: WebGlRendererFrame,
+  profile: WebGlRendererProfile,
+): void {
+  const { model } = frame;
+  const { metrics, scale, theme } = profile;
+  const {
+    deviceCellWidth: w,
+    deviceCellHeight: h,
+    deviceBaseline,
+    font,
+  } = metrics;
+  const cells = model.renderCells();
+  const origin = model.viewportOriginLine();
+  ctx.font = `${font.weight} ${font.size * scale}px ${font.family}`;
+  for (let row = 0; row < model.rows; row++) {
+    for (let col = 0; col < model.cols; col++) {
+      const i = row * model.cols + col;
+      const span = cells.width(i);
+      if (!span) continue;
+      const flags = cells.flags(i);
+      const inverse = flags & CellFlags.INVERSE;
+      const bg = inverse ? cells.foreground(i) : cells.background(i);
+      ctx.fillStyle = `rgb(${bg.join(" ")})`;
+      ctx.fillRect(col * w, row * h, span * w, h);
+      if (
+        frame.selection &&
+        selectionBoundsContain(frame.selection, origin + row, col)
+      ) {
+        ctx.fillStyle = `rgb(${theme.selection.color.join(" ")} / ${theme.selection.alpha})`;
+        ctx.fillRect(col * w, row * h, span * w, h);
+      }
+      const match = frame.searchMatchAt(row, col);
+      if (match) {
+        ctx.fillStyle = match === 2 ? "#ff990099" : "#ffdd0066";
+        ctx.fillRect(col * w, row * h, span * w, h);
+      }
+      const cp = cells.codepoint(i);
+      if (!cp || cp === 32 || flags & CellFlags.INVISIBLE) continue;
+      const fg = inverse ? cells.background(i) : cells.foreground(i);
+      ctx.fillStyle = `rgb(${fg.join(" ")})`;
+      const text = cells.graphemeLength(i)
+        ? model.grapheme(row, col)
+        : String.fromCodePoint(cp);
+      ctx.fillText(text, col * w, row * h + deviceBaseline, span * w);
+    }
+  }
+  const cursor = model.cursor();
+  if (
+    frame.cursorVisible &&
+    cursor.visible &&
+    model.scrollPosition().offset === 0
+  ) {
+    ctx.strokeStyle = `rgb(${theme.cursor.join(" ")})`;
+    ctx.strokeRect(cursor.x * w + 0.5, cursor.y * h + 0.5, w - 1, h - 1);
+  }
+}
