@@ -109,6 +109,28 @@ describe("RemoteAccessPill", () => {
     );
   });
 
+  it("grants one orchestration action only on an assigned Space with the current epoch", async () => {
+    tauriInvoke.mockResolvedValue([device({ grant: { input: true, tabs: true, app: true } })]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => (
+      <RemoteAccessPill bridge={bridge} spaces={[{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }]} />
+    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
+    expect(view.queryByRole("button", { name: /permissions for Phone in Beta/ })).toBeNull();
+    const manage = await view.findByRole("checkbox", { name: "Phone Alpha manage" });
+    expect((manage as HTMLInputElement).checked).toBe(false);
+    tauriInvoke.mockRejectedValueOnce(new Error("stale_epoch"));
+    fireEvent.change(manage, { target: { checked: true } });
+    expect(await view.findByText(/stale_epoch/)).toBeTruthy();
+    expect(tauriInvoke).toHaveBeenCalledWith("remote_device_set_orchestration", {
+      id: "dev-1", spaceId: "a", expectedEpoch: 4,
+      grant: { view: false, manage: true, approve: false, takeover: false, assign: false, stop: false },
+    });
+    expect((view.getByRole("checkbox", { name: "Phone Alpha manage" }) as HTMLInputElement).checked).toBe(false);
+  });
+
   it("assigning a space sends expectedEpoch and the merged space ids", async () => {
     tauriInvoke.mockResolvedValue([device()]);
     const { bridge, invoke } = makeBridge();

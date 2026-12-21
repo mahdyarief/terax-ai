@@ -33,6 +33,25 @@ impl Grant {
     };
 }
 
+/// Orchestration permissions for one device in one admitted Space. Every
+/// permission is off by default; app access alone grants none of them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct OrchestrationGrant {
+    pub view: bool,
+    pub manage: bool,
+    pub approve: bool,
+    pub takeover: bool,
+    pub assign: bool,
+    pub stop: bool,
+}
+
+impl OrchestrationGrant {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
@@ -63,6 +82,7 @@ pub struct DeviceInventoryEntry {
     pub grant: Grant,
     pub grant_epoch: u64,
     pub space_ids: std::collections::BTreeSet<String>,
+    pub orchestration: std::collections::BTreeMap<String, OrchestrationGrant>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -83,6 +103,10 @@ struct Device {
     /// the deleting session alive while access to those spaces disappears.
     #[serde(default)]
     self_removed: std::collections::BTreeSet<String>,
+    /// Orchestration permissions keyed by admitted Space ID. Cleared when the
+    /// app grant turns off or a Space leaves the device scope, never restored.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    orchestration: std::collections::BTreeMap<String, OrchestrationGrant>,
     created_at: u64,
     last_seen: u64,
 }
@@ -201,6 +225,7 @@ impl DeviceStore {
             grant_epoch: 1,
             space_ids,
             self_removed: std::collections::BTreeSet::new(),
+            orchestration: std::collections::BTreeMap::new(),
             created_at: now(),
             last_seen: now(),
         };
@@ -277,6 +302,7 @@ impl DeviceStore {
                 grant: device.grant,
                 grant_epoch: device.grant_epoch,
                 space_ids: device.space_ids.clone(),
+                orchestration: device.orchestration.clone(),
             })
             .collect();
         // Keep the same stable order as `list`: created_at is not carried on
@@ -381,6 +407,7 @@ impl DeviceStore {
         }
         let mut candidate = devices.clone();
         candidate[index].space_ids.remove(space_id);
+        candidate[index].orchestration.remove(space_id);
         candidate[index].self_removed.insert(space_id.to_string());
         self.persist_candidate(&candidate)?;
         *devices = candidate;
@@ -434,8 +461,12 @@ impl DeviceStore {
             .grant_epoch
             .checked_add(1)
             .ok_or_else(|| "epoch_exhausted: grant epoch overflow".to_string())?;
+        let kept_spaces = space_ids.clone();
         let mut candidate = devices.clone();
         candidate[index].space_ids = space_ids;
+        candidate[index]
+            .orchestration
+            .retain(|space, _| kept_spaces.contains(space));
         candidate[index].grant_epoch = next_epoch;
         self.persist_candidate(&candidate)?;
         let assignment = Assignment {
@@ -477,11 +508,95 @@ impl DeviceStore {
         let next_epoch = candidate[index].grant_epoch.saturating_add(1).max(1);
         candidate[index].grant = grant;
         candidate[index].grant_epoch = next_epoch;
+        if !grant.app {
+            candidate[index].orchestration.clear();
+        }
         self.persist_candidate(&candidate)?;
         *devices = candidate;
         drop(devices);
         self.revision.send_modify(|version| *version += 1);
         Ok(true)
+    }
+
+    /// Owner-only CAS write of one Space's orchestration permissions. Refuses
+    /// devices without the app grant, stale epochs and unassigned Spaces. The
+    /// epoch rotates on success so older grants and scopes stop matching.
+    pub fn set_orchestration_grant(
+        &self,
+        id: &str,
+        expected_epoch: u64,
+        space_id: &str,
+        grant: OrchestrationGrant,
+    ) -> Result<(), String> {
+        if id.trim().is_empty() || space_id.trim().is_empty() {
+            return Err("invalid_params: device ID and space ID must not be blank".into());
+        }
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(index) = devices.iter().position(|device| device.id == id) else {
+            return Err(format!("unknown_device: no paired device has id {id}"));
+        };
+        if devices[index].grant_epoch != expected_epoch {
+            return Err(format!(
+                "stale_epoch: expected epoch {expected_epoch}, device is at epoch {}",
+                devices[index].grant_epoch
+            ));
+        }
+        if !devices[index].grant.app {
+            return Err("app_required: orchestration grants need the device app grant".into());
+        }
+        if !devices[index].space_ids.contains(space_id) {
+            return Err(format!(
+                "space_not_assigned: space {space_id} is not assigned to device {id}"
+            ));
+        }
+        let next_epoch = devices[index]
+            .grant_epoch
+            .checked_add(1)
+            .ok_or_else(|| "epoch_exhausted: grant epoch overflow".to_string())?;
+        let mut candidate = devices.clone();
+        candidate[index].grant_epoch = next_epoch;
+        if grant.is_empty() {
+            candidate[index].orchestration.remove(space_id);
+        } else {
+            candidate[index]
+                .orchestration
+                .insert(space_id.to_string(), grant);
+        }
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|revision| *revision += 1);
+        Ok(())
+    }
+
+    /// Reads one Space's orchestration permissions only while the device is
+    /// paired, the app grant is on, the epoch matches and the Space is assigned.
+    pub fn orchestration_grant(
+        &self,
+        id: &str,
+        epoch: u64,
+        space_id: &str,
+    ) -> Option<OrchestrationGrant> {
+        let devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let device = devices
+            .iter()
+            .find(|device| device.id == id && device.grant_epoch == epoch)?;
+        if !device.grant.app || !device.space_ids.contains(space_id) {
+            return None;
+        }
+        Some(
+            device
+                .orchestration
+                .get(space_id)
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 
     /// A revoked device's streams end at once: the revision changes and each
@@ -1368,7 +1483,369 @@ mod owner_tests {
         }
         assert!(obj.keys().all(|k| matches!(
             k.as_str(),
-            "id" | "name" | "lastSeen" | "grant" | "grantEpoch" | "spaceIds"
+            "id"
+                | "name"
+                | "lastSeen"
+                | "grant"
+                | "grantEpoch"
+                | "spaceIds"
+                | "orchestration"
         )));
+    }
+
+    fn granted_with_space(store: &DeviceStore, space: &str) -> (String, u64) {
+        let (info, _token) = store.add_with_grant("phone", Grant::ALL);
+        let spaces = std::collections::BTreeSet::from([space.to_string()]);
+        let assigned = store
+            .assign_checked(&info.id, 1, spaces)
+            .expect("assign space");
+        (info.id, assigned.grant_epoch)
+    }
+
+    #[test]
+    fn old_device_files_have_no_orchestration_grants() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let old_json = r#"{
+            "version": 1,
+            "devices": [{
+                "id": "dev1",
+                "name": "old-phone",
+                "tokenSha256": "deadbeef",
+                "grant": { "input": true, "tabs": true, "app": true },
+                "grantEpoch": 4,
+                "spaceIds": ["sp-a"],
+                "createdAt": 1,
+                "lastSeen": 2
+            }]
+        }"#;
+        fs::write(&path, old_json).unwrap();
+        let store = DeviceStore::load(Some(path.clone()));
+        let entry = store.inventory().into_iter().next().unwrap();
+        assert!(entry.orchestration.is_empty());
+        assert_eq!(
+            store.orchestration_grant("dev1", 4, "sp-a"),
+            Some(OrchestrationGrant::default())
+        );
+        assert!(store.set_space_ids(
+            "dev1",
+            std::collections::BTreeSet::from(["sp-a".to_string(), "sp-b".to_string()])
+        ));
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("orchestration"), "{saved}");
+    }
+
+    #[test]
+    fn legacy_app_grant_alone_grants_no_orchestration() {
+        let store = DeviceStore::memory();
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let grant = store
+            .orchestration_grant(&id, epoch, "sp-a")
+            .expect("eligible device");
+        assert_eq!(grant, OrchestrationGrant::default());
+        assert!(!grant.view && !grant.manage && !grant.approve);
+        assert!(!grant.takeover && !grant.assign && !grant.stop);
+    }
+
+    #[test]
+    fn orchestration_write_requires_app_paired_device_and_assigned_space() {
+        let store = DeviceStore::memory();
+        let (no_app, _token) = store.add_with_grant(
+            "phone",
+            Grant {
+                input: true,
+                tabs: true,
+                app: false,
+            },
+        );
+        let spaces = std::collections::BTreeSet::from(["sp-a".to_string()]);
+        let assigned = store.assign_checked(&no_app.id, 1, spaces).unwrap();
+        let err = store
+            .set_orchestration_grant(
+                &no_app.id,
+                assigned.grant_epoch,
+                "sp-a",
+                OrchestrationGrant::default(),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("app_required:"), "{err}");
+        assert_eq!(
+            store.orchestration_grant(&no_app.id, assigned.grant_epoch, "sp-a"),
+            None
+        );
+
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let err = store
+            .set_orchestration_grant(
+                &id,
+                epoch,
+                "sp-other",
+                OrchestrationGrant {
+                    view: true,
+                    ..OrchestrationGrant::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.starts_with("space_not_assigned:"), "{err}");
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-other"), None);
+        let err = store
+            .set_orchestration_grant("missing", epoch, "sp-a", OrchestrationGrant::default())
+            .unwrap_err();
+        assert!(err.starts_with("unknown_device:"), "{err}");
+    }
+
+    #[test]
+    fn set_orchestration_grant_rotates_epoch_persists_and_notifies() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let revisions = store.subscribe();
+        let grant = OrchestrationGrant {
+            view: true,
+            ..OrchestrationGrant::default()
+        };
+        store
+            .set_orchestration_grant(&id, epoch, "sp-a", grant)
+            .expect("set grant");
+        assert!(revisions.has_changed().unwrap());
+        let next_epoch = epoch + 1;
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
+        assert_eq!(
+            store.orchestration_grant(&id, next_epoch, "sp-a"),
+            Some(grant)
+        );
+        let err = store
+            .set_orchestration_grant(&id, epoch, "sp-a", OrchestrationGrant::default())
+            .unwrap_err();
+        assert!(err.starts_with("stale_epoch:"), "{err}");
+
+        let reloaded = DeviceStore::load(Some(path));
+        assert_eq!(reloaded.orchestration_grant(&id, epoch, "sp-a"), None);
+        assert_eq!(
+            reloaded.orchestration_grant(&id, next_epoch, "sp-a"),
+            Some(grant)
+        );
+        let entry = reloaded.inventory().into_iter().next().unwrap();
+        assert_eq!(entry.orchestration.get("sp-a"), Some(&grant));
+    }
+
+    #[test]
+    fn set_orchestration_grant_persist_failure_leaves_state_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let revisions = store.subscribe();
+        let err = store
+            .set_orchestration_grant(
+                &id,
+                epoch,
+                "sp-a",
+                OrchestrationGrant {
+                    view: true,
+                    ..OrchestrationGrant::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_lowercase().contains("persist"), "{err}");
+        assert!(!revisions.has_changed().unwrap());
+        assert_eq!(
+            store.orchestration_grant(&id, epoch, "sp-a"),
+            Some(OrchestrationGrant::default())
+        );
+    }
+
+    #[test]
+    fn revoking_grants_and_disabling_app_clears_and_never_restores() {
+        let store = DeviceStore::memory();
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let grant = OrchestrationGrant {
+            view: true,
+            assign: true,
+            ..OrchestrationGrant::default()
+        };
+        store
+            .set_orchestration_grant(&id, epoch, "sp-a", grant)
+            .unwrap();
+        let epoch = epoch + 1;
+
+        store
+            .set_orchestration_grant(&id, epoch, "sp-a", OrchestrationGrant::default())
+            .unwrap();
+        let epoch = epoch + 1;
+        assert_eq!(
+            store.orchestration_grant(&id, epoch, "sp-a"),
+            Some(OrchestrationGrant::default())
+        );
+        assert!(store
+            .inventory()
+            .into_iter()
+            .next()
+            .unwrap()
+            .orchestration
+            .is_empty());
+
+        store
+            .set_orchestration_grant(&id, epoch, "sp-a", grant)
+            .unwrap();
+        let disabled = Grant {
+            input: true,
+            tabs: true,
+            app: false,
+        };
+        assert!(store.update_checked(&id, disabled).unwrap());
+        let entry = store.inventory().into_iter().next().unwrap();
+        let epoch = entry.grant_epoch;
+        assert!(entry.orchestration.is_empty());
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
+
+        assert!(store.update_checked(&id, Grant::ALL).unwrap());
+        let entry = store.inventory().into_iter().next().unwrap();
+        let epoch = entry.grant_epoch;
+        assert!(entry.orchestration.is_empty());
+        assert_eq!(
+            store.orchestration_grant(&id, epoch, "sp-a"),
+            Some(OrchestrationGrant::default())
+        );
+
+        assert!(store.revoke(&id));
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
+    }
+
+    #[test]
+    fn orchestration_grants_are_separate_per_permission_space_and_device() {
+        let store = DeviceStore::memory();
+        let (info, _token) = store.add_with_grant("phone", Grant::ALL);
+        let spaces = std::collections::BTreeSet::from([
+            "sp-a".to_string(),
+            "sp-b".to_string(),
+        ]);
+        let assigned = store.assign_checked(&info.id, 1, spaces).unwrap();
+        let epoch = assigned.grant_epoch;
+        let a = OrchestrationGrant {
+            view: true,
+            manage: true,
+            ..OrchestrationGrant::default()
+        };
+        store
+            .set_orchestration_grant(&info.id, epoch, "sp-a", a)
+            .unwrap();
+        let epoch = epoch + 1;
+        let b = OrchestrationGrant {
+            approve: true,
+            takeover: true,
+            assign: true,
+            stop: true,
+            ..OrchestrationGrant::default()
+        };
+        store
+            .set_orchestration_grant(&info.id, epoch, "sp-b", b)
+            .unwrap();
+        let epoch = epoch + 1;
+        assert_eq!(store.orchestration_grant(&info.id, epoch, "sp-a"), Some(a));
+        assert_eq!(store.orchestration_grant(&info.id, epoch, "sp-b"), Some(b));
+
+        let (other, _token2) = store.add_with_grant("tablet", Grant::ALL);
+        let other_assigned = store
+            .assign_checked(
+                &other.id,
+                1,
+                std::collections::BTreeSet::from(["sp-a".to_string()]),
+            )
+            .unwrap();
+        assert_eq!(
+            store.orchestration_grant(&other.id, other_assigned.grant_epoch, "sp-a"),
+            Some(OrchestrationGrant::default())
+        );
+    }
+
+    #[test]
+    fn narrowing_scope_clears_grants_and_adding_back_never_restores() {
+        let store = DeviceStore::memory();
+        let (info, _token) = store.add_with_grant("phone", Grant::ALL);
+        let spaces = std::collections::BTreeSet::from([
+            "sp-a".to_string(),
+            "sp-b".to_string(),
+        ]);
+        let assigned = store.assign_checked(&info.id, 1, spaces).unwrap();
+        let epoch = assigned.grant_epoch;
+        let grant_a = OrchestrationGrant {
+            view: true,
+            manage: true,
+            ..OrchestrationGrant::default()
+        };
+        let grant_b = OrchestrationGrant {
+            approve: true,
+            stop: true,
+            ..OrchestrationGrant::default()
+        };
+        store
+            .set_orchestration_grant(&info.id, epoch, "sp-a", grant_a)
+            .unwrap();
+        let epoch = epoch + 1;
+        store
+            .set_orchestration_grant(&info.id, epoch, "sp-b", grant_b)
+            .unwrap();
+        let epoch = epoch + 1;
+
+        let narrowed = store
+            .assign_checked(
+                &info.id,
+                epoch,
+                std::collections::BTreeSet::from(["sp-a".to_string()]),
+            )
+            .unwrap();
+        let epoch = narrowed.grant_epoch;
+        assert_eq!(
+            store.orchestration_grant(&info.id, epoch, "sp-a"),
+            Some(grant_a)
+        );
+        assert_eq!(store.orchestration_grant(&info.id, epoch, "sp-b"), None);
+        let entry = store.inventory().into_iter().next().unwrap();
+        assert_eq!(entry.orchestration.len(), 1);
+
+        store.add_space(&info.id, "sp-b", epoch).unwrap();
+        assert_eq!(
+            store.orchestration_grant(&info.id, epoch, "sp-b"),
+            Some(OrchestrationGrant::default())
+        );
+
+        store.remove_space(&info.id, "sp-a", epoch).unwrap();
+        assert_eq!(
+            store.orchestration_grant(&info.id, epoch, "sp-a"),
+            None
+        );
+        store.add_space(&info.id, "sp-a", epoch).unwrap();
+        assert_eq!(
+            store.orchestration_grant(&info.id, epoch, "sp-a"),
+            Some(OrchestrationGrant::default())
+        );
+        let entry = store.inventory().into_iter().next().unwrap();
+        assert!(entry.orchestration.is_empty());
+    }
+
+    #[test]
+    fn orchestration_grant_serde_defaults_missing_and_rejects_unknown_fields() {
+        let parsed: OrchestrationGrant =
+            serde_json::from_str(r#"{"view":true,"stop":true}"#).unwrap();
+        assert_eq!(
+            parsed,
+            OrchestrationGrant {
+                view: true,
+                stop: true,
+                ..OrchestrationGrant::default()
+            }
+        );
+        assert!(serde_json::from_str::<OrchestrationGrant>(r#"{"input":true}"#).is_err());
+        let json = serde_json::to_value(OrchestrationGrant {
+            takeover: true,
+            ..OrchestrationGrant::default()
+        })
+        .unwrap();
+        assert_eq!(json["takeover"], true);
+        assert_eq!(json["view"], false);
     }
 }

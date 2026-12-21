@@ -644,6 +644,7 @@ pub fn run() {
         modules::ai_sessions::ai_session_save,
         modules::web_remote::remote_devices_inventory,
         modules::web_remote::remote_device_set_spaces,
+        modules::web_remote::remote_device_set_orchestration,
         modules::workspace::workspace_pick_folder,
         fs::file::fs_read_bytes,
         web_remote::app::audit::remote_audit_log,
@@ -854,7 +855,8 @@ pub fn run() {
             }
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
-                | "pty_write" | "remote_devices_inventory"                 | "remote_device_set_spaces"
+                | "pty_write" | "remote_devices_inventory" | "remote_device_set_spaces"
+                | "remote_device_set_orchestration"
                 | "remote_audit_log"
                 | "remote_report_ports"
                 | "remote_relay_push"

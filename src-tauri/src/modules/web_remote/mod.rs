@@ -510,6 +510,18 @@ pub fn remote_devices_inventory(
     state.devices().inventory()
 }
 
+/// Only the desktop owner can grant orchestration actions for an assigned Space.
+#[tauri::command]
+pub fn remote_device_set_orchestration(
+    state: tauri::State<'_, WebRemoteState>,
+    id: String,
+    expected_epoch: u64,
+    space_id: String,
+    grant: devices::OrchestrationGrant,
+) -> Result<(), String> {
+    state.devices().set_orchestration_grant(&id, expected_epoch, &space_id, grant)
+}
+
 /// Owner-only CAS replacement of a device's spaces. Bumps epoch (kills older
 /// scopes). Native-only, raw handler, no specta.
 #[tauri::command]

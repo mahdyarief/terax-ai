@@ -963,6 +963,7 @@ mod tests {
             "remote_device_revoke",
             "remote_devices_inventory",
             "remote_device_set_spaces",
+            "remote_device_set_orchestration",
             "remote_report_ports",
             "remote_relay_push",
             "secrets_get",

@@ -9,6 +9,8 @@ import type {
 } from "@/core/bindings";
 import {
   remoteDeviceSetSpaces,
+  orchestrationActions,
+  setOrchestrationGrant,
   remoteDevicesInventory,
   type DeviceInventoryEntry,
 } from "./nativeAdmin";
@@ -50,6 +52,8 @@ export function RemoteAccessPill(props: {
   const [pairing, setPairing] = createSignal<{ info: PairingInfo; at: number } | null>(null);
   const [devices, setDevices] = createSignal<DeviceInventoryEntry[]>([]);
   const [deviceError, setDeviceError] = createSignal<string | null>(null);
+  const [grantTarget, setGrantTarget] = createSignal<{ device: string; space: string } | null>(null);
+  const [savingGrant, setSavingGrant] = createSignal(false);
   const copyUrl = async (url: string) => {
     try { await navigator.clipboard.writeText(url); } catch { /* clipboard unavailable */ }
   };
@@ -144,6 +148,25 @@ export function RemoteAccessPill(props: {
       await refreshDevices();
     } catch (err) {
       setDeviceError(errorMessage(err));
+    }
+  };
+
+  const setAction = async (
+    device: DeviceInventoryEntry,
+    spaceId: string,
+    action: (typeof orchestrationActions)[number],
+    checked: boolean,
+  ) => {
+    if (savingGrant()) return;
+    setSavingGrant(true);
+    try {
+      await setOrchestrationGrant(device, spaceId, action, checked);
+      await refreshDevices();
+    } catch (err) {
+      await refreshDevices();
+      setDeviceError(errorMessage(err));
+    } finally {
+      setSavingGrant(false);
     }
   };
 
@@ -291,15 +314,52 @@ export function RemoteAccessPill(props: {
                           <div class="mt-1 flex flex-col gap-0.5">
                             <For each={props.spaces ?? []}>
                               {(space) => (
-                                <label class="flex items-center gap-1">
-                                  <input
-                                    type="checkbox"
-                                    checked={device.spaceIds.includes(space.id)}
-                                    aria-label={`${device.name || device.id} space ${space.name}`}
-                                    onChange={(e) => void setSpaces(device, space.id, e.currentTarget.checked)}
-                                  />
-                                  <span class="truncate">{space.name}</span>
-                                </label>
+                                <div>
+                                  <label class="flex items-center gap-1">
+                                    <input
+                                      type="checkbox"
+                                      checked={device.spaceIds.includes(space.id)}
+                                      aria-label={`${device.name || device.id} space ${space.name}`}
+                                      onChange={(e) => void setSpaces(device, space.id, e.currentTarget.checked)}
+                                    />
+                                    <span class="truncate">{space.name}</span>
+                                  </label>
+                                  <Show when={device.grant.app && device.spaceIds.includes(space.id)}>
+                                    <button
+                                      type="button"
+                                      class="ml-4 text-xs text-muted-foreground hover:text-foreground"
+                                      aria-label={`Orchestration permissions for ${device.name || device.id} in ${space.name}`}
+                                      aria-expanded={grantTarget()?.device === device.id && grantTarget()?.space === space.id ? "true" : "false"}
+                                      onClick={() => setGrantTarget((prev) =>
+                                        prev?.device === device.id && prev.space === space.id
+                                          ? null : { device: device.id, space: space.id }
+                                      )}
+                                    >
+                                      Orchestration permissions
+                                    </button>
+                                    <Show when={grantTarget()?.device === device.id && grantTarget()?.space === space.id}>
+                                      <fieldset class="ml-4 grid grid-cols-2 gap-1 py-1" disabled={savingGrant()}>
+                                        <For each={orchestrationActions}>
+                                          {(action) => (
+                                            <label class="flex items-center gap-1">
+                                              <input
+                                                type="checkbox"
+                                                checked={device.orchestration?.[space.id]?.[action] === true}
+                                                aria-label={`${device.name || device.id} ${space.name} ${action}`}
+                                                onChange={(e) => {
+                                                  const checked = e.currentTarget.checked;
+                                                  e.currentTarget.checked = device.orchestration?.[space.id]?.[action] === true;
+                                                  void setAction(device, space.id, action, checked);
+                                                }}
+                                              />
+                                              {action}
+                                            </label>
+                                          )}
+                                        </For>
+                                      </fieldset>
+                                    </Show>
+                                  </Show>
+                                </div>
                               )}
                             </For>
                           </div>
