@@ -1,4 +1,4 @@
-//! Per-device invoke rate limiting and `Control`/`Secret` command audit log.
+//! Per-device invoke rate limiting and `Control` command audit log.
 //!
 //! The audit log records command name, class, device, and timestamp, never
 //! command arguments.
@@ -177,12 +177,8 @@ pub struct AuditLog {
 
 impl AuditLog {
     pub fn record(&self, device_id: &str, device_name: &str, cmd: &str, class: CommandClass) {
-        if !matches!(class, CommandClass::Control | CommandClass::Secret) {
-            return;
-        }
         let class_name = match class {
             CommandClass::Control => "control",
-            CommandClass::Secret => "secret",
             _ => return,
         };
         let timestamp_ms = SystemTime::now()
@@ -294,18 +290,18 @@ mod tests {
     }
 
     #[test]
-    fn audit_log_records_only_control_and_secret_and_caps_size() {
+    fn audit_log_records_only_control_and_caps_size() {
         let log = AuditLog::default();
         log.record("d1", "phone", "pty_list_shells", CommandClass::Read);
         log.record("d1", "phone", "plugin:store|set", CommandClass::Write);
         assert!(log.list().is_empty());
 
         log.record("d1", "phone", "git_commit", CommandClass::Control);
-        log.record("d1", "phone", "secrets_set", CommandClass::Secret);
+        log.record("d1", "phone", "git_push", CommandClass::Control);
         let items = log.list();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].cmd, "secrets_set");
-        assert_eq!(items[0].class, "secret");
+        assert_eq!(items[0].cmd, "git_push");
+        assert_eq!(items[0].class, "control");
         assert_eq!(items[1].cmd, "git_commit");
         assert_eq!(items[1].class, "control");
     }

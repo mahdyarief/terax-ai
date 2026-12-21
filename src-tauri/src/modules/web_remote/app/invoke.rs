@@ -16,7 +16,7 @@ use crate::modules::web_remote::devices::Caller;
 
 /// Positive allowlist: only the scoped contract table and the commands
 /// listed here reach the app; each still passes `policy::allowed` (app
-/// grant, Secret only over loopback/HTTPS, never Native). Everything else
+/// grant, never Native). Everything else
 /// — `pty_stream_open`, `pty_view_drop`, raw generic relay forwarding — is
 /// denied by default.
 pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
@@ -29,32 +29,6 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "agent_hooks_apply",
     "agent_hooks_plan",
     "agent_hooks_status",
-    "agent_review_decide",
-    "ai_approval_decision",
-    "ai_cancel_turn",
-    "ai_glob",
-    "ai_grep",
-    "ai_http_ack",
-    "ai_http_cancel",
-    "ai_pending_plan",
-    "ai_plan_decision",
-    "ai_profiles_load",
-    "ai_profiles_save",
-    "ai_read_dir",
-    "ai_read_file",
-    "ai_session_delete",
-    "ai_session_delete_conversation",
-    "ai_session_finish_migration",
-    "ai_session_list",
-    "ai_session_load_conversation",
-    "ai_session_prune_backup",
-    "ai_session_rename",
-    "ai_session_set_active",
-    "ai_snippets_load",
-    "ai_snippets_save",
-    "ai_start_turn",
-    "ai_todos_load",
-    "ai_todos_save",
     "asset_grant",
     "asset_revoke",
     "control_frontend_ready",
@@ -147,7 +121,6 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "live_server_list",
     "live_server_start",
     "live_server_stop",
-    "lm_ping",
     "lsp_detect",
     "lsp_host_pid",
     "lsp_spawn",
@@ -191,8 +164,6 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "scm_plan_context",
     "scm_refresh",
     "scm_set_target",
-    "secrets_delete",
-    "secrets_set",
     "settings_reset",
     "settings_set_lsp_activation",
     "settings_update",
@@ -228,17 +199,8 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "wsl_list_distros",
     "fs_save_editor_file",
     "fs_save_file_as",
-    "ai_session_create",
-    "ai_generate_commit_message",
-    "ai_complete_inline",
-    "ai_cancel_inline",
-    "ai_voice_status",
-    "ai_transcribe_voice",
-    "settings_key_masks",
     "fs_read_editor_file",
     "lsp_probe",
-    "settings_assistant_library",
-    "settings_edit_endpoint",
 ];
 
 /// The one backend event a browser may follow: the state of the app's SSH
@@ -253,7 +215,6 @@ fn is_browser_event(cmd: &str, body: &InvokeRequestBody) -> bool {
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_CONTROL_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SECRET_BYTES: usize = 16 * 1024;
 
 /// How the request reached us. Loopback is decided by the connection's peer
 /// address, never by the `Host` header, which the client chooses: a device on
@@ -329,7 +290,6 @@ fn max_body_for(class: CommandClass) -> usize {
         CommandClass::Read => MAX_READ_BYTES,
         CommandClass::Write => MAX_WRITE_BYTES,
         CommandClass::Control => MAX_CONTROL_BYTES,
-        CommandClass::Secret => MAX_SECRET_BYTES,
         CommandClass::Native => 0,
     }
 }
@@ -966,8 +926,6 @@ mod tests {
             "orchestration_settings_snapshot",
             "remote_report_ports",
             "remote_relay_push",
-            "secrets_get",
-            "secrets_get_all",
             "pty_write",
             "bench_config",
             "bench_exit",
@@ -1035,6 +993,13 @@ mod tests {
         }
         for cmd in ["secrets_get", "secrets_get_all", "remote_access_start", "remote_device_revoke"] {
             assert!(!RELAY_ALLOWLIST.contains(&cmd), "{cmd} must not be relayed");
+        }
+        for cmd in super::super::policy::BUILTIN_ASSISTANT_COMMANDS {
+            assert!(!RELAY_ALLOWLIST.contains(cmd), "{cmd} must not be relayed");
+            assert!(
+                !super::super::scoped::SCOPED_COMMANDS.contains(cmd),
+                "{cmd} must not be scoped"
+            );
         }
         for cmd in ["settings_update", "palette_query", "explorer_create", "fs_save_editor_file"] {
             assert!(RELAY_ALLOWLIST.contains(&cmd), "{cmd} is part of /app/ parity");

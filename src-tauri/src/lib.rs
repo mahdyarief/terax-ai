@@ -3,7 +3,7 @@ pub mod modules;
 #[cfg(target_os = "macos")]
 use modules::app_menu;
 use modules::{
-    agent, control, fs, git, history, live_server, lsp, net, pty, remote, secrets, shell,
+    agent, control, fs, git, history, live_server, lsp, pty, remote, shell,
     sysmon, vibrancy, web_remote, workspace,
 };
 use std::path::PathBuf;
@@ -353,7 +353,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         pty::pty_session_shell,
         pty::paste_image::pty_paste_image,
         modules::agent_command::agent_command_available,
-        modules::ai::agent_review_decide,
         pty::pty_list_shells,
         pty::hosted_client::host_status,
         pty::hosted_client::host_set_enabled,
@@ -386,10 +385,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         fs::file::fs_read_file,
         fs::file::fs_read_binary,
         fs::file::fs_read_head,
-        fs::ai::ai_read_file,
-        fs::ai::ai_read_dir,
-        fs::ai::ai_grep,
-        fs::ai::ai_glob,
         fs::preview::fs_publish_html,
         fs::preview::fs_drop_html,
         fs::assets::asset_grant,
@@ -493,31 +488,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         agent::agent_hooks_plan,
         agent::agent_hooks_apply,
         agent::agent_hooks_status,
-        secrets::secrets_get::<tauri::Wry>,
-        secrets::secrets_set::<tauri::Wry>,
-        secrets::secrets_delete::<tauri::Wry>,
-        secrets::secrets_get_all::<tauri::Wry>,
-        net::lm_ping,
-        net::ai_http_cancel,
-        net::ai_http_ack,
-        modules::ai::ai_approval_decision,
-        modules::ai::ai_cancel_turn,
-        modules::ai::ai_pending_plan,
-        modules::ai::ai_plan_decision,
-        modules::ai::ai_session_delete_conversation,
-        modules::ai_sessions::ai_session_list,
-        modules::ai_sessions::ai_session_load_conversation,
-        modules::ai_sessions::ai_session_rename,
-        modules::ai_sessions::ai_session_set_active,
-        modules::ai::storage::ai_todos_load,
-        modules::ai::storage::ai_todos_save,
-        modules::ai::storage::ai_snippets_load,
-        modules::ai::storage::ai_snippets_save,
-        modules::ai::storage::ai_profiles_load,
-        modules::ai::storage::ai_profiles_save,
-        modules::ai_sessions::ai_session_delete,
-        modules::ai_sessions::ai_session_finish_migration,
-        modules::ai_sessions::ai_session_prune_backup,
         history::history_suggest,
         history::history_commands,
         history::history_record,
@@ -530,7 +500,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::Commands(
             std::sync::Arc::new(move |invoke| match invoke.message.command() {
                 "state_stream_open" => modules::state_stream::invoke_open(invoke),
-                "ai_start_turn" => modules::ai::invoke_start_turn(invoke),
                 _ => handle(invoke),
             }),
             std::sync::Arc::new(move |types| {
@@ -538,8 +507,7 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
                 commands
                     .functions
                     .extend(specta::function::collect_functions![
-                        modules::state_stream::state_stream_open,
-                        modules::ai::ai_start_turn
+                        modules::state_stream::state_stream_open
                     ](types));
                 commands
             }),
@@ -554,27 +522,6 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<terax_state::scm::ScmSummary>()
         .typ::<terax_state::scm::ScmFile>()
         .typ::<terax_state::updater::UpdaterSnapshot>()
-}
-
-fn chat_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new().commands(tauri_specta::collect_commands![
-        modules::ai::voice::ai_voice_status,
-        modules::ai::voice::ai_transcribe_voice,
-        modules::ai::integrations::ai_generate_commit_message,
-        modules::ai::integrations::ai_complete_inline,
-        modules::ai::integrations::ai_cancel_inline,
-        modules::ai_sessions::ai_session_create,
-    ])
-}
-
-fn settings_window_bindings() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::new()
-        .typ::<modules::settings::library::AssistantLibrarySnapshot>()
-        .commands(tauri_specta::collect_commands![
-            modules::settings::library::settings_assistant_library,
-            modules::settings::settings_edit_endpoint,
-            modules::secrets::settings_key_masks::<tauri::Wry>,
-        ])
 }
 
 fn editor_bindings() -> tauri_specta::Builder<tauri::Wry> {
@@ -629,19 +576,14 @@ pub fn run() {
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
-    let chat_handler = chat_bindings().invoke_handler();
     let editor_handler = editor_bindings().invoke_handler();
     let invoke_handler = command_bindings().invoke_handler();
-    let settings_handler = settings_window_bindings().invoke_handler();
     #[cfg(feature = "bench")]
     let bench_handler = bench_bindings().invoke_handler();
     // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
     let raw_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         pty::pty_write,
         lsp::lsp_spawn,
-        net::ai_http_stream,
-        modules::ai_sessions::ai_session_load,
-        modules::ai_sessions::ai_session_save,
         modules::web_remote::remote_devices_inventory,
         modules::web_remote::remote_device_set_spaces,
         modules::web_remote::remote_device_set_orchestration,
@@ -666,7 +608,6 @@ pub fn run() {
         }
     });
     let context = tauri::generate_context!();
-    let secrets_state = secrets::SecretsState::new(&context.config().identifier);
     let builder = tauri::Builder::default();
     #[cfg(feature = "native-vt")]
     let builder = builder.plugin(
@@ -694,7 +635,6 @@ pub fn run() {
                 .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
                 .build(),
         )
-        .plugin(modules::legacy_store::LegacyStore::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -716,14 +656,6 @@ pub fn run() {
                 }
                 if let Some(grants) = webview.try_state::<fs::assets::AssetGrants>() {
                     grants.revoke_owner(webview.label());
-                }
-                if let Some(resources) =
-                    webview.try_state::<modules::ai::tool_host::NativeToolResources>()
-                {
-                    resources.close_window(webview.label());
-                }
-                if let Some(state) = webview.try_state::<net::AiStreamState>() {
-                    state.cancel_window(webview.window().label());
                 }
                 if let Some(state) = webview.try_state::<lsp::LspState>() {
                     state.close_window(webview.label());
@@ -815,14 +747,9 @@ pub fn run() {
         .manage(modules::explorer::ExplorerState::default())
         .manage(modules::scm::ScmState::default())
         .manage(modules::state_stream::StateStream::default())
-        .manage(net::AiStreamState::default())
-        .manage(modules::ai::RuntimeState::default())
-        .manage(modules::ai::tool_host::NativeToolResources::default())
-        .manage(modules::ai_sessions::SessionFilesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
         .manage(shell::ShellState::default())
-        .manage(secrets_state)
         .manage(fs::watch::FsWatchState::default())
         .manage(fs::assets::AssetGrants::default())
         .manage(fs::preview::HtmlPreviews::default())
@@ -857,7 +784,7 @@ pub fn run() {
                 return bench_handler(invoke);
             }
             match invoke.message.command() {
-                "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
+                "lsp_spawn"
                 | "pty_write" | "remote_devices_inventory" | "remote_device_set_spaces"
                 | "remote_device_set_orchestration"
                 | "orchestration_settings_snapshot"
@@ -867,15 +794,6 @@ pub fn run() {
                 | "remote_relay_push"
                 | "fs_download_grant" => {
                     raw_handler(invoke)
-                }
-                "ai_session_create"
-                | "ai_generate_commit_message"
-                | "ai_cancel_inline"
-                | "ai_complete_inline"
-                | "ai_voice_status"
-                | "ai_transcribe_voice" => chat_handler(invoke),
-                "settings_assistant_library" | "settings_edit_endpoint" | "settings_key_masks" => {
-                    settings_handler(invoke)
                 }
                 "workspace_pick_folder" => {
                     raw_handler(invoke)
@@ -913,14 +831,6 @@ pub fn run() {
                     }
                     if let Some(grants) = app.try_state::<fs::assets::AssetGrants>() {
                         grants.revoke_owner(&label);
-                    }
-                    if let Some(resources) =
-                        app.try_state::<modules::ai::tool_host::NativeToolResources>()
-                    {
-                        resources.close_window(&label);
-                    }
-                    if let Some(state) = app.try_state::<net::AiStreamState>() {
-                        state.cancel_window(&label);
                     }
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.close_window(&label);

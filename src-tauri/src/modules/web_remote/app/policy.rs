@@ -8,7 +8,6 @@ pub enum CommandClass {
     Read,
     Write,
     Control,
-    Secret,
     Native,
 }
 
@@ -18,6 +17,54 @@ pub enum Transport {
     Loopback,
     Https,
 }
+
+#[cfg(test)]
+pub(crate) const BUILTIN_ASSISTANT_COMMANDS: &[&str] = &[
+    "agent_review_decide",
+    "ai_approval_decision",
+    "ai_cancel_inline",
+    "ai_cancel_turn",
+    "ai_complete_inline",
+    "ai_generate_commit_message",
+    "ai_glob",
+    "ai_grep",
+    "ai_http_ack",
+    "ai_http_cancel",
+    "ai_http_stream",
+    "ai_pending_plan",
+    "ai_plan_decision",
+    "ai_profiles_load",
+    "ai_profiles_save",
+    "ai_read_dir",
+    "ai_read_file",
+    "ai_session_create",
+    "ai_session_delete",
+    "ai_session_delete_conversation",
+    "ai_session_finish_migration",
+    "ai_session_list",
+    "ai_session_load",
+    "ai_session_load_conversation",
+    "ai_session_prune_backup",
+    "ai_session_rename",
+    "ai_session_save",
+    "ai_session_set_active",
+    "ai_snippets_load",
+    "ai_snippets_save",
+    "ai_start_turn",
+    "ai_todos_load",
+    "ai_todos_save",
+    "ai_transcribe_voice",
+    "ai_voice_status",
+    "lm_ping",
+    "secrets_delete",
+    "secrets_get",
+    "secrets_get_all",
+    "secrets_has",
+    "secrets_set",
+    "settings_assistant_library",
+    "settings_edit_endpoint",
+    "settings_key_masks",
+];
 
 /// Classifies an app or Tauri plugin command. Returns `None` for anything
 /// unknown (deny by default).
@@ -84,10 +131,6 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "fs_read_binary"
         | "fs_read_bytes"
         | "fs_read_head"
-        | "ai_read_file"
-        | "ai_read_dir"
-        | "ai_grep"
-        | "ai_glob"
         | "fs_read_project_memory"
         | "fs_stat"
         | "fs_canonicalize"
@@ -190,9 +233,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "workspace_command" | "orchestration_workers" => Some(CommandClass::Control),
 
         // Settings in /app/: the same store the desktop writes.
-        "settings_assistant_library" => Some(CommandClass::Read),
         "settings_update"
-        | "settings_edit_endpoint"
         | "settings_reset"
         | "settings_set_lsp_activation"
         | "themes_custom_save"
@@ -236,26 +277,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "agent_command_available" | "agent_hooks_plan" | "agent_hooks_status" => {
             Some(CommandClass::Read)
         }
-        // Review decisions apply file writes through the tool host.
-        "agent_review_decide" => Some(CommandClass::Control),
         "agent_enable_hooks" | "agent_disable_hooks" | "agent_hooks_apply" => {
             Some(CommandClass::Control)
         }
-
-        // Secrets
-        "secrets_get" | "secrets_set" | "secrets_delete" | "secrets_get_all" | "secrets_has" | "settings_key_masks" => {
-            Some(CommandClass::Secret)
-        }
-
-        // Net & AI sessions
-        "lm_ping" | "ai_http_stream" | "ai_http_cancel" | "ai_http_ack" => {
-            Some(CommandClass::Control)
-        }
-        "ai_session_load" => Some(CommandClass::Read),
-        "ai_session_save"
-        | "ai_session_delete"
-        | "ai_session_finish_migration"
-        | "ai_session_prune_backup" => Some(CommandClass::Write),
 
         // History
         "history_suggest" | "history_commands" | "history_list" => Some(CommandClass::Read),
@@ -272,18 +296,6 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         // Solid /app/ commands not in React's policy: classify for parity.
         // Agent focus/acknowledge.
         "agent_focus" | "agent_acknowledge" => Some(CommandClass::Write),
-        // AI turn control & plans.
-        "ai_approval_decision" | "ai_cancel_turn" | "ai_plan_decision" => Some(CommandClass::Control),
-        "ai_pending_plan" => Some(CommandClass::Read),
-        // AI profiles / snippets / todos / sessions.
-        "ai_profiles_load" | "ai_snippets_load" | "ai_todos_load" => Some(CommandClass::Read),
-        "ai_profiles_save" | "ai_snippets_save" | "ai_todos_save" => Some(CommandClass::Write),
-        "ai_session_list" | "ai_session_load_conversation" => Some(CommandClass::Read),
-        "ai_session_delete_conversation" | "ai_session_rename" | "ai_session_set_active" => {
-            Some(CommandClass::Write)
-        }
-        // AI turn stream.
-        "ai_start_turn" => Some(CommandClass::Control),
         // Palette legacy migration.
         "palette_migrate_legacy" => Some(CommandClass::Write),
         // PTY attachments/views/reconcile.
@@ -310,11 +322,6 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "workspace_flush" => Some(CommandClass::Write),
         // PTY native (closed): keep Native class.
         "pty_native_tick" | "pty_native_intent" | "pty_native_input" => Some(CommandClass::Native),
-        // Worker G: commands missing from bindings.ts but used by web/src.
-        "ai_session_create" => Some(CommandClass::Write),
-        "ai_generate_commit_message" => Some(CommandClass::Control),
-        "ai_complete_inline" | "ai_cancel_inline" => Some(CommandClass::Control),
-        "ai_voice_status" | "ai_transcribe_voice" => Some(CommandClass::Secret),
         _ => None,
     }
 }
@@ -324,13 +331,6 @@ fn plugin_class(plugin_cmd: &str) -> Option<CommandClass> {
     match plugin {
         "event" => match action {
             "listen" | "unlisten" | "emit" | "emit_to" => Some(CommandClass::Write),
-            _ => None,
-        },
-        "store" => match action {
-            "load" | "get_store" | "get" | "has" | "keys" | "values" | "entries" | "length" => {
-                Some(CommandClass::Read)
-            }
-            "set" | "delete" | "clear" | "reset" | "save" | "reload" => Some(CommandClass::Write),
             _ => None,
         },
         "path" => match action {
@@ -378,18 +378,12 @@ pub fn allowed(cmd: &str, app_grant: bool, transport: Transport) -> bool {
     allowed_class(c, cmd, app_grant, transport)
 }
 
-pub fn allowed_class(c: CommandClass, cmd: &str, app_grant: bool, transport: Transport) -> bool {
+pub fn allowed_class(c: CommandClass, _cmd: &str, app_grant: bool, _transport: Transport) -> bool {
     if !app_grant {
         return false;
     }
     match c {
         CommandClass::Native => false,
-        CommandClass::Secret => {
-            if matches!(cmd, "secrets_get" | "secrets_get_all") {
-                return false;
-            }
-            matches!(transport, Transport::Loopback | Transport::Https)
-        }
         CommandClass::Read | CommandClass::Write | CommandClass::Control => true,
     }
 }
@@ -486,19 +480,30 @@ mod tests {
             Transport::Loopback
         ));
 
-        // Secrets require HTTPS or loopback, and secrets_get / secrets_get_all are never allowed.
-        assert!(!allowed("secrets_set", true, Transport::PlainRemote));
-        assert!(allowed("secrets_set", true, Transport::Loopback));
-        assert!(allowed("secrets_has", true, Transport::Https));
-        assert!(!allowed("secrets_has", true, Transport::PlainRemote));
-        assert!(!allowed("secrets_get", true, Transport::Loopback));
-        assert!(!allowed("secrets_get", true, Transport::Https));
-        assert!(!allowed("secrets_get_all", true, Transport::Loopback));
-        assert!(!allowed("secrets_get_all", true, Transport::Https));
+        // Model-only secrets belong to the removed assistant: never allowed.
+        for cmd in [
+            "secrets_get",
+            "secrets_set",
+            "secrets_delete",
+            "secrets_get_all",
+            "secrets_has",
+            "settings_key_masks",
+        ] {
+            assert_eq!(class(cmd), None, "{cmd}");
+            for transport in [
+                Transport::Loopback,
+                Transport::Https,
+                Transport::PlainRemote,
+            ] {
+                assert!(!allowed(cmd, true, transport), "{cmd} over {transport:?}");
+            }
+        }
 
         // Read/Write/Control are allowed with app grant on any transport.
         assert!(allowed("pty_list_shells", true, Transport::PlainRemote));
-        assert!(allowed("plugin:store|set", true, Transport::PlainRemote));
+        for action in ["load", "get_store", "get", "set"] {
+            assert_eq!(class(&format!("plugin:store|{action}")), None);
+        }
         assert!(allowed("git_commit", true, Transport::PlainRemote));
     }
 
@@ -555,10 +560,8 @@ mod tests {
     fn app_parity_commands_need_the_app_grant() {
         let opened = [
             ("settings_update", CommandClass::Write),
-            ("settings_edit_endpoint", CommandClass::Write),
             ("settings_reset", CommandClass::Write),
             ("settings_set_lsp_activation", CommandClass::Write),
-            ("settings_assistant_library", CommandClass::Read),
             ("themes_custom_save", CommandClass::Write),
             ("themes_custom_delete", CommandClass::Write),
             ("palette_query", CommandClass::Read),
@@ -589,9 +592,21 @@ mod tests {
                 assert!(!allowed(cmd, false, transport), "{cmd} without grant");
             }
         }
-        // Settings may set a key, but only over loopback or HTTPS, and never read one back.
-        assert!(!allowed("secrets_set", true, Transport::PlainRemote));
-        assert!(!allowed("secrets_get", true, Transport::Https));
+    }
+
+    #[test]
+    fn built_in_assistant_commands_are_never_allowed() {
+        for cmd in BUILTIN_ASSISTANT_COMMANDS {
+            assert_eq!(class(cmd), None, "{cmd}");
+            for transport in [
+                Transport::Loopback,
+                Transport::Https,
+                Transport::PlainRemote,
+            ] {
+                assert!(!allowed(cmd, false, transport), "{cmd} without grant");
+                assert!(!allowed(cmd, true, transport), "{cmd} over {transport:?}");
+            }
+        }
     }
 
     #[test]

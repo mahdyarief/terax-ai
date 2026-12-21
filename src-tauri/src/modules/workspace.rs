@@ -578,21 +578,9 @@ pub use terax_workspace_core::env::{
     validate_wsl_distro_name, wsl_drvfs_to_windows, wsl_path_to_host, wsl_path_to_unc,
 };
 
-/// The backend that serves a workspace. Every workspace is opened directly
-/// today; remote SSH workspaces will return their live connection here.
-/// The `Workspace` that reaches `env`. A server's is its live connection;
-/// without one, every operation fails with `NotConnected`.
 /// Bridge between the Tauri-free core env (used by commands) and the
 /// persisted state env (used by workspace_state). Both carry the same wire
 /// shapes, so conversion goes through JSON to stay exact.
-pub(crate) fn state_env(
-    env: &terax_workspace_core::env::WorkspaceEnv,
-) -> terax_state::workspace::WorkspaceEnv {
-    serde_json::from_value(serde_json::to_value(env).expect("env is serializable"))
-        .expect("core and state env wire shapes match")
-}
-
-/// Inverse of `state_env`.
 pub(crate) fn core_env(
     env: &terax_state::workspace::WorkspaceEnv,
 ) -> terax_workspace_core::env::WorkspaceEnv {

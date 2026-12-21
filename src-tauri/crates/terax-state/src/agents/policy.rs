@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use specta::Type;
 
 const COOLDOWN_MS: u64 = 2_000;
@@ -19,7 +19,6 @@ pub enum NotificationKind {
 #[serde(rename_all = "snake_case")]
 pub enum AgentSource {
     Terminal,
-    Local,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
@@ -152,8 +151,7 @@ impl NotificationState {
         if !settings.enabled {
             return None;
         }
-        let allow_toast = intent.target.source == AgentSource::Local
-            || intent.target.kind != NotificationKind::Finished;
+        let allow_toast = intent.target.kind != NotificationKind::Finished;
         let delivery = delivery(focus, allow_toast)?;
         if !self.admit(&intent.target, now) {
             return None;
@@ -242,75 +240,6 @@ pub fn display_agent(agent: &str) -> String {
             name.push_str(chars.as_str());
             name
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "kebab-case")]
-pub enum LocalRunStatus {
-    #[default]
-    Idle,
-    Thinking,
-    Streaming,
-    AwaitingApproval,
-    Error,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum LocalAgentStatus {
-    Working,
-    Waiting,
-}
-
-#[derive(Default)]
-pub struct LocalRunState {
-    status: LocalRunStatus,
-}
-
-impl LocalRunState {
-    pub fn live_status(&self) -> Option<LocalAgentStatus> {
-        match self.status {
-            LocalRunStatus::AwaitingApproval => Some(LocalAgentStatus::Waiting),
-            LocalRunStatus::Thinking | LocalRunStatus::Streaming => Some(LocalAgentStatus::Working),
-            LocalRunStatus::Idle | LocalRunStatus::Error => None,
-        }
-    }
-
-    pub fn update(
-        &mut self,
-        status: LocalRunStatus,
-        error: Option<String>,
-    ) -> Option<NotificationIntent> {
-        let was_busy = self.live_status().is_some();
-        if std::mem::replace(&mut self.status, status) == status {
-            return None;
-        }
-        let (kind, title, body) = match status {
-            LocalRunStatus::AwaitingApproval => (
-                NotificationKind::Attention,
-                "Terax needs your approval",
-                Some("Approve a tool to continue".to_owned()),
-            ),
-            LocalRunStatus::Error => (NotificationKind::Error, "Terax run failed", error),
-            LocalRunStatus::Idle if was_busy => (
-                NotificationKind::Finished,
-                "Terax finished",
-                Some("Your task is ready".to_owned()),
-            ),
-            _ => return None,
-        };
-        Some(NotificationIntent {
-            target: NotificationTarget {
-                source: AgentSource::Local,
-                agent: "Terax".to_owned(),
-                kind,
-                tab_id: Some(0),
-                leaf_id: 0,
-            },
-            title: title.to_owned(),
-            body,
-        })
     }
 }
 

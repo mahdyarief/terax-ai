@@ -12,7 +12,6 @@ use terax_state::agents::policy::{
 };
 use terax_state::agents::reducer::{ModelEvent, SignalKind};
 use terax_state::agents::{Update, WindowAgents};
-use tokio::sync::watch;
 
 use super::{agent_notification, agent_resume, state_stream::StateStream};
 
@@ -25,7 +24,6 @@ pub struct AgentFocus {
     window_focused: bool,
     visible_leaves: BTreeSet<u32>,
     focused_leaf: Option<u32>,
-    assistant_visible: bool,
 }
 
 impl AgentFocus {
@@ -34,7 +32,6 @@ impl AgentFocus {
             focused: self.window_focused,
             visible: match source {
                 AgentSource::Terminal => self.visible_leaves.contains(&leaf),
-                AgentSource::Local => self.assistant_visible,
             },
         }
     }
@@ -45,7 +42,6 @@ struct Owner {
     agents: WindowAgents,
     // The legacy UI owns delivery until the migrated shell starts reporting focus.
     focus: Option<AgentFocus>,
-    review_ready: Option<watch::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -147,35 +143,13 @@ impl Owner {
                 .notifications
                 .route(intent, focus, settings(), now)
         });
-        let queued = update.review_queued;
         update.summary_changed |= effect.is_some();
         publish(stream, label, &self.agents, update);
-        if queued {
-            if let Some(ready) = &self.review_ready {
-                ready.send_replace(());
-            }
-        }
         effect
     }
 
-    fn watch_reviews(&mut self) -> watch::Receiver<()> {
-        self.review_ready
-            .get_or_insert_with(|| watch::channel(()).0)
-            .subscribe()
-    }
 }
 
-/// The native assistant drains take_reviews for its active session on activation and on changes.
-pub fn watch_reviews(app: &AppHandle, label: &str) -> watch::Receiver<()> {
-    app.state::<AgentService>()
-        .lock()
-        .windows
-        .entry(label.to_owned())
-        .or_default()
-        .watch_reviews()
-}
-
-/// Entry point for native assistant run/managed lifecycle changes. Tauri exposes only focus and acknowledgements.
 pub fn update_window<T>(
     app: &AppHandle,
     label: &str,

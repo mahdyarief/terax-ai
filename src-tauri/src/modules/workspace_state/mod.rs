@@ -38,7 +38,6 @@ struct Session {
     saved: u64,
     deadline: Instant,
     scheduled: bool,
-    published_diffs: HashSet<TabId>,
     /// Revision stamp, separate from `generation`/`saved` (autosave
     /// counters). Bumped once per accepted changed transaction; never on
     /// reads, no-ops, rejects, or flush.
@@ -118,38 +117,12 @@ impl Session {
             )
         }));
 
-        // Diff text is immutable for the lifetime of its tab ID. Keep its
-        // content in a dedicated topic so metadata changes never queue it.
-        let mut live_diffs = HashSet::new();
-        for tab in self.model.spaces().iter().flat_map(|space| &space.tabs) {
-            if let TabKind::AiDiff {
-                original_content,
-                proposed_content,
-                ..
-            } = &tab.kind
-            {
-                live_diffs.insert(tab.id);
-                if !self.published_diffs.remove(&tab.id) {
-                    updates.push((
-                        format!("workspace-diff:{}", tab.id),
-                        Some(serde_json::json!({
-                            "originalContent": original_content,
-                            "proposedContent": proposed_content,
-                        })),
-                    ));
-                }
-            }
-        }
-        for id in self.published_diffs.drain() {
-            updates.push((format!("workspace-diff:{id}"), None));
-        }
-        self.published_diffs = live_diffs;
         stream.replace_topics(updates)
     }
 }
 
 /// Canonical bytes of exactly what `publish` would emit (workspace view
-/// without stamp, pane projections, every space view, and diff content),
+/// without stamp, pane projections, every space view),
 /// so split/resize/cwd-only changes are not missed by the stamp gate.
 /// Delta topics are derived from this at publish time; comparing here
 /// keeps overflow pre-check before any mutation.
@@ -164,14 +137,8 @@ fn view_bytes(model: &Workspace) -> Vec<u8> {
         }
     }
     view.panes = panes;
-    let mut diffs = Vec::new();
-    for tab in model.spaces().iter().flat_map(|s| &s.tabs) {
-        if let TabKind::AiDiff { original_content, proposed_content, .. } = &tab.kind {
-            diffs.push((tab.id, original_content.as_str(), proposed_content.as_str()));
-        }
-    }
     let spaces: Vec<_> = model.spaces().iter().map(|s| s.meta.id.as_str()).collect();
-    serde_json::to_vec(&(view, spaces.iter().map(|id| model.space_view(id)).collect::<Vec<_>>(), diffs)).unwrap_or_default()
+    serde_json::to_vec(&(view, spaces.iter().map(|id| model.space_view(id)).collect::<Vec<_>>())).unwrap_or_default()
 }
 
 /// Sole writer for a leaf's durable `session:{agent,sessionId}` identity
@@ -456,27 +423,6 @@ impl WorkspaceService {
         })
     }
 
-    /// Space id that owns `tab_id`, if the tab exists and is an AiDiff tab.
-    /// Used by the remote relay to gate `workspace-diff:<tab>` topics.
-    pub(crate) fn remote_tab_space_id(&self, tab_id: u32) -> Option<String> {
-        self.with_session_access(|session| {
-            let Some(space) = session.model.space_for_tab(tab_id) else {
-                return Ok(None);
-            };
-            let tab = space
-                .tabs
-                .iter()
-                .find(|t| t.id == tab_id)
-                .ok_or_else(|| AccessError::not_found("tab not found"))?;
-            if !matches!(tab.kind, TabKind::AiDiff { .. }) {
-                return Ok(None);
-            }
-            Ok(Some(space.meta.id.clone()))
-        })
-        .ok()
-        .flatten()
-    }
-
     pub(crate) fn remote_inventory(&self) -> Result<Vec<SpaceMeta>, String> {
         self.with_session(|session| {
             Ok(session
@@ -563,13 +509,6 @@ impl WorkspaceService {
                         ),
                         TabKind::Markdown { .. } => (
                             "markdown",
-                            tab.title.clone(),
-                            None,
-                            space.meta.root.clone(),
-                            Vec::new(),
-                        ),
-                        TabKind::AiDiff { .. } => (
-                            "ai-diff",
                             tab.title.clone(),
                             None,
                             space.meta.root.clone(),
@@ -1129,8 +1068,9 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     if slot.is_some() {
         return Ok(());
     }
-    let path = tauri_plugin_store::resolve_store_path(app, WORKSPACE_STORE_NAME)
+    let path = app.path().resolve(WORKSPACE_STORE_NAME, tauri::path::BaseDirectory::AppData)
         .map_err(|e| e.to_string())?;
+    let path = dunce::simplified(&path).to_path_buf();
     let mut model = match std::fs::read(&path) {
         Ok(bytes) if !bytes.is_empty() => {
             let model = persistence::load_workspace(&bytes).map_err(|e| e.to_string())?;
@@ -1224,7 +1164,6 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         pending_plans: Default::default(),
         deadline: Instant::now(),
         scheduled: false,
-        published_diffs: HashSet::new(),
         stamp: Stamp::new(new_boot_id()),
     });
     session.publish(&app.state::<StateStream>(), &ids);
@@ -2261,7 +2200,6 @@ fn write_target_into(node: &mut terax_state::workspace::PaneNode, target: &Targe
 #[path = "tests/service.rs"]
 mod tests;
 
-pub(crate) mod assistant;
 pub(crate) mod remote_spaces;
 
 /// Tabs `/app/` sees: every terminal (private ones too, as in React), and
@@ -2275,7 +2213,6 @@ pub(crate) fn remote_visible(kind: &TabKind) -> bool {
         | TabKind::Preview { .. }
         | TabKind::GitHistory { .. }
         | TabKind::GitCommitFile { .. }
-        | TabKind::AiDiff { .. }
         | TabKind::GitDiff { .. }
     )
 }

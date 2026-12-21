@@ -1,7 +1,9 @@
-pub mod ai;
 pub mod assets;
 pub mod clipboard;
 pub mod copy;
+#[cfg(test)]
+#[path = "tests/confined.rs"]
+pub(crate) mod confined;
 pub mod file;
 pub mod grep;
 pub mod index;

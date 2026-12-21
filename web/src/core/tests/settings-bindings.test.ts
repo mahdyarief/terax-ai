@@ -9,7 +9,6 @@ it("allows omission of numeric settings and null only for clearable fields", () 
   type Numbers = Pick<
     SettingsInput,
     | "backgroundOpacity"
-    | "openaiCompatibleContextLimit"
     | "terminalLetterSpacing"
     | "terminalFontSize"
     | "terminalScrollSpeed"

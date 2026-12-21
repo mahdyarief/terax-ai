@@ -188,39 +188,6 @@ fn managed_leaf_before_spawn_is_moved_to_the_live_pty_and_survives_an_old_close(
 }
 
 #[test]
-fn local_status_contributes_to_the_bell_and_finished_adds_one_unread_badge() {
-    let mut model = WindowAgents::default();
-    model.local_status(LocalRunStatus::Thinking, None);
-    assert_eq!(model.summary().active_count, 1);
-    assert!(
-        !model
-            .local_status(LocalRunStatus::Streaming, None)
-            .summary_changed
-    );
-    model.local_status(LocalRunStatus::AwaitingApproval, None);
-    assert_eq!(model.summary().waiting_count, 1);
-    let update = model.local_status(LocalRunStatus::Idle, None);
-    model.notifications.route(
-        update.notification.unwrap(),
-        Default::default(),
-        Default::default(),
-        100,
-    );
-    let summary = model.summary();
-    assert_eq!(
-        (
-            summary.active_count,
-            summary.waiting_count,
-            summary.unread_count,
-            summary.badge
-        ),
-        (0, 0, 1, 1)
-    );
-    model.notifications.mark_all_read();
-    assert_eq!(model.summary().badge, 0);
-}
-
-#[test]
 fn unnamed_idle_terminal_has_no_icon_and_another_working_terminal_can_supply_one() {
     let mut model = WindowAgents::default();
     model.open(1, Some(1), None);

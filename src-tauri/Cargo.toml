@@ -10,7 +10,6 @@ default-run = "terax"
 [workspace]
 members = [
     "crates/terax-agent",
-    "crates/terax-ai",
     "crates/terax-cli",
     "crates/terax-control-protocol",
     "crates/terax-pty-core",
@@ -20,7 +19,7 @@ members = [
     "crates/terax-vt-sys",
     "crates/terax-workspace-core",
 ]
-default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
+default-members = [".", "crates/terax-cli", "crates/terax-control-protocol", "crates/terax-state"]
 resolver = "2"
 
 [workspace.package]
@@ -67,7 +66,6 @@ getrandom = "0.4"
 percent-encoding = "2"
 http-range = "0.1"
 memchr = "2"
-terax-ai = { path = "crates/terax-ai" }
 terax-control-protocol = { path = "crates/terax-control-protocol", features = ["specta"] }
 terax-state = { path = "crates/terax-state" }
 terax-cli = { path = "crates/terax-cli" }
@@ -96,7 +94,7 @@ unicode-segmentation = "1"
 shared_child = "1"
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"
-tauri-plugin-store = "2"
+dunce = "1"
 tauri-plugin-process = "2"
 tauri-plugin-notification = "2"
 # One reqwest for the whole app: tauri-plugin-updater already pulls 0.13 with
@@ -131,9 +129,6 @@ wasmparser = { version = "=0.263.0", default-features = false, features = ["std"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6", default-features = false, features = [
-	"apple-native",
-] }
 objc2 = { version = "0.6", features = ["exception"] }
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSPasteboard", "NSPasteboardItem", "NSWindow", "NSWorkspace"] }
@@ -142,9 +137,6 @@ fsevent-sys = "4.1"
 window-vibrancy = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3.6", default-features = false, features = [
-	"windows-native",
-] }
 window-vibrancy = "0.8"
 # The OS-level proxy setting (registry) is read by reqwest only with this
 # feature, and the previous reqwest honoured it unconditionally on Windows.

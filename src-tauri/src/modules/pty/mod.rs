@@ -231,41 +231,6 @@ impl PtyState {
         Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
     }
 
-    pub(crate) fn owned_tail(
-        &self,
-        owner: &str,
-        pane_id: u32,
-        expected: Option<u32>,
-    ) -> Result<Option<String>, String> {
-        let sessions = self.sessions.read().unwrap();
-        let terminal = Self::latest_pane(&sessions, pane_id, Some(owner))
-            .filter(|(id, _)| expected.is_none_or(|expected| *id == expected));
-        let Some((_, session)) = terminal else {
-            return if expected.is_some() {
-                Err("agent terminal is no longer available".into())
-            } else {
-                Ok(None)
-            };
-        };
-        #[cfg(feature = "native-vt")]
-        {
-            session
-                .native_intent(native::NativeIntent::Tail { lines: 300 })
-                .map_err(|error| {
-                    if error == "PTY uses the webview terminal" {
-                        "Terminal scrollback is unavailable in the adapted terminal".into()
-                    } else {
-                        error
-                    }
-                })
-        }
-        #[cfg(not(feature = "native-vt"))]
-        {
-            let _ = session;
-            Err("Terminal scrollback requires native terminal support".into())
-        }
-    }
-
     /// Stops every live session owned by `owner` for exactly this leaf.
     pub(crate) fn stop_leaf(&self, owner: &str, pane_id: u32) {
         let ids: Vec<u32> = self

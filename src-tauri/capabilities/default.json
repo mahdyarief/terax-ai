@@ -24,7 +24,6 @@
     "opener:default",
     "log:default",
     "os:default",
-    "notification:default",
-    "store:default"
+    "notification:default"
   ]
 }

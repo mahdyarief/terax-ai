@@ -431,23 +431,6 @@ impl SolidAccess {
                     .topic_value(topic)
                     .ok_or_else(|| AccessError::not_found("git topic unavailable"))
             }
-            _ if topic.starts_with("ai:turn:") => {
-                let stream = self.app.state::<StateStream>();
-                let label = scoped::relay_label(&self.app, scope).ok();
-                let value = label
-                    .as_deref()
-                    .and_then(|l| stream.topic_value_for(l, topic))
-                    .or_else(|| stream.topic_value(topic))
-                    .unwrap_or(serde_json::Value::Null);
-                Ok(value)
-            }
-            _ if topic.starts_with("workspace-diff:") => {
-                workspace_diff_topic_allowed(&self.workspace_service(), scope, topic)?;
-                let stream = self.app.state::<StateStream>();
-                stream
-                    .topic_value(topic)
-                    .ok_or_else(|| AccessError::not_found("diff topic unavailable"))
-            }
             _ => Err(scoped::invalid_topic(topic)),
         }
     }
@@ -652,9 +635,6 @@ impl SolidAccess {
             }
             if topic.starts_with("git:") {
                 owned_repo_root(doc, scoped::git_topic_repo(topic), "")?;
-            }
-            if topic.starts_with("workspace-diff:") {
-                workspace_diff_topic_allowed(&self.workspace_service(), scope, topic)?;
             }
             if let Some(label) = &label {
                 let app = &self.app as &dyn TopicDemand;
@@ -1374,22 +1354,6 @@ impl SolidAccess {
                 self.workspace_service()
                     .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
             }
-            "setAiDiffStatus" => {
-                let approval_id = command
-                    .get("approvalId")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| AccessError::invalid_request("missing approvalId"))?;
-                let status: terax_state::workspace::AiDiffStatus =
-                    serde_json::from_value(
-                        command
-                            .get("status")
-                            .cloned()
-                            .ok_or_else(|| AccessError::invalid_request("missing status"))?,
-                    )
-                    .map_err(|_| AccessError::invalid_request("invalid status"))?;
-                self.workspace_service()
-                    .remote_set_ai_diff_status(&self.app, scope, approval_id, status, &stamp)?;
-            }
             _ => return Err(AccessError::invalid_request("unknown workspace command")),
         }
         Ok(serde_json::Value::Null)
@@ -1422,7 +1386,6 @@ impl SolidAccess {
             OpenTab::Editor { path, .. } | OpenTab::Markdown { path } => inside(path)?,
             OpenTab::Terminal { cwd: Some(path), .. } => inside(path)?,
             OpenTab::Terminal { cwd: None, .. } => {}
-            OpenTab::AiDiff { path, .. } => inside(path)?,
             OpenTab::GitHistory { repo_root, .. }
             | OpenTab::GitCommitFile { repo_root, .. }
             | OpenTab::GitDiff { repo_root, .. } => {
@@ -2550,24 +2513,6 @@ pub(crate) fn ssh_space_roots_for_scope(
     out
 }
 
-pub(crate) fn workspace_diff_topic_allowed(
-    ws: &WorkspaceService,
-    scope: &AccessScope,
-    topic: &str,
-) -> Result<u32, AccessError> {
-    let rest = topic.strip_prefix("workspace-diff:").unwrap_or("");
-    let tab_id: u32 = rest
-        .parse()
-        .map_err(|_| scoped::invalid_topic(topic))?;
-    let Some(space_id) = ws.remote_tab_space_id(tab_id) else {
-        return Err(AccessError::not_found("diff tab not found"));
-    };
-    if !scope.space_ids.contains(&space_id) {
-        return Err(AccessError::not_found("diff tab not found"));
-    }
-    Ok(tab_id)
-}
-
 impl AccessProvider for SolidAccess {
     fn current(&self, scope: &AccessScope) -> bool {
         self.scope_error(scope).is_none()
@@ -2781,7 +2726,7 @@ pub fn spaces_for_scope(spaces: &[String]) -> BTreeSet<String> {
 }
 
 pub(crate) fn null_on_topic_error(topic: &str) -> bool {
-    topic.starts_with("explorer:") || topic.starts_with("git:") || topic.starts_with("workspace-diff:")
+    topic.starts_with("explorer:") || topic.starts_with("git:")
 }
 
 #[cfg(test)]
@@ -2813,7 +2758,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_turn_touch_bumps_only_subscribed_doc() {
+    fn cli_decision_touch_bumps_only_subscribed_doc() {
         use super::scoped::RemoteDocument;
         use crate::modules::web_remote::access::AccessScope;
         let scope = AccessScope {
@@ -2825,7 +2770,7 @@ mod tests {
             space_ids: ["sp1".to_string()].into_iter().collect(),
         };
         let mut owner = RemoteDocument::new(&scope);
-        owner.subscriptions.insert("ai:turn:42".into());
+        owner.subscriptions.insert("cli-decisions".into());
         let mut other = RemoteDocument::new(&scope);
         other.subscriptions.insert("workspace".into());
         let owner_rev = owner.rev;
@@ -2833,10 +2778,10 @@ mod tests {
         let mut docs = std::collections::HashMap::new();
         docs.insert("t1".into(), owner);
         docs.insert("t2".into(), other);
-        assert!(super::bump_docs_for_topic(&mut docs, "ai:turn:42"));
+        assert!(super::bump_docs_for_topic(&mut docs, "cli-decisions"));
         assert!(docs["t1"].rev > owner_rev);
         assert_eq!(docs["t2"].rev, other_rev, "unrelated doc must not be bumped");
-        assert!(!super::bump_docs_for_topic(&mut docs, "ai:turn:nope"));
+        assert!(!super::bump_docs_for_topic(&mut docs, "other"));
     }
 
     #[test]
@@ -3408,7 +3353,7 @@ mod tests {
 
     #[test]
     fn null_on_topic_error_covers_workspace_diff() {
-        assert!(null_on_topic_error("workspace-diff:3"));
+        assert!(!null_on_topic_error("workspace-diff:3"));
         assert!(null_on_topic_error("explorer:1"));
         assert!(null_on_topic_error("git:r"));
         assert!(!null_on_topic_error("workspace"));

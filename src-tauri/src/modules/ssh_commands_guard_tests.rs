@@ -28,27 +28,12 @@ const TASKS: Ssh = Refused("task worktrees are local: \"only supported in local 
 /// (file under `src/modules`, command, what it does on a server)
 const COMMANDS: &[(&str, &str, Ssh)] = &[
     (
-        "ai/integrations.rs",
-        "ai_generate_commit_message",
-        Refused("the AI provider call runs on this machine; the workspace is only passed through, so an SSH folder is left to the local path"),
-    ),
-    (
-        "ai/mod.rs",
-        "ai_plan_decision",
-        Refused("plan decisions are model calls on this machine; the workspace is only passed through and an SSH folder is not contacted"),
-    ),
-    (
         "explorer/commands.rs",
         "explorer_open",
         Refused("the explorer host helpers take the local path spelling; an SSH folder must migrate to the backend mutate helpers first (integrator reconciliation)"),
     ),
-    ("ai/mod.rs", "agent_review_decide", Refused("review decisions apply on this machine through the tool host; an SSH folder is left to the local path, never contacted here")),
     ("explorer/extract.rs", "explorer_extract_zip", Refused("extract is host-only and disabled on SSH")),
     ("pty/paste_image.rs", "pty_paste_image", Refused("the clipboard image is saved where the terminal reads it: on a server via the remote workspace ~/.cache/terax-image, otherwise this machine; the workspace param only selects that path")),
-    ("fs/ai.rs", "ai_glob", Works("the_ai_tools_search_and_read_on_the_server_without_its_secrets")),
-    ("fs/ai.rs", "ai_grep", Works("the_ai_tools_search_and_read_on_the_server_without_its_secrets")),
-    ("fs/ai.rs", "ai_read_dir", Works("the_ai_tools_search_and_read_on_the_server_without_its_secrets")),
-    ("fs/ai.rs", "ai_read_file", Works("the_ai_tools_search_and_read_on_the_server_without_its_secrets")),
     ("fs/assets.rs", "asset_grant", Works("an_image_and_a_pdf_on_the_server_are_served_to_their_view")),
     ("fs/copy.rs", "fs_copy", Works("files_from_this_machine_are_uploaded_into_the_folder")),
     ("fs/file.rs", "fs_canonicalize", Works("previews_canonical_paths_and_project_memory_come_from_the_server")),

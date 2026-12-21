@@ -138,7 +138,7 @@ pub fn mint_token() -> String {
 
 /// Global topics `/app/` may read besides the workspace: Settings and the
 /// custom themes it lists.
-pub const GLOBAL_APP_TOPICS: &[&str] = &["settings", "settings:assistant-library", "themes:custom"];
+pub const GLOBAL_APP_TOPICS: &[&str] = &["settings", "themes:custom"];
 
 /// Legal scoped topics: `workspace`, `space:<id>`, `explorer:<rootId>`,
 /// `explorer:<rootId>:meta`, and [`GLOBAL_APP_TOPICS`]. Anything else is
@@ -158,12 +158,6 @@ pub fn legal_topic(topic: &str) -> bool {
         let repo = rest.strip_suffix(":files").unwrap_or(rest);
         return !repo.is_empty() && !repo.contains(':') && !repo.contains('/');
     }
-    if let Some(rest) = topic.strip_prefix("ai:turn:") {
-        return !rest.is_empty() && !rest.contains(':') && !rest.contains('/');
-    }
-    if let Some(rest) = topic.strip_prefix("workspace-diff:") {
-        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
-    }
     false
 }
 
@@ -181,10 +175,6 @@ pub fn topic_kind(topic: &str) -> &'static str {
         } else {
             "git"
         }
-    } else if topic.starts_with("ai:turn:") {
-        "ai-turn"
-    } else if topic.starts_with("workspace-diff:") {
-        "workspace-diff"
     } else if topic.ends_with(":meta") {
         "explorer-meta"
     } else {
@@ -531,19 +521,24 @@ mod tests {
         assert!(legal_topic("explorer:7"));
         assert!(legal_topic("explorer:7:meta"));
         assert!(legal_topic("settings"));
-        assert!(legal_topic("settings:assistant-library"));
         assert!(legal_topic("themes:custom"));
         assert!(!legal_topic("settings:other"));
+        assert!(!legal_topic("settings:assistant-library"));
         assert!(!legal_topic("agents"));
         assert!(legal_topic("cli-decisions"));
         assert!(!legal_topic("cli-decisions:main"));
         assert!(!legal_topic("space:"));
         assert!(!legal_topic("explorer:"));
-        assert!(legal_topic("workspace-diff:3"));
+        // Built-in assistant streams are gone: neither valid nor empty suffixes.
+        assert!(!legal_topic("workspace-diff:3"));
         assert!(!legal_topic("workspace-diff:"));
         assert!(!legal_topic("workspace-diff:abc"));
         assert!(!legal_topic("workspace-diff:3:extra"));
         assert!(!legal_topic("ai:turn"));
+        assert!(!legal_topic("ai:turn:"));
+        assert!(!legal_topic("ai:turn:1"));
+        assert!(!legal_topic("ai:turn:abc"));
+        assert!(!legal_topic("ai:turn:1:extra"));
     }
 
     #[test]

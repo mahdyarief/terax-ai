@@ -21,8 +21,6 @@ const TOKENS: [&str; 5] = [
 
 /// (path under `src/modules`, exact count, why it stays on the host)
 const HOST_ONLY: &[(&str, usize, &str)] = &[
-    ("fs/ai.rs", 10, "the host AI path walkers remain beside the server branches that go through the backend"),
-    ("fs/ai/mutation.rs", 12, "AI mutation helpers write host files; server workspaces use the backend mutate path instead"),
     ("fs/copy.rs", 16, "host copy staging and rename-no-replace fall back on this machine's file system by design"),
     ("fs/file.rs", 12, "the host editor save and binary/head reads stay on this machine's file system; server workspaces use the backend branches"),
     ("fs/grep.rs", 1, "the host search walk runs in-process; server search goes through the workspace backend"),

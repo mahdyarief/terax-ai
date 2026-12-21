@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use managed::{ManagedAgent, ManagedPhase, ManagedRegistration, ManagedReview};
 use policy::{
-    AgentNotification, LocalAgentStatus, LocalRunState, LocalRunStatus, NotificationIntent,
+    AgentNotification, NotificationIntent,
     NotificationKind, NotificationState,
 };
 use reducer::{
@@ -88,7 +88,6 @@ pub struct AgentsSummary<'a> {
     pub badge: usize,
     pub attention_queue: Vec<u32>,
     pub next_waiting: Option<u32>,
-    pub local: Option<LocalAgentStatus>,
     pub history: &'a VecDeque<AgentNotification>,
 }
 
@@ -96,7 +95,6 @@ pub struct AgentsSummary<'a> {
 pub struct WindowAgents {
     terminals: BTreeMap<u32, Terminal>,
     managed: BTreeMap<u32, ManagedAgent>,
-    local: LocalRunState,
     pub notifications: NotificationState,
 }
 
@@ -395,11 +393,10 @@ impl WindowAgents {
             .iter()
             .max_by_key(|a| (a.attention_since, std::cmp::Reverse(a.pty_id)))
             .map(|a| a.pty_id);
-        let local = self.local.live_status();
-        let waiting_count = ranked.len() + usize::from(local == Some(LocalAgentStatus::Waiting));
+        let waiting_count = ranked.len();
         let history = self.notifications.history();
         AgentsSummary {
-            active_count: live().count() + usize::from(local.is_some()),
+            active_count: live().count(),
             waiting_count,
             unread_count: history.iter().filter(|n| !n.read).count(),
             badge: waiting_count
@@ -409,18 +406,7 @@ impl WindowAgents {
                     .count(),
             attention_queue: ranked.into_iter().map(|a| a.pty_id).collect(),
             next_waiting,
-            local,
             history,
-        }
-    }
-
-    pub fn local_status(&mut self, status: LocalRunStatus, error: Option<String>) -> Update {
-        let before = self.local.live_status();
-        let notification = self.local.update(status, error);
-        Update {
-            notification,
-            summary_changed: before != self.local.live_status(),
-            ..Default::default()
         }
     }
 

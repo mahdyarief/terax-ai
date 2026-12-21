@@ -17,7 +17,6 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 pub(crate) trait TopicDemand {
     fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool;
     fn close_window(&self, label: &str);
-    fn close_ai(&self, _label: &str) {}
 }
 
 impl TopicDemand for tauri::AppHandle {
@@ -34,12 +33,6 @@ impl TopicDemand for tauri::AppHandle {
     fn close_window(&self, label: &str) {
         explorer::close_window(self, label);
         scm::close_window(self, label);
-    }
-
-    fn close_ai(&self, label: &str) {
-        if let Some(runtime) = self.try_state::<super::ai::RuntimeState>() {
-            runtime.close_window(label);
-        }
     }
 }
 
@@ -70,8 +63,6 @@ struct Documents {
 
 struct DocumentState {
     generation: u64,
-    active_ai_topics: BTreeSet<String>,
-    completed_ai_topic: Option<String>,
 }
 
 #[derive(Clone)]
@@ -141,7 +132,7 @@ impl StateStream {
     }
 
     /// Current retained value for a topic that may be private to `label`
-    /// (e.g. `ai:turn:*`), falling back to the global topic value.
+    /// (e.g. `agents`), falling back to the global topic value.
     pub(crate) fn topic_value_for(&self, label: &str, topic: &str) -> Option<serde_json::Value> {
         self.hub.value_for(label, topic).or_else(|| self.hub.value(topic))
     }
@@ -187,122 +178,25 @@ impl StateStream {
         Ok(format!("{token:016x}"))
     }
 
-    fn with_document_state<T>(
-        &self,
-        document: &Document,
-        work: impl FnOnce(&mut DocumentState) -> T,
-    ) -> Result<T, &'static str> {
-        let mut lifecycle = self.lifecycle();
-        let state = lifecycle
-            .by_label
-            .get_mut(&document.label)
-            .filter(|state| state.generation == document.generation)
-            .ok_or("state stream document is no longer current")?;
-        Ok(work(state))
-    }
-
-    // AI reservation takes the runtime registry after the document lock, as
-    // page retirement does. The callback must not perform I/O.
-    pub(crate) fn with_document<T>(
-        &self,
-        document: &Document,
-        work: impl FnOnce() -> T,
-    ) -> Result<T, &'static str> {
-        self.with_document_state(document, |_| work())
-    }
-
-    pub(crate) fn begin_ai_turn(
-        &self,
-        document: &Document,
-        topic: &str,
-        initial: Change,
-    ) -> Result<(), &'static str> {
-        self.with_document_state(document, |state| {
-            if state.completed_ai_topic.as_deref() == Some(topic) {
-                state.completed_ai_topic = None;
-            }
-            state.active_ai_topics.insert(topic.to_owned());
-            self.hub.publish_for(&document.label, [(topic, initial)]);
-        })?;
-        if let Some(access) = self.remote_docs.get() {
-            access.touch_topic(&document.label, topic);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn publish_ai_turn(&self, document: &Document, topic: &str, change: Change) {
-        let _ = self.with_document_state(document, |state| {
-            if state.active_ai_topics.contains(topic) {
-                self.hub.publish_for(&document.label, [(topic, change)]);
-            }
-        });
-        if let Some(access) = self.remote_docs.get() {
-            access.touch_topic(&document.label, topic);
-        }
-    }
-
-    pub(crate) fn finish_ai_turn(&self, document: &Document, topic: &str) {
-        let _ = self.with_document_state(document, |state| {
-            if state.active_ai_topics.remove(topic) {
-                if let Some(previous) = state.completed_ai_topic.replace(topic.to_owned()) {
-                    self.hub.forget_private_topic(&document.label, &previous);
-                }
-            }
-        });
-        if let Some(access) = self.remote_docs.get() {
-            access.touch_topic(&document.label, topic);
-        }
-    }
-
-    pub(crate) fn forget_ai_turn(&self, topic: &str) {
-        let mut lifecycle = self.lifecycle();
-        for (label, state) in &mut lifecycle.by_label {
-            if state.completed_ai_topic.as_deref() == Some(topic) {
-                state.completed_ai_topic = None;
-                self.hub.forget_private_topic(label, topic);
-            }
-        }
-    }
-
     pub(crate) fn page_started(&self, label: &str, demand: &impl TopicDemand) {
         let mut lifecycle = self.lifecycle();
         lifecycle.generation += 1;
         let generation = lifecycle.generation;
-        let previous = lifecycle.by_label.insert(
-            label.to_owned(),
-            DocumentState {
-                generation,
-                active_ai_topics: BTreeSet::new(),
-                completed_ai_topic: None,
-            },
-        );
-        self.revoke_document(label, previous, demand);
+        lifecycle
+            .by_label
+            .insert(label.to_owned(), DocumentState { generation });
+        self.revoke_document(label, demand);
     }
 
     pub(crate) fn close(&self, label: &str, demand: &impl TopicDemand) {
         let mut lifecycle = self.lifecycle();
-        let previous = lifecycle.by_label.remove(label);
-        self.revoke_document(label, previous, demand);
+        lifecycle.by_label.remove(label);
+        self.revoke_document(label, demand);
     }
 
-    fn revoke_document(
-        &self,
-        label: &str,
-        state: Option<DocumentState>,
-        demand: &impl TopicDemand,
-    ) {
+    fn revoke_document(&self, label: &str, demand: &impl TopicDemand) {
         self.tokens.revoke(label);
         Self::detach_demand(label, self.hub.close_window(label), demand);
-        demand.close_ai(label);
-        if let Some(state) = state {
-            for topic in state
-                .active_ai_topics
-                .into_iter()
-                .chain(state.completed_ai_topic)
-            {
-                self.hub.forget_private_topic(label, &topic);
-            }
-        }
     }
 
     fn detach_demand(label: &str, topics: BTreeSet<String>, demand: &impl TopicDemand) {
@@ -601,7 +495,7 @@ pub fn protocol<R: Runtime>(
 mod tests;
 
 #[cfg(test)]
-mod ai_touch_tests {
+mod remote_touch_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -621,21 +515,6 @@ mod ai_touch_tests {
     impl TopicDemand for Demand {
         fn set_demand(&self, _: &str, _: &str, _: bool) -> bool { true }
         fn close_window(&self, _: &str) {}
-    }
-
-    #[test]
-    fn ai_turn_calls_touch_topic_for_begin_publish_finish() {
-        let stream = StateStream::default();
-        let docs = Arc::new(FakeDocs::default());
-        stream.attach_remote_docs(docs.clone());
-        let demand = Demand;
-        stream.page_started("relay-1", &demand);
-        let doc = stream.admit_open("relay-1").unwrap();
-        stream.begin_ai_turn(&doc, "ai:turn:1", Change::Replace(serde_json::json!({}))).unwrap();
-        stream.publish_ai_turn(&doc, "ai:turn:1", Change::Replace(serde_json::json!({"x":1})));
-        stream.finish_ai_turn(&doc, "ai:turn:1");
-        let got = docs.topics.lock().unwrap().clone();
-        assert_eq!(got, vec!["ai:turn:1", "ai:turn:1", "ai:turn:1"]);
     }
 
     #[test]
@@ -661,56 +540,5 @@ mod ai_touch_tests {
         let got = docs.topics.lock().unwrap().clone();
         assert!(got.contains(&"git:r1".to_string()));
         assert!(got.contains(&"git:r1:files".to_string()));
-    }
-
-    #[test]
-    fn ai_turn_value_reaches_owner_poll_not_other() {
-        let stream = StateStream::default();
-        let demand = Demand;
-        stream.page_started("relay-owner", &demand);
-        stream.page_started("relay-other", &demand);
-        let owner_doc = stream.admit_open("relay-owner").unwrap();
-        let _other_doc = stream.admit_open("relay-other").unwrap();
-        let hub = stream.test_hub();
-        hub.open_window("relay-owner");
-        hub.open_window("relay-other");
-        hub.set_subscribed("relay-owner", "ai:turn:9".to_owned(), true)
-            .unwrap();
-        hub.set_subscribed("relay-other", "ai:turn:9".to_owned(), true)
-            .unwrap();
-        stream
-            .begin_ai_turn(&owner_doc, "ai:turn:9", Change::Replace(serde_json::json!({})))
-            .unwrap();
-        stream.publish_ai_turn(
-            &owner_doc,
-            "ai:turn:9",
-            Change::Replace(serde_json::json!({"x": 42})),
-        );
-
-        // Owner poll frame contains the published payload.
-        let mut owner_poll = hub.begin_poll("relay-owner", 0).unwrap();
-        let owner_resp = owner_poll.timeout().unwrap();
-        let owner_frame = owner_resp
-            .frames
-            .iter()
-            .find(|f| f.topic == "ai:turn:9")
-            .expect("owner frame");
-        assert_eq!(owner_frame.change, Change::Replace(serde_json::json!({"x": 42})));
-        drop(owner_poll);
-
-        // Other device does not receive the owner's payload.
-        let mut other_poll = hub.begin_poll("relay-other", 0).unwrap();
-        let other_resp = other_poll.timeout().unwrap();
-        let other_frame = other_resp.frames.iter().find(|f| f.topic == "ai:turn:9");
-        assert!(other_frame.is_none()
-            || other_frame.unwrap().change == Change::Replace(serde_json::Value::Null));
-
-        stream.finish_ai_turn(&owner_doc, "ai:turn:9");
-        // After finish, owner still sees the published payload as retained value.
-        assert_eq!(
-            stream.topic_value_for("relay-owner", "ai:turn:9"),
-            Some(serde_json::json!({"x": 42}))
-        );
-        assert_eq!(stream.topic_value_for("relay-other", "ai:turn:9"), None);
     }
 }

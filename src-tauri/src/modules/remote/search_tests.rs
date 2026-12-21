@@ -100,8 +100,8 @@ fn a_cancelled_search_stops_and_a_missing_root_is_an_error() {
 }
 
 #[test]
-fn the_ai_tools_search_and_read_on_the_server_without_its_secrets() {
-    use crate::modules::fs::ai::{read_file_in, run_glob, run_grep, run_read_dir};
+fn remote_search_and_read_are_confined_to_the_authorized_folder() {
+    use crate::modules::fs::confined::{read_file_in, run_glob, run_grep, run_read_dir};
     use crate::modules::fs::file::ReadResult;
 
     let env = WorkspaceEnv::Ssh {
