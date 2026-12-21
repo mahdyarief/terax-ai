@@ -42,6 +42,9 @@ struct Session {
     /// counters). Bumped once per accepted changed transaction; never on
     /// reads, no-ops, rejects, or flush.
     stamp: Stamp,
+    /// Lowest stamp an open-view spawn may still base on after an
+    /// orchestration toggle; None means no grace range.
+    pty_base: Option<Stamp>,
 }
 
 struct Inner {
@@ -218,6 +221,22 @@ impl Session {
         bump_stamp(self)?;
         self.publish(stream, ids);
         Ok(true)
+    }
+
+    fn commit_orchestration(
+        &mut self,
+        stream: &StateStream,
+        ids: &[String],
+        before: &[u8],
+    ) -> Result<bool, String> {
+        // Only toggles preserve the terminal's spawn context. Every other
+        // change invalidates this range via bump_stamp.
+        let earliest = self.pty_base.as_ref().unwrap_or(&self.stamp).clone();
+        let changed = self.commit_publish(stream, ids, before)?;
+        if changed {
+            self.pty_base = Some(earliest);
+        }
+        Ok(changed)
     }
 }
 
@@ -1182,6 +1201,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         deadline: Instant::now(),
         scheduled: false,
         stamp: Stamp::new(new_boot_id()),
+        pty_base: None,
     });
     session.publish(&app.state::<StateStream>(), &ids);
     service.changed(session);
@@ -1294,7 +1314,11 @@ pub(crate) async fn workspace_command(
             if create {
                 affected.extend(s.model.active_id().map(str::to_owned));
             }
-            if s.commit_publish(&app.state::<StateStream>(), &affected, &before)? {
+            if orchestration {
+                if s.commit_orchestration(&app.state::<StateStream>(), &affected, &before)? {
+                    service.changed(s);
+                }
+            } else if s.commit_publish(&app.state::<StateStream>(), &affected, &before)? {
                 service.changed(s);
             }
             Ok(result)
@@ -1569,7 +1593,32 @@ fn bump_stamp(session: &mut Session) -> Result<(), String> {
         .stamp
         .bumped()
         .map_err(|e| LifecycleError::invalid(e.message).to_string())?;
+    session.pty_base = None;
     Ok(())
+}
+
+/// True when `base` is the current stamp, or lies in the canonical
+/// [pty_base, current] range within the same boot.
+fn accepts_pty_base(session: &Session, base: &Stamp) -> bool {
+    if session.stamp == *base {
+        return true;
+    }
+    let Some(pty_base) = &session.pty_base else {
+        return false;
+    };
+    if pty_base.boot_id != session.stamp.boot_id || base.boot_id != session.stamp.boot_id {
+        return false;
+    }
+    let Ok(base_rev) = base.parse_rev() else {
+        return false;
+    };
+    let Ok(low) = pty_base.parse_rev() else {
+        return false;
+    };
+    let Ok(high) = session.stamp.parse_rev() else {
+        return false;
+    };
+    low <= base_rev && base_rev <= high
 }
 
 impl WorkspaceService {
@@ -1577,7 +1626,24 @@ impl WorkspaceService {
     /// permits spawn; a partially-hinted legacy leaf is `disconnected`
     /// until a live backend verifies it via `record_target`.
     pub(crate) fn pane_snapshot(&self) -> Result<(Stamp, Vec<PaneProjection>), LifecycleError> {
+        self.project_panes(None)
+    }
+
+    pub(crate) fn pane_snapshot_for_open(
+        &self,
+        base: &Stamp,
+    ) -> Result<(Stamp, Vec<PaneProjection>), LifecycleError> {
+        self.project_panes(Some(base))
+    }
+
+    fn project_panes(
+        &self,
+        open_base: Option<&Stamp>,
+    ) -> Result<(Stamp, Vec<PaneProjection>), LifecycleError> {
         self.with_session(|session| {
+            if open_base.is_some_and(|base| !accepts_pty_base(session, base)) {
+                return Ok(Err(LifecycleError::conflict(session.stamp.clone())));
+            }
             session
                 .model
                 .ensure_pane_ids()
@@ -1596,9 +1662,9 @@ impl WorkspaceService {
                     );
                 }
             }
-            Ok((session.stamp.clone(), projections))
+            Ok(Ok((session.stamp.clone(), projections)))
         })
-        .map_err(LifecycleError::invalid)
+        .map_err(LifecycleError::invalid)?
     }
 
     /// Record the live target for a pane after spawn/attach. Rejects
@@ -1612,7 +1678,9 @@ impl WorkspaceService {
     ) -> Result<Stamp, LifecycleError> {
         let space_id = target.pane.space_id.0.clone();
         let out = self.with_session(|session| {
-            check_base(&session.stamp, &base)?;
+            if !accepts_pty_base(session, &base) {
+                check_base(&session.stamp, &base)?;
+            }
             match write_target(&mut session.model, &target) {
                 TargetWrite::Changed => {
                     let _next = session.stamp.bumped().map_err(|e| LifecycleError::invalid(e.message).to_string())?;

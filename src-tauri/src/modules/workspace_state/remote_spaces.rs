@@ -158,7 +158,7 @@ impl WorkspaceService {
                     other => apply_error(other),
                 })?;
             if session
-                .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
+                .commit_orchestration(&app.state::<StateStream>(), &[space_id.to_string()], &before)
                 .map_err(|e| AccessError::new("workspace_unavailable", &e))?
             {
                 service.changed(session);
@@ -700,6 +700,7 @@ mod tests {
             deadline: std::time::Instant::now(),
             scheduled: false,
             stamp: terax_state::workspace::Stamp::new(terax_state::workspace::BootId("test-boot".into())),
+            pty_base: None,
         }
     }
 

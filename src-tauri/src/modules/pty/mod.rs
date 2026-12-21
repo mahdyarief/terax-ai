@@ -1303,10 +1303,7 @@ pub async fn pty_open_view(
     // Never parse pane_1 durable IDs as runtime u32.
     let (stamp, projections) = app
         .state::<crate::modules::workspace_state::WorkspaceService>()
-        .pane_snapshot()?;
-    if request.base != stamp {
-        return Err(reconcile::LifecycleError::conflict(stamp.clone()));
-    }
+        .pane_snapshot_for_open(&request.base)?;
     let proj = projections
         .iter()
         .find(|pr| pr.pane == request.pane)

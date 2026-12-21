@@ -4,6 +4,7 @@ import {
   PendingOpens,
   resolvePane,
   type Attachment,
+  type OpenViewRequest,
   type PaneProjection,
   type PtyLifecycleSeam,
   type Target,
@@ -196,6 +197,96 @@ describe("ptyBridge lifecycle seam (Worker 3)", () => {
     expect(s2.id).toBe(42);
     expect(seam.openView).toHaveBeenCalledTimes(1);
     expect(seam.attach).toHaveBeenCalledWith(TARGET); // waiter attaches own view
+    await s1.detach();
+    await s2.detach();
+    expect(seam.detached).toHaveLength(2);
+    expect(seam.stopped).toHaveLength(0);
+  });
+
+  it("revisionConflict rejection propagates without automatic open retry", async () => {
+    const seam = fakeLifecycle();
+    const conflict = {
+      code: "revisionConflict" as const,
+      message: "stale base",
+      current: {
+        bootId: "boot-1" as WorkspaceProjection["stamp"]["bootId"],
+        rev: "1",
+      },
+    };
+    let attempts = 0;
+    seam.openView = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) throw conflict;
+      const a = { target: TARGET, viewId: "view-after" as Attachment["viewId"] };
+      seam.opened.push(a);
+      return a;
+    });
+    const pane: PaneProjection = {
+      pane: TARGET.pane,
+      tabId: 3,
+      leafId: 7,
+      target: null,
+      status: "new",
+    };
+    const openPty = bridgeWith(seam, () => projection([pane]));
+    await expect(openOk(openPty)).rejects.toMatchObject({
+      code: "revisionConflict",
+      current: conflict.current,
+    });
+    // No automatic retry: the single flight must not respawn on its own.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seam.openView).toHaveBeenCalledTimes(1);
+    expect(seam.attach).not.toHaveBeenCalled();
+    expect(seam.stopped).toHaveLength(0);
+    expect(invoke.mock.calls.map((c) => String(c[0]))).not.toContain("pty_open");
+    expect(invoke.mock.calls.map((c) => String(c[0]))).not.toContain("pty_close");
+    // Pending cleared after rejection: a deliberate later open may try again.
+    const session = await openOk(openPty);
+    expect(session.id).toBe(42);
+    expect(seam.openView).toHaveBeenCalledTimes(2);
+    await session.detach();
+  });
+
+  it("stamp change while pending still dedupes concurrent views to one openView", async () => {
+    const seam = fakeLifecycle();
+    let release!: (a: Attachment) => void;
+    const gate = new Promise<Attachment>((resolve) => {
+      release = resolve;
+    });
+    let requestedBase: WorkspaceProjection["stamp"] | null = null;
+    seam.openView = vi.fn(async (req: OpenViewRequest) => {
+      requestedBase = req.base;
+      const a = await gate;
+      seam.opened.push(a);
+      return a;
+    });
+    let current = projection([
+      {
+        pane: TARGET.pane,
+        tabId: 3,
+        leafId: 7,
+        target: null,
+        status: "new",
+      },
+    ]);
+    const openPty = bridgeWith(seam, () => current);
+    const p1 = openOk(openPty);
+    await vi.waitFor(() => expect(seam.openView).toHaveBeenCalledTimes(1));
+    // Projection stamp advances (rev 0 -> 1) while the open is in flight.
+    current = {
+      stamp: { bootId: "boot-1" as WorkspaceProjection["stamp"]["bootId"], rev: "1" },
+      panes: current.panes,
+    };
+    const p2 = openOk(openPty);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seam.openView).toHaveBeenCalledTimes(1);
+    expect(requestedBase).toEqual({ bootId: "boot-1", rev: "0" });
+    release({ target: TARGET, viewId: "view-first" as Attachment["viewId"] });
+    const [s1, s2] = await Promise.all([p1, p2]);
+    expect(s1.id).toBe(42);
+    expect(s2.id).toBe(42);
+    expect(seam.openView).toHaveBeenCalledTimes(1);
+    expect(seam.attach).toHaveBeenCalledWith(TARGET);
     await s1.detach();
     await s2.detach();
     expect(seam.detached).toHaveLength(2);

@@ -24,6 +24,7 @@ fn session(path: PathBuf) -> Session {
         deadline: Instant::now(),
         scheduled: false,
         stamp: Stamp::new(BootId("test-boot".into())),
+        pty_base: None,
     }
 }
 
@@ -797,4 +798,137 @@ fn browser_workspace_only_projects_orchestration_with_a_live_space_grant() {
         OrchestrationGrant {manage: true, ..Default::default()}).unwrap();
     scope.grant_epoch += 1;
     assert_eq!(project(&scope)["orchestrationManage"], true);
+}
+
+fn mk_stamp(boot: &str, rev: &str) -> Stamp {
+    Stamp { boot_id: BootId(boot.into()), rev: rev.into() }
+}
+
+#[test]
+fn pty_base_accepts_only_current_stamp_when_never_widened() {
+    let mut s = session("unused".into());
+    s.stamp = mk_stamp("test-boot", "3");
+    assert!(accepts_pty_base(&s, &s.stamp));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "2")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "4")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("other-boot", "3")));
+}
+
+#[test]
+fn orchestration_toggles_widen_pty_base_to_earliest_compatible_stamp() {
+    let mut s = session("unused".into());
+    let stream = StateStream::default();
+    let id = s.model.active_id().unwrap().to_owned();
+    let ids = vec![id.clone()];
+    let earliest = s.stamp.clone();
+
+    let before = view_bytes(&s.model);
+    s.model
+        .apply(
+            WorkspaceCommand::SetOrchestration {
+                space_id: id.clone(),
+                enabled: true,
+                expected_revision: 0,
+                activation_epoch: 0,
+            },
+            2.0,
+        )
+        .unwrap();
+    assert!(s.commit_orchestration(&stream, &ids, &before).unwrap());
+    assert_eq!(s.stamp.rev, "1");
+    assert_eq!(s.pty_base, Some(earliest.clone()));
+
+    let before = view_bytes(&s.model);
+    s.model
+        .apply(
+            WorkspaceCommand::SetOrchestration {
+                space_id: id.clone(),
+                enabled: false,
+                expected_revision: 1,
+                activation_epoch: 1,
+            },
+            3.0,
+        )
+        .unwrap();
+    assert!(s.commit_orchestration(&stream, &ids, &before).unwrap());
+    assert_eq!(s.stamp.rev, "2");
+    assert_eq!(s.pty_base, Some(earliest));
+
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "0")));
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "1")));
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "2")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "3")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("other-boot", "0")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("other-boot", "2")));
+    for bad in ["01", "+1", "-1", "abc", "", "2 "] {
+        assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", bad)), "{bad:?}");
+    }
+
+    bump_stamp(&mut s).unwrap();
+    assert_eq!(s.stamp.rev, "3");
+    assert_eq!(s.pty_base, None);
+    for rev in ["0", "1", "2"] {
+        assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", rev)));
+    }
+    assert!(accepts_pty_base(&s, &s.stamp));
+}
+
+#[test]
+fn stamp_before_pty_base_and_other_boot_are_rejected() {
+    let mut s = session("unused".into());
+    s.stamp = mk_stamp("test-boot", "4");
+    s.pty_base = Some(mk_stamp("test-boot", "2"));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "1")));
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "2")));
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "3")));
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "4")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "5")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("other-boot", "3")));
+
+    s.pty_base = Some(mk_stamp("other-boot", "2"));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "3")));
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "4")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("other-boot", "3")));
+}
+
+#[test]
+fn noop_orchestration_commit_keeps_stamp_and_leaves_pty_base_unset() {
+    let mut s = session("unused".into());
+    let stream = StateStream::default();
+    let id = s.model.active_id().unwrap().to_owned();
+    let before = view_bytes(&s.model);
+    s.model
+        .apply(
+            WorkspaceCommand::SetOrchestration {
+                space_id: id.clone(),
+                enabled: false,
+                expected_revision: 0,
+                activation_epoch: 0,
+            },
+            2.0,
+        )
+        .unwrap();
+    assert!(!s.commit_orchestration(&stream, &[id], &before).unwrap());
+    assert_eq!(s.stamp.rev, "0");
+    assert_eq!(s.pty_base, None);
+    assert!(accepts_pty_base(&s, &mk_stamp("test-boot", "0")));
+    assert!(!accepts_pty_base(&s, &mk_stamp("test-boot", "1")));
+}
+
+#[test]
+fn open_snapshot_rejects_old_base_after_a_non_toggle_change() {
+    let service = WorkspaceService::default();
+    let mut s = session("unused".into());
+    let base = s.stamp.clone();
+    bump_stamp(&mut s).unwrap();
+    s.pty_base = Some(base.clone());
+    let current = s.stamp.clone();
+    *service.0.session.lock().unwrap() = Some(s);
+    let (stamp, panes) = service.pane_snapshot_for_open(&base).unwrap();
+    assert_eq!(stamp, current);
+    assert_eq!(panes.len(), 1);
+    service.with_session(bump_stamp).unwrap();
+    let conflict = service.pane_snapshot_for_open(&base).unwrap_err();
+    assert_eq!(conflict.current, Some(current.bumped().unwrap()));
+    assert!(service.pane_snapshot().is_ok());
 }
