@@ -3,6 +3,7 @@
 //! only. Those never promised cross-process survival, so hosted ids are
 //! refused and reconcile marks such targets disconnected.
 
+#[cfg(test)]
 use super::hosted_ids;
 use super::view::{Replay, TransportCounters, Upstream};
 
@@ -14,37 +15,45 @@ pub struct UnsupportedHosted {
 }
 
 impl UnsupportedHosted {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
 }
 
 impl Upstream for UnsupportedHosted {
+    #[cfg(test)]
     fn list(&self, _host: &str) -> Vec<u64> {
         Vec::new()
     }
     fn attach(&self, _id: u32, _after_seq: u64) -> Replay {
         self.counters.lock().unwrap().attach += 1;
         Replay {
+            #[cfg(test)]
             events: vec![],
             truncated: true,
             exit_code: None,
         }
     }
+    #[cfg(test)]
     fn write(&self, _id: u32, _bytes: &[u8]) {}
     fn detach_upstream(&self, _id: u32) {}
+    #[cfg(test)]
     fn stop(&self, _id: u32) {}
+    #[cfg(test)]
     fn live_events(&self, _id: u32) -> Vec<super::view::LiveEvent> {
         Vec::new()
     }
 }
 
 /// Windows fallback decision: in-process sessions only, no host survival.
+#[cfg(test)]
 pub fn windows_uses_in_process() -> bool {
     cfg!(windows)
 }
 
 /// Any hosted app id on an unsupported host is unattachable.
+#[cfg(test)]
 pub fn hosted_attachable(_id: u32) -> bool {
     false
 }

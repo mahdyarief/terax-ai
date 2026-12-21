@@ -15,7 +15,6 @@ use crate::modules::proc::capture::{self, Limits};
 use crate::modules::workspace::validate_wsl_distro_name;
 use crate::modules::workspace::{backend_for, WorkspaceEnv};
 use terax_workspace_core::exec::{capture::Limits as WsLimits, ExecSpec};
-use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Clone)]
 enum Availability {

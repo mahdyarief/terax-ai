@@ -13,6 +13,7 @@
 //! broadcast channel, and closes after 60 s without an SSE subscriber, on device
 //! revocation / `app` grant removal, or when the listener stops.
 
+use super::super::RetireHook;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -71,6 +72,7 @@ pub fn relay_tab_label(device_id: &str, tab: &str) -> String {
 /// Whether `label` is a relay of this device: its tab labels, or the
 /// tab-less label older pages used. Device ids are fixed-length hex, so no
 /// other device's label starts with this one's prefix and a dash.
+#[cfg(test)]
 pub fn label_is_of_device(label: &str, device_id: &str) -> bool {
     let prefix = relay_label(device_id);
     label
@@ -361,7 +363,7 @@ pub struct SessionManager {
     next_callback_id: AtomicU32,
     /// Called with each retired label so scoped documents and explorer
     /// roots bound to that relay release with the session.
-    on_retired: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    on_retired: Mutex<Option<RetireHook>>,
 }
 
 impl SessionManager {
@@ -376,7 +378,7 @@ impl SessionManager {
         }
     }
 
-    pub fn set_on_retired(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+    pub fn set_on_retired(&self, hook: RetireHook) {
         *self.on_retired.lock().unwrap() = Some(hook);
     }
 
@@ -872,7 +874,6 @@ async fn retire_label(host: Arc<dyn RelayHost>, label_map: &LabelMap, label: &st
     host.close_relay(label);
     host.release_relay(label);
 }
-
 
 /// Retires every label. With `discard` (a revoked device on a headless host)
 /// the shells of all that device's tabs are closed first; otherwise they keep

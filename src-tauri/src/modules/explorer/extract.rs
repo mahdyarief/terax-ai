@@ -16,7 +16,7 @@ use super::super::workspace::{
     is_absolute_in, resolve_path, within, WorkspaceEnv, WorkspaceRegistry,
 };
 use crate::modules::workspace::backend_for;
-use terax_workspace_core::workspace::{EntryKind, ReadRequest, Workspace};
+use terax_workspace_core::workspace::{EntryKind, ReadRequest};
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_UNPACKED_BYTES: u64 = 16 << 30;
@@ -77,7 +77,7 @@ pub(crate) fn extract_zip(
         .map_err(|e| e.to_string())?
         .bytes;
     // Read whole file (bounded by archive size on disk); extraction is local staging.
-    let archive_path = PathBuf::from(resolve_path(&archive_canon, workspace));
+    let archive_path = resolve_path(&archive_canon, workspace);
     let dest_dir = archive_path
         .parent()
         .ok_or("archive has no parent folder")?
@@ -97,7 +97,7 @@ pub(crate) fn extract_zip(
         .import(&source, &canon_dest, true)
         .map_err(|e| e.to_string())?;
     note_changed_in(index, workspace, &canon_dest);
-    Ok(to_canon(&dest_dir.join(&created)))
+    Ok(to_canon(dest_dir.join(&created)))
 }
 
 fn unpack<R: Read + std::io::Seek>(reader: R, dest: &Path) -> Result<(), String> {

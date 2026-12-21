@@ -9,27 +9,13 @@ pub mod devices;
 pub mod http_rules;
 pub mod https;
 pub mod server;
+#[cfg(test)]
 pub(crate) mod snapshot;
 pub mod sse;
 pub mod stream;
 pub mod tabs;
 pub mod ws;
 
-/// Rebuilds the fallback tab registry from I's access snapshot source when
-/// attached. Solid has no process-wide `LoadedSpaces` traversal (unsafe);
-/// without an attached provider this is a no-op and streams stay denied.
-pub fn refresh_tabs(app: &tauri::AppHandle) {
-    let Some(remote) = app.try_state::<WebRemoteState>() else {
-        return;
-    };
-    let _ = app;
-    let entries = remote.scoped_entries();
-    let before = remote.tabs.pty_ids();
-    remote.tabs.replace_all(entries);
-    if remote.tabs.pty_ids() != before {
-        remote.tabs.note_pty_change();
-    }
-}
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
@@ -40,7 +26,9 @@ use tokio::sync::watch;
 
 pub use devices::{Assignment, DeviceInfo, DeviceInventoryEntry, Grant};
 pub use server::{RemoteAccessInfo, RemoteBind};
-pub use tabs::{TabRegistry, TabSnapshot};
+#[cfg(test)]
+use tabs::TabRegistry;
+pub use tabs::TabSnapshot;
 
 use devices::{DeviceStore, Pairing, PAIRING_TTL};
 use server::{Deps, Running};
@@ -48,14 +36,17 @@ use server::{Deps, Running};
 /// The port the Settings UI offers and the server uses when none is given.
 pub const DEFAULT_PORT: u16 = 7681;
 
+type RetireHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Everything remote access keeps while Terax runs.
 pub struct WebRemoteState {
+    #[cfg(test)]
     pub(crate) tabs: Arc<TabRegistry>,
     pub(crate) running: Mutex<Option<Running>>,
     devices: Mutex<Arc<DeviceStore>>,
     pairing: Arc<Pairing>,
     relay_sessions: Mutex<Option<Arc<app::sessions::SessionManager>>>,
-    retire_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    retire_hook: Mutex<Option<RetireHook>>,
     pub(crate) reported_ports: app::proxy::ReportedPorts,
     pub(crate) access_provider: Mutex<Option<Arc<dyn access::AccessProvider>>>,
     pub(crate) documents: Arc<access::DocumentRegistry>,
@@ -69,6 +60,7 @@ pub struct WebRemoteState {
 impl Default for WebRemoteState {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
             tabs: Arc::new(TabRegistry::new()),
             running: Mutex::new(None),
             devices: Mutex::new(Arc::new(DeviceStore::memory())),
@@ -118,7 +110,7 @@ impl WebRemoteState {
     }
     /// Runs `hook` with each relay label a session teardown closes.
     pub fn hook_sessions_on_retire(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
-        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(hook);
+        let hook: RetireHook = Arc::new(hook);
         if let Some(relay) = self.relay_sessions() {
             relay.set_on_retired(hook);
         } else {
@@ -164,6 +156,7 @@ impl WebRemoteState {
 
 /// What `--remote-serve` asked for. Unknown flags keep their defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub struct ServeOptions {
     pub enabled: bool,
     pub bind: RemoteBind,
@@ -176,6 +169,7 @@ pub struct ServeOptions {
     pub https: bool,
 }
 
+#[cfg(test)]
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
@@ -188,6 +182,7 @@ impl Default for ServeOptions {
     }
 }
 
+#[cfg(test)]
 fn bind_from(value: &str) -> Option<RemoteBind> {
     match value {
         "loopback" | "this-computer" | "127.0.0.1" | "::1" | "[::1]" => Some(RemoteBind::Loopback),
@@ -207,6 +202,7 @@ fn bind_from(value: &str) -> Option<RemoteBind> {
 
 /// A host name as a browser sends it: lowercase letters, digits, dots and
 /// hyphens, without a scheme, port or path.
+#[cfg(test)]
 fn host_name_from(value: &str) -> Option<String> {
     let name = value.trim().trim_end_matches('.').to_ascii_lowercase();
     let valid = !name.is_empty()
@@ -222,6 +218,7 @@ fn host_name_from(value: &str) -> Option<String> {
 
 /// `--remote-serve [--bind loopback|tailscale|all] [--port N]
 /// [--public-host NAME] [--no-https]`, also accepting the `--flag=value` spelling.
+#[cfg(test)]
 pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions {
     let mut options = ServeOptions::default();
     let mut args = args.into_iter();
@@ -374,6 +371,7 @@ pub async fn start_listener(
     app::transfers::spawn_sweeper(transfers.clone(), state.devices(), stopped.clone());
     let deps = Deps {
         assets: Arc::new(server::BundledAssets(app.clone())),
+        #[cfg(test)]
         tabs: state.tabs.clone(),
         hosts: bound.hosts.clone(),
         viewers: viewers.clone(),
@@ -381,7 +379,8 @@ pub async fn start_listener(
         pairing: state.pairing.clone(),
         sessions: Arc::new(stream::AppSessions(app.clone())),
         limits: Arc::new(stream::StreamLimits::default()),
-        events: Arc::new(server::AppTabEvents(app.clone())),
+        #[cfg(test)]
+        events: Arc::new(server::tests::NoEvents),
         https,
         relay: Some(relay),
         schemes: Some(Arc::new(app::schemes::AppSchemeHandler(app.clone()))),
@@ -575,14 +574,6 @@ pub fn set_headless(headless: bool) {
 
 pub fn is_headless() -> bool {
     HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// A window is gone. Its spaces and tabs stay in the monitor's list: the
-/// store holds them and the shells may outlive the window, so the list is
-/// rebuilt from what is still true rather than from what once reported.
-pub fn forget_window(app: &tauri::AppHandle, label: &str) {
-    log::debug!("window {label} is gone; rebuilding the monitor's list");
-    refresh_tabs(app);
 }
 
 #[cfg(test)]

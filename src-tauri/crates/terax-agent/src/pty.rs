@@ -501,12 +501,11 @@ impl Ptys {
         id: PtyId,
         started_ms: u64,
         instance: &str,
-        expected_instance: &str,
         client: ClientId,
         emit: Emit,
         after_seq: u64,
     ) -> io::Result<PtySnapshot> {
-        if instance != expected_instance {
+        if instance != self.instance_id() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "terminal host identity changed"));
         }
         let inventory = self.inner.lock().unwrap();
@@ -593,7 +592,7 @@ impl Ptys {
             let info = pty.info.lock().unwrap();
             info.started_ms == started_ms && info.exit.is_none()
         };
-        if !matches_live_session || pty.clients.lock().unwrap().len() != 0 {
+        if !matches_live_session || !pty.clients.lock().unwrap().is_empty() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "terminal identity changed or terminal is in use"));
         }
         inventory.remove(&id);

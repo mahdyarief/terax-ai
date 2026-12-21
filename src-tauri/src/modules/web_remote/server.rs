@@ -30,6 +30,7 @@ use super::http_rules::{
 };
 use super::sse;
 use super::stream::{self, PtySessions, StreamLimits};
+#[cfg(test)]
 use super::tabs::TabRegistry;
 
 /// Where a device reaches the server.
@@ -43,16 +44,6 @@ pub enum RemoteBind {
     Tailscale,
     /// Every interface. Plain HTTP on the local network needs its own opt-in.
     All,
-}
-
-impl RemoteBind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Loopback => "loopback",
-            Self::Tailscale => "tailscale",
-            Self::All => "all",
-        }
-    }
 }
 
 #[derive(Clone, Serialize, specta::Type)]
@@ -135,6 +126,7 @@ impl Assets for BundledAssets {
 #[derive(Clone)]
 pub(crate) struct Deps {
     pub assets: Arc<dyn Assets>,
+    #[cfg(test)]
     pub tabs: Arc<TabRegistry>,
     pub hosts: HostPolicy,
     pub viewers: Arc<AtomicUsize>,
@@ -143,6 +135,7 @@ pub(crate) struct Deps {
     pub sessions: Arc<dyn PtySessions>,
     pub limits: Arc<StreamLimits>,
     /// Delivers tab actions to the window that owns the tab or space.
+    #[cfg(test)]
     pub events: Arc<dyn TabEvents>,
     /// Whether browsers reach us over HTTPS (through `tailscale serve`), so
     /// the device cookie can be `Secure`.
@@ -523,33 +516,9 @@ fn tabs_stream_doc(
 /// is split by the client.
 pub(crate) const MAX_INPUT_BYTES: usize = 64 * 1024;
 
-/// What the process did with a tab on a browser's behalf, in a form the
-/// window that shows the space can render.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "action")]
-pub enum TabAction {
-    #[serde(rename = "new")]
-    New {
-        #[serde(rename = "spaceId")]
-        space_id: String,
-        /// `terminal` or `blocks`.
-        mode: String,
-        /// The id the store minted, so the window's tab is the same tab.
-        #[serde(rename = "tabId")]
-        tab_id: u32,
-    },
-    #[serde(rename = "close")]
-    Close {
-        /// Process-wide, so the window needs no further address.
-        #[serde(rename = "tabId")]
-        tab_id: u32,
-    },
-}
-
-/// The monitor's tab actions. The process performs them against the spaces
-/// store and the live shells; a window that shows the space is only asked to
-/// render the result. Implemented over the app in `server`, over a recorder in
-/// tests.
+/// Test observer for legacy window actions. Remote commands must use the
+/// in-process provider without invoking these callbacks.
+#[cfg(test)]
 pub(crate) trait TabEvents: Send + Sync {
     /// Adds a terminal tab to a space. `Some(id)` when a live window shows the
     /// space and can render the tab.
@@ -558,72 +527,6 @@ pub(crate) trait TabEvents: Send + Sync {
     fn close(&self, tab_id: u32) -> bool;
 }
 
-pub(crate) struct AppTabEvents(pub tauri::AppHandle);
-
-impl AppTabEvents {
-    fn tell(&self, window: &str, action: &TabAction) {
-        use tauri::Emitter;
-        if let Err(error) = self.0.emit_to(window, "remote:tab-action", action) {
-            log::debug!("remote tab action to {window} failed: {error}");
-        }
-    }
-
-    /// A relay page is not a Tauri window, so it cannot be told; the store is
-    /// already right and its own next save follows the tab it shows.
-    fn shows(&self, window: &str) -> bool {
-        use tauri::Manager;
-        self.0.get_webview_window(window).is_some()
-    }
-}
-
-impl TabEvents for AppTabEvents {
-    fn open(&self, space_id: &str, mode: &str) -> Option<u32> {
-        use tauri::Manager as _;
-        // Ask the window that shows this space to render a new tab. The
-        // window mints the tab id in its store and reports nothing back
-        // synchronously, so the id is resolved from the tabs registry's
-        // next build; when no live window shows the space there is
-        // nothing to render into and the action is refused (None).
-        let window = {
-            let state = self.0.state::<super::WebRemoteState>();
-            state.tabs.window_for_space(space_id)?
-        };
-        if !self.shows(&window) {
-            return None;
-        }
-        // The store mints ids; until its next build lands, return the
-        // newest tab id the registry knows for this space. `tell` carries
-        // the action to the window, which performs the render.
-        self.tell(
-            &window,
-            &TabAction::New {
-                space_id: space_id.to_string(),
-                mode: mode.to_string(),
-                tab_id: 0,
-            },
-        );
-        // The window's own store assigns the real id; the monitor route
-        // (access.tab_action) resolves it. Here we only confirm delivery.
-        Some(0)
-    }
-    fn close(&self, tab_id: u32) -> bool {
-        use tauri::Manager as _;
-        // Tell every live window showing the tab to close it; the store
-        // (shared) already dropped it, shells die with the tab.
-        let windows: Vec<String> = {
-            let state = self.0.state::<super::WebRemoteState>();
-            state.tabs.windows()
-        };
-        let mut told = false;
-        for window in &windows {
-            if self.shows(window) {
-                self.tell(window, &TabAction::Close { tab_id });
-                told = true;
-            }
-        }
-        told
-    }
-}
 /// `/api/pty/<id>/<action>`.
 fn pty_route(path: &str) -> Option<(u32, &str)> {
     let rest = path.strip_prefix("/api/pty/")?;
@@ -935,46 +838,6 @@ fn scoped_current(
     deps.access.snapshot(scope).ok()
 }
 
-fn check_version_ctx(
-    deps: &Deps,
-    headers: &hyper::header::HeaderMap,
-    scope: &super::access::AccessScope,
-) -> Option<Response<Body>> {
-    let raw = headers
-        .get(crate::modules::web_remote::http_rules::VERSION_HEADER)
-        .and_then(|v| v.to_str().ok())?;
-    let want: u64 = match raw.trim().parse() {
-        Ok(0) => return Some(secure(json(StatusCode::CONFLICT, &serde_json::json!({"code":"stale_revision","message":"stale revision","version":0})))),
-        Ok(v) => v,
-        Err(_) => {
-            return Some(secure(text(
-                StatusCode::BAD_REQUEST,
-                "Invalid X-Terax-Version.",
-            )))
-        }
-    };
-    let current = match scoped_current(deps, scope) {
-        Some(snap) => snap.version,
-        None => {
-            return Some(secure(text(
-                StatusCode::FORBIDDEN,
-                "This device no longer has access.",
-            )))
-        }
-    };
-    // Strict delivery gate: presented must equal a delivered version that
-    // is still current. Missing/zero delivered means the caller never saw
-    // a snapshot it may act on.
-    let delivered = deps.documents.delivered(&scope.document_id);
-    if !matches!(delivered, Some(d) if d > 0 && d == want && want == current) {
-        return Some(secure(json(
-            StatusCode::CONFLICT,
-            &serde_json::json!({"code":"stale_revision","message":"stale revision","version":current}),
-        )));
-    }
-    None
-}
-
 fn version_value(
     headers: &hyper::header::HeaderMap,
 ) -> Result<Option<u64>, ()> {
@@ -985,17 +848,6 @@ fn version_value(
         return Ok(None);
     };
     raw.trim().parse::<u64>().map(Some).map_err(|_| ())
-}
-
-/// Shared version gate for tabs_action and PTY writes. Returns the
-/// expected version a tab mutation must present to the provider; a
-/// missing header means the caller never saw a snapshot (delivered).
-fn check_version(
-    deps: &Deps,
-    headers: &hyper::header::HeaderMap,
-    scope: &super::access::AccessScope,
-) -> Option<Response<Body>> {
-    check_version_ctx(deps, headers, scope)
 }
 
 /// Contract error mapping for scoped access failures.
@@ -1409,10 +1261,6 @@ pub(crate) fn caller(deps: &Deps, headers: &hyper::header::HeaderMap) -> Option<
     deps.devices.authenticate(&token)
 }
 
-fn device_json(caller: &Caller) -> serde_json::Value {
-    device_json_assigned(caller, false)
-}
-
 fn device_json_assigned(caller: &Caller, assigned: bool) -> serde_json::Value {
     serde_json::json!({
         "id": caller.id,
@@ -1633,7 +1481,7 @@ pub(crate) async fn bind(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     struct Files;
@@ -1831,7 +1679,7 @@ mod tests {
         (port, stop, deps)
     }
 
-    struct NoEvents;
+    pub(in crate::modules::web_remote) struct NoEvents;
 
     impl TabEvents for NoEvents {
         fn open(&self, _space_id: &str, _mode: &str) -> Option<u32> {
@@ -1849,6 +1697,17 @@ mod tests {
     struct RecordingEvents {
         sent: std::sync::Mutex<Vec<String>>,
         closed: std::sync::Mutex<Vec<u32>>,
+    }
+
+    #[test]
+    fn tab_action_recorder_distinguishes_missing_targets() {
+        let events = RecordingEvents::default();
+        assert_eq!(events.open("nope", "blocks"), None);
+        assert!(events.sent.lock().unwrap().is_empty());
+        assert_eq!(events.open("local", "blocks"), Some(4242));
+        assert_eq!(*events.sent.lock().unwrap(), ["local/blocks"]);
+        assert!(!events.close(404));
+        assert_eq!(*events.closed.lock().unwrap(), [404]);
     }
 
     impl TabEvents for RecordingEvents {
@@ -2016,7 +1875,7 @@ mod tests {
         origin: &str,
     ) -> Result<
         tokio_tungstenite::tungstenite::WebSocket<std::net::TcpStream>,
-        tokio_tungstenite::tungstenite::Error,
+        Box<tokio_tungstenite::tungstenite::Error>,
     > {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let host = format!("localhost:{port}");
@@ -2043,7 +1902,7 @@ mod tests {
         tokio_tungstenite::tungstenite::client(request, stream)
             .map(|(socket, _)| socket)
             .map_err(|error| match error {
-                tokio_tungstenite::tungstenite::HandshakeError::Failure(error) => error,
+                tokio_tungstenite::tungstenite::HandshakeError::Failure(error) => Box::new(error),
                 tokio_tungstenite::tungstenite::HandshakeError::Interrupted(_) => {
                     panic!("blocking handshake was interrupted")
                 }
@@ -2058,7 +1917,7 @@ mod tests {
 
         let refused = open_socket(port, &deps, "http://evil.example").err();
         assert!(
-            matches!(&refused, Some(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403),
+            matches!(refused.as_deref(), Some(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403),
             "{refused:?}"
         );
 

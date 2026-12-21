@@ -141,7 +141,7 @@ fn connect_control(address: &str, timeouts: &Timeouts) -> Result<ControlConnecti
         let stream = UnixStream::connect(address).map_err(io_error)?;
         stream.set_read_timeout(Some(timeouts.io)).ok();
         stream.set_write_timeout(Some(timeouts.io)).ok();
-        return Ok(ControlConnection::Unix(stream));
+        Ok(ControlConnection::Unix(stream))
     }
     #[cfg(not(unix))]
     {

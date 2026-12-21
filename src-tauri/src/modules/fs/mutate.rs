@@ -157,11 +157,6 @@ pub(crate) fn remove_path(ws: &dyn Workspace, path: &str) -> io::Result<()> {
     }
 }
 
-pub(crate) fn remove_path_host(path: &Path) -> io::Result<()> {
-    let ws = backend_for(&WorkspaceEnv::Local);
-    remove_path(&*ws, &path.to_string_lossy())
-}
-
 /// Largest export `fs_save_export` writes. Matches the renderer's PNG
 /// canvas limit (64 MiB of pixels is far more than a table PNG needs).
 pub(crate) const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
@@ -607,22 +602,6 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
     std::fs::rename(from, to)
 }
-
-#[cfg(unix)]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::rename(from, to)
-}
-
-#[cfg(target_os = "windows")]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    move_file_windows(from, to, true)
-}
-
-#[cfg(not(any(unix, target_os = "windows")))]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::rename(from, to)
-}
-
 
 pub(crate) fn create_file_path(pth: &Path) -> Result<(), String> {
     let ws = backend_for(&WorkspaceEnv::Local);

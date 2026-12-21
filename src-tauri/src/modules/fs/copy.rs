@@ -4,7 +4,7 @@ use super::{
     to_canon,
 };
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
-use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+use terax_workspace_core::workspace::EntryKind;
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::io;

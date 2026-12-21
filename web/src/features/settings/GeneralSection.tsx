@@ -11,7 +11,6 @@ import { cn } from "@/core/utils";
 import type { OsNotificationResult } from "@/features/agents";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
-import { Slider } from "@/ui/Slider";
 import { Switch } from "@/ui/switch";
 import {
   ComputerIcon,
@@ -26,6 +25,7 @@ import {
   PreferenceSelect,
   ToggleRow,
 } from "./preferences/controls";
+const Slider = lazy(() => import("@/ui/Slider"), { export: "Slider" });
 const ResumeAgents = lazy(() => import("./ResumeAgents").then((m) => ({ default: m.ResumeAgents })));
 const BackgroundTerminalsRow = lazy(() =>
   import("./BackgroundTerminalsRow").then((m) => ({

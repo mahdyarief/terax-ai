@@ -18,7 +18,7 @@ use crate::modules::proc::capture::{self, Limits};
 use crate::modules::workspace::validate_wsl_distro_name;
 use crate::modules::workspace::{authorize_spawn_cwd, backend_for, WorkspaceEnv, WorkspaceRegistry};
 use terax_workspace_core::exec::{capture::Limits as WsLimits, ExecSpec};
-use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+use terax_workspace_core::workspace::EntryKind;
 
 use background::{BackgroundLogResponse, BackgroundProc, BackgroundProcInfo};
 use session::{SessionRunOutput, ShellSession};
@@ -75,7 +75,6 @@ pub async fn shell_run_command(
     .map_err(|e| e.to_string())?
 }
 
-
 /// A server folder checked on the server: canonical there, a directory,
 /// covered by the registry for that env.
 pub(crate) fn authorize_server_cwd(
@@ -117,6 +116,7 @@ fn authorize_cwd(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_command_in(
     registry: &WorkspaceRegistry,
     command: String,
@@ -130,6 +130,7 @@ pub(crate) fn run_command_in(
 
 /// `shell_bg_spawn` after its argument checks; on a server the process runs
 /// in a terminal there so its output streams as it would locally.
+#[cfg(test)]
 pub(crate) fn spawn_background(
     registry: &WorkspaceRegistry,
     command: String,

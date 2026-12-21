@@ -169,6 +169,7 @@ impl DeviceStore {
 
     /// A pairing succeeded: the device gets a fresh token, which is only ever
     /// returned here so it can be set as the cookie.
+    #[cfg(test)]
     pub fn add(&self, name: &str) -> (DeviceInfo, String) {
         self.add_with_grant(name, Grant::default())
     }
@@ -176,6 +177,7 @@ impl DeviceStore {
     /// Like [`Self::add`] with an explicit grant. Production pairing always
     /// uses [`Self::add`] (watch-only); the QA fixture hook is the only
     /// other caller, and it is loopback- and env-gated in `server.rs`.
+    #[cfg(test)]
     pub fn add_with_grant(&self, name: &str, grant: Grant) -> (DeviceInfo, String) {
         self.add_with_grant_and_spaces(name, grant, std::collections::BTreeSet::new())
     }
@@ -447,6 +449,7 @@ impl DeviceStore {
         Ok(assignment)
     }
 
+    #[cfg(test)]
     pub fn update(&self, id: &str, grant: Grant) -> bool {
         match self.update_checked(id, grant) {
             Ok(changed) => changed,
@@ -512,14 +515,6 @@ impl DeviceStore {
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.revision.subscribe()
-    }
-
-    pub fn len(&self) -> usize {
-        self.devices.lock().unwrap().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.devices.lock().unwrap().is_empty()
     }
 
     /// Whether a device is still paired; open streams end when it is not.
@@ -823,16 +818,6 @@ pub(crate) fn normalize_code(code: &str) -> String {
         .map(|c| c.to_ascii_uppercase())
         .take(CODE_LEN)
         .collect()
-}
-
-/// Where the paired-device store lives (React-compatible name).
-pub const DEVICE_STORE_FILE: &str = "remote-devices.json";
-pub fn store_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join(DEVICE_STORE_FILE))
 }
 
 #[cfg(test)]

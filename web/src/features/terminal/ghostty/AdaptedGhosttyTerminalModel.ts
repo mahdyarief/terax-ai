@@ -109,6 +109,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   #packedRenderVersion = -1;
   #renderVersion = 0;
   #contentRevision = 0;
+  #searchRevision = -1;
   #writeCount = 0;
   #renderStateUpdateCount = 0;
   #presentationResourcesReleased = false;
@@ -339,6 +340,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   setSearchQuery(query: string): GhosttySearchStatus {
     this.#assertLive();
+    this.#searchRevision = -1;
     return this.#terminal.setSearchQuery(query);
   }
 
@@ -349,12 +351,25 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
 
   stepSearch(budget?: number): GhosttySearchStatus {
     this.#assertLive();
-    return this.#terminal.stepSearch(budget);
+    const status = this.#terminal.stepSearch(budget);
+    this.#searchRevision = status.complete ? this.#contentRevision : -1;
+    return status;
+  }
+
+  searchNeedsRefresh(): boolean {
+    return this.#searchRevision !== this.#contentRevision;
   }
 
   selectSearchMatch(direction: "next" | "previous"): GhosttySearchStatus {
     this.#assertLive();
+    // A write or resize can leave the previous screen's matches visible
+    // until the next search step. Do not follow stale buffer positions.
+    if (this.searchNeedsRefresh()) {
+      const current = this.stepSearch(1);
+      if (!current.complete || !current.totalMatches) return current;
+    }
     const status = this.#terminal.selectSearchMatch(direction);
+    this.#scrollPositionCurrent = false;
     this.#invalidateRenderState();
     this.#pendingDamage = FULL_DAMAGE;
     this.#notifyDamage();
@@ -552,6 +567,7 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
     if (next === current.offset) return false;
 
     this.#terminal.scrollViewportTo(current.history - next);
+    this.#searchRevision = -1;
     this.#scrollPositionValue = { offset: next, history: current.history };
     this.#scrollPositionCurrent = true;
     this.#invalidateRenderState();

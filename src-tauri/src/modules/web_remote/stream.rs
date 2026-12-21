@@ -28,12 +28,14 @@ pub struct TerminalColors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayEvent {
     Output { bytes: Vec<u8> },
+    #[cfg(test)]
     Resize { cols: u16, rows: u16 },
 }
 impl ReplayEvent {
     pub fn sequence_len(&self) -> u64 {
         match self {
             Self::Output { bytes } => bytes.len() as u64,
+            #[cfg(test)]
             Self::Resize { .. } => 1,
         }
     }
@@ -54,6 +56,7 @@ pub enum ReplayError {
 
 use super::devices::DeviceStore;
 use super::sse::{self, Item};
+#[cfg(test)]
 use super::tabs::TabRegistry;
 
 /// Streams one device may hold at once.
@@ -189,6 +192,7 @@ impl Drop for StreamSlot {
 
 /// Whether a PTY belongs to a tab a viewer can see. Ids that are not listed
 /// are not even told apart from ids that do not exist.
+#[cfg(test)]
 pub fn listed(tabs: &TabRegistry, id: u32) -> bool {
     tabs.pty_ids().contains(&id)
 }
@@ -204,6 +208,7 @@ struct Cursor {
 
 /// Serves one viewer until it disconnects, its terminal exits or its device
 /// is revoked.
+#[cfg(test)]
 pub(crate) async fn run(
     terminal: Arc<dyn Terminal>,
     resume: Option<u64>,
@@ -311,8 +316,10 @@ fn send_snapshot(terminal: &Arc<dyn Terminal>, tx: &mpsc::Sender<Item>, cursor: 
     sse::send(tx, sse::event(None, "meta", &meta));
     let mut bytes = Vec::new();
     for event in &snapshot.events {
-        if let ReplayEvent::Output { bytes: chunk } = event {
-            bytes.extend_from_slice(chunk);
+        match event {
+            ReplayEvent::Output { bytes: chunk } => bytes.extend_from_slice(chunk),
+            #[cfg(test)]
+            ReplayEvent::Resize { .. } => {}
         }
     }
     let data = super::server::base64(&bytes);
@@ -345,6 +352,7 @@ fn drain(
                     let data = super::server::base64(&bytes);
                     sse::send(tx, sse::event(Some(cursor.sequence), "data", &data));
                 }
+                #[cfg(test)]
                 ReplayEvent::Resize { cols, rows } => {
                     cursor.size = Some((cols, rows));
                     let data = serde_json::json!({ "cols": cols, "rows": rows }).to_string();

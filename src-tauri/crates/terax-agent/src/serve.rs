@@ -295,7 +295,7 @@ fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
                 call: Call::PtyAttachDetached { id: pty, started_ms, instance, after_seq },
             } => {
                 let result = if host_mode {
-                    ptys.attach_detached(pty, started_ms, &instance, ptys.instance_id(), client_id, emit.clone(), after_seq)
+                    ptys.attach_detached(pty, started_ms, &instance, client_id, emit.clone(), after_seq)
                         .map(Reply::PtySnapshot)
                         .map_err(|error| WireError::from_io(&error))
                 } else {

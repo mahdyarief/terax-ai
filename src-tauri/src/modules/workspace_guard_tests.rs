@@ -28,7 +28,7 @@ const HOST_ONLY: &[(&str, usize, &str)] = &[
     ("fs/grep.rs", 1, "the host search walk runs in-process; server search goes through the workspace backend"),
     ("fs/index.rs", 1, "the file-list index runs on the host engine, keyed by host canonical paths"),
     ("fs/local_file.rs", 1, "opens files the user picked on this machine (dialogs, clipboard)"),
-    ("fs/mutate.rs", 4, "host rename-no-replace and change reporting stay on this machine's file system"),
+    ("fs/mutate.rs", 2, "host rename-no-replace and change reporting stay on this machine's file system"),
     ("fs/project_memory.rs", 5, "host project-memory reads use this machine's file system; server reads go via the backend"),
     ("fs/read_policy.rs", 1, "this app's own credential directory, which is on this machine"),
     ("fs/tree.rs", 4, "host directory listing stays on this machine; server listings go through the backend"),

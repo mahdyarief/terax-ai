@@ -1,4 +1,5 @@
 import { commands } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 
 /** What Settings shows about the terminal host (Phase 5, Task 5.6). */
 export type HostStatus = {
@@ -28,7 +29,8 @@ export const setHostEnabled = (enabled: boolean) =>
 
 export const hostStopAll = () => commands.hostStopAll();
 
-export const hostDetached = () => commands.hostDetached();
+export const hostDetached = (): Promise<DetachedShell[]> =>
+  isRemoteWorkspace() ? Promise.resolve([]) : commands.hostDetached();
 
 export const hostStopDetached = (shell: DetachedShell) =>
   commands.hostStopDetached(shell.id, shell.startedMs, shell.instance);

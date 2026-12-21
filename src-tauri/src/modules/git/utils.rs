@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
-use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Clone, Debug)]
 pub struct ResolvedGitDirectory {

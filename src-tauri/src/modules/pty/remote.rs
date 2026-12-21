@@ -32,17 +32,6 @@
 //! - `HostList` alone never establishes pane ownership: `list` returns
 //!   wire rows only; resolving them to panes is I's job.
 //!
-//! Integration seams for I (staged, flagged in the report): the
-//! `pty::view::Transport` trait does not exist in `view.rs` yet; the
-//! impl below targets the frozen boundary from the brief verbatim
-//! (`io::Result` on every method, wire `u64` ids,
-//! `client::PtyEvent` receiver). The lease type comes from
-//! `crate::modules::remote::registry::RemoteLease` (A); that module is
-//! not declared in `modules/mod.rs` yet. Until both land this file will
-//! not compile — deliberate, not a mock substitution.
-//!
-//! The pure verdict helpers below are kept from the simulated era:
-//! reconcile/stop still consume `verdict` for capability decisions.
 
 use std::collections::HashSet;
 use std::io;
@@ -52,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use terax_remote_protocol::client::{PtyEvent as ClientPtyEvent, RemoteWorkspace};
 use terax_remote_protocol::message::{
-    PtyEvent as SnapshotEvent, PtyInfo as WirePtyInfo, PtySnapshot, PtySpec,
+    PtyEvent as SnapshotEvent, PtySnapshot,
 };
 use terax_workspace_core::env::SshHost;
 
@@ -162,10 +151,6 @@ impl RemoteTransport {
         self.generation
     }
 
-    pub fn is_closed(&self) -> bool {
-        self.ws.is_closed()
-    }
-
     fn check_live(&self) -> io::Result<()> {
         if self.ws.is_closed() {
             return Err(io::Error::new(
@@ -174,18 +159,6 @@ impl RemoteTransport {
             ));
         }
         Ok(())
-    }
-
-    pub fn list(&self) -> io::Result<Vec<WirePtyInfo>> {
-        self.check_live()?;
-        self.ws.host_list()
-    }
-
-    pub fn open(&self, spec: PtySpec) -> io::Result<(u64, String, mpsc::Receiver<ClientPtyEvent>)> {
-        self.check_live()?;
-        let (id, program, events) = self.ws.pty_open(spec)?;
-        self.attached.lock().unwrap().insert(id);
-        Ok((id, program, events))
     }
 
     pub fn attach(
@@ -241,18 +214,6 @@ impl RemoteTransport {
         self.ws.pty_write(id, bytes)
     }
 
-    /// Claim the size for this client (the showing view controls).
-    pub fn resize(&self, id: u64, cols: u16, rows: u16) -> io::Result<()> {
-        self.check_live()?;
-        let _reply = self.ws.pty_claim_size(id, cols, rows)?;
-        Ok(())
-    }
-
-    pub fn credit(&self, id: u64, bytes: u64) -> io::Result<()> {
-        self.check_live()?;
-        self.ws.pty_credit(id, bytes)
-    }
-
     /// Stop streaming this shell to us. The shell keeps running; only
     /// an explicit validated stop (`stop`) closes it.
     pub fn detach(&self, id: u64) -> io::Result<()> {
@@ -265,44 +226,6 @@ impl RemoteTransport {
         self.check_live()?;
         self.attached.lock().unwrap().remove(&id);
         self.ws.pty_close(id)
-    }
-}
-
-impl super::view::Transport for RemoteTransport {
-    fn list(&self) -> io::Result<Vec<WirePtyInfo>> {
-        RemoteTransport::list(self)
-    }
-
-    fn open(&self, spec: PtySpec) -> io::Result<(u64, String, mpsc::Receiver<ClientPtyEvent>)> {
-        RemoteTransport::open(self, spec)
-    }
-
-    fn attach(
-        &self,
-        id: u64,
-        after_seq: u64,
-    ) -> io::Result<(PtySnapshot, mpsc::Receiver<ClientPtyEvent>)> {
-        RemoteTransport::attach(self, id, after_seq)
-    }
-
-    fn write(&self, id: u64, bytes: &[u8]) -> io::Result<()> {
-        RemoteTransport::write(self, id, bytes)
-    }
-
-    fn resize(&self, id: u64, cols: u16, rows: u16) -> io::Result<()> {
-        RemoteTransport::resize(self, id, cols, rows)
-    }
-
-    fn credit(&self, id: u64, bytes: u64) -> io::Result<()> {
-        RemoteTransport::credit(self, id, bytes)
-    }
-
-    fn detach(&self, id: u64) -> io::Result<()> {
-        RemoteTransport::detach(self, id)
-    }
-
-    fn stop(&self, id: u64) -> io::Result<()> {
-        RemoteTransport::stop(self, id)
     }
 }
 
@@ -606,7 +529,7 @@ mod tests {
 
     #[test]
     fn remote_failed_write_after_close_is_error() {
-        let (transport, mut agent) = transport(&HOST_CAPS);
+        let (transport, agent) = transport(&HOST_CAPS);
         drop(agent.to_client);
         // The reader notices the dropped agent writer and closes the
         // shared session; a write from then on must fail, never succeed.

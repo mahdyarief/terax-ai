@@ -127,7 +127,6 @@ fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
 /// looked up.
 fn entry_exists(workspace: &WorkspaceEnv, path: &str) -> bool {
     if workspace.is_ssh() {
-        use terax_workspace_core::workspace::Workspace as _;
         return crate::modules::workspace::backend_for(workspace).metadata(path).map(|m| m.kind == terax_workspace_core::workspace::EntryKind::Dir).unwrap_or(false);
     }
     resolve_path(path, workspace).is_dir()

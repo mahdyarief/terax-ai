@@ -13,7 +13,7 @@ use tempfile::NamedTempFile;
 
 use super::blocking;
 use super::index::FileIndexState;
-use super::mutate::{authorize_mutation_entry_path, note_changed, note_changed_in, resolve_authorized_root_path};
+use super::mutate::{note_changed, note_changed_in, resolve_authorized_root_path};
 use crate::modules::workspace::backend_for;
 use super::read_policy::readable;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
@@ -119,7 +119,7 @@ pub async fn fs_read_binary(
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         if workspace.is_ssh() {
-            use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+            use terax_workspace_core::workspace::EntryKind;
             let ws = backend_for(&workspace);
             let meta = ws.metadata(&path).map_err(|e| e.to_string())?;
             if meta.kind != EntryKind::File {
@@ -185,7 +185,7 @@ pub async fn fs_read_bytes(
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         if workspace.is_ssh() {
-            use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+            use terax_workspace_core::workspace::EntryKind;
             let ws = backend_for(&workspace);
             let meta = ws.metadata(&path).map_err(|e| e.to_string())?;
             if meta.kind != EntryKind::File {
@@ -273,7 +273,7 @@ pub async fn fs_read_head(
     blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         if workspace.is_ssh() {
-            use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+            use terax_workspace_core::workspace::EntryKind;
             let ws = backend_for(&workspace);
             let meta = ws.metadata(&path).map_err(|e| e.to_string())?;
             if meta.kind != EntryKind::File {
@@ -354,7 +354,7 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
 }
 
 pub(crate) fn read_file_sync_backend(ws: &dyn terax_workspace_core::workspace::Workspace, path: &str, force: bool) -> Result<ReadResult, String> {
-    use terax_workspace_core::workspace::{EntryKind, ReadRequest, Workspace as _};
+    use terax_workspace_core::workspace::{EntryKind, ReadRequest};
     let before = ws.metadata(path).map_err(|e| e.to_string())?;
     if before.kind != EntryKind::File { return Err("only regular files can be opened in the editor".into()); }
     let limit = if force { FORCE_MAX_READ_BYTES } else { MAX_READ_BYTES };
@@ -634,7 +634,6 @@ pub async fn fs_save_editor_file(
         let workspace = WorkspaceEnv::from_option(workspace);
         if workspace.is_ssh() {
             let ws = backend_for(&workspace);
-            use terax_workspace_core::workspace::Workspace as _;
             if let Some(expected) = expected.as_ref() {
                 let cur = read_file_backend(&workspace, &path, false);
                 let matches = matches!(cur, Ok(ReadResult::Text { content, .. }) if content.len() as u64 == expected.size && content_version(content.as_bytes()).hash == expected.hash);
@@ -757,7 +756,6 @@ pub async fn fs_canonicalize(
             return Err(terax_workspace_core::env::not_on_this_machine().to_string());
         }
         if workspace.is_ssh() {
-            use terax_workspace_core::workspace::Workspace as _;
             return backend_for(&workspace).canonicalize(&path).map_err(|e| e.to_string());
         }
         #[cfg(windows)]
@@ -856,7 +854,7 @@ fn validate_link_path(path: &str, local_only: Option<bool>) -> Result<(), String
 fn stat_path(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     if workspace.is_ssh() {
-        use terax_workspace_core::workspace::{EntryKind, Workspace as _};
+        use terax_workspace_core::workspace::EntryKind;
         let ws = backend_for(&workspace);
         let meta = ws.metadata(&path).map_err(|e| e.to_string())?;
         if meta.kind != EntryKind::File && meta.kind != EntryKind::Dir { return Err("only regular files and directories can be opened".into()); }

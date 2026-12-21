@@ -141,13 +141,9 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "history_list",
     "history_record",
     "history_suggest",
-    "host_detached",
     "host_set_enabled",
     "host_status",
     "host_stop_all",
-    "host_stop_detached",
-    "host_stop_all_detached",
-    "host_reattach_detached",
     "list_subdirs",
     "live_server_list",
     "live_server_start",
@@ -901,10 +897,9 @@ mod tests {
                     let rest = &search[idx..];
                     // Skip `invoke_key`, `invoke_enforces`, etc.
                     let after_word = &rest["invoke".len()..];
-                    let mut pos = 0usize;
                     // optional generics: invoke<T>(...
                     let trimmed = after_word.trim_start();
-                    pos = after_word.len() - trimmed.len();
+                    let mut pos = after_word.len() - trimmed.len();
                     if trimmed.starts_with('<') {
                         if let Some(end) = trimmed.find('>') {
                             pos += end + 1;
@@ -914,7 +909,6 @@ mod tests {
                         }
                     }
                     let after_gen = &after_word[pos..].trim_start();
-                    pos += after_word[pos..].len() - after_gen.len();
                     if !after_gen.starts_with('(') {
                         search = &search[idx + 6..];
                         continue;
@@ -954,6 +948,11 @@ mod tests {
             "fs_save_export",
             "fs_clipboard_paths",
             "workspace_pick_folder",
+            // Only the desktop owns the global detached shell inventory.
+            "host_detached",
+            "host_reattach_detached",
+            "host_stop_detached",
+            "host_stop_all_detached",
             "updater_download_and_install",
             "workspace_boot",
             "workspace_close",
@@ -1325,7 +1324,6 @@ mod tests {
 
     #[test]
     fn invoke_permission_accepts_inside_and_rejects_outside() {
-        use std::path::PathBuf;
         use tempfile::tempdir;
         let dir = tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -1369,7 +1367,6 @@ mod tests {
 
     #[test]
     fn invoke_permission_ssh_root_and_traversal() {
-        use std::path::PathBuf;
         let access = RootedAccess(vec![], vec![("host".into(), "/srv/app".into())]);
         let scope = crate::modules::web_remote::access::AccessScope {
             device_id: "dev".into(),

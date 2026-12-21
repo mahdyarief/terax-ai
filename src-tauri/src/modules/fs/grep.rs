@@ -14,7 +14,6 @@ use super::supersede::Supersede;
 use super::{blocking, display_path, to_canon};
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv};
 use terax_workspace_core::grep::{GlobRequest, GrepPattern, GrepRequest};
-use terax_workspace_core::workspace::Workspace as _;
 
 const FILE_SIZE_CAP: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_RESULTS: usize = 200;

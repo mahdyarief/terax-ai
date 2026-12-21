@@ -9,8 +9,7 @@ use std::collections::HashMap;
 use tauri::Manager;
 
 use super::reconcile::{
-    BootId, DurableSpaceId, HostId, LifecycleError, PaneId, PaneKey, PaneProjection, PaneStatus,
-    Stamp,
+    HostId, LifecycleError, PaneProjection,
 };
 use super::PtyState;
 
@@ -90,7 +89,7 @@ pub(crate) async fn reconcile(
 
 #[cfg(test)]
 mod tests {
-    use super::super::reconcile::{OwnerRecord, ReconcileState, Target};
+    use super::super::reconcile::{DurableSpaceId, PaneId, PaneKey, PaneStatus, OwnerRecord, ReconcileState, Target};
     use super::*;
 
     #[test]
@@ -154,19 +153,4 @@ mod tests {
         assert_eq!(out[0].status, PaneStatus::Disconnected);
         assert!(live_by_host.is_empty(), "mismatch adds no live shell, spawns zero");
     }
-}
-
-pub(crate) fn projection_for(state: &PtyState, pane: &PaneKey, leaf: u32) -> PaneProjection {
-    let target = state.owner_target(pane);
-    PaneProjection {
-        pane: pane.clone(),
-        tab_id: 0,
-        leaf_id: leaf,
-        target,
-        status: PaneStatus::Disconnected,
-    }
-}
-
-pub(crate) fn _ids(space: &str, pane: &str) -> (DurableSpaceId, PaneId) {
-    (DurableSpaceId(space.into()), PaneId(pane.into()))
 }

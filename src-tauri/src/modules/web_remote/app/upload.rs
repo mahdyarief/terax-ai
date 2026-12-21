@@ -47,7 +47,7 @@ impl TransferHost for AppTransferHost {
         resolve_authorized_root(&*ws, dest_dir, &registry)
     }
 
-    fn note_changed(&self, workspace: &WorkspaceEnv, path: &str) {
+    fn note_changed(&self, _workspace: &WorkspaceEnv, path: &str) {
         use tauri::Manager;
         let index = self.0.state::<FileIndexState>();
         index.note_change(path);
@@ -713,10 +713,6 @@ impl UploadState {
         self.uploads.lock().unwrap().len()
     }
 
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 // ── HTTP ───────────────────────────────────────────────────────────────

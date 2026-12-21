@@ -121,6 +121,7 @@ pub struct HostPolicy {
 }
 
 impl HostPolicy {
+    #[cfg(test)]
     pub fn loopback(port: u16) -> Self {
         Self {
             port,

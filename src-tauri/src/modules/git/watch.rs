@@ -930,7 +930,7 @@ impl GitWatchState {
         let key = repo.git_path.clone();
         if let WorkspaceEnv::Ssh { host } = workspace {
             return Ok(remote_subscribe_in(
-                &*app.state::<RemoteGitWatches>(),
+                &app.state::<RemoteGitWatches>(),
                 app.state::<crate::modules::remote::watch::RemoteWatches>()
                     .inner(),
                 host,

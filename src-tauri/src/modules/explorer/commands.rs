@@ -55,7 +55,6 @@ pub async fn explorer_open(
         let canonical_str =
             resolve_authorized_root(&*ws, &display, &app.state::<WorkspaceRegistry>())?;
         {
-            use terax_workspace_core::workspace::Workspace as _;
             let meta = ws.symlink_metadata(&canonical_str).map_err(|e| e.to_string())?;
             if meta.kind != terax_workspace_core::workspace::EntryKind::Dir {
                 return Err("explorer root must be a directory".into());

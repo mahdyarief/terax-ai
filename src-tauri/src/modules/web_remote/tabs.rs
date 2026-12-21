@@ -5,10 +5,13 @@
 //! remote viewer reads the merged snapshot. Nothing here touches a PTY or a
 //! window.
 
+#[cfg(test)]
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use tokio::sync::watch;
 
 /// The workspace a tab's terminal runs in, as the frontend spells it.
@@ -69,6 +72,7 @@ pub struct RemoteTab {
     pub agent: Option<RemoteAgent>,
 }
 
+#[cfg(test)]
 impl RemoteTab {
     fn is_terminal(&self) -> bool {
         self.kind == "terminal"
@@ -91,6 +95,7 @@ pub struct TabSnapshot {
     pub tabs: Vec<RemoteTabEntry>,
 }
 
+#[cfg(test)]
 struct Inner {
     /// Label -> tabs, in the order the window reported them.
     windows: HashMap<String, Vec<RemoteTab>>,
@@ -98,6 +103,7 @@ struct Inner {
 }
 
 /// The merged view every remote viewer sees.
+#[cfg(test)]
 pub struct TabRegistry {
     inner: Mutex<Inner>,
     updates: watch::Sender<Arc<TabSnapshot>>,
@@ -110,12 +116,14 @@ pub struct TabRegistry {
     _pty_keepalive: watch::Receiver<u64>,
 }
 
+#[cfg(test)]
 impl Default for TabRegistry {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 impl TabRegistry {
     pub fn new() -> Self {
         let (updates, updates_keepalive) = watch::channel(Arc::new(TabSnapshot::default()));
@@ -262,6 +270,20 @@ impl TabRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_windows_notifies_pty_watchers_only_on_request() {
+        let registry = TabRegistry::new();
+        let changed = registry.subscribe_pty_ids();
+        registry.replace_all(vec![RemoteTabEntry {
+            window: "main".into(),
+            tab: tab(1, "local", Some(7)),
+        }]);
+        assert_eq!(registry.windows(), ["main"]);
+        assert!(!changed.has_changed().unwrap());
+        registry.note_pty_change();
+        assert!(changed.has_changed().unwrap());
+    }
 
     fn tab(id: u32, space: &str, pty: Option<u32>) -> RemoteTab {
         RemoteTab {

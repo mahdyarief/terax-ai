@@ -63,7 +63,7 @@ use terax_workspace_core::workspace::{EntryKind, Workspace};
 pub const DOWNLOAD_TOKEN_TTL: Duration = Duration::from_secs(60);
 /// How long a started single-file download can resume (the browser sends a
 /// Range request to the same URL). Counted once, from the first GET; the
-/// device and page session are still checked on every request.
+/// device is still checked on every request.
 pub const DOWNLOAD_RESUME_WINDOW: Duration = Duration::from_secs(60 * 60);
 pub const MAX_ZIP_ENTRIES: usize = 200_000;
 /// One slice of a streamed body; 8 slots of backpressure per response.
@@ -106,7 +106,6 @@ pub struct ZipSource {
 #[derive(Clone, Debug)]
 pub struct DownloadGrant {
     pub device: String,
-    pub session: String,
     pub workspace: WorkspaceEnv,
     pub kind: DownloadKind,
     pub name: String,
@@ -123,14 +122,13 @@ pub struct DownloadGrants {
 }
 
 impl DownloadGrants {
-    /// Binds a download to the device and session that asked for it. A single
+    /// Binds a download to the device that asked for it. A single
     /// regular file streams as itself; a folder or a selection becomes a zip.
     pub fn grant(
         &self,
         paths: &[String],
         workspace: &WorkspaceEnv,
         device: &str,
-        session: &str,
         now: Instant,
     ) -> Result<DownloadGrantInfo, String> {
         if paths.is_empty() {
@@ -180,7 +178,6 @@ impl DownloadGrants {
         let token = random_token();
         let grant = DownloadGrant {
             device: device.to_string(),
-            session: session.to_string(),
             workspace: workspace.clone(),
             kind,
             name: name.clone(),
@@ -235,10 +232,6 @@ impl DownloadGrants {
         self.grants.lock().unwrap().len()
     }
 
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 fn base_name(path: &str) -> &str {
@@ -763,7 +756,7 @@ fn zip_response(grant: DownloadGrant, head: bool) -> Response<Body> {
 }
 
 /// `fs_download_grant { paths, workspace }`: a one-time token, valid for 60 s,
-/// bound to this device and page session.
+/// bound to this device.
 #[tauri::command]
 pub async fn fs_download_grant(
     webview: tauri::Webview,
@@ -775,7 +768,7 @@ pub async fn fs_download_grant(
     let Some(relay) = state.relay_sessions() else {
         return Err("Remote access is off.".into());
     };
-    let Some((session, device)) = relay.session_for_label(&label) else {
+    let Some((_, device)) = relay.session_for_label(&label) else {
         return Err("No remote app session for this page.".into());
     };
     let Some(transfers) = state.transfers() else {
@@ -785,7 +778,7 @@ pub async fn fs_download_grant(
     crate::modules::fs::blocking(move || {
         transfers
             .downloads
-            .grant(&paths, &workspace, &device, &session, Instant::now())
+            .grant(&paths, &workspace, &device, Instant::now())
     })
     .await
 }
@@ -1022,7 +1015,6 @@ mod http_tests {
                     paths,
                     &WorkspaceEnv::Local,
                     &self.device,
-                    &self.session,
                     Instant::now(),
                 )
                 .unwrap()
@@ -1271,13 +1263,13 @@ mod tests {
         let grants = DownloadGrants::default();
         let now = Instant::now();
         let error = grants
-            .grant(&[at(&secret)], &WorkspaceEnv::Local, "d", "s", now)
+            .grant(&[at(&secret)], &WorkspaceEnv::Local, "d", now)
             .unwrap_err();
         assert!(!error.is_empty());
 
         let missing = dir.path().join("missing.txt");
         assert!(grants
-            .grant(&[at(&missing)], &WorkspaceEnv::Local, "d", "s", now)
+            .grant(&[at(&missing)], &WorkspaceEnv::Local, "d", now)
             .is_err());
         // Nothing was stored for a refused path.
         assert_eq!(grants.len(), 0);
@@ -1291,7 +1283,7 @@ mod tests {
         let grants = DownloadGrants::default();
         let now = Instant::now();
         let info = grants
-            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", "sess", now)
+            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", now)
             .unwrap();
         assert_eq!(info.kind, DownloadKind::File);
         assert_eq!(info.name, "a.ts");
@@ -1312,7 +1304,7 @@ mod tests {
         let grants = DownloadGrants::default();
         let now = Instant::now();
         let info = grants
-            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", "sess", now)
+            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", now)
             .unwrap();
         // A HEAD probe does not start the download.
         assert!(grants.claim(&info.token, "dev-a", now, false).is_some());
@@ -1336,7 +1328,7 @@ mod tests {
         let grants = DownloadGrants::default();
         let now = Instant::now();
         let info = grants
-            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", "sess", now)
+            .grant(&[at(&file)], &WorkspaceEnv::Local, "dev-a", now)
             .unwrap();
         assert!(grants.claim(&info.token, "dev-a", now, false).is_some());
         assert!(grants
@@ -1352,7 +1344,7 @@ mod tests {
         let grants = DownloadGrants::default();
         let now = Instant::now();
         let info = grants
-            .grant(&[at(&folder)], &WorkspaceEnv::Local, "dev-a", "sess", now)
+            .grant(&[at(&folder)], &WorkspaceEnv::Local, "dev-a", now)
             .unwrap();
         assert_eq!(info.kind, DownloadKind::Zip);
         assert_eq!(info.name, "src.zip");
@@ -1372,7 +1364,7 @@ mod tests {
         let grants = DownloadGrants::default();
         let now = Instant::now();
         let info = grants
-            .grant(&[at(&a), at(&b)], &WorkspaceEnv::Local, "d", "s", now)
+            .grant(&[at(&a), at(&b)], &WorkspaceEnv::Local, "d", now)
             .unwrap();
         assert_eq!(info.name, "project.zip");
         assert_eq!(info.kind, DownloadKind::Zip);

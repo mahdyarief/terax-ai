@@ -59,7 +59,6 @@ fn grant(r: &Remote, paths: &[String]) -> Result<DownloadGrantInfo, String> {
         paths,
         &r.env,
         "device",
-        "session",
         std::time::Instant::now(),
     )
 }

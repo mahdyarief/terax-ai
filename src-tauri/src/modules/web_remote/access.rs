@@ -230,6 +230,7 @@ struct InnerDocs {
 }
 
 impl DocumentRegistry {
+    #[cfg(test)]
     pub fn bind(&self, doc: &str, device: &str, epoch: u64) -> bool {
         self.bind_for(doc, device, epoch, None)
     }
@@ -335,15 +336,9 @@ impl DocumentRegistry {
             .get(doc)
             .map(|b| b.delivered_version)
     }
+    #[cfg(test)]
     pub fn expire(&self, doc: &str) {
         self.inner.lock().unwrap().docs.remove(doc);
-    }
-    pub fn expire_session(&self, session: &str) {
-        self.inner
-            .lock()
-            .unwrap()
-            .docs
-            .retain(|_, b| b.session_id.as_deref() != Some(session));
     }
     pub fn invalidate_device(&self, device: &str) {
         self.inner

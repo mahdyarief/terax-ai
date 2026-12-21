@@ -315,7 +315,7 @@ fn the_finder_finds_files_on_the_server_and_leaves_ignored_ones_out() {
 #[test]
 fn the_index_sees_our_own_changes_and_rebuilds_after_a_reconnect() {
     use crate::modules::fs::index::FileIndexState;
-    let r = remote("fs-index");
+    let _r = remote("fs-index");
     let index = FileIndexState::default();
     index.forget_host(&terax_workspace_core::env::SshHost::try_from("fs-index").unwrap());
     // Rebuild path is exercised via backend list_files in build_index; here assert forget is safe/idempotent.

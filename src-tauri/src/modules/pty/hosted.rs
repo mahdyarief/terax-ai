@@ -21,39 +21,34 @@
 //!   exactly once as returned to I, and credits the replayed output byte
 //!   count back to the host. A snapshot that already carries `exit` is
 //!   returned once with its exit info; no live exit follows it.
-//! - `resize` claims the size (`pty_claim_size`): the view showing the
-//!   terminal is the controller. `detach` never closes the shell;
-//!   `stop` (`pty_close`) is only for validated explicit stops owned by I.
+//! - `detach` keeps the shell alive. `stop` closes it explicitly.
 //! - Duplicate `attach` on an already-attached id is refused before any
 //!   wire call (`AlreadyExists`); the view layer owns idempotent
 //!   duplicate attach (it already dedups in `view.rs` today).
-//!
-//! Integration seams for I (staged, flagged in the report): the
-//! `pty::view::Transport` trait does not exist in `view.rs` yet; the impl
-//! below targets the frozen boundary from the brief verbatim
-//! (`io::Result` on every method, wire `u64` ids, `client::PtyEvent`
-//! receiver). Until I lands that trait this file will not compile—that
-//! is deliberate, not a mock substitution.
 #![cfg_attr(windows, allow(dead_code))]
 
+#[cfg(test)]
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::{mpsc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use terax_remote_protocol::client::{
-    Options as ClientOptions, PtyEvent as ClientPtyEvent, RemoteWorkspace,
+    Options as ClientOptions, RemoteWorkspace,
 };
 use terax_remote_protocol::handshake::{
     CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY, PROTOCOL_VERSION,
 };
-use terax_remote_protocol::message::{
-    PtyEvent as SnapshotEvent, PtyInfo as WirePtyInfo, PtySnapshot, PtySpec,
-};
+use terax_remote_protocol::message::PtyInfo as WirePtyInfo;
+#[cfg(test)]
+use terax_remote_protocol::{client::PtyEvent as ClientPtyEvent, message::{PtyEvent as SnapshotEvent, PtySnapshot}};
 use terax_workspace_core::env::WorkspaceEnv;
 
+#[cfg(test)]
 use super::hosted_ids;
 
 /// One hosted shell as this process sees it (started time + exit code).
@@ -141,6 +136,7 @@ pub fn instance_matches(endpoint: &VerifiedEndpoint, claimed: &str) -> bool {
 /// The shells of `missing_app_ids` that are open in `listing` for this
 /// endpoint's instance. Pure; kept from the simulated era because
 /// reconcile still consumes it.
+#[cfg(test)]
 pub fn attachable(
     endpoint: &VerifiedEndpoint,
     claimed_instance: &str,
@@ -161,13 +157,11 @@ pub fn attachable(
 /// A checked list row for reconcile: the app id is resolved through
 /// [`hosted_ids::app_id`] (checked, never truncated into existence).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub struct PtyInfoRow {
     pub app_pty_id: u32,
     pub exited: bool,
 }
-
-/// A row type kept for the reconcile `HostLister` seam.
-pub type PtyInfoLike = PtyInfoRow;
 
 /// All capabilities a hosted peer must offer, connect-time enforced.
 pub(crate) fn require_caps(ws: &RemoteWorkspace) -> io::Result<()> {
@@ -192,6 +186,7 @@ pub(crate) fn require_caps(ws: &RemoteWorkspace) -> io::Result<()> {
 pub struct HostedTransport {
     endpoint: VerifiedEndpoint,
     ws: Arc<RemoteWorkspace>,
+    #[cfg(test)]
     attached: Mutex<HashSet<u64>>,
 }
 
@@ -262,20 +257,14 @@ impl HostedTransport {
         Ok(Self {
             endpoint,
             ws,
+            #[cfg(test)]
             attached: Mutex::new(HashSet::new()),
         })
     }
 
-    pub fn endpoint(&self) -> &VerifiedEndpoint {
-        &self.endpoint
-    }
-
+    #[cfg(test)]
     pub fn generation(&self) -> u64 {
         self.endpoint.generation
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.ws.is_closed()
     }
 
     fn check_live(&self) -> io::Result<()> {
@@ -296,6 +285,7 @@ impl HostedTransport {
     /// Checked rows for reconcile: every wire id must resolve through
     /// `hosted_ids::app_id`; an unresolvable id fails the listing closed
     /// instead of being truncated or dropped silently.
+    #[cfg(test)]
     pub fn rows(&self) -> io::Result<Vec<PtyInfoRow>> {
         self.list()?
             .iter()
@@ -310,13 +300,7 @@ impl HostedTransport {
             .collect()
     }
 
-    pub fn open(&self, spec: PtySpec) -> io::Result<(u64, String, mpsc::Receiver<ClientPtyEvent>)> {
-        self.check_live()?;
-        let (id, program, events) = self.ws.pty_open(spec)?;
-        self.attached.lock().unwrap().insert(id);
-        Ok((id, program, events))
-    }
-
+    #[cfg(test)]
     pub fn attach(
         &self,
         id: u64,
@@ -365,73 +349,26 @@ impl HostedTransport {
         Ok((snapshot, events))
     }
 
+    #[cfg(test)]
     pub fn write(&self, id: u64, bytes: &[u8]) -> io::Result<()> {
         self.check_live()?;
         self.ws.pty_write(id, bytes)
     }
 
-    /// Claim the size for this client (the showing view controls).
-    pub fn resize(&self, id: u64, cols: u16, rows: u16) -> io::Result<()> {
-        self.check_live()?;
-        let _reply = self.ws.pty_claim_size(id, cols, rows)?;
-        Ok(())
-    }
-
-    pub fn credit(&self, id: u64, bytes: u64) -> io::Result<()> {
-        self.check_live()?;
-        self.ws.pty_credit(id, bytes)
-    }
-
     /// Stop streaming this shell to us. The shell keeps running; only
     /// an explicit validated stop (`stop`) closes it.
+    #[cfg(test)]
     pub fn detach(&self, id: u64) -> io::Result<()> {
         self.check_live()?;
         self.attached.lock().unwrap().remove(&id);
         self.ws.pty_detach(id)
     }
 
+    #[cfg(test)]
     pub fn stop(&self, id: u64) -> io::Result<()> {
         self.check_live()?;
         self.attached.lock().unwrap().remove(&id);
         self.ws.pty_close(id)
-    }
-}
-
-impl super::view::Transport for HostedTransport {
-    fn list(&self) -> io::Result<Vec<WirePtyInfo>> {
-        HostedTransport::list(self)
-    }
-
-    fn open(&self, spec: PtySpec) -> io::Result<(u64, String, mpsc::Receiver<ClientPtyEvent>)> {
-        HostedTransport::open(self, spec)
-    }
-
-    fn attach(
-        &self,
-        id: u64,
-        after_seq: u64,
-    ) -> io::Result<(PtySnapshot, mpsc::Receiver<ClientPtyEvent>)> {
-        HostedTransport::attach(self, id, after_seq)
-    }
-
-    fn write(&self, id: u64, bytes: &[u8]) -> io::Result<()> {
-        HostedTransport::write(self, id, bytes)
-    }
-
-    fn resize(&self, id: u64, cols: u16, rows: u16) -> io::Result<()> {
-        HostedTransport::resize(self, id, cols, rows)
-    }
-
-    fn credit(&self, id: u64, bytes: u64) -> io::Result<()> {
-        HostedTransport::credit(self, id, bytes)
-    }
-
-    fn detach(&self, id: u64) -> io::Result<()> {
-        HostedTransport::detach(self, id)
-    }
-
-    fn stop(&self, id: u64) -> io::Result<()> {
-        HostedTransport::stop(self, id)
     }
 }
 
@@ -443,7 +380,7 @@ pub(super) mod tests {
     use terax_remote_protocol::client::Options;
     use terax_remote_protocol::frame::{MAX_FRAME,read_frame, write_frame};
     use terax_remote_protocol::handshake::{
-        Hello, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_WORKSPACE, PROTOCOL_VERSION,
+        Hello, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_WORKSPACE,
     };
     use terax_remote_protocol::message::{
         decode, encode, Call, Envelope, PtyExitInfo, Reply, WireError,
@@ -810,7 +747,7 @@ pub(super) mod tests {
 
     #[test]
     fn hosted_closed_generation_fails_closed() {
-        let (transport, mut agent) = transport(&HOST_CAPS);
+        let (transport, agent) = transport(&HOST_CAPS);
         drop(agent.to_client);
         // The blocked call wakes with the ended generation, and later
         // operations refuse immediately instead of retrying mutations.
@@ -854,7 +791,7 @@ pub(super) mod tests {
             let (stream, _) = listener.accept().expect("accept");
             let mut reader = stream.try_clone().unwrap();
             let mut writer = stream;
-            let hello = match decode(&read_frame(&mut reader, MAX_FRAME).expect("hello").expect("hello present")).expect("hello") {
+            let _hello = match decode(&read_frame(&mut reader, MAX_FRAME).expect("hello").expect("hello present")).expect("hello") {
                 Envelope::Hello(hello) => hello,
                 other => panic!("expected Hello, got {other:?}"),
             };
@@ -902,7 +839,7 @@ pub(crate) fn reattach_verified(
     listing: &[PtyInfo],
 ) -> Option<u64> {
     if !instance_matches(endpoint, claimed_instance) { return None; }
-    listing.iter().find(|r| r.id as u64 == claimed_pane as u64 && r.exit.is_none()).map(|r| r.id)
+    listing.iter().find(|r| r.id == claimed_pane as u64 && r.exit.is_none()).map(|r| r.id)
 }
 
 #[cfg(test)]

@@ -5,14 +5,12 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use tauri::Manager;
-use tokio::sync::oneshot;
 
 use super::super::http_rules::{is_cross_site, same_origin};
 use super::super::server::{caller, secure, text, Body, Deps};
@@ -189,6 +187,7 @@ fn from_tauri_response(resp: tauri::http::Response<Vec<u8>>) -> SchemeResponse {
     }
 }
 
+#[cfg(test)]
 fn attachment_filename(path_and_query: &str) -> String {
     let raw_path = path_and_query.split('?').next().unwrap_or(path_and_query);
     let decoded = percent_encoding::percent_decode_str(raw_path).decode_utf8_lossy();

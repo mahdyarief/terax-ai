@@ -13,11 +13,12 @@ use super::file::ReadResult;
 use super::grep::{GlobHit, GlobResponse, GrepHit, GrepResponse};
 use super::read_policy::{readable, readable_in};
 use terax_workspace_core::confined::{Confine, ConfinedError, ConfinedRead};
+#[cfg(test)]
 use terax_workspace_core::grep::{GlobRequest, GrepPattern, GrepRequest};
+#[cfg(test)]
 use terax_workspace_core::paths::join;
 use super::tree::DirEntry;
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
-use terax_workspace_core::workspace::Workspace as _;
 
 fn path_error(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
@@ -154,7 +155,6 @@ pub fn read_file(
     })
 }
 
-
 /// `authorized` for a workspace path (server spelling when SSH).
 pub(crate) fn authorized_in(
     registry: &WorkspaceRegistry,
@@ -229,6 +229,7 @@ pub fn read_file_in(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn run_read_dir(
     registry: &WorkspaceRegistry,
     workspace: &WorkspaceEnv,
@@ -249,10 +250,12 @@ pub(crate) fn run_read_dir(
         .collect())
 }
 
+#[cfg(test)]
 fn shareable(path: &str, workspace: &WorkspaceEnv) -> bool {
     readable_in(path, workspace).is_ok()
 }
 
+#[cfg(test)]
 pub(crate) fn run_glob(
     registry: &WorkspaceRegistry,
     pattern: String,
@@ -274,6 +277,7 @@ pub(crate) fn run_glob(
     Ok(response)
 }
 
+#[cfg(test)]
 pub(crate) fn run_grep(
     registry: &WorkspaceRegistry,
     pattern: String,

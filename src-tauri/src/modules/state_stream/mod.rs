@@ -349,19 +349,6 @@ impl StateStream {
         Ok(())
     }
 
-    /// Commit a registration prepared off-thread only if its originating page
-    /// still owns the stream. The callback must not perform I/O.
-    /// Remote relay windows have no native stream token; caller has already
-    /// validated scoped document + grant. Still hold lifecycle lock.
-    pub(crate) fn with_remote_window<T>(
-        &self,
-        _label: &str,
-        work: impl FnOnce() -> T,
-    ) -> Result<T, &'static str> {
-        let _lifecycle = self.lifecycle();
-        Ok(work())
-    }
-
     pub(crate) fn with_open_window_or_remote<T>(
         &self,
         label: &str,

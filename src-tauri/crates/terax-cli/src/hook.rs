@@ -18,7 +18,7 @@ use terax_control_protocol::{
 };
 
 use crate::{
-    connect_control, io_error, read_response, request_id, validate_endpoint, write_request,
+    connect_control, read_response, request_id, validate_endpoint, write_request,
     CliError, Timeouts,
 };
 

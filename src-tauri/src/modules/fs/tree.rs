@@ -9,7 +9,6 @@ pub use terax_state::explorer::EntryKind;
 
 use super::blocking;
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv};
-use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Serialize, specta::Type)]
 pub struct DirEntry {

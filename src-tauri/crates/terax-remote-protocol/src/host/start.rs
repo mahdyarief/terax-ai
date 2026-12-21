@@ -136,12 +136,12 @@ pub fn start(spec: &StartSpec) -> io::Result<Launched> {
     #[cfg(target_os = "macos")]
     {
         // Written, not built, not run on this machine.
-        return launchd(spec);
+        launchd(spec)
     }
     #[cfg(target_os = "windows")]
     {
         // Written, not built, not run on this machine.
-        return breakaway(spec);
+        breakaway(spec)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -185,7 +185,7 @@ fn launchd(spec: &StartSpec) -> io::Result<Launched> {
     command.args(spec.args());
     let status = command.status()?;
     if !status.success() {
-        return Err(io::Error::new(io::ErrorKind::Other,
+        return Err(io::Error::other(
             format!("launchctl submit exited with {status}")));
     }
     Ok(Launched::Systemd { unit: label })

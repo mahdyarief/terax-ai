@@ -18,7 +18,6 @@ pub async fn fs_read_project_memory(
     super::blocking(move || {
         let workspace = WorkspaceEnv::from_option(workspace);
         if workspace.is_ssh() {
-            use terax_workspace_core::workspace::Workspace as _;
             let ws = crate::modules::workspace::backend_for(&workspace);
             let canon_root = ws.canonicalize(&root).map_err(|e| e.to_string())?;
             if !app.state::<WorkspaceRegistry>().covers(&workspace, &canon_root) { return Err("project memory is outside the authorized workspace".into()); }

@@ -948,33 +948,43 @@ export type CustomEndpoint = {
 	contextLimit: number | null,
 };
 
-/**  A shell the host holds that no window is showing. */
 export type Detached = Detached_Serialize | Detached_Deserialize;
 
+/**  A shell the host holds that no window is showing. */
 export type DetachedActivity = "running" | "unknown";
 
-export type DetachedSelection = { id: number; startedMs: number; instance: string };
+export type DetachedSelection = {
+	id: number,
+	startedMs: number,
+	instance: string,
+};
 
-/**  A shell the host holds that no window is showing. */
 export type Detached_Deserialize = {
 	id: number,
 	cwd?: string | null,
 	title?: string | null,
 	agent?: string | null,
 	startedMs: number,
-	activity: DetachedActivity,
 	instance: string,
+	/**
+	 *  A hosted agent hook is the only evidence available here that a
+	 *  foreground tool is active. Absence of a hook does not prove idleness.
+	 */
+	activity: DetachedActivity,
 };
 
-/**  A shell the host holds that no window is showing. */
 export type Detached_Serialize = {
 	id: number,
 	cwd: string | null,
 	title: string | null,
 	agent: string | null,
 	startedMs: number,
-	activity: DetachedActivity,
 	instance: string,
+	/**
+	 *  A hosted agent hook is the only evidence available here that a
+	 *  foreground tool is active. Absence of a hook does not prove idleness.
+	 */
+	activity: DetachedActivity,
 };
 
 export type DeviceInfo = DeviceInfo_Serialize | DeviceInfo_Deserialize;

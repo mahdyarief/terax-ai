@@ -11,6 +11,8 @@ use terax_state::Change;
 
 use super::{palette, state_stream::StateStream};
 
+// This fork must never install a production release over a Solid profile.
+const PRODUCTION_UPDATES: bool = false;
 const TOPIC: &str = "updater";
 const GITHUB_LATEST_RELEASE: &str = "https://api.github.com/repos/crynta/terax-ai/releases/latest";
 const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -52,8 +54,9 @@ pub fn initialize(app: &AppHandle) {
 
 /// Check once after the main window supplies the migrated last-check time.
 pub fn start_after_migration(app: &AppHandle, last_check: Option<u64>) {
-    // Solid2 dev profile: never schedule production update checks.
-    let _ = (app, last_check);
+    if PRODUCTION_UPDATES && begin_check(app, false, last_check) {
+        tauri::async_runtime::spawn(run_check(app.clone()));
+    }
 }
 
 fn begin_check(app: &AppHandle, manual: bool, last_check: Option<u64>) -> bool {
@@ -221,18 +224,18 @@ async fn run_check(app: AppHandle) {
 #[tauri::command]
 #[specta::specta]
 pub async fn updater_check_now(app: AppHandle) -> Result<(), String> {
-    // Solid2 dev profile: manual production checks are disabled.
-    let _ = app;
+    if PRODUCTION_UPDATES && begin_check(&app, true, None) {
+        tauri::async_runtime::spawn(run_check(app));
+    }
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn updater_download_and_install(app: AppHandle) -> Result<(), String> {
-    // Solid2 dev profile: production install is disabled.
-    let _ = &app;
-    return Ok(());
-    #[allow(unreachable_code)]
+    if !PRODUCTION_UPDATES {
+        return Ok(());
+    }
     let update = {
         let updater = app.state::<Updater>();
         let mut state = updater.lock();

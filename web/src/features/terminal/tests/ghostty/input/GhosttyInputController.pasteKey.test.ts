@@ -28,6 +28,7 @@ function harness(
   flags: number,
   target = new FakeElement(),
   onPaste?: () => boolean,
+  selection = "selected text",
 ) {
   const input = new FakeTextArea();
   const onData = vi.fn<(bytes: Uint8Array) => void>();
@@ -68,7 +69,7 @@ function harness(
     model,
     input: input as unknown as HTMLTextAreaElement,
     pointerTarget: target as unknown as HTMLElement,
-    getSelection: () => "selected text",
+    getSelection: () => selection,
     onPaste,
     cellSize: () => ({ width: 10, height: 20 }),
     onData,
@@ -107,6 +108,10 @@ function harness(
   return { controller, model, input, key, pressPaste, sent, onData };
 }
 
+// Smart copy consumes Ctrl+C when a selection exists.
+const withoutSelection = (flags: number) =>
+  harness(flags, undefined, undefined, "");
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
@@ -122,7 +127,7 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
   ])(
     "discards pending pastes when Ctrl+C is forwarded (flags: %s, sequence: %s, code: %s)",
     async (flags, interrupt, code) => {
-      const { controller, key, pressPaste, sent } = harness(flags);
+      const { controller, key, pressPaste, sent } = withoutSelection(flags);
       try {
         const first = pressPaste();
         const second = pressPaste();
@@ -148,7 +153,7 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
   it.each([true, false])(
     "cancels the paste only when the native terminal accepts Ctrl+C (accepted: %s)",
     async (accepted) => {
-      const { controller, model, key, pressPaste } = harness(3);
+      const { controller, model, key, pressPaste } = withoutSelection(3);
       const nativeInput = vi.fn(() => accepted);
       model.nativeInput = nativeInput;
       try {
@@ -183,7 +188,7 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
   ] as const)(
     "matches native Ctrl on the physical C key to the layout (flags %s, %s)",
     async (flags, letter, cancels) => {
-      const { controller, model, key, pressPaste } = harness(flags);
+      const { controller, model, key, pressPaste } = withoutSelection(flags);
       const nativeInput = vi.fn(() => true);
       model.nativeInput = nativeInput;
       try {

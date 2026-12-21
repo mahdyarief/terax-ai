@@ -888,7 +888,8 @@ impl WorkspaceService {
             if !session.model.spaces().iter().any(|s| s.meta.id == id && s.meta.terminal_window() == label) {
                 return Err("space belongs to another window".into());
             }
-            Ok(action())
+            action();
+            Ok(())
         }).map_err(LifecycleError::forbidden)
     }
 }
@@ -901,7 +902,7 @@ pub(crate) fn with_terminal_leaf<T>(
     action: impl FnOnce(bool) -> Result<T, String>,
 ) -> Result<T, String> {
     app.state::<WorkspaceService>().with_session(|session| {
-        let (terminal, meta) = terminal_leaf(&session.model, tab, leaf)
+        let (terminal, _meta) = terminal_leaf(&session.model, tab, leaf)
             .filter(|(_, meta)| meta.terminal_window() == label)
             .ok_or("workspace terminal is no longer available")?;
         action(terminal.private)
@@ -1701,24 +1702,6 @@ impl WorkspaceService {
         .flatten()
     }
 
-    pub(crate) fn leaf_session_space_id(&self, pty_id: u32) -> Option<String> {
-        self.with_session(|s| {
-            for space in s.model.spaces() {
-                if leaf_session_id_in_space(space, pty_id).is_some() { return Ok(Some(space.meta.id.clone())); }
-            }
-            Ok(None)
-        }).ok().flatten()
-    }
-}
-
-fn leaf_session_id_in_space(space: &terax_state::workspace::Space, pty_id: u32) -> Option<()> {
-    fn walk(node: &terax_state::workspace::PaneNode, pty_id: u32) -> bool {
-        match node {
-            terax_state::workspace::PaneNode::Leaf { pty_id: pid, .. } => *pid == Some(pty_id),
-            terax_state::workspace::PaneNode::Split { children, .. } => children.iter().any(|c| walk(c, pty_id)),
-        }
-    }
-    space.tabs.iter().any(|tab| matches!(&tab.kind, TabKind::Terminal(term) if walk(&term.tree, pty_id))).then_some(())
 }
 
 static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2007,8 +1990,8 @@ impl WorkspaceService {
             };
 
             if let Err(error) = crate::modules::pty::hosted_client::attach_detached(
-                ptys, app, "main", app_id, Some(leaf_id), Some(tab_id), blocks,
-                started_ms, instance,
+                ptys, app, "main", app_id, (Some(leaf_id), Some(tab_id)), blocks,
+                (started_ms, instance),
             ) {
                 session.model = original;
                 return Err(error);
@@ -2244,17 +2227,16 @@ pub(crate) mod remote_spaces;
 /// the editor, Markdown, preview, Git graph, AI diff and Git diff tabs it
 /// may open itself (owner decisions 2026-12-17).
 pub(crate) fn remote_visible(kind: &TabKind) -> bool {
-    match kind {
-        TabKind::Terminal(_) => true,
-        TabKind::Editor { .. }
+    matches!(kind,
+        TabKind::Terminal(_)
+        | TabKind::Editor { .. }
         | TabKind::Markdown { .. }
         | TabKind::Preview { .. }
         | TabKind::GitHistory { .. }
         | TabKind::GitCommitFile { .. }
         | TabKind::AiDiff { .. }
-        | TabKind::GitDiff { .. } => true,
-        _ => false,
-    }
+        | TabKind::GitDiff { .. }
+    )
 }
 
 #[cfg(test)]

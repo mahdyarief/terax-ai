@@ -313,8 +313,6 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "ai_generate_commit_message" => Some(CommandClass::Control),
         "ai_complete_inline" | "ai_cancel_inline" => Some(CommandClass::Control),
         "ai_voice_status" | "ai_transcribe_voice" => Some(CommandClass::Secret),
-        "fs_read_editor_file" | "lsp_probe" => Some(CommandClass::Read),
-        "settings_assistant_library" | "settings_edit_endpoint" => Some(CommandClass::Write),
         _ => None,
     }
 }
@@ -370,6 +368,7 @@ fn plugin_class(plugin_cmd: &str) -> Option<CommandClass> {
 
 /// Whether `cmd` may be forwarded from the browser for a device with
 /// `app_grant` over `transport`.
+#[cfg(test)]
 pub fn allowed(cmd: &str, app_grant: bool, transport: Transport) -> bool {
     let Some(c) = class(cmd) else {
         return false;

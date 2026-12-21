@@ -1,6 +1,6 @@
 import { toast } from "@/ui/toast";
 import { commands, type SettingsSnapshot_Serialize } from "@/core/commands";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
@@ -82,7 +82,15 @@ it("background terminals row is a switch that saves the setting and tells the ho
   Object.assign(commands, {
     hostStatus: vi.fn(async () => status),
     hostDetached: vi.fn(async () => [
-      { id: 7, cwd: "/work", title: null, agent: "claude", startedMs: 0 },
+      {
+        id: 7,
+        cwd: "/work",
+        title: null,
+        agent: "claude",
+        startedMs: 0,
+        instance: "host-1",
+        activity: "running",
+      },
     ]),
     hostSetEnabled: vi.fn(async () => status),
   });
@@ -95,7 +103,7 @@ it("background terminals row is a switch that saves the setting and tells the ho
     name: "Background terminals",
   });
   await view.findByText("2 running · v1.2.3");
-  await view.findByText("terminal 7 · /work · claude");
+  await view.findByText("terminal 7 · /work · claude · process running");
   fireEvent.click(toggle);
   await vi.waitFor(() =>
     expect(commands.hostSetEnabled).toHaveBeenCalledWith(true),
@@ -154,7 +162,9 @@ it("renders settings from the topic and sends typed patches for terminal and app
   );
 
   fireEvent.keyDown(shell, { key: "Enter" });
-  fireEvent.click(await screen.findByRole("option", { name: "Auto" }));
+  // The first open loads SelectSurface asynchronously.
+  const listbox = await screen.findByRole("listbox", {}, { timeout: 5000 });
+  fireEvent.click(within(listbox).getByRole("option", { name: "Auto" }));
   await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(
     { terminalShell: "" },
@@ -168,7 +178,7 @@ it("renders settings from the topic and sends typed patches for terminal and app
     null,
   );
 
-  fireEvent.input(view.getByRole("slider", { name: "UI zoom level" }), {
+  fireEvent.input(await view.findByRole("slider", { name: "UI zoom level" }), {
     target: { value: "1.25" },
   });
   expect(commands.settingsUpdate).toHaveBeenLastCalledWith(

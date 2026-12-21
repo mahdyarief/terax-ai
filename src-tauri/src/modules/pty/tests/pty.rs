@@ -1,7 +1,6 @@
 use super::session::{spawn_with, Host};
 use super::*;
 use portable_pty::CommandBuilder;
-use std::time::{Duration, Instant};
 
 fn open(state: &Arc<PtyState>, id: u32, owner: &str) -> Arc<Session> {
     open_in_pane(state, id, owner, None)
@@ -42,14 +41,6 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
     .unwrap();
     state.sessions.write().unwrap().insert(id, session.clone());
     session
-}
-
-fn wait_for(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !condition() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[test]

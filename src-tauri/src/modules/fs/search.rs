@@ -10,7 +10,6 @@ use super::index::{FileIndexState, IndexKey, Packed};
 use super::supersede::Supersede;
 use super::{blocking, display_path};
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv};
-use terax_workspace_core::workspace::Workspace as _;
 
 #[derive(Serialize, Clone, specta::Type)]
 pub struct SearchHit {

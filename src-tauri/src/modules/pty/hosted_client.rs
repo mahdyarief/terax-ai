@@ -247,7 +247,7 @@ fn protected_hosted_ids() -> HashSet<u64> {
 }
 
 /// Turns hosted terminals on or off. On, it starts or finds the host now.
-pub fn set_enabled(state: &PtyState, on: bool) -> Result<Status, String> {
+pub fn set_enabled(_state: &PtyState, on: bool) -> Result<Status, String> {
     if !on {
         ENABLED.store(false, Ordering::SeqCst);
         if let Some(ws) = CONNECTION.lock().unwrap().take() {
@@ -536,7 +536,7 @@ pub(crate) fn attach(
     tab_id: Option<u32>,
     blocks: bool,
 ) -> Result<(), String> {
-    attach_inner(state, app, owner, id, pane_id, tab_id, blocks, None)
+    attach_inner(state, app, owner, id, (pane_id, tab_id), blocks, None)
 }
 
 pub(crate) fn attach_detached(
@@ -544,14 +544,12 @@ pub(crate) fn attach_detached(
     app: &AppHandle,
     owner: &str,
     id: u32,
-    pane_id: Option<u32>,
-    tab_id: Option<u32>,
+    target: (Option<u32>, Option<u32>),
     blocks: bool,
-    started_ms: u64,
-    instance: &str,
+    identity: (u64, &str),
 ) -> Result<(), String> {
     let was_attached = state.session_handle(id).is_some();
-    let result = attach_inner(state, app, owner, id, pane_id, tab_id, blocks, Some((started_ms, instance)));
+    let result = attach_inner(state, app, owner, id, target, blocks, Some(identity));
     if result.is_err() && !was_attached {
         state.discard_hosted_session(id);
     }
@@ -563,8 +561,7 @@ fn attach_inner(
     app: &AppHandle,
     owner: &str,
     id: u32,
-    pane_id: Option<u32>,
-    tab_id: Option<u32>,
+    (pane_id, tab_id): (Option<u32>, Option<u32>),
     blocks: bool,
     detached_identity: Option<(u64, &str)>,
 ) -> Result<(), String> {

@@ -20,6 +20,7 @@ mod protocol;
 mod queue;
 mod reconcile;
 pub(crate) mod reconcile_app;
+#[cfg(test)]
 mod remote;
 pub(crate) mod session;
 pub(crate) mod shell_init;
@@ -385,8 +386,6 @@ impl PtyState {
         // in reconcile_app via HostedClient::inventory when an endpoint is configured.
         Vec::new()
     }
-    /// shortcut: hosted generations map (empty in local builds)
-    pub(crate) fn hosted_generations_map(&self) -> Vec<(String, u64)> { self.host_generations() }
     /// Register a verified hosted endpoint + listing for reconcile.
     /// `reconcile_app` reattaches ONLY via `hosted::reattach_verified`.
     pub(crate) fn set_hosted_endpoints(
@@ -1118,7 +1117,7 @@ pub fn pty_session_shell(
 ) -> Result<String, String> {
     let sessions = state.sessions.read().unwrap();
     let session = sessions.get(&id).ok_or("no session")?;
-    if !can_present(&state, &session, webview.label(), id) {
+    if !can_present(&state, session, webview.label(), id) {
         return Err("session belongs to another webview".into());
     }
     Ok(session.shell_program.clone())

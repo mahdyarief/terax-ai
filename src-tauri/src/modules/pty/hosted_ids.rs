@@ -29,33 +29,24 @@ pub(crate) fn app_id(wire: u64) -> Result<u32, String> {
 
 /// App -> wire, only for ids inside the hosted range.
 pub(crate) fn wire_id(id: u32) -> Option<u64> {
-    (id >= HOST_ID_BASE && id < RESUME_FLAG).then(|| u64::from(id - HOST_ID_BASE))
+    (HOST_ID_BASE..RESUME_FLAG).contains(&id).then(|| u64::from(id - HOST_ID_BASE))
 }
 
 /// True when `id` is an in-process id (below the hosted base, nonzero).
+#[cfg(test)]
 pub(super) fn is_local(id: u32) -> bool {
     id != 0 && id < HOST_ID_BASE
 }
 
 /// The subset of `missing` app ids the host still lists as open.
 /// Exited or unmappable ids are simply gone.
+#[cfg(test)]
 pub(super) fn attachable(missing: &[u32], open_wire: &[u64]) -> Vec<u32> {
     missing
         .iter()
         .copied()
         .filter(|id| wire_id(*id).is_some_and(|w| open_wire.contains(&w)))
         .collect()
-}
-
-/// Checked allocation of a fresh in-process id from a monotonic counter:
-/// never reuses, never crosses into the hosted range.
-pub(super) fn next_local_id(counter: &std::sync::atomic::AtomicU32) -> Result<u32, String> {
-    use std::sync::atomic::Ordering;
-    let id = counter.fetch_add(1, Ordering::Relaxed);
-    if id == 0 || id >= HOST_ID_BASE {
-        return Err("local PTY id space exhausted".into());
-    }
-    Ok(id)
 }
 
 #[cfg(test)]

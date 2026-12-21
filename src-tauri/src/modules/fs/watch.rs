@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::blocking;
-use super::index::{remote_change_path, FileIndexState};
+use super::index::FileIndexState;
 use crate::modules::remote::registry;
-use crate::modules::remote::watch::{Deliver, RemoteWatches};
+use crate::modules::remote::watch::RemoteWatches;
 use terax_workspace_core::env::SshHost;
 use super::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
@@ -317,21 +317,6 @@ fn canonical_file(workspace: &WorkspaceEnv, raw: &str) -> Option<(String, String
     let parent = std::fs::canonicalize(resolved.parent()?).ok()?;
     let file = parent.join(name);
     Some((to_canon(&parent), to_canon(&file), file))
-}
-
-/// Where a server's `Changed` pushes go: the file index, source control
-/// (`terax:git-changed`) and the frontend, as this machine's changes do.
-pub(crate) fn remote_deliver(app: &AppHandle) -> Deliver {
-    let app = app.clone();
-    Arc::new(move |host: &SshHost, paths: Vec<String>| {
-        if let Some(index) = app.try_state::<FileIndexState>() {
-            for path in &paths {
-                index.note_change(&remote_change_path(host, path));
-            }
-        }
-        crate::modules::git::watch::remote_changed(&app, host, &paths);
-        let _ = app.emit("fs:changed", ChangedPayload { paths });
-    })
 }
 
 /// `fs_watch_add` / `fs_watch_remove` on a server: counted here, the whole

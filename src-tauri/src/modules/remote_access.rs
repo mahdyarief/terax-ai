@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
 use tokio::sync::watch;
@@ -183,10 +183,6 @@ impl SolidAccess {
         }
     }
 
-    pub(crate) fn app_handle(&self) -> &tauri::AppHandle {
-        &self.app
-    }
-
     /// One main-owned `pty_open_view` for a just-created vacant leaf.
     /// Finds the leaf's pane in the current snapshot; `pty_open_view`
     /// re-validates stamp + `New` status + owner before spawning, so a
@@ -198,7 +194,7 @@ impl SolidAccess {
         tab_id: u32,
         blocks: bool,
     ) {
-        self.open_vacant_leaves(workspace, space_id, tab_id, blocks, None, None, None);
+        self.open_vacant_leaves(workspace, space_id, tab_id, blocks, None, (None, None));
     }
 
     /// Opens every new pane of `tab_id` at 80x24 and, for an agent group,
@@ -210,8 +206,7 @@ impl SolidAccess {
         tab_id: u32,
         blocks: bool,
         command: Option<String>,
-        shell: Option<String>,
-        cwd_override: Option<String>,
+        (shell, cwd_override): (Option<String>, Option<String>),
     ) {
         let app = self.app.clone();
         let space_id = space_id.to_string();
@@ -271,10 +266,6 @@ impl SolidAccess {
         });
     }
 
-    pub(crate) fn documents(&self) -> &crate::modules::web_remote::app::scoped::DocumentMap {
-        &self.documents
-    }
-
     pub(crate) fn granted_space_roots_for_token(&self, token: &str) -> Vec<(String, std::path::PathBuf)> {
         let docs = self.documents.lock().unwrap();
         let Some(doc) = docs.get(token) else { return Vec::new(); };
@@ -289,24 +280,18 @@ impl SolidAccess {
         let Some(device) = device else { return Vec::new(); };
         let mut roots = Vec::new();
         for sid in &device.space_ids {
-            if let Ok(meta) = self.workspace_service().remote_space_meta(sid) {
-                if let Some(meta) = meta {
-                    if meta.env.is_local() {
-                        if let Some(root) = meta.root {
-                            let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
-                            if let Ok(canon) = trusted_root(&registry, &root) {
-                                roots.push((root, canon));
-                            }
+            if let Ok(Some(meta)) = self.workspace_service().remote_space_meta(sid) {
+                if meta.env.is_local() {
+                    if let Some(root) = meta.root {
+                        let registry = self.app.state::<super::workspace::WorkspaceRegistry>();
+                        if let Ok(canon) = trusted_root(&registry, &root) {
+                            roots.push((root, canon));
                         }
                     }
                 }
             }
         }
         roots
-    }
-
-    pub(crate) fn workspace(&self) -> tauri::State<'_, WorkspaceService> {
-        self.app.state::<WorkspaceService>()
     }
 
     pub(crate) fn touch(&self) {
@@ -381,56 +366,11 @@ impl SolidAccess {
         self.app.state::<WorkspaceService>()
     }
 
-    fn ensure_document(
-        &self,
-        token: &str,
-        scope: &AccessScope,
-    ) -> Result<scoped::RemoteDocument, AccessError> {
-        let mut docs = self.documents.lock().unwrap();
-        match docs.get_mut(token) {
-            Some(doc) if doc.matches_scope(scope) => Ok(doc.clone()),
-            Some(doc) => {
-                let old = doc.clone();
-                docs.remove(token);
-                drop(docs);
-                self.drop_document(token, &old, false);
-                Err(scoped::stream_expired("scoped document expired"))
-            }
-            None => Err(scoped::stream_expired("scoped document expired")),
-        }
-    }
-
-    fn doc_for_token(
-        &self,
-        token: &str,
-        scope: &AccessScope,
-    ) -> Result<scoped::RemoteDocument, AccessError> {
-        if token.is_empty() {
-            return Err(AccessError::invalid_request("missing token"));
-        }
-        self.ensure_document(token, scope)
-    }
-
     fn mint_document(&self, scope: &AccessScope) -> String {
         let token = scoped::mint_token();
         let mut docs = self.documents.lock().unwrap();
         docs.insert(token.clone(), scoped::RemoteDocument::new(scope));
         token
-    }
-
-    fn drop_outstanding(
-        &self,
-        _token: &str,
-        label: Option<&str>,
-        topics: &BTreeSet<String>,
-    ) {
-        let Some(label) = label else { return };
-        let app = &self.app as &dyn TopicDemand;
-        for topic in topics {
-            if topic.starts_with("explorer:") || topic.starts_with("git:") {
-                let _ = app.set_demand(label, topic, false);
-            }
-        }
     }
 
     fn scoped_topic_frame(
@@ -490,7 +430,7 @@ impl SolidAccess {
                 Ok(value)
             }
             _ if topic.starts_with("workspace-diff:") => {
-                workspace_diff_topic_allowed(&*self.workspace_service(), scope, topic)?;
+                workspace_diff_topic_allowed(&self.workspace_service(), scope, topic)?;
                 let stream = self.app.state::<StateStream>();
                 stream
                     .topic_value(topic)
@@ -513,7 +453,7 @@ impl SolidAccess {
         }
         let root = crate::modules::fs::to_canon(root);
         self.workspace_service()
-            .remote_create_space(&self.app, scope, name, &root, WorkspaceEnv::Local, &label, stamp)
+            .remote_create_space(&self.app, scope, name, (&root, WorkspaceEnv::Local), &label, stamp)
     }
 
     /// A page that shows no space would put new tabs where nothing shows them.
@@ -688,7 +628,7 @@ impl SolidAccess {
                 owned_repo_root(doc, scoped::git_topic_repo(topic), "")?;
             }
             if topic.starts_with("workspace-diff:") {
-                workspace_diff_topic_allowed(&*self.workspace_service(), scope, topic)?;
+                workspace_diff_topic_allowed(&self.workspace_service(), scope, topic)?;
             }
             if let Some(label) = &label {
                 let app = &self.app as &dyn TopicDemand;
@@ -886,21 +826,6 @@ impl SolidAccess {
         Ok(toks)
     }
 
-    /// Relay label for scope; cached so a cloned session reuses its relay.
-    fn remote_label(&self, scope: &AccessScope) -> Result<String, AccessError> {
-        let key = format!("{}:{}:{}:{}", scope.session_id, scope.device_id, scope.document_id, scope.grant_epoch);
-        let known = {
-            let labels = self.labels.lock().unwrap();
-            labels.get(&key).cloned()
-        };
-        if let Some(label) = known {
-            return Ok(label);
-        }
-        let label = self.relay_label_of(scope)?;
-        self.labels.lock().unwrap().insert(key, label.clone());
-        Ok(label)
-    }
-
     /// Teardown: forget docs stuck on a dead scope, release their explorer
     /// roots and demand. `is_newer` keeps a scope that another document already
     /// carries current (a reloaded tab).
@@ -1079,8 +1004,7 @@ impl SolidAccess {
                         tab_id,
                         blocks,
                         None,
-                        shell,
-                        cwd,
+                        (shell, cwd),
                     );
                 }
                 {
@@ -1269,7 +1193,7 @@ impl SolidAccess {
                         .map_err(|error| AccessError::invalid_request(&error.to_string()))?;
                     let label = self.relay_label_of(scope)?;
                     self.workspace_service().remote_create_space(
-                        &self.app, scope, name, &verified, env, &label, Some(&stamp),
+                        &self.app, scope, name, (&verified, env), &label, Some(&stamp),
                     )?
                 } else {
                     let verified = std::fs::canonicalize(root)
@@ -1334,8 +1258,7 @@ impl SolidAccess {
                             tab_id,
                             *blocks,
                             None,
-                            shell.clone(),
-                            cwd.clone(),
+                            (shell.clone(), cwd.clone()),
                         );
                     }
                 }
@@ -1473,14 +1396,6 @@ impl SolidAccess {
             .map_err(|_| AccessError::invalid_request("invalid preferences"))
     }
 
-    fn explorer_env_kind(env: &WorkspaceEnv) -> &'static str {
-        match env {
-            WorkspaceEnv::Local => "local",
-            WorkspaceEnv::Wsl { .. } => "wsl",
-            WorkspaceEnv::Ssh { .. } => "ssh",
-        }
-    }
-
     async fn explorer_open(
         &self,
         scope: &AccessScope,
@@ -1560,7 +1475,7 @@ impl SolidAccess {
             webview,
             space_id.to_string(),
             confined,
-            Some(effective_env.clone()),
+            Some(effective_env),
             prefs,
             token.to_string(),
         )
@@ -1580,7 +1495,6 @@ impl SolidAccess {
                     space_id: space_id.to_string(),
                     canonical: canonical_root,
                     display: root.to_string(),
-                    env_kind: Self::explorer_env_kind(&effective_env).to_string(),
                 },
             );
             let mut order = std::mem::take(&mut doc.explorer_order);
@@ -2079,11 +1993,10 @@ impl SolidAccess {
                 Some(p) => {
                     // Inside the granted space: accept (and keep canonical
                     // confinement for the initial/root case). Outside: absolute only.
-                    if scoped::confine(&display, &canonical, p).is_err() {
-                        if !std::path::Path::new(p).is_absolute() {
+                    if scoped::confine(&display, &canonical, p).is_err()
+                        && !std::path::Path::new(p).is_absolute() {
                             return Err(AccessError::invalid_request("path must be absolute"));
                         }
-                    }
                     p.to_string()
                 }
             };
@@ -2263,6 +2176,7 @@ fn git_diff_payload(result: super::git::types::GitDiffContentResult) -> serde_js
 }
 
 /// Cap on one directory listing; `truncated` says the rest was dropped.
+#[cfg(test)]
 const MAX_DIR_ENTRIES: usize = 500;
 
 /// Lists the immediate subdirectories of `root` (or of a confined `path`):
@@ -2666,7 +2580,7 @@ impl AccessProvider for SolidAccess {
     }
 
     fn granted_ssh_space_roots(&self, scope: &AccessScope) -> Vec<(String, String)> {
-        ssh_space_roots_for_scope(&*self.workspace_service(), scope)
+        ssh_space_roots_for_scope(&self.workspace_service(), scope)
     }
 
     fn open_shell_tab(
@@ -2693,7 +2607,7 @@ impl AccessProvider for SolidAccess {
             Some(shell.to_string()),
             &stamp,
         )?;
-        self.open_vacant_leaves(&workspace, space_id, tab_id, false, None, Some(shell.to_string()), None);
+        self.open_vacant_leaves(&workspace, space_id, tab_id, false, None, (Some(shell.to_string()), None));
         Ok(tab_id)
     }
 
@@ -2719,7 +2633,7 @@ impl AccessProvider for SolidAccess {
         let workspace = self.app.state::<WorkspaceService>();
         let tab_id = workspace
             .remote_open_agent_group(&self.app, scope, space_id, title, instances, &stamp)?;
-        self.open_vacant_leaves(&workspace, space_id, tab_id, false, Some(command), None, None);
+        self.open_vacant_leaves(&workspace, space_id, tab_id, false, Some(command), (None, None));
         Ok(tab_id)
     }
 
@@ -2811,11 +2725,9 @@ pub fn spaces_for_scope(spaces: &[String]) -> BTreeSet<String> {
     spaces.iter().cloned().collect()
 }
 
-
 pub(crate) fn null_on_topic_error(topic: &str) -> bool {
     topic.starts_with("explorer:") || topic.starts_with("git:") || topic.starts_with("workspace-diff:")
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -3084,7 +2996,7 @@ mod tests {
         walks.insert(
             "sp-1".to_string(),
             FolderWalk {
-                started: Instant::now() - RESOURCE_WALK_WINDOW - Duration::from_secs(1),
+                started: Instant::now() - RESOURCE_WALK_WINDOW - std::time::Duration::from_secs(1),
                 done: true,
                 bytes: Some(42),
                 truncated: true,
@@ -3307,7 +3219,7 @@ mod tests {
     }
 
     #[test]
-    fn git_diff_scoped_rejects_foreign_repoId() {
+    fn git_diff_scoped_rejects_foreign_repo_id() {
         let root = tempfile::tempdir().unwrap();
         let doc = doc_with_repo(root.path(), "sp-1");
         assert_eq!(
@@ -3448,7 +3360,6 @@ mod tests {
         assert!(!null_on_topic_error("space:x"));
     }
 
-
     #[test]
     fn ssh_space_root_allows_prefix_and_host_rules() {
         let granted = vec![
@@ -3502,7 +3413,7 @@ mod tests {
 
         // all-spaces device (can create): may open any real folder
         let ok = decide_local_folder_access(true, &outside.to_string_lossy(), &[]).unwrap();
-        assert_eq!(ok, crate::modules::fs::to_canon(&std::fs::canonicalize(&outside).unwrap()));
+        assert_eq!(ok, crate::modules::fs::to_canon(std::fs::canonicalize(&outside).unwrap()));
 
         // limited device: only its own space folder
         let ok = decide_local_folder_access(false, &inside.to_string_lossy(), &granted).unwrap();

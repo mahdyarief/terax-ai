@@ -5,7 +5,7 @@ use terax_workspace_core::env::WorkspaceEnv;
 
 use super::testing::connected;
 use crate::modules::fs::index::FileIndexState;
-use crate::modules::fs::search::{run_list_files, run_search, SearchOptions};
+use crate::modules::fs::search::{run_search, SearchOptions};
 use crate::modules::workspace::WorkspaceRegistry;
 
 struct Remote {
@@ -56,9 +56,6 @@ fn remote(name: &str) -> Remote {
 }
 
 impl Remote {
-    fn search(&self, query: &str) -> Vec<String> {
-        self.search_with(query, &|| false).unwrap()
-    }
     fn search_with(
         &self,
         query: &str,
@@ -80,21 +77,7 @@ impl Remote {
         )?;
         Ok(result.hits.into_iter().map(|hit| hit.path).collect())
     }
-    fn files(&self) -> Vec<String> {
-        run_list_files(
-            &self.index,
-            self.root.clone(),
-            None,
-            None,
-            Some(self.env.clone()),
-            None,
-        )
-        .unwrap()
-        .files
-    }
 }
-
-
 
 #[test]
 fn a_cancelled_search_stops_and_a_missing_root_is_an_error() {
@@ -115,7 +98,6 @@ fn a_cancelled_search_stops_and_a_missing_root_is_an_error() {
     );
     assert!(missing.is_err());
 }
-
 
 #[test]
 fn the_ai_tools_search_and_read_on_the_server_without_its_secrets() {

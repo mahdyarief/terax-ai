@@ -47,10 +47,25 @@ try {
   for (const dpr of [1, 1.25, 1.5, 2]) {
     // deviceScaleFactor alone emulates DPR but leaves native device-pixel boxes at DPR 1.
     // Set Chromium's real scale too, as on a Windows display with 125%/150% scaling.
+    // On Linux the full Chromium compositor can return a blank WebGPU
+    // screenshot even with a correct texture. Use Playwright's headless
+    // shell and the SwiftShader Vulkan surface for software rendering.
+    const linux = process.platform === "linux";
     const browser = await chromium.launch({
       executablePath: process.env.CHROME_PATH,
-      channel: process.env.CHROME_CHANNEL ?? "chromium",
-      args: ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--force-color-profile=srgb", `--force-device-scale-factor=${dpr}`, ...(process.platform === "linux" || process.env.TERAX_VISUAL_SOFTWARE === "1" ? ["--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader"] : [])],
+      channel: process.env.CHROME_CHANNEL ?? (linux ? undefined : "chromium"),
+      args: [
+        "--enable-unsafe-webgpu",
+        "--enable-unsafe-swiftshader",
+        "--force-color-profile=srgb",
+        `--force-device-scale-factor=${dpr}`,
+        ...(linux || process.env.TERAX_VISUAL_SOFTWARE === "1"
+          ? ["--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader"]
+          : []),
+        ...(linux
+          ? ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface"]
+          : []),
+      ],
     });
     // Also bounds page.evaluate if device loss prevents the pending texture readback.
     const deadline = setTimeout(() => void browser.close(), 60_000);

@@ -7,7 +7,6 @@ use serde::Serialize;
 use super::run_blocking_inner;
 use crate::modules::fs::to_canon;
 use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv};
-use terax_workspace_core::workspace::Workspace as _;
 
 pub struct ShellSession {
     pub cwd: Mutex<String>,

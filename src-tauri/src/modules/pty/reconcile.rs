@@ -15,14 +15,15 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-
 // ---------------------------------------------------------------- types
 // Phase 1 integrator unification: the fallback definitions below were
 // wire-identical to A's domain types in terax-state. Re-export A's types
 // so bindings export sees one name per type (BootId, Stamp, ...).
+#[cfg(test)]
+pub(super) use terax_state::workspace::{BootId, LifecycleCode, PaneId};
 pub use terax_state::workspace::{
-    BootId, DurableSpaceId, HostId, LifecycleCode, LifecycleError, PaneId, PaneKey,
-    PaneProjection, PaneStatus, PtyId, PtyInstanceId, SessionId, Stamp, Target,
+    DurableSpaceId, HostId, LifecycleError, PaneKey,
+    PaneProjection, PaneStatus, PtyInstanceId, SessionId, Stamp, Target,
 };
 
 // ------------------------------------------------------- trusted owners
@@ -36,17 +37,6 @@ pub struct OwnerRecord {
     /// Connection generation that created it; stale after reconnect.
     pub generation: u64,
     pub exited: bool,
-}
-
-/// Source of pane snapshots. A provides `pane_snapshot` in Wave 1;
-/// tests and the fallback app path feed this trait instead.
-pub trait PaneSource: Send + Sync {
-    fn snapshot(&self) -> Result<(Stamp, Vec<PaneProjection>), LifecycleError>;
-}
-
-/// Enumerate live shells once per configured host, without starting one.
-pub trait HostLister: Send + Sync {
-    fn list(&self, host: &HostId) -> Vec<super::hosted::PtyInfoLike>;
 }
 
 /// One live shell as enumerated (checked mapped app id + liveness).
@@ -340,12 +330,12 @@ mod tests {
         )]);
         // wrong host profile
         assert_eq!(
-            s.classify(&[bound.clone()], &live, &HashMap::new())[0].status,
+            s.classify(std::slice::from_ref(&bound), &live, &HashMap::new())[0].status,
             PaneStatus::Disconnected
         );
         // reconnect with old generation
         assert_eq!(
-            s.classify(&[bound.clone()], &live, &gens4)[0].status,
+            s.classify(std::slice::from_ref(&bound), &live, &gens4)[0].status,
             PaneStatus::Disconnected
         );
         // exited shell still listed
@@ -357,7 +347,7 @@ mod tests {
             }],
         )]);
         assert_eq!(
-            s.classify(&[bound.clone()], &exited, &gens3)[0].status,
+            s.classify(std::slice::from_ref(&bound), &exited, &gens3)[0].status,
             PaneStatus::Disconnected
         );
         // recycled id: different live pty under same numeric id is not trusted
@@ -510,7 +500,7 @@ mod tests {
         let probe = pane("sp1", "p1", None);
         let t = target(&probe.pane, "local", 42);
         let stored = pane("sp1", "p1", Some(t.clone()));
-        let out = s.classify(&[stored.clone()], &HashMap::new(), &HashMap::new());
+        let out = s.classify(std::slice::from_ref(&stored), &HashMap::new(), &HashMap::new());
         assert_eq!(out[0].status, PaneStatus::Disconnected);
         let stamp = Stamp {
             boot_id: BootId("b1".into()),

@@ -361,21 +361,6 @@ fn session_ending_now(_app: &AppHandle) -> bool {
     super::workspace_state::session_ending()
 }
 
-fn find_leaf_session(node: &terax_state::workspace::PaneNode, pty_id: u32) -> Option<String> {
-    match node {
-        terax_state::workspace::PaneNode::Leaf {
-            pty_id: leaf_pty,
-            session,
-            ..
-        } => (*leaf_pty == Some(pty_id))
-            .then(|| session.as_ref().map(|s| s.session_id.clone()))
-            .flatten(),
-        terax_state::workspace::PaneNode::Split { children, .. } => children
-            .iter()
-            .find_map(|child| find_leaf_session(child, pty_id)),
-    }
-}
-
 pub(crate) fn reset_focus(app: &AppHandle, label: &str) {
     if let Some(owner) = app.state::<AgentService>().lock().windows.get_mut(label) {
         owner.focus = None;

@@ -97,8 +97,9 @@ pub(crate) fn relay_dispatch(
     origin: Option<&[u8]>,
     body: &[u8],
 ) -> Option<(u16, Vec<u8>)> {
+    type CapturedResponse = (u16, Vec<u8>);
     struct CaptureReply {
-        slot: Arc<std::sync::Mutex<Option<(u16, Vec<u8>)>>>,
+        slot: Arc<std::sync::Mutex<Option<CapturedResponse>>>,
     }
     impl Reply for CaptureReply {
         fn send(self: Box<Self>, status: u16, body: Vec<u8>) {

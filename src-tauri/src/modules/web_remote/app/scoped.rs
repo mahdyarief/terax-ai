@@ -38,7 +38,6 @@ pub struct ExplorerRootRec {
     /// Canonical confined root (display path kept separately by native).
     pub canonical: PathBuf,
     pub display: String,
-    pub env_kind: String,
 }
 
 /// One scoped browser document/session.
@@ -144,7 +143,6 @@ pub const GLOBAL_APP_TOPICS: &[&str] = &["settings", "settings:assistant-library
 /// Legal scoped topics: `workspace`, `space:<id>`, `explorer:<rootId>`,
 /// `explorer:<rootId>:meta`, and [`GLOBAL_APP_TOPICS`]. Anything else is
 /// `invalid_topic`.
-
 pub fn legal_topic(topic: &str) -> bool {
     if topic == "workspace" || GLOBAL_APP_TOPICS.contains(&topic) {
         return true;
@@ -169,6 +167,7 @@ pub fn legal_topic(topic: &str) -> bool {
     false
 }
 
+#[cfg(test)]
 pub fn topic_kind(topic: &str) -> &'static str {
     if topic == "workspace" {
         "workspace"
@@ -462,9 +461,6 @@ pub fn relay_webview(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io;
-    use std::path::Path;
-    use std::sync::Arc;
 
     #[test]
     fn confine_workspace_allows_inside_root_and_rejects_escapes() {
@@ -655,7 +651,6 @@ mod tests {
                 space_id: "sp-1".into(),
                 canonical: PathBuf::from("/tmp"),
                 display: "/tmp".into(),
-                env_kind: "local".into(),
             },
         );
     }

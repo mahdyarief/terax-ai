@@ -13,7 +13,9 @@
 //! commands in `mod.rs` wire it to the hub and to real sessions; tests
 //! drive it through a fake transport with deterministic counters.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,7 @@ use specta::Type;
 pub struct ViewId(pub String);
 
 /// A live event from the upstream, queued per view until its snapshot lands.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveEvent {
     Data { seq: u64, bytes: Vec<u8> },
@@ -35,6 +38,7 @@ pub enum LiveEvent {
 /// Replay of one target from `after_seq`, as the upstream returns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Replay {
+    #[cfg(test)]
     pub events: Vec<LiveEvent>,
     /// True when events before `after_seq` were dropped upstream.
     pub truncated: bool,
@@ -52,39 +56,28 @@ pub struct TransportCounters {
     pub spawn: u64,
 }
 
-/// Production transport contract (Phase 2, integrator brief): every
-/// method returns `std::io::Result`, wire ids/cursors are `u64`, events
-/// arrive on `std::sync::mpsc::Receiver<client::PtyEvent>`. Implemented
-/// by `hosted::HostedTransport` and `remote::RemoteTransport`; local
-/// in-process sessions are adapted separately. Blocking IO must be
-/// invoked off the UI thread outside state locks.
-pub trait Transport: Send + Sync {
-    fn list(&self) -> std::io::Result<Vec<terax_remote_protocol::message::PtyInfo>>;
-    fn open(&self, spec: terax_remote_protocol::message::PtySpec) -> std::io::Result<(u64, String, std::sync::mpsc::Receiver<terax_remote_protocol::client::PtyEvent>)>;
-    fn attach(&self, id: u64, after_seq: u64) -> std::io::Result<(terax_remote_protocol::message::PtySnapshot, std::sync::mpsc::Receiver<terax_remote_protocol::client::PtyEvent>)>;
-    fn write(&self, id: u64, bytes: &[u8]) -> std::io::Result<()>;
-    fn resize(&self, id: u64, cols: u16, rows: u16) -> std::io::Result<()>;
-    fn credit(&self, id: u64, bytes: u64) -> std::io::Result<()>;
-    fn detach(&self, id: u64) -> std::io::Result<()>;
-    fn stop(&self, id: u64) -> std::io::Result<()>;
-}
-
 /// Fake-transport surface the view layer talks to in tests and Wave 1.
 /// The real hosted/remote transports implement the same trait in
 /// `hosted.rs` / `remote.rs`; local sessions answer from their queue.
 pub trait Upstream: Send + Sync {
+    #[cfg(test)]
     fn list(&self, host: &str) -> Vec<u64>;
     fn attach(&self, pty_id: u32, after_seq: u64) -> Replay;
+    #[cfg(test)]
     fn write(&self, pty_id: u32, bytes: &[u8]);
     fn detach_upstream(&self, pty_id: u32);
+    #[cfg(test)]
     fn stop(&self, pty_id: u32);
+    #[cfg(test)]
     fn live_events(&self, pty_id: u32) -> Vec<LiveEvent>;
 }
 
 #[derive(Clone, Debug)]
 struct View {
     document: String,
+    #[cfg(test)]
     queue: VecDeque<LiveEvent>,
+    #[cfg(test)]
     snapshot_applied: bool,
     generation: u64,
 }
@@ -103,6 +96,7 @@ impl ViewRegistry {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn counters(&self) -> TransportCounters {
         *self.counters.lock().unwrap()
     }
@@ -153,7 +147,9 @@ impl ViewRegistry {
                 pty_id,
                 View {
                     document: document.to_owned(),
+                    #[cfg(test)]
                     queue: VecDeque::new(),
+                    #[cfg(test)]
                     snapshot_applied: false,
                     generation,
                 },
@@ -164,6 +160,7 @@ impl ViewRegistry {
 
     /// Mark the snapshot applied for one view; queued live events become
     /// deliverable in order. Returns them.
+    #[cfg(test)]
     pub fn apply_snapshot(&self, view_id: &ViewId) -> Vec<LiveEvent> {
         let mut by_id = self.by_id.lock().unwrap();
         let Some((_, view)) = by_id.get_mut(view_id) else {
@@ -174,6 +171,7 @@ impl ViewRegistry {
     }
 
     /// Queue live events for a view until its snapshot is applied.
+    #[cfg(test)]
     pub fn push_live<T: Upstream + ?Sized>(&self, upstream: &T, pty_id: u32, events: &[LiveEvent]) {
         let mut by_id = self.by_id.lock().unwrap();
         for (target, view) in by_id.values_mut() {
@@ -185,6 +183,7 @@ impl ViewRegistry {
     }
 
     /// Drain deliverable events for one view (empty until snapshot applied).
+    #[cfg(test)]
     pub fn drain(&self, view_id: &ViewId) -> Vec<LiveEvent> {
         let mut by_id = self.by_id.lock().unwrap();
         let Some((_, view)) = by_id.get_mut(view_id) else {
@@ -276,7 +275,7 @@ mod tests {
         writes: Mutex<Vec<Vec<u8>>>,
         detached: Mutex<Vec<u32>>,
         stopped: Mutex<Vec<u32>>,
-        spawned: Mutex<u32>,
+
     }
 
     impl Upstream for Fake {
@@ -376,6 +375,23 @@ mod tests {
         assert!(!reg.is_attached_to(&a, "doc-a"));
         assert!(reg.is_attached_to(&b, "doc-b"));
         assert!(fake.detached.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upstream_failure_waits_for_snapshot_without_closing_the_shell() {
+        let fake = Fake::default();
+        let reg = ViewRegistry::new();
+        let view = reg.attach(&fake, 7, "doc", 1);
+        fake.write(7, b"ls");
+        fake.live.lock().unwrap().push(LiveEvent::Failed { reason: "offline".into() });
+        reg.push_live(&fake, 7, &fake.live_events(7));
+        assert!(reg.drain(&view).is_empty());
+        assert_eq!(reg.apply_snapshot(&view), fake.live_events(7));
+        assert!(reg.drain(&view).is_empty());
+        assert_eq!(fake.writes.lock().unwrap().len(), 1);
+        assert!(fake.stopped.lock().unwrap().is_empty());
+        fake.stop(7);
+        assert_eq!(*fake.stopped.lock().unwrap(), [7]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ fn make_zip(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
         let opts = zip::write::SimpleFileOptions::default();
         for (name, data, mode) in entries {
-            let mut o = opts.clone();
+            let mut o = opts;
             if let Some(m) = mode {
                 o = o.unix_permissions(*m);
             }

@@ -288,8 +288,7 @@ impl WorkspaceService {
         app: &AppHandle,
         scope: &AccessScope,
         name: &str,
-        root: &str,
-        env: WorkspaceEnv,
+        (root, env): (&str, WorkspaceEnv),
         label: &str,
         expected_stamp: Option<&Stamp>,
     ) -> Result<(String, u64), AccessError> {
@@ -329,7 +328,7 @@ impl WorkspaceService {
                 space.meta.view = Some(label.to_string());
             }
             if session
-                .commit_publish(&app.state::<StateStream>(), &[new_id.clone()], &before)
+                .commit_publish(&app.state::<StateStream>(), std::slice::from_ref(&new_id), &before)
                 .map_err(|e| AccessError::new("workspace_unavailable", &e))?
             {
                 service.changed(session);
@@ -680,7 +679,6 @@ impl WorkspaceService {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use terax_state::workspace::persistence;
 
     fn session(path: PathBuf) -> Session {
         let mut model = terax_state::workspace::Workspace::new();
@@ -829,7 +827,7 @@ mod tests {
         let epoch = app
             .state::<WebRemoteState>()
             .devices()
-            .authenticate(&"".to_string())
+            .authenticate("")
             .map(|c| c.grant_epoch);
         // device epoch via inventory
         let inv = app.state::<WebRemoteState>().devices().inventory();
@@ -846,7 +844,7 @@ mod tests {
         use crate::modules::web_remote::WebRemoteState;
         use crate::modules::web_remote::access::AccessScope;
         use tauri::test::{mock_builder, mock_context, noop_assets};
-        use terax_state::workspace::{BootId, Stamp, WorkspaceCommand, WorkspaceEnv};
+        use terax_state::workspace::WorkspaceCommand;
         use tempfile::tempdir;
 
         let temp = tempdir().unwrap();

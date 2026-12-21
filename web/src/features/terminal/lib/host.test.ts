@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { hostRowText, type HostRowState, type HostStatus } from "./host";
+import { commands } from "@/core/commands";
+import { setRemoteContext } from "@/core/remoteWorkspace";
+import { describe, expect, it, vi } from "vitest";
+import {
+  hostDetached,
+  hostRowText,
+  type HostRowState,
+  type HostStatus,
+} from "./host";
 
 describe("hostRowText", () => {
   it("shows running shells when the host is running", () => {
@@ -50,4 +57,23 @@ describe("hostRowText", () => {
     const state: HostRowState = { kind: "loading" };
     expect(hostRowText(state)).toBe("");
   });
+});
+
+it("does not request the desktop detached shell list from a browser session", async () => {
+  const list = vi.spyOn(commands, "hostDetached").mockResolvedValue([]);
+  try {
+    setRemoteContext({
+      session: { id: "browser", label: "remote" },
+      grant: { input: true, tabs: true, app: true },
+      documentNonce: "a".repeat(32),
+    });
+    await expect(hostDetached()).resolves.toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+    setRemoteContext(null);
+    await hostDetached();
+    expect(list).toHaveBeenCalledOnce();
+  } finally {
+    setRemoteContext(null);
+    list.mockRestore();
+  }
 });
