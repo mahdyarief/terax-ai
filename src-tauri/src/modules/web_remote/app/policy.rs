@@ -44,6 +44,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "remote_devices_inventory"
         | "remote_device_set_spaces"
         | "remote_device_set_orchestration"
+        | "orchestration_settings_snapshot"
         | "remote_report_ports"
         | "remote_relay_push" => Some(CommandClass::Native),
 
@@ -514,6 +515,7 @@ mod tests {
             "remote_devices_inventory",
             "remote_device_set_spaces",
             "remote_device_set_orchestration",
+            "orchestration_settings_snapshot",
             "remote_report_ports",
         ] {
             assert_eq!(class(cmd), Some(CommandClass::Native), "{cmd}");

@@ -316,6 +316,7 @@ impl WorkspaceService {
     pub(crate) fn remote_workspace_view(
         &self,
         scope: &AccessScope,
+        devices: &super::web_remote::devices::DeviceStore,
         selected_space: Option<&str>,
         label: Option<&str>,
     ) -> Result<serde_json::Value, AccessError> {
@@ -358,7 +359,16 @@ impl WorkspaceService {
                 ordered_mru.insert(0, active.clone());
             }
             Ok(serde_json::json!({
-                "spaces": allowed.iter().map(|m| Self::scoped_space_json(m)).collect::<Vec<_>>(),
+                "spaces": allowed.iter().map(|meta| {
+                    let mut value = Self::scoped_space_json(meta);
+                    if let Some(grant) = devices.orchestration_grant(
+                        &scope.device_id, scope.grant_epoch, &meta.id,
+                    ).filter(|g| g.view || g.manage) {
+                        value["orchestration"] = serde_json::json!(meta.orchestration.unwrap_or_default());
+                        value["orchestrationManage"] = grant.manage.into();
+                    }
+                    value
+                }).collect::<Vec<_>>(),
                 "activeId": active_id,
                 "spaceMru": ordered_mru,
                 "stamp": stamp,
@@ -974,6 +984,24 @@ fn close_policy(app: &AppHandle) -> ClosePolicy {
         })
 }
 
+/// Settings receives no terminal, root, environment or editor metadata.
+#[tauri::command]
+pub(crate) fn orchestration_settings_snapshot(webview: Webview) -> Result<serde_json::Value, String> {
+    if webview.label() != "settings" {
+        return Err("Requires the settings window".into());
+    }
+    webview.app_handle().state::<WorkspaceService>().with_session(|s| {
+        let spaces = s.model.spaces().iter().map(|space| {
+            serde_json::json!({
+                "id": space.meta.id, "name": space.meta.name,
+                "orchestrationManage": true,
+                "orchestration": space.meta.orchestration.unwrap_or_default(),
+            })
+        }).collect::<Vec<_>>();
+        Ok(serde_json::json!({"spaces": spaces, "stamp": s.stamp, "activeId": s.model.active_id()}))
+    })
+}
+
 fn workspace_app(webview: &Webview) -> Result<AppHandle, String> {
     if webview.label() != "main" && crate::space_id_from_label(webview.label()).is_none() {
         return Err("workspace actions require a desktop workspace window".into());
@@ -1253,11 +1281,19 @@ pub(crate) async fn workspace_command(
     base: Stamp,
 ) -> Result<Option<TabId>, String> {
     let label = webview.label().to_owned();
-    let app = workspace_app(&webview)?;
+    let orchestration = matches!(command, WorkspaceCommand::SetOrchestration { .. });
+    let app = if label == "settings" && orchestration {
+        webview.app_handle().clone()
+    } else {
+        workspace_app(&webview)?
+    };
     fs::blocking(move || {
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
-            check_base(&s.stamp, &base)?;
+            // A resize may advance the view stamp. Toggle uses its own CAS within a boot.
+            if !orchestration || s.stamp.boot_id != base.boot_id {
+                check_base(&s.stamp, &base)?;
+            }
             let mut affected = s.model.affected_spaces(&command);
             let create = matches!(command, WorkspaceCommand::CreateSpace { .. });
             let moved_from = match &command {
@@ -1289,10 +1325,11 @@ pub(crate) async fn workspace_command(
                 other => other,
             };
             let before = view_bytes(&s.model);
-            let result = s
-                .model
-                .apply_in_window(&label, command, now())
-                .map_err(|e| format!("{e:?}"))?;
+            let result = if label == "settings" && orchestration {
+                s.model.apply(command, now())
+            } else {
+                s.model.apply_in_window(&label, command, now())
+            }.map_err(|e| format!("{e:?}"))?;
             if let Some((tab_id, from)) = moved_from {
                 if let Some(space) = s.model.space_for_tab(tab_id).filter(|s| s.meta.id != from) {
                     move_pane_records(&app, space, &from, Some(tab_id));

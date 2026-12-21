@@ -389,6 +389,7 @@ impl SolidAccess {
                 .workspace_service()
                 .remote_workspace_view(
                     scope,
+                    &self.app.state::<WebRemoteState>().devices(),
                     doc.selected_space.as_deref(),
                     scoped::relay_label(&self.app, scope).ok().as_deref(),
                 ),
@@ -969,6 +970,7 @@ impl SolidAccess {
                     self.workspace_service()
                         .remote_workspace_view(
                             scope,
+                            &self.app.state::<WebRemoteState>().devices(),
                             None,
                             scoped::relay_label(&self.app, scope).ok().as_deref(),
                         )

@@ -1,4 +1,5 @@
 import { WindowControls } from "@/app/WindowControls";
+import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { Icon } from "@/ui/Icon";
 import {
   AiScanIcon,
@@ -7,11 +8,10 @@ import {
   KeyboardIcon,
   PaintBoardIcon,
   Settings01Icon,
+  SmartPhone01Icon,
   SourceCodeIcon,
   UserMultiple02Icon,
-  SmartPhone01Icon,
 } from "@hugeicons/core-free-icons";
-import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
@@ -19,8 +19,8 @@ import {
   createSignal,
   dynamicComponent,
   For,
-  lazy,
   Loading,
+  lazy,
   onSettled,
 } from "solid-js";
 import { SettingsProvider } from "./form";
@@ -76,6 +76,16 @@ const tabs = [
     ),
   },
   {
+    id: "orchestration",
+    label: "Agent Orchestration",
+    icon: UserMultiple02Icon,
+    section: lazy(() =>
+      import("./AgentOrchestrationSection").then((m) => ({
+        default: m.AgentOrchestrationSection,
+      })),
+    ),
+  },
+  {
     id: "cli-agents",
     label: "CLI Agents",
     icon: ComputerTerminal02Icon,
@@ -108,10 +118,9 @@ function findTab(input: string | null) {
 }
 
 /** `initialTab` and `onClose` render it as the `/app/` overlay. */
-export function SettingsWindow(props: {
-  initialTab?: string | null;
-  onClose?: () => void;
-} = {}) {
+export function SettingsWindow(
+  props: { initialTab?: string | null; onClose?: () => void } = {},
+) {
   const [active, setActive] = createSignal(
     findTab(
       props.initialTab ?? new URL(location.href).searchParams.get("tab"),
