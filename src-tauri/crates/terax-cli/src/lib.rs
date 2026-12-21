@@ -14,6 +14,7 @@ use terax_control_protocol::{
     METHOD_REMOTE_ASSIGN, METHOD_REMOTE_INVENTORY, PROTOCOL_VERSION, SERVER_RESPONSE_ID,
 };
 
+pub mod askpass;
 pub mod hook;
 pub mod serve;
 // Trusted profile-specific app resolution is supplied by the integrator
@@ -154,6 +155,10 @@ fn connect_control(address: &str, timeouts: &Timeouts) -> Result<ControlConnecti
 
 pub fn main_entry() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    // OpenSSH starts this binary as SSH_ASKPASS with a one-attempt token.
+    if env::var_os(terax_control_protocol::askpass::ENV_ASKPASS).is_some_and(|value| value == "1") {
+        return askpass::main(&args);
+    }
     if args.first().is_some_and(|arg| arg == "hook") {
         return hook::main(&args[1..]);
     }

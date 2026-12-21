@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
-use terax_control_protocol::askpass::{ENV_ASKPASS};
+use terax_control_protocol::askpass::{
+    classify, AskpassParams, AskpassQuestion, ASKPASS_WAIT, ENV_ASKPASS, METHOD_ASKPASS,
+};
 use terax_control_protocol::{
     ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest, FrontendResponse,
     OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_HOOK, METHOD_IDENTIFY,
@@ -32,6 +34,7 @@ const MAX_CONNECTIONS: usize = 32;
 const LISTENER_STACK_BYTES: usize = 256 * 1024;
 const REQUEST_STACK_BYTES: usize = 512 * 1024;
 const STALE_LAUNCHER_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const MAX_ASKPASS_PROMPT: usize = 8 * 1024;
 
 #[derive(Clone)]
 struct RuntimeInfo {
@@ -587,6 +590,9 @@ fn route_request(
     app: &tauri::AppHandle,
     state: &ControlState,
 ) -> ControlResponse {
+    if request.method == METHOD_ASKPASS {
+        return askpass_request(request, state, app);
+    }
     let credential = match authenticate(&request, state, &TauriAgentHost(app)) {
         Ok(credential) => credential,
         Err(response) => return response,
@@ -860,6 +866,15 @@ fn forward_to_frontend(
     app: &tauri::AppHandle,
     state: &ControlState,
 ) -> ControlResponse {
+    forward_to_frontend_with_timeout(request, app, state, FRONTEND_TIMEOUT)
+}
+
+fn forward_to_frontend_with_timeout(
+    request: ControlRequest,
+    app: &tauri::AppHandle,
+    state: &ControlState,
+    timeout: Duration,
+) -> ControlResponse {
     if !state.0.frontend_ready.load(Ordering::Acquire) {
         return ControlResponse::failure(
             request.id,
@@ -922,7 +937,7 @@ fn forward_to_frontend(
         );
     }
 
-    match receiver.recv_timeout(FRONTEND_TIMEOUT) {
+    match receiver.recv_timeout(timeout) {
         Ok(response) if response.ok => {
             ControlResponse::success(id, response.result.unwrap_or(Value::Null))
         }
@@ -950,6 +965,94 @@ fn forward_to_frontend(
             "Terax UI response channel closed",
         ),
     }
+}
+
+fn askpass_request(
+    request: ControlRequest,
+    state: &ControlState,
+    app: &tauri::AppHandle,
+) -> ControlResponse {
+    if !valid_request_id(&request.id)
+        || request.protocol != PROTOCOL_VERSION
+        || state.0.runtime.get().is_none()
+        || state.0.shutting_down.load(Ordering::Acquire)
+    {
+        return ControlResponse::failure(
+            request.id,
+            "unauthorized",
+            "invalid or expired askpass credential",
+        );
+    }
+    let (grant, host) = {
+        let entries = state.0.askpass.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((token, entry)) = entries
+            .iter()
+            .find(|(token, _)| constant_time_eq(token.as_bytes(), request.token.as_bytes()))
+        else {
+            return ControlResponse::failure(
+                request.id,
+                "unauthorized",
+                "invalid or expired askpass credential",
+            );
+        };
+        (token.clone(), entry.host.clone())
+    };
+    let params: AskpassParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            return ControlResponse::failure(
+                request.id,
+                "invalid_params",
+                format!("invalid askpass parameters: {error}"),
+            );
+        }
+    };
+    if params.prompt.len() > MAX_ASKPASS_PROMPT {
+        return ControlResponse::failure(
+            request.id,
+            "invalid_params",
+            "askpass prompt is too long",
+        );
+    }
+    let id = request.id;
+    {
+        let mut entries = state.0.askpass.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = entries.get_mut(&grant) else {
+            return ControlResponse::failure(
+                id,
+                "unauthorized",
+                "invalid or expired askpass credential",
+            );
+        };
+        if !entry.pending.insert(id.clone()) {
+            return ControlResponse::failure(id, "duplicate_id", "request id is already pending");
+        }
+    }
+    let kind = classify(&params.prompt, params.hint.as_deref());
+    let forwarded = ControlRequest {
+        protocol: request.protocol,
+        id: id.clone(),
+        token: request.token,
+        method: METHOD_ASKPASS.to_string(),
+        params: serde_json::to_value(AskpassQuestion {
+            host,
+            prompt: params.prompt,
+            kind,
+        })
+        .expect("askpass question serializes"),
+        caller: Default::default(),
+    };
+    let response = forward_to_frontend_with_timeout(forwarded, app, state, ASKPASS_WAIT);
+    if let Some(entry) = state
+        .0
+        .askpass
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(&grant)
+    {
+        entry.pending.remove(&id);
+    }
+    response
 }
 
 #[tauri::command]
