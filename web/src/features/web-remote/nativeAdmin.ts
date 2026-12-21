@@ -8,6 +8,8 @@ export const orchestrationActions = [
   "takeover",
   "assign",
   "stop",
+  "usageRead",
+  "usageQuota",
 ] as const;
 export type OrchestrationGrant = Record<(typeof orchestrationActions)[number], boolean>;
 

@@ -18,7 +18,13 @@ import {
 
 const cliDecisionsHint = "Allows approving or denying CLI tool requests in this Space";
 const actionLabel = (action: keyof OrchestrationGrant) =>
-  action === "cliDecisions" ? "CLI decisions" : action;
+  action === "cliDecisions"
+    ? "CLI decisions"
+    : action === "usageRead"
+      ? "Usage read"
+      : action === "usageQuota"
+        ? "Usage quota"
+        : action;
 import { readRemoteOptions } from "./lastOptions";
 
 /** Wire shape of remote_access_status / _start (see lastOptions). */

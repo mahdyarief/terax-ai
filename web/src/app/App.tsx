@@ -107,6 +107,10 @@ const UpdaterNotice = lazy(() =>
   import("@/features/updater").then((m) => ({ default: m.UpdaterNotice })),
 );
 import { Dialog } from "@/ui/dialog";
+import type {
+  UsagePanelProps,
+  UsageSnapshot,
+} from "@/features/agents/usage/UsagePanel";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
@@ -130,6 +134,7 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 const TabSwitcherHud = lazy(() => import("@/app/TabSwitcherHud"));
 const DiagramPanel = lazy(() => import("@/features/diagram/DiagramPanel"));
 const WorkerPanel = lazy(() => import("@/features/orchestration/WorkerPanel"));
+const UsagePanel = lazy(() => import("@/features/agents/usage/UsagePanel"));
 const WorkspaceAgents = lazy(() => import("@/features/sidebar/WorkspaceAgents"));
 const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
   export: "RemoteTerminalView",
@@ -377,6 +382,13 @@ export function App(props: {
     workspace()?.spaces.find((s) => s.id === workspace()?.activeId),
   );
   const [workerPanelSpace, setWorkerPanelSpace] = createSignal<string>();
+  const [usageOpen, setUsageOpen] = createSignal(false);
+  const usageSpaceKey = createMemo(
+    () => `${remoteContext?.session.label ?? "local"}:${meta()?.id ?? ""}`,
+  );
+  createEffect(usageSpaceKey, () => {
+    setUsageOpen(false);
+  });
   const workerSpace = createMemo(() => {
     const current = meta();
     const bootId = workspace()?.stamp?.bootId;
@@ -1761,6 +1773,25 @@ export function App(props: {
             </Show>
           )}
         </Show>
+        <Show when={usageOpen() && meta()?.id}>
+          {(spaceId) => (
+            <div class="absolute inset-y-0 right-0 z-20 w-[min(420px,100vw)] max-w-full">
+              <Loading>
+                <UsagePanel
+                  spaceId={spaceId()}
+                  remote={remote}
+                  close={() => setUsageOpen(false)}
+                  request={
+                    ((id, action) =>
+                      invoke<UsageSnapshot>("agent_usage_snapshot", {
+                        request: { spaceId: id, action },
+                      })) satisfies UsagePanelProps["request"]
+                  }
+                />
+              </Loading>
+            </div>
+          )}
+        </Show>
       </main>
       <Show when={!zen()}>
         <StatusBar
@@ -1814,17 +1845,29 @@ export function App(props: {
           showResources={dyPrefs().statusBarResourceUsage}
           showHidden={prefs?.value?.showHidden}
           remoteAccess={
-            native ? (
-              <Loading>
-                <RemoteAccessPill
-                  bridge={remoteAccessBridge}
-                  spaces={workspace()?.spaces}
-                />
-              </Loading>
-            ) : remote ? (
-              <Loading>
-                <RemoteStatusControls />
-              </Loading>
+            native || remote ? (
+              <>
+                {native ? (
+                  <Loading>
+                    <RemoteAccessPill
+                      bridge={remoteAccessBridge}
+                      spaces={workspace()?.spaces}
+                    />
+                  </Loading>
+                ) : (
+                  <Loading>
+                    <RemoteStatusControls />
+                  </Loading>
+                )}
+                <button
+                  type="button"
+                  aria-expanded={usageOpen() ? "true" : "false"}
+                  onClick={() => setUsageOpen((open) => !open)}
+                  class="inline-flex h-5 shrink-0 items-center border border-koma-border bg-koma-bg px-1.5 text-[11px] text-koma-fg hover:bg-koma-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent"
+                >
+                  Usage
+                </button>
+              </>
             ) : undefined
           }
           workerControls={
