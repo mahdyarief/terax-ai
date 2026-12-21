@@ -1,3 +1,4 @@
+pub mod public;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,6 +17,7 @@ pub const METHOD_REMOTE_ASSIGN: &str = "remote.assign";
 pub const SERVER_RESPONSE_ID: &str = "server";
 pub const METHODS: &[&str] = &[
     METHOD_PING,
+    "public.call",
     METHOD_CAPABILITIES,
     METHOD_IDENTIFY,
     METHOD_OPEN,
@@ -188,6 +190,7 @@ mod tests {
             METHODS,
             &[
                 "ping",
+                "public.call",
                 "capabilities",
                 "identify",
                 "open",
