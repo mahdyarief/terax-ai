@@ -752,6 +752,60 @@ fn a_window_that_is_not_ready_does_not_hold_agents_of_other_windows() {
 }
 
 #[test]
+fn pending_decisions_are_scoped_to_their_owning_window_and_pane() {
+    let broker = DecisionBroker::default();
+    broker.set_window_ready("main", true);
+    broker.set_window_ready("settings", true);
+
+    let (main_id, main_receiver) = broker.register(1, "main").unwrap();
+    let (settings_id, settings_receiver) = broker.register(2, "settings").unwrap();
+    assert_eq!(broker.pending_count(), 2);
+
+    // Neither window can answer a decision owned by the other window.
+    assert!(!broker.resolve(
+        "settings",
+        &main_id,
+        HookDecision::Allow { remember: None }
+    ));
+    assert!(!broker.resolve(
+        "main",
+        &settings_id,
+        HookDecision::Deny {
+            message: Some("no".into()),
+            interrupt: false
+        }
+    ));
+    assert_eq!(broker.pending_count(), 2);
+
+    // Each owning window answers only its own pane's decision.
+    assert!(broker.resolve(
+        "main",
+        &main_id,
+        HookDecision::Allow { remember: None }
+    ));
+    assert!(broker.resolve(
+        "settings",
+        &settings_id,
+        HookDecision::Deny {
+            message: Some("no".into()),
+            interrupt: false
+        }
+    ));
+    assert_eq!(broker.pending_count(), 0);
+    assert_eq!(
+        main_receiver.try_recv().unwrap(),
+        HookDecision::Allow { remember: None }
+    );
+    assert_eq!(
+        settings_receiver.try_recv().unwrap(),
+        HookDecision::Deny {
+            message: Some("no".into()),
+            interrupt: false
+        }
+    );
+}
+
+#[test]
 fn a_page_reload_releases_a_waiting_agent() {
     let host = FakeHost::new(true);
     let state = Arc::new(HookState::default());
