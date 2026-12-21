@@ -78,10 +78,10 @@ fn reloading_a_page_invalidates_its_pending_opens_before_publication() {
     let state = Arc::new(PtyState::default());
     let session = open(&state, 1, "survivor");
     state
-        .begin_open(2, Arc::from("main"), None, || true)
+        .begin_open(2, Arc::from("main"), || true)
         .unwrap();
     state
-        .begin_open(3, Arc::from("survivor"), None, || true)
+        .begin_open(3, Arc::from("survivor"), || true)
         .unwrap();
 
     state.reset_webview("main");
@@ -96,8 +96,8 @@ fn reloading_a_page_invalidates_its_pending_opens_before_publication() {
     }
 }
 
-#[tokio::test]
-async fn a_pane_resolves_to_its_newest_live_terminal_only() {
+#[test]
+fn a_pane_resolves_to_its_newest_live_terminal_only() {
     let state = Arc::new(PtyState::default());
     let first = open_in_pane(&state, 1, "main", Some(7));
     let other = open_in_pane(&state, 2, "main", Some(8));
@@ -118,19 +118,6 @@ async fn a_pane_resolves_to_its_newest_live_terminal_only() {
     let second_window = open_in_pane(&state, 5, "second", Some(7));
     assert_eq!(&*state.pane_target(7, Some(4)).unwrap().owner, "main");
     assert_eq!(&*state.pane_target(7, Some(5)).unwrap().owner, "second");
-    assert_eq!(state.pane_pty("main", 7), Some(4));
-    assert_eq!(state.pane_pty("second", 7), Some(5));
-    assert_eq!(state.pane_pty("unknown", 7), None);
-    let (_stop, cancel) = tokio::sync::watch::channel(false);
-    for (pane, pty) in [(7, 1), (7, 5), (8, 4)] {
-        assert_eq!(
-            state
-                .write_owned("main", pane, pty, Vec::new(), cancel.clone())
-                .await,
-            Err("agent terminal is no longer available".into())
-        );
-    }
-
     // A closed or finished terminal is no longer reachable.
     drop(state.take(4));
     assert_eq!(state.pane_target(7, Some(1)).map(|t| t.pty_id), Some(1));
@@ -145,34 +132,14 @@ async fn a_pane_resolves_to_its_newest_live_terminal_only() {
 }
 
 #[test]
-fn provisional_pane_cleanup_disarms_only_its_own_pending_opens() {
-    let state = PtyState::default();
-    state
-        .begin_open(1, Arc::from("main"), Some(9), || true)
-        .unwrap();
-    state
-        .begin_open(2, Arc::from("main"), Some(10), || true)
-        .unwrap();
-    state
-        .begin_open(3, Arc::from("other"), Some(9), || true)
-        .unwrap();
-
-    state.close_owned_pane("main", 9);
-    let pending = state.pending_opens.lock().unwrap();
-    assert!(!pending.contains_key(&1));
-    assert!(pending.contains_key(&2));
-    assert!(pending.contains_key(&3));
-}
-
-#[test]
 fn destroying_a_webview_invalidates_its_pending_opens_before_publication() {
     let state = Arc::new(PtyState::default());
     let session = open(&state, 1, "survivor");
     state
-        .begin_open(2, Arc::from("main"), None, || true)
+        .begin_open(2, Arc::from("main"), || true)
         .unwrap();
     state
-        .begin_open(3, Arc::from("survivor"), None, || true)
+        .begin_open(3, Arc::from("survivor"), || true)
         .unwrap();
 
     state.destroy_webview("main");
@@ -180,7 +147,7 @@ fn destroying_a_webview_invalidates_its_pending_opens_before_publication() {
         .finish_open(2, &session, || panic!("published after destruction"))
         .is_err());
     assert!(state
-        .begin_open(4, Arc::from("main"), None, || false)
+        .begin_open(4, Arc::from("main"), || false)
         .is_err());
     assert!(state.pending_opens.lock().unwrap().contains_key(&3));
     assert!(!state.sessions.read().unwrap().contains_key(&2));

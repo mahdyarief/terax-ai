@@ -69,7 +69,7 @@ pub(crate) fn spawn_worker(
     let owner: Arc<str> = Arc::from("main");
     let live_app = app.clone();
     let live_owner = owner.clone();
-    state.begin_open(id, owner.clone(), Some(pane_id), || {
+    state.begin_open(id, owner.clone(), || {
         live_app.get_webview_window(live_owner.as_ref()).is_some()
     })?;
 

@@ -85,7 +85,6 @@ pub struct PtyState {
 
 struct PendingOpen {
     owner: Arc<str>,
-    pane_id: Option<u32>,
 }
 
 impl Default for PtyState {
@@ -147,7 +146,6 @@ impl PtyState {
         &self,
         id: u32,
         owner: Arc<str>,
-        pane_id: Option<u32>,
         is_live: impl FnOnce() -> bool,
     ) -> Result<(), String> {
         let mut pending = self.pending_opens.lock().unwrap();
@@ -157,7 +155,7 @@ impl PtyState {
         if pending.contains_key(&id) || self.sessions.read().unwrap().contains_key(&id) {
             return Err("PTY is already being attached or is already open".into());
         }
-        pending.insert(id, PendingOpen { owner, pane_id });
+        pending.insert(id, PendingOpen { owner });
         Ok(())
     }
 
@@ -227,10 +225,6 @@ impl PtyState {
             })
     }
 
-    pub(crate) fn pane_pty(&self, owner: &str, pane_id: u32) -> Option<u32> {
-        Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
-    }
-
     /// Stops every live session owned by `owner` for exactly this leaf.
     pub(crate) fn stop_leaf(&self, owner: &str, pane_id: u32) {
         let ids: Vec<u32> = self
@@ -249,41 +243,6 @@ impl PtyState {
             }
         }
         self.notify_invalidated();
-    }
-
-    pub(crate) fn close_owned_pane(&self, owner: &str, pane_id: u32) {
-        // Provisional-pane cleanup: disarm its pending opens only.
-        // Sessions are never reaped here (Wave 1: killing is an
-        // explicit validated pty_stop); existing sessions detach.
-        let mut pending = self.pending_opens.lock().unwrap();
-        pending.retain(|_, open| open.owner.as_ref() != owner || open.pane_id != Some(pane_id));
-        drop(pending);
-        let ids: Vec<u32> = self
-            .sessions
-            .read()
-            .unwrap()
-            .iter()
-            .filter(|(_, s)| s.owner.as_ref() == owner && s.pane_id == Some(pane_id))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            self.hub.submit(Command::Unregister { id });
-        }
-    }
-
-    pub(crate) async fn write_owned(
-        &self,
-        owner: &str,
-        pane_id: u32,
-        expected_pty: u32,
-        bytes: Vec<u8>,
-        cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<(), String> {
-        let session = Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner))
-            .filter(|(id, _)| *id == expected_pty)
-            .map(|(_, session)| Arc::clone(session))
-            .ok_or("agent terminal is no longer available")?;
-        session.queue_write(bytes, Some(cancel)).await
     }
 
     /// A close plan uses the newest live session for a leaf, just as the terminal view does.
@@ -575,7 +534,7 @@ pub async fn pty_open(
         webview.label()
     });
     let begin = || {
-        state.begin_open(id, owner.clone(), pane_id, || {
+        state.begin_open(id, owner.clone(), || {
             app.get_webview_window(&owner).is_some()
         })
     };

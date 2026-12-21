@@ -575,7 +575,7 @@ fn attach_inner(
         return Err("terminal host does not support safe detached sessions".into());
     }
     let owner: Arc<str> = Arc::from(owner);
-    state.begin_open(id, owner.clone(), pane_id, || true)?;
+    state.begin_open(id, owner.clone(), || true)?;
     let events = match ws.pty_attach_events(wire) {
         Ok(events) => events,
         Err(error) => {
