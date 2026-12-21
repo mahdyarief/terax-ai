@@ -31,3 +31,31 @@ export function defaultShellPath(
   if (setting && shells.some((s) => s.path === setting)) return setting;
   return shells[0]?.path ?? null;
 }
+
+/** Invalidate on every reconnect. Older servers only offer their login shell. */
+export function remoteShellLoader(fetch: (host: string) => Promise<string[]>) {
+  let current:
+    | { host: string; epoch: number; result: Promise<ShellInfo[]> }
+    | undefined;
+  return (host: string, epoch: number) => {
+    if (current?.host === host && current.epoch === epoch)
+      return current.result;
+    const result: Promise<ShellInfo[]> = fetch(host)
+      .then((paths) =>
+        current?.result !== result
+          ? []
+          : paths
+              .filter((path) =>
+                /^\/(?:usr\/(?:local\/)?)?bin\/[a-z0-9-]+$/i.test(path),
+              )
+              .map((path) => ({
+                name: path.split("/").pop()!,
+                path,
+                integrated: false,
+              })),
+      )
+      .catch(() => []);
+    current = { host, epoch, result };
+    return result;
+  };
+}

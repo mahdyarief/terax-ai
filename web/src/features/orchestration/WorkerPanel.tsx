@@ -1,9 +1,18 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
-import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createSignal,
+  For,
+  Loading,
+  lazy,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import StopRequests, { type StopRequest } from "./StopRequests";
 import TeamSettings, { type Team } from "./TeamSettings";
 
+const WorkerWorktrees = lazy(() => import("./WorkerWorktrees"));
 type Member = {
   provider: "claude" | "codex";
   tabName: string;
@@ -69,6 +78,8 @@ type Props = {
   focus: (tabId: number) => void;
   close: () => void;
   activePane?: number;
+  worktreeRoot?: string;
+  onOpenWorktree?: (path: string) => void;
 };
 
 const MAX_WORKERS = 3;
@@ -111,6 +122,7 @@ function Session(props: Props) {
     activationEpoch: props.activationEpoch,
     bootId: props.bootId,
   }));
+  const [showTrees, setShowTrees] = createSignal(false);
   const [draft, setDraft] = createSignal<Member[]>(defaultMembers());
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [approval, setApproval] = createSignal<string>();
@@ -263,6 +275,26 @@ function Session(props: Props) {
             Close
           </Button>
         </header>
+        <Show
+          when={
+            props.worktreeRoot && props.onOpenWorktree && props.worktreeRoot
+          }
+          keyed
+        >
+          {(folder) => (
+            <details onToggle={(e) => setShowTrees(e.currentTarget.open)}>
+              <summary>Isolated Git worktrees</summary>
+              <Show when={showTrees()}>
+                <Loading>
+                  <WorkerWorktrees
+                    root={folder}
+                    onOpen={(path) => props.onOpenWorktree?.(path)}
+                  />
+                </Loading>
+              </Show>
+            </details>
+          )}
+        </Show>
         <Show when={catalog()?.canManage}>
           <Button
             size="sm"

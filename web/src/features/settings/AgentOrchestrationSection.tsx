@@ -4,10 +4,20 @@ import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { Switch } from "@/ui/switch";
 import { invoke } from "@tauri-apps/api/core";
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  Loading,
+  lazy,
+  onSettled,
+  Show,
+} from "solid-js";
 import { SectionHeader, SettingRow } from "./form";
 
+const McpManager = lazy(() => import("./mcp/McpManager"));
 type Target = {
+  mcpRoot?: string;
   id: string;
   name: string;
   orchestration?: {
@@ -140,6 +150,13 @@ export function AgentOrchestrationSection() {
             workspace.
           </p>
         </Show>
+      </Show>
+      <Show when={!remote && target()?.mcpRoot} keyed>
+        {(root) => (
+          <Loading>
+            <McpManager root={root} />
+          </Loading>
+        )}
       </Show>
       <Show when={error()}>
         <p role="alert" class="select-text text-xs text-destructive">

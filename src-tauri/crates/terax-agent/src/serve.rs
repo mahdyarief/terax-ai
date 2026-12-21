@@ -102,7 +102,7 @@ pub fn serve_with_ptys(
             CAP_HOST_DETACHED,
         ]
     } else {
-        &[CAP_WORKSPACE, CAP_PTY]
+        &[CAP_WORKSPACE, CAP_PTY, terax_remote_protocol::handshake::CAP_SHELLS]
     };
     let ours = Hello::local(PROGRAM, &options.version, caps);
     send(&output, &Envelope::Hello(ours.clone()))?;
@@ -399,6 +399,19 @@ fn handle(
         Call::PtyAttachDetached { .. } => Err(WireError::Protocol("PtyAttachDetached runs in order".into())),
         Call::PtyClaimSize { .. } => Err(WireError::Protocol("PtyClaimSize runs in order".into())),
         Call::PtyCloseDetached { .. } => Err(WireError::Protocol("PtyCloseDetached runs in order".into())),
+        Call::ListShells => {
+            let mut shells=Vec::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for path in ["/bin/bash","/bin/zsh","/usr/bin/fish","/bin/sh","/usr/bin/zsh","/usr/local/bin/fish","/usr/bin/nu"] {
+                    if std::fs::metadata(path).is_ok_and(|m|m.is_file() && m.permissions().mode()&0o111!=0) {
+                        shells.push(path.to_string());
+                    }
+                }
+            }
+            Ok(Reply::Shells(shells))
+        }
         Call::Home => match home {
             Some(home) => ws.canonicalize(home).map(Reply::Path).map_err(io),
             None => Err(io(io::Error::new(

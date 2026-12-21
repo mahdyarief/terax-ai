@@ -114,3 +114,18 @@ fn resume_watching(_app: &AppHandle, _host: SshHost) {
     // Watches are re-sent by the fs watcher when it registers paths on a
     // ready host (see `fs/watch.rs`); there is nothing to push here.
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_shells(host: String) -> Result<Vec<String>, String> {
+    let host = parse(host)?;
+    let registry = registry()?;
+    let lease = registry.lease(&host).ok_or("SSH disconnected")?;
+    crate::modules::fs::blocking(move || {
+        let paths = lease.client.shells().map_err(|e| e.to_string())?;
+        if !registry.is_current(&lease) {
+            return Err("Stale SSH connection".into());
+        }
+        Ok(paths)
+    }).await
+}

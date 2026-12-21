@@ -275,6 +275,7 @@ pub enum Call {
         started_ms: u64,
         instance: String,
     },
+    ListShells,
 }
 
 /// What `BrowseDirs` returns.
@@ -313,6 +314,7 @@ pub enum Reply {
     HostPtys(Vec<PtyInfo>),
     PtySnapshot(PtySnapshot),
     PtySize(PtySizeReply),
+    Shells(Vec<String>),
 }
 
 /// An error from the agent, rebuilt on the client as the same kind of error
@@ -670,6 +672,7 @@ mod tests {
             },
             Call::Exec { spec: exec_spec() },
             Call::Home,
+            Call::ListShells,
             Call::BrowseDirs { path: path() },
             Call::SetWatch {
                 dirs: vec![path()],
@@ -720,6 +723,7 @@ mod tests {
                 | Call::ListFiles { .. }
                 | Call::Exec { .. }
                 | Call::Home
+                | Call::ListShells
                 | Call::BrowseDirs { .. }
                 | Call::SetWatch { .. }
                 | Call::PtyOpen { .. }
@@ -736,7 +740,7 @@ mod tests {
     #[test]
     fn every_call_round_trips() {
         let calls = every_call();
-        assert_eq!(calls.len(), 27);
+        assert_eq!(calls.len(), 28);
         for (id, call) in calls.into_iter().enumerate() {
             round_trip(Envelope::Request {
                 id: id as u64,

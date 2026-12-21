@@ -502,12 +502,7 @@ pub async fn pty_open(
     };
     let workspace = WorkspaceEnv::from_option(workspace);
     // An SSH workspace must never produce a local child process. Remote
-    // shells come through the registry lease transports (pty/remote.rs);
-    // until those are wired into pty_open, refuse at this boundary with
-    // no cwd/home touch and no control credentials.
-    if workspace.is_ssh() {
-        return Err("SSH terminals require a live remote connection".into());
-    }
+    // shells use only the selected live registry lease, without local credentials.
     let blocks = blocks.unwrap_or(false);
     let state = webview
         .try_state::<PtyState>()
@@ -518,7 +513,7 @@ pub async fn pty_open(
     let app = webview.app_handle().clone();
     // A Windows helper cannot execute inside WSL without explicit path and
     // network translation. Do not inject credentials for a broken command.
-    let control_env = if workspace.is_wsl() {
+    let control_env = if workspace.is_wsl() || workspace.is_ssh() {
         None
     } else {
         pane_id.and_then(|pane_id| control.shell_env(pane_id))
@@ -542,7 +537,7 @@ pub async fn pty_open(
         if owner.as_ref() != "main" {
             return Err("workspace terminals belong to the main window".into());
         }
-        crate::modules::workspace_state::with_terminal_leaf(&app, webview.label(), tab, leaf, |private| {
+        crate::modules::workspace_state::with_terminal_leaf(&app, webview.label(), tab, leaf, &workspace, |private| {
             begin()?;
             Ok(private)
         })?
@@ -557,6 +552,14 @@ pub async fn pty_open(
         None => (PresentationClass::default(), false),
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
+        if let WorkspaceEnv::Ssh {host} = &workspace {
+            let dir=cwd.as_deref().ok_or("SSH workspace directory required")?;
+            if !app.state::<WorkspaceRegistry>().covers(&workspace,dir){return Err("SSH directory outside workspace".into())}
+            let state=app.state::<PtyState>();
+            return hosted_client::open_remote(&state,id,host,hosted_client::Open{
+                app:app.clone(),owner,class,cols,rows,cwd,blocks,shell,control:None,colors,pane_id,tab_id,native_vt,
+            });
+        }
         // Authorizing the directory canonicalizes it, which touches the disk
         // (a network volume, or wsl.exe for a WSL workspace): never on a worker.
         let cwd = user_spawn_cwd_or_home(

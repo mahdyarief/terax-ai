@@ -15,6 +15,7 @@ pub const PROTOCOL_VERSION: u32 = 5;
 pub const CAP_WORKSPACE: &str = "workspace.v1";
 
 /// Terminals on the server (`Call::PtyOpen` and the `Pty*` envelopes).
+pub const CAP_SHELLS: &str = "shells.v1";
 pub const CAP_PTY: &str = "pty.v1";
 
 /// A process-wide set of terminals a client attaches to and detaches from:

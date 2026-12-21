@@ -6,6 +6,7 @@ pub mod agent_events;
 pub mod agent_json;
 mod agent_notification;
 pub mod agent_resume;
+pub mod mcp_config;
 pub mod agent_state;
 #[cfg(target_os = "macos")]
 pub mod app_menu;

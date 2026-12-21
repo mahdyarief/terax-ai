@@ -154,6 +154,7 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "remote_connect",
     "remote_devices_list",
     "remote_disconnect",
+    "remote_shells",
     "remote_home",
     "remote_log",
     "remote_pairing_start",
@@ -906,6 +907,7 @@ mod tests {
             "window_presentation_state",
             "fs_save_export",
             "fs_clipboard_paths",
+            "mcp_config_read", "mcp_config_save", // local client configuration only
             "workspace_pick_folder",
             // Only the desktop owns the global detached shell inventory.
             "host_detached",

@@ -219,7 +219,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "shell_bg_kill" => Some(CommandClass::Control),
 
         // Remote SSH
-        "remote_state" | "remote_log" | "remote_ssh_hosts" | "remote_home"
+        "remote_shells" | "remote_state" | "remote_log" | "remote_ssh_hosts" | "remote_home"
         | "remote_browse_dirs" => Some(CommandClass::Read),
         "remote_connect" | "remote_disconnect" => Some(CommandClass::Control),
 
@@ -259,7 +259,7 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
             Some(CommandClass::Read)
         }
         "workspace_authorize" => Some(CommandClass::Control),
-        "workspace_pick_folder" => Some(CommandClass::Native),
+        "mcp_config_read" | "mcp_config_save" | "workspace_pick_folder" => Some(CommandClass::Native),
 
         // Control & agent events
         "control_frontend_ready" => Some(CommandClass::Write),

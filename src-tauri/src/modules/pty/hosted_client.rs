@@ -461,6 +461,28 @@ fn grant(wire: u64, token: &str) {
 /// Opens a shell in the host and runs it through the app's session, like
 /// a local one. The host mints the id: `pending` (the local id `pty_open`
 /// reserved) is re-keyed to the hosted app id, which is returned.
+pub(super) fn open_remote(state:&PtyState,id:u32,host:&terax_workspace_core::env::SshHost, request:Open)->Result<u32,String>{
+    let registry=crate::modules::remote::registry::global().ok_or("SSH unavailable")?;
+    let lease=registry.lease(host).ok_or("SSH disconnected")?;
+    let ws=&lease.client;
+    let command=match request.shell.filter(|s| !s.is_empty()){
+        Some(path) if ws.shells().map_err(|e|e.to_string())?.contains(&path)=>Some(vec![path]),
+        Some(_)=>return Err("Shell unavailable on this SSH host".into()),
+        None=>None,
+    };
+    let (wire,program,events)=ws.pty_open(PtySpec{cwd:request.cwd,cols:request.cols,rows:request.rows,command,env:vec![],blocks:request.blocks}).map_err(|e|e.to_string())?;
+    let result=(||{
+        if !registry.is_current(&lease){return Err("SSH connection changed".into())}
+        let owner=session::app_host(id,request.app,request.owner,state.hub.clone(),request.class,request.cols,request.rows,request.blocks,request.colors,request.pane_id,request.tab_id,request.native_vt)?;
+        let size=PtySize{cols:request.cols,rows:request.rows,pixel_width:0,pixel_height:0};
+        let mut parts=hosted_session::parts(ws.clone(),wire,events,Vec::new(),size,program);
+        parts.hosted=false;
+        session::run(owner,parts,None).map(|_|id)
+    })();
+    if result.is_err(){let _=ws.pty_close(wire);}
+    result
+}
+
 pub(super) fn open(state: &PtyState, pending: u32, request: Open) -> Result<u32, String> {
     let ws = connection()?;
     let (wire, program, events) = ws

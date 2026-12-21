@@ -458,15 +458,15 @@ export function TabBar(props: {
       icon: ComputerTerminal02Icon,
       submenuClass: "[--menu-content-min-width:14rem]",
       submenu:
-        (props.spaceEnv ? props.spaceEnv.kind === "local" : true) &&
-        (props.shells?.length ?? 0) > 1 &&
+        props.spaceEnv?.kind !== "wsl" &&
+        (props.shells?.length ?? 0) > (props.spaceEnv?.kind === "ssh" ? 0 : 1) &&
         !!props.onPickShell
           ? props.shells!.map((shell) => ({
               label: shell.name,
               title: shell.path,
               disabled: !props.onPickShell,
               shortcut:
-                shell.path ===
+                props.spaceEnv?.kind !== "ssh" && shell.path ===
                 defaultShellPath(props.shells!, props.terminalShell ?? "")
                   ? "Default"
                   : !shell.integrated

@@ -164,6 +164,7 @@ impl RemoteWorkspace {
         let mut offered: Vec<&str> = vec![
             CAP_WORKSPACE,
             CAP_PTY,
+            crate::handshake::CAP_SHELLS,
             CAP_HOST,
             CAP_HOST_REPLAY,
             CAP_HOST_EXIT_MEMORY,
@@ -231,6 +232,14 @@ impl RemoteWorkspace {
         {
             Reply::Unit => Ok(()),
             other => Err(unexpected(&other)),
+        }
+    }
+
+    pub fn shells(&self) -> io::Result<Vec<String>> {
+        if !self.session.has(crate::handshake::CAP_SHELLS) {return Ok(Vec::new())}
+        match self.op(Call::ListShells)? {
+            Reply::Shells(paths) => Ok(paths),
+            other=> Err(unexpected(&other)),
         }
     }
 

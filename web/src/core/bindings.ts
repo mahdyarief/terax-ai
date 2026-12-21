@@ -19,6 +19,8 @@ export const commands = {
 	 */
 	ptyStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", undefined, options),
 	settingsUpdate: (patch: SettingsPatch_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("settings_update", { patch, durable }, options),
+	mcpConfigRead: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("mcp_config_read", { root }, options),
+	mcpConfigSave: (root: string, revision: string, servers: Value, options?: InvokeOptions) => __TAURI_INVOKE<Value>("mcp_config_save", { root, revision, servers }, options),
 	settingsReset: (keys: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_reset", { keys }, options),
 	settingsSetLspActivation: (id: string, value: LspActivation | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_lsp_activation", { id, value }, options),
 	themesCustomSave: (theme: Theme_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_save", { theme, durable }, options),
@@ -122,6 +124,7 @@ export const commands = {
 	remoteDisconnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_disconnect", { host }, options),
 	remoteState: (options?: InvokeOptions) => __TAURI_INVOKE<Snapshot[]>("remote_state", undefined, options),
 	remoteLog: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("remote_log", { host }, options),
+	remoteShells: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("remote_shells", { host }, options),
 	/**  Host names from the user's `~/.ssh/config`, for the picker. */
 	remoteSshHosts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("remote_ssh_hosts", undefined, options),
 	/**  The server user's home directory, where the folder picker starts. */

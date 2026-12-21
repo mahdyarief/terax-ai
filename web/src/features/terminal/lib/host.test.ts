@@ -3,6 +3,7 @@ import { setRemoteContext } from "@/core/remoteWorkspace";
 import { describe, expect, it, vi } from "vitest";
 import {
   hostDetached,
+  hostReattachDetached,
   hostRowText,
   type HostRowState,
   type HostStatus,
@@ -76,4 +77,83 @@ it("does not request the desktop detached shell list from a browser session", as
     setRemoteContext(null);
     list.mockRestore();
   }
+});
+
+describe("hostReattachDetached", () => {
+  const shell = {
+    id: 7,
+    cwd: "/work",
+    title: "claude",
+    agent: "claude",
+    startedMs: 1_700_000_000_000,
+    activity: "running" as const,
+    instance: "host-a",
+  };
+
+  it("rejects shells already reattached or in flight without calling the host twice", async () => {
+    const reattach = vi
+      .spyOn(commands, "hostReattachDetached")
+      .mockResolvedValue(42);
+    try {
+      const first = hostReattachDetached({ ...shell, id: 71 });
+      const second = hostReattachDetached({ ...shell, id: 71 });
+      await expect(first).resolves.toBe(42);
+      await expect(second).resolves.toBe(42);
+      await expect(hostReattachDetached({ ...shell, id: 71 })).resolves.toBe(
+        42,
+      );
+      expect(reattach).toHaveBeenCalledOnce();
+      expect(reattach).toHaveBeenCalledWith(
+        71,
+        shell.startedMs,
+        "host-a",
+      );
+    } finally {
+      reattach.mockRestore();
+    }
+  });
+
+  it("keeps a failed reattach retryable", async () => {
+    const reattach = vi
+      .spyOn(commands, "hostReattachDetached")
+      .mockRejectedValueOnce(new Error("gone"))
+      .mockResolvedValueOnce(9);
+    try {
+      await expect(
+        hostReattachDetached({ ...shell, id: 72 }),
+      ).rejects.toThrow("gone");
+      await expect(hostReattachDetached({ ...shell, id: 72 })).resolves.toBe(
+        9,
+      );
+      expect(reattach).toHaveBeenCalledTimes(2);
+    } finally {
+      reattach.mockRestore();
+    }
+  });
+
+  it("refuses malformed identities and browser sessions before calling the host", async () => {
+    const reattach = vi
+      .spyOn(commands, "hostReattachDetached")
+      .mockResolvedValue(1);
+    try {
+      await expect(
+        hostReattachDetached({ ...shell, id: 73, instance: "" }),
+      ).rejects.toThrow("invalid detached shell identity");
+      await expect(
+        hostReattachDetached({ ...shell, id: 73, startedMs: -1 }),
+      ).rejects.toThrow("invalid detached shell identity");
+      setRemoteContext({
+        session: { id: "browser", label: "remote" },
+        grant: { input: true, tabs: true, app: true },
+        documentNonce: "b".repeat(32),
+      });
+      await expect(
+        hostReattachDetached({ ...shell, id: 74 }),
+      ).rejects.toThrow("desktop window");
+      expect(reattach).not.toHaveBeenCalled();
+    } finally {
+      setRemoteContext(null);
+      reattach.mockRestore();
+    }
+  });
 });

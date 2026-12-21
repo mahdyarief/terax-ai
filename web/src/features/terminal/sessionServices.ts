@@ -122,7 +122,7 @@ export function useTerminalSessionServices(
     settings,
     themeRevision,
     services: {
-      getPreferences: () => untrack(settings),
+      getPreferences: () => env.kind === "ssh" ? {...untrack(settings),terminalShell:""} : untrack(settings),
       showCopyFailure: () =>
         toast.error("Could not copy terminal selection", {
           id: "terminal-copy",

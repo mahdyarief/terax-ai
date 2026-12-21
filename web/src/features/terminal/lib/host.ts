@@ -40,8 +40,48 @@ export const hostStopAllDetached = (shells: readonly DetachedShell[]) =>
     shells.map(({ id, startedMs, instance }) => ({ id, startedMs, instance })),
   );
 
-export const hostReattachDetached = (shell: DetachedShell) =>
-  commands.hostReattachDetached(shell.id, shell.startedMs, shell.instance);
+const MAX_INSTANCE_LENGTH = 256;
+
+/** A detached shell must carry the exact host identity the backend verifies. */
+export function isReattachableDetachedShell(shell: DetachedShell): boolean {
+  return (
+    Number.isSafeInteger(shell.id) &&
+    shell.id >= 0 &&
+    Number.isSafeInteger(shell.startedMs) &&
+    shell.startedMs > 0 &&
+    shell.instance.length > 0 &&
+    shell.instance.length <= MAX_INSTANCE_LENGTH &&
+    !/[\s\u0000-\u001f\u007f]/.test(shell.instance)
+  );
+}
+
+export function detachedShellKey(shell: DetachedShell): string {
+  return `${shell.instance}:${shell.id}:${shell.startedMs}`;
+}
+
+// One reattach per detached shell: a second request while in flight or after
+// success would attach the same PTY twice. Failed attempts stay retryable.
+const reattachment = new Map<string, Promise<number>>();
+
+export function hostReattachDetached(shell: DetachedShell): Promise<number> {
+  if (isRemoteWorkspace())
+    return Promise.reject(
+      new Error("detached shells can only be reattached from a desktop window"),
+    );
+  if (!isReattachableDetachedShell(shell))
+    return Promise.reject(new Error("invalid detached shell identity"));
+  const key = detachedShellKey(shell);
+  const existing = reattachment.get(key);
+  if (existing) return existing;
+  const pending = commands
+    .hostReattachDetached(shell.id, shell.startedMs, shell.instance)
+    .catch((error) => {
+      reattachment.delete(key);
+      throw error;
+    });
+  reattachment.set(key, pending);
+  return pending;
+}
 
 /** What the Settings row shows about the host. */
 export type HostRowState =

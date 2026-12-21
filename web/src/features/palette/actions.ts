@@ -229,6 +229,8 @@ type Context = {
   openShortcuts(): void;
   newSpace(): void;
   openGit(): void;
+  resumeSessions?():void;
+  importGraph?():void;
   connectSsh?(): void;
   openFolder?(): void;
   openFolderAsSpace?(): void;
@@ -289,6 +291,8 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     disabledReason: reasons[entry.id],
     run: entry.shortcutId ? runShortcut(entry.shortcutId) : commands[entry.id],
   }));
+  if(ctx.resumeSessions) actions.push({id:"terminal.resumeSessions",title:"Resume sessions",group:"Terminal",icon:TerminalIcon,run:ctx.resumeSessions});
+  if(ctx.importGraph) actions.push({id:"editor.importGraph",title:"Import graph",group:"Editor",icon:FileEditIcon,run:ctx.importGraph});
   if (ctx.saveAs)
     actions.push({
       id: "editor.saveAs",

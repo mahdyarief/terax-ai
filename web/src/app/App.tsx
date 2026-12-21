@@ -1,3 +1,4 @@
+import { listShells, remoteShellLoader } from "@/features/terminal/lib/shells";
 import { CloseDialog, Prompt } from "@/app/CloseDialog";
 import type { ClosePlan } from "@/core/commands";
 import { reportError } from "@/app/close";
@@ -72,6 +73,7 @@ import { SpaceSwitcher } from "@/features/spaces";
 import { StatusBar } from "@/features/statusbar";
 import {
   folderName,
+  sshHosts, sshReadyEpochs,
   openSshPicker,
   setSshFolderHandler,
 } from "@/features/ssh/connections";
@@ -173,6 +175,8 @@ const SshDialogs = lazy(() => import("@/features/ssh/SshDialogs"), {
 
 const AgentLauncher = lazy(loadAgentLauncher, { export: "AgentLauncher" });
 const AgentLauncherPopover = lazy(() => import("@/ui/AnchoredPopover"));
+const ResumePalette = lazy(()=>import("@/features/palette/ResumePalette"));
+const ImportGraphPanel = lazy(()=>import("@/features/import-graph/ImportGraphPanel"));
 const WorkspacePalette = lazy(loadWorkspacePalette);
 const BenchBridge = __TERAX_BENCH__ ? lazy(loadBenchBridge) : null;
 
@@ -496,6 +500,7 @@ export function App(props: {
   );
   const [moveRequest, setMoveRequest] = createSignal<string>();
   const [overview, setOverview] = createSignal(false);
+  const [tool,setTool]=createSignal<{space:string;kind:"graph"|"resume"}>();
   const [palette, setPalette] = createSignal<
     "commands" | "files" | "content" | null
   >(null);
@@ -540,10 +545,18 @@ export function App(props: {
   // Installed shells for the TabBar Terminal submenu (row 73).
   const [shells, setShells] = createSignal<readonly ShellInfo[]>([]);
   if (workspaceAvailable) {
-    void commands
-      .ptyListShells()
-      .then(setShells)
-      .catch(() => setShells([]));
+    const loadRemote=remoteShellLoader((host)=>invoke<string[]>("remote_shells",{host}));
+    createEffect(()=> {
+      const host=sshHost();
+      return {host, ready: !host || sshHosts()[host]?.state==="ready", epoch:host?sshReadyEpochs()[host]??0:0};
+    },({host,ready,epoch})=>{
+      setShells([]);
+      if(!ready)return;
+      let live=true;
+      const result=host?loadRemote(host,epoch):listShells();
+      void result.then(paths=>{if(live)setShells(paths)}).catch(()=>{});
+      return ()=>{live=false};
+    });
   }
   const [visible, setVisible] = createSignal<{
     tab: number;
@@ -1726,6 +1739,8 @@ export function App(props: {
               <div class="absolute inset-y-0 right-0 z-20 max-w-full">
                 <Loading>
                   <WorkerPanel
+                    worktreeRoot={environment()?.kind==="local"?meta()?.root??undefined:undefined}
+                    onOpenWorktree={(path)=>act({kind:"createSpace",root:path,name:pathBasename(path,IS_WINDOWS)||"Worktree",env:{kind:"local"}})}
                     activePane={activeTerminal()?.activeLeafId}
                     {...context()}
                     close={() => setWorkerPanelSpace(undefined)}
@@ -1885,6 +1900,19 @@ export function App(props: {
           />
         )}
       </Show>
+      <Show when={tool()?.space===meta()?.id && tool()?.kind==="graph" && meta()?.root} keyed>
+        {(folder)=><Dialog title="Import graph" onDismiss={()=>setTool(undefined)}>
+          <div class="h-[65vh] overflow-auto"><Loading><ImportGraphPanel root={folder} onOpen={(path)=>{setTool(undefined);openFile(path,true)}}/></Loading></div>
+        </Dialog>}
+      </Show>
+      <Show when={tool()?.space===meta()?.id && tool()?.kind==="resume" && meta()?.id} keyed>
+        {(spaceId)=><Loading><ResumePalette spaceId={spaceId} tabs={space()?.tabs??[]} entities={entities?.value}
+          remoteTabs={scopedTabs?.snapshot()?.tabs}
+          showHistory={native && !!prefs?.value?.terminalResumeAgents}
+          onDismiss={()=>setTool(undefined)}
+          onOpenActive={(id,leaf)=>{if(remote)remoteTabs?.focusTab(id);else if(leaf!=null) activateAgent(id,leaf);else act({kind:"focusTab",tabId:id})}}
+        /></Loading>}
+      </Show>
       <Show when={workspaceAvailable ? palette() : null}>
         {(mode) => (
           <Loading>
@@ -1893,6 +1921,8 @@ export function App(props: {
               handlers={handlers()}
               shortcut={shortcut}
               openShortcuts={() => settings("shortcuts")}
+              resumeSessions={()=>setTool({space:meta()?.id??"",kind:"resume"})}
+              importGraph={meta()?.root && environment()?.kind==="local"?()=>setTool({space:meta()!.id,kind:"graph"}):undefined}
               openGit={() => void openGitHistory().catch(reportError)}
               connectSsh={openSshPicker}
               openFolder={openFolder}
