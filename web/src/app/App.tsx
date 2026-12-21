@@ -470,6 +470,15 @@ export function App(props: {
       secondary: !!props.spaceWindowId,
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,
+      editor: (spaceId, path) => workspace()?.openEditors?.find(
+        (entry) => entry.spaceId===spaceId && entry.tab.kind==="editor" && entry.tab.path===path
+      )?.tab.id,
+      beside: (spaceId,origin,tabId)=>{
+        if (meta()?.id!==spaceId || space()?.activeTabId!==origin ||
+            window.innerWidth<900 || (secondaryTabId()!=null && secondaryTabId()!==tabId)) return false;
+        setSecondaryTabId(tabId);
+        return true;
+      },
     });
   }
   const cwd = createMemo(() => activeTerminalCwd(active()));

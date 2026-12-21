@@ -1,3 +1,4 @@
+import { listenPreview } from "@/features/control/preview";
 import { commands, type Settings_Serialize } from "@/core/commands";
 import { parentDir } from "@/core/pathParent";
 import { IS_WINDOWS } from "@/core/platform";
@@ -144,7 +145,17 @@ export function TextFilePane(props: TextFileProps) {
   const visual = () => mermaidMode() === "visual";
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
-  onCleanup(() => clearDiagnostics(path()));
+  const diagnosticScope = () => props.spaceId && props.workspace?.kind === "local"
+    ? { spaceId: props.spaceId, tabId: props.tab.id, host: "local" }
+    : undefined;
+  createEffect(() => [path(),diagnosticScope()] as const, ([file,scope]) => {
+    return () => clearDiagnostics(file,scope);
+  });
+  onCleanup(listenPreview(props.tab.id,path,(split)=>{
+    if(isMermaidPath(path())) selectMermaidMode(split?"split":"rendered");
+    else if (/\.(?:md|markdown)$/i.test(path())) setSplit(split);
+    else setHtmlRaw(false);
+  }));
   // Adopt clean reloads, keeping any draft during a retarget.
   createEffect(
     () => [path(), props.text.content] as const,
@@ -299,7 +310,7 @@ export function TextFilePane(props: TextFileProps) {
     view = next;
     if (!next) {
       setDiagnostics({ errors: 0, warnings: 0 });
-      clearDiagnostics(path());
+      clearDiagnostics(path(),diagnosticScope());
     }
     if (!next) return;
     const pendingJump = props.takePendingJump();
@@ -334,7 +345,7 @@ export function TextFilePane(props: TextFileProps) {
         column: from - line.from + 1,
       });
     });
-    publishDiagnostics(path(), items);
+    publishDiagnostics(path(), items,diagnosticScope());
     setDiagnostics((old) =>
       old.errors === errors && old.warnings === warnings
         ? old

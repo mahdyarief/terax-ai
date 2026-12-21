@@ -14,6 +14,7 @@ export function editorRegistry(options: {
       <Loading>
         <FilePane
           {...props}
+          spaceId={options.spaceFor(props.tab.id)?.id}
           workspace={options.spaceFor(props.tab.id)?.env}
           workspaceRoot={options.spaceFor(props.tab.id)?.root}
           onClose={() => options.close(props.tab.id)}

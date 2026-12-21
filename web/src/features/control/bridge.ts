@@ -28,7 +28,9 @@ type ControlRequest = {
 type Options = {
   secondary?: boolean;
   ready(): boolean;
-  navigate(tabId: number, line: number, focus: boolean): void;
+  navigate(tabId: number, line: number, focus: boolean, column?: number): void;
+  editor?(spaceId: string, path: string): number | undefined;
+  beside?(spaceId: string, origin: number | null, tabId: number): boolean;
 };
 
 class RequestError extends Error {
@@ -100,11 +102,86 @@ const setFrontendReady = createReadinessQueue((ready) =>
 
 async function handleRequest(
   request: ControlRequest,
-  navigate: Options["navigate"],
+  options: Options,
 ): Promise<FrontendResponse_Deserialize> {
   const { method, params, context } = request;
   if (method === "askpass") return answerAskpass(request);
   if (method === "identify") return { ok: true, result: context };
+  if (["get_diagnostics", "show_preview", "open_file"].includes(method)) {
+    // Only normalized host requests reach this bridge.
+    const args = params as {
+      path: string;
+      focus: boolean;
+      line?: number;
+      column?: number;
+      mode?: string;
+      beside?: boolean;
+      revision?: number;
+      offset?: number;
+    };
+    const { path, focus, line, column } = args;
+    const spaceId = context.space_id;
+    if (context.source !== "caller" || !path)
+      throw new RequestError("no_context", "Missing caller");
+    if (method === "get_diagnostics") {
+      const { readDiagnostics } = await import(
+        "@/features/editor/lib/diagnosticsStore"
+      );
+      const tabId = options.editor?.(spaceId, path);
+      const result =
+        tabId == null
+          ? { status: "not_analyzed", items: [] }
+          : readDiagnostics(
+              { spaceId, host: "local", tabId },
+              path,
+              args.offset,
+              args.revision,
+            );
+      return { ok: true, result };
+    }
+    const preview = method === "show_preview";
+    const split = args.mode === "split";
+    const markdown = /\.(md|markdown)$/i.test(path);
+    if (
+      preview &&
+      !markdown &&
+      !/\.(mmd|mermaid)$/i.test(path) &&
+      (split || !/\.(html?|pdf)$/i.test(path))
+    )
+      throw new RequestError("unsupported", "Unsupported preview mode");
+    const tabId = await commands.workspaceCommand({
+      kind: "openTab",
+      spaceId,
+      activate: focus,
+      tab:
+        preview && markdown && !split
+          ? { kind: "markdown", path }
+          : { kind: "editor", path, pin: true },
+    });
+    if (tabId == null)
+      throw new RequestError("open_failed", "Could not open file");
+    if (preview) {
+      const { present } = await import("./preview");
+      present({ path, tabId, split });
+    }
+    if (line !== undefined || column !== undefined)
+      options.navigate(tabId, line ?? 1, focus, column);
+    const beside =
+      preview &&
+      args.beside &&
+      !focus &&
+      options.beside?.(spaceId, context.tab_id, tabId);
+    return {
+      ok: true,
+      result: {
+        tabId,
+        spaceId,
+        path,
+        placement: beside ? "beside" : "tab",
+        focusRequested: focus,
+      },
+    };
+  }
   if (method !== "open") {
     throw new RequestError(
       "unknown_method",
@@ -135,7 +212,7 @@ async function handleRequest(
       "open_failed",
       "Terax could not create an editor tab",
     );
-  if (line !== undefined) navigate(tabId, line, focus);
+  if (line !== undefined) options.navigate(tabId, line, focus);
   return {
     ok: true,
     result: {
@@ -158,7 +235,7 @@ export function installControlBridge(options: Options): void {
     async function respond(request: ControlRequest) {
       let response: FrontendResponse_Deserialize;
       try {
-        response = await handleRequest(request, options.navigate);
+        response = await handleRequest(request, options);
       } catch (error) {
         response = {
           ok: false,
@@ -196,9 +273,10 @@ export function installControlBridge(options: Options): void {
     return () => {
       disposed = true;
       unlisten?.();
-      if (!options.secondary) void setFrontendReady(false).catch((error) => {
-        console.error("[terax] control bridge cleanup failed:", error);
-      });
+      if (!options.secondary)
+        void setFrontendReady(false).catch((error) => {
+          console.error("[terax] control bridge cleanup failed:", error);
+        });
     };
   });
 }

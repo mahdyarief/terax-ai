@@ -70,7 +70,10 @@ export function createPaneRuntime(
   activeSpaceId: () => string | undefined,
 ) {
   const [registrations, setRegistrations] = createSignal<Registration[]>([]);
-  const pendingJumps = new Map<number, { line: number; focus: boolean }>();
+  const pendingJumps = new Map<
+    number,
+    { line: number; column?: number; focus: boolean }
+  >();
 
   function deliverJump(registration: Registration) {
     if (registration.kind !== "editor" || !registration.capabilities.jumpTo)
@@ -80,11 +83,20 @@ export function createPaneRuntime(
     const request = pendingJumps.get(tabId);
     if (!request) return;
     pendingJumps.delete(tabId);
-    registration.capabilities.jumpTo(request.line, undefined, request.focus);
+    registration.capabilities.jumpTo(
+      request.line,
+      request.column,
+      request.focus,
+    );
   }
 
-  function navigateEditor(tabId: number, line: number, focus: boolean) {
-    pendingJumps.set(tabId, { line, focus });
+  function navigateEditor(
+    tabId: number,
+    line: number,
+    focus: boolean,
+    column?: number,
+  ) {
+    pendingJumps.set(tabId, { line, focus, column });
     for (const registration of untrack(registrations))
       deliverJump(registration);
   }

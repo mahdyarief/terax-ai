@@ -11,6 +11,7 @@ export type TextPaneRuntime = {
 
 export type FilePaneProps = PaneContentData<"editor"> & {
   registerCapabilities(capabilities: PaneCapabilities["editor"]): () => void;
+  spaceId?: string;
   workspace?: WorkspaceEnv;
   workspaceRoot?: string | null;
   onClose?(): void;

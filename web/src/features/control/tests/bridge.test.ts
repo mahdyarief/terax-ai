@@ -57,6 +57,47 @@ it("waits for workspace readiness, routes commands to their caller space, and cl
         payload: { id, method, params, context },
       });
 
+    send("preview", "show_preview", {
+      path: "/workspace/sequence.mmd",
+      mode: "split",
+      beside: true,
+      focus: false,
+    });
+    await vi.waitFor(() =>
+      expect(mocks.controlRespond).toHaveBeenCalledWith("preview", {
+        ok: true,
+        result: expect.objectContaining({
+          spaceId: "background",
+          tabId: 17,
+          placement: "tab",
+          focusRequested: false,
+        }),
+      }),
+    );
+    expect(
+      (await import("@/features/preview/splitIntent")).mermaidView(
+        17,
+        "/workspace/sequence.mmd",
+      ),
+    ).toBe("split");
+    send("bad", "show_preview", {
+      path: "/workspace/file.js",
+      mode: "split",
+      focus: false,
+    });
+    await vi.waitFor(() =>
+      expect(mocks.controlRespond).toHaveBeenCalledWith("bad", {
+        ok: false,
+        error: expect.objectContaining({ code: "unsupported" }),
+      }),
+    );
+    send("no-diags", "get_diagnostics", { path: "/workspace/other.ts" });
+    await vi.waitFor(() =>
+      expect(mocks.controlRespond).toHaveBeenCalledWith("no-diags", {
+        ok: true,
+        result: { items: [], status: "not_analyzed" },
+      }),
+    );
     send("identify", "identify", {});
     await vi.waitFor(() =>
       expect(mocks.controlRespond).toHaveBeenCalledWith("identify", {
@@ -97,7 +138,7 @@ it("waits for workspace readiness, routes commands to their caller space, and cl
         },
       }),
     );
-    expect(mocks.workspaceCommand).toHaveBeenCalledTimes(1);
+    expect(mocks.workspaceCommand).toHaveBeenCalledTimes(2);
 
     setReady(false);
     flush();
