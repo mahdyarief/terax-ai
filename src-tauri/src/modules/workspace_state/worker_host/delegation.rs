@@ -221,15 +221,35 @@ fn dispatch_scoped(
             && terminal_leaf(model, r.tab, r.pane)
                 .is_some_and(|(t, m)| !t.private && m.id == meta.id)
     };
-    if let Some(run) = live
-        .values_mut()
-        .find(|r| r.pty == pty && r.pane == pane && current(r))
+    if let Some((run_id, run)) = live
+        .iter_mut()
+        .find(|(_, r)| r.pty == pty && r.pane == pane && current(r))
     {
         if run.complete {
             return Err("stale_context".into());
         }
         return match op {
-            "" => Ok(json!(["skill_list", "skill_read", "task_report"])),
+            "" => Ok(json!([
+                "skill_list",
+                "skill_read",
+                "task_report",
+                "task_inbox"
+            ])),
+            "task_inbox" => {
+                let messages = run.inbox.list(run_id).map_err(|e| e.code())?;
+                let mut page = Vec::new();
+                let mut size = 0;
+                for m in messages.into_iter().rev() {
+                    let value = json!({"requestId":m.request_id,"message":m.text,"artifact":m.result.and_then(|r|r.path)});
+                    size += value.to_string().len();
+                    if size > 24000 {
+                        break;
+                    }
+                    page.push(value);
+                }
+                page.reverse();
+                Ok(json!(page))
+            }
             "skill_list" => Ok(json!(run.skills)),
             "skill_read" => read_skill(&team, &args["id"], &run.skills),
             "task_report" => {
@@ -275,6 +295,8 @@ fn dispatch_scoped(
             "agent_spawn",
             "agent_stop",
             "task_create",
+            "task_send",
+            "task_artifact",
             "agent_assign",
             "role_list",
             "skill_list",
@@ -289,6 +311,40 @@ fn dispatch_scoped(
         "skill_list" => Ok(json!(ids)),
         "skill_read" => read_skill(&team, &args["id"], ids),
         "agent_list" => Ok(json!(runs)),
+        "task_send" | "task_artifact" => {
+            let key = args["id"].as_str().ok_or("invalid_params")?;
+            let run = live
+                .get_mut(key)
+                .filter(|r| current(r) && !r.complete && r.coordinator == Some(pty))
+                .ok_or("not_found")?;
+            let artifact = args["artifact"].as_str();
+            let root = meta.root.as_deref().ok_or("no_context")?;
+            if let Some(path) = artifact {
+                let base = dunce::canonicalize(root).map_err(|_| "not_found")?;
+                let relative = std::path::Path::new(path);
+                if !relative
+                    .components()
+                    .all(|x| matches!(x, std::path::Component::Normal(_)))
+                {
+                    return Err("permission_denied".into());
+                }
+                let target = dunce::canonicalize(base.join(relative)).map_err(|_| "not_found")?;
+                if !target.starts_with(&base) || !target.is_file() {
+                    return Err("permission_denied".into());
+                }
+            }
+            run.inbox
+                .send(
+                    "coordinator",
+                    key,
+                    args["requestId"].as_str().ok_or("invalid_params")?,
+                    args["message"].as_str().ok_or("invalid_params")?,
+                    artifact.map(|_| root),
+                    artifact,
+                )
+                .map_err(|e| e.code())?;
+            Ok(json!({"status":"delivered","runId":key}))
+        }
         "agent_spawn" => c.propose(args, &team),
         "agent_status" | "task_complete" | "agent_stop" | "task_create" | "agent_assign" => {
             let mut matching = runs.iter().filter(|r| r["name"] == args["name"]);

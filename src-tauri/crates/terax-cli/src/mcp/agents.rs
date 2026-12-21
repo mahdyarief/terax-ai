@@ -57,6 +57,21 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             }),
             json!(["name", "brief", "requestId"]),
         ),
+        "task_inbox" => (
+            "Read messages addressed to your own run.",
+            json!({}),
+            json!([]),
+        ),
+        "task_send" => (
+            "Send a message to a worker by run ID without writing to its PTY.",
+            json!({"id":text(128),"requestId":text(128),"message":text(2048)}),
+            json!(["id", "requestId", "message"]),
+        ),
+        "task_artifact" => (
+            "Reference a workspace-relative result file in a message to a worker by run ID.",
+            json!({"id":text(128),"requestId":text(128),"message":text(2048),"artifact":text(1024)}),
+            json!(["id", "requestId", "message", "artifact"]),
+        ),
         "task_report" => (
             "Record a progress report message.",
             json!({ "message": text(2048) }),
@@ -101,13 +116,16 @@ mod tests {
     use super::*;
     use terax_control_protocol::public::agents::validate;
 
-    const FIELDS: [(&str, &[&str]); 11] = [
+    const FIELDS: [(&str, &[&str]); 14] = [
         ("agent_list", &[]),
         ("agent_status", &["name"]),
         ("agent_spawn", &["name", "role", "brief", "requestId"]),
         ("agent_assign", &["name", "brief", "requestId"]),
         ("agent_stop", &["name", "requestId"]),
         ("task_create", &["name", "brief", "requestId"]),
+        ("task_inbox", &[]),
+        ("task_send", &["id", "requestId", "message"]),
+        ("task_artifact", &["id", "requestId", "message", "artifact"]),
         ("task_report", &["message"]),
         ("task_complete", &["name", "revision"]),
         ("skill_list", &[]),
@@ -119,6 +137,7 @@ mod tests {
         match field {
             "name" => Some(64),
             "role" | "id" | "requestId" => Some(128),
+            "artifact" => Some(1024),
             "brief" => Some(8192),
             "message" => Some(2048),
             _ => None,

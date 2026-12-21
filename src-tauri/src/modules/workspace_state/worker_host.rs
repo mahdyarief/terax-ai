@@ -67,6 +67,7 @@ impl Ticket {
 mod delegation;
 pub(crate) use delegation::public_agent;
 struct Live {
+    inbox: mailbox::Mailbox,
     provider: String,
     skills: Vec<String>,
     team_revision: u32,
@@ -654,6 +655,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         host.live.insert(
                             start.run_id.clone(),
                             Live {
+                                inbox: mailbox::Mailbox::default(),
                                 provider: members[i].provider.clone(),
                                 team_revision: team.revision,
                                 report: None,

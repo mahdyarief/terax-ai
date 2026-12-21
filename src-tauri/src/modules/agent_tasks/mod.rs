@@ -11,6 +11,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub(crate) mod mailbox;
+
 pub const MAX_ACTIVE_WORKERS_PER_SPACE: usize = 3;
 pub const MAX_BATCH_MEMBERS: usize = MAX_ACTIVE_WORKERS_PER_SPACE;
 pub const MAX_SPACES: usize = 8;

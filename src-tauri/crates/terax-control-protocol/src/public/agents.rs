@@ -8,6 +8,9 @@ pub const AGENT_OPS: &[&str] = &[
     "agent_assign",
     "agent_stop",
     "task_create",
+    "task_send",
+    "task_artifact",
+    "task_inbox",
     "task_report",
     "task_complete",
     "skill_list",
@@ -41,6 +44,18 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("requestId", 128, false),
         ],
         "agent_stop" => &[("name", 64, false), ("requestId", 128, false)],
+        "task_inbox" => &[],
+        "task_send" => &[
+            ("id", 128, false),
+            ("requestId", 128, false),
+            ("message", 2048, false),
+        ],
+        "task_artifact" => &[
+            ("id", 128, false),
+            ("requestId", 128, false),
+            ("message", 2048, false),
+            ("artifact", 1024, false),
+        ],
         "task_report" => &[("message", 2048, true)],
         "task_complete" => &[("name", 64, false), ("revision", 0, false)],
         "skill_read" => &[("id", 128, false)],
@@ -101,8 +116,12 @@ mod tests {
     #[test]
     fn ops_lists_and_unknown_ops_are_rejected() {
         assert_eq!(
-            (AGENT_OPS.len(), AGENT_OPS[0], AGENT_OPS[10]),
-            (11, "agent_list", "role_list")
+            (
+                AGENT_OPS.len(),
+                AGENT_OPS[0],
+                AGENT_OPS[AGENT_OPS.len() - 1]
+            ),
+            (14, "agent_list", "role_list")
         );
         assert!(validate("run_command", json!({}))
             .unwrap_err()
