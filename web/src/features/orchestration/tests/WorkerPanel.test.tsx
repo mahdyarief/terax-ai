@@ -28,12 +28,16 @@ function setup() {
     expect.objectContaining({ kind: "list", spaceId: "A" }),
   );
   send.mockClear();
+  const briefs = () =>
+    view.getAllByRole("textbox", {
+      name: /brief/i,
+    }) as HTMLTextAreaElement[];
   const fill = () =>
-    view.getAllByRole("textbox").forEach((input, i) => {
+    briefs().forEach((input, i) => {
       fireEvent.input(input, { target: { value: `Task\n${i}` } });
       flush();
     });
-  return { view, send, fill, change };
+  return { view, send, fill, change, briefs };
 }
 it("separates review from approval, retaining one id for uncertain retries", async () => {
   const { view, send, fill } = setup();
@@ -59,16 +63,14 @@ it("separates review from approval, retaining one id for uncertain retries", asy
   });
 });
 it("cannot approve A or see its briefs after switching to B", async () => {
-  const { view, send, fill, change } = setup();
+  const { view, send, fill, change, briefs } = setup();
   fill();
   fireEvent.click(view.getByText("Review tasks"));
   await view.findByText("Approve 2 workers");
   change("B");
   flush();
   expect(view.queryByText("Approve 2 workers")).toBeNull();
-  expect((view.getAllByRole("textbox")[0] as HTMLTextAreaElement).value).toBe(
-    "",
-  );
+  expect(briefs()[0].value).toBe("");
   expect(send.mock.calls.map(([r]) => r.kind)).toEqual(["reserve", "list"]);
 });
 
@@ -112,7 +114,7 @@ it("refreshes runs on demand", async () => {
 });
 
 it("keeps the approve diagnostic and briefs, lists runs once, and lets the user edit the stale draft", async () => {
-  const { view, send, fill } = setup();
+  const { view, send, fill, briefs } = setup();
   fill();
   fireEvent.click(view.getByText("Review tasks"));
   const approve = await view.findByText("Approve 2 workers");
@@ -140,15 +142,13 @@ it("keeps the approve diagnostic and briefs, lists runs once, and lets the user 
     "list",
   ]);
   expect(view.getByText("Approve 2 workers")).toBeTruthy();
-  expect(
-    view.getAllByRole("textbox").map((t) => (t as HTMLTextAreaElement).value),
-  ).toEqual(["Task\n0", "Task\n1"]);
+  expect(briefs().map((t) => t.value)).toEqual(["Task\n0", "Task\n1"]);
 
   fireEvent.click(view.getByText("Edit draft"));
   flush();
   expect(view.queryByText("Approve 2 workers")).toBeNull();
   expect(send).toHaveBeenCalledTimes(3);
-  const first = view.getAllByRole("textbox")[0] as HTMLTextAreaElement;
+  const first = briefs()[0];
   expect(first.readOnly).toBe(false);
   fireEvent.input(first, { target: { value: "Edited 0" } });
   flush();
@@ -232,4 +232,101 @@ it("prevents duplicated submissions while a request is in flight", async () => {
   fireEvent.click(approve);
   fireEvent.click(approve);
   expect(send.mock.calls.filter(([r]) => r.kind === "approve")).toHaveLength(1);
+});
+
+it("adds up to three workers, removes them, and requires unique tab names", async () => {
+  const { view, send, fill, briefs } = setup();
+  fill();
+  const add = view.getByRole("button", { name: "Add worker" });
+  fireEvent.click(add);
+  flush();
+  const names = () => [
+    ...view.getAllByRole("textbox", { name: /tab name/i }),
+  ] as HTMLInputElement[];
+  expect(names().map((n) => n.value)).toEqual([
+    "implement",
+    "review",
+    "worker-3",
+  ]);
+  expect(view.queryByRole("button", { name: "Add worker" })).toBeNull();
+  const third = view.getByRole("textbox", {
+    name: "Worker 3 brief",
+  }) as HTMLTextAreaElement;
+  fireEvent.input(third, { target: { value: "Task\n2" } });
+  flush();
+
+  fireEvent.input(names()[2], { target: { value: "implement" } });
+  flush();
+  expect(
+    (view.getByRole("button", { name: "Review tasks" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(view.getByText("Each worker needs a unique tab name.")).toBeTruthy();
+
+  fireEvent.input(names()[2], { target: { value: "extra" } });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await view.findByText("Approve 3 workers");
+  expect(send.mock.calls[0][0]).toMatchObject({
+    kind: "reserve",
+    members: [
+      { tabName: "implement", brief: "Task\n0" },
+      { tabName: "review", brief: "Task\n1" },
+      { tabName: "extra", brief: "Task\n2" },
+    ],
+  });
+
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  await view.findByText("Review tasks");
+  fireEvent.click(view.getByRole("button", { name: "Remove worker 3" }));
+  flush();
+  expect(briefs()).toHaveLength(2);
+});
+
+it("allows two workers on the same provider", async () => {
+  const { view, send, fill } = setup();
+  const provider = view.getByRole("combobox", {
+    name: "Worker 2 provider",
+  }) as HTMLSelectElement;
+  fireEvent.change(provider, { target: { value: "claude" } });
+  flush();
+  expect(provider.value).toBe("claude");
+  fill();
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await view.findByText("Approve 2 workers");
+  expect(send.mock.calls[0][0]).toMatchObject({
+    kind: "reserve",
+    members: [
+      { provider: "claude", tabName: "implement", brief: "Task\n0" },
+      { provider: "claude", tabName: "review", brief: "Task\n1" },
+    ],
+  });
+});
+
+it("freezes worker fields while a request is in flight or under review", async () => {
+  const { view, send, fill } = setup();
+  fill();
+  let resolveReserve!: (result: WorkerResult) => void;
+  send.mockImplementationOnce(
+    () => new Promise<WorkerResult>((r) => (resolveReserve = r)),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  flush();
+  const name = view.getByRole("textbox", {
+    name: "Worker 1 tab name",
+  }) as HTMLInputElement;
+  const provider = view.getByRole("combobox", {
+    name: "Worker 1 provider",
+  }) as HTMLSelectElement;
+  const remove = view.getByRole("button", {
+    name: "Remove worker 1",
+  }) as HTMLButtonElement;
+  expect(name.readOnly).toBe(true);
+  expect(provider.disabled).toBe(true);
+  expect(remove.disabled).toBe(true);
+  resolveReserve({ approvalId: "ticket", runs: [] });
+  await view.findByText("Approve 2 workers");
+  expect(name.readOnly).toBe(true);
+  expect(provider.disabled).toBe(true);
+  expect(remove.disabled).toBe(true);
 });

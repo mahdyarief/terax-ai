@@ -38,6 +38,17 @@ type Props = {
   close: () => void;
 };
 
+const MAX_WORKERS = 3;
+const defaultMembers = (): Member[] => [
+  { provider: "claude", tabName: "implement", brief: "" },
+  { provider: "codex", tabName: "review", brief: "" },
+];
+function tabNamesValid(members: Member[]) {
+  if (members.some((m) => m.tabName.trim() !== m.tabName || new TextEncoder().encode(m.tabName).length > 64)) return false;
+  const names = members.map((m) => m.tabName.trim().toLowerCase());
+  return names.every(Boolean) && new Set(names).size === names.length;
+}
+
 export default function WorkerPanel(props: Props) {
   // A different workspace or activation invalidates the entire approval, including late replies.
   return (
@@ -60,10 +71,7 @@ function Session(props: Props) {
     activationEpoch: props.activationEpoch,
     bootId: props.bootId,
   }));
-  const [draft, setDraft] = createSignal<Member[]>([
-    { provider: "claude", tabName: "implement", brief: "" },
-    { provider: "codex", tabName: "review", brief: "" },
-  ]);
+  const [draft, setDraft] = createSignal<Member[]>(defaultMembers());
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [approval, setApproval] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -86,6 +94,7 @@ function Session(props: Props) {
       generation++;
     };
   });
+  const frozen = () => busy() || !!approval();
   async function act(request: Request) {
     if (pending) return;
     pending = true;
@@ -127,6 +136,28 @@ function Session(props: Props) {
     ).join("");
     void act({ kind: "reserve", requestId, members: draft() });
   }
+  function update(i: number, patch: Partial<Member>) {
+    requestId = "";
+    setDraft(draft().map((m, j) => (j === i ? { ...m, ...patch } : m)));
+  }
+  function addWorker() {
+    const members = draft();
+    if (members.length >= MAX_WORKERS) return;
+    const taken = new Set(members.map((m) => m.tabName.trim().toLowerCase()));
+    let n = members.length + 1;
+    while (taken.has(`worker-${n}`)) n++;
+    requestId = "";
+    setDraft([
+      ...members,
+      { provider: "claude", tabName: `worker-${n}`, brief: "" },
+    ]);
+  }
+  function removeWorker(i: number) {
+    const members = draft();
+    if (members.length <= 1) return;
+    requestId = "";
+    setDraft(members.filter((_, j) => j !== i));
+  }
   return (
     <aside
       aria-label="Worker orchestration"
@@ -147,34 +178,92 @@ function Session(props: Props) {
         </Button>
       </header>
       <p class="text-koma-dim">
-        Coordinator stays in focus. Both CLI workers open in background tabs.
+        Coordinator stays in focus. 1–3 CLI workers open in background tabs.
         Keep secrets out of briefs.
       </p>
-      <For each={[0, 1]}>
-        {(i) => (
-          <label class="flex flex-col gap-1">
-            {draft()[i].tabName} · {draft()[i].provider}
-            <textarea
-              class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
-              value={draft()[i].brief}
-              readonly={busy() || !!approval()}
-              onInput={(e) => {
-                const brief = e.currentTarget.value;
-                requestId = "";
-                setDraft(
-                  draft().map((m, j) => (j === i ? { ...m, brief } : m)),
-                );
-              }}
-            />
-          </label>
+      <For each={draft()} keyed={false}>
+        {(member, i) => (
+          <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
+            <div class="flex flex-wrap items-end gap-2">
+              <label class="flex min-w-0 flex-1 flex-col gap-1">
+                Worker {i + 1} tab name
+                <input
+                  aria-label={`Worker ${i + 1} tab name`}
+                  class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
+                  value={member().tabName}
+                  readonly={frozen()}
+                  onInput={(e) =>
+                    update(i, { tabName: e.currentTarget.value })
+                  }
+                />
+              </label>
+              <label class="flex flex-col gap-1">
+                Provider
+                <select
+                  aria-label={`Worker ${i + 1} provider`}
+                  class="border border-koma-border bg-koma-bg p-2 text-xs"
+                  value={member().provider}
+                  disabled={frozen()}
+                  onChange={(e) =>
+                    update(i, {
+                      provider: e.currentTarget.value as Member["provider"],
+                    })
+                  }
+                >
+                  <option value="claude">claude</option>
+                  <option value="codex">codex</option>
+                </select>
+              </label>
+              <Show when={draft().length > 1}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={frozen()}
+                  aria-label={`Remove worker ${i + 1}`}
+                  onClick={() => removeWorker(i)}
+                >
+                  Remove
+                </Button>
+              </Show>
+            </div>
+            <label class="flex flex-col gap-1">
+              Brief · {member().tabName || "untitled"} · {member().provider}
+              <textarea
+                aria-label={`Worker ${i + 1} brief`}
+                class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
+                value={member().brief}
+                readonly={frozen()}
+                onInput={(e) => update(i, { brief: e.currentTarget.value })}
+              />
+            </label>
+          </div>
         )}
       </For>
+      <Show when={draft().length < MAX_WORKERS}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={frozen()}
+          onClick={addWorker}
+        >
+          Add worker
+        </Button>
+      </Show>
+      <Show when={!tabNamesValid(draft())}>
+        <p class="text-koma-dim" aria-live="polite">
+          Each worker needs a unique tab name.
+        </p>
+      </Show>
       <Show
         when={approval()}
         fallback={
           <Button
             size="sm"
-            disabled={busy() || draft().some((m) => !m.brief.trim())}
+            disabled={
+              busy() ||
+              !tabNamesValid(draft()) ||
+              draft().some((m) => !m.brief.trim())
+            }
             onClick={review}
           >
             Review tasks
@@ -195,7 +284,7 @@ function Session(props: Props) {
                 })
               }
             >
-              Approve 2 workers
+              Approve {draft().length} workers
             </Button>
             <Button
               size="sm"
