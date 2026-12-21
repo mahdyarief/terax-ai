@@ -1,4 +1,7 @@
 pub mod agent;
+// Keep the prototype out of production until the approved PTY launcher consumes it.
+#[cfg(test)]
+mod agent_adapters;
 pub mod agent_command;
 pub mod agent_events;
 pub mod agent_json;
