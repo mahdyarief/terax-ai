@@ -6,8 +6,11 @@ import { SettingRow, useSettings } from "./form";
 import {
   hostDetached,
   hostRowText,
+  hostReattachDetached,
   hostStatus,
   hostStopAll,
+  hostStopAllDetached,
+  hostStopDetached,
   setHostEnabled,
   type DetachedShell,
   type HostRowState,
@@ -58,6 +61,72 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
     }
   }
 
+  async function stopDetached(shell: DetachedShell) {
+    const active =
+      shell.activity === "running"
+        ? " A foreground agent may be active."
+        : " Activity is unknown; work may be interrupted.";
+    if (
+      !window.confirm(
+        `Stop detached terminal ${shell.title ?? shell.id}?${active} This ends its shell and processes.`,
+      )
+    )
+      return;
+    try {
+      await hostStopDetached(shell);
+    } catch (error) {
+      toast.error("Detached terminal could not be stopped", {
+        description: String(error),
+      });
+    }
+    await refreshHost();
+  }
+
+  async function reattachDetached(shell: DetachedShell) {
+    try {
+      await hostReattachDetached(shell);
+      toast.message("Reattached terminal", {
+        description: "The original shell session is open in the workspace.",
+      });
+      await refreshHost();
+    } catch (error) {
+      toast.error("Terminal could not be reattached", {
+        description: String(error),
+      });
+      await refreshHost();
+    }
+  }
+
+  async function stopAllDetached() {
+    const shells = detached();
+    if (!shells.length) return;
+    const active = shells.filter(
+      (shell) => shell.activity === "running",
+    ).length;
+    const risks = active
+      ? `${active} show an active foreground agent`
+      : "activity is unknown for every session";
+    if (
+      !window.confirm(
+        `Stop all ${shells.length} detached terminals? ${risks}. This ends their shells and any running processes. Terminals shown in another window or browser are excluded.`,
+      )
+    )
+      return;
+    try {
+      const stopped = await hostStopAllDetached(shells);
+      toast.message(
+        stopped === 1
+          ? "Stopped 1 detached terminal"
+          : `Stopped ${stopped} detached terminals`,
+      );
+    } catch (error) {
+      toast.error("Detached terminals could not be stopped", {
+        description: String(error),
+      });
+    }
+    await refreshHost();
+  }
+
   onSettled(() => {
     void refreshHost();
   });
@@ -100,17 +169,44 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
             Detached terminals ({detached().length})
           </span>
           <span class="text-[11px] text-muted-foreground">
-            Shells the background host still runs that no tab of this window
-            shows. Open a new terminal to keep working; they are never closed
-            without you asking.
+            Shells with no attached host clients. Sessions in use elsewhere are
+            hidden.
           </span>
+          <div class="flex justify-end">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void stopAllDetached()}
+            >
+              Stop all detached ({detached().length})
+            </Button>
+          </div>
           <ul class="flex flex-col gap-0.5 pt-1">
             <For each={detached()}>
               {(shell) => (
-                <li class="truncate text-[11px] text-muted-foreground">
-                  {shell.title ?? `terminal ${shell.id}`}
-                  {shell.cwd ? ` · ${shell.cwd}` : ""}
-                  {shell.agent ? ` · ${shell.agent}` : ""}
+                <li class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="truncate">
+                    {shell.title ?? `terminal ${shell.id}`}
+                    {shell.cwd ? ` · ${shell.cwd}` : ""}
+                    {shell.agent ? ` · ${shell.agent}` : ""} ·{" "}
+                    {shell.activity === "running"
+                      ? "process running"
+                      : "activity unknown"}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void reattachDetached(shell)}
+                  >
+                    Reattach
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void stopDetached(shell)}
+                  >
+                    Stop
+                  </Button>
                 </li>
               )}
             </For>

@@ -122,6 +122,9 @@ export const commands = {
 	hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_set_enabled", { enabled }, options),
 	hostStopAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("host_stop_all", undefined, options),
 	hostDetached: (options?: InvokeOptions) => __TAURI_INVOKE<Detached_Serialize[]>("host_detached", undefined, options),
+	hostStopDetached: (id: number, startedMs: number, instance: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("host_stop_detached", { id, startedMs, instance }, options),
+	hostStopAllDetached: (selected: DetachedSelection[], options?: InvokeOptions) => __TAURI_INVOKE<number>("host_stop_all_detached", { selected }, options),
+	hostReattachDetached: (id: number, startedMs: number, instance: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("host_reattach_detached", { id, startedMs, instance }, options),
 	remoteConnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_connect", { host }, options),
 	remoteDisconnect: (host: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remote_disconnect", { host }, options),
 	remoteState: (options?: InvokeOptions) => __TAURI_INVOKE<Snapshot[]>("remote_state", undefined, options),
@@ -948,6 +951,10 @@ export type CustomEndpoint = {
 /**  A shell the host holds that no window is showing. */
 export type Detached = Detached_Serialize | Detached_Deserialize;
 
+export type DetachedActivity = "running" | "unknown";
+
+export type DetachedSelection = { id: number; startedMs: number; instance: string };
+
 /**  A shell the host holds that no window is showing. */
 export type Detached_Deserialize = {
 	id: number,
@@ -955,6 +962,8 @@ export type Detached_Deserialize = {
 	title?: string | null,
 	agent?: string | null,
 	startedMs: number,
+	activity: DetachedActivity,
+	instance: string,
 };
 
 /**  A shell the host holds that no window is showing. */
@@ -964,6 +973,8 @@ export type Detached_Serialize = {
 	title: string | null,
 	agent: string | null,
 	startedMs: number,
+	activity: DetachedActivity,
+	instance: string,
 };
 
 export type DeviceInfo = DeviceInfo_Serialize | DeviceInfo_Deserialize;

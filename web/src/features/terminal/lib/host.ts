@@ -17,6 +17,8 @@ export type DetachedShell = {
   title: string | null;
   agent: string | null;
   startedMs: number;
+  activity: "running" | "unknown";
+  instance: string;
 };
 
 export const hostStatus = () => commands.hostStatus();
@@ -27,6 +29,17 @@ export const setHostEnabled = (enabled: boolean) =>
 export const hostStopAll = () => commands.hostStopAll();
 
 export const hostDetached = () => commands.hostDetached();
+
+export const hostStopDetached = (shell: DetachedShell) =>
+  commands.hostStopDetached(shell.id, shell.startedMs, shell.instance);
+
+export const hostStopAllDetached = (shells: readonly DetachedShell[]) =>
+  commands.hostStopAllDetached(
+    shells.map(({ id, startedMs, instance }) => ({ id, startedMs, instance })),
+  );
+
+export const hostReattachDetached = (shell: DetachedShell) =>
+  commands.hostReattachDetached(shell.id, shell.startedMs, shell.instance);
 
 /** What the Settings row shows about the host. */
 export type HostRowState =

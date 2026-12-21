@@ -27,6 +27,8 @@ pub const CAP_HOST_REPLAY: &str = "host.replay";
 
 /// An exited terminal stays listable with its code and the tail of its log.
 pub const CAP_HOST_EXIT_MEMORY: &str = "host.exit-memory";
+/// Host supports privacy-safe detached inventory and conditional operations.
+pub const CAP_HOST_DETACHED: &str = "host.detached";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {

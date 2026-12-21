@@ -33,7 +33,7 @@ use terax_workspace_core::workspace::{
 
 use crate::frame::{read_frame, write_frame, FrameError, MAX_FRAME};
 use crate::handshake::{
-    negotiate, Hello, Session, CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY,
+    negotiate, Hello, Session, CAP_HOST, CAP_HOST_DETACHED, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY,
     CAP_WORKSPACE,
 };
 use crate::message::{
@@ -167,6 +167,7 @@ impl RemoteWorkspace {
             CAP_HOST,
             CAP_HOST_REPLAY,
             CAP_HOST_EXIT_MEMORY,
+            CAP_HOST_DETACHED,
         ];
         offered.extend(options.required.iter().map(String::as_str));
         let ours = Hello::local(&options.program, &options.version, &offered);
@@ -333,6 +334,20 @@ impl RemoteWorkspace {
         self.send(&Envelope::PtyClose { id })
     }
 
+    /// Conditional detached close; unsupported hosts fail closed through the
+    /// normal protocol error path, with no ordinary-close fallback.
+    pub fn pty_close_detached(
+        &self,
+        id: PtyId,
+        started_ms: u64,
+        instance: String,
+    ) -> io::Result<()> {
+        match self.op(Call::PtyCloseDetached { id, started_ms, instance })? {
+            Reply::Unit => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     fn require_host(&self) -> io::Result<()> {
         if self.session.has(CAP_HOST) {
             Ok(())
@@ -364,6 +379,21 @@ impl RemoteWorkspace {
         }
     }
 
+    /// Claims a detached session exclusively using its stable identity.
+    pub fn pty_attach_detached(
+        &self,
+        id: PtyId,
+        started_ms: u64,
+        instance: String,
+        after_seq: u64,
+    ) -> io::Result<crate::message::PtySnapshot> {
+        self.require_host()?;
+        match self.op(Call::PtyAttachDetached { id, started_ms, instance, after_seq })? {
+            Reply::PtySnapshot(snapshot) => Ok(snapshot),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Claims the size for this client (protocol 5).
     pub fn pty_claim_size(&self, id: PtyId, cols: u16, rows: u16) -> io::Result<crate::message::PtySizeReply> {
         match self.op(Call::PtyClaimSize { id, cols, rows })? {
@@ -375,7 +405,9 @@ impl RemoteWorkspace {
     /// Stops expecting frames for a terminal; the shell keeps running.
     pub fn pty_detach(&self, id: PtyId) -> io::Result<()> {
         self.require_host()?;
-        self.send(&Envelope::PtyDetach { id })
+        self.send(&Envelope::PtyDetach { id })?;
+        self.shared.ptys.lock().unwrap().remove(&id);
+        Ok(())
     }
 
     /// The channel live events for `id` arrive on; call before `pty_attach`

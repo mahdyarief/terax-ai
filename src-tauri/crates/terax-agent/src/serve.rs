@@ -19,7 +19,8 @@ use std::thread;
 
 use terax_remote_protocol::frame::{read_frame, write_frame, FrameError, MAX_FRAME};
 use terax_remote_protocol::handshake::{
-    negotiate, Hello, CAP_HOST, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY, CAP_PTY, CAP_WORKSPACE,
+    negotiate, Hello, CAP_HOST, CAP_HOST_DETACHED, CAP_HOST_EXIT_MEMORY, CAP_HOST_REPLAY,
+    CAP_PTY, CAP_WORKSPACE,
 };
 use terax_remote_protocol::message::{
     decode, encode, Browse, Call, CallId, Envelope, Reply, WireError,
@@ -98,6 +99,7 @@ pub fn serve_with_ptys(
             CAP_HOST,
             CAP_HOST_REPLAY,
             CAP_HOST_EXIT_MEMORY,
+            CAP_HOST_DETACHED,
         ]
     } else {
         &[CAP_WORKSPACE, CAP_PTY]
@@ -290,6 +292,19 @@ fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
             }
             Envelope::Request {
                 id,
+                call: Call::PtyAttachDetached { id: pty, started_ms, instance, after_seq },
+            } => {
+                let result = if host_mode {
+                    ptys.attach_detached(pty, started_ms, &instance, ptys.instance_id(), client_id, emit.clone(), after_seq)
+                        .map(Reply::PtySnapshot)
+                        .map_err(|error| WireError::from_io(&error))
+                } else {
+                    Err(WireError::Protocol("this peer has no host mode (host.v1)".into()))
+                };
+                respond(output, id, result)?;
+            }
+            Envelope::Request {
+                id,
                 call: Call::PtyClaimSize { id: pty, cols, rows },
             } => {
                 if !host_mode {
@@ -301,6 +316,19 @@ fn read_loop(input: &mut impl Read, session: &Session) -> io::Result<()> {
                         .ok_or_else(|| WireError::Protocol(format!("terminal {pty} is not open")));
                     respond(output, id, result)?;
                 }
+            }
+            Envelope::Request {
+                id,
+                call: Call::PtyCloseDetached { id: pty, started_ms, instance },
+            } => {
+                let result = if host_mode {
+                    ptys.close_detached(pty, started_ms, &instance, ptys.instance_id())
+                        .map(|()| Reply::Unit)
+                        .map_err(|error| WireError::from_io(&error))
+                } else {
+                    Err(WireError::Protocol("this peer has no host mode (host.v1)".into()))
+                };
+                respond(output, id, result)?;
             }
             Envelope::Request { id, call } => {
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -368,7 +396,9 @@ fn handle(
         Call::PtyOpen { .. } => Err(WireError::Protocol("PtyOpen runs in order".into())),
         Call::HostList => Err(WireError::Protocol("HostList runs in order".into())),
         Call::PtyAttach { .. } => Err(WireError::Protocol("PtyAttach runs in order".into())),
+        Call::PtyAttachDetached { .. } => Err(WireError::Protocol("PtyAttachDetached runs in order".into())),
         Call::PtyClaimSize { .. } => Err(WireError::Protocol("PtyClaimSize runs in order".into())),
+        Call::PtyCloseDetached { .. } => Err(WireError::Protocol("PtyCloseDetached runs in order".into())),
         Call::Home => match home {
             Some(home) => ws.canonicalize(home).map(Reply::Path).map_err(io),
             None => Err(io(io::Error::new(

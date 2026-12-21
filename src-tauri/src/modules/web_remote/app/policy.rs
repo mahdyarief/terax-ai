@@ -65,7 +65,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
 
         // The desktop window may be headless, so a browser with app access is
         // the only place a user can see and stop the terminal host.
-        "host_status" | "host_detached" => Some(CommandClass::Read),
+        "host_status" => Some(CommandClass::Read),
+        "host_detached" | "host_reattach_detached" | "host_stop_detached" | "host_stop_all_detached" => Some(CommandClass::Native),
         "host_set_enabled" | "host_stop_all" => Some(CommandClass::Control),
 
         // Host resource usage for the status bar (parity with React).
@@ -634,18 +635,23 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_with_app_access_sees_and_controls_the_terminal_host() {
+    fn a_browser_with_app_access_can_control_global_host_settings_only() {
         assert_eq!(class("host_status"), Some(CommandClass::Read));
-        assert_eq!(class("host_detached"), Some(CommandClass::Read));
+        assert_eq!(class("host_detached"), Some(CommandClass::Native));
+        assert_eq!(class("host_stop_detached"), Some(CommandClass::Native));
+        assert_eq!(class("host_stop_all_detached"), Some(CommandClass::Native));
+        assert_eq!(class("host_reattach_detached"), Some(CommandClass::Native));
         assert_eq!(class("host_set_enabled"), Some(CommandClass::Control));
         assert_eq!(class("host_stop_all"), Some(CommandClass::Control));
         for cmd in [
             "host_status",
-            "host_detached",
             "host_set_enabled",
             "host_stop_all",
         ] {
             assert!(allowed(cmd, true, Transport::PlainRemote), "{cmd}");
+        }
+        for cmd in ["host_detached", "host_stop_detached", "host_stop_all_detached", "host_reattach_detached"] {
+            assert!(!allowed(cmd, true, Transport::PlainRemote), "{cmd}");
         }
     }
 
@@ -653,7 +659,6 @@ mod tests {
     fn a_browser_without_app_access_never_reaches_the_terminal_host() {
         for cmd in [
             "host_status",
-            "host_detached",
             "host_set_enabled",
             "host_stop_all",
         ] {

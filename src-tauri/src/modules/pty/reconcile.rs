@@ -108,6 +108,13 @@ impl ReconcileState {
         self.owners.lock().unwrap().get(pane).cloned()
     }
 
+    pub(crate) fn remove_target(&self, pane: &PaneKey, target: &Target) {
+        let mut owners = self.owners.lock().unwrap();
+        if owners.get(pane).is_some_and(|record| record.target == *target) {
+            owners.remove(pane);
+        }
+    }
+
     pub fn quarantine(&self, pane: &PaneKey) {
         self.quarantined.lock().unwrap().insert(pane.clone());
     }

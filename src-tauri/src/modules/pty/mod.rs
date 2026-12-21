@@ -105,6 +105,24 @@ impl Default for PtyState {
 }
 
 impl PtyState {
+    pub(crate) fn record_workspace_target(&self, target: reconcile::Target) -> Result<(), String> {
+        self.reconcile.record_target(reconcile::OwnerRecord { target, generation: 0, exited: false })
+            .map_err(|error| error.message)
+    }
+
+    pub(crate) fn forget_hosted_attachment(&self, id: u32, target: &reconcile::Target) {
+        self.reconcile.remove_target(&target.pane, target);
+        if self.sessions.read().unwrap().get(&id).is_some_and(|session| session.hosted) {
+            drop(self.take(id));
+        }
+    }
+
+    pub(crate) fn discard_hosted_session(&self, id: u32) {
+        if self.sessions.read().unwrap().get(&id).is_some_and(|session| session.hosted) {
+            drop(self.take(id));
+        }
+    }
+
     pub(crate) fn subscribe_invalidation(&self) -> watch::Receiver<u64> {
         self.invalidation.subscribe()
     }
@@ -133,6 +151,9 @@ impl PtyState {
         let mut pending = self.pending_opens.lock().unwrap();
         if !is_live() {
             return Err("PTY owner is unavailable".into());
+        }
+        if pending.contains_key(&id) || self.sessions.read().unwrap().contains_key(&id) {
+            return Err("PTY is already being attached or is already open".into());
         }
         pending.insert(id, PendingOpen { owner, pane_id });
         Ok(())
@@ -589,14 +610,18 @@ pub async fn pty_open(
             app.get_webview_window(&owner).is_some()
         })
     };
-    if let Some((tab, leaf)) = tab_id.zip(pane_id) {
+    let is_private = if let Some((tab, leaf)) = tab_id.zip(pane_id) {
         if owner.as_ref() != "main" {
             return Err("workspace terminals belong to the main window".into());
         }
-        crate::modules::workspace_state::with_terminal_leaf(&app, webview.label(), tab, leaf, begin)?;
+        crate::modules::workspace_state::with_terminal_leaf(&app, webview.label(), tab, leaf, |private| {
+            begin()?;
+            Ok(private)
+        })?
     } else {
         begin()?;
-    }
+        false
+    };
     let hub = state.hub.clone();
     let (class, native_vt) = match presentation {
         Some(PtyOpenPresentation::Options { class, native_vt }) => (class, native_vt),
@@ -614,7 +639,9 @@ pub async fn pty_open(
         // Every local shell opens in the terminal host first, so it
         // survives the app (React parity); in-process is the fallback.
         // Off by default: hosted terminals are opt-in (`terminalHost`).
-        if workspace.is_local() && hosted_client::enabled() {
+        // Private terminal sessions must never enter host inventory, where
+        // Settings could otherwise expose them after their pane disappears.
+        if workspace.is_local() && hosted_client::enabled() && !is_private {
             let state = app.state::<PtyState>();
             match hosted_client::open(
                 &state,

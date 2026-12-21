@@ -17,6 +17,7 @@ use portable_pty::PtySize;
 use tauri::{AppHandle, Manager};
 use terax_remote_protocol::client::RemoteWorkspace;
 use terax_remote_protocol::message::{PtyEvent as WireEvent, PtySpec};
+use terax_remote_protocol::handshake::CAP_HOST_DETACHED;
 
 use super::{host_install, hosted_ids, hosted_session, session, PresentationClass, PtyState};
 use crate::modules::control::ShellControlEnv;
@@ -112,6 +113,30 @@ pub(super) fn connection() -> Result<Arc<RemoteWorkspace>, String> {
     }
 }
 
+/// Existing-host connection for reattach and detached controls. Unlike
+/// `connection`, this path never starts or replaces the host service.
+fn existing_connection() -> Result<Arc<RemoteWorkspace>, String> {
+    let mut slot = CONNECTION.lock().unwrap();
+    if let Some(ws) = slot.as_ref().filter(|ws| !ws.is_closed()) {
+        return Ok(ws.clone());
+    }
+    #[cfg(unix)]
+    {
+        let config = config()?;
+        let ws = terax_remote_protocol::host::find::connect_workspace_existing(
+            &config.spec,
+            vec!["/".to_string()],
+        ).map_err(|error| format!("the existing terminal host did not answer: {error}"))?;
+        let ws = Arc::new(ws);
+        *slot = Some(ws.clone());
+        Ok(ws)
+    }
+    #[cfg(not(unix))]
+    {
+        Err("the terminal host needs a Unix socket".into())
+    }
+}
+
 fn record(config: &Config, launched: terax_remote_protocol::host::start::Launched) {
     use terax_remote_protocol::host::start::Launched;
     let Some(data) = APP.get().and_then(|app| app.path().app_data_dir().ok()) else {
@@ -188,12 +213,37 @@ pub struct Status {
 /// A shell the host holds that no window is showing.
 #[derive(Clone, Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub enum DetachedActivity {
+    Running,
+    Unknown,
+}
+
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct Detached {
     pub id: u64,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub agent: Option<String>,
     pub started_ms: u64,
+    pub instance: String,
+    /// A hosted agent hook is the only evidence available here that a
+    /// foreground tool is active. Absence of a hook does not prove idleness.
+    pub activity: DetachedActivity,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachedSelection {
+    pub id: u64,
+    pub started_ms: u64,
+    pub instance: String,
+}
+
+fn protected_hosted_ids() -> HashSet<u64> {
+    APP.get()
+        .map(|app| app.state::<crate::modules::workspace_state::WorkspaceService>().protected_hosted_ids())
+        .unwrap_or_default()
 }
 
 /// Turns hosted terminals on or off. On, it starts or finds the host now.
@@ -267,24 +317,64 @@ pub fn stop_all() -> Result<usize, String> {
 
 /// Shells the host holds that no window of this app is showing.
 pub fn detached(state: &PtyState) -> Vec<Detached> {
+    let protected = protected_hosted_ids();
     let viewed: std::collections::HashSet<u64> = state
         .pty_ids()
         .into_iter()
         .filter_map(hosted_ids::wire_id)
         .collect();
-    connection()
-        .and_then(|ws| ws.host_list().map_err(|e| e.to_string()))
+    let Some(host_instance) = instance() else { return Vec::new() };
+    existing_connection()
+        .and_then(|ws| {
+            if !ws.session().has(CAP_HOST_DETACHED) {
+                return Err("terminal host does not support safe detached sessions".into());
+            }
+            ws.host_list().map_err(|e| e.to_string())
+        })
         .unwrap_or_default()
         .into_iter()
-        .filter(|shell| shell.exit.is_none() && !viewed.contains(&shell.id))
-        .map(|shell| Detached {
-            id: shell.id,
-            cwd: shell.cwd,
-            title: shell.title,
-            agent: shell.agent,
-            started_ms: shell.started_ms,
+        .filter(|shell| shell.exit.is_none() && shell.clients == 0 && !viewed.contains(&shell.id) && !protected.contains(&shell.id))
+        .map(|shell| {
+            let activity = if shell.agent.is_some() { DetachedActivity::Running } else { DetachedActivity::Unknown };
+            Detached {
+                id: shell.id,
+                cwd: shell.cwd,
+                title: shell.title,
+                agent: shell.agent,
+                started_ms: shell.started_ms,
+                instance: host_instance.clone(),
+                activity,
+            }
         })
         .collect()
+}
+
+/// Stops a detached shell only after a fresh inventory confirms that it is
+/// live, unobserved by every host client, and not attached in this process.
+pub fn stop_detached(state: &PtyState, protected: &HashSet<u64>, id: u64, started_ms: u64, expected_instance: &str) -> Result<bool, String> {
+    let ws = existing_connection()?;
+    if !ws.session().has(CAP_HOST_DETACHED) { return Err("terminal host does not support safe detached sessions".into()); }
+    let viewed: HashSet<u64> = state.pty_ids().into_iter().filter_map(hosted_ids::wire_id).collect();
+    let list = ws.host_list().map_err(|e| e.to_string())?;
+    let Some(shell) = list.iter().find(|shell| shell.id == id) else { return Ok(false) };
+    if shell.started_ms != started_ms || shell.exit.is_some() || shell.clients != 0 || viewed.contains(&id) || protected.contains(&id) {
+        return Err("terminal is no longer detached or is in use".into());
+    }
+    if instance().as_deref() != Some(expected_instance) {
+        return Err("terminal host identity changed".into());
+    }
+    ws.pty_close_detached(id, started_ms, expected_instance.to_owned()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// The detached stop path is deliberately separate from the global host stop.
+pub fn stop_all_detached(state: &PtyState, selected: Vec<DetachedSelection>) -> Result<usize, String> {
+    let protected = protected_hosted_ids();
+    let mut stopped = 0;
+    for selection in selected {
+        if stop_detached(state, &protected, selection.id, selection.started_ms, &selection.instance)? { stopped += 1; }
+    }
+    Ok(stopped)
 }
 
 /// What a new hosted shell needs from `pty_open`.
@@ -440,19 +530,65 @@ pub(crate) fn attach(
     tab_id: Option<u32>,
     blocks: bool,
 ) -> Result<(), String> {
+    attach_inner(state, app, owner, id, pane_id, tab_id, blocks, None)
+}
+
+pub(crate) fn attach_detached(
+    state: &PtyState,
+    app: &AppHandle,
+    owner: &str,
+    id: u32,
+    pane_id: Option<u32>,
+    tab_id: Option<u32>,
+    blocks: bool,
+    started_ms: u64,
+    instance: &str,
+) -> Result<(), String> {
+    let was_attached = state.session_handle(id).is_some();
+    let result = attach_inner(state, app, owner, id, pane_id, tab_id, blocks, Some((started_ms, instance)));
+    if result.is_err() && !was_attached {
+        state.discard_hosted_session(id);
+    }
+    result
+}
+
+fn attach_inner(
+    state: &PtyState,
+    app: &AppHandle,
+    owner: &str,
+    id: u32,
+    pane_id: Option<u32>,
+    tab_id: Option<u32>,
+    blocks: bool,
+    detached_identity: Option<(u64, &str)>,
+) -> Result<(), String> {
     let wire =
         hosted_ids::wire_id(id).ok_or_else(|| format!("terminal {id} is not a hosted terminal"))?;
     if state.session_handle(id).is_some() {
-        return Ok(());
+        return if detached_identity.is_some() { Err("terminal is already attached in this app".into()) } else { Ok(()) };
     }
-    let ws = connection()?;
-    let events = ws
-        .pty_attach_events(wire)
-        .map_err(|error| format!("the terminal host did not attach terminal {id}: {error}"))?;
-    let snapshot = match ws.pty_attach(wire, 0) {
+    let ws = if detached_identity.is_some() { existing_connection()? } else { connection()? };
+    if detached_identity.is_some() && !ws.session().has(CAP_HOST_DETACHED) {
+        return Err("terminal host does not support safe detached sessions".into());
+    }
+    let owner: Arc<str> = Arc::from(owner);
+    state.begin_open(id, owner.clone(), pane_id, || true)?;
+    let events = match ws.pty_attach_events(wire) {
+        Ok(events) => events,
+        Err(error) => {
+            state.cancel_open(id);
+            return Err(format!("the terminal host did not attach terminal {id}: {error}"));
+        }
+    };
+    let attached = match detached_identity {
+        Some((started_ms, instance)) => ws.pty_attach_detached(wire, started_ms, instance.to_owned(), 0),
+        None => ws.pty_attach(wire, 0),
+    };
+    let snapshot = match attached {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let _ = ws.pty_detach(wire);
+            state.cancel_open(id);
             return Err(format!("the terminal host did not replay terminal {id}: {error}"));
         }
     };
@@ -466,8 +602,6 @@ pub(crate) fn attach(
         .collect::<Vec<_>>()
         .concat();
     let _ = ws.pty_credit(wire, first.len() as u64);
-    let owner: Arc<str> = Arc::from(owner);
-    state.begin_open(id, owner.clone(), pane_id, || true)?;
     let host = session::app_host(
         id,
         app.clone(),
@@ -718,6 +852,37 @@ pub fn host_stop_all() -> Result<usize, String> {
 #[specta::specta]
 pub fn host_detached(state: tauri::State<'_, PtyState>) -> Vec<Detached> {
     detached(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_stop_detached(app: tauri::AppHandle, state: tauri::State<'_, PtyState>, id: u64, started_ms: u64, instance: String) -> Result<bool, String> {
+    let protected = app.state::<crate::modules::workspace_state::WorkspaceService>().protected_hosted_ids();
+    stop_detached(&state, &protected, id, started_ms, &instance)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_stop_all_detached(state: tauri::State<'_, PtyState>, selected: Vec<DetachedSelection>) -> Result<usize, String> {
+    stop_all_detached(&state, selected)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn host_reattach_detached(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PtyState>,
+    id: u64,
+    started_ms: u64,
+    instance: String,
+) -> Result<u32, String> {
+    let caller = webview.label();
+    if caller != "settings" && caller != "main" && crate::space_id_from_label(caller).is_none() {
+        return Err("detached terminals can only be reattached from a desktop window".into());
+    }
+    app.state::<crate::modules::workspace_state::WorkspaceService>()
+        .reattach_detached(&app, &state, caller, id, started_ms, &instance)
 }
 
 #[cfg(test)]

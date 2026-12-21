@@ -898,13 +898,13 @@ pub(crate) fn with_terminal_leaf<T>(
     label: &str,
     tab: TabId,
     leaf: u32,
-    action: impl FnOnce() -> Result<T, String>,
+    action: impl FnOnce(bool) -> Result<T, String>,
 ) -> Result<T, String> {
     app.state::<WorkspaceService>().with_session(|session| {
-        terminal_leaf(&session.model, tab, leaf)
+        let (terminal, meta) = terminal_leaf(&session.model, tab, leaf)
             .filter(|(_, meta)| meta.terminal_window() == label)
             .ok_or("workspace terminal is no longer available")?;
-        action()
+        action(terminal.private)
     })
 }
 
@@ -1859,6 +1859,7 @@ pub(crate) struct HostedLeaf {
     pub tab_id: TabId,
     pub leaf_id: u32,
     pub blocks: bool,
+    pub private: bool,
 }
 
 pub(crate) fn hosted_leaves(model: &Workspace) -> Vec<HostedLeaf> {
@@ -1877,6 +1878,7 @@ pub(crate) fn hosted_leaves(model: &Workspace) -> Vec<HostedLeaf> {
                     tab_id: tab.id,
                     leaf_id: pane.leaf_id,
                     blocks: terminal.blocks,
+                    private: terminal.private,
                 })
             }));
         }
@@ -1910,6 +1912,133 @@ fn clear_target_into(node: &mut terax_state::workspace::PaneNode, target: &Targe
 }
 
 impl WorkspaceService {
+    /// Claims a host terminal and binds it to an existing original pane when
+    /// one remains, otherwise creates a normal workspace tab targeting that
+    /// same PTY. The workspace mutation is rolled back if the exclusive host
+    /// attach fails, so no replacement shell is ever created.
+    pub(crate) fn reattach_detached(
+        &self,
+        app: &AppHandle,
+        ptys: &PtyState,
+        caller: &str,
+        wire_id: u64,
+        started_ms: u64,
+        instance: &str,
+    ) -> Result<u32, String> {
+        let app_id = crate::modules::pty::hosted_ids::app_id(wire_id)?;
+        let service = self.clone();
+        self.with_session(|session| {
+            let original = session.model.clone();
+            let existing: Vec<_> = hosted_leaves(&session.model)
+                .into_iter()
+                .filter(|leaf| leaf.target.pty_id == app_id)
+                .collect();
+            if existing.len() > 1 {
+                return Err("terminal ownership is ambiguous across workspace panes".into());
+            }
+            let (tab_id, leaf_id, blocks, target) = if let Some(leaf) = existing.into_iter().next() {
+                if leaf.private {
+                    return Err("private terminal sessions cannot be listed or reattached here".into());
+                }
+                if leaf.target.pty_instance.as_str() != instance {
+                    return Err("saved pane belongs to a different terminal host instance".into());
+                }
+                let space_window = session.model.spaces().iter()
+                    .find(|space| space.meta.id == leaf.target.pane.space_id.0)
+                    .map(|space| space.meta.terminal_window().to_owned())
+                    .ok_or("saved terminal space no longer exists")?;
+                if app.get_webview_window(&space_window).is_none() {
+                    return Err("the original terminal window is unavailable".into());
+                }
+                if caller != "settings" && caller != space_window {
+                    return Err("the original terminal belongs to a different workspace window".into());
+                }
+                let space_id = leaf.target.pane.space_id.0.clone();
+                session.model.apply_in_window(&space_window,
+                    WorkspaceCommand::SwitchSpace { space_id }, now())
+                    .map_err(|error| format!("{error:?}"))?;
+                session.model.apply_in_window(&space_window,
+                    WorkspaceCommand::FocusTab { tab_id: leaf.tab_id }, now())
+                    .map_err(|error| format!("{error:?}"))?;
+                (leaf.tab_id, leaf.leaf_id, leaf.blocks, leaf.target)
+            } else {
+                let space = if let Some(space_id) = crate::space_id_from_label(caller) {
+                    session.model.spaces().iter().find(|space| space.meta.id == space_id)
+                } else if caller == "main" {
+                    session.model.active_id()
+                        .and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id && space.meta.terminal_window() == "main"))
+                        .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main"))
+                } else {
+                    session.model.active_id().and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id))
+                }.filter(|space| app.get_webview_window(space.meta.terminal_window()).is_some())
+                    .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main" && app.get_webview_window("main").is_some()))
+                    .ok_or("no local workspace space is available to reattach this terminal")?;
+                let space_id = space.meta.id.clone();
+                let root = space.meta.root.clone();
+                let space_window = space.meta.terminal_window().to_owned();
+                if caller != "settings" && caller != space_window {
+                    return Err("the selected workspace belongs to a different window".into());
+                }
+                let tab_id = session.model.apply_in_window(&space_window, WorkspaceCommand::OpenTab {
+                    space_id: space_id.clone(),
+                    activate: true,
+                    tab: OpenTab::Terminal { cwd: root, blocks: false, private: false, shell: None },
+                }, now()).map_err(|error| format!("{error:?}"))?
+                    .ok_or("workspace did not create a terminal tab")?;
+                let mut panes = Vec::new();
+                for tab in session.model.spaces().iter().flat_map(|space| &space.tabs).filter(|tab| tab.id == tab_id) {
+                    if let TabKind::Terminal(terminal) = &tab.kind {
+                        collect_pane_projections(&space_id, tab_id, &terminal.tree, &mut panes);
+                    }
+                }
+                let pane = panes.into_iter().next().ok_or("new terminal tab has no pane")?;
+                let target = Target {
+                    pane: pane.pane,
+                    host_id: HostId(HOSTED_HOST.to_owned()),
+                    session_id: SessionId(format!("host-{app_id}")),
+                    pty_instance: terax_state::workspace::PtyInstanceId(instance.to_owned()),
+                    pty_id: app_id,
+                };
+                match write_target(&mut session.model, &target) {
+                    TargetWrite::Changed | TargetWrite::Unchanged => {}
+                    _ => return Err("new terminal pane could not claim the detached session".into()),
+                }
+                (tab_id, pane.leaf_id, false, target)
+            };
+
+            if let Err(error) = crate::modules::pty::hosted_client::attach_detached(
+                ptys, app, "main", app_id, Some(leaf_id), Some(tab_id), blocks,
+                started_ms, instance,
+            ) {
+                session.model = original;
+                return Err(error);
+            }
+            if let Err(error) = ptys.record_workspace_target(target.clone()) {
+                ptys.forget_hosted_attachment(app_id, &target);
+                session.model = original;
+                return Err(error);
+            }
+            let before = view_bytes(&original);
+            if let Err(error) = session.commit_publish(
+                &app.state::<StateStream>(),
+                std::slice::from_ref(&target.pane.space_id.0),
+                &before,
+            ) {
+                ptys.forget_hosted_attachment(app_id, &target);
+                session.model = original;
+                return Err(error);
+            }
+            service.changed(session);
+            Ok(tab_id)
+        })
+    }
+
+    pub(crate) fn protected_hosted_ids(&self) -> std::collections::HashSet<u64> {
+        self.with_session(|session| Ok(hosted_leaves(&session.model).into_iter()
+            .map(|leaf| u64::from(leaf.target.pty_id))
+            .collect())).unwrap_or_default()
+    }
+
     /// Where a saved hosted pane shows, to join its shell.
     pub(crate) fn hosted_leaf(&self, pane: &PaneKey) -> Option<HostedLeaf> {
         self.with_session(|session| Ok(hosted_leaves(&session.model)))

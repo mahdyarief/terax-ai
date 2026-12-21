@@ -483,11 +483,46 @@ impl Ptys {
         emit: Emit,
         after_seq: u64,
     ) -> Option<PtySnapshot> {
-        let pty = self.get(id)?;
+        // Serialize client registration against close/remove. Holding the
+        // inventory lock prevents an attach racing after conditional close.
+        let inventory = self.inner.lock().unwrap();
+        let pty = inventory.get(&id)?.clone();
         let log = pty.replay.lock().unwrap();
         let snapshot = pty.snapshot_locked(&log, after_seq);
         pty.clients.lock().unwrap().insert(client, emit);
+        drop(inventory);
         Some(snapshot)
+    }
+
+    /// Exclusive attach of the exact detached session. It shares the
+    /// inventory lock with conditional close and every other attach.
+    pub fn attach_detached(
+        &self,
+        id: PtyId,
+        started_ms: u64,
+        instance: &str,
+        expected_instance: &str,
+        client: ClientId,
+        emit: Emit,
+        after_seq: u64,
+    ) -> io::Result<PtySnapshot> {
+        if instance != expected_instance {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "terminal host identity changed"));
+        }
+        let inventory = self.inner.lock().unwrap();
+        let pty = inventory.get(&id).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "terminal no longer exists"))?;
+        let matches_live_session = {
+            let info = pty.info.lock().unwrap();
+            info.started_ms == started_ms && info.exit.is_none()
+        };
+        if !matches_live_session || !pty.clients.lock().unwrap().is_empty() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "terminal identity changed or terminal is already in use"));
+        }
+        let log = pty.replay.lock().unwrap();
+        let snapshot = pty.snapshot_locked(&log, after_seq);
+        pty.clients.lock().unwrap().insert(client, emit);
+        drop(inventory);
+        Ok(snapshot)
     }
 
     /// Stops sending a terminal to `client`. The shell keeps running.
@@ -537,6 +572,35 @@ impl Ptys {
             }
             pty.kill("the terminal was closed");
         }
+    }
+
+    /// Conditional detached close. The inventory lock serializes with
+    /// `attach_at`; the host instance and started timestamp make stale IDs
+    /// and host restarts fail closed.
+    pub fn close_detached(
+        &self,
+        id: PtyId,
+        started_ms: u64,
+        instance: &str,
+        expected_instance: &str,
+    ) -> io::Result<()> {
+        if instance != expected_instance {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "terminal host identity changed"));
+        }
+        let mut inventory = self.inner.lock().unwrap();
+        let pty = inventory.get(&id).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "terminal no longer exists"))?;
+        let matches_live_session = {
+            let info = pty.info.lock().unwrap();
+            info.started_ms == started_ms && info.exit.is_none()
+        };
+        if !matches_live_session || pty.clients.lock().unwrap().len() != 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "terminal identity changed or terminal is in use"));
+        }
+        inventory.remove(&id);
+        drop(inventory);
+        pty.window.end();
+        pty.kill("the detached terminal was closed");
+        Ok(())
     }
 
     /// Kills every terminal (a session that owns its terminals is over).

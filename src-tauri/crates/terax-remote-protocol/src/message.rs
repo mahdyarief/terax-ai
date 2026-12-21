@@ -254,11 +254,26 @@ pub enum Call {
         #[serde(default)]
         after_seq: u64,
     },
+    /// Atomically claims an unattached session before returning its replay.
+    PtyAttachDetached {
+        id: PtyId,
+        started_ms: u64,
+        instance: String,
+        #[serde(default)]
+        after_seq: u64,
+    },
     /// Shows this size, and makes this client the terminal's size controller.
     PtyClaimSize {
         id: PtyId,
         cols: u16,
         rows: u16,
+    },
+    /// Atomically closes only the exact host session when no client is
+    /// attached. The host instance prevents reuse across host restarts.
+    PtyCloseDetached {
+        id: PtyId,
+        started_ms: u64,
+        instance: String,
     },
 }
 
@@ -710,7 +725,9 @@ mod tests {
                 | Call::PtyOpen { .. }
                 | Call::HostList
                 | Call::PtyAttach { .. }
-                | Call::PtyClaimSize { .. } => {}
+                | Call::PtyClaimSize { .. }
+                | Call::PtyAttachDetached { .. }
+                | Call::PtyCloseDetached { .. } => {}
             }
         }
         calls

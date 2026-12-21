@@ -145,6 +145,27 @@ pub fn connect_workspace(
     Ok((workspace, launched))
 }
 
+/// Connects to an already-running host and never starts or replaces it.
+pub fn connect_workspace_existing(
+    spec: &StartSpec,
+    roots: Vec<String>,
+) -> io::Result<RemoteWorkspace> {
+    let stream = UnixStream::connect(&spec.socket)?;
+    let reader = stream.try_clone()?;
+    let options = Options {
+        program: "terax".into(),
+        version: String::new(),
+        required: vec![
+            CAP_PTY.into(),
+            CAP_HOST.into(),
+            CAP_HOST_REPLAY.into(),
+            CAP_HOST_EXIT_MEMORY.into(),
+        ],
+        ..Options::default()
+    };
+    RemoteWorkspace::connect(reader, stream, WorkspaceEnv::Local, roots, options)
+}
+
 /// Whether the error means "nothing is listening here", the two cases where
 /// starting a host is the right answer.
 fn absent(error: &io::Error) -> bool {
