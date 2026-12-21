@@ -1,0 +1,187 @@
+use serde_json::{Map, Value};
+use terax_control_protocol::public::agents;
+
+const FLAGS: &[(&str, &str)] = &[
+    ("--tab", "name"),
+    ("--request-id", "requestId"),
+    ("--brief", "brief"),
+    ("--role", "role"),
+    ("--id", "id"),
+    ("--revision", "revision"),
+    ("--message", "message"),
+];
+
+pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
+    let (op, rest) = match args {
+        [group, sub, rest @ ..] => (op(group, sub)?, rest),
+        _ => return Err("usage: missing agent command".to_string()),
+    };
+    let mut params = Map::new();
+    let mut index = 0;
+    while index < rest.len() {
+        let flag = rest[index].as_str();
+        let Some(&(_, key)) = FLAGS.iter().find(|(known, _)| *known == flag) else {
+            return Err(format!("unknown option: {flag}"));
+        };
+        if params.contains_key(key) {
+            return Err(format!("duplicate option: {flag}"));
+        }
+        let Some(value) = rest.get(index + 1) else {
+            return Err(format!("option requires a value: {flag}"));
+        };
+        index += 2;
+        if key == "revision" {
+            let revision = value
+                .parse::<u32>()
+                .map_err(|_| "invalid_params: revision must be a u32".to_string())?;
+            params.insert(key.to_string(), Value::from(revision));
+        } else {
+            params.insert(key.to_string(), Value::String(value.clone()));
+        }
+    }
+    let validated = agents::validate(op, Value::Object(params))?;
+    Ok((op.to_string(), validated))
+}
+
+fn op(group: &str, sub: &str) -> Result<&'static str, String> {
+    match (group, sub) {
+        ("agent", "list") => Ok("agent_list"),
+        ("agent", "status") => Ok("agent_status"),
+        ("agent", "spawn") => Ok("agent_spawn"),
+        ("agent", "assign") => Ok("agent_assign"),
+        ("agent", "stop") => Ok("agent_stop"),
+        ("task", "create") => Ok("task_create"),
+        ("task", "report") => Ok("task_report"),
+        ("task", "complete") => Ok("task_complete"),
+        ("skill", "list") => Ok("skill_list"),
+        ("skill", "read") => Ok("skill_read"),
+        ("role", "list") => Ok("role_list"),
+        _ => Err(format!("unknown command: {group} {sub}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn run(args: &[&str]) -> Result<(String, Value), String> {
+        parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn maps_commands_and_flags() {
+        let cases: &[(&[&str], &str, Value)] = &[
+            (&["agent", "list"], "agent_list", json!({})),
+            (
+                &["agent", "status", "--tab", "work"],
+                "agent_status",
+                json!({"name": "work"}),
+            ),
+            (
+                &[
+                    "agent",
+                    "spawn",
+                    "--tab",
+                    "w",
+                    "--role",
+                    "r",
+                    "--brief",
+                    "b",
+                    "--request-id",
+                    "q",
+                ],
+                "agent_spawn",
+                json!({"name": "w", "role": "r", "brief": "b", "requestId": "q"}),
+            ),
+            (
+                &[
+                    "agent",
+                    "assign",
+                    "--tab",
+                    "w",
+                    "--brief",
+                    "b",
+                    "--request-id",
+                    "q",
+                ],
+                "agent_assign",
+                json!({"name": "w", "brief": "b","requestId":"q"}),
+            ),
+            (
+                &["agent", "stop", "--tab", "w", "--request-id", "q"],
+                "agent_stop",
+                json!({"name": "w", "requestId": "q"}),
+            ),
+            (
+                &[
+                    "task",
+                    "create",
+                    "--tab",
+                    "w",
+                    "--brief",
+                    "b",
+                    "--request-id",
+                    "q",
+                ],
+                "task_create",
+                json!({"name": "w", "brief": "b", "requestId": "q"}),
+            ),
+            (
+                &["task", "report", "--message", "ok"],
+                "task_report",
+                json!({"message": "ok"}),
+            ),
+            (
+                &["task", "complete", "--tab", "w", "--revision", "3"],
+                "task_complete",
+                json!({"name": "w", "revision": 3}),
+            ),
+            (&["skill", "list"], "skill_list", json!({})),
+            (
+                &["skill", "read", "--id", "s"],
+                "skill_read",
+                json!({"id": "s"}),
+            ),
+            (&["role", "list"], "role_list", json!({})),
+        ];
+        for (args, op, params) in cases {
+            assert_eq!(
+                run(args).unwrap(),
+                (op.to_string(), params.clone()),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bad_input_and_duplicates() {
+        let invalid: &[&[&str]] = &[
+            &[],
+            &["agent"],
+            &["agent", "bogus"],
+            &["ship", "list"],
+            &["agent", "list", "--tab", "w"],
+            &["agent", "list", "extra"],
+            &["agent", "status", "--tab", "w", "--tab", "x"],
+            &["agent", "status", "--tab"],
+            &["agent", "status", "--name", "w"],
+            &["agent", "status", "--tab", "w", "--brief", "b"],
+            &["agent", "status"],
+            &["agent", "spawn", "--tab", "w", "--brief", "b"],
+            &[
+                "agent", "spawn", "--tab", "w", "--role", "r", "--brief", "b",
+            ],
+            &["task", "report", "--message", "x", "--message", "y"],
+            &["task", "complete", "--tab", "w"],
+            &["task", "complete", "--tab", "w", "--revision", "-1"],
+            &["task", "complete", "--tab", "w", "--revision", "nope"],
+            &["task", "complete", "--tab", "w", "--revision", "4294967296"],
+            &["skill", "read", "--id", "   "],
+            &["task", "report", "--message", "bad\rline"],
+        ];
+        for args in invalid {
+            assert!(run(args).is_err(), "{args:?}");
+        }
+    }
+}

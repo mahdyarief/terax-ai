@@ -2,7 +2,8 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 
 use serde_json::{json, Value};
-use terax_control_protocol::public::{validate, OPS};
+mod agents;
+use terax_control_protocol::public::{agents::AGENT_OPS, validate, OPS};
 use terax_sdk::{Client, Error};
 
 const MAX_LINE: usize = 65536;
@@ -216,6 +217,12 @@ fn request<B: Backend>(
                         "inputSchema": schema(op),
                     })
                 })
+                .chain(
+                    AGENT_OPS
+                        .iter()
+                        .filter(|op| ops.iter().any(|v| v == **op))
+                        .filter_map(|op| agents::tool(op)),
+                )
                 .collect();
             Ok(json!({ "tools": tools }))
         }
@@ -244,7 +251,7 @@ fn tools_call<B: Backend>(server: &mut Server<B>, params: Value) -> Result<Value
             ))
         }
     };
-    if !OPS.contains(&name) {
+    if !OPS.contains(&name) && !AGENT_OPS.contains(&name) {
         return Err((-32602, format!("unsupported: {name}")));
     }
     let ops = server
