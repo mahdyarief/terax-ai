@@ -1,6 +1,6 @@
 //! Trusted-PATH CLI inventory for Claude Code and Codex.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ const REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
 
 struct Cached {
     at: Instant,
+    auth_probed: bool,
     value: Vec<Value>,
 }
 
@@ -42,11 +43,15 @@ fn cached_refresh(
     compute: impl FnOnce() -> Vec<Value>,
 ) -> Option<Vec<Value>> {
     let mut guard = slot.lock().ok()?;
-    let within_cooldown = orca_within(&guard, now);
-    if guard.is_none() || (refresh && !within_cooldown) {
+    let reuse = match guard.as_ref() {
+        Some(cached) => !refresh || (cached.auth_probed && within_cooldown(cached, now)),
+        None => false,
+    };
+    if !reuse {
         let value = compute();
         *guard = Some(Cached {
             at: now,
+            auth_probed: refresh,
             value: value.clone(),
         });
         return Some(value);
@@ -54,8 +59,8 @@ fn cached_refresh(
     guard.as_ref().map(|cached| cached.value.clone())
 }
 
-fn orca_within(slot: &Option<Cached>, now: Instant) -> bool {
-    matches!(slot, Some(cached) if now.saturating_duration_since(cached.at) < REFRESH_COOLDOWN)
+fn within_cooldown(cached: &Cached, now: Instant) -> bool {
+    now.saturating_duration_since(cached.at) < REFRESH_COOLDOWN
 }
 
 fn fallback() -> Vec<Value> {
@@ -115,26 +120,104 @@ fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Absolute PATH entries only; never relative paths, the current directory or
-/// anything inside it (project-local tools), and never a directory that does
-/// not exist.
+/// Known system bin locations and canonical per-user install bin locations.
+fn approved_bin_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = home {
+        dirs.extend([
+            home.join(".local").join("bin"),
+            home.join(".cargo").join("bin"),
+            home.join(".npm-global").join("bin"),
+        ]);
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    dirs.iter()
+        .filter_map(|path| canonical_dir(path))
+        .filter(|path| !is_world_writable(path))
+        .collect()
+}
+
+/// Install roots a symlink target may resolve into.
+fn approved_roots(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut seeds: Vec<PathBuf> = [
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/usr/lib",
+        "/usr/local",
+        "/opt/homebrew",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = home {
+        seeds.extend([
+            home.join(".local"),
+            home.join(".cargo"),
+            home.join(".npm-global"),
+        ]);
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        seeds.push(PathBuf::from(appdata).join("npm"));
+    }
+    seeds.iter().filter_map(|path| canonical_dir(path)).collect()
+}
+
+fn canonical_dir(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok().filter(|path| path.is_dir())
+}
+
+fn is_world_writable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|meta| meta.permissions().mode() & 0o002 != 0)
+            .unwrap_or(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Absolute PATH entry only when it resolves to an approved bin directory,
+/// outside the current directory tree and not world-writable.
 fn trusted_paths(env_path: Option<OsString>, cwd: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let approved = approved_bin_dirs(home);
     let cwd = cwd.map(canonical);
     let mut push = |candidate: PathBuf| {
         if !candidate.is_absolute() {
             return;
         }
-        let resolved = match fs::canonicalize(&candidate) {
-            Ok(path) if path.is_dir() => path,
-            _ => return,
+        let Some(resolved) = canonical_dir(&candidate) else {
+            return;
         };
+        if !approved.iter().any(|dir| dir == &resolved) || is_world_writable(&resolved) {
+            return;
+        }
         if let Some(cwd) = cwd.as_deref() {
             if resolved.starts_with(cwd) {
                 return;
             }
         }
-        if !dirs.iter().any(|existing| existing == &resolved) {
+        if !dirs.contains(&resolved) {
             dirs.push(resolved);
         }
     };
@@ -143,8 +226,8 @@ fn trusted_paths(env_path: Option<OsString>, cwd: Option<&Path>, home: Option<&P
             push(entry);
         }
     }
-    if let Some(home) = home {
-        push(home.join(".local").join("bin"));
+    for path in &approved {
+        push(path.clone());
     }
     dirs
 }
@@ -161,21 +244,27 @@ fn candidate_names(name: &str) -> Vec<String> {
 }
 
 fn find_tool(name: &str, dirs: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
+    let approved = approved_bin_dirs(home);
+    let roots = approved_roots(home);
     for dir in dirs {
+        let Some(dir) = canonical_dir(dir) else {
+            continue;
+        };
+        if !approved.iter().any(|allowed| allowed == &dir) || is_world_writable(&dir) {
+            continue;
+        }
         for file_name in candidate_names(name) {
             let candidate = dir.join(&file_name);
             if !is_executable_file(&candidate) {
                 continue;
             }
-            // Symlinks are allowed only when their target is a known trusted
-            // installation location (the directory itself or a package/version dir).
             let Some(resolved) = fs::canonicalize(&candidate).ok() else {
                 continue;
             };
             if !is_executable_file(&resolved) {
                 continue;
             }
-            if symlink_target_trusted(dir, &resolved, home) {
+            if symlink_target_trusted(&resolved, &roots) {
                 return Some(resolved);
             }
         }
@@ -183,37 +272,8 @@ fn find_tool(name: &str, dirs: &[PathBuf], home: Option<&Path>) -> Option<PathBu
     None
 }
 
-fn symlink_target_trusted(dir: &Path, resolved: &Path, home: Option<&Path>) -> bool {
-    let dir = canonical(dir);
-    if resolved.starts_with(&dir) {
-        return true;
-    }
-    // ~/.local/bin/claude -> ~/.local/share/claude/versions/<version>
-    if let Some(home) = home {
-        let home = canonical(home);
-        if dir == home.join(".local").join("bin")
-            && resolved.starts_with(canonical(&home.join(".local").join("share").join("claude")))
-        {
-            return true;
-        }
-    }
-    // <...>/node_modules/.bin/claude -> <...>/node_modules/<pkg>/...
-    if dir.ends_with(Path::new("node_modules").join(".bin")) {
-        if let Some(parent) = dir.parent() {
-            if resolved.starts_with(parent) {
-                return true;
-            }
-        }
-    }
-    // <prefix>/bin/claude -> <prefix>/lib/node_modules/<pkg>/...
-    if dir.file_name() == Some(OsStr::new("bin")) {
-        if let Some(prefix) = dir.parent() {
-            if resolved.starts_with(canonical(&prefix.join("lib").join("node_modules"))) {
-                return true;
-            }
-        }
-    }
-    false
+fn symlink_target_trusted(resolved: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| resolved.starts_with(root))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -257,35 +317,59 @@ fn cli_command(path: &Path, dirs: &[PathBuf]) -> Option<Command> {
     Some(cmd)
 }
 
+fn read_bounded(mut pipe: impl Read, max_bytes: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 512];
+    while buf.len() < max_bytes {
+        let room = (max_bytes - buf.len()).min(chunk.len());
+        match pipe.read(&mut chunk[..room]) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => buf.extend_from_slice(&chunk[..read]),
+        }
+    }
+    buf
+}
+
+/// Bounded stdout/stderr capture with a wait timeout and process-group kill,
+/// so a descendant holding a pipe cannot pin a drain thread or read forever.
 fn run_bounded(
     path: &Path,
     dirs: &[PathBuf],
     args: &[&str],
     timeout: Duration,
     max_bytes: usize,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let mut cmd = cli_command(path, dirs)?;
-    cmd.args(args);
+    cmd.args(args).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let pid = child.id();
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 512];
-        loop {
-            match stdout.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(read) => {
-                    if buf.len() < max_bytes {
-                        let take = (max_bytes - buf.len()).min(read);
-                        buf.extend_from_slice(&chunk[..take]);
-                    }
-                    // Keep draining so the child can never block on a full pipe.
-                }
-            }
-        }
-        let _ = sender.send(buf);
-    });
+    let mut readers = 0usize;
+    for (is_stderr, pipe) in [
+        (
+            false,
+            child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        ),
+        (
+            true,
+            child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        ),
+    ] {
+        let Some(pipe) = pipe else {
+            continue;
+        };
+        readers += 1;
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send((is_stderr, read_bounded(pipe, max_bytes)));
+        });
+    }
+    drop(sender);
     let deadline = Instant::now() + timeout;
     let mut finished = false;
     loop {
@@ -294,24 +378,39 @@ fn run_bounded(
                 finished = true;
                 break;
             }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => break,
         }
     }
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
     if !finished {
         let _ = child.kill();
-        let _ = child.wait();
     }
-    let bytes = receiver.recv_timeout(Duration::from_millis(200)).ok()?;
+    let _ = child.wait();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for _ in 0..readers {
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            Ok((true, bytes)) => stderr = bytes,
+            Ok((false, bytes)) => stdout = bytes,
+            Err(_) => break,
+        }
+    }
     if !finished {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some((
+        String::from_utf8_lossy(&stdout).into_owned(),
+        String::from_utf8_lossy(&stderr).into_owned(),
+    ))
 }
 
 fn probe_version(path: &Path, dirs: &[PathBuf]) -> Option<String> {
-    let text = run_bounded(path, dirs, &["--version"], VERSION_TIMEOUT, MAX_VERSION_BYTES)?;
-    parse_version(&text)
+    let (stdout, stderr) = run_bounded(path, dirs, &["--version"], VERSION_TIMEOUT, MAX_VERSION_BYTES)?;
+    parse_version(&stdout).or_else(|| parse_version(&stderr))
 }
 
 fn probe_auth_status(provider: &str, path: &Path, dirs: &[PathBuf]) -> &'static str {
@@ -323,7 +422,7 @@ fn probe_auth_status(provider: &str, path: &Path, dirs: &[PathBuf]) -> &'static 
             AUTH_TIMEOUT,
             MAX_AUTH_BYTES,
         ) {
-            Some(text) => parse_claude_auth(&text),
+            Some((stdout, _)) => parse_claude_auth(&stdout),
             None => "Unknown",
         },
         "codex" => match run_bounded(
@@ -333,7 +432,14 @@ fn probe_auth_status(provider: &str, path: &Path, dirs: &[PathBuf]) -> &'static 
             AUTH_TIMEOUT,
             MAX_AUTH_BYTES,
         ) {
-            Some(text) => parse_codex_auth(&text),
+            Some((stdout, stderr)) => {
+                let auth = parse_codex_auth(&stdout);
+                if auth == "Unknown" {
+                    parse_codex_auth(&stderr)
+                } else {
+                    auth
+                }
+            }
             None => "Unknown",
         },
         _ => "Unknown",
@@ -454,21 +560,29 @@ mod tests {
     #[test]
     fn find_tool_resolves_trusted_executable_only() {
         let dir = temp_dir("find");
-        let bin = dir.join("bin");
+        let home = dir.join("home");
+        let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
         let tool = bin.join("claude");
         write_script(&tool, "echo 1.0.0");
         let dirs = vec![canonical(&bin)];
-        let found = find_tool("claude", &dirs, None);
+        let found = find_tool("claude", &dirs, Some(&home));
         assert_eq!(found.unwrap(), canonical(&tool));
-        assert!(find_tool("codex", &dirs, None).is_none());
+        assert!(find_tool("codex", &dirs, Some(&home)).is_none());
+        // Arbitrary directory outside approved install locations is rejected.
+        let arbitrary = dir.join("bin");
+        fs::create_dir_all(&arbitrary).unwrap();
+        let bogus = arbitrary.join("claude");
+        write_script(&bogus, "echo 1.0.0");
+        assert!(find_tool("claude", &[canonical(&arbitrary)], Some(&home)).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn untrusted_symlink_is_ignored() {
         let dir = temp_dir("symlink");
-        let bin = dir.join("bin");
+        let home = dir.join("home");
+        let bin = home.join(".local").join("bin");
         let outside = dir.join("outside");
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&outside).unwrap();
@@ -477,7 +591,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&real, bin.join("codex")).unwrap();
-            assert!(find_tool("codex", &[canonical(&bin)], None).is_none());
+            assert!(find_tool("codex", &[canonical(&bin)], Some(&home)).is_none());
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -499,7 +613,7 @@ mod tests {
         assert_eq!(found, canonical(&binary));
 
         // npm global bin: <prefix>/bin/claude -> <prefix>/lib/node_modules/@anthropic-ai/claude-code/cli.js
-        let prefix = dir.join("prefix");
+        let prefix = home.join(".npm-global");
         let prefix_bin = prefix.join("bin");
         let pkg = prefix.join("lib").join("node_modules").join("@anthropic-ai").join("claude-code");
         fs::create_dir_all(&prefix_bin).unwrap();
@@ -507,9 +621,9 @@ mod tests {
         let cli = pkg.join("cli.js");
         write_script(&cli, "echo 2.1.4");
         std::os::unix::fs::symlink(&cli, prefix_bin.join("claude")).unwrap();
-        assert_eq!(find_tool("claude", &[canonical(&prefix_bin)], None).unwrap(), canonical(&cli));
+        assert_eq!(find_tool("claude", &[canonical(&prefix_bin)], Some(&home)).unwrap(), canonical(&cli));
 
-        // project node_modules/.bin: <root>/node_modules/.bin/claude -> <root>/node_modules/<pkg>/cli.js
+        // project node_modules/.bin is never an approved install location.
         let npm_bin = dir.join("node_modules").join(".bin");
         let npm_pkg = dir.join("node_modules").join("claude-code");
         fs::create_dir_all(&npm_bin).unwrap();
@@ -517,7 +631,24 @@ mod tests {
         let npm_cli = npm_pkg.join("cli.js");
         write_script(&npm_cli, "echo 2.1.5");
         std::os::unix::fs::symlink(&npm_cli, npm_bin.join("claude")).unwrap();
-        assert_eq!(find_tool("claude", &[canonical(&npm_bin)], None).unwrap(), canonical(&npm_cli));
+        assert!(find_tool("claude", &[canonical(&npm_bin)], Some(&home)).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_writable_approved_dir_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("world");
+        let home = dir.join("home");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("claude");
+        write_script(&tool, "echo 1.0.0");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o777)).unwrap();
+        let dirs = trusted_paths(None, None, Some(&home));
+        assert!(!dirs.contains(&canonical(&bin)));
+        assert!(find_tool("claude", &[canonical(&bin)], Some(&home)).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -550,7 +681,8 @@ mod tests {
     #[test]
     fn probes_fake_cli_without_touching_real_accounts() {
         let dir = temp_dir("fake-cli");
-        let bin = dir.join("bin");
+        let home = dir.join("home");
+        let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
         let claude = bin.join("claude");
         write_script(
@@ -563,10 +695,10 @@ mod tests {
             "if [ \"$1\" = \"login\" ]; then echo 'Not logged in'; else echo 'codex-cli 0.5.0'; fi",
         );
         let dirs = vec![canonical(&bin)];
-        let claude_path = find_tool("claude", &dirs, None).unwrap();
+        let claude_path = find_tool("claude", &dirs, Some(&home)).unwrap();
         assert_eq!(probe_version(&claude_path, &dirs), Some("2.1.3".to_string()));
         assert_eq!(probe_auth_status("claude", &claude_path, &dirs), "Authenticated");
-        let codex_path = find_tool("codex", &dirs, None).unwrap();
+        let codex_path = find_tool("codex", &dirs, Some(&home)).unwrap();
         assert_eq!(probe_version(&codex_path, &dirs), Some("0.5.0".to_string()));
         assert_eq!(probe_auth_status("codex", &codex_path, &dirs), "NotAuthenticated");
 
@@ -578,6 +710,41 @@ mod tests {
         let noisy_dirs = vec![canonical(&bin)];
         // Output past the byte cap is truncated and yields no version.
         assert_eq!(probe_version(&noisy, &noisy_dirs), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_login_status_reads_stderr() {
+        let dir = temp_dir("codex-stderr");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let codex = bin.join("codex");
+        write_script(&codex, "echo 'Logged in using ChatGPT' >&2");
+        let dirs = vec![canonical(&bin)];
+        assert_eq!(probe_auth_status("codex", &codex, &dirs), "Authenticated");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_descendant_holding_stdout_does_not_hang() {
+        let dir = temp_dir("descendant");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("claude");
+        // Parent exits immediately while a background child keeps stdout open.
+        write_script(&tool, "(/bin/sleep 30) & echo 1.0.0; exit 0");
+        let dirs = vec![canonical(&bin)];
+        let started = Instant::now();
+        let _ = run_bounded(
+            &tool,
+            &dirs,
+            &["--version"],
+            Duration::from_millis(300),
+            MAX_VERSION_BYTES,
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -607,10 +774,33 @@ mod tests {
             vec![client("claude", None, Some(false), None)]
         };
         let t0 = Instant::now();
-        assert!(cached_refresh(&slot, false, t0, compute).is_some());
+        assert!(cached_refresh(&slot, true, t0, compute).is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(cached_refresh(&slot, true, t0 + Duration::from_secs(1), compute).is_some());
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(cached_refresh(&slot, true, t0 + REFRESH_COOLDOWN + Duration::from_secs(1), compute).is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn immediate_refresh_after_passive_read_checks_auth_once() {
+        let slot: Mutex<Option<Cached>> = Mutex::new(None);
+        let calls = AtomicU64::new(0);
+        let compute = || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            vec![client("claude", Some("1.0".to_string()), Some(true), None)]
+        };
+        let t0 = Instant::now();
+        // Passive read caches the inventory without probing auth.
+        assert!(cached_refresh(&slot, false, t0, compute).is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!slot.lock().unwrap().as_ref().unwrap().auth_probed);
+        // First explicit refresh inside the cooldown must still probe auth once.
+        assert!(cached_refresh(&slot, true, t0 + Duration::from_millis(50), compute).is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(slot.lock().unwrap().as_ref().unwrap().auth_probed);
+        // Subsequent explicit refreshes within the cooldown reuse the cache.
+        assert!(cached_refresh(&slot, true, t0 + Duration::from_millis(100), compute).is_some());
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
