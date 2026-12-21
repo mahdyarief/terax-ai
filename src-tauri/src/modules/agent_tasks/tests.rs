@@ -718,7 +718,11 @@ fn consumed_partial_batch_expires_reserved_members_on_deadline() {
     let batch = reserve_approved(
         &mut registry,
         &view_a,
-        request("partial-1", NOW + 100, &[("one", "claude"), ("two", "codex")]),
+        request(
+            "partial-1",
+            NOW + 100,
+            &[("one", "claude"), ("two", "codex")],
+        ),
     );
     let start_one = start_member(&mut registry, &view_a, &batch, 0);
     spawn_started(&mut registry, &view_a, &start_one, "pane-one");
@@ -735,7 +739,9 @@ fn consumed_partial_batch_expires_reserved_members_on_deadline() {
     );
     assert_eq!(registry.active_slots(&scope_a.key()), 1);
     assert_eq!(
-        registry.begin_member(&late, &batch.batch_id, &batch.members[1].member_id, |_| true),
+        registry.begin_member(&late, &batch.batch_id, &batch.members[1].member_id, |_| {
+            true
+        }),
         Err(RegistryError::ApprovalExpired)
     );
 
@@ -750,7 +756,12 @@ fn consumed_partial_batch_expires_reserved_members_on_deadline() {
         MemberStatus::Cancelled
     );
     assert_eq!(
-        registry.begin_member(&late, &abandon.batch_id, &abandon.members[0].member_id, |_| true),
+        registry.begin_member(
+            &late,
+            &abandon.batch_id,
+            &abandon.members[0].member_id,
+            |_| true
+        ),
         Err(RegistryError::Cancelled)
     );
 }

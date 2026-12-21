@@ -27,6 +27,7 @@ pub enum Permission {
     Approve,
     Takeover,
     Stop,
+    #[cfg(test)]
     ReportOwn,
 }
 
@@ -37,6 +38,7 @@ impl Permission {
             Self::Approve => 2,
             Self::Takeover => 4,
             Self::Stop => 8,
+            #[cfg(test)]
             Self::ReportOwn => 16,
         }
     }
@@ -103,12 +105,14 @@ pub enum RegistryError {
     MissingPermission,
     SessionMismatch,
     CrossScope,
+    #[cfg(test)]
     HumanControl,
     ApprovalRequired,
     ApprovalDenied,
     ApprovalExpired,
     ApprovalNotFound,
     ApprovalNotPending,
+    #[cfg(test)]
     ApprovalConsumed,
     BatchNotFound,
     WorkerNotFound,
@@ -131,19 +135,21 @@ impl RegistryError {
             | Self::MissingPermission
             | Self::SessionMismatch
             | Self::CrossScope
-            | Self::HumanControl
             | Self::ApprovalRequired => "forbidden",
+            #[cfg(test)]
+            Self::HumanControl => "forbidden",
             Self::ApprovalDenied => "approval_denied",
             Self::ApprovalExpired => "approval_expired",
             Self::ApprovalNotFound | Self::BatchNotFound | Self::WorkerNotFound => "not_found",
             Self::ApprovalNotPending
-            | Self::ApprovalConsumed
             | Self::AmbiguousTab
             | Self::IdempotencyConflict
             | Self::SlotLimit
             | Self::MemberNotStarting
             | Self::MemberNotReserved
             | Self::Capacity => "conflict",
+            #[cfg(test)]
+            Self::ApprovalConsumed => "conflict",
             Self::IdempotencyUnknown => "timeout",
             Self::StaleContext => "stale_context",
             Self::Cancelled => "cancelled",
@@ -159,12 +165,14 @@ impl RegistryError {
             Self::MissingPermission => "missing_permission",
             Self::SessionMismatch => "session_mismatch",
             Self::CrossScope => "cross_scope",
+            #[cfg(test)]
             Self::HumanControl => "human_control",
             Self::ApprovalRequired => "approval_required",
             Self::ApprovalDenied => "denied",
             Self::ApprovalExpired => "expired",
             Self::ApprovalNotFound => "approval_not_found",
             Self::ApprovalNotPending => "approval_resolved",
+            #[cfg(test)]
             Self::ApprovalConsumed => "approval_consumed",
             Self::BatchNotFound => "batch_not_found",
             Self::WorkerNotFound => "worker_not_found",
@@ -271,6 +279,7 @@ pub struct SpawnBinding {
 pub enum SpawnOutcome {
     Started(SpawnBinding),
     Failed,
+    #[cfg(test)]
     Unknown,
 }
 
@@ -301,12 +310,14 @@ pub struct ApprovalOutcome {
     pub status: ApprovalStatus,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalTicket {
     pub approval_id: String,
     pub deadline_ms: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalCheck {
     pub approval_id: String,
@@ -315,6 +326,7 @@ pub struct ApprovalCheck {
     pub activation_epoch: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowupDispatch {
     pub approval_id: String,
@@ -386,6 +398,7 @@ impl Batch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ApprovalTarget {
     Batch(String),
+    #[cfg(test)]
     Run(String),
 }
 
@@ -395,25 +408,25 @@ struct Approval {
     session_id: String,
     deadline_ms: u64,
     activation_epoch: u64,
+    #[cfg(test)]
     fingerprint: String,
     target: ApprovalTarget,
     state: ApprovalStatus,
+    #[cfg(test)]
     seq: u64,
 }
 
 #[derive(Debug, Clone)]
 struct WorkerRun {
-    run_id: String,
+    #[cfg(test)]
     task_id: String,
     scope: ScopeKey,
     tab_name: String,
-    provider: String,
+    #[cfg(test)]
     attempt_id: String,
+    #[cfg(test)]
     pane_id: String,
     pty_instance_id: String,
-    pty_generation: u64,
-    boot_id: Option<String>,
-    provider_session_id: Option<String>,
     worker_revision: u64,
     control: Control,
     process_running: bool,
@@ -427,6 +440,7 @@ struct IdempotencyRecord {
     batch_id: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct FollowupRecord {
     fingerprint: String,
@@ -441,6 +455,7 @@ pub struct Registry {
     approvals: BTreeMap<String, Approval>,
     runs: BTreeMap<String, WorkerRun>,
     idempotency: BTreeMap<(ScopeKey, String), IdempotencyRecord>,
+    #[cfg(test)]
     followup_idempotency: BTreeMap<(ScopeKey, String), FollowupRecord>,
     next_seq: u64,
 }
@@ -494,10 +509,12 @@ fn consider_prune(best: &mut Option<(u64, PruneKind)>, candidate: (u64, PruneKin
 enum PruneKind {
     Run(String),
     Batch(String),
+    #[cfg(test)]
     RunApproval(String),
 }
 
 impl Registry {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -597,8 +614,10 @@ impl Registry {
                     ApprovalStatus::Cancelled
                 };
             }
-            if let ApprovalTarget::Batch(batch_id) = &target {
-                self.cancel_reserved_members(batch_id);
+            match &target {
+                ApprovalTarget::Batch(batch_id) => self.cancel_reserved_members(batch_id),
+                #[cfg(test)]
+                ApprovalTarget::Run { .. } => {}
             }
         }
 
@@ -689,6 +708,7 @@ impl Registry {
             .any(|run| &run.scope == scope && run.slot_held && run.tab_name == tab_name)
     }
 
+    #[cfg(test)]
     fn run_has_open_followup(&self, run_id: &str) -> bool {
         self.approvals.values().any(|approval| {
             matches!(&approval.target, ApprovalTarget::Run(id) if id == run_id)
@@ -717,6 +737,7 @@ impl Registry {
         Ok(())
     }
 
+    #[cfg(test)]
     fn ensure_followup_capacity(&mut self) -> Result<(), RegistryError> {
         while self.followup_idempotency.len() >= MAX_IDEMPOTENCY_RECORDS {
             let candidate = self
@@ -746,7 +767,11 @@ impl Registry {
     fn prune_one_terminal(&mut self) -> bool {
         let mut best: Option<(u64, PruneKind)> = None;
         for (id, run) in &self.runs {
-            if run.slot_held || self.run_has_open_followup(id) {
+            if run.slot_held {
+                continue;
+            }
+            #[cfg(test)]
+            if self.run_has_open_followup(id) {
                 continue;
             }
             consider_prune(&mut best, (run.seq, PruneKind::Run(id.clone())));
@@ -775,6 +800,7 @@ impl Registry {
                 consider_prune(&mut best, (batch.seq, PruneKind::Batch(id.clone())));
             }
         }
+        #[cfg(test)]
         for (id, approval) in &self.approvals {
             if !matches!(
                 approval.state,
@@ -806,6 +832,7 @@ impl Registry {
                     self.idempotency.retain(|_, record| record.batch_id != id);
                 }
             }
+            #[cfg(test)]
             PruneKind::RunApproval(id) => {
                 self.approvals.remove(&id);
                 self.followup_idempotency
@@ -925,9 +952,11 @@ impl Registry {
             session_id: view.scope.session_id.clone(),
             deadline_ms: request.deadline_ms,
             activation_epoch: view.activation_epoch,
+            #[cfg(test)]
             fingerprint: request.fingerprint.clone(),
             target: ApprovalTarget::Batch(batch_id.clone()),
             state: ApprovalStatus::Pending,
+            #[cfg(test)]
             seq: approval_seq,
         };
         self.batches.insert(batch_id.clone(), batch);
@@ -980,8 +1009,10 @@ impl Registry {
             if let Some(approval) = self.approvals.get_mut(approval_id) {
                 approval.state = ApprovalStatus::Expired;
             }
-            if let ApprovalTarget::Batch(batch_id) = &target {
-                self.cancel_reserved_members(batch_id);
+            match &target {
+                ApprovalTarget::Batch(batch_id) => self.cancel_reserved_members(batch_id),
+                #[cfg(test)]
+                ApprovalTarget::Run { .. } => {}
             }
             return Err(RegistryError::ApprovalExpired);
         }
@@ -1002,8 +1033,10 @@ impl Registry {
             approval.state = next;
         }
         if decision == ApprovalDecision::Deny {
-            if let ApprovalTarget::Batch(batch_id) = &target {
-                self.cancel_reserved_members(batch_id);
+            match &target {
+                ApprovalTarget::Batch(batch_id) => self.cancel_reserved_members(batch_id),
+                #[cfg(test)]
+                ApprovalTarget::Run { .. } => {}
             }
         }
         Ok(ApprovalOutcome {
@@ -1149,6 +1182,7 @@ impl Registry {
 
     /// Reconciles a member whose earlier spawn result was `Unknown` against
     /// the host PTY identity. Only `Unknown` members can be reconciled.
+    #[cfg(test)]
     pub fn reconcile_spawn(
         &mut self,
         view: &HostView<'_>,
@@ -1185,7 +1219,7 @@ impl Registry {
         member_id: &str,
         outcome: SpawnOutcome,
     ) -> Result<SpawnRecord, RegistryError> {
-        let (scope, run_id, attempt_id, task_id, tab_name, provider) = {
+        let (scope, run_id, attempt_id, task_id, tab_name) = {
             let batch = self
                 .batches
                 .get(batch_id)
@@ -1204,9 +1238,10 @@ impl Registry {
                 member.attempt_id.clone(),
                 member.task_id.clone(),
                 member.tab_name.clone(),
-                member.provider.clone(),
             )
         };
+        #[cfg(not(test))]
+        let _ = &task_id;
         match outcome {
             SpawnOutcome::Started(binding) => {
                 validate_text(&binding.pane_id, MAX_ID_BYTES)?;
@@ -1225,17 +1260,15 @@ impl Registry {
                 self.runs.insert(
                     run_id.clone(),
                     WorkerRun {
-                        run_id: run_id.clone(),
+                        #[cfg(test)]
                         task_id,
                         scope,
                         tab_name,
-                        provider,
+                        #[cfg(test)]
                         attempt_id: attempt_id.clone(),
+                        #[cfg(test)]
                         pane_id: binding.pane_id,
                         pty_instance_id: binding.pty_instance_id,
-                        pty_generation: binding.pty_generation,
-                        boot_id: binding.boot_id,
-                        provider_session_id: binding.provider_session_id,
                         worker_revision: 1,
                         control: Control::Agent,
                         process_running: true,
@@ -1262,6 +1295,7 @@ impl Registry {
                     status: MemberStatus::Failed,
                 })
             }
+            #[cfg(test)]
             SpawnOutcome::Unknown => {
                 self.set_member_state(batch_id, member_id, MemberStatus::Unknown);
                 Ok(SpawnRecord {
@@ -1322,24 +1356,27 @@ impl Registry {
                 return Err(RegistryError::StaleContext);
             }
         }
-        let open_approvals: Vec<String> = self
-            .approvals
-            .iter()
-            .filter(|(_, approval)| approval.scope == key)
-            .filter(|(_, approval)| {
-                matches!(&approval.target, ApprovalTarget::Run(run) if run == run_id)
-            })
-            .filter(|(_, approval)| {
-                matches!(
-                    approval.state,
-                    ApprovalStatus::Pending | ApprovalStatus::Allowed
-                )
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for approval_id in open_approvals {
-            if let Some(approval) = self.approvals.get_mut(&approval_id) {
-                approval.state = ApprovalStatus::Cancelled;
+        #[cfg(test)]
+        {
+            let open_approvals: Vec<String> = self
+                .approvals
+                .iter()
+                .filter(|(_, approval)| approval.scope == key)
+                .filter(|(_, approval)| {
+                    matches!(&approval.target, ApprovalTarget::Run(run) if run == run_id)
+                })
+                .filter(|(_, approval)| {
+                    matches!(
+                        approval.state,
+                        ApprovalStatus::Pending | ApprovalStatus::Allowed
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for approval_id in open_approvals {
+                if let Some(approval) = self.approvals.get_mut(&approval_id) {
+                    approval.state = ApprovalStatus::Cancelled;
+                }
             }
         }
         let run = self
@@ -1360,6 +1397,7 @@ impl Registry {
 
     /// Requests a one-time approval for a follow-up assignment to an existing
     /// agent-controlled run. Only host-computed fingerprints and ids are kept.
+    #[cfg(test)]
     pub fn request_followup(
         &mut self,
         view: &HostView<'_>,
@@ -1450,6 +1488,7 @@ impl Registry {
 
     /// Consumes an allowed follow-up approval exactly once after re-checking
     /// the host callback and the current run revision and control state.
+    #[cfg(test)]
     pub fn begin_followup(
         &mut self,
         view: &HostView<'_>,
