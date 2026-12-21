@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -236,15 +236,16 @@ fn owns_peer(stream: &UnixStream) -> bool {
 /// One connection: requests until it ends, or events after `follow`.
 fn serve(stream: UnixStream, control: Arc<Control>) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = line?;
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        if (&mut reader).take((MAX_LINE+1) as u64).read_line(&mut line)? == 0 {break;}
         if line.len() > MAX_LINE {
             reply(&mut writer, json!({
                 "protocol": PROTOCOL, "id": "server", "ok": false,
                 "error": { "code": "message_too_large", "message": "request too large" }
             }))?;
-            continue;
+            break;
         }
         let request: Value = match serde_json::from_str(&line) {
             Ok(value) => value,
@@ -285,6 +286,38 @@ fn serve(stream: UnixStream, control: Arc<Control>) -> io::Result<()> {
     Ok(())
 }
 
+// Never queue IDE actions in the hook backlog or replay them after reconnect.
+fn forward_public(request: &Value, control: &Control, pty: u32) -> Value {
+    let unavailable = || failure(request, "no_context", "No attached application");
+    let id = random_token();
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut pending = control.decisions.lock().unwrap();
+        if pending.len() >= 32 {return failure(request,"busy","Too many pending requests");}
+        pending.insert(id.clone(),tx);
+    }
+    let line=json!({"pty":pty,"public_id":id,"operation":request["method"],"args":request["params"]}).to_string();
+    let sent = {
+        let mut followers=control.followers.lock().unwrap();
+        loop {
+            let Some(last)=followers.last() else {break false};
+            if last.send(line.clone()).is_ok(){break true;}
+            followers.pop();
+        }
+    };
+    let result=sent.then(||rx.recv_timeout(std::time::Duration::from_secs(6)).ok()).flatten();
+    control.discard_decision(&id);
+    if control.pane(request["token"].as_str().unwrap_or(""))!=Some(pty){return unavailable();}
+    match result {
+        Some(mut response) => {
+            response["id"]=request["id"].clone();
+            response
+        },
+        None if sent && request["method"]=="public.call" => failure(request,"unknown","Application response unavailable"),
+        None => unavailable(),
+    }
+}
+
 fn dispatch(request: &Value, control: &Control) -> Value {
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
     if request.get("protocol").and_then(Value::as_u64) != Some(u64::from(PROTOCOL)) {
@@ -295,6 +328,14 @@ fn dispatch(request: &Value, control: &Control) -> Value {
             "pong": true, "protocol": PROTOCOL, "host": true,
             "app_version": env!("CARGO_PKG_VERSION"),
         })),
+        "public.call" | "capabilities" if request.get("token").and_then(Value::as_str).and_then(|t| control.pane(t)).is_some() => {
+            let Some(pty)=control.pane(request["token"].as_str().unwrap_or("")) else {return failure(request,"unauthorized","Invalid pane")};
+            let result = forward_public(request, control, pty);
+            if method=="capabilities" && result["ok"]!=true {
+                success(request,json!({"protocol":PROTOCOL,"host":true,"public_ops":[],"methods":["ping","identify","capabilities","hook"]}))
+            }else{ result }
+        }
+        "public.call" => failure(request,"unauthorized","Invalid pane"),
         "capabilities" => success(request, json!({
             "protocol": PROTOCOL,
             "methods": ["ping", "identify", "capabilities", "hook", "grant", "follow"],
@@ -411,7 +452,10 @@ fn failure(request: &Value, code: &str, message: &str) -> Value {
 }
 
 fn reply(writer: &mut UnixStream, value: Value) -> io::Result<()> {
-    writer.write_all(value.to_string().as_bytes())?;
+    let wire=value.to_string();
+    if wire.len()>=MAX_LINE {
+        writer.write_all(failure(&value,"message_too_large","Frame too large").to_string().as_bytes())?;
+    } else { writer.write_all(wire.as_bytes())?; }
     writer.write_all(b"\n")?;
     writer.flush()
 }
@@ -419,6 +463,28 @@ fn reply(writer: &mut UnixStream, value: Value) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_calls_need_a_live_pane_and_never_enter_hook_backlog() {
+        let control=Control::new();
+        let req=json!({"id":"q","token":"test","protocol":1,"method":"public.call","params":{"op":"get_context","args":{}}});
+        assert_eq!(dispatch(&req,&control)["error"]["code"],"unauthorized");
+        control.grant(7,"test".into());
+        assert_eq!(dispatch(&req,&control)["error"]["code"],"no_context");
+        let rx=control.follow();
+        assert!(rx.try_recv().is_err());
+        let c=control.clone();
+        let join=std::thread::spawn(move||dispatch(&req,&c));
+        let msg:Value=serde_json::from_str(&rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap()).unwrap();
+        assert_eq!(msg["pty"],7);
+        assert!(msg.get("token").is_none());
+        let id=msg["public_id"].as_str().unwrap();
+        assert!(control.resolve_decision(id, json!({"id":"internal","protocol":1,"ok":true,"result":{"spaceId":"a"}})));
+        let res=join.join().unwrap();
+        assert_eq!(res["id"],"q");
+        assert_eq!(res["result"]["spaceId"],"a");
+        assert!(control.follow().try_recv().is_err());
+    }
 
     #[test]
     fn a_token_nobody_granted_cannot_hook() {

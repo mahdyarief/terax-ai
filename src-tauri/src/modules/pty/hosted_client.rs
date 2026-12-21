@@ -744,6 +744,16 @@ fn follow_host_hooks(app: &AppHandle) -> Result<(), String> {
                 let Some(wire) = value.get("pty").and_then(Value::as_u64) else {
                     continue;
                 };
+                if let Some(id) = value.get("public_id").and_then(Value::as_str) {
+                    let Ok(pty)=hosted_ids::app_id(wire) else {continue;};
+                    let id=id.to_string();
+                    let app=app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let response=crate::modules::control::hosted_public(&app, pty, &id, value);
+                        if let Ok(result)=serde_json::to_value(response){send_host_result(&id,&result);}
+                    });
+                    continue;
+                }
                 let Some(event) = value.get("event").cloned() else {
                     continue;
                 };
@@ -798,6 +808,11 @@ pub fn send_host_decision(host_id: &str, decision: &terax_control_protocol::hook
             map.retain(|_, value| value != host_id);
         }
     }
+    if let Ok(result)=serde_json::to_value(decision){send_host_result(host_id,&result);}
+}
+
+#[cfg(unix)]
+fn send_host_result(host_id:&str, decision:&serde_json::Value){
     let Ok(config) = config() else {
         return;
     };

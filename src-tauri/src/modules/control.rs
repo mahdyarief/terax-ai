@@ -585,6 +585,23 @@ fn authenticate(
     Ok(Some(credential.pty_id))
 }
 
+#[cfg(unix)]
+pub(crate) fn hosted_public(app:&tauri::AppHandle, pty:u32, id:&str, mut envelope:Value)->ControlResponse {
+    let Some(pane_id)=app.state::<crate::modules::pty::PtyState>().session_handle(pty).and_then(|s|s.pane_id) else {
+        return ControlResponse::failure(id,"no_context","Terminal is not attached");
+    };
+    let request=ControlRequest {
+        protocol:PROTOCOL_VERSION,id:id.into(),token:String::new(),
+        method:String::new(),params:envelope["args"].take(),
+        caller:terax_control_protocol::CallerContext{pane_id:Some(pane_id)},
+    };
+    match envelope["operation"].as_str(){
+        Some("capabilities")=>ControlResponse::success(id,json!({"protocol":PROTOCOL_VERSION,"host":true,"public_ops":public::operations(app,&request,Some(pty))})),
+        Some("public.call")=>public::dispatch(request,app,&app.state::<ControlState>(),Some(pty)),
+        _=>ControlResponse::failure(id,"unsupported","Invalid public request")
+    }
+}
+
 mod public;
 fn route_request(
     mut request: ControlRequest,
