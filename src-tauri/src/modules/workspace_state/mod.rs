@@ -2278,3 +2278,6 @@ mod remote_visible_tests {
         }));
     }
 }
+
+#[cfg(test)]
+mod worker_tabs;
