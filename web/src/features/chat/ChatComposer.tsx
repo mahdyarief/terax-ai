@@ -213,12 +213,12 @@ export function ChatComposer(props: {
     <form
       id={id}
       onSubmit={submit}
-      class="relative m-2 space-y-1.5 rounded-xl border border-border/60 bg-background p-2"
+      class="relative m-3 space-y-1.5 rounded-2xl border border-koma-border bg-koma-panel p-2.5 focus-within:border-koma-accent/60"
     >
       <Show when={props.planMode || props.pendingEdits}>
-        <div class="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
+        <div class="flex items-center gap-1.5 px-1 text-[11px] text-koma-dim">
           <Show when={props.planMode}>
-            <span class="rounded px-1 font-medium text-foreground">
+            <span class="rounded bg-koma-accent/15 px-1 font-medium text-koma-accent">
               Plan mode
             </span>
           </Show>
@@ -276,12 +276,12 @@ export function ChatComposer(props: {
           id={listId}
           role="listbox"
           aria-label="Prompt suggestions"
-          class="absolute bottom-full left-0 z-20 mb-1 max-h-60 min-w-56 overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
+          class="absolute bottom-full left-0 z-20 mb-1 max-h-60 min-w-56 overflow-auto rounded-md border border-koma-border bg-koma-panel p-1 shadow-sm"
         >
           <Show
             when={picker.choices().length}
             fallback={
-              <p class="px-2 py-1 text-xs text-muted-foreground" role="status">
+              <p class="px-2 py-1 text-xs text-koma-dim" role="status">
                 {picker.trigger()?.kind === "@"
                   ? picker.searching()
                     ? "Searching files…"
@@ -298,7 +298,7 @@ export function ChatComposer(props: {
                   tabindex="-1"
                   role="option"
                   aria-selected={i() === picker.index() ? "true" : "false"}
-                  class={`block w-full truncate rounded px-2 py-1 text-left text-xs ${i() === picker.index() ? "bg-accent" : ""}`}
+                  class={`block w-full truncate rounded-md px-2 py-1 text-left text-xs ${i() === picker.index() ? "bg-koma-hover text-koma-fg" : "opacity-75"}`}
                   onPointerDown={(e) => e.preventDefault()}
                   onPointerMove={() => picker.setIndex(i())}
                   onClick={() => pick(i())}
@@ -384,7 +384,7 @@ export function ChatComposer(props: {
             submit(event);
           }
         }}
-        class="field-sizing-content max-h-40 min-h-5 w-full resize-none bg-transparent px-1 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/60"
+        class="field-sizing-content max-h-40 min-h-5 w-full resize-none bg-transparent px-1 text-[13px] leading-relaxed text-koma-fg outline-none placeholder:text-koma-dim/70"
       />
       <Show when={props.controlsHost} fallback={<Controls />}>
         {(host) => (
@@ -422,7 +422,7 @@ export function ChatComposer(props: {
             event.currentTarget.value = "";
           }}
         />
-        <label class="flex items-center gap-1 rounded px-1 text-[10.5px] text-muted-foreground">
+        <label class="flex items-center gap-1 rounded-md px-1 text-[10.5px] text-koma-dim">
           <input
             type="checkbox"
             checked={props.planMode}
@@ -461,6 +461,7 @@ export function ChatComposer(props: {
               type="submit"
               form={id}
               size="icon-xs"
+              class="bg-koma-accent text-koma-bg hover:bg-koma-accent/90"
               aria-label="Send"
               title="Send"
               disabled={!canSubmit()}

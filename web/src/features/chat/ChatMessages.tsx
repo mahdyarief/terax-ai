@@ -98,7 +98,7 @@ export function ChatMessages(props: {
               fallback={
                 <div class="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
                   <h3 class="text-sm font-medium">Ask Terax anything</h3>
-                  <p class="text-sm text-muted-foreground">
+                  <p class="text-sm text-koma-dim">
                     Explain command output, fix errors, generate snippets, or
                     run a task.
                   </p>
@@ -112,7 +112,7 @@ export function ChatMessages(props: {
           <Show
             when={props.loading && props.messages.length === 0 && !props.busy}
           >
-            <p class="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
+            <p class="flex flex-1 items-center justify-center text-[11px] text-koma-dim">
               Loading sessions…
             </p>
           </Show>
@@ -140,7 +140,7 @@ export function ChatMessages(props: {
           <Show when={props.busy && !props.approval && !props.streamingId}>
             <div
               role="status"
-              class="flex items-center gap-2 text-xs text-muted-foreground"
+              class="flex items-center gap-2 text-xs text-koma-dim"
             >
               <Spinner aria-hidden="true" />
               <span class="truncate">{props.step ?? "Thinking…"}</span>
@@ -148,7 +148,7 @@ export function ChatMessages(props: {
           </Show>
         </Show>
         <Show when={props.compacted}>
-          <p class="rounded-md border border-border px-2.5 py-2 text-[11px] text-muted-foreground">
+          <p class="rounded-md border border-koma-border px-2.5 py-2 text-[11px] text-koma-dim">
             Older messages were trimmed to fit the context window.
             <button
               type="button"
@@ -160,7 +160,7 @@ export function ChatMessages(props: {
           </p>
         </Show>
         <Show when={props.hitStepCap && !props.busy}>
-          <div class="flex items-center justify-between rounded-md border border-border px-2.5 py-2 text-[11px] text-muted-foreground">
+          <div class="flex items-center justify-between rounded-md border border-koma-border px-2.5 py-2 text-[11px] text-koma-dim">
             The assistant reached its step limit.
             <Button
               type="button"
@@ -236,7 +236,7 @@ function EmptyMiniChat(props: { onSuggest: (text: string) => void }) {
         <p class="text-[14px] font-semibold tracking-tight">
           Ask Terax anything
         </p>
-        <p class="max-w-72 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p class="max-w-72 text-[11.5px] leading-relaxed text-koma-dim">
           Terax sees the active terminal — cwd, recent commands, and output.
         </p>
       </div>
@@ -245,17 +245,17 @@ function EmptyMiniChat(props: { onSuggest: (text: string) => void }) {
           {(suggestion) => (
             <button
               type="button"
-              class="group flex items-center gap-2.5 rounded-lg border border-border bg-card/70 px-2.5 py-2 text-left hover:bg-muted/50"
+              class="group flex items-center gap-2.5 rounded-lg border border-koma-border bg-koma-panel/70 px-2.5 py-2 text-left text-koma-fg hover:bg-koma-hover"
               onClick={() => props.onSuggest(suggestion.text)}
             >
-              <span class="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/70 text-muted-foreground group-hover:bg-foreground/5 group-hover:text-foreground">
+              <span class="flex size-7 shrink-0 items-center justify-center rounded-md bg-koma-hover text-koma-dim group-hover:text-koma-fg">
                 <Icon icon={suggestion.icon} size={14} strokeWidth={1.75} />
               </span>
               <span class="min-w-0">
                 <span class="block truncate text-[11.5px] font-medium">
                   {suggestion.label}
                 </span>
-                <span class="block truncate text-[10.5px] text-muted-foreground">
+                <span class="block truncate text-[10.5px] text-koma-dim">
                   {suggestion.hint}
                 </span>
               </span>
@@ -272,7 +272,7 @@ function ScrollButton() {
   return (
     <Show when={!follow.isAtBottom()}>
       <Button
-        class="absolute bottom-3 left-1/2 size-7 -translate-x-1/2 rounded-full border-border/50 bg-background/90 shadow-md backdrop-blur"
+        class="absolute bottom-3 left-1/2 size-7 -translate-x-1/2 rounded-full border-koma-border/50 bg-koma-panel/90 shadow-md backdrop-blur"
         type="button"
         variant="outline"
         size="icon"
@@ -317,7 +317,7 @@ function RenderedMessage(props: {
       data-message-role={props.message.role}
       class={cn(
         "group flex w-full flex-col gap-2",
-        user() && "ml-auto max-w-[85%] items-end justify-end",
+        user() && "items-stretch",
         props.deferred && "terax-chat-item",
       )}
       style={
@@ -329,7 +329,7 @@ function RenderedMessage(props: {
       <Show
         when={content()}
         fallback={
-          <div class="flex w-full min-w-0 flex-col gap-2 text-[12px] leading-relaxed select-text">
+          <div class="flex w-full min-w-0 flex-col gap-2 border-l border-dotted border-koma-dim/60 pl-3 text-[12px] leading-relaxed select-text">
             <For each={groups()} keyed={(group) => group.index}>
               {(group) => (
                 <Show
@@ -354,12 +354,12 @@ function RenderedMessage(props: {
         }
       >
         {(userContent) => (
-          <div class="flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-2xl rounded-br-sm bg-muted/70 px-3 py-2 text-[12px] leading-relaxed select-text">
+          <div class="flex w-full min-w-0 flex-col gap-2 overflow-hidden rounded-md border border-koma-border bg-koma-panel px-3 py-2 text-[12px] leading-relaxed select-text">
             <Show when={userContent().chips.length}>
               <div class="flex flex-wrap gap-1">
                 <For each={userContent().chips}>
                   {(chip) => (
-                    <span class="rounded border border-border/50 bg-background/60 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
+                    <span class="rounded-md border border-koma-border bg-koma-hover px-1.5 py-0.5 text-[10.5px] text-koma-dim">
                       {chip}
                     </span>
                   )}
@@ -417,36 +417,36 @@ function ReadGroup(props: { parts: ChatPart[] }) {
   });
   const count = () => paths().length || props.parts.length;
   return (
-    <details class="group/read rounded-md border border-border/50 bg-card/50">
+    <details class="group/read rounded-md border border-koma-border bg-koma-panel/50">
       <summary class="flex cursor-pointer list-none items-center gap-2 px-2 py-1.5 text-xs [&::-webkit-details-marker]:hidden">
         <Icon
           icon={ArrowDown01Icon}
           size={11}
           strokeWidth={2}
-          class="shrink-0 text-muted-foreground group-open/read:rotate-180"
+          class="shrink-0 text-koma-dim group-open/read:rotate-180"
         />
         <Icon
           icon={FileEditIcon}
           size={13}
           strokeWidth={1.75}
-          class="shrink-0 text-muted-foreground"
+          class="shrink-0 text-koma-dim"
         />
         <span class="font-medium">Read</span>
-        <span class="shrink-0 text-[11px] text-muted-foreground">
+        <span class="shrink-0 text-[11px] text-koma-dim">
           {count()} {count() === 1 ? "file" : "files"}
         </span>
-        <span class="truncate font-mono text-[11px] text-muted-foreground group-open/read:invisible">
+        <span class="truncate font-mono text-[11px] text-koma-dim group-open/read:invisible">
           {paths().length ? `· ${paths().map(basename).join(", ")}` : null}
         </span>
       </summary>
-      <ul class="border-t border-border/30 px-2 py-1.5">
+      <ul class="border-t border-koma-border/30 px-2 py-1.5">
         <For each={paths()}>
           {(path) => (
             <li
-              class="truncate font-mono text-[11px] text-muted-foreground"
+              class="truncate font-mono text-[11px] text-koma-dim"
               title={path}
             >
-              <span class="text-foreground">{basename(path)}</span> {path}
+              <span class="text-koma-fg">{basename(path)}</span> {path}
             </li>
           )}
         </For>
@@ -498,12 +498,12 @@ function Reasoning(props: { text: string }) {
   const [open, setOpen] = createSignal(false);
   return (
     <details
-      class="text-[11px] text-muted-foreground"
+      class="text-[11px] text-koma-dim"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary class="cursor-pointer">Reasoning</summary>
       <Show when={open()}>
-        <div class="mt-1 border-l border-border pl-2">
+        <div class="mt-1 border-l border-koma-border pl-2">
           <ChatMarkdown text={props.text} />
         </div>
       </Show>
@@ -558,7 +558,7 @@ function ToolRow(props: {
   };
   return (
     <details
-      class="rounded-md border border-border/50 text-[11px]"
+      class="rounded-md border border-koma-border/50 text-[11px]"
       open={open()}
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
@@ -566,24 +566,24 @@ function ToolRow(props: {
         <Icon
           icon={toolMeta(props.name).icon}
           size={12}
-          class="shrink-0 text-muted-foreground"
+          class="shrink-0 text-koma-dim"
         />
         <span class="shrink-0">{toolMeta(props.name).label}</span>
         <Show when={summary()}>
           {(value) => (
             <span
-              class="truncate font-mono text-muted-foreground"
+              class="truncate font-mono text-koma-dim"
               title={path() ?? value()}
             >
               {value()}
             </span>
           )}
         </Show>
-        <span class="ml-auto shrink-0 text-muted-foreground">{state()}</span>
+        <span class="ml-auto shrink-0 text-koma-dim">{state()}</span>
       </summary>
       <Show when={open()}>
         <Show when={props.part.input !== undefined}>
-          <div class="border-t border-border/50 px-2 py-1 text-muted-foreground">
+          <div class="border-t border-koma-border/50 px-2 py-1 text-koma-dim">
             Input
           </div>
           <Payload value={props.part.input} />
@@ -592,7 +592,7 @@ function ToolRow(props: {
           when={error()}
           fallback={
             <Show when={props.part.output !== undefined}>
-              <div class="border-t border-border/50 px-2 py-1 text-muted-foreground">
+              <div class="border-t border-koma-border/50 px-2 py-1 text-koma-dim">
                 Output
               </div>
               <ToolOutput
@@ -640,17 +640,17 @@ function Approval(props: {
     if (approvalId) props.onApprove(approvalId, approved);
   };
   return (
-    <div class="rounded-lg border border-border bg-card shadow-sm">
-      <div class="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+    <div class="rounded-lg border border-koma-border bg-koma-panel shadow-sm">
+      <div class="flex items-center gap-2 border-b border-koma-border/60 px-3 py-2">
         <span class="terax-attention-pulse size-1.5 shrink-0 rounded-full bg-amber-500" />
         <Icon
           icon={toolMeta(name()).icon}
           size={13}
           strokeWidth={1.75}
-          class="shrink-0 text-muted-foreground"
+          class="shrink-0 text-koma-dim"
         />
         <span class="text-[12px] font-medium">{toolMeta(name()).label}</span>
-        <span class="ml-auto text-[10px] text-muted-foreground">
+        <span class="ml-auto text-[10px] text-koma-dim">
           needs approval
         </span>
       </div>
@@ -659,27 +659,27 @@ function Approval(props: {
           when={command()}
           fallback={
             <Show when={path()} fallback={<Payload value={props.part.input} />}>
-              <p class="font-mono text-[11px] text-muted-foreground">
+              <p class="font-mono text-[11px] text-koma-dim">
                 {path()}
               </p>
             </Show>
           }
         >
           <Show when={string(input()?.cwd)}>
-            <p class="font-mono text-[10.5px] text-muted-foreground">
+            <p class="font-mono text-[10.5px] text-koma-dim">
               {string(input()?.cwd)}
             </p>
           </Show>
-          <pre class="max-h-40 overflow-auto rounded-md bg-muted/60 p-2 font-mono text-[11px] leading-relaxed">
+          <pre class="max-h-40 overflow-auto rounded-md bg-koma-hover p-2 font-mono text-[11px] leading-relaxed">
             {command()}
           </pre>
         </Show>
         <Show when={props.part.input !== undefined}>
           <details
-            class="rounded-md border border-border/50"
+            class="rounded-md border border-koma-border/50"
             onToggle={(event) => setShowInput(event.currentTarget.open)}
           >
-            <summary class="cursor-pointer px-2 py-1 text-[10.5px] text-muted-foreground">
+            <summary class="cursor-pointer px-2 py-1 text-[10.5px] text-koma-dim">
               Inspect tool input
             </summary>
             <Show when={showInput()}>
@@ -688,7 +688,7 @@ function Approval(props: {
           </details>
         </Show>
       </div>
-      <div class="flex justify-end gap-1.5 border-t border-border/60 px-3 py-2">
+      <div class="flex justify-end gap-1.5 border-t border-koma-border/60 px-3 py-2">
         <Button
           type="button"
           size="xs"

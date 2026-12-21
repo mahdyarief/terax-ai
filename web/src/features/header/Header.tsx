@@ -58,7 +58,7 @@ export function Header(props: Props) {
     <div
       ref={root}
       data-tauri-drag-region=""
-      class={`flex h-10 shrink-0 items-center gap-2 select-none ${IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"}`}
+      class={`flex h-10 shrink-0 items-center gap-1.5 sm:h-9 border-b border-koma-border bg-koma-panel select-none ${IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"}`}
     >
       <div class="flex shrink-0 items-center gap-0.5">
         <Button
@@ -67,7 +67,7 @@ export function Header(props: Props) {
           aria-label="Toggle sidebar"
           variant="ghost"
           size="icon-sm"
-          class="shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="shrink-0 rounded-md text-koma-dim hover:bg-koma-hover hover:text-koma-fg"
         >
           <Icon icon={SidebarLeftIcon} size={18} strokeWidth={1.75} />
         </Button>
@@ -83,7 +83,7 @@ export function Header(props: Props) {
               : "Command palette is only on the desktop"
           }
           aria-label="Command palette"
-          class="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="shrink-0 gap-1.5 rounded-md px-1.5 text-koma-dim hover:bg-koma-hover hover:text-koma-fg"
         >
           <Icon icon={CommandIcon} size={14} strokeWidth={1.75} />
         </Button>
@@ -91,7 +91,7 @@ export function Header(props: Props) {
       </div>
 
       <span
-        class={`${IS_MAC ? "mr-1.5" : "mx-1.5"} h-4 w-px shrink-0 rounded-full bg-border`}
+        class={`${IS_MAC ? "mr-1.5" : "mx-1.5"} h-4 w-px shrink-0 rounded-full bg-koma-border`}
       />
 
       {/* biome-ignore lint/a11y/noStaticElementInteractions: Prevent the native Reload menu on the tab strip. */}
@@ -115,7 +115,7 @@ export function Header(props: Props) {
       <Button
         variant="ghost"
         size="icon"
-        class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+        class="size-7 shrink-0 rounded-md text-koma-dim hover:bg-koma-hover hover:text-koma-fg"
         disabled={!props.onOpenSettings}
         onClick={() => props.onOpenSettings?.()}
         title={
@@ -127,7 +127,7 @@ export function Header(props: Props) {
       </Button>
       {USE_CUSTOM_WINDOW_CONTROLS && (
         <>
-          <span class="ml-1 h-5 w-px shrink-0 bg-border/60" />
+          <span class="ml-1 h-5 w-px shrink-0 bg-koma-border" />
           <WindowControls />
         </>
       )}

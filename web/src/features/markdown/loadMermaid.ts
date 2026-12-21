@@ -2,6 +2,67 @@ type MermaidTheme = "dark" | "default";
 
 let seq = 0;
 
+// Embed resolved colours so a copied SVG looks the same outside Terax.
+export function mermaidConfig(theme: MermaidTheme = mermaidTheme()) {
+  const dark = theme === "dark";
+  const css = getComputedStyle(document.documentElement);
+  function color(token: string, light: string, night: string) {
+    const value = css.getPropertyValue(token).trim();
+    return /^#[a-f0-9]{6}$/i.test(value) ? value : dark ? night : light;
+  }
+  const background = color("--background", "#ffffff", "#1e1e1e");
+  const panel = color("--sidebar", "#f5f6f7", "#272727");
+  const text = color("--foreground", "#111111", "#e2e2e2");
+  const line = color("--muted-foreground", "#656565", "#ababab");
+  const accent = color("--sidebar-ring", "#147442", "#8bdba1");
+  return {
+    startOnLoad: false,
+    securityLevel: "strict" as const,
+    suppressErrorRendering: true,
+    theme,
+    look: "classic" as const,
+    themeVariables: {
+      background,
+      primaryColor: panel,
+      primaryTextColor: text,
+      primaryBorderColor: accent,
+      lineColor: line,
+      textColor: text,
+      mainBkg: panel,
+      nodeBorder: accent,
+      nodeTextColor: text,
+      edgeLabelBackground: background,
+      clusterBkg: background,
+      clusterBorder: line,
+      actorBkg: panel,
+      actorBorder: accent,
+      actorTextColor: text,
+    },
+    themeCSS: `
+      .node, .node *, .cluster rect, .actor, .edgeLabel, [filter*="drop-shadow"] {
+        filter: none !important; box-shadow: none !important; text-shadow: none !important;
+      }
+      .node .label-container, .node .basic, .actor { stroke-width: 1.5px; }
+      .flowchart-link { stroke-width: 1.5px; }
+    `,
+  };
+}
+
+export function watchMermaidTheme(update: (theme: MermaidTheme) => void) {
+  let current = mermaidTheme();
+  const observer = new MutationObserver(() => {
+    const next = mermaidTheme();
+    if (next === current) return;
+    current = next;
+    update(next);
+  });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+  return () => observer.disconnect();
+}
+
 /** Renders Mermaid source to an SVG string, in strict mode (sanitized labels, no click handlers). */
 export async function renderMermaid(
   code: string,
@@ -9,13 +70,7 @@ export async function renderMermaid(
   options: Record<string, unknown> = {},
 ): Promise<string> {
   const { default: mermaid } = await import("mermaid");
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    suppressErrorRendering: true,
-    theme,
-    ...options,
-  });
+  mermaid.initialize({ ...mermaidConfig(theme), ...options });
   const id = `terax-mermaid-${++seq}`;
   try {
     return (await mermaid.render(id, code)).svg;

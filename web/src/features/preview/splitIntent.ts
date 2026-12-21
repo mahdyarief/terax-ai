@@ -9,4 +9,21 @@ export const splitTabs = new Set<number>();
 export const pendingSplitLine = new Map<number, number>();
 
 /** Persisted mermaid view mode per tab id. */
-export const mermaidModeTabs = new Map<number, "rendered" | "split" | "raw">();
+export type MermaidMode = "rendered" | "split" | "raw" | "visual";
+const mermaidModeTabs = new Map<number, { path: string; mode: MermaidMode }>();
+
+export function mermaidView(id: number, path: string): MermaidMode {
+  const saved = mermaidModeTabs.get(id);
+  return saved?.path === path ? saved.mode : "rendered";
+}
+
+export function rememberMermaidView(id: number, path: string, mode: MermaidMode) {
+  mermaidModeTabs.delete(id);
+  if (mode === "rendered") return;
+  mermaidModeTabs.set(id, { path, mode });
+  // Closed tabs do not remount, so bound the remembered choices.
+  if (mermaidModeTabs.size > 128) {
+    const oldest = mermaidModeTabs.keys().next();
+    if (!oldest.done) mermaidModeTabs.delete(oldest.value);
+  }
+}

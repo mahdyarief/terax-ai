@@ -62,8 +62,14 @@ it("restores persisted view, collapse and width; saves only user width changes",
   await vi.advanceTimersByTimeAsync(200);
   expect(localStorage.getItem("terax.sidebar.width")).toBe("480");
 
-  fireEvent.click(ui.getByRole("button", { name: "Files" }));
+  const git = ui.getByRole("button", { name: "Git" });
+  const files = ui.getByRole("button", { name: "Files" });
+  expect(git.getAttribute("aria-description")).toBe("3");
+  expect(git.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(files);
   flush();
+  expect(files.getAttribute("aria-pressed")).toBe("true");
+  expect(git.getAttribute("aria-pressed")).toBe("false");
   expect(localStorage.getItem("terax.sidebar.view")).toBe("explorer");
 
   controller.toggle();

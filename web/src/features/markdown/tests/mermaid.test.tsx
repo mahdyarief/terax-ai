@@ -210,3 +210,17 @@ it("copies SVG and PNG, and downloads when images cannot be copied", async () =>
     }),
   );
 });
+
+it("uses flat panel colours and crisp strokes in the Mermaid SVG", async () => {
+  render(() => <MermaidPreview code="flowchart LR" />);
+  await screen.findByText("flowchart LR");
+  expect(mermaid.initialize.mock.lastCall?.[0]).toMatchObject({
+    look: "classic",
+    securityLevel: "strict",
+    themeCSS: expect.stringContaining("filter: none"),
+    themeVariables: {
+      primaryColor: "#f5f6f7",
+      primaryBorderColor: "#147442",
+    },
+  });
+});

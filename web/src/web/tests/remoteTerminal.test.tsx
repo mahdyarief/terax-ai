@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const modelMock = vi.hoisted(() => {
   const damage = () => () => undefined;
   const model = {
+    setColors() {},
     cols: 80,
     rows: 24,
     deferPresentation: () => true,
@@ -19,7 +20,10 @@ const modelMock = vi.hoisted(() => {
 
 vi.mock("../terminal/model", () => ({
   loadGhosttyCore: async () => ({}),
+  rgbToInt: () => 0,
   measureTerminalFont: async () => ({
+    deviceCellWidth: 8,
+    deviceCellHeight: 16,
     scale: 1,
     cellWidth: 8,
     cellHeight: 16,
@@ -28,6 +32,7 @@ vi.mock("../terminal/model", () => ({
   }),
   createRemoteModel: () => modelMock.model,
   fallbackTheme: () => ({
+    palette: [],
     background: [0, 0, 0],
     foreground: [255, 255, 255],
     cursor: [255, 255, 255],
@@ -49,7 +54,10 @@ vi.mock("../terminal/feed", () => ({
 
 
 vi.mock("@/features/terminal/ghostty/gpu/terminalVisuals", () => ({
+  rgbToInt: () => 0,
   measureTerminalFont: async () => ({
+    deviceCellWidth: 8,
+    deviceCellHeight: 16,
     scale: 1,
     cellWidth: 8,
     cellHeight: 16,
@@ -75,7 +83,7 @@ vi.mock("@/features/terminal/ghostty/GhosttyBlocks", () => ({
 }));
 
 vi.mock("@/features/terminal/ghostty/gpu/TerminalFit", () => ({
-  fitTerminalViewport: () => null,
+  fitTerminalViewport: () => ({ cols: 100, rows: 40 }),
 }));
 
 vi.mock("@/features/terminal/ghostty/gpu/textContrast", () => ({
@@ -89,7 +97,7 @@ const apiMock = vi.hoisted(() => ({
 }));
 vi.mock("../api", () => apiMock);
 
-import { RemoteTerminal } from "../terminal/RemoteTerminal";
+import { RemoteTerminal, RemoteTerminalView } from "../terminal/RemoteTerminal";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -119,6 +127,7 @@ class FakeEventSource {
 afterEach(() => {
   FakeEventSource.instances = [];
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function stubDom() {
@@ -135,6 +144,56 @@ function stubDom() {
 }
 
 describe("RemoteTerminal stream lifecycle", () => {
+  it("cancels pending resize when a tab disappears before the debounce", async () => {
+    stubDom();
+    apiMock.sendResize.mockClear();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
+    const { unmount } = render(() => <RemoteTerminal ptyId={9} canResize />);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(apiMock.sendResize).not.toHaveBeenCalled();
+  });
+
+  it("streams only visible leaves and never borrows a sibling PTY", async () => {
+    stubDom();
+    const [visible, show] = createSignal(false);
+    const scopedTabs = {
+      snapshot: () => ({
+        version: 1,
+        tabs: [{
+          kind: "terminal", spaceId: "a", id: 5, title: "test", window: "main",
+          panes: [
+            { leafId: 11, ptyId: 101, active: true },
+            { leafId: 12, ptyId: 102, active: false },
+          ],
+        }],
+      }),
+    };
+    const pane = (leafId: number) => (
+      <RemoteTerminalView
+        tabId={5}
+        leafId={leafId}
+        visible={visible()}
+        focused={false}
+        spaceId={() => "a"}
+        scopedTabs={scopedTabs}
+        context={null}
+        grant={{ input: false, tabs: false, app: true }}
+      />
+    );
+    const { unmount } = render(() => <>{pane(12)}{pane(13)}</>);
+    expect(FakeEventSource.instances).toHaveLength(0);
+    show(true);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    const stream = FakeEventSource.instances[0]!;
+    expect(stream.url).toContain("/api/pty/102/stream");
+    show(false);
+    await vi.waitFor(() => expect(stream.closed).toBe(true));
+    unmount();
+  });
+
   it("switching ptyId closes the old stream and opens the new one", async () => {
     stubDom();
     const [ptyId, setPtyId] = createSignal(1);

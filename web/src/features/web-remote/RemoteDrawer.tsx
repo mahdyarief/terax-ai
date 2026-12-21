@@ -1,6 +1,6 @@
 import { SidebarRail, type SidebarView } from "@/features/sidebar";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, onCleanup, Show } from "solid-js";
 
 type View = SidebarView;
 
@@ -15,9 +15,10 @@ export function RemoteDrawer(props: {
   children: JSX.Element;
 }) {
   let sheet!: HTMLDivElement;
-  const [returnFocus, setReturnFocus] = createSignal<HTMLElement | null>(null);
+  let returnFocus: HTMLElement | null = null;
 
   const onKey = (event: KeyboardEvent) => {
+    if (!props.open || sheet?.querySelector("dialog[open]")) return;
     if (event.key === "Escape") {
       event.preventDefault();
       props.onClose();
@@ -46,16 +47,16 @@ export function RemoteDrawer(props: {
     }
   };
 
-  createEffect(() => props.open, () => {
-    if (!props.open) {
-      const previous = returnFocus();
-      setReturnFocus(null);
+  createEffect(() => props.open, (open) => {
+    if (!open) {
+      const previous = returnFocus;
+      returnFocus = null;
       if (previous?.isConnected) previous.focus();
       return;
     }
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body)
-      setReturnFocus(active);
+      returnFocus = active;
     queueMicrotask(() => sheet?.focus());
   });
 
@@ -86,7 +87,7 @@ export function RemoteDrawer(props: {
             view={props.view}
             onSelect={(view) => {
               props.onView(view);
-              props.onClose();
+              if (view !== "agents" && view !== "diagrams") props.onClose();
             }}
             changedCount={props.changedCount}
             problemCount={props.problemCount}

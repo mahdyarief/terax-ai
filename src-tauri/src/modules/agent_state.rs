@@ -71,6 +71,35 @@ fn elapsed_ms() -> u64 {
 }
 
 impl AgentService {
+    /// Only project status for PTYs already verified by the scoped snapshot.
+    pub(super) fn project_tabs<'a>(
+        &self,
+        tabs: impl Iterator<Item = &'a mut super::web_remote::tabs::RemoteTabEntry>,
+    ) {
+        use terax_state::agents::Activity;
+        let registry = self.lock();
+        for entry in tabs {
+            let Some(owner) = registry.windows.get(&entry.window) else {
+                continue;
+            };
+            let tab = &mut entry.tab;
+            let ids: Vec<_> = tab.panes.iter().filter_map(|pane| {
+                pane.pty_id.filter(|&id| owner.agents.owns_pane(id, pane.leaf_id, tab.id))
+            }).collect();
+            tab.agent = owner.agents.tab_activity(&ids).map(|(activity, name)| {
+                super::web_remote::tabs::RemoteAgent {
+                    kind: name.map(str::to_owned),
+                    state: match activity {
+                        Activity::Idle => "idle",
+                        Activity::Finished => "finished",
+                        Activity::Working => "working",
+                        Activity::Attention => "attention",
+                    }.into(),
+                }
+            });
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Registry> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -94,6 +123,9 @@ fn publish(stream: &StateStream, label: &str, model: &WindowAgents, update: Upda
         .then(|| (SUMMARY, Change::Replace(serde_json::json!(model.summary()))));
     if entities.is_some() || summary.is_some() {
         stream.publish_for(label, entities.into_iter().chain(summary));
+        if changed {
+            stream.touch_remote_topic(ENTITIES);
+        }
     }
 }
 

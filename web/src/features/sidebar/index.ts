@@ -1,1 +1,2 @@
-export { createSidebar, Sidebar, SidebarRail, type SidebarView } from "./Sidebar";
+export { createSidebar, Sidebar, type SidebarView } from "./Sidebar";
+export { SidebarRail } from "./SidebarRail";

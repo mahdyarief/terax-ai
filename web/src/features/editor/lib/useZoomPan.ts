@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import { clampZoom, fitScale, type Size, stepZoom, wheelZoom } from "./zoomPan";
 
 export function useZoomPan(
@@ -38,14 +38,14 @@ export function useZoomPan(
     const observer = new ResizeObserver(measure);
     observer.observe(vp);
     measure();
-    onCleanup(() => observer.disconnect());
+    return () => observer.disconnect();
   });
 
   const scale = () =>
     zoom() === "fit" ? fitScale(box(), natural()) : (zoom() as number);
   const fitted = () => zoom() === "fit";
 
-  const [scaleVal, setScaleVal] = createSignal(scale());
+  const [scaleVal, setScaleVal] = createSignal(untrack(scale));
   createEffect(scale, (s) => {
     setScaleVal(s);
   });
@@ -146,7 +146,7 @@ export function useZoomPan(
     viewport.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    onCleanup(() => {
+    return () => {
       viewport.removeEventListener("wheel", onWheel);
       viewport.removeEventListener("touchstart", onTouchStart);
       viewport.removeEventListener("touchmove", onTouchMove);
@@ -155,7 +155,7 @@ export function useZoomPan(
       viewport.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
-    });
+    };
   });
 
   return {

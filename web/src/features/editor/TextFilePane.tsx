@@ -24,10 +24,24 @@ import {
   pendingSplitLine,
   pendingSplitTabs,
   splitTabs,
-  mermaidModeTabs,
+  mermaidView,
+  rememberMermaidView,
+  type MermaidMode,
 } from "@/features/preview/splitIntent";
+import { Icon } from "@/ui/Icon";
+import { CodeIcon, Flowchart01Icon, LayoutTwoColumnIcon, ViewIcon } from "@hugeicons/core-free-icons";
 import { Button } from "@/ui/button";
 import { lazy } from "solid-js";
+
+const mermaidViews = [
+  { mode: "rendered", label: "Preview", icon: ViewIcon, hint: "View the rendered diagram" },
+  { mode: "split", label: "Split", icon: LayoutTwoColumnIcon, hint: "Edit Mermaid code alongside the live preview" },
+  { mode: "raw", label: "Source", icon: CodeIcon, hint: "Edit Mermaid code" },
+  { mode: "visual", label: "Visual", icon: Flowchart01Icon, hint: "Edit flowchart nodes and connections" },
+] as const;
+
+const MermaidBuilder = lazy(() => import("@/features/diagram/MermaidBuilder"));
+const DiagramEditor = lazy(() => import("@/features/diagram/DiagramEditor"));
 
 const LazyImagePreview = lazy(() => import("./ImagePreview"), {
   export: "ImagePreview",
@@ -50,7 +64,7 @@ import { HtmlPreview } from "@/features/editor/HtmlPreview";
 import { delimitedTextKind } from "@/features/editor/lib/csvPreview";
 import { toast } from "@/ui/toast";
 import { startCompletion } from "@codemirror/autocomplete";
-import { redo, undo } from "@codemirror/commands";
+import { isolateHistory, redo, undo } from "@codemirror/commands";
 import {
   diagnosticCount,
   forEachDiagnostic,
@@ -71,6 +85,7 @@ import {
   createSignal,
   onCleanup,
   onSettled,
+  untrack,
   Show,
 } from "solid-js";
 import type {
@@ -109,23 +124,36 @@ export function TextFilePane(props: TextFileProps) {
   });
   // One buffer for raw/split: CodeEditor stays mounted (undo stack, scroll,
   // selection, dirty) while the live preview renders from it in split mode.
-  const [buffer, setBuffer] = createSignal(props.text.content);
+  const [buffer, setBuffer] = createSignal(untrack(() => props.text.content));
   const [split, setSplit] = createSignal(
     splitTabs.has(props.tab.id) || pendingSplitTabs.has(props.tab.id),
   );
   const [htmlRaw, setHtmlRaw] = createSignal(false);
   const [csvRaw, setCsvRaw] = createSignal(false);
+  let toolbarHost: HTMLDivElement | undefined;
+  const [diagramRaw, setDiagramRaw] = createSignal(false);
+  const diagram = () => /\.diag$/i.test(path());
   const [svgRaw, setSvgRaw] = createSignal(false);
-  const [mermaidMode, setMermaidMode] = createSignal<"rendered" | "split" | "raw">(
-    mermaidModeTabs.get(props.tab.id) ?? "rendered",
+  const [mermaidMode, setMermaidMode] = createSignal<MermaidMode>(
+    untrack(() => mermaidView(props.tab.id, props.tab.path)),
   );
+  function selectMermaidMode(mode: MermaidMode) {
+    setMermaidMode(mode);
+    rememberMermaidView(props.tab.id, path(), mode);
+  }
+  const mermaidSplit = () => isMermaidPath(path()) && mermaidMode() === "split";
+  const visual = () => mermaidMode() === "visual";
   const [syncLine, setSyncLine] = createSignal<number | null>(null);
   const path = () => props.tab.path;
   onCleanup(() => clearDiagnostics(path()));
-  createEffect(path, () => {
-    // A retarget keeps the same document identity and dirty draft buffer.
-    // Only reset the buffer on a fresh load, not when carrying a draft over.
-    if (!props.dirty) setBuffer(props.text.content);
+  // Adopt clean reloads, keeping any draft during a retarget.
+  createEffect(
+    () => [path(), props.text.content] as const,
+    ([, content]) => {
+      if (!untrack(() => props.dirty)) setBuffer(content);
+    },
+  );
+  createEffect(path, (currentPath) => {
     if (pendingSplitTabs.has(props.tab.id)) {
       setSplit(true);
       splitTabs.add(props.tab.id);
@@ -140,8 +168,9 @@ export function TextFilePane(props: TextFileProps) {
     }
     setHtmlRaw(false);
     setCsvRaw(false);
+    setDiagramRaw(false);
     setSvgRaw(false);
-    setMermaidMode(mermaidModeTabs.get(props.tab.id) ?? "rendered");
+    setMermaidMode(mermaidView(props.tab.id, currentPath));
     setSyncLine(null);
   });
   const name = () => path().split(/[\\/]/).pop() ?? path();
@@ -231,6 +260,10 @@ export function TextFilePane(props: TextFileProps) {
           return from === to ? null : view.state.sliceDoc(from, to);
         },
         openSearch: () => {
+          if (isMermaidPath(path())) {
+            selectMermaidMode("raw");
+          }
+          if (diagram()) setDiagramRaw(true);
           if (view) openSearchPanel(view);
         },
         undo: () => {
@@ -474,7 +507,7 @@ export function TextFilePane(props: TextFileProps) {
   }
 
   return (
-    <div class="relative flex h-full min-h-0 flex-col zoom-exempt">
+    <div class="relative flex h-full min-h-0 flex-col zoom-exempt @container/file">
       <Show when={isMarkdownPath(path())}>
         <div class="flex items-center">
           <MarkdownViewToggle
@@ -507,15 +540,23 @@ export function TextFilePane(props: TextFileProps) {
         </div>
       </Show>
       <Show when={isMermaidPath(path())}>
-        <div class="flex items-center">
-          <MarkdownViewToggle
-            mode={mermaidMode()}
-            split
-            onChange={(mode) => {
-              setMermaidMode(mode);
-              mermaidModeTabs.set(props.tab.id, mode);
-            }}
-          />
+        <div class="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-koma-border bg-koma-panel px-1 text-xs">
+          <div role="toolbar" aria-label="Mermaid views" class="flex shrink-0 items-center gap-0.5">
+            {mermaidViews.map(({ mode, label, icon, hint }) => (
+              <button
+                type="button"
+                aria-label={label}
+                title={hint}
+                aria-pressed={mermaidMode() === mode ? "true" : "false"}
+                class="flex h-7 min-w-7 items-center justify-center gap-1.5 rounded px-1.5 text-koma-dim hover:bg-koma-hover hover:text-koma-fg focus-visible:outline-koma-accent aria-pressed:bg-koma-active aria-pressed:text-koma-accent"
+                onClick={() => selectMermaidMode(mode)}
+              >
+                <Icon icon={icon} size={15} strokeWidth={1.7} aria-hidden="true" />
+                <span class={mode === "split" ? "" : "hidden @min-[520px]/file:inline"}>{label}</span>
+              </button>
+            ))}
+          </div>
+          <div ref={toolbarHost} class="ml-auto shrink-0 empty:hidden" />
         </div>
       </Show>
       <Show when={/\.html?$/i.test(path())}>
@@ -579,11 +620,41 @@ export function TextFilePane(props: TextFileProps) {
                   buffer().length <= 2 * 1024 * 1024
                 }
                 fallback={
-                  <div class="flex min-h-0 flex-1">
+                  <div class={["flex min-h-0 flex-1", diagram() && "flex-col", mermaidSplit() && "flex-col @min-[520px]/file:flex-row"]}>
+                    <Show when={isMermaidPath(path()) && visual() && props.visible}>
+                      <div class="min-w-0 flex-1">
+                        <MermaidBuilder toolbarHost={toolbarHost} source={buffer()} dirty={dirty()}
+                          save={() => void save()}
+                          undo={() => view && undo(view)}
+                          redo={() => view && redo(view)}
+                          change={(previous,next) => {
+                            if (!view || view.state.readOnly || view.state.doc.toString() !== previous) return;
+                            view.dispatch({
+                              changes: { from: 0, to: view.state.doc.length, insert: next },
+                              annotations: isolateHistory.of("full"),
+                            });
+                          }}
+                        />
+                      </div>
+                    </Show>
+                    <Show when={diagram()}>
+                      <DiagramEditor
+                        source={buffer()}
+                        dirty={dirty()}
+                        raw={diagramRaw()}
+                        toggle={() => setDiagramRaw(!diagramRaw())}
+                        save={() => void save()}
+                        undo={() => view && undo(view)}
+                        redo={() => view && redo(view)}
+                      />
+                    </Show>
                     <div
                       class={
-                        split() ||
-                        (isMermaidPath(path()) && mermaidMode() === "split")
+                        diagram() ? (diagramRaw() ? "min-h-0 flex-1" : "hidden") :
+                        visual() && isMermaidPath(path()) ? "hidden" :
+                        mermaidSplit()
+                          ? "min-h-0 min-w-0 flex-1 border-b border-koma-border @min-[520px]/file:border-b-0 @min-[520px]/file:border-r"
+                          : split() && isMarkdownPath(path())
                           ? "min-w-0 flex-1 border-r border-border/60"
                           : isMermaidPath(path()) && mermaidMode() === "rendered"
                             ? "hidden"
@@ -607,7 +678,7 @@ export function TextFilePane(props: TextFileProps) {
                         onViewChange={viewChanged}
                       />
                     </div>
-                    <Show when={split()}>
+                    <Show when={split() && isMarkdownPath(path())}>
                       <div class="min-w-0 flex-1">
                         <LiveMarkdownPreview
                           path={path()}
@@ -625,7 +696,7 @@ export function TextFilePane(props: TextFileProps) {
                     </Show>
                     <Show
                       when={
-                        isMermaidPath(path()) && mermaidMode() !== "raw"
+                        isMermaidPath(path()) && !visual() && mermaidMode() !== "raw"
                       }
                     >
                       <div class="min-h-0 min-w-0 flex-1">

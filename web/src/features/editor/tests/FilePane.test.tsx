@@ -543,3 +543,62 @@ it.each([
     );
   },
 );
+
+it("keeps malformed .diag content intact and lets the user repair it in Source", async () => {
+  const path = "/root/.koma/broken.diag";
+  const ui = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  const alert = await ui.findByRole("alert", {}, { timeout: 10000 });
+  expect(alert.textContent).toContain("JSON");
+  fireEvent.click(ui.getByRole("button", { name: "Source" }));
+  flush();
+  const source = ui.getByRole("textbox", { name: "File editor" }) as HTMLTextAreaElement;
+  expect(source.value).toBe("on disk\n");
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
+  const repaired = '{"snap":true,"grid":16,"nodes":[],"edges":[]}';
+  fireEvent.input(source, { target: { value: repaired } });
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Canvas" }));
+  flush();
+  expect(ui.queryByRole("alert")).toBeNull();
+  fireEvent.click(ui.getByRole("button", { name: /^Save/ }));
+  await vi.waitFor(() =>
+    expect(editorCommands.fsSaveEditorFile).toHaveBeenCalledWith(
+      path, repaired, native.version, null,
+    ),
+  );
+});
+
+vi.mock("@/features/markdown/MermaidPreview", () => ({
+  MermaidPreview: (props: { code: string }) => <output>{props.code}</output>,
+}));
+
+it("keeps Mermaid Split in sync and scopes the mode to this file and tab", async () => {
+  function open(path: string) {
+    return render(() => (
+      <FilePane kind="editor" tab={{ ...tab, path }} visible registerCapabilities={() => () => {}} />
+    ));
+  }
+  const file = "/root/steps.mmd";
+  const ui = open(file);
+  const split = await ui.findByRole("button", { name: "Split" });
+  fireEvent.click(split);
+  flush();
+  expect(split.getAttribute("aria-pressed")).toBe("true");
+  const source = ui.getByRole("textbox", { name: "File editor" });
+  fireEvent.input(source, { target: { value: "flowchart LR\n A --> B" } });
+  flush();
+  await vi.waitFor(() => expect(ui.getByRole("status").textContent).toContain("A --> B"));
+  ui.unmount();
+  const again = open(file);
+  expect((await again.findByRole("button", { name: "Split" })).getAttribute("aria-pressed")).toBe("true");
+  again.unmount();
+  const other = open("/root/other.mermaid");
+  expect((await other.findByRole("button", { name: "Preview" })).getAttribute("aria-pressed")).toBe("true");
+});

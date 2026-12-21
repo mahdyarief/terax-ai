@@ -90,7 +90,7 @@ export function SearchInline(props: {
             value={query()}
             placeholder={label()}
             aria-label={label()}
-            class="h-7 w-full bg-muted/80 pr-7 pl-7 text-[13px]! placeholder:text-muted-foreground/70 focus-visible:ring-0"
+            class="h-7 w-full bg-muted/80 pr-7 pl-7 text-xs md:text-xs placeholder:text-muted-foreground/70 focus-visible:ring-0"
             onInput={(event) => {
               const next = event.currentTarget.value;
               setQuery(next);

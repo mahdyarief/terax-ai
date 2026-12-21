@@ -5,7 +5,7 @@ import {
   initialMermaidPreview,
   type MermaidRenderResult,
 } from "./lib/mermaidPreview";
-import { mermaidTheme, renderMermaid } from "./loadMermaid";
+import { mermaidTheme, renderMermaid, watchMermaidTheme } from "./loadMermaid";
 import { MermaidCanvas } from "./MermaidCanvas";
 
 const ERROR_BAR =
@@ -17,12 +17,7 @@ const ERROR_BAR =
  */
 export function MermaidPreview(props: { code: string }) {
   const [theme, setTheme] = createSignal(mermaidTheme());
-  const observer = new MutationObserver(() => setTheme(mermaidTheme()));
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class"],
-  });
-  onCleanup(() => observer.disconnect());
+  onCleanup(watchMermaidTheme(setTheme));
 
   const [state, setState] = createSignal(initialMermaidPreview);
   const copy = createMermaidCopy(

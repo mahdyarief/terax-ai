@@ -10,7 +10,7 @@ import {
   GitHistoryPane,
   SourceControlPanel,
 } from "@/app/repositoryViews";
-import { createTabSwitcher, TabSwitcherHud } from "@/app/TabSwitcher";
+import { createTabSwitcher } from "@/app/TabSwitcher";
 import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
@@ -146,6 +146,9 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 
 // Remote terminal pulls in the adapted ghostty model; keep it out of the
 // native startup graph.
+const TabSwitcherHud = lazy(() => import("@/app/TabSwitcherHud"));
+const DiagramPanel = lazy(() => import("@/features/diagram/DiagramPanel"));
+const WorkspaceAgents = lazy(() => import("@/features/sidebar/WorkspaceAgents"));
 const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
   export: "RemoteTerminalView",
 });
@@ -1434,16 +1437,20 @@ export function App(props: {
       </Show>
     );
   }
-  const RemoteTerminalSurface = () => (
+  const RemoteTerminalSurface = (pane: PaneContentData<"terminal">) => (
     <RemoteTerminalView
-      tab={() => active()}
+      tabId={pane.tab.id}
+      leafId={pane.leaf.id}
+      focused={pane.focused && pane.tab.id === active()?.id}
+      visible={pane.visible}
       spaceId={() => meta()?.id ?? null}
-      tabs={props.tabs}
       scopedTabs={scopedTabs}
       context={remoteContext}
       grant={remoteGrant}
       typingBar={remoteGrant.input && narrow()}
-      onPending={(tabId) => remoteTabs?.focusTab(tabId)}
+      onPending={(tabId) => {
+        if (pane.focused) remoteTabs?.focusTab(tabId);
+      }}
       cursorStyle={remotePrefs?.value?.terminalCursorStyle}
       cursorBlink={remotePrefs?.value?.terminalCursorBlink}
     />
@@ -1649,7 +1656,37 @@ export function App(props: {
     ),
     ...props.registry,
   };
-  const renderSidebarView = (view: SidebarView) => (
+  const renderSidebarView = (view: SidebarView) => view === "diagrams" ? (
+    <Loading>
+      <Show when={meta()?.id} keyed>
+        {(_spaceId) => (
+          <DiagramPanel
+            root={meta()?.root ?? ""}
+            workspace={environment() ?? null}
+            onOpen={(path) => {
+              setDrawer(false);
+              openFile(path, true);
+            }}
+          />
+        )}
+      </Show>
+    </Loading>
+  ) : view === "agents" ? (
+    <Loading>
+      <WorkspaceAgents
+        spaceId={meta()?.id ?? ""}
+        name={meta()?.name ?? ""}
+        tabs={space()?.tabs ?? []}
+        entities={entities?.value}
+        remoteTabs={scopedTabs?.snapshot()?.tabs}
+        open={(id, leaf) => {
+          setDrawer(false);
+          if (remote) remoteTabs?.focusTab(id);
+          else if (leaf != null) activateAgent(id, leaf);
+        }}
+      />
+    </Loading>
+  ) : (
     <div tabindex={-1} class="h-full min-h-0 terax-panel-in">
       <Show
         when={view === "explorer" || view === "source-control"}
@@ -1700,7 +1737,7 @@ export function App(props: {
     </div>
   );
   const paneChildren = () => (
-    <div class="h-full min-h-0 pl-0.5 pr-2">
+    <div class="h-full min-h-0">
       <div class="terax-pane flex h-full min-h-0 flex-col">
         <div
           ref={surface}
@@ -1907,7 +1944,6 @@ export function App(props: {
                   view={sidebar.view()}
                   onView={(view) => {
                     sidebar.openView(view);
-                    setDrawer(false);
                   }}
                   changedCount={repo()?.changedCount}
                   problemCount={problemCount(diagnosticsByPath())}
@@ -2143,7 +2179,11 @@ export function App(props: {
           />
         </AiMiniWindow>
       </Show>
-      <TabSwitcherHud view={space()} controller={switcher} />
+      <Show when={switcher.state()}>
+        <Loading>
+          <TabSwitcherHud view={space()} controller={switcher} />
+        </Loading>
+      </Show>
       <Show when={remote && transferState()}>
         {(t) => (
           <TransferToast

@@ -1149,9 +1149,9 @@ function Explorer(props: Props & { scope: Scope }) {
                 setEdit({ path: row.path, kind: "rename" });
             }}
             class={[
-              "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[13px] transition-colors hover:bg-accent/70",
+              "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 px-1.5 text-left text-xs transition-colors hover:bg-koma-hover",
               chosen()
-                ? "bg-accent text-foreground"
+                ? "bg-koma-active text-foreground"
                 : explorer.meta()?.preferences.gitDecorations &&
                     row.kind === "entry" &&
                     row.gitignored
@@ -1177,7 +1177,7 @@ function Explorer(props: Props & { scope: Scope }) {
         ); })()}
       >
         <div
-          class="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"
+          class="flex h-6 w-full min-w-0 items-center gap-1.5 px-1.5 text-xs"
           style={indentation}
         >
           <span class="size-3.5 shrink-0" />
@@ -1201,18 +1201,18 @@ function Explorer(props: Props & { scope: Scope }) {
 
   return (
     <div ref={container} class="flex h-full flex-col outline-none">
-      <div class="flex h-8 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+      <div class="flex h-9 shrink-0 items-center gap-0.5 border-b border-koma-border bg-koma-panel px-1.5">
         <span
-          class="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
+          class="@container flex min-w-0 flex-1 items-center text-[11px] font-medium text-koma-dim"
           title={root()}
         >
           <FolderIcon
             name={rootName(root(), windows)}
             height={15}
             width={15}
-            class="mx-1.5"
+            class="mx-1.5 hidden shrink-0 @min-[90px]:block"
           />
-          {rootName(root(), windows)}
+          <span class="truncate">{rootName(root(), windows)}</span>
         </span>
         <input
           ref={(el) => { uploadInput = el; }}

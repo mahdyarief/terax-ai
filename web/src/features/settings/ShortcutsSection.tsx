@@ -137,7 +137,7 @@ export function ShortcutsSection() {
           placeholder="Search shortcuts..."
           value={search()}
           onInput={(event) => setSearch(event.currentTarget.value)}
-          class="h-9 pl-9 text-[12.5px]"
+          class="h-9 pl-9 text-[12.5px] md:text-[12.5px]"
         />
       </div>
       <div class="flex flex-col gap-8">

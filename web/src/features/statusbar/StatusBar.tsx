@@ -66,10 +66,9 @@ export function StatusBar(props: {
 }) {
   return (
     <footer
-      class="flex shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]"
-      // The bar stays 2rem tall above the home indicator, not squeezed into it.
+      class="flex shrink-0 items-center justify-between gap-2 bg-koma-panel px-2 text-[11px] text-koma-dim"
       style={{
-        height: "calc(2rem + env(safe-area-inset-bottom))",
+        height: "calc(1.75rem + env(safe-area-inset-bottom))",
         "padding-bottom": "env(safe-area-inset-bottom)",
       }}
     >

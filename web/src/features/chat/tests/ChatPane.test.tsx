@@ -450,6 +450,41 @@ it("persists a new session before mounting its history", async () => {
   });
 });
 
+it("filters sessions by title or ID and resets the query on reopen", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const trigger = view.getByRole("button", { name: "Switch session" });
+  fireEvent.click(trigger);
+  const search = await screen.findByRole("searchbox", {
+    name: "Search sessions",
+  });
+  fireEvent.input(search, { target: { value: "CURRENT" } });
+  flush();
+  expect(screen.getByRole("button", { name: "Current chat" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Earlier chat" })).toBeNull();
+
+  fireEvent.input(search, { target: { value: "  other  " } });
+  flush();
+  expect(screen.queryByRole("button", { name: "Current chat" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Earlier chat" })).toBeDefined();
+
+  fireEvent.input(search, { target: { value: "missing" } });
+  flush();
+  expect(screen.queryByRole("button", { name: "Current chat" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Earlier chat" })).toBeNull();
+  expect(screen.getByText("No results")).toBeDefined();
+
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.queryByRole("searchbox", { name: "Search sessions" })).toBeNull());
+  fireEvent.click(view.getByRole("button", { name: "Switch session" }));
+  const reopened = await screen.findByRole("searchbox", {
+    name: "Search sessions",
+  });
+  expect((reopened as HTMLInputElement).value).toBe("");
+  expect(screen.getByRole("button", { name: "Current chat" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Earlier chat" })).toBeDefined();
+});
+
 it("reviews original and proposed content and reports the preserved version on conflict", async () => {
   const edit: QueuedEdit_Serialize = {
     id: "edit",

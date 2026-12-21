@@ -88,6 +88,8 @@
     "@uiw/codemirror-theme-tokyo-night": "^4.25.11",
     "@uiw/codemirror-theme-xcode": "^4.25.11",
     "@uiw/codemirror-themes": "^4.25.11",
+    "@visimer/core": "1.2.1",
+    "@visimer/dom": "1.2.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "codemirror-languageserver": "^1.22.1",

@@ -1,0 +1,97 @@
+import { createSignal, For, onSettled, untrack } from "solid-js";
+import type { SidebarView } from "./Sidebar";
+
+export default function RailSettings(props: {
+  items: readonly { id: SidebarView; label: string }[];
+  order: SidebarView[];
+  onSave(ids: SidebarView[]): void;
+  onClose(): void;
+}) {
+  let dialog!: HTMLDialogElement;
+  const [order, setOrder] = createSignal(untrack(() => props.order));
+  const all = props.items.map((v) => v.id);
+  const rows = () => [...order(), ...all.filter((id) => !order().includes(id))];
+  function move(id: SidebarView, by: number) {
+    const next = [...order()];
+    const i = next.indexOf(id);
+    next.splice(i, 1);
+    next.splice(i + by, 0, id);
+    setOrder(next);
+  }
+  onSettled(() => {
+    dialog.showModal();
+    return () => dialog.close();
+  });
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="Customize sidebar"
+      class="m-auto w-72 max-w-full rounded-lg border border-koma-border bg-koma-panel p-4 text-xs text-koma-fg shadow-xl backdrop:bg-black/40"
+      onCancel={props.onClose}
+    >
+      <h2 class="mb-3 font-bold">Customize sidebar</h2>
+      <For each={rows()} keyed>
+        {(id) => {
+          const label = props.items.find((item) => item.id === id)?.label ?? id;
+          const index = () => order().indexOf(id);
+          return (
+            <div class="flex h-10 items-center border-t border-koma-border">
+              <label class="flex flex-1 items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={index() >= 0}
+                  disabled={index() >= 0 && order().length === 1}
+                  onChange={(event) =>
+                    setOrder(
+                      event.currentTarget.checked
+                        ? [...order(), id]
+                        : order().filter((v) => v !== id),
+                    )
+                  }
+                />
+                {label}
+              </label>
+              <button
+                type="button"
+                class="size-9 hover:bg-koma-hover disabled:opacity-25"
+                aria-label={`Move ${label} up`}
+                disabled={index() <= 0}
+                onClick={() => move(id, -1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="size-9 hover:bg-koma-hover disabled:opacity-25"
+                aria-label={`Move ${label} down`}
+                disabled={index() < 0 || index() === order().length - 1}
+                onClick={() => move(id, 1)}
+              >
+                ↓
+              </button>
+            </div>
+          );
+        }}
+      </For>
+      <div class="mt-4 flex items-center gap-3">
+        <button
+          type="button"
+          class="mr-auto text-koma-dim"
+          onClick={() => setOrder(all)}
+        >
+          Reset
+        </button>
+        <button type="button" onClick={props.onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="rounded bg-koma-accent px-3 py-2 text-koma-bg"
+          onClick={() => props.onSave(order())}
+        >
+          Save
+        </button>
+      </div>
+    </dialog>
+  );
+}

@@ -307,6 +307,11 @@ impl SolidAccess {
     /// Wake only docs subscribed to `topic`. Other docs keep their rev unchanged
     /// so their poll loops continue waiting.
     pub(crate) fn touch_topic(&self, _label: &str, topic: &str) {
+        // Wake scoped tab streams only. Agent entities remain native-only.
+        if topic == "agents" {
+            self.changes.send_modify(|version| *version += 1);
+            return;
+        }
         let touched = if let Ok(mut docs) = self.documents.lock() {
             bump_docs_for_topic(&mut docs, topic)
         } else {
@@ -1644,7 +1649,7 @@ impl SolidAccess {
 
     fn cached_snapshot(&self, scope: &AccessScope) -> Result<(TabSnapshot, terax_state::workspace::Stamp), AccessError> {
         self.check_scope(scope)?;
-        let (stamp, mut entries) = self
+        let (stamp, mut entries, private_tabs) = self
             .app
             .state::<WorkspaceService>()
             .remote_snapshot(scope)?;
@@ -1664,6 +1669,9 @@ impl SolidAccess {
                 }
             }
         }
+        self.app
+            .state::<super::agent_state::AgentService>()
+            .project_tabs(entries.iter_mut().filter(|e| !private_tabs.contains(&e.tab.id)));
         let key = (scope.device_id.clone(), scope.grant_epoch);
         let mut cache = self.cache.lock().unwrap();
         let version = match cache.get_mut(&key) {

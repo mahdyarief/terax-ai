@@ -113,7 +113,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("remote /app/ opens palette and settings and shows the four sidebar views", async () => {
+it("remote /app/ opens palette and settings and shows the default sidebar views", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
 
@@ -131,7 +131,7 @@ it("remote /app/ opens palette and settings and shows the four sidebar views", a
   const labels = [
     ...view.container.querySelectorAll("button[aria-pressed]"),
   ].map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["Files", "Git", "Problems", "Desktop"]);
+  expect(labels).toEqual(["Files", "Git", "Problems", "Agents", "Diagrams", "Desktop"]);
   expect(files.getAttribute("aria-pressed")).toBe("true");
   expect(git.getAttribute("aria-pressed")).toBe("false");
   expect(view.queryByRole("button", { name: "Panels" })).toBeNull();

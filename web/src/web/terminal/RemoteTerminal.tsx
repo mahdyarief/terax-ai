@@ -1,4 +1,4 @@
-import type { Tab_Serialize } from "@/core/commands";
+import { rememberScroll, resumeScroll } from "./scrollMemory";
 import type { RemoteContext } from "@/core/remoteWorkspace";
 import { subscribeRemoteContext } from "@/core/remoteWorkspace";
 import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
@@ -22,7 +22,6 @@ import {
   createMemo,
   createSignal,
   Loading,
-  onCleanup,
   onSettled,
   Show,
 } from "solid-js";
@@ -107,6 +106,7 @@ export function RemoteTerminal(props: {
    * and shows the desktop's one-row key bar. The monitor keeps the host's
    * colors and its composer. */
   app?: boolean;
+  focused?: boolean;
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
@@ -140,7 +140,7 @@ export function RemoteTerminal(props: {
   // A shown terminal takes the keyboard, as on the desktop. The browser
   // refuses it while the pane is still hidden, so try once more.
   onSettled(() => {
-    if (!props.app) return;
+    if (!props.app || props.focused === false) return;
     // The shell can arrive late: never pull the keyboard out of a field the
     // user is typing in meanwhile.
     const typing = (el: Element | null) =>
@@ -157,7 +157,6 @@ export function RemoteTerminal(props: {
   });
   const [hostEl, setHostEl] = createSignal<HTMLDivElement | null>(null);
   let modelRef: AdaptedGhosttyTerminalModel | null = null;
-  let scale = 1;
   let cellWidth = 0;
   let cellHeight = 0;
   let scrollPending = 0;
@@ -182,7 +181,6 @@ export function RemoteTerminal(props: {
     fits()
       ? fittedScale(box(), natural())
       : readingScale(box().width, natural().width, zoom());
-  scale = fitScale();
 
   createEffect(
     () => viewport !== undefined,
@@ -199,7 +197,7 @@ export function RemoteTerminal(props: {
       const observer = new ResizeObserver(measure);
       observer.observe(viewport);
       measure();
-      onCleanup(() => observer.disconnect());
+      return () => observer.disconnect();
     },
   );
 
@@ -227,16 +225,16 @@ export function RemoteTerminal(props: {
   // One resize per real size change, debounced. Replay resize events never
   // drive this, so two views cannot answer each other forever.
   createEffect(
-    () => [fits(), metrics(), box(), active()] as const,
-    () => {
-      if (!fits() || !metrics() || !box().width || !box().height) return;
+    () => [fits(), metrics(), box(), props.ptyId, active()] as const,
+    ([fit, font, bounds, id]) => {
+      if (!fit || !font || !bounds.width || !bounds.height) return;
       lastSent = null;
       const timer = setTimeout(() => {
         const model = modelRef;
         const fitted = fitTerminalViewport(
-          box().width,
-          box().height,
-          metrics()!,
+          bounds.width,
+          bounds.height,
+          font,
         );
         const next = resizeToSend(
           fitted ? { cols: fitted.cols, rows: fitted.rows } : null,
@@ -244,15 +242,15 @@ export function RemoteTerminal(props: {
           model ? { cols: model.cols, rows: model.rows } : null,
         );
         if (!next) return;
-        if (model && beforeFit?.ptyId !== props.ptyId) {
+        if (model && beforeFit?.ptyId !== id) {
           beforeFit = {
-            ptyId: props.ptyId,
+            ptyId: id,
             size: { cols: model.cols, rows: model.rows },
           };
         }
         lastSent = next;
         void sendResize(
-          props.ptyId,
+          id,
           next,
           props.documentNonce ?? "",
           props.session,
@@ -260,7 +258,7 @@ export function RemoteTerminal(props: {
           lastSent = null;
         });
       }, 150);
-      onCleanup(() => clearTimeout(timer));
+      return () => clearTimeout(timer);
     },
   );
 
@@ -287,6 +285,8 @@ export function RemoteTerminal(props: {
   );
 
   function startFeed(hostEl: HTMLDivElement, ptyId: number): () => void {
+    const scrollKey = JSON.stringify([props.session, props.documentNonce, props.leafId, ptyId]);
+    let snapshotFeed: RemoteTerminalFeed | undefined;
     let disposed = false;
     let source: EventSource | null = null;
     let renderer: WebGlCellRenderer | null = null;
@@ -355,6 +355,9 @@ export function RemoteTerminal(props: {
         state.controller = null;
         state.model = null;
       }
+      if (model && snapshotFeed) {
+        rememberScroll(scrollKey, model.scrollPosition(), snapshotFeed.sequence);
+      }
       model?.dispose();
       renderer?.dispose();
     }
@@ -367,6 +370,17 @@ export function RemoteTerminal(props: {
       }, 1000);
     }
 
+    // Publish the grid and its CSS transform before the next canvas frame,
+    // including the first snapshot after switching tabs.
+    const syncGrid = () => {
+      if (!m || !model) return;
+      const size = gridCssSize(model.cols, model.rows, m);
+      setNatural((prev) =>
+        prev.width === size.width && prev.height === size.height ? prev : size,
+      );
+      cellWidth = model.cols ? size.width / model.cols : 0;
+      cellHeight = model.rows ? size.height / model.rows : 0;
+    };
     const paint = () => {
       frame = 0;
       if (!renderer || !model || disposed) return;
@@ -381,17 +395,11 @@ export function RemoteTerminal(props: {
         searchMatchAt: () => 0,
       });
       if (!m) return;
-      const size = gridCssSize(model.cols, model.rows, m);
-      setNatural((prev) =>
-        prev.width === size.width && prev.height === size.height ? prev : size,
-      );
-      cellWidth = model.cols ? size.width / model.cols : 0;
-      cellHeight = model.rows ? size.height / model.rows : 0;
       const back = model.scrollPosition().offset > 0;
       setScrolledBack((prev) => (prev === back ? prev : back));
       setHasSelection(model.trackedSelection() !== null);
       if (viewport && cellWidth) {
-        scale = fitScale();
+        const scale = fitScale();
         const target = followCursorScrollLeft(
           cursorSpan(model, cellWidth, scale),
           viewport,
@@ -432,6 +440,7 @@ export function RemoteTerminal(props: {
         m = await measureTerminalFont(WEB_TERMINAL_FONT);
         if (disposed) return;
         setMetrics(m);
+        syncGrid();
         if (controller) {
           setBlockSurface({ controller, model, cellHeight: m.cellHeight });
         }
@@ -486,6 +495,7 @@ export function RemoteTerminal(props: {
             } catch {
               return;
             }
+            syncGrid();
             applyTheme();
             setStatus("live");
             schedule();
@@ -494,7 +504,15 @@ export function RemoteTerminal(props: {
             if (disposed) return;
             const msg = event as MessageEvent<string>;
             // Explicit new baseline only: reset here, never on data.
+            if (model && snapshotFeed) {
+              rememberScroll(scrollKey, model.scrollPosition(), snapshotFeed.sequence);
+            }
             feed.snapshot(msg.lastEventId, msg.data);
+            snapshotFeed = feed;
+            if (model) {
+              const offset = resumeScroll(scrollKey, model.scrollPosition().history, feed.sequence, feed.truncated);
+              if (offset) model.scrollTo(offset);
+            }
             schedule();
           });
           events.addEventListener("data", (event) => {
@@ -507,6 +525,7 @@ export function RemoteTerminal(props: {
             if (disposed) return;
             try {
               feed.resize(JSON.parse((event as MessageEvent<string>).data));
+              syncGrid();
             } catch {
               return;
             }
@@ -897,10 +916,12 @@ type ScopedTabs = ReturnType<RemoteTabsApi["createTabsSnapshot"]>;
  * input/resize follow the grant matrix.
  */
 export function RemoteTerminalView(props: {
-  tab: () => Tab_Serialize | undefined;
+  tabId: number;
+  leafId: number;
+  visible: boolean;
+  focused: boolean;
   spaceId: () => string | null;
-  tabs?: RemoteTabsApi;
-  scopedTabs?: ScopedTabs;
+  scopedTabs?: Pick<ScopedTabs, "snapshot">;
   context: RemoteContext | null;
   grant: RemoteContext["grant"];
   typingBar?: boolean;
@@ -910,55 +931,43 @@ export function RemoteTerminalView(props: {
   onPending?: (tabId: number) => void;
 }) {
   const liveTab = createMemo<RemoteTab | undefined>(() => {
-    const current = props.tab();
     const id = props.spaceId();
-    if (!current || current.kind !== "terminal" || !id) return undefined;
+    if (!props.visible || !id) return undefined;
     return props.scopedTabs
       ?.snapshot()
       ?.tabs.find(
         (entry) =>
           entry.kind === "terminal" &&
           entry.spaceId === id &&
-          entry.id === current.id,
+          entry.id === props.tabId,
       );
   });
-  const pane = createMemo(() => {
-    const live = liveTab();
-    if (!live) return null;
-    const current = props.tab();
-    const leafId =
-      current?.kind === "terminal" ? current.activeLeafId : undefined;
-    return (
-      (live.panes ?? []).find((entry) => entry.leafId === leafId) ??
-      props.tabs?.activePane(live)
-    );
-  });
-  const leafId = createMemo(() =>
-    props.tab()?.kind === "terminal"
-      ? (props.tab() as { activeLeafId?: number }).activeLeafId
-      : undefined,
+  // A split can show multiple leaves. Never substitute the active PTY of
+  // another leaf while this one is pending or hidden.
+  const ptyId = createMemo(() =>
+    liveTab()?.panes?.find((entry) => entry.leafId === props.leafId)?.ptyId ?? null,
   );
-  const ptyId = createMemo(() => pane()?.ptyId ?? null);
   createEffect(
-    () => [ptyId(), leafId()] as const,
+    () => [ptyId(), props.leafId] as const,
     ([id, leaf]) => {
       const ctx = props.context;
       if (id == null || leaf == null) return;
-      const dispose = registerRemotePty(leaf, {
+      return registerRemotePty(leaf, {
         ptyId: id,
         documentNonce: ctx?.documentNonce ?? "",
         session: ctx?.session.id,
       });
-      onCleanup(dispose);
     },
   );
   return (
     <Show
       when={liveTab()}
       fallback={
-        <p class="p-4 text-sm text-muted-foreground">
-          No live terminal is available for this tab.
-        </p>
+        props.visible && (
+          <p class="p-4 text-sm text-muted-foreground">
+            No live terminal is available for this tab.
+          </p>
+        )
       }
     >
       <Show
@@ -980,7 +989,8 @@ export function RemoteTerminalView(props: {
             <Loading>
               <RemoteTerminal
                 ptyId={id}
-                leafId={leafId()}
+                leafId={props.leafId}
+                focused={props.focused}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
                 typingBar={props.typingBar}

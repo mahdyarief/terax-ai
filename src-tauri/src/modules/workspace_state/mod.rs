@@ -483,13 +483,14 @@ impl WorkspaceService {
     pub(crate) fn remote_snapshot(
         &self,
         scope: &AccessScope,
-    ) -> Result<(Stamp, Vec<RemoteTabEntry>), AccessError> {
+    ) -> Result<(Stamp, Vec<RemoteTabEntry>, HashSet<TabId>), AccessError> {
         self.with_session(|session| {
             session
                 .model
                 .ensure_pane_ids()
                 .map_err(|e| format!("{e:?}"))?;
             let mut entries = Vec::new();
+            let mut private_tabs = HashSet::new();
             for space in session.model.spaces() {
                 if !scope.space_ids.contains(&space.meta.id) {
                     continue;
@@ -499,6 +500,9 @@ impl WorkspaceService {
                     let (kind, title, mode, cwd, panes) = match &tab.kind {
                         // Private tabs show here too, as in React (owner, 2026-12-17).
                         TabKind::Terminal(terminal) => {
+                            if terminal.private {
+                                private_tabs.insert(tab.id);
+                            }
                             let mut panes = Vec::new();
                             collect_remote_panes(
                                 &terminal.tree,
@@ -607,7 +611,7 @@ impl WorkspaceService {
                     .cmp(&right.tab.space_id)
                     .then(left.tab.id.cmp(&right.tab.id))
             });
-            Ok((session.stamp.clone(), entries))
+            Ok((session.stamp.clone(), entries, private_tabs))
         })
         .map_err(|error| {
             if error == "workspace has not booted" {

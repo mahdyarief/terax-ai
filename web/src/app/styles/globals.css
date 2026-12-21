@@ -24,7 +24,15 @@
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'Inter Variable', sans-serif;
+    --font-sans: 'JetBrains Mono', ui-monospace, monospace;
+    --color-koma-bg: var(--background);
+    --color-koma-fg: var(--foreground);
+    --color-koma-panel: var(--sidebar);
+    --color-koma-dim: var(--muted-foreground);
+    --color-koma-border: var(--sidebar-border);
+    --color-koma-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+    --color-koma-active: var(--sidebar-accent);
+    --color-koma-accent: var(--sidebar-ring);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -71,7 +79,7 @@
 :root {
     --background: #ffffff;
     --foreground: #111111;
-    --card: #f3f3f3;
+    --card: #f5f6f7;
     --card-foreground: #111111;
     --popover: #ffffff;
     --popover-foreground: #111111;
@@ -92,49 +100,49 @@
     --chart-3: #656565;
     --chart-4: #8a8a8a;
     --chart-5: #b4b4b4;
-    --radius: 0.625rem;
-    --sidebar: #f3f3f3;
+    --radius: 0.3rem;
+    --sidebar: #f5f6f7;
     --sidebar-foreground: #111111;
     --sidebar-primary: #111111;
     --sidebar-primary-foreground: #ffffff;
     --sidebar-accent: #e5e5e5;
     --sidebar-accent-foreground: #111111;
     --sidebar-border: rgba(0, 0, 0, 0.09);
-    --sidebar-ring: #8a8a8a;
+    --sidebar-ring: #147442;
 }
 
 .dark {
-    --background: #141414;
-    --foreground: #f7f7f7;
-    --card: #1d1d1d;
-    --card-foreground: #f7f7f7;
-    --popover: #1d1d1d;
-    --popover-foreground: #f7f7f7;
-    --primary: #f7f7f7;
-    --primary-foreground: #141414;
-    --secondary: #2a2a2a;
-    --secondary-foreground: #f7f7f7;
-    --muted: #1d1d1d;
-    --muted-foreground: #a3a3a3;
-    --accent: #2a2a2a;
-    --accent-foreground: #f7f7f7;
+    --background: #1e1e1e;
+    --foreground: #e2e2e2;
+    --card: #272727;
+    --card-foreground: #e2e2e2;
+    --popover: #272727;
+    --popover-foreground: #e2e2e2;
+    --primary: #e2e2e2;
+    --primary-foreground: #1e1e1e;
+    --secondary: #343434;
+    --secondary-foreground: #e2e2e2;
+    --muted: #272727;
+    --muted-foreground: #ababab;
+    --accent: #343434;
+    --accent-foreground: #e2e2e2;
     --destructive: #e35d5d;
     --border: rgba(255, 255, 255, 0.09);
     --input: rgba(255, 255, 255, 0.13);
     --ring: #8a8a8a;
-    --chart-1: #f7f7f7;
+    --chart-1: #e2e2e2;
     --chart-2: #b4b4b4;
     --chart-3: #8a8a8a;
     --chart-4: #656565;
     --chart-5: #4a4a4a;
-    --sidebar: #1d1d1d;
-    --sidebar-foreground: #f7f7f7;
-    --sidebar-primary: #f7f7f7;
-    --sidebar-primary-foreground: #141414;
-    --sidebar-accent: #2a2a2a;
-    --sidebar-accent-foreground: #f7f7f7;
+    --sidebar: #272727;
+    --sidebar-foreground: #e2e2e2;
+    --sidebar-primary: #e2e2e2;
+    --sidebar-primary-foreground: #1e1e1e;
+    --sidebar-accent: #343434;
+    --sidebar-accent-foreground: #e2e2e2;
     --sidebar-border: rgba(255, 255, 255, 0.09);
-    --sidebar-ring: #8a8a8a;
+    --sidebar-ring: #8bdba1;
 }
 
 @layer base {
@@ -206,23 +214,12 @@
   --editor-font-size: 13px;
 }
 
-/* Floating-pane chrome. `--frame` is the canvas the panes sit on (header,
- * status bar, gutters); a pane keeps `--background` so the terminal canvas and the
- * pane surface stay the same color. Both are derived from tokens every theme
- * already declares, so built-in and user themes get the separation for free. */
 :root {
-  --frame: color-mix(in oklab, var(--card) 97%, var(--foreground) 3%);
-  --pane-radius: calc(var(--radius) * 1.4);
+  --frame: var(--background);
+  --pane-radius: 0px;
   --pane-shadow: none;
 }
-.dark {
-  --pane-shadow: inset 0 1px 0 oklch(1 0 0 / 0.035);
-}
 
-/* No drop shadow: panes meet the header and the status bar flush, so the only
- * gutter is horizontal and anything cast downward would be clipped anyway
- * (the resizable view clips content at the panel box). Separation
- * comes from the border plus the frame/pane tone step. */
 .terax-pane {
   border-radius: var(--pane-radius);
   border: 1px solid var(--border);

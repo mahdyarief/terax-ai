@@ -361,12 +361,12 @@ export default function ChatPane(props: ChatPaneProps) {
   return (
     <section
       aria-label="Terax assistant"
-      class="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-card text-foreground"
+      class="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-koma-bg text-koma-fg"
     >
       <div
         data-drag-chat=""
         class={cn(
-          "flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3",
+          "flex h-10 shrink-0 items-center justify-between gap-2 border-b border-koma-border bg-koma-panel px-3",
           props.onExpand && "cursor-grab touch-none",
         )}
       >
@@ -410,7 +410,7 @@ export default function ChatPane(props: ChatPaneProps) {
                         <Show when={!builtIn}>
                           <MenuSeparator />
                         </Show>
-                        <MenuLabel class="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                        <MenuLabel class="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-koma-dim">
                           {builtIn ? "Built-in" : "Custom"}
                         </MenuLabel>
                         <For each={options()} keyed={(item) => item.id}>
@@ -418,18 +418,18 @@ export default function ChatPane(props: ChatPaneProps) {
                             <MenuItem
                               class={cn(
                                 "items-start gap-2 text-xs",
-                                item().id === profileId() && "bg-accent/40",
+                                item().id === profileId() && "bg-koma-hover",
                               )}
                               onSelect={() => void profile(item().id)}
                             >
                               <Icon
                                 icon={profileIcons[item().icon]}
                                 size={13}
-                                class="mt-0.5 shrink-0 text-muted-foreground"
+                                class="mt-0.5 shrink-0 text-koma-dim"
                               />
                               <span class="flex min-w-0 flex-1 flex-col">
                                 <span class="truncate">{item().name}</span>
-                                <span class="truncate text-[10.5px] text-muted-foreground">
+                                <span class="truncate text-[10.5px] text-koma-dim">
                                   {item().description}
                                 </span>
                               </span>
@@ -445,7 +445,7 @@ export default function ChatPane(props: ChatPaneProps) {
                 </For>
                 <MenuSeparator />
                 <MenuItem
-                  class="gap-2 text-xs text-muted-foreground"
+                  class="gap-2 text-xs text-koma-dim"
                   onSelect={() => props.onOpenSettings("agents")}
                 >
                   <Icon icon={Settings01Icon} size={12} />
@@ -524,7 +524,7 @@ export default function ChatPane(props: ChatPaneProps) {
         when={sessionId()}
         keyed
         fallback={
-          <p class="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
+          <p class="flex flex-1 items-center justify-center text-[11px] text-koma-dim">
             <Show when={error()} fallback="Loading sessions…">
               <Button
                 type="button"
@@ -1248,15 +1248,28 @@ function SessionPicker(props: {
   onRename: (id: string, title: string) => void;
 }) {
   const [renaming, setRenaming] = createSignal<string>();
+  const [query, setQuery] = createSignal("");
   const sessions = createMemo(() =>
     [...props.sessions].sort((a, b) => b.updatedAt - a.updatedAt),
   );
+  const matches = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    if (!q) return sessions();
+    return sessions().filter(
+      (session) =>
+        (session.title || "New chat").toLowerCase().includes(q) ||
+        session.id.toLowerCase().includes(q),
+    );
+  });
   return (
     <Popover
       label="Chat sessions"
       align="end"
       class="w-60 p-1"
-      onOpen={() => setRenaming(undefined)}
+      onOpen={() => {
+        setRenaming(undefined);
+        setQuery("");
+      }}
       trigger={({ id, open, toggle }) => (
         <button
           type="button"
@@ -1266,7 +1279,7 @@ function SessionPicker(props: {
           aria-haspopup="dialog"
           aria-controls={id}
           onClick={toggle}
-          class="flex min-w-0 max-w-40 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="flex min-w-0 max-w-40 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-koma-dim hover:bg-koma-hover hover:text-koma-fg"
         >
           <span class="truncate">
             {props.sessions.find((session) => session.id === props.activeId)
@@ -1292,10 +1305,23 @@ function SessionPicker(props: {
             <Icon icon={Add01Icon} size={12} strokeWidth={1.75} />
             New session
           </Button>
+          <input
+            type="search"
+            aria-label="Search sessions"
+            placeholder="Search sessions…"
+            class="mt-1 h-7 w-full rounded-md border border-koma-border bg-koma-bg px-1.5 text-xs outline-none"
+            value={query()}
+            onInput={(event) => setQuery(event.currentTarget.value)}
+          />
           <Show when={sessions().length}>
-            <hr class="my-1 border-border" />
+            <hr class="my-1 border-koma-border" />
           </Show>
-          <For each={sessions()} keyed={(item) => item.id}>
+          <Show
+            when={!matches().length && (sessions().length || query().trim())}
+          >
+            <p class="px-1.5 py-1 text-[11px] text-koma-dim">No results</p>
+          </Show>
+          <For each={matches()} keyed={(item) => item.id}>
             {(item) => (
               <Show
                 when={renaming() === item().id}
@@ -1303,7 +1329,7 @@ function SessionPicker(props: {
                   <div
                     class={cn(
                       "flex items-center rounded-md",
-                      item().id === props.activeId && "bg-accent/40",
+                      item().id === props.activeId && "bg-koma-hover",
                     )}
                   >
                     <Button
@@ -1361,7 +1387,7 @@ function SessionPicker(props: {
                     name="title"
                     aria-label="Session title"
                     value={item().title}
-                    class="min-w-0 flex-1 rounded border border-border bg-background px-1 text-xs"
+                    class="min-w-0 flex-1 rounded-md border border-koma-border bg-koma-bg px-1 text-xs"
                   />
                   <Button type="submit" size="xs">
                     Save

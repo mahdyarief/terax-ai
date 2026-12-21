@@ -435,7 +435,7 @@ export function TabBar(props: {
         id: "language-toggle",
         label: allLanguages() ? "↑ Fewer languages" : "↓ All languages",
         keepOpen: true,
-        class: "text-primary/60 hover:text-primary",
+        class: "text-koma-dim hover:text-koma-fg",
         select: () => setAllLanguages((previous) => !previous),
       },
       { label: "Available languages", kind: "separator" },
@@ -548,7 +548,7 @@ export function TabBar(props: {
         >
           <span
             aria-hidden="true"
-            class="pointer-events-none absolute left-0 top-1/2 h-7 rounded-md bg-foreground/[0.07] shadow-sm ring-1 ring-inset ring-foreground/[0.05]"
+            class="pointer-events-none absolute left-0 top-1/2 h-7 rounded-none border-t-2 border-koma-accent bg-koma-active"
             style={
               pill()
                 ? {
@@ -589,10 +589,10 @@ export function TabBar(props: {
                     data-tab-id={tab().id}
                     data-tab-active={active() ? "true" : undefined}
                     class={[
-                      "group relative z-[1] flex h-7 shrink-0 items-center rounded-md text-xs transition-colors",
+                      "group relative z-[1] flex h-7 shrink-0 items-center rounded-none text-xs transition-colors",
                       active()
-                        ? "text-foreground"
-                        : "text-muted-foreground hover:text-foreground/80",
+                        ? "text-koma-fg"
+                        : "text-koma-dim hover:bg-koma-hover hover:text-koma-fg",
                       drop()?.id === tab().id && "opacity-50",
                       entered() && !entered()?.has(tab().id) && "terax-tab-in",
                     ]}
@@ -619,7 +619,7 @@ export function TabBar(props: {
                                   : undefined
                               }
                               data-tab-language={tab().id}
-                              class="ms-2 flex shrink-0 items-center rounded-sm hover:ring-1 hover:ring-primary/30"
+                              class="ms-2 flex shrink-0 items-center rounded-sm hover:bg-koma-hover"
                               onClick={(event) => {
                                 openEditorLanguages(event.currentTarget, () =>
                                   editorLanguages(tab()),
@@ -709,7 +709,7 @@ export function TabBar(props: {
                               } else focusRelative(event, tab().id);
                             }}
                             class={[
-                              "flex h-full min-w-0 items-center gap-1.5 rounded-md py-1 font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                              "flex h-full min-w-0 items-center gap-1.5 rounded-none py-1 font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-koma-accent/60",
                               props.compact
                                 ? "max-w-48 px-1.5"
                                 : canClose()
@@ -728,7 +728,7 @@ export function TabBar(props: {
                               <span
                                 role="img"
                                 aria-label="Unsaved changes"
-                                class="size-1.5 shrink-0 rounded-full bg-foreground/70"
+                                class="size-1.5 shrink-0 rounded-full bg-koma-accent"
                               />
                             </Show>
                             <Show when={props.splitTabId === tab().id}>
@@ -736,7 +736,7 @@ export function TabBar(props: {
                                 role="img"
                                 aria-label="Shown on the right of the split view"
                                 title="Shown on the right of the split view"
-                                class="flex shrink-0 text-primary/80"
+                                class="flex shrink-0 text-koma-accent"
                               >
                                 <Icon
                                   icon={LayoutTwoColumnIcon}
@@ -751,7 +751,7 @@ export function TabBar(props: {
                               type="button"
                               tabindex={-1}
                               aria-label="Close tab"
-                              class="mr-1 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
+                              class="mr-1 rounded p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
                               onClick={() => closeTab(tab().id)}
                             >
                               <Icon
@@ -764,7 +764,7 @@ export function TabBar(props: {
                         </>
                       }
                     >
-                      <div class="flex h-7 items-center gap-1.5 rounded-md bg-accent px-2 text-foreground">
+                      <div class="flex h-7 items-center gap-1.5 rounded-none bg-koma-active px-2 text-koma-fg">
                         <TabIcon tab={tab()} agents={props.agents} />
                         <InlineRename
                           initial={tabLabel(tab())}
@@ -798,7 +798,7 @@ export function TabBar(props: {
           aria-label="New tab"
           aria-haspopup="menu"
           disabled={props.spaceId === null}
-          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-muted-foreground ring-1 ring-inset ring-foreground/[0.04] hover:bg-foreground/[0.12] hover:text-foreground"
+          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-none text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg"
           aria-expanded={newTabMenuOpen() ? "true" : "false"}
           aria-controls={newTabMenuOpen() ? menuId : undefined}
           onClick={(event) => openNewTabMenu(event.currentTarget)}
@@ -841,7 +841,7 @@ function DropIndicator() {
   return (
     <span
       aria-hidden="true"
-      class="pointer-events-none z-10 h-5 w-0.5 shrink-0 rounded-full bg-primary"
+      class="pointer-events-none z-10 h-5 w-0.5 shrink-0 rounded-full bg-koma-accent"
     />
   );
 }

@@ -3,9 +3,9 @@ import { Dialog } from "@/ui/dialog";
 import { Icon } from "@/ui/Icon";
 import { ArrowExpandDiagonal01Icon } from "@hugeicons/core-free-icons";
 import { render } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { createMermaidCopy, MermaidCopyButtons } from "./lib/mermaidCopy";
-import { mermaidTheme, renderMermaid } from "./loadMermaid";
+import { mermaidTheme, renderMermaid, watchMermaidTheme } from "./loadMermaid";
 import { MermaidCanvas } from "./MermaidCanvas";
 
 /**
@@ -18,8 +18,30 @@ export function MermaidBlock(props: { code: string }) {
   const [error, setError] = createSignal<string | null>(null);
   const [open, setOpen] = createSignal(false);
   const copy = createMermaidCopy(() => props.code, svg);
-  void renderMermaid(props.code, mermaidTheme()).then(setSvg, (reason) =>
-    setError(reason instanceof Error ? reason.message : String(reason)),
+  const [theme, setTheme] = createSignal(mermaidTheme());
+  onCleanup(watchMermaidTheme(setTheme));
+  createEffect(
+    () => ({ code: props.code, theme: theme() }),
+    ({ code, theme }) => {
+      let active = true;
+      void renderMermaid(code, theme).then(
+        (result) => {
+          if (active) {
+            setError(null);
+            setSvg(result);
+          }
+        },
+        (reason) => {
+          if (active) {
+            setSvg(null);
+            setError(reason instanceof Error ? reason.message : String(reason));
+          }
+        },
+      );
+      return () => {
+        active = false;
+      };
+    },
   );
 
   return (
