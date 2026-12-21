@@ -11,14 +11,7 @@ import {
   type RemoteAccessInfo,
 } from "../RemoteAccessPill";
 
-type Device = {
-  id: string;
-  name: string;
-  lastSeen: number;
-  grant: { input: boolean; tabs: boolean; app: boolean };
-  grantEpoch: number;
-  spaceIds: string[];
-};
+import type { DeviceInventoryEntry as Device } from "../nativeAdmin";
 
 const device = (overrides: Partial<Device> = {}): Device => ({
   id: "dev-1",
@@ -126,9 +119,37 @@ describe("RemoteAccessPill", () => {
     expect(await view.findByText(/stale_epoch/)).toBeTruthy();
     expect(tauriInvoke).toHaveBeenCalledWith("remote_device_set_orchestration", {
       id: "dev-1", spaceId: "a", expectedEpoch: 4,
-      grant: { view: false, manage: true, approve: false, takeover: false, assign: false, stop: false },
+      grant: { view: false, manage: true, approve: false, cliDecisions: false, takeover: false, assign: false, stop: false },
     });
     expect((view.getByRole("checkbox", { name: "Phone Alpha manage" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("grants CLI decisions distinctly from approve while preserving other actions", async () => {
+    tauriInvoke.mockResolvedValue([
+      device({
+        grant: { input: true, tabs: true, app: true },
+        orchestration: { a: { view: false, manage: true, approve: true, cliDecisions: false, takeover: false, assign: false, stop: false } },
+      }),
+    ]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => (
+      <RemoteAccessPill bridge={bridge} spaces={[{ id: "a", name: "Alpha" }]} />
+    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
+    const decisions = await view.findByRole("checkbox", { name: "Phone Alpha CLI decisions" });
+    expect((decisions as HTMLInputElement).checked).toBe(false);
+    expect(view.getByText("CLI decisions").closest("label")?.getAttribute("title")).toBe(
+      "Allows approving or denying CLI tool requests in this Space",
+    );
+    fireEvent.change(decisions, { target: { checked: true } });
+    await vi.waitFor(() =>
+      expect(tauriInvoke).toHaveBeenCalledWith("remote_device_set_orchestration", {
+        id: "dev-1", spaceId: "a", expectedEpoch: 4,
+        grant: { view: false, manage: true, approve: true, cliDecisions: true, takeover: false, assign: false, stop: false },
+      }),
+    );
   });
 
   it("assigning a space sends expectedEpoch and the merged space ids", async () => {

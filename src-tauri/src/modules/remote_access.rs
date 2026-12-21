@@ -525,6 +525,13 @@ impl SolidAccess {
             }
             "state_poll" => self.poll(args, scope).await,
             "workspace_command" => self.workspace_command(scope, args),
+            "agent_decision_respond" => {
+                self.scoped_doc_tokens(scope)?;
+                let label = self.relay_label_of(scope)?;
+                super::workspace_state::cli_decision::respond(
+                    &self.app, scope, &label, args.clone(),
+                )
+            }
             "orchestration_workers" => {
                 use super::workspace_state::worker_host::{dispatch, Caller};
                 self.scoped_doc_tokens(scope)?;

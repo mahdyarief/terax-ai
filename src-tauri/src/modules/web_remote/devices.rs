@@ -44,6 +44,7 @@ pub struct OrchestrationGrant {
     pub takeover: bool,
     pub assign: bool,
     pub stop: bool,
+    pub cli_decisions: bool,
 }
 
 impl OrchestrationGrant {
@@ -580,6 +581,18 @@ impl DeviceStore {
         epoch: u64,
         space_id: &str,
     ) -> Option<OrchestrationGrant> {
+        self.with_orchestration_grant(id, epoch, space_id, |grant| grant)
+    }
+
+    /// Hold the grant through the one-shot decision. The callback must not
+    /// reenter this store or perform I/O.
+    pub(crate) fn with_orchestration_grant<T>(
+        &self,
+        id: &str,
+        epoch: u64,
+        space_id: &str,
+        apply: impl FnOnce(OrchestrationGrant) -> T,
+    ) -> Option<T> {
         let devices = self
             .devices
             .lock()
@@ -590,13 +603,13 @@ impl DeviceStore {
         if !device.grant.app || !device.space_ids.contains(space_id) {
             return None;
         }
-        Some(
+        Some(apply(
             device
                 .orchestration
                 .get(space_id)
                 .copied()
                 .unwrap_or_default(),
-        )
+        ))
     }
 
     /// A revoked device's streams end at once: the revision changes and each
@@ -1847,5 +1860,49 @@ mod owner_tests {
         .unwrap();
         assert_eq!(json["takeover"], true);
         assert_eq!(json["view"], false);
+        assert_eq!(json["cliDecisions"], false);
+    }
+
+    #[test]
+    fn legacy_orchestration_grant_without_cli_decisions_defaults_false() {
+        let parsed: OrchestrationGrant =
+            serde_json::from_str(r#"{"view":true,"assign":true,"stop":true}"#).unwrap();
+        assert!(!parsed.cli_decisions);
+        assert_eq!(
+            parsed,
+            OrchestrationGrant {
+                view: true,
+                assign: true,
+                stop: true,
+                ..OrchestrationGrant::default()
+            }
+        );
+    }
+
+    #[test]
+    fn cli_decisions_only_bit_persists_with_existing_cas() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let grant = OrchestrationGrant {
+            cli_decisions: true,
+            ..OrchestrationGrant::default()
+        };
+        assert!(!grant.approve);
+        store
+            .set_orchestration_grant(&id, epoch, "sp-a", grant)
+            .expect("set grant");
+        let next_epoch = epoch + 1;
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
+        assert_eq!(
+            store.orchestration_grant(&id, next_epoch, "sp-a"),
+            Some(grant)
+        );
+        let reloaded = DeviceStore::load(Some(path));
+        let entry = reloaded.inventory().into_iter().next().unwrap();
+        assert_eq!(entry.orchestration.get("sp-a"), Some(&grant));
+        assert!(entry.orchestration.get("sp-a").unwrap().cli_decisions);
+        assert!(!entry.orchestration.get("sp-a").unwrap().approve);
     }
 }

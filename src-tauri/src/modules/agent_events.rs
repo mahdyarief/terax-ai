@@ -189,11 +189,39 @@ impl DecisionBroker {
 
     /// Delivers the owning window's answer while the request is pending.
     pub fn resolve(&self, window: &str, id: &str, decision: HookDecision) -> bool {
+        self.resolve_if(id, decision, |entry| entry.window == window)
+    }
+
+    /// Pane of a pending decision owned by the main window.
+    pub(crate) fn pending_pty(&self, id: &str) -> Option<u32> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        pending
+            .get(id)
+            .filter(|entry| entry.window == "main")
+            .map(|entry| entry.pty_id)
+    }
+
+    /// Delivers the main window's answer only for the exact pending pane.
+    pub(crate) fn respond_for_pty(&self, id: &str, pty_id: u32, decision: HookDecision) -> bool {
+        self.resolve_if(id, decision, |entry| {
+            entry.window == "main" && entry.pty_id == pty_id
+        })
+    }
+
+    fn resolve_if(
+        &self,
+        id: &str,
+        decision: HookDecision,
+        owns: impl Fn(&Pending) -> bool,
+    ) -> bool {
         let mut pending = self
             .pending
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if pending.get(id).is_none_or(|entry| entry.window != window) {
+        if pending.get(id).is_none_or(|entry| !owns(entry)) {
             return false;
         }
         let entry = pending.remove(id);

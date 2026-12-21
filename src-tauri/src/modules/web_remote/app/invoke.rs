@@ -22,7 +22,6 @@ use crate::modules::web_remote::devices::Caller;
 pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "agent_acknowledge",
     "agent_command_available",
-    "agent_decision_respond",
     "agent_decisions_ready",
     "agent_disable_hooks",
     "agent_enable_hooks",

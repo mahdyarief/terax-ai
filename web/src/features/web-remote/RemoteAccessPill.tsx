@@ -13,7 +13,12 @@ import {
   setOrchestrationGrant,
   remoteDevicesInventory,
   type DeviceInventoryEntry,
+  type OrchestrationGrant,
 } from "./nativeAdmin";
+
+const cliDecisionsHint = "Allows approving or denying CLI tool requests in this Space";
+const actionLabel = (action: keyof OrchestrationGrant) =>
+  action === "cliDecisions" ? "CLI decisions" : action;
 import { readRemoteOptions } from "./lastOptions";
 
 /** Wire shape of remote_access_status / _start (see lastOptions). */
@@ -341,18 +346,21 @@ export function RemoteAccessPill(props: {
                                       <fieldset class="ml-4 grid grid-cols-2 gap-1 py-1" disabled={savingGrant()}>
                                         <For each={orchestrationActions}>
                                           {(action) => (
-                                            <label class="flex items-center gap-1">
+                                            <label
+                                              class="flex items-center gap-1"
+                                              title={action === "cliDecisions" ? cliDecisionsHint : undefined}
+                                            >
                                               <input
                                                 type="checkbox"
                                                 checked={device.orchestration?.[space.id]?.[action] === true}
-                                                aria-label={`${device.name || device.id} ${space.name} ${action}`}
+                                                aria-label={`${device.name || device.id} ${space.name} ${actionLabel(action)}`}
                                                 onChange={(e) => {
                                                   const checked = e.currentTarget.checked;
                                                   e.currentTarget.checked = device.orchestration?.[space.id]?.[action] === true;
                                                   void setAction(device, space.id, action, checked);
                                                 }}
                                               />
-                                              {action}
+                                              {actionLabel(action)}
                                             </label>
                                           )}
                                         </For>

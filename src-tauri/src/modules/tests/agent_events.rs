@@ -806,6 +806,51 @@ fn pending_decisions_are_scoped_to_their_owning_window_and_pane() {
 }
 
 #[test]
+fn main_window_pane_decisions_answer_only_for_their_exact_pty() {
+    let broker = DecisionBroker::default();
+    broker.set_window_ready("main", true);
+    broker.set_window_ready("settings", true);
+
+    let (main_id, main_receiver) = broker.register(1, "main").unwrap();
+    let (settings_id, settings_receiver) = broker.register(2, "settings").unwrap();
+
+    assert_eq!(broker.pending_pty(&main_id), Some(1));
+    assert_eq!(broker.pending_pty(&settings_id), None);
+    assert_eq!(broker.pending_pty("d-missing"), None);
+
+    // Another pane or window cannot answer the decision.
+    assert!(!broker.respond_for_pty(&main_id, 2, HookDecision::Ask));
+    assert!(!broker.respond_for_pty(&settings_id, 2, HookDecision::Ask));
+    assert_eq!(broker.pending_count(), 2);
+
+    assert!(broker.respond_for_pty(
+        &main_id,
+        1,
+        HookDecision::Allow { remember: None }
+    ));
+    assert_eq!(broker.pending_count(), 1);
+    assert_eq!(
+        main_receiver.try_recv().unwrap(),
+        HookDecision::Allow { remember: None }
+    );
+    assert!(matches!(
+        settings_receiver.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+
+    // Replaying a consumed decision does nothing.
+    assert!(!broker.respond_for_pty(
+        &main_id,
+        1,
+        HookDecision::Deny {
+            message: None,
+            interrupt: false
+        }
+    ));
+    assert_eq!(broker.pending_count(), 1);
+}
+
+#[test]
 fn a_page_reload_releases_a_waiting_agent() {
     let host = FakeHost::new(true);
     let state = Arc::new(HookState::default());

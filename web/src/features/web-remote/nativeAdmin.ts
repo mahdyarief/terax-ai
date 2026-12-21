@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export const orchestrationActions = ["view", "manage", "approve", "takeover", "assign", "stop"] as const;
+export const orchestrationActions = [
+  "view",
+  "manage",
+  "approve",
+  "cliDecisions",
+  "takeover",
+  "assign",
+  "stop",
+] as const;
 export type OrchestrationGrant = Record<(typeof orchestrationActions)[number], boolean>;
 
 export type DeviceInventoryEntry = {
