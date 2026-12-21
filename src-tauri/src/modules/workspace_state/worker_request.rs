@@ -38,14 +38,24 @@ pub(crate) enum Action {
         revision: u64,
     },
     List,
+    Settings,
+    SaveSettings {
+        team: super::worker_roles::Team,
+    },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Member {
     pub provider: String,
     pub tab_name: String,
     pub brief: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub task_skills: Vec<String>,
 }
 
 pub(super) fn fingerprint(value: impl Serialize) -> Result<String, String> {
@@ -110,6 +120,7 @@ mod tests {
             provider: "codex".into(),
             brief: "run checks".into(),
             tab_name: name.into(),
+            ..Member::default()
         };
         assert!(check_batch(&[]).is_err());
         assert!(check_batch(&[member("one")]).is_ok());
@@ -136,6 +147,7 @@ mod tests {
             provider: "codex".into(),
             tab_name: "review".into(),
             brief: "one\ntwo".into(),
+            ..Member::default()
         }];
         let digest = batch_digest("/root", &task, &profiles, "doc", 1).unwrap();
         for (root, session, epoch) in [

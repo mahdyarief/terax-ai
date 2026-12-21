@@ -1,0 +1,440 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+const MAX_ROLES: usize = 16;
+const MAX_SKILLS: usize = 32;
+const MAX_CONFIG_BYTES: usize = 64 * 1024;
+const MAX_PROMPT_BYTES: usize = 16 * 1024;
+const MAX_TEXT_BYTES: usize = 16 * 1024;
+
+/// Worker role configuration scoped to one Space. Pure data, no I/O.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Team {
+    pub revision: u32,
+    pub instructions: String,
+    pub skills: Vec<Skill>,
+    pub shared: Vec<String>,
+    pub roles: Vec<Role>,
+    pub mcp: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Skill {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Role {
+    pub id: String,
+    pub provider: String,
+    pub instructions: String,
+    pub skills: Vec<String>,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn has_bad_control(text: &str) -> bool {
+    text.bytes()
+        .any(|b| (b < 0x20 && !matches!(b, b'\n' | b'\t' | b'\r')) || b == 0x7f)
+}
+
+fn valid_text(text: &str) -> Result<(), String> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err("text_too_large".into());
+    }
+    if has_bad_control(text) {
+        return Err("invalid_text".into());
+    }
+    Ok(())
+}
+
+fn valid_provider(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex")
+}
+
+/// Append a skill id unless already present, keeping first-seen order.
+fn push_ref<'a>(refs: &mut Vec<&'a str>, id: &'a str) {
+    if !refs.iter().any(|existing| *existing == id) {
+        refs.push(id);
+    }
+}
+
+impl Team {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.roles.len() > MAX_ROLES {
+            return Err("too_many_roles".into());
+        }
+        if self.skills.len() > MAX_SKILLS {
+            return Err("too_many_skills".into());
+        }
+        valid_text(&self.instructions)?;
+        for item in &self.shared {
+            valid_text(item)?;
+        }
+
+        let mut ids = HashSet::new();
+        for skill in &self.skills {
+            if !valid_id(&skill.id) {
+                return Err("invalid_skill_id".into());
+            }
+            if !ids.insert(skill.id.as_str()) {
+                return Err("duplicate_id".into());
+            }
+            valid_text(&skill.text)?;
+        }
+        for role in &self.roles {
+            if !valid_id(&role.id) {
+                return Err("invalid_role_id".into());
+            }
+            if !ids.insert(role.id.as_str()) {
+                return Err("duplicate_id".into());
+            }
+            if !valid_provider(&role.provider) {
+                return Err("invalid_provider".into());
+            }
+            valid_text(&role.instructions)?;
+            for reference in &role.skills {
+                if !self.has_skill(reference) {
+                    return Err("unknown_skill".into());
+                }
+            }
+        }
+
+        let size = serde_json::to_vec(self)
+            .map_err(|_| "invalid_config")?
+            .len();
+        if size > MAX_CONFIG_BYTES {
+            return Err("config_too_large".into());
+        }
+        Ok(())
+    }
+
+    fn has_skill(&self, id: &str) -> bool {
+        self.skills.iter().any(|skill| skill.id == id)
+    }
+
+    fn skill(&self, id: &str) -> Option<&Skill> {
+        self.skills.iter().find(|skill| skill.id == id)
+    }
+}
+
+impl Team {
+    /// Compose the prompt layers in order: shared, selected role, worker
+    /// extra and task skill refs (deduped by first occurrence). The brief is
+    /// returned raw when there are no additions.
+    pub fn compose(
+        &self,
+        role: Option<&str>,
+        provider: &str,
+        extra: &[String],
+        task: &[String],
+        brief: &str,
+    ) -> Result<String, String> {
+        self.validate()?;
+        if !valid_provider(provider) {
+            return Err("invalid_provider".into());
+        }
+        if has_bad_control(brief) {
+            return Err("invalid_text".into());
+        }
+
+        let selected = match role {
+            Some(id) => {
+                let found = self
+                    .roles
+                    .iter()
+                    .find(|role| role.id == id)
+                    .ok_or("unknown_role")?;
+                if found.provider != provider {
+                    return Err("provider_mismatch".into());
+                }
+                Some(found)
+            }
+            None => None,
+        };
+
+        let mut refs: Vec<&str> = Vec::new();
+        if let Some(role) = selected {
+            for reference in &role.skills {
+                push_ref(&mut refs, reference.as_str());
+            }
+        }
+        for reference in extra {
+            if !self.has_skill(reference) {
+                return Err("unknown_skill".into());
+            }
+            push_ref(&mut refs, reference.as_str());
+        }
+        for reference in task {
+            if !self.has_skill(reference) {
+                return Err("unknown_skill".into());
+            }
+            push_ref(&mut refs, reference.as_str());
+        }
+
+        let mut blocks: Vec<String> = Vec::new();
+        if !self.instructions.is_empty() {
+            blocks.push(format!(
+                "<team-instructions>\n{}\n</team-instructions>",
+                self.instructions
+            ));
+        }
+        let shared = self
+            .shared
+            .iter()
+            .filter(|item| !item.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !shared.is_empty() {
+            blocks.push(format!("<shared>\n{shared}\n</shared>"));
+        }
+        if let Some(role) = selected {
+            if !role.instructions.is_empty() {
+                blocks.push(format!(
+                    "<role id=\"{}\">\n{}\n</role>",
+                    role.id, role.instructions
+                ));
+            }
+        }
+        for id in &refs {
+            let skill = self.skill(id).ok_or("unknown_skill")?;
+            blocks.push(format!(
+                "<skill id=\"{}\">\n{}\n</skill>",
+                skill.id, skill.text
+            ));
+        }
+
+        if blocks.is_empty() {
+            if brief.len() > MAX_PROMPT_BYTES {
+                return Err("prompt_too_large".into());
+            }
+            return Ok(brief.to_string());
+        }
+        let mut out = blocks.join("\n\n");
+        out.push_str("\n\n");
+        out.push_str(brief);
+        if out.len() > MAX_PROMPT_BYTES {
+            return Err("prompt_too_large".into());
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Team {
+        Team {
+            revision: 3,
+            instructions: "team base".into(),
+            skills: vec![
+                Skill { id: "alpha".into(), text: "skill alpha".into() },
+                Skill { id: "beta".into(), text: "skill beta".into() },
+                Skill { id: "gamma".into(), text: "skill gamma".into() },
+                Skill { id: "delta".into(), text: "skill delta".into() },
+            ],
+            shared: vec!["shared rule".into()],
+            roles: vec![Role {
+                id: "review".into(),
+                provider: "codex".into(),
+                instructions: "review code".into(),
+                skills: vec!["beta".into(), "alpha".into()],
+            }],
+            mcp: true,
+        }
+    }
+
+    #[test]
+    fn serde_camel_case_roundtrip_and_unknown_field() {
+        let team = sample();
+        let value = serde_json::to_value(&team).unwrap();
+        assert_eq!(value["revision"], 3);
+        assert_eq!(value["skills"][0]["id"], "alpha");
+        assert_eq!(value["roles"][0]["provider"], "codex");
+        assert_eq!(value["roles"][0]["instructions"], "review code");
+        assert_eq!(value["mcp"], true);
+        let round: Team = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(round, team);
+        let mut bad = value;
+        bad["roles"][0]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Team>(bad).is_err());
+    }
+
+    #[test]
+    fn default_team_is_valid() {
+        assert!(Team::default().validate().is_ok());
+    }
+
+    #[test]
+    fn validate_limits_ids_providers_refs_and_text() {
+        assert!(sample().validate().is_ok());
+
+        let mut team = sample();
+        team.roles = (0..=MAX_ROLES)
+            .map(|i| Role {
+                id: format!("r{i}"),
+                provider: "claude".into(),
+                instructions: String::new(),
+                skills: vec![],
+            })
+            .collect();
+        assert_eq!(team.validate(), Err("too_many_roles".into()));
+
+        let mut team = sample();
+        team.skills = (0..=MAX_SKILLS)
+            .map(|i| Skill { id: format!("s{i}"), text: String::new() })
+            .collect();
+        team.roles.clear();
+        assert_eq!(team.validate(), Err("too_many_skills".into()));
+
+        let mut team = sample();
+        team.shared = (0..5).map(|_| "x".repeat(14_000)).collect();
+        assert_eq!(team.validate(), Err("config_too_large".into()));
+
+        let mut team = sample();
+        team.skills.push(Skill { id: "alpha".into(), text: String::new() });
+        assert_eq!(team.validate(), Err("duplicate_id".into()));
+
+        let mut team = sample();
+        team.roles.push(Role {
+            id: "review".into(),
+            provider: "claude".into(),
+            instructions: String::new(),
+            skills: vec![],
+        });
+        assert_eq!(team.validate(), Err("duplicate_id".into()));
+
+        let mut team = sample();
+        team.skills[0].id = "bad id".into();
+        assert_eq!(team.validate(), Err("invalid_skill_id".into()));
+
+        let mut team = sample();
+        team.skills[0].id = "café".into();
+        assert_eq!(team.validate(), Err("invalid_skill_id".into()));
+
+        let mut team = sample();
+        team.roles[0].provider = "gemini".into();
+        assert_eq!(team.validate(), Err("invalid_provider".into()));
+
+        let mut team = sample();
+        team.roles[0].skills = vec!["missing".into()];
+        assert_eq!(team.validate(), Err("unknown_skill".into()));
+
+        let mut team = sample();
+        team.instructions = "a\u{0}b".into();
+        assert_eq!(team.validate(), Err("invalid_text".into()));
+
+        let mut team = sample();
+        team.skills[0].text = "x".repeat(MAX_TEXT_BYTES + 1);
+        assert_eq!(team.validate(), Err("text_too_large".into()));
+    }
+
+    #[test]
+    fn compose_preserves_raw_brief_without_additions() {
+        let team = Team::default();
+        let brief = "raw brief\nwith\ttabs";
+        assert_eq!(
+            team.compose(None, "claude", &[], &[], brief).unwrap(),
+            brief
+        );
+        let team = Team {
+            roles: vec![Role {
+                id: "empty".into(),
+                provider: "claude".into(),
+                instructions: String::new(),
+                skills: vec![],
+            }],
+            ..Team::default()
+        };
+        assert_eq!(
+            team.compose(Some("empty"), "claude", &[], &[], brief).unwrap(),
+            brief
+        );
+    }
+
+    #[test]
+    fn compose_layers_and_dedups_skill_refs_in_order() {
+        let team = sample();
+        let extra = vec!["gamma".to_string(), "beta".to_string()];
+        let task = vec!["delta".to_string(), "alpha".to_string()];
+        let out = team
+            .compose(Some("review"), "codex", &extra, &task, "Do work")
+            .unwrap();
+
+        let order = ["<skill id=\"beta\">", "<skill id=\"alpha\">", "<skill id=\"gamma\">", "<skill id=\"delta\">"];
+        let positions: Vec<usize> = order.iter().map(|tag| out.find(tag).expect(tag)).collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(out.matches("<skill id=\"beta\">").count(), 1);
+        assert_eq!(out.matches("<skill id=\"alpha\">").count(), 1);
+
+        let team_ix = out.find("<team-instructions>").unwrap();
+        let shared_ix = out.find("<shared>").unwrap();
+        let role_ix = out.find("<role id=\"review\">").unwrap();
+        let skill_ix = out.find("<skill id=\"beta\">").unwrap();
+        assert!(team_ix < shared_ix && shared_ix < role_ix && role_ix < skill_ix);
+        assert!(out.ends_with("\n\nDo work"));
+        assert!(out.contains("shared rule"));
+        assert!(out.contains("review code"));
+    }
+
+    #[test]
+    fn compose_checks_role_provider_and_refs() {
+        let team = sample();
+        assert_eq!(
+            team.compose(Some("missing"), "codex", &[], &[], "x"),
+            Err("unknown_role".into())
+        );
+        assert_eq!(
+            team.compose(Some("review"), "claude", &[], &[], "x"),
+            Err("provider_mismatch".into())
+        );
+        assert_eq!(
+            team.compose(None, "other", &[], &[], "x"),
+            Err("invalid_provider".into())
+        );
+        assert_eq!(
+            team.compose(None, "claude", &["missing".into()], &[], "x"),
+            Err("unknown_skill".into())
+        );
+        assert_eq!(
+            team.compose(None, "claude", &[], &["missing".into()], "x"),
+            Err("unknown_skill".into())
+        );
+        assert_eq!(
+            team.compose(None, "claude", &[], &[], "bad\u{7f}"),
+            Err("invalid_text".into())
+        );
+    }
+
+    #[test]
+    fn compose_enforces_prompt_size_limit() {
+        let team = Team::default();
+        let brief = "x".repeat(MAX_PROMPT_BYTES);
+        assert!(team.compose(None, "claude", &[], &[], &brief).is_ok());
+        let too_long = "x".repeat(MAX_PROMPT_BYTES + 1);
+        assert_eq!(
+            team.compose(None, "claude", &[], &[], &too_long),
+            Err("prompt_too_large".into())
+        );
+        let team = sample();
+        let near = "x".repeat(MAX_PROMPT_BYTES - 1);
+        assert_eq!(
+            team.compose(Some("review"), "codex", &[], &[], &near),
+            Err("prompt_too_large".into())
+        );
+    }
+}
+

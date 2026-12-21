@@ -240,8 +240,40 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
             let key = |id: &str| fingerprint((&session, &req.space_id, req.activation_epoch, id));
             let mut response = host.snapshot(&view);
             let root = meta.root.as_deref().unwrap_or_default();
+            let team_path = super::team_store::path(&s.path, &req.space_id, root)?;
+            let manage = match caller {
+                Caller::Desktop(_) => true,
+                Caller::Browser(scope) => app
+                    .state::<WebRemoteState>()
+                    .devices()
+                    .orchestration_grant(&scope.device_id, scope.grant_epoch, &req.space_id)
+                    .is_some_and(|g| g.manage),
+            };
             match &req.action {
-                Action::List => {}
+                Action::List => {
+                    response["canManage"] = json!(manage);
+                    if manage || permissions.allows(Permission::Assign) {
+                        let team = super::team_store::load(&team_path)?;
+                        response["roles"] = json!(team
+                            .roles
+                            .iter()
+                            .map(|r| json!({"id":r.id,"provider":r.provider}))
+                            .collect::<Vec<_>>());
+                        response["skills"] =
+                            json!(team.skills.iter().map(|s| &s.id).collect::<Vec<_>>());
+                    }
+                }
+                Action::Settings | Action::SaveSettings { .. } => {
+                    if !manage || !meta.env.is_local() {
+                        return Err("manage permission required".into());
+                    }
+                    let team = if let Action::SaveSettings { team } = &req.action {
+                        super::team_store::save(&team_path, team.clone())?
+                    } else {
+                        super::team_store::load(&team_path)?
+                    };
+                    response["team"] = json!(team);
+                }
                 Action::Takeover { run_id, revision } => {
                     let live = host
                         .live
@@ -275,9 +307,14 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     {
                         return Err("local workspace root required".into());
                     }
+                    let team = super::team_store::load(&team_path)?;
+                    let effective = super::team_store::compose(&team, members)?;
+                    let members = &effective;
                     let profiles = resolve(members)?;
-                    let digest =
-                        batch_digest(root, members, &profiles, &session, req.activation_epoch)?;
+                    let digest = fingerprint((
+                        team.revision,
+                        batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
+                    ))?;
                     let key = key(request_id)?;
                     let deadline = view.now_ms + 60000;
                     if host.tickets.len() >= 128 && !host.tickets.values().any(|t| t.key == key) {
@@ -306,6 +343,8 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         )
                         .map_err(failure)?;
                     response["approvalId"] = json!(batch.approval_id);
+                    response["briefs"] =
+                        json!(members.iter().map(|m| &m.brief).collect::<Vec<_>>());
                     host.tickets
                         .entry(batch.approval_id.clone())
                         .or_insert(Ticket {
@@ -344,9 +383,14 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         return Err("permission denied".into());
                     }
                     let key = key(request_id)?;
+                    let team = super::team_store::load(&team_path)?;
+                    let effective = super::team_store::compose(&team, members)?;
+                    let members = &effective;
                     let profiles = resolve(members)?;
-                    let digest =
-                        batch_digest(root, members, &profiles, &session, req.activation_epoch)?;
+                    let digest = fingerprint((
+                        team.revision,
+                        batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
+                    ))?;
                     let ticket = host
                         .tickets
                         .get(approval_id)

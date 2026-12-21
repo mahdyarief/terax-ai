@@ -2257,6 +2257,8 @@ mod remote_visible_tests {
 }
 
 mod worker_tabs;
+mod worker_roles;
+mod team_store;
 mod worker_request;
 pub(crate) mod worker_host;
 pub(crate) mod cli_decision;
