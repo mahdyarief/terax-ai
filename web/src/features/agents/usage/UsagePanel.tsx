@@ -1,0 +1,692 @@
+import { errorMessage } from "@/core/errorMessage";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
+
+export type UsageSnapshot = {
+  enabled: boolean;
+  partial: boolean;
+  updatedAt: number;
+  clients: {
+    provider: string;
+    installed: boolean;
+    version: string | null;
+    auth: string;
+    quotas: {
+      windowMinutes: number;
+      usedPercent: number;
+      resetsAt: number | null;
+      at: number;
+    }[];
+  }[];
+  rows: {
+    at: number;
+    provider: string;
+    session: string;
+    worker: string | null;
+    model: string;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    costMicros: number | null;
+  }[];
+};
+
+type Action = "read" | "refresh" | "enable" | "disable" | "clear";
+type Range = "day" | "week" | "month" | "custom";
+
+const button =
+  "inline-flex h-7 shrink-0 items-center justify-center border border-koma-border bg-koma-bg px-2 text-xs text-koma-fg transition-colors hover:bg-koma-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent";
+const field =
+  "min-w-0 border border-koma-border bg-koma-bg px-1.5 py-1 text-xs text-koma-fg";
+
+const countFormat = new Intl.NumberFormat("en-US");
+const percentFormat = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 1,
+});
+const usdFormat = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+function formatCount(value: number) {
+  return countFormat.format(value);
+}
+
+function formatCost(micros: number | null) {
+  return micros == null ? "unavailable" : usdFormat.format(micros / 1_000_000);
+}
+
+function formatPercent(value: number) {
+  return percentFormat.format(value);
+}
+
+function formatDateTime(ms: number) {
+  return dateTimeFormat.format(ms);
+}
+
+function formatWindow(minutes: number) {
+  if (minutes > 0 && minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes > 0 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function authLabel(auth: string) {
+  const value = auth.trim();
+  return !value || /unknown/i.test(value)
+    ? "Auth: unknown"
+    : `Auth: ${value}`;
+}
+
+function isDenied(error: unknown) {
+  const text =
+    error instanceof Error
+      ? `${error.name} ${error.message}`
+      : String(error ?? "");
+  return /\b(denied|forbidden|permission|unauthori[sz]ed|not allowed)\b/i.test(
+    text,
+  );
+}
+
+function pad(value: number) {
+  return String(value).padStart(2, "0");
+}
+
+function localDateInput(ms: number) {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function parseDateInput(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(date.getTime()) ? null : date.getTime();
+}
+
+function addLocalDays(ms: number, days: number) {
+  const date = new Date(ms);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime();
+}
+
+function unique(sorted: string[]) {
+  return [...new Set(sorted)].sort((a, b) => a.localeCompare(b));
+}
+
+export type UsagePanelProps = {
+  spaceId: string;
+  remote: boolean;
+  close: () => void;
+  request: (spaceId: string, action: Action) => Promise<UsageSnapshot>;
+};
+export default function UsagePanel(props: UsagePanelProps) {
+  const [snapshot, setSnapshot] = createSignal<UsageSnapshot>();
+  const [busy, setBusy] = createSignal<Action | null>(null);
+  const [error, setError] = createSignal("");
+  const [denied, setDenied] = createSignal(false);
+  const [range, setRange] = createSignal<Range>("day");
+  const initialDay = localDateInput(Date.now());
+  const [customFrom, setCustomFrom] = createSignal(initialDay);
+  const [customTo, setCustomTo] = createSignal(initialDay);
+  const [provider, setProvider] = createSignal("");
+  const [model, setModel] = createSignal("");
+  const [session, setSession] = createSignal("");
+  const [worker, setWorker] = createSignal("");
+  const [confirmClear, setConfirmClear] = createSignal(false);
+
+  let generation = 0;
+  onCleanup(() => {
+    generation++;
+  });
+
+  async function load(spaceId: string, action: Action) {
+    const id = ++generation;
+    setBusy(action);
+    try {
+      const next = await props.request(spaceId, action);
+      if (id !== generation) return;
+      setSnapshot(next);
+      setDenied(false);
+      setError("");
+    } catch (caught) {
+      if (id !== generation) return;
+      if (isDenied(caught)) {
+        setSnapshot(undefined);
+        setDenied(true);
+        setError("");
+      } else {
+        setError(errorMessage(caught));
+      }
+    } finally {
+      if (id === generation) setBusy(null);
+    }
+  }
+
+  createEffect(
+    () => props.spaceId,
+    (spaceId) => {
+      setSnapshot(undefined);
+      setError("");
+      setDenied(false);
+      setConfirmClear(false);
+      setProvider("");
+      setModel("");
+      setSession("");
+      setWorker("");
+      void load(spaceId, "read");
+    },
+  );
+
+  async function act(action: Action) {
+    if (busy()) return;
+    setConfirmClear(false);
+    await load(props.spaceId, action);
+  }
+
+  const bounds = createMemo<[number, number]>(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const day = now.getDate();
+    const startOfDay = new Date(year, month, day).getTime();
+    if (range() === "day")
+      return [startOfDay, new Date(year, month, day + 1).getTime()];
+    if (range() === "week") {
+      const offset = (now.getDay() + 6) % 7;
+      return [
+        new Date(year, month, day - offset).getTime(),
+        new Date(year, month, day - offset + 7).getTime(),
+      ];
+    }
+    if (range() === "month")
+      return [
+        new Date(year, month, 1).getTime(),
+        new Date(year, month + 1, 1).getTime(),
+      ];
+    const from = parseDateInput(customFrom());
+    const to = parseDateInput(customTo());
+    const start = from ?? -Infinity;
+    const end = to == null ? Infinity : addLocalDays(to, 1);
+    return [start > end ? Infinity : start, end];
+  });
+
+  const options = createMemo(() => {
+    const rows = snapshot()?.rows ?? [];
+    return {
+      providers: unique(rows.map((row) => row.provider)),
+      models: unique(rows.map((row) => row.model)),
+      sessions: unique(rows.map((row) => row.session)),
+      workers: unique(
+        rows.flatMap((row) => (row.worker == null ? [] : [row.worker])),
+      ),
+    };
+  });
+
+  const filtered = createMemo(() => {
+    const rows = snapshot()?.rows ?? [];
+    const [start, end] = bounds();
+    const selectedProvider = provider();
+    const selectedModel = model();
+    const selectedSession = session();
+    const selectedWorker = worker();
+    return rows.filter(
+      (row) =>
+        row.at >= start &&
+        row.at < end &&
+        (!selectedProvider || row.provider === selectedProvider) &&
+        (!selectedModel || row.model === selectedModel) &&
+        (!selectedSession || row.session === selectedSession) &&
+        (!selectedWorker || row.worker === selectedWorker),
+    );
+  });
+
+  const totals = createMemo(() => {
+    const rows = filtered();
+    let input = 0;
+    let output = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let knownCost = 0;
+    let knownCount = 0;
+    for (const row of rows) {
+      input += row.input;
+      output += row.output;
+      cacheRead += row.cacheRead;
+      cacheWrite += row.cacheWrite;
+      if (row.costMicros != null) {
+        knownCost += row.costMicros;
+        knownCount++;
+      }
+    }
+    const cost =
+      knownCount === 0
+        ? "Cost unavailable"
+        : knownCount === rows.length
+          ? `Cost ${usdFormat.format(knownCost / 1_000_000)}`
+          : `Cost ${usdFormat.format(knownCost / 1_000_000)} (${rows.length - knownCount} unavailable)`;
+    return { input, output, cacheRead, cacheWrite, cost };
+  });
+
+  const quotaReset = (quota: {
+    windowMinutes: number;
+    usedPercent: number;
+    resetsAt: number | null;
+    at: number;
+  }) => {
+    if (quota.resetsAt == null) return "Reset time unavailable";
+    if (quota.resetsAt <= Date.now())
+      return `Reset time passed (${formatDateTime(quota.resetsAt)}) — data may be stale`;
+    return `Resets ${formatDateTime(quota.resetsAt)}`;
+  };
+
+  return (
+    <aside
+      aria-label="Usage"
+      aria-busy={busy() ? "true" : "false"}
+      class="flex h-full w-full min-w-0 flex-col gap-3 overflow-auto bg-koma-panel p-3 text-xs text-koma-fg"
+    >
+      <header class="flex items-center gap-2">
+        <h2 class="min-w-0 flex-1 truncate text-sm font-semibold">Usage</h2>
+        <Show when={!props.remote}>
+          <span class="border border-koma-border px-1.5 py-0.5 text-koma-dim">
+            Workspace {props.spaceId}
+          </span>
+        </Show>
+        <button
+          type="button"
+          class={button}
+          disabled={!!busy() || denied()}
+          onClick={() => void act("refresh")}
+        >
+          Refresh
+        </button>
+        <button
+          type="button"
+          class={button}
+          aria-label="Close usage panel"
+          onClick={() => props.close()}
+        >
+          Close
+        </button>
+      </header>
+
+      <p class="text-koma-dim">
+        Account quotas are provider limits for the signed-in account, not for
+        this workspace, and are not summed across workers or derived from token
+        counts. Recorded spend below belongs to this workspace only.
+      </p>
+
+      <Show when={error()}>
+        <p role="alert" class="border border-destructive p-2 text-destructive">
+          {error()}
+        </p>
+      </Show>
+
+      <Show when={denied()}>
+        <section
+          role="alert"
+          data-state="denied"
+          class="flex flex-col gap-1 border border-koma-border p-2"
+        >
+          <strong>Access denied</strong>
+          <p>
+            Reading workspace usage and account quotas is denied by default.
+            Nothing is read until permission is granted on the host desktop.
+          </p>
+        </section>
+      </Show>
+
+      <Show
+        when={snapshot()}
+        keyed
+        fallback={
+          <Show when={!denied()}>
+            <p class="text-koma-dim">
+              {busy() === "read" ? "Loading usage…" : "No usage data."}
+            </p>
+          </Show>
+        }
+      >
+        {(snap) => (
+          <>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-koma-dim">
+              <span>Updated {formatDateTime(snap.updatedAt)}</span>
+              <Show when={snap.partial}>
+                <span class="border border-koma-border px-1.5 py-0.5">
+                  Partial data
+                </span>
+              </Show>
+            </div>
+
+            <section
+              aria-label="Collection"
+              class="flex flex-col gap-2 border-t border-koma-border pt-2"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="flex-1">Session usage collection</strong>
+                <span>{snap.enabled ? "On" : "Off"}</span>
+              </div>
+              <p class="text-koma-dim">
+                Collection is opt-in per workspace and off by default. While it
+                is off, no session logs are read.
+              </p>
+              <Show
+                when={!props.remote}
+                fallback={
+                  <p class="text-koma-dim">
+                    Collection can be enabled, disabled or cleared only on the
+                    host desktop app. This view is read-only.
+                  </p>
+                }
+              >
+                <div class="flex flex-wrap items-center gap-2">
+                  <Show
+                    when={snap.enabled}
+                    fallback={
+                      <button
+                        type="button"
+                        class={button}
+                        disabled={!!busy()}
+                        onClick={() => void act("enable")}
+                      >
+                        Enable collection
+                      </button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      class={button}
+                      disabled={!!busy()}
+                      onClick={() => void act("disable")}
+                    >
+                      Disable collection
+                    </button>
+                  </Show>
+                  <Show when={!confirmClear()}>
+                    <button
+                      type="button"
+                      class={button}
+                      disabled={!!busy()}
+                      onClick={() => setConfirmClear(true)}
+                    >
+                      Clear history
+                    </button>
+                  </Show>
+                </div>
+                <Show when={confirmClear()}>
+                  <div
+                    role="group"
+                    aria-label="Confirm clear history"
+                    class="flex flex-col gap-2 border border-koma-border p-2"
+                  >
+                    <span>
+                      Clear all local usage history for this workspace? This
+                      cannot be undone.
+                    </span>
+                    <div class="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        class={button}
+                        disabled={!!busy()}
+                        onClick={() => void act("clear")}
+                      >
+                        Confirm clear
+                      </button>
+                      <button
+                        type="button"
+                        class={button}
+                        onClick={() => setConfirmClear(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+              </Show>
+            </section>
+
+            <section
+              aria-label="CLI clients"
+              class="flex flex-col gap-2 border-t border-koma-border pt-2"
+            >
+              <strong>CLI clients and quotas</strong>
+              <Show
+                when={snap.clients.length > 0}
+                fallback={
+                  <p class="text-koma-dim">No CLI clients detected.</p>
+                }
+              >
+                <For each={snap.clients}>
+                  {(client) => (
+                    <div class="flex flex-col gap-2 border border-koma-border p-2">
+                      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <strong class="min-w-0 flex-1 truncate">
+                          {client.provider}
+                        </strong>
+                        <span>
+                          {client.installed ? "Installed" : "Not installed"}
+                        </span>
+                        <span>{client.version ?? "Version unavailable"}</span>
+                        <span>{authLabel(client.auth)}</span>
+                      </div>
+                      <For each={client.quotas}>
+                        {(quota) => {
+                          const used = Math.min(
+                            100,
+                            Math.max(0, Number.isFinite(quota.usedPercent)
+                              ? quota.usedPercent
+                              : 0),
+                          );
+                          const remaining = Math.max(0, 100 - used);
+                          return (
+                            <div class="flex flex-col gap-1">
+                              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span>{formatWindow(quota.windowMinutes)} window</span>
+                                <span>{formatPercent(used)}% used</span>
+                                <span>{formatPercent(remaining)}% remaining</span>
+                              </div>
+                              <div
+                                class="h-1.5 w-full bg-koma-border"
+                                role="presentation"
+                              >
+                                <div
+                                  class="h-full bg-koma-accent"
+                                  style={{ width: `${used}%` }}
+                                />
+                              </div>
+                              <span class="text-koma-dim">
+                                {quotaReset(quota)} · as of{" "}
+                                {formatDateTime(quota.at)}
+                              </span>
+                            </div>
+                          );
+                        }}
+                      </For>
+                      <Show
+                        when={
+                          client.quotas.length === 0 && client.installed
+                        }
+                      >
+                        <span class="text-koma-dim">Quota unavailable</span>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </section>
+
+            <section
+              aria-label="Filters"
+              class="flex flex-col gap-2 border-t border-koma-border pt-2"
+            >
+              <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Date range">
+                <For
+                  each={[
+                    ["day", "Day"],
+                    ["week", "Week"],
+                    ["month", "Month"],
+                    ["custom", "Custom"],
+                  ] as const}
+                >
+                  {([value, label]) => (
+                    <button
+                      type="button"
+                      class={`${button} ${range() === value ? "bg-koma-active" : ""}`}
+                      aria-pressed={range() === value ? "true" : "false"}
+                      onClick={() => setRange(value)}
+                    >
+                      {label}
+                    </button>
+                  )}
+                </For>
+                <span class="text-koma-dim">Local time</span>
+              </div>
+              <Show when={range() === "custom"}>
+                <div class="flex flex-wrap items-center gap-2">
+                  <label class="flex items-center gap-1">
+                    From
+                    <input
+                      type="date"
+                      aria-label="From date"
+                      class={field}
+                      value={customFrom()}
+                      onChange={(e) => setCustomFrom(e.currentTarget.value)}
+                    />
+                  </label>
+                  <label class="flex items-center gap-1">
+                    To
+                    <input
+                      type="date"
+                      aria-label="To date"
+                      class={field}
+                      value={customTo()}
+                      onChange={(e) => setCustomTo(e.currentTarget.value)}
+                    />
+                  </label>
+                </div>
+              </Show>
+              <div class="flex flex-wrap gap-2">
+                <select
+                  aria-label="Provider"
+                  class={`${field} flex-1 basis-32`}
+                  value={provider()}
+                  onChange={(e) => setProvider(e.currentTarget.value)}
+                >
+                  <option value="">All providers</option>
+                  <For each={options().providers}>
+                    {(value) => <option value={value}>{value}</option>}
+                  </For>
+                </select>
+                <select
+                  aria-label="Model"
+                  class={`${field} flex-1 basis-32`}
+                  value={model()}
+                  onChange={(e) => setModel(e.currentTarget.value)}
+                >
+                  <option value="">All models</option>
+                  <For each={options().models}>
+                    {(value) => <option value={value}>{value}</option>}
+                  </For>
+                </select>
+                <select
+                  aria-label="Session"
+                  class={`${field} flex-1 basis-32`}
+                  value={session()}
+                  onChange={(e) => setSession(e.currentTarget.value)}
+                >
+                  <option value="">All sessions</option>
+                  <For each={options().sessions}>
+                    {(value) => <option value={value}>{value}</option>}
+                  </For>
+                </select>
+                <select
+                  aria-label="Worker"
+                  class={`${field} flex-1 basis-32`}
+                  value={worker()}
+                  onChange={(e) => setWorker(e.currentTarget.value)}
+                >
+                  <option value="">All workers</option>
+                  <For each={options().workers}>
+                    {(value) => <option value={value}>{value}</option>}
+                  </For>
+                </select>
+              </div>
+            </section>
+
+            <section
+              aria-label="Recorded spend"
+              class="flex flex-col gap-2 border-t border-koma-border pt-2"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="flex-1">Recorded spend</strong>
+                <span class="text-koma-dim">
+                  {filtered().length} records
+                </span>
+              </div>
+              <Show when={!snap.enabled}>
+                <p class="text-koma-dim">
+                  Collection is off, so no new session usage is recorded.
+                </p>
+              </Show>
+              <Show
+                when={filtered().length > 0}
+                fallback={<p class="text-koma-dim">No usage in this range.</p>}
+              >
+                <p class="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                  <span>In: {formatCount(totals().input)}</span>
+                  <span>Out: {formatCount(totals().output)}</span>
+                  <span>Cache read: {formatCount(totals().cacheRead)}</span>
+                  <span>Cache write: {formatCount(totals().cacheWrite)}</span>
+                  <span>{totals().cost}</span>
+                </p>
+                <ul
+                  aria-label="Usage records"
+                  class="flex flex-col gap-1"
+                >
+                  <For each={filtered()}>
+                    {(row) => (
+                      <li class="flex flex-col gap-0.5 border border-koma-border p-2">
+                        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <strong class="truncate">{row.provider}</strong>
+                          <span class="min-w-0 flex-1 truncate">
+                            {row.model}
+                          </span>
+                          <span class="tabular-nums">
+                            Cost {formatCost(row.costMicros)}
+                          </span>
+                        </div>
+                        <div class="flex flex-wrap gap-x-2 gap-y-0.5 text-koma-dim">
+                          <span>Session: {row.session}</span>
+                          <span>Worker: {row.worker ?? "Unassigned"}</span>
+                          <span>{formatDateTime(row.at)}</span>
+                        </div>
+                        <div class="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                          <span>In: {formatCount(row.input)}</span>
+                          <span>Out: {formatCount(row.output)}</span>
+                          <span>Cache read: {formatCount(row.cacheRead)}</span>
+                          <span>Cache write: {formatCount(row.cacheWrite)}</span>
+                        </div>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </section>
+          </>
+        )}
+      </Show>
+    </aside>
+  );
+}

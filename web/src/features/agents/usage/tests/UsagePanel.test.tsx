@@ -1,0 +1,311 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import UsagePanel, { type UsageSnapshot } from "../UsagePanel";
+
+afterEach(cleanup);
+
+type Action = "read" | "refresh" | "enable" | "disable" | "clear";
+type Request = (spaceId: string, action: Action) => Promise<UsageSnapshot>;
+
+const now = () => Date.now();
+
+function snapshot(overrides: Partial<UsageSnapshot> = {}): UsageSnapshot {
+  return {
+    enabled: true,
+    partial: false,
+    updatedAt: now(),
+    clients: [],
+    rows: [],
+    ...overrides,
+  };
+}
+
+function setup(initial?: UsageSnapshot | Error, remote = false) {
+  const [spaceId, changeSpace] = createSignal("space-a");
+  const request = vi.fn<Request>();
+  if (initial instanceof Error) request.mockRejectedValue(initial);
+  else request.mockResolvedValue(initial ?? snapshot());
+  const close = vi.fn();
+  const view = render(() => (
+    <UsagePanel
+      spaceId={spaceId()}
+      remote={remote}
+      close={close}
+      request={request}
+    />
+  ));
+  flush();
+  return { view, request, close, spaceId, changeSpace };
+}
+
+function localStartOfDay(date = new Date()) {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+}
+
+function row(
+  overrides: Partial<UsageSnapshot["rows"][number]> = {},
+): UsageSnapshot["rows"][number] {
+  return {
+    at: localStartOfDay() + 1000,
+    provider: "claude",
+    session: "sess-abc",
+    worker: "worker-1",
+    model: "model-a",
+    input: 100,
+    output: 20,
+    cacheRead: 5,
+    cacheWrite: 2,
+    costMicros: 30_000,
+    ...overrides,
+  };
+}
+
+it("reads on mount, renders clients, quotas and explanations, and refreshes or closes", async () => {
+  const data = snapshot({
+    partial: true,
+    updatedAt: 1_700_000_000_000,
+    clients: [
+      {
+        provider: "claude",
+        installed: true,
+        version: "2.1.0",
+        auth: "unknown",
+        quotas: [
+          {
+            windowMinutes: 300,
+            usedPercent: 42.5,
+            resetsAt: now() + 3_600_000,
+            at: 1_700_000_000_000,
+          },
+          {
+            windowMinutes: 10080,
+            usedPercent: 10,
+            resetsAt: null,
+            at: 1_700_000_000_000,
+          },
+        ],
+      },
+      {
+        provider: "codex",
+        installed: false,
+        version: null,
+        auth: "",
+        quotas: [],
+      },
+    ],
+  });
+  const { view, request, close } = setup(data);
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith("space-a", "read"),
+  );
+  expect(await view.findByText("5h window")).toBeTruthy();
+  expect(view.getByText(/42\.5% used/)).toBeTruthy();
+  expect(view.getByText(/57\.5% remaining/)).toBeTruthy();
+  expect(view.getByText("7d window")).toBeTruthy();
+  expect(view.getAllByText("Auth: unknown")).toHaveLength(2);
+  expect(view.getByText("Version unavailable")).toBeTruthy();
+  expect(view.getByText("Not installed")).toBeTruthy();
+  expect(view.getByText("Partial data")).toBeTruthy();
+  expect(view.getByText(/not for this workspace/i)).toBeTruthy();
+  expect(view.getByText(/not summed across workers/i)).toBeTruthy();
+  expect(view.getByText(/workspace only/i)).toBeTruthy();
+
+  request.mockResolvedValueOnce(snapshot());
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("space-a", "refresh"),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Close usage panel" }));
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("filters rows by provider, model, session, worker and local date range", async () => {
+  const data = snapshot({
+    rows: [
+      row({ provider: "claude", model: "model-a", session: "s-1", worker: "w-1" }),
+      row({
+        provider: "codex",
+        model: "model-b",
+        session: "s-2",
+        worker: null,
+        costMicros: null,
+        at: localStartOfDay() - 1000,
+      }),
+      {
+        ...row({
+          provider: "claude",
+          model: "model-b",
+          session: "s-3",
+          worker: null,
+          costMicros: null,
+        }),
+        at: new Date(2026, 2, 10, 12).getTime(),
+      },
+    ],
+  });
+  const { view } = setup(data);
+  const records = () => view.getAllByRole("listitem");
+  await waitFor(() => expect(records()).toHaveLength(1));
+  expect(view.getByText("Session: s-1")).toBeTruthy();
+  expect(view.queryByText("Session: s-2")).toBeNull();
+  expect(view.getAllByText("In: 100")).toHaveLength(2);
+  expect(view.getAllByText("Cost $0.03")).toHaveLength(2);
+
+  fireEvent.click(view.getByRole("button", { name: "Week" }));
+  flush();
+  await waitFor(() => expect(records()).toHaveLength(1));
+
+  fireEvent.click(view.getByRole("button", { name: "Month" }));
+  flush();
+
+  fireEvent.click(view.getByRole("button", { name: "Custom" }));
+  flush();
+  fireEvent.change(view.getByLabelText("From date"), {
+    target: { value: "2026-03-10" },
+  });
+  fireEvent.change(view.getByLabelText("To date"), {
+    target: { value: "2026-03-10" },
+  });
+  flush();
+  expect(await view.findByText("Session: s-3")).toBeTruthy();
+  expect(records()).toHaveLength(1);
+  expect(view.getAllByText("Cost unavailable")).toHaveLength(2);
+  expect(view.getByText("Worker: Unassigned")).toBeTruthy();
+
+  fireEvent.click(view.getByRole("button", { name: "Day" }));
+  flush();
+  fireEvent.change(view.getByLabelText("Provider"), {
+    target: { value: "codex" },
+  });
+  flush();
+  expect(view.queryByText("Session: s-1")).toBeNull();
+  expect(view.queryByText("Session: s-3")).toBeNull();
+  expect(view.queryAllByRole("listitem")).toHaveLength(0);
+  expect(view.getByText("No usage in this range.")).toBeTruthy();
+});
+
+it("handles opt-in enable, disable, confirmed clear and desktop-only controls", async () => {
+  const { view, request } = setup(snapshot({ enabled: false }));
+  expect(await view.findByText(/opt-in per workspace/i)).toBeTruthy();
+  expect(view.getByText("Off")).toBeTruthy();
+
+  request.mockResolvedValueOnce(snapshot({ enabled: true, rows: [row()] }));
+  fireEvent.click(view.getByRole("button", { name: "Enable collection" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("space-a", "enable"),
+  );
+  expect(await view.findByRole("button", { name: "Disable collection" })).toBeTruthy();
+  await waitFor(() =>
+    expect(view.getByRole("button", { name: "Clear history" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+
+  fireEvent.click(view.getByRole("button", { name: "Clear history" }));
+  expect(await view.findByRole("group", { name: "Confirm clear history" })).toBeTruthy();
+  expect(request).not.toHaveBeenCalledWith("space-a", "clear");
+  request.mockResolvedValueOnce(snapshot({ enabled: true, rows: [] }));
+  fireEvent.click(view.getByRole("button", { name: "Confirm clear" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("space-a", "clear"),
+  );
+
+  request.mockResolvedValueOnce(snapshot({ enabled: false }));
+  await waitFor(() =>
+    expect(
+      view.getByRole("button", { name: "Disable collection" }),
+    ).toHaveProperty("disabled", false),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Disable collection" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("space-a", "disable"),
+  );
+  expect(await view.findByRole("button", { name: "Enable collection" })).toBeTruthy();
+});
+
+it("hides enable, disable and clear in remote mode and shows read-only note", async () => {
+  const { view, request } = setup(snapshot({ enabled: false }), true);
+  expect(await view.findByText(/only on the host desktop app/i)).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Enable collection" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Clear history" })).toBeNull();
+  expect(request).toHaveBeenCalledWith("space-a", "read");
+});
+
+it("shows a denied state without exposing rows", async () => {
+  const { view, request } = setup(new Error("Permission denied"));
+  expect(await view.findByText("Access denied")).toBeTruthy();
+  expect(view.getByText(/Nothing is read until permission is granted/i)).toBeTruthy();
+  expect(view.queryByRole("list", { name: "Usage records" })).toBeNull();
+  expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("keeps non-denial errors retryable and shows stale quota wording", async () => {
+  const { view } = setup(new Error("host unavailable"));
+  expect(await view.findByText("host unavailable")).toBeTruthy();
+  expect(view.queryByText("Access denied")).toBeNull();
+
+  cleanup();
+  const data = snapshot({
+    clients: [
+      {
+        provider: "claude",
+        installed: true,
+        version: "1.0.0",
+        auth: "authenticated",
+        quotas: [
+          {
+            windowMinutes: 45,
+            usedPercent: 100,
+            resetsAt: now() - 1000,
+            at: now() - 5000,
+          },
+        ],
+      },
+    ],
+  });
+  const second = setup(data);
+  expect(await second.view.findByText("45m window")).toBeTruthy();
+  expect(second.view.getByText(/Reset time passed/)).toBeTruthy();
+  expect(second.view.getByText("Auth: authenticated")).toBeTruthy();
+});
+
+it("ignores a stale response after switching spaces", async () => {
+  const [spaceId, changeSpace] = createSignal("space-a");
+  const pending = new Map<string, (data: UsageSnapshot) => void>();
+  const request = vi.fn(
+    (id: string, action: Action) =>
+      new Promise<UsageSnapshot>((resolve) => {
+        pending.set(`${id}:${action}`, resolve);
+      }),
+  );
+  const view = render(() => (
+    <UsagePanel
+      spaceId={spaceId()}
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
+  ));
+  flush();
+  await waitFor(() => expect(request).toHaveBeenCalledWith("space-a", "read"));
+  changeSpace("space-b");
+  flush();
+  await waitFor(() => expect(request).toHaveBeenCalledWith("space-b", "read"));
+  pending.get("space-b:read")!(snapshot({ rows: [row({ session: "fresh" })] }));
+  expect(await view.findByText("Session: fresh")).toBeTruthy();
+  pending.get("space-a:read")!(snapshot({ rows: [row({ session: "stale" })] }));
+  await Promise.resolve();
+  flush();
+  expect(view.queryByText("Session: stale")).toBeNull();
+  expect(view.getByText("Session: fresh")).toBeTruthy();
+});
