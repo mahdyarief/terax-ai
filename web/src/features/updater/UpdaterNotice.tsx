@@ -73,14 +73,14 @@ export function UpdaterNotice() {
     }
   });
   const [submitting, setSubmitting] = createSignal(false);
-  const dismiss = () => {
+  const canDismiss = () => {
     const kind = status()?.kind;
-    if (
-      !submitting() &&
-      (kind === "available" || kind === "manual-available")
-    ) {
-      void commands.updaterDismiss().catch(console.error);
-    }
+    return (
+      !submitting() && (kind === "available" || kind === "manual-available")
+    );
+  };
+  const dismiss = () => {
+    if (canDismiss()) void commands.updaterDismiss().catch(console.error);
   };
   const install = () => {
     if (submitting() || status()?.kind !== "available") return;
@@ -100,7 +100,7 @@ export function UpdaterNotice() {
       case "downloading":
         return "Downloading update…";
       case "ready":
-        return "Update ready";
+        return "Installing update…";
       default:
         return "";
     }
@@ -124,7 +124,7 @@ export function UpdaterNotice() {
         wide
         title={title()}
         onDismiss={dismiss}
-        showCloseButton={status()?.kind !== "downloading"}
+        showCloseButton={canDismiss()}
       >
         <Switch>
           <Match when={available()}>
@@ -167,8 +167,8 @@ export function UpdaterNotice() {
             )}
           </Match>
           <Match when={status()?.kind === "ready"}>
-            <p class="text-xs text-muted-foreground">
-              Restart Terax to finish installing.
+            <p aria-live="polite" class="text-xs text-muted-foreground">
+              Terax will restart automatically after installation.
             </p>
           </Match>
         </Switch>
