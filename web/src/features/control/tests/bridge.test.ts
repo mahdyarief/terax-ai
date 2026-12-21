@@ -57,6 +57,22 @@ it("waits for workspace readiness, routes commands to their caller space, and cl
         payload: { id, method, params, context },
       });
 
+    const target = {
+      path: "new.ts",
+      originalPath: "old.ts",
+      repoRoot: "/workspace",
+      mode: "+",
+    };
+    send("diff", "show_diff", { target, focus: false });
+    await vi.waitFor(() =>
+      expect(mocks.workspaceCommand).toHaveBeenCalledWith({
+        kind: "openTab",
+        spaceId: "background",
+        activate: false,
+        tab: { ...target, kind: "gitDiff", pin: false },
+      }),
+    );
+    mocks.workspaceCommand.mockClear();
     send("preview", "show_preview", {
       path: "/workspace/sequence.mmd",
       mode: "split",

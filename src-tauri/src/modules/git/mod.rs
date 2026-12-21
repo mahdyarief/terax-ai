@@ -24,7 +24,7 @@ pub(crate) mod review_tests;
 #[cfg(test)]
 mod tasks_tests;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 pub mod types;
 mod untracked;
 pub mod utils;

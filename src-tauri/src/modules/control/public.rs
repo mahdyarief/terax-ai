@@ -95,6 +95,14 @@ pub(super) fn dispatch(
     {
         return fail("path_not_accessible");
     }
+    if op == "show_diff" {
+        let registry = app.state::<workspace::WorkspaceRegistry>();
+        let staged = args["staged"] == true;
+        match diff_target(&registry, &root, &path, staged) {
+            Ok(target) => args["target"] = target,
+            Err(code) => return fail(code),
+        }
+    }
     args["path"] = json!(fs::to_canon(path));
     request.params = args;
     let Some((now, current, latest)) = scope(app, &request, credential) else {
@@ -110,6 +118,40 @@ pub(super) fn dispatch(
     }
     request.method = op;
     forward_in_context(request, app, state, FRONTEND_TIMEOUT, context)
+}
+
+fn diff_target(
+    registry: &workspace::WorkspaceRegistry,
+    root: &str,
+    path: &Path,
+    staged: bool,
+) -> Result<Value, &'static str> {
+    use crate::modules::git::operations;
+    let env = workspace::WorkspaceEnv::Local;
+    let dir = path
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("path_not_accessible")?;
+    let repo = operations::resolve_repo(registry, dir, &env)
+        .map_err(|_| "repo_unavailable")?
+        .ok_or("not_a_repository")?;
+    let base = dunce::canonicalize(&repo.repo_root).map_err(|_| "repo_unavailable")?;
+    if !base.starts_with(dunce::canonicalize(root).map_err(|_| "path_not_accessible")?) {
+        return Err("path_not_accessible");
+    }
+    let status =
+        operations::status(registry, &repo.repo_root, &env).map_err(|_| "status_unavailable")?;
+    let file = status
+        .changed_files
+        .iter()
+        .find(|f| base.join(&f.path) == path)
+        .ok_or("no_changes")?;
+    if staged && !file.staged || !staged && !(file.unstaged || file.untracked) {
+        return Err("no_changes");
+    }
+    Ok(
+        json!({"path":file.path,"originalPath":file.original_path,"repoRoot":repo.repo_root, "mode":if staged {"+"}else{"-"}}),
+    )
 }
 
 #[cfg(test)]
@@ -130,5 +172,39 @@ mod tests {
             std::os::unix::fs::symlink(b.path(), a.path().join("link")).unwrap();
             assert!(scoped_file(a.path(), &a.path().join("link/same")).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod git_tests {
+    use super::*;
+    use crate::modules::git::{operations, testutil::TestRepo};
+
+    #[test]
+    fn review_staged_and_working_tree_without_mutations() {
+        let r = TestRepo::new();
+        r.write("original", "base\n");
+        r.commit_all("base");
+        r.git(&["mv", "original", "renamed"]);
+        r.write("renamed", "edited\n");
+        r.write_bytes("new.bin", &[0, 1, 2]);
+        let before = r.git(&["status", "--porcelain"]);
+        let index = r.git(&["write-tree"]);
+        let inspect =
+            |file: &str, staged| diff_target(&r.registry, &r.path(), &r.root.join(file), staged);
+        let staged = inspect("renamed", true).unwrap();
+        assert_eq!(staged["originalPath"], "original");
+        assert_eq!(staged["mode"], "+");
+        assert_eq!(inspect("renamed", false).unwrap()["mode"], "-");
+        assert!(inspect("new.bin", false).is_ok());
+        assert_eq!(inspect("new.bin", true), Err("no_changes"));
+        let diff = operations::diff(&r.registry, &r.path(), Some("renamed"), false, &r.ws).unwrap();
+        assert_eq!(
+            diff.diff_text.trim(),
+            r.git(&["diff", "--", "renamed"]).trim()
+        );
+        assert_eq!(before, r.git(&["status", "--porcelain"]));
+        assert_eq!(index, r.git(&["write-tree"]));
+        assert_eq!(r.read("renamed"), "edited\n");
     }
 }

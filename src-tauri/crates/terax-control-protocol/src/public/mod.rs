@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 pub mod agents;
 pub const OPS: &[&str] = &[
     "get_context",
+    "show_diff",
     "open_file",
     "show_preview",
     "get_diagnostics",
@@ -34,6 +35,10 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         "get_context" => {
             no_extra_fields(obj, &[])?;
             Ok(Value::Object(Map::new()))
+        }
+        "show_diff" => {
+            no_extra_fields(obj, &["path", "staged", "focus"])?;
+            Ok(json!({"path":path_field(obj,"path")?, "staged":opt_bool(obj,"staged",false)?, "focus":opt_bool(obj,"focus",false)?}))
         }
         "open_file" => {
             no_extra_fields(obj, &["path", "line", "column", "focus"])?;
@@ -155,6 +160,7 @@ mod tests {
             OPS,
             &[
                 "get_context",
+                "show_diff",
                 "open_file",
                 "show_preview",
                 "get_diagnostics"

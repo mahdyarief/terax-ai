@@ -304,6 +304,7 @@ fn error_response(id: &Value, code: i64, message: impl Into<String>) -> Value {
 fn description(op: &str) -> &'static str {
     match op {
         "get_context" => "Inspect the active Terax tab and workspace context.",
+        "show_diff" => "Show a working-tree or staged Git diff without editing the repository.",
         "open_file" => "Open a file in the Terax editor.",
         "show_preview" => "Show a file preview in the Terax editor.",
         "get_diagnostics" => "Read editor diagnostics for a file, optionally paginated.",
@@ -318,6 +319,7 @@ fn schema(op: &str) -> Value {
             "properties": {},
             "additionalProperties": false,
         }),
+        "show_diff" => json!({"type":"object","properties":{"path":{"type":"string"},"staged":{"type":"boolean"},"focus":{"type":"boolean"}},"additionalProperties":false,"required":["path"]}),
         "open_file" => json!({
             "type": "object",
             "properties": {

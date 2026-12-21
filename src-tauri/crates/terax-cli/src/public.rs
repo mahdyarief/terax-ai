@@ -30,7 +30,8 @@ pub(super) fn parse(method: &'static str, args: Vec<OsString>) -> Result<Action,
                         .ok_or_else(|| usage_error("Expected preview or split"))?),
                 ),
                 ("show_preview", "--beside") => ("beside", json!(true)),
-                ("open_file" | "show_preview", "--focus" | "--no-focus") => {
+                ("show_diff", "--staged") => ("staged", json!(true)),
+                ("open_file" | "show_preview" | "show_diff", "--focus" | "--no-focus") => {
                     ("focus", json!(arg == "--focus"))
                 }
                 _ => return Err(usage_error("Unexpected option")),

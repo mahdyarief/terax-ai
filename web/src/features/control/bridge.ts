@@ -107,6 +107,28 @@ async function handleRequest(
   const { method, params, context } = request;
   if (method === "askpass") return answerAskpass(request);
   if (method === "identify") return { ok: true, result: context };
+  if (method === "show_diff") {
+    if (context.source !== "caller")
+      throw new RequestError("no_context", "Missing caller");
+    const { target, focus } = params as {
+      target: {
+        path: string;
+        originalPath: string | null;
+        repoRoot: string;
+        mode: "+" | "-";
+      };
+      focus: boolean;
+    };
+    const tabId = await commands.workspaceCommand({
+      kind: "openTab",
+      spaceId: context.space_id,
+      activate: focus,
+      tab: { ...target, kind: "gitDiff", pin: false },
+    });
+    if (tabId == null)
+      throw new RequestError("open_failed", "Could not open Git diff");
+    return { ok: true, result: { tabId } };
+  }
   if (["get_diagnostics", "show_preview", "open_file"].includes(method)) {
     // Only normalized host requests reach this bridge.
     const args = params as {

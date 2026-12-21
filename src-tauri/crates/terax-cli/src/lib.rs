@@ -264,6 +264,7 @@ fn parse_args(mut args: Vec<OsString>) -> Result<Config, CliError> {
         Some("capabilities") => request_without_params(args, METHOD_CAPABILITIES)?,
         Some("identify") => request_without_params(args, METHOD_IDENTIFY)?,
         Some("context") => request_without_params(args,"get_context")?,
+        Some("diff") => public::parse("show_diff", args)?,
         Some("preview") => public::parse("show_preview", args)?,
         Some("diagnostics") => public::parse("get_diagnostics", args)?,
         Some("open-file") => public::parse("open_file", args)?,
@@ -812,7 +813,7 @@ fn print_result(method: &str, result: Value, as_json: bool) {
 fn print_help() {
     println!(
         "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--role ID] [--brief TEXT] [--request-id ID]\n  terax task create|report|complete [--tab NAME] [--message TEXT] [--revision N]\n  terax skill list|read [--id ID]\n  terax role list\n  terax context [--json]\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
+Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--role ID] [--brief TEXT] [--request-id ID]\n  terax task create|report|complete [--tab NAME] [--message TEXT] [--revision N]\n  terax skill list|read [--id ID]\n  terax role list\n  terax context [--json]\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax diff <file> [--staged] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
 The app must be running. Commands launched in a Terax pane target that pane's space."
     );
 }
