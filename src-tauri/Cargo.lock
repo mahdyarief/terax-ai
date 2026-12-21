@@ -5246,6 +5246,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "terax-control-protocol",
+ "terax-sdk",
  "windows-sys 0.101.0",
 ]
 
@@ -5289,6 +5290,14 @@ dependencies = [
  "specta",
  "tempfile",
  "terax-workspace-core",
+]
+
+[[package]]
+name = "terax-sdk"
+version = "0.9.0"
+dependencies = [
+ "serde_json",
+ "terax-control-protocol",
 ]
 
 [[package]]

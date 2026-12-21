@@ -865,8 +865,8 @@ pub(crate) fn with_terminal_leaf<T>(
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct ControlContext {
     pub(crate) window_id: String,
-    space_id: String,
-    tab_id: Option<TabId>,
+    pub(crate) space_id: String,
+    pub(crate) tab_id: Option<TabId>,
     pane_id: Option<u32>,
     source: &'static str,
 }
@@ -905,6 +905,9 @@ fn resolve_control_context(model: &Workspace, caller: Option<u32>) -> Option<Con
         source: "active",
     })
 }
+
+mod public_context;
+pub(crate) use public_context::public_context;
 
 pub(crate) fn control_context(
     app: &AppHandle,

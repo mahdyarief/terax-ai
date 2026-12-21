@@ -585,6 +585,7 @@ fn authenticate(
     Ok(Some(credential.pty_id))
 }
 
+mod public;
 fn route_request(
     mut request: ControlRequest,
     app: &tauri::AppHandle,
@@ -617,13 +618,15 @@ fn route_request(
             }),
         ),
         METHOD_CAPABILITIES => ControlResponse::success(
-            request.id,
+            request.id.clone(),
             json!({
                 "app_version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "methods": METHODS,
+                "public_ops": public::operations(app, &request, credential),
             }),
         ),
+        "public.call" => public::dispatch(request, app, state, credential),
         METHOD_IDENTIFY => forward_to_frontend(request, app, state),
         METHOD_OPEN => {
             let params: OpenParams = match serde_json::from_value(request.params.clone()) {
@@ -889,6 +892,16 @@ fn forward_to_frontend_with_timeout(
             Err(error) => return ControlResponse::failure(request.id, "frontend_not_ready", error),
         };
 
+    forward_in_context(request, app, state, timeout, context)
+}
+
+fn forward_in_context(
+    request: ControlRequest, app: &tauri::AppHandle, state: &ControlState,
+    timeout: Duration, context: crate::modules::workspace_state::ControlContext,
+) -> ControlResponse {
+    if !state.0.frontend_ready.load(Ordering::Acquire) {
+        return ControlResponse::failure(request.id, "frontend_not_ready", "Workspace not ready");
+    }
     let id = request.id.clone();
     let (sender, receiver) = mpsc::sync_channel(1);
     {
@@ -1080,6 +1093,10 @@ pub fn control_respond(
 fn write_response(stream: &mut TcpStream, response: &ControlResponse) -> std::io::Result<()> {
     let mut bytes = serde_json::to_vec(response).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
+    if bytes.len() > MAX_MESSAGE_BYTES {
+        bytes = serde_json::to_vec(&ControlResponse::failure(&response.id, "message_too_large", "Response exceeds control frame limit")).map_err(std::io::Error::other)?;
+        bytes.push(b'\n');
+    }
     stream.write_all(&bytes)
 }
 

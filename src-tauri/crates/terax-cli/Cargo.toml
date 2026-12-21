@@ -17,6 +17,7 @@ path = "src/main.rs"
 dirs = "7"
 serde_json = "1"
 terax-control-protocol = { path = "../terax-control-protocol" }
+terax-sdk = { path = "../terax-sdk" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
