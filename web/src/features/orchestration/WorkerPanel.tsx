@@ -1,8 +1,16 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import TeamSettings, { type Team } from "./TeamSettings";
 
-type Member = { provider: "claude" | "codex"; tabName: string; brief: string };
+type Member = {
+  provider: "claude" | "codex";
+  tabName: string;
+  brief: string;
+  role?: string;
+  skills?: string[];
+  taskSkills?: string[];
+};
 type Request =
   | { kind: "reserve"; requestId: string; members: Member[] }
   | {
@@ -13,6 +21,8 @@ type Request =
     }
   | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
+  | { kind: "settings" }
+  | { kind: "saveSettings"; team: Team }
   | { kind: "list" };
 export type WorkerRequest = Request & {
   spaceId: string;
@@ -27,7 +37,15 @@ type Run = {
   canTakeover: boolean;
   tabId?: number;
 };
-export type WorkerResult = { approvalId?: string; runs: Run[] };
+export type WorkerResult = {
+  approvalId?: string;
+  runs: Run[];
+  briefs?: string[];
+  team?: Team;
+  canManage?: boolean;
+  roles?: Team["roles"][number][];
+  skills?: string[];
+};
 type Props = {
   spaceId: string;
   name: string;
@@ -44,7 +62,14 @@ const defaultMembers = (): Member[] => [
   { provider: "codex", tabName: "review", brief: "" },
 ];
 function tabNamesValid(members: Member[]) {
-  if (members.some((m) => m.tabName.trim() !== m.tabName || new TextEncoder().encode(m.tabName).length > 64)) return false;
+  if (
+    members.some(
+      (m) =>
+        m.tabName.trim() !== m.tabName ||
+        new TextEncoder().encode(m.tabName).length > 64,
+    )
+  )
+    return false;
   const names = members.map((m) => m.tabName.trim().toLowerCase());
   return names.every(Boolean) && new Set(names).size === names.length;
 }
@@ -75,6 +100,9 @@ function Session(props: Props) {
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [approval, setApproval] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
+  const [team, setTeam] = createSignal<Team>();
+  const [catalog, setCatalog] = createSignal<WorkerResult>();
+  const [briefs, setBriefs] = createSignal<string[]>([]);
   const [error, setError] = createSignal("");
   let requestId = "";
   let generation = 0;
@@ -84,7 +112,10 @@ function Session(props: Props) {
     const initial = ++generation;
     void props.send({ ...scope, kind: "list" }).then(
       (result) => {
-        if (initial === generation) setRuns(result.runs);
+        if (initial === generation) {
+          setRuns(result.runs);
+          setCatalog(result);
+        }
       },
       (e) => {
         if (initial === generation) setError(errorMessage(e));
@@ -105,12 +136,19 @@ function Session(props: Props) {
       const result = await props.send({ ...scope, ...request });
       if (current !== generation) return;
       setRuns(result.runs);
-      if (request.kind === "reserve") setApproval(result.approvalId);
+      if (request.kind === "list") setCatalog(result);
+      if (request.kind === "settings") setTeam(result.team);
+      if (request.kind === "reserve") {
+        setApproval(result.approvalId);
+        setBriefs(result.briefs ?? []);
+      }
       if (request.kind === "approve" || request.kind === "cancel") {
         setApproval(undefined);
         requestId = "";
         if (request.kind === "approve")
-          setDraft(draft().map((m) => ({ ...m, brief: "" })));
+          setDraft(
+            draft().map((m) => ({ ...m, brief: "", taskSkills: undefined })),
+          );
       }
     } catch (e) {
       if (current !== generation) return;
@@ -163,191 +201,282 @@ function Session(props: Props) {
       aria-label="Worker orchestration"
       class="flex h-full w-80 max-w-full flex-col gap-3 overflow-auto border-l border-koma-border bg-koma-panel p-3 text-xs text-koma-fg"
     >
-      <header class="flex items-center gap-2">
-        <strong class="flex-1 truncate">Workers · {props.name}</strong>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy()}
-          onClick={() => void act({ kind: "list" })}
-        >
-          Refresh
-        </Button>
-        <Button size="sm" variant="ghost" onClick={props.close}>
-          Close
-        </Button>
-      </header>
-      <p class="text-koma-dim">
-        Coordinator stays in focus. 1–3 CLI workers open in background tabs.
-        Keep secrets out of briefs.
-      </p>
-      <For each={draft()} keyed={false}>
-        {(member, i) => (
-          <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
-            <div class="flex flex-wrap items-end gap-2">
-              <label class="flex min-w-0 flex-1 flex-col gap-1">
-                Worker {i + 1} tab name
-                <input
-                  aria-label={`Worker ${i + 1} tab name`}
-                  class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
-                  value={member().tabName}
-                  readonly={frozen()}
-                  onInput={(e) =>
-                    update(i, { tabName: e.currentTarget.value })
-                  }
-                />
-              </label>
-              <label class="flex flex-col gap-1">
-                Provider
-                <select
-                  aria-label={`Worker ${i + 1} provider`}
-                  class="border border-koma-border bg-koma-bg p-2 text-xs"
-                  value={member().provider}
-                  disabled={frozen()}
-                  onChange={(e) =>
-                    update(i, {
-                      provider: e.currentTarget.value as Member["provider"],
-                    })
-                  }
-                >
-                  <option value="claude">claude</option>
-                  <option value="codex">codex</option>
-                </select>
-              </label>
-              <Show when={draft().length > 1}>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={frozen()}
-                  aria-label={`Remove worker ${i + 1}`}
-                  onClick={() => removeWorker(i)}
-                >
-                  Remove
-                </Button>
-              </Show>
-            </div>
-            <label class="flex flex-col gap-1">
-              Brief · {member().tabName || "untitled"} · {member().provider}
-              <textarea
-                aria-label={`Worker ${i + 1} brief`}
-                class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
-                value={member().brief}
-                readonly={frozen()}
-                onInput={(e) => update(i, { brief: e.currentTarget.value })}
-              />
-            </label>
-          </div>
+      <Show when={team()}>
+        {(config) => (
+          <TeamSettings
+            team={config()}
+            close={() => setTeam(undefined)}
+            save={async (team) => {
+              await props.send({ ...scope, kind: "saveSettings", team });
+              requestId = "";
+              setTeam(undefined);
+              void act({ kind: "list" });
+            }}
+          />
         )}
-      </For>
-      <Show when={draft().length < MAX_WORKERS}>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={frozen()}
-          onClick={addWorker}
-        >
-          Add worker
-        </Button>
       </Show>
-      <Show when={!tabNamesValid(draft())}>
-        <p class="text-koma-dim" aria-live="polite">
-          Each worker needs a unique tab name.
-        </p>
-      </Show>
-      <Show
-        when={approval()}
-        fallback={
+      <Show when={!team()}>
+        <header class="flex items-center gap-2">
+          <strong class="flex-1 truncate">Workers · {props.name}</strong>
           <Button
             size="sm"
-            disabled={
-              busy() ||
-              !tabNamesValid(draft()) ||
-              draft().some((m) => !m.brief.trim())
-            }
-            onClick={review}
+            variant="ghost"
+            disabled={busy()}
+            onClick={() => void act({ kind: "list" })}
           >
-            Review tasks
+            Refresh
           </Button>
-        }
-      >
-        {(id) => (
-          <div class="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              disabled={busy()}
-              onClick={() =>
-                void act({
-                  kind: "approve",
-                  members: draft(),
-                  requestId,
-                  approvalId: id(),
-                })
-              }
-            >
-              Approve {draft().length} workers
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy()}
-              onClick={() =>
-                void act({ kind: "cancel", requestId, approvalId: id() })
-              }
-            >
-              Cancel
-            </Button>
-            <Show when={error()}>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy()}
-                onClick={() => {
-                  // Drop the stale approval locally so edits need a fresh review, with no request sent.
-                  setApproval(undefined);
-                  requestId = "";
-                }}
-              >
-                Edit draft
-              </Button>
-            </Show>
-          </div>
-        )}
-      </Show>
-      <Show when={error()}>
-        <p role="alert" class="select-text text-destructive">
-          {error()}
+          <Button size="sm" variant="ghost" onClick={props.close}>
+            Close
+          </Button>
+        </header>
+        <Show when={catalog()?.canManage}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={frozen()}
+            onClick={() => void act({ kind: "settings" })}
+          >
+            Roles, skills &amp; instructions
+          </Button>
+        </Show>
+        <p class="text-koma-dim">
+          Coordinator stays in focus. 1–3 CLI workers open in background tabs.
+          Keep secrets out of briefs.
         </p>
-      </Show>
-      <For each={runs()}>
-        {(run) => (
-          <div class="flex items-center gap-2 border-t border-koma-border py-2">
-            <button
-              type="button"
-              class="flex-1 text-left"
-              disabled={!run.tabId}
-              onClick={() => run.tabId && props.focus(run.tabId)}
+        <For each={draft()} keyed={false}>
+          {(member, i) => (
+            <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
+              <div class="flex flex-wrap items-end gap-2">
+                <label class="flex min-w-0 flex-1 flex-col gap-1">
+                  Worker {i + 1} tab name
+                  <input
+                    aria-label={`Worker ${i + 1} tab name`}
+                    class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
+                    value={member().tabName}
+                    readonly={frozen()}
+                    onInput={(e) =>
+                      update(i, { tabName: e.currentTarget.value })
+                    }
+                  />
+                </label>
+                <label class="flex flex-col gap-1">
+                  Provider
+                  <select
+                    aria-label={`Worker ${i + 1} provider`}
+                    class="border border-koma-border bg-koma-bg p-2 text-xs"
+                    value={member().provider}
+                    disabled={frozen() || !!member().role}
+                    onChange={(e) =>
+                      update(i, {
+                        provider: e.currentTarget.value as Member["provider"],
+                      })
+                    }
+                  >
+                    <option value="claude">claude</option>
+                    <option value="codex">codex</option>
+                  </select>
+                </label>
+                <Show when={draft().length > 1}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={frozen()}
+                    aria-label={`Remove worker ${i + 1}`}
+                    onClick={() => removeWorker(i)}
+                  >
+                    Remove
+                  </Button>
+                </Show>
+              </div>
+              <Show when={catalog()?.roles?.length}>
+                <label>
+                  Role
+                  <select
+                    class="ml-2 bg-koma-bg p-1"
+                    disabled={frozen()}
+                    value={member().role ?? ""}
+                    onChange={(e) => {
+                      const role = catalog()?.roles?.find(
+                        (r) => r.id === e.currentTarget.value,
+                      );
+                      update(i, {
+                        role: role?.id,
+                        provider: (role?.provider ??
+                          member().provider) as Member["provider"],
+                      });
+                    }}
+                  >
+                    <option value="">Custom</option>
+                    <For each={catalog()?.roles}>
+                      {(r) => <option value={r.id}>{r.id}</option>}
+                    </For>
+                  </select>
+                </label>
+              </Show>
+              <Show when={catalog()?.skills?.length}>
+                <details>
+                  <summary>Additional skills</summary>
+                  <For each={catalog()?.skills}>
+                    {(id) => (
+                      <div class="grid grid-cols-2 gap-1">
+                        <span class="col-span-2 truncate">{id}</span>
+                        <For each={["skills", "taskSkills"] as const}>
+                          {(field) => (
+                            <label>
+                              <input
+                                type="checkbox"
+                                disabled={frozen()}
+                                checked={member()[field]?.includes(id) ?? false}
+                                onChange={(e) => {
+                                  const current = member()[field] ?? [];
+                                  update(i, {
+                                    [field]: e.currentTarget.checked
+                                      ? [...current, id]
+                                      : current.filter((x) => x !== id),
+                                  });
+                                }}
+                              />{" "}
+                              {field === "skills" ? "Worker" : "Task"}
+                            </label>
+                          )}
+                        </For>
+                      </div>
+                    )}
+                  </For>
+                </details>
+              </Show>
+              <label class="flex flex-col gap-1">
+                Brief · {member().tabName || "untitled"} · {member().provider}
+                <textarea
+                  aria-label={`Worker ${i + 1} brief`}
+                  class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
+                  value={member().brief}
+                  readonly={frozen()}
+                  onInput={(e) => update(i, { brief: e.currentTarget.value })}
+                />
+              </label>
+            </div>
+          )}
+        </For>
+        <Show when={draft().length < MAX_WORKERS}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={frozen()}
+            onClick={addWorker}
+          >
+            Add worker
+          </Button>
+        </Show>
+        <Show when={!tabNamesValid(draft())}>
+          <p class="text-koma-dim" aria-live="polite">
+            Each worker needs a unique tab name.
+          </p>
+        </Show>
+        <Show
+          when={approval()}
+          fallback={
+            <Button
+              size="sm"
+              disabled={
+                busy() ||
+                !tabNamesValid(draft()) ||
+                draft().some((m) => !m.brief.trim())
+              }
+              onClick={review}
             >
-              {run.tabName} · {run.status}
-            </button>
-            <Show when={run.canTakeover}>
+              Review tasks
+            </Button>
+          }
+        >
+          {(id) => (
+            <div class="flex flex-wrap gap-2">
+              <For each={briefs()}>
+                {(brief, i) => (
+                  <details class="w-full">
+                    <summary>Instructions · {draft()[i()].tabName}</summary>
+                    <pre class="whitespace-pre-wrap break-all">{brief}</pre>
+                  </details>
+                )}
+              </For>
               <Button
                 size="sm"
                 disabled={busy()}
-                variant="outline"
                 onClick={() =>
                   void act({
-                    kind: "takeover",
-                    runId: run.runId,
-                    revision: run.revision,
+                    kind: "approve",
+                    members: draft(),
+                    requestId,
+                    approvalId: id(),
                   })
                 }
               >
-                Take over
+                Approve {draft().length} workers
               </Button>
-            </Show>
-          </div>
-        )}
-      </For>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy()}
+                onClick={() =>
+                  void act({ kind: "cancel", requestId, approvalId: id() })
+                }
+              >
+                Cancel
+              </Button>
+              <Show when={error()}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy()}
+                  onClick={() => {
+                    // Drop the stale approval locally so edits need a fresh review, with no request sent.
+                    setApproval(undefined);
+                    requestId = "";
+                  }}
+                >
+                  Edit draft
+                </Button>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <Show when={error()}>
+          <p role="alert" class="select-text text-destructive">
+            {error()}
+          </p>
+        </Show>
+        <For each={runs()}>
+          {(run) => (
+            <div class="flex items-center gap-2 border-t border-koma-border py-2">
+              <button
+                type="button"
+                class="flex-1 text-left"
+                disabled={!run.tabId}
+                onClick={() => run.tabId && props.focus(run.tabId)}
+              >
+                {run.tabName} · {run.status}
+              </button>
+              <Show when={run.canTakeover}>
+                <Button
+                  size="sm"
+                  disabled={busy()}
+                  variant="outline"
+                  onClick={() =>
+                    void act({
+                      kind: "takeover",
+                      runId: run.runId,
+                      revision: run.revision,
+                    })
+                  }
+                >
+                  Take over
+                </Button>
+              </Show>
+            </div>
+          )}
+        </For>
+      </Show>
     </aside>
   );
 }

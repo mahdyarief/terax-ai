@@ -240,9 +240,10 @@ it("adds up to three workers, removes them, and requires unique tab names", asyn
   const add = view.getByRole("button", { name: "Add worker" });
   fireEvent.click(add);
   flush();
-  const names = () => [
-    ...view.getAllByRole("textbox", { name: /tab name/i }),
-  ] as HTMLInputElement[];
+  const names = () =>
+    [
+      ...view.getAllByRole("textbox", { name: /tab name/i }),
+    ] as HTMLInputElement[];
   expect(names().map((n) => n.value)).toEqual([
     "implement",
     "review",

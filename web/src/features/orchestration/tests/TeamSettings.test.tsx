@@ -1,0 +1,299 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import TeamSettings, { type Team } from "../TeamSettings";
+
+afterEach(cleanup);
+
+const makeTeam = (patch: Partial<Team> = {}): Team => ({
+  revision: 7,
+  instructions: "",
+  skills: [],
+  shared: [],
+  roles: [],
+  mcp: false,
+  ...patch,
+});
+
+function setup(patch: Partial<Team> = {}) {
+  const team = makeTeam(patch);
+  const save = vi.fn<(team: Team) => Promise<void>>().mockResolvedValue();
+  const close = vi.fn();
+  const view = render(() => (
+    <TeamSettings team={team} save={save} close={close} />
+  ));
+  flush();
+  return { view, save, close, team };
+}
+
+it("clones the draft, keeps revision, and saves shared settings with MCP on", async () => {
+  const { view, save, team } = setup({
+    skills: [{ id: "style", text: "Use tabs" }],
+    shared: ["style"],
+    roles: [
+      { id: "impl", provider: "claude", instructions: "Implement", skills: [] },
+    ],
+  });
+  const instructions = view.getByRole("textbox", {
+    name: "Shared instructions",
+  }) as HTMLTextAreaElement;
+  fireEvent.input(instructions, {
+    target: { value: "Be concise\nNo secrets" },
+  });
+  flush();
+
+  const mcp = view.getByRole("checkbox", {
+    name: "Enable MCP",
+  }) as HTMLInputElement;
+  expect(mcp.checked).toBe(false);
+  fireEvent.click(mcp);
+  flush();
+  expect(mcp.checked).toBe(true);
+
+  fireEvent.click(view.getByRole("button", { name: "Add skill" }));
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Add role" }));
+  flush();
+  const skillId = view.getByRole("textbox", {
+    name: "Skill 2 id",
+  }) as HTMLInputElement;
+  expect(skillId.value).toBe("skill-2");
+  fireEvent.input(view.getByRole("textbox", { name: "Skill 2 text" }), {
+    target: { value: "Explain diffs" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("checkbox", { name: "Shared skill skill-2" }));
+  flush();
+
+  const roleId = view.getByRole("textbox", {
+    name: "Role 2 id",
+  }) as HTMLInputElement;
+  fireEvent.input(roleId, { target: { value: "review-2" } });
+  flush();
+  const provider = view.getByRole("combobox", {
+    name: "Role 2 provider",
+  }) as HTMLSelectElement;
+  fireEvent.change(provider, { target: { value: "codex" } });
+  flush();
+  fireEvent.input(view.getByRole("textbox", { name: "Role 2 instructions" }), {
+    target: { value: "Review carefully" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("checkbox", { name: "Role 2 skill skill-2" }));
+  flush();
+
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0]).toEqual({
+    revision: 7,
+    instructions: "Be concise\nNo secrets",
+    skills: [
+      { id: "style", text: "Use tabs" },
+      { id: "skill-2", text: "Explain diffs" },
+    ],
+    shared: ["style", "skill-2"],
+    roles: [
+      { id: "impl", provider: "claude", instructions: "Implement", skills: [] },
+      {
+        id: "review-2",
+        provider: "codex",
+        instructions: "Review carefully",
+        skills: ["skill-2"],
+      },
+    ],
+    mcp: true,
+  });
+  // The caller's team object was never mutated.
+  expect(team.skills).toEqual([{ id: "style", text: "Use tabs" }]);
+  expect(team.shared).toEqual(["style"]);
+  expect(team.mcp).toBe(false);
+  expect(team.roles[0].skills).toEqual([]);
+});
+
+it("keeps drafts intact after a failed save and can retry", async () => {
+  const { view, save } = setup();
+  const instructions = view.getByRole("textbox", {
+    name: "Shared instructions",
+  }) as HTMLTextAreaElement;
+  fireEvent.input(instructions, { target: { value: "Draft text" } });
+  flush();
+  save.mockRejectedValueOnce(new Error("disk full"));
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  const alert = await view.findByRole("alert");
+  expect(alert.textContent).toContain("disk full");
+  expect(instructions.value).toBe("Draft text");
+  expect(
+    (view.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
+
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls[1][0].instructions).toBe("Draft text");
+  expect(view.queryByRole("alert")).toBeNull();
+});
+
+it("rejects malformed or duplicate ids and disables save", () => {
+  const { view, save } = setup({
+    skills: [
+      { id: "alpha", text: "" },
+      { id: "beta", text: "" },
+    ],
+  });
+  const first = view.getByRole("textbox", {
+    name: "Skill 1 id",
+  }) as HTMLInputElement;
+  const saveButton = () =>
+    view.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+
+  fireEvent.input(first, { target: { value: "bad id" } });
+  flush();
+  expect(saveButton().disabled).toBe(true);
+  fireEvent.input(first, { target: { value: "bad/id" } });
+  flush();
+  expect(saveButton().disabled).toBe(true);
+  fireEvent.input(first, { target: { value: "beta" } });
+  flush();
+  expect(saveButton().disabled).toBe(true);
+  fireEvent.input(first, { target: { value: "alpha" } });
+  flush();
+  expect(saveButton().disabled).toBe(false);
+
+  fireEvent.click(view.getByRole("button", { name: "Add role" }));
+  flush();
+  fireEvent.input(view.getByRole("textbox", { name: "Role 1 id" }), {
+    target: { value: "r 1" },
+  });
+  flush();
+  expect(saveButton().disabled).toBe(true);
+  fireEvent.input(view.getByRole("textbox", { name: "Role 1 id" }), {
+    target: { value: "role_1-a" },
+  });
+  flush();
+  expect(saveButton().disabled).toBe(false);
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("renames skill refs and prunes them when a skill is removed", async () => {
+  const { view, save } = setup({
+    skills: [
+      { id: "one", text: "One" },
+      { id: "two", text: "Two" },
+    ],
+    shared: ["one"],
+    roles: [
+      { id: "impl", provider: "claude", instructions: "", skills: ["one"] },
+    ],
+  });
+  const firstId = view.getByRole("textbox", {
+    name: "Skill 1 id",
+  }) as HTMLInputElement;
+  fireEvent.input(firstId, { target: { value: "uno" } });
+  flush();
+  expect(
+    (
+      view.getByRole("checkbox", {
+        name: "Shared skill uno",
+      }) as HTMLInputElement
+    ).checked,
+  ).toBe(true);
+  expect(
+    (
+      view.getByRole("checkbox", {
+        name: "Role 1 skill uno",
+      }) as HTMLInputElement
+    ).checked,
+  ).toBe(true);
+
+  fireEvent.click(view.getByRole("button", { name: "Remove skill 1" }));
+  flush();
+  expect(view.getByRole("textbox", { name: "Skill 1 id" })).toHaveProperty(
+    "value",
+    "two",
+  );
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0]).toMatchObject({
+    revision: 7,
+    skills: [{ id: "two", text: "Two" }],
+    shared: [],
+    roles: [{ id: "impl", skills: [] }],
+  });
+});
+
+it("adds and removes roles, supports both providers, and closes without saving", async () => {
+  const { view, save, close } = setup();
+  fireEvent.click(view.getByRole("button", { name: "Add role" }));
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Add role" }));
+  flush();
+  const provider = view.getByRole("combobox", {
+    name: "Role 2 provider",
+  }) as HTMLSelectElement;
+  fireEvent.change(provider, { target: { value: "codex" } });
+  flush();
+  expect(provider.value).toBe("codex");
+  expect([...provider.options].map((option) => option.value)).toEqual([
+    "claude",
+    "codex",
+  ]);
+
+  fireEvent.click(view.getByRole("button", { name: "Remove role 1" }));
+  flush();
+  expect(
+    (view.getByRole("textbox", { name: "Role 1 id" }) as HTMLInputElement)
+      .value,
+  ).toBe("role-2");
+
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0].roles).toMatchObject([
+    { id: "role-2", provider: "codex" },
+  ]);
+
+  await vi.waitFor(() => {
+    flush();
+    expect(
+      (view.getByRole("button", { name: "Close" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+  fireEvent.click(view.getByRole("button", { name: "Close" }));
+  flush();
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("submits once while a save is in flight and never issues a nested call", async () => {
+  const { view, save } = setup({
+    instructions: "Ready",
+  });
+  let resolveSave!: () => void;
+  save.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (resolveSave = resolve)),
+  );
+  const button = view.getByRole("button", { name: "Save" });
+  fireEvent.click(button);
+  flush();
+  fireEvent.click(button);
+  flush();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(
+    (
+      view.getByRole("textbox", {
+        name: "Shared instructions",
+      }) as HTMLTextAreaElement
+    ).readOnly,
+  ).toBe(true);
+  resolveSave();
+  await vi.waitFor(() =>
+    expect(
+      (view.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  expect(save).toHaveBeenCalledTimes(1);
+});
