@@ -79,10 +79,6 @@ impl Team {
             return Err("too_many_skills".into());
         }
         valid_text(&self.instructions)?;
-        for item in &self.shared {
-            valid_text(item)?;
-        }
-
         let mut ids = HashSet::new();
         for skill in &self.skills {
             if !valid_id(&skill.id) {
@@ -93,6 +89,12 @@ impl Team {
             }
             valid_text(&skill.text)?;
         }
+        for item in &self.shared {
+            if !self.has_skill(item) {
+                return Err("unknown_skill".into());
+            }
+        }
+
         for role in &self.roles {
             if !valid_id(&role.id) {
                 return Err("invalid_role_id".into());
@@ -190,15 +192,16 @@ impl Team {
                 self.instructions
             ));
         }
-        let shared = self
-            .shared
-            .iter()
-            .filter(|item| !item.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if !shared.is_empty() {
-            blocks.push(format!("<shared>\n{shared}\n</shared>"));
+        let mut shared = Vec::new();
+        for id in &self.shared {
+            push_ref(&mut shared, id);
+        }
+        for id in &shared {
+            let skill = self.skill(id).ok_or("unknown_skill")?;
+            blocks.push(format!(
+                "<shared id=\"{}\">\n{}\n</shared>",
+                skill.id, skill.text
+            ));
         }
         if let Some(role) = selected {
             if !role.instructions.is_empty() {
@@ -209,6 +212,9 @@ impl Team {
             }
         }
         for id in &refs {
+            if shared.contains(id) {
+                continue;
+            }
             let skill = self.skill(id).ok_or("unknown_skill")?;
             blocks.push(format!(
                 "<skill id=\"{}\">\n{}\n</skill>",
@@ -241,12 +247,28 @@ mod tests {
             revision: 3,
             instructions: "team base".into(),
             skills: vec![
-                Skill { id: "alpha".into(), text: "skill alpha".into() },
-                Skill { id: "beta".into(), text: "skill beta".into() },
-                Skill { id: "gamma".into(), text: "skill gamma".into() },
-                Skill { id: "delta".into(), text: "skill delta".into() },
+                Skill {
+                    id: "common".into(),
+                    text: "shared rule".into(),
+                },
+                Skill {
+                    id: "alpha".into(),
+                    text: "skill alpha".into(),
+                },
+                Skill {
+                    id: "beta".into(),
+                    text: "skill beta".into(),
+                },
+                Skill {
+                    id: "gamma".into(),
+                    text: "skill gamma".into(),
+                },
+                Skill {
+                    id: "delta".into(),
+                    text: "skill delta".into(),
+                },
             ],
-            shared: vec!["shared rule".into()],
+            shared: vec!["common".into()],
             roles: vec![Role {
                 id: "review".into(),
                 provider: "codex".into(),
@@ -258,11 +280,22 @@ mod tests {
     }
 
     #[test]
+    fn shared_refs_resolve_once() {
+        let mut team = sample();
+        team.shared.push("common".into());
+        let out = team
+            .compose(None, "claude", &["common".into()], &[], "test")
+            .unwrap();
+        assert_eq!(out.matches("shared rule").count(), 1);
+        team.shared.push("missing".into());
+        assert_eq!(team.validate().unwrap_err(), "unknown_skill");
+    }
+    #[test]
     fn serde_camel_case_roundtrip_and_unknown_field() {
         let team = sample();
         let value = serde_json::to_value(&team).unwrap();
         assert_eq!(value["revision"], 3);
-        assert_eq!(value["skills"][0]["id"], "alpha");
+        assert_eq!(value["skills"][0]["id"], "common");
         assert_eq!(value["roles"][0]["provider"], "codex");
         assert_eq!(value["roles"][0]["instructions"], "review code");
         assert_eq!(value["mcp"], true);
@@ -295,17 +328,23 @@ mod tests {
 
         let mut team = sample();
         team.skills = (0..=MAX_SKILLS)
-            .map(|i| Skill { id: format!("s{i}"), text: String::new() })
+            .map(|i| Skill {
+                id: format!("s{i}"),
+                text: String::new(),
+            })
             .collect();
         team.roles.clear();
         assert_eq!(team.validate(), Err("too_many_skills".into()));
 
         let mut team = sample();
-        team.shared = (0..5).map(|_| "x".repeat(14_000)).collect();
+        team.shared = vec!["common".into(); 9000];
         assert_eq!(team.validate(), Err("config_too_large".into()));
 
         let mut team = sample();
-        team.skills.push(Skill { id: "alpha".into(), text: String::new() });
+        team.skills.push(Skill {
+            id: "alpha".into(),
+            text: String::new(),
+        });
         assert_eq!(team.validate(), Err("duplicate_id".into()));
 
         let mut team = sample();
@@ -360,7 +399,8 @@ mod tests {
             ..Team::default()
         };
         assert_eq!(
-            team.compose(Some("empty"), "claude", &[], &[], brief).unwrap(),
+            team.compose(Some("empty"), "claude", &[], &[], brief)
+                .unwrap(),
             brief
         );
     }
@@ -374,14 +414,19 @@ mod tests {
             .compose(Some("review"), "codex", &extra, &task, "Do work")
             .unwrap();
 
-        let order = ["<skill id=\"beta\">", "<skill id=\"alpha\">", "<skill id=\"gamma\">", "<skill id=\"delta\">"];
+        let order = [
+            "<skill id=\"beta\">",
+            "<skill id=\"alpha\">",
+            "<skill id=\"gamma\">",
+            "<skill id=\"delta\">",
+        ];
         let positions: Vec<usize> = order.iter().map(|tag| out.find(tag).expect(tag)).collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(out.matches("<skill id=\"beta\">").count(), 1);
         assert_eq!(out.matches("<skill id=\"alpha\">").count(), 1);
 
         let team_ix = out.find("<team-instructions>").unwrap();
-        let shared_ix = out.find("<shared>").unwrap();
+        let shared_ix = out.find("<shared id=").unwrap();
         let role_ix = out.find("<role id=\"review\">").unwrap();
         let skill_ix = out.find("<skill id=\"beta\">").unwrap();
         assert!(team_ix < shared_ix && shared_ix < role_ix && role_ix < skill_ix);
@@ -437,4 +482,3 @@ mod tests {
         );
     }
 }
-
