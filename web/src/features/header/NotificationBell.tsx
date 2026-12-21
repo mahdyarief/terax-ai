@@ -3,6 +3,7 @@ import {
   type AgentNotification,
   type AgentState,
   type AgentsSummary,
+  type PendingPermission,
   commands,
 } from "@/core/commands";
 import { AgentPermission } from "@/features/agents";
@@ -50,6 +51,11 @@ function relativeTime(at: number): string {
 export function NotificationBell(props: {
   summary?: AgentsSummary;
   entities?: readonly AgentEntity[];
+  webDecisions?: readonly {
+    tabId: number;
+    leafId: number;
+    permission: PendingPermission;
+  }[];
   onActivate: (tabId: number, leafId: number) => void;
   onActivateLocal: () => void;
 }) {
@@ -59,10 +65,12 @@ export function NotificationBell(props: {
         ({ session }) => session && session.state !== "exited",
       ) ?? [],
   );
-  const badge = () => props.summary?.badge ?? 0;
+  const decisions = () => props.webDecisions ?? [];
+  const badge = () => (props.summary?.badge ?? 0) + decisions().length;
   const activeCount = () => props.summary?.activeCount ?? 0;
   const history = () => props.summary?.history ?? [];
   const acknowledge = (kind: "read-history" | "clear-history") => {
+    if (props.webDecisions !== undefined) return;
     void commands.agentAcknowledge({ kind }).catch(console.error);
   };
 
@@ -125,7 +133,12 @@ export function NotificationBell(props: {
             </div>
           </div>
           <Show
-            when={active().length || props.summary?.local || history().length}
+            when={
+              active().length ||
+              props.summary?.local ||
+              history().length ||
+              decisions().length
+            }
             fallback={
               <div class="border-t border-border/60 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
                 No agent activity yet.
@@ -185,9 +198,42 @@ export function NotificationBell(props: {
                   </Show>
                 )}
               </For>
+              <For
+                each={decisions()}
+                keyed={(decision) =>
+                  decision.permission.requestId ??
+                  JSON.stringify([
+                    decision.tabId,
+                    decision.leafId,
+                    decision.permission.at,
+                    decision.permission.tool,
+                    decision.permission.inputPreview,
+                  ])
+                }
+              >
+                {(decision) => (
+                  <div>
+                    <button
+                      type="button"
+                      class={rowClass}
+                      aria-label={`Tab ${decision().tabId}`}
+                      onClick={() => {
+                        close();
+                        props.onActivate(decision().tabId, decision().leafId);
+                      }}
+                    >
+                      <span class="min-w-0 flex-1 truncate text-sm text-foreground">
+                        Tab {decision().tabId}
+                      </span>
+                    </button>
+                    <AgentPermission permission={decision().permission} />
+                  </div>
+                )}
+              </For>
               <Show
                 when={
-                  (active().length || props.summary?.local) && history().length
+                  (active().length || props.summary?.local || decisions().length) &&
+                  history().length
                 }
               >
                 <div class="mx-2 my-1 h-px bg-border/50" />

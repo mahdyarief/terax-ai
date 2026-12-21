@@ -144,7 +144,7 @@ pub const GLOBAL_APP_TOPICS: &[&str] = &["settings", "settings:assistant-library
 /// `explorer:<rootId>:meta`, and [`GLOBAL_APP_TOPICS`]. Anything else is
 /// `invalid_topic`.
 pub fn legal_topic(topic: &str) -> bool {
-    if topic == "workspace" || GLOBAL_APP_TOPICS.contains(&topic) {
+    if matches!(topic, "workspace" | "cli-decisions") || GLOBAL_APP_TOPICS.contains(&topic) {
         return true;
     }
     if let Some(id) = topic.strip_prefix("space:") {
@@ -535,6 +535,8 @@ mod tests {
         assert!(legal_topic("themes:custom"));
         assert!(!legal_topic("settings:other"));
         assert!(!legal_topic("agents"));
+        assert!(legal_topic("cli-decisions"));
+        assert!(!legal_topic("cli-decisions:main"));
         assert!(!legal_topic("space:"));
         assert!(!legal_topic("explorer:"));
         assert!(legal_topic("workspace-diff:3"));

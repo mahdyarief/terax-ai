@@ -384,6 +384,9 @@ export function App(props: {
       )
       .catch(reportError);
   }
+  const decisions = remote
+    ? (useTopic("cli-decisions") as { value?: import("@/features/header/Header").WebDecision[] })
+    : undefined;
   const entities = native
     ? (useTopic("agents") as { value?: Record<string, AgentEntity_Serialize> })
     : undefined;
@@ -1869,6 +1872,7 @@ export function App(props: {
           onOpenSettings={() => settings()}
           onActivateAgent={activateAgent}
           onActivateLocalAgent={openConversation}
+          webDecisions={remote ? decisions?.value ?? [] : undefined}
           agents={summary?.value}
           agentEntities={Object.values(entities?.value ?? {})}
           searchTarget={paneRuntime.search()}

@@ -307,8 +307,11 @@ impl SolidAccess {
     /// Wake only docs subscribed to `topic`. Other docs keep their rev unchanged
     /// so their poll loops continue waiting.
     pub(crate) fn touch_topic(&self, _label: &str, topic: &str) {
-        // Wake scoped tab streams only. Agent entities remain native-only.
+        // Only publish the filtered CLI decisions derived from agent entities.
         if topic == "agents" {
+            if let Ok(mut docs) = self.documents.lock() {
+                bump_docs_for_topic(&mut docs, "cli-decisions");
+            }
             self.changes.send_modify(|version| *version += 1);
             return;
         }
@@ -385,6 +388,9 @@ impl SolidAccess {
         topic: &str,
     ) -> Result<serde_json::Value, AccessError> {
         match topic {
+            "cli-decisions" => super::workspace_state::cli_decision::pending(
+                &self.app, scope, &self.relay_label_of(scope)?,
+            ),
             "workspace" => self
                 .workspace_service()
                 .remote_workspace_view(

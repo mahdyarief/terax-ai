@@ -44,47 +44,8 @@ pub(crate) fn respond(
     let Some(id) = broker.pending_pty(&request_id) else {
         return Ok(Value::Bool(false));
     };
-    let ptys = app.state::<PtyState>();
-    let accepted = app.state::<WorkspaceService>().with_session_access(|s| {
-        for space in s.model.spaces().iter() {
-            let meta = &space.meta;
-            if meta.window() != label || !scope.space_ids.contains(&meta.id) {
-                continue;
-            }
-            for tab in &space.tabs {
-                let TabKind::Terminal(term) = &tab.kind else {
-                    continue;
-                };
-                if term.private {
-                    continue;
-                }
-                let mut panes = Vec::new();
-                collect_pane_projections(&meta.id, tab.id, &term.tree, &mut panes);
-                for pane in panes {
-                    let Some(target) = pane.target else { continue };
-                    if target.pty_id != id
-                        || ptys.owner_target(&pane.pane).as_ref() != Some(&target)
-                        || ptys.pane_target(pane.leaf_id, Some(id)).is_none()
-                    {
-                        continue;
-                    }
-                    return Ok(app
-                        .state::<WebRemoteState>()
-                        .devices()
-                        .with_orchestration_grant(
-                            &scope.device_id,
-                            scope.grant_epoch,
-                            &meta.id,
-                            |grant| {
-                                grant.cli_decisions
-                                    && broker.respond_for_pty(&request_id, id, decision.clone())
-                            },
-                        )
-                        .unwrap_or(false));
-                }
-            }
-        }
-        Ok(false)
+    let accepted = visit_allowed(app, scope, label, Some(id), |_, _, _| {
+        broker.respond_for_pty(&request_id, id, decision.clone())
     })?;
     if accepted {
         if let Some(host) = hosted_client::take_host_decision(&request_id) {
@@ -163,4 +124,97 @@ fn browser_decision_requires_current_space_grant_until_consumed() {
     assert!(!act(epoch, "a", &third, allow.clone()));
     assert!(!act(epoch + 1, "a", &third, allow));
     assert_eq!(broker.pending_pty(&third), Some(7));
+}
+
+fn visit_allowed(
+    app: &AppHandle,
+    scope: &AccessScope,
+    label: &str,
+    wanted: Option<u32>,
+    mut visit: impl FnMut(u32, u32, u32) -> bool,
+) -> Result<bool, AccessError> {
+    let ptys = app.state::<PtyState>();
+    app.state::<WorkspaceService>().with_session_access(|s| {
+        for space in s.model.spaces().iter() {
+            let meta = &space.meta;
+            if meta.window() != label || !scope.space_ids.contains(&meta.id) {
+                continue;
+            }
+            for tab in &space.tabs {
+                let TabKind::Terminal(term) = &tab.kind else {
+                    continue;
+                };
+                if term.private {
+                    continue;
+                }
+                let mut panes = Vec::new();
+                collect_pane_projections(&meta.id, tab.id, &term.tree, &mut panes);
+                for pane in panes {
+                    let Some(target) = pane.target else { continue };
+                    let id = target.pty_id;
+                    if Some(id) != wanted && wanted.is_some()
+                        || ptys.owner_target(&pane.pane).as_ref() != Some(&target)
+                        || ptys.pane_target(pane.leaf_id, Some(id)).is_none()
+                    {
+                        continue;
+                    }
+                    let done = app
+                        .state::<WebRemoteState>()
+                        .devices()
+                        .with_orchestration_grant(
+                            &scope.device_id,
+                            scope.grant_epoch,
+                            &meta.id,
+                            |grant| grant.cli_decisions && visit(id, tab.id, pane.leaf_id),
+                        )
+                        .unwrap_or(false);
+                    if done {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    })
+}
+
+pub(crate) fn pending(
+    app: &AppHandle,
+    scope: &AccessScope,
+    label: &str,
+) -> Result<Value, AccessError> {
+    let devices = app.state::<WebRemoteState>().devices();
+    if !scope.space_ids.iter().any(|space| {
+        devices
+            .orchestration_grant(&scope.device_id, scope.grant_epoch, space)
+            .is_some_and(|grant| grant.cli_decisions)
+    }) {
+        return Ok(Value::Array(vec![]));
+    }
+    let entities = app
+        .state::<StateStream>()
+        .topic_value_for("main", "agents")
+        .unwrap_or_default();
+    let control = app.state::<ControlState>();
+    let mut items = Vec::new();
+    visit_allowed(app, scope, label, None, |id, tab, leaf| {
+        if let Some(permissions) =
+            entities[id.to_string()]["session"]["pendingPermissions"].as_array()
+        {
+            for permission in permissions {
+                let Some(request) = permission["requestId"].as_str() else {
+                    continue;
+                };
+                if control.hooks().broker.pending_pty(request) != Some(id) {
+                    continue;
+                }
+                items.push(serde_json::json!({"tabId":tab,"leafId":leaf,"permission":{
+                    "requestId":request,"tool":permission["tool"],"at":permission["at"],
+                    "inputPreview":permission["inputPreview"],"suggestions":[]
+                }}));
+            }
+        }
+        false
+    })?;
+    Ok(Value::Array(items))
 }

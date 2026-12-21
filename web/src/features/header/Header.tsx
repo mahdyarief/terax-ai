@@ -1,6 +1,6 @@
 import type { SearchTarget } from "@/core/searchTarget";
 import { WindowControls } from "@/app/WindowControls";
-import type { AgentEntity, AgentsSummary } from "@/core/commands";
+import type { AgentEntity, AgentsSummary, PendingPermission } from "@/core/commands";
 import { NotificationBell } from "@/features/header/NotificationBell";
 import {
   SearchInline,
@@ -15,7 +15,10 @@ import {
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { type Accessor, createSignal, type Element, onSettled } from "solid-js";
 
+export type WebDecision = { tabId: number; leafId: number; permission: PendingPermission };
+
 type Props = {
+  webDecisions?: readonly WebDecision[];
   onToggleSidebar: () => void;
   onOpenCommandPalette?: () => void;
   onOpenSettings?: () => void;
@@ -47,6 +50,7 @@ export function Header(props: Props) {
 
   const notifications = () => (
     <NotificationBell
+      webDecisions={props.webDecisions}
       summary={props.agents}
       entities={props.agentEntities}
       onActivate={props.onActivateAgent}
