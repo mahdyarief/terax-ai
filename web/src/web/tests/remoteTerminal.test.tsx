@@ -13,7 +13,7 @@ const modelMock = vi.hoisted(() => {
     consumeDamage: () => 0,
     subscribeDamage: damage,
     setReplySink: () => undefined,
-    dispose: () => undefined,
+    dispose: vi.fn(),
   };
   return { model };
 });
@@ -214,6 +214,132 @@ describe("RemoteTerminal stream lifecycle", () => {
     show(false);
     await vi.waitFor(() => expect(stream.closed).toBe(true));
     unmount();
+  });
+
+  /** One `/app` pane per leaf; tab, leaf and PTY share a number (PTY + 100). */
+  function panes(leaves: number[]) {
+    const [shown, show] = createSignal(leaves[0]!);
+    const [open, setOpen] = createSignal(leaves.map((id) => ({ id, pty: id + 100 })));
+    const scopedTabs = {
+      snapshot: () => ({
+        version: 1,
+        tabs: open().map(({ id, pty }) => ({
+          kind: "terminal" as const, spaceId: "a", id, title: "test", window: "main",
+          panes: [{ leafId: id, ptyId: pty, active: true }],
+        })),
+      }),
+    };
+    const view = render(() => (
+      <>
+        {leaves.map((id) => (
+          <RemoteTerminalView
+            tabId={id}
+            leafId={id}
+            visible={shown() === id}
+            focused={shown() === id}
+            spaceId={() => "a"}
+            scopedTabs={scopedTabs}
+            context={null}
+            grant={{ input: true, tabs: false, app: true }}
+          />
+        ))}
+      </>
+    ));
+    const terminal = (id: number) =>
+      view.container.querySelector(`[data-terminal-drop-leaf="${id}"]`);
+    const streams = (id: number) =>
+      FakeEventSource.instances.filter((s) => s.url.includes(`/pty/${id + 100}/`));
+    /** Shows `id` and waits until its stream is live. */
+    const visit = async (id: number) => {
+      const before = streams(id).length;
+      show(id);
+      await vi.waitFor(() => expect(streams(id).length).toBe(before + 1));
+      streams(id).at(-1)!.emit("open");
+    };
+    return { view, terminal, streams, visit, setOpen, show };
+  }
+  const openStreams = () => FakeEventSource.instances.filter((s) => !s.closed);
+
+  it("keeps a hidden terminal and returns to it without a label", async () => {
+    stubDom();
+    apiMock.sendResize.mockClear();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
+    modelMock.model.dispose.mockClear();
+    const { view, terminal, streams, visit, show } = panes([21, 22]);
+    await vi.waitFor(() => expect(streams(21)).toHaveLength(1));
+    expect(view.queryByText("Opening terminal…")).not.toBeNull();
+    streams(21)[0]!.emit("open");
+    const first = terminal(21);
+    await visit(22);
+    expect(streams(21)[0]!.closed).toBe(true);
+    expect(openStreams()).toHaveLength(1);
+    expect(terminal(21)).toBe(first);
+
+    // Waking the window must not resize the hidden shell.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    apiMock.sendResize.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((apiMock.sendResize.mock.calls as unknown[][]).map(([id]) => id)).toEqual([122]);
+
+    show(21);
+    await vi.waitFor(() => expect(streams(21)).toHaveLength(2));
+    // Before the stream answers.
+    expect(terminal(21)!.textContent).not.toContain("Opening terminal…");
+    expect(terminal(21)).toBe(first);
+    expect(openStreams()).toHaveLength(1);
+    expect(modelMock.model.dispose).not.toHaveBeenCalled();
+    view.unmount();
+    expect(openStreams()).toHaveLength(0);
+  });
+
+  it("a stream refused before hiding is opened anew on return", async () => {
+    stubDom();
+    const { view, terminal, streams, visit, show } = panes([21, 22]);
+    await vi.waitFor(() => expect(streams(21)).toHaveLength(1));
+    streams(21)[0]!.readyState = 2;
+    streams(21)[0]!.emit("error");
+    await vi.waitFor(() => expect(terminal(21)!.textContent).toContain("refused"));
+    await visit(22);
+    show(21);
+    await vi.waitFor(() => expect(streams(21)).toHaveLength(2));
+    view.unmount();
+  });
+
+  it("keeps the six terminals shown last and drops older ones", async () => {
+    stubDom();
+    const ids = [31, 32, 33, 34, 35, 36, 37, 38];
+    const { view, terminal, streams, visit } = panes(ids);
+    await vi.waitFor(() => expect(streams(31)).toHaveLength(1));
+    for (const id of ids.slice(1, 7)) await visit(id);
+    expect(terminal(31)).not.toBeNull();
+    // Shown again, so 32 is now the oldest.
+    await visit(31);
+    await visit(38);
+    await vi.waitFor(() => expect(terminal(32)).toBeNull());
+    expect(ids.filter((id) => terminal(id))).toEqual([31, 33, 34, 35, 36, 37, 38]);
+    expect(openStreams()).toHaveLength(1);
+    await visit(32);
+    expect(terminal(32)).not.toBeNull();
+    view.unmount();
+  });
+
+  it("disposes a hidden terminal when its tab closes or its PTY changes", async () => {
+    stubDom();
+    const { view, terminal, streams, visit, setOpen } = panes([41, 42, 43]);
+    await vi.waitFor(() => expect(streams(41)).toHaveLength(1));
+    await visit(42);
+    await visit(43);
+    modelMock.model.dispose.mockClear();
+    setOpen((tabs) => tabs.filter((tab) => tab.id !== 41));
+    await vi.waitFor(() => expect(terminal(41)).toBeNull());
+    expect(modelMock.model.dispose).toHaveBeenCalledTimes(1);
+    setOpen((tabs) => tabs.map((tab) => (tab.id === 42 ? { ...tab, pty: 999 } : tab)));
+    await vi.waitFor(() => expect(terminal(42)).toBeNull());
+    expect(modelMock.model.dispose).toHaveBeenCalledTimes(2);
+    expect(openStreams()).toHaveLength(1);
+    view.unmount();
   });
 
   it("switching ptyId closes the old stream and opens the new one", async () => {

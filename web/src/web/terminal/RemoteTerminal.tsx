@@ -107,6 +107,8 @@ export function RemoteTerminal(props: {
   app?: boolean;
   allowInput?: (bytes: Uint8Array, paste?: boolean) => boolean;
   focused?: boolean;
+  /** A kept pane that is not shown: it holds its last frame, without a stream. */
+  hidden?: boolean;
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
@@ -140,7 +142,7 @@ export function RemoteTerminal(props: {
   // A shown terminal takes the keyboard, as on the desktop. The browser
   // refuses it while the pane is still hidden, so try once more.
   createEffect(
-    () => props.app && props.focused !== false,
+    () => props.app && props.focused !== false && !props.hidden,
     (focused) => {
       if (!focused) return;
       // The shell can arrive late: never pull the keyboard out of a field the
@@ -160,6 +162,12 @@ export function RemoteTerminal(props: {
   );
   const [hostEl, setHostEl] = createSignal<HTMLDivElement | null>(null);
   let modelRef: AdaptedGhosttyTerminalModel | null = null;
+  const [restarts, setRestarts] = createSignal(0);
+  let syncStream: (() => void) | null = null;
+  // Nothing draws or streams any more; showing the pane opens it anew.
+  let ended = false;
+  let hidden = false;
+  const isHidden = createMemo(() => props.hidden === true);
   let cellWidth = 0;
   let cellHeight = 0;
   let scrollPending = 0;
@@ -191,6 +199,8 @@ export function RemoteTerminal(props: {
       if (!viewport) return;
       const measure = () => {
         const el = viewport!;
+        // Not displayed: keep the last real size for the first frame back.
+        if (!el.clientWidth && !el.clientHeight) return;
         setBox((prev) =>
           prev.width === el.clientWidth && prev.height === el.clientHeight
             ? prev
@@ -228,7 +238,14 @@ export function RemoteTerminal(props: {
   // One resize per real size change, debounced. Replay resize events never
   // drive this, so two views cannot answer each other forever.
   createEffect(
-    () => [fits(), metrics(), box(), props.ptyId, active()] as const,
+    () =>
+      [
+        fits() && !isHidden(),
+        metrics(),
+        box(),
+        props.ptyId,
+        active(),
+      ] as const,
     ([fit, font, bounds, id]) => {
       if (!fit || !font || !bounds.width || !bounds.height) return;
       lastSent = null;
@@ -270,7 +287,7 @@ export function RemoteTerminal(props: {
     if (isFit) return;
     const before = beforeFit;
     beforeFit = null;
-    if (before?.ptyId !== props.ptyId) return;
+    if (hidden || before?.ptyId !== props.ptyId) return;
     void sendResize(
       props.ptyId,
       before.size,
@@ -280,7 +297,24 @@ export function RemoteTerminal(props: {
   });
 
   createEffect(
-    () => [hostEl(), props.ptyId] as const,
+    isHidden,
+    (value) => {
+      hidden = value;
+      if (!hidden && ended) {
+        setRestarts((n) => n + 1);
+        return;
+      }
+      if (!hidden && props.leafId != null) {
+        // The view drops both while the pane is hidden.
+        if (modelRef) setRemotePtyModel(props.leafId, modelRef);
+        if (input) setRemotePtyFocus(props.leafId, () => input?.focus());
+      }
+      syncStream?.();
+    },
+  );
+
+  createEffect(
+    () => [hostEl(), props.ptyId, restarts()] as const,
     ([hostEl, ptyId]) => {
       if (!hostEl) return;
       return startFeed(hostEl, ptyId);
@@ -326,6 +360,8 @@ export function RemoteTerminal(props: {
     });
     let unsubDamage: (() => void) | null = null;
     let exited = false;
+    let resuming = false;
+    ended = false;
     lastSent = null;
     setStatus("loading");
     setMessage(null);
@@ -340,6 +376,8 @@ export function RemoteTerminal(props: {
     function dispose() {
       if (disposed) return;
       disposed = true;
+      ended = true;
+      syncStream = null;
       themeObserver?.disconnect();
       unsubscribeContext?.();
       unsubscribeContext = null;
@@ -420,6 +458,7 @@ export function RemoteTerminal(props: {
         : null;
     const failed = (error: Error) => {
       if (disposed) return;
+      ended = true;
       setStatus("error");
       setMessage(error.message);
     };
@@ -501,6 +540,9 @@ export function RemoteTerminal(props: {
             syncGrid();
             applyTheme();
             setStatus("live");
+            // Another view may have resized the shell meanwhile: fit once.
+            if (resuming) setActive((n) => n + 1);
+            resuming = false;
             schedule();
           });
           events.addEventListener("snapshot", (event) => {
@@ -570,23 +612,29 @@ export function RemoteTerminal(props: {
             reconnectLater();
           });
         };
+        const paused = () =>
+          hidden || document.visibilityState === "hidden";
         onVisibility = () => {
           if (disposed) return;
-          if (document.visibilityState === "hidden") {
+          if (paused()) {
             cancelReconnect();
             source?.close();
             source = null;
           } else if (!source && !exited) {
+            cancelReconnect();
+            resuming = true;
             connect();
           }
         };
         document.addEventListener("visibilitychange", onVisibility);
+        syncStream = onVisibility;
         unsubscribeContext = subscribeRemoteContext(() => {
           if (!disposed) dispose();
         });
-        if (document.visibilityState !== "hidden") connect();
+        if (!paused()) connect();
       } catch (error) {
         if (disposed) return;
+        ended = true;
         setStatus("error");
         setMessage(error instanceof Error ? error.message : String(error));
       }
@@ -595,7 +643,7 @@ export function RemoteTerminal(props: {
   }
 
   const sendBytes = (bytes: Uint8Array, paste = false) => {
-    if (!props.typing || props.allowInput?.(bytes, paste) === false) return;
+    if (hidden || !props.typing || props.allowInput?.(bytes, paste) === false) return;
     void sendInput(
       props.ptyId,
       bytes,
@@ -915,6 +963,11 @@ export function RemoteTerminal(props: {
 type RemoteTabsApi = typeof import("@/web/tabs");
 type ScopedTabs = ReturnType<RemoteTabsApi["createTabsSnapshot"]>;
 
+/** Browsers allow about 16 WebGL contexts; shown panes need some of them. */
+const MAX_HIDDEN = 6;
+/** Closes one kept hidden pane each, longest hidden first. */
+const hiddenPanes: Array<() => void> = [];
+
 /**
  * Remote terminal: matched by `(spaceId, tabId)` against the live scoped tabs
  * snapshot, never by title. No PTY yet renders a pending/disconnected message;
@@ -936,10 +989,14 @@ export function RemoteTerminalView(props: {
   /** A restored pane no window has opened yet: asks the host to open it. */
   onPending?: (tabId: number) => void;
 }) {
+  // The PTY this pane last showed; it stays open while the pane is hidden.
+  const [kept, setKept] = createSignal<number | null>(null);
+  const ptyOf = (tab: RemoteTab | undefined) =>
+    tab?.panes?.find((entry) => entry.leafId === props.leafId)?.ptyId ?? null;
   const liveTab = createMemo<RemoteTab | undefined>(() => {
     const id = props.spaceId();
-    if (!props.visible || !id) return undefined;
-    return props.scopedTabs
+    if (!id || (!props.visible && kept() === null)) return undefined;
+    const tab = props.scopedTabs
       ?.snapshot()
       ?.tabs.find(
         (entry) =>
@@ -947,14 +1004,34 @@ export function RemoteTerminalView(props: {
           entry.spaceId === id &&
           entry.id === props.tabId,
       );
+    return props.visible || ptyOf(tab) === kept() ? tab : undefined;
   });
   // A split can show multiple leaves. Never substitute the active PTY of
   // another leaf while this one is pending or hidden.
-  const ptyId = createMemo(() =>
-    liveTab()?.panes?.find((entry) => entry.leafId === props.leafId)?.ptyId ?? null,
+  const ptyId = createMemo(() => ptyOf(liveTab()));
+  createEffect(
+    () => [ptyId(), props.visible] as const,
+    ([id, visible]) => {
+      if (visible || id === null) setKept(id);
+    },
+  );
+  // A memo, so another pane's switch does not count as hiding this one again.
+  const hiddenPty = createMemo(() => (props.visible ? null : ptyId()));
+  createEffect(
+    hiddenPty,
+    (id) => {
+      if (id === null) return;
+      const evict = () => setKept(null);
+      hiddenPanes.push(evict);
+      if (hiddenPanes.length > MAX_HIDDEN) hiddenPanes.shift()?.();
+      return () => {
+        const at = hiddenPanes.indexOf(evict);
+        if (at >= 0) hiddenPanes.splice(at, 1);
+      };
+    },
   );
   createEffect(
-    () => [ptyId(), props.leafId] as const,
+    () => [props.visible ? ptyId() : null, props.leafId] as const,
     ([id, leaf]) => {
       const ctx = props.context;
       if (id == null || leaf == null) return;
@@ -998,6 +1075,7 @@ export function RemoteTerminalView(props: {
                 leafId={props.leafId}
                 allowInput={props.allowInput}
                 focused={props.focused}
+                hidden={!props.visible}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
                 typingBar={props.typingBar}
