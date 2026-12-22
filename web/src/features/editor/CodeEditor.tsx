@@ -300,7 +300,7 @@ export function CodeEditor(props: CodeEditorProps) {
 
   return (
     <div
-      class={["flex h-full min-h-0 flex-col", !props.readOnly && "zoom-exempt"]}
+      class={["flex h-full min-h-0 w-full min-w-0 flex-col", !props.readOnly && "zoom-exempt"]}
     >
       <div
         ref={host}
