@@ -1,5 +1,5 @@
 import { errorMessage } from "@/core/errorMessage";
-import { getRemoteContext } from "@/core/remoteWorkspace";
+import { hasFullAccess } from "@/core/remoteWorkspace";
 import {
   createEffect,
   createMemo,
@@ -151,11 +151,7 @@ export type UsagePanelProps = {
   request: (spaceId: string, action: Action) => Promise<UsageSnapshot>;
 };
 export default function UsagePanel(props: UsagePanelProps) {
-  const fullAccess = () => {
-    const grant = getRemoteContext()?.grant;
-    return grant?.input === true && grant.tabs === true && grant.app === true;
-  };
-  const canCollect = () => !props.remote || fullAccess();
+  const canCollect = () => !props.remote || hasFullAccess();
   const [snapshot, setSnapshot] = createSignal<UsageSnapshot>();
   const [busy, setBusy] = createSignal<Action | null>(null);
   const [error, setError] = createSignal("");

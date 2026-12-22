@@ -1,11 +1,6 @@
 import { commands } from "@/core/commands";
-import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { hasFullAccess, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { invoke } from "@tauri-apps/api/core";
-
-function hasFullAccess(): boolean {
-  const grant = getRemoteContext()?.grant;
-  return grant?.input === true && grant.tabs === true && grant.app === true;
-}
 
 /** What Settings shows about the terminal host (Phase 5, Task 5.6). */
 export type HostStatus = {

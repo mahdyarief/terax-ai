@@ -23,6 +23,10 @@ vi.mock("@/core/commands", () => ({
 }));
 vi.mock("@/core/remoteWorkspace", () => ({
   isRemoteWorkspace: () => bridge.remote,
+  hasFullAccess: () =>
+    bridge.grant?.input === true &&
+    bridge.grant?.tabs === true &&
+    bridge.grant?.app === true,
   getRemoteContext: () =>
     bridge.remote
       ? {

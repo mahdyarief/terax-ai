@@ -20,6 +20,7 @@ import {
 } from "@/features/web-remote/otherHosts";
 import {
   getRemoteContext,
+  hasFullAccess,
   isRemoteWorkspace,
 } from "@/core/remoteWorkspace";
 import { DeviceList } from "@/features/web-remote/DeviceList";
@@ -187,10 +188,7 @@ export function RemoteSection() {
   // the listener stays on the desktop, and its own row has no controls.
   const browser = isRemoteWorkspace();
   const context = browser ? getRemoteContext() : null;
-  const fullAccess =
-    context?.grant.input === true &&
-    context?.grant.tabs === true &&
-    context?.grant.app === true;
+  const fullAccess = hasFullAccess();
   const running = () => info()?.running === true;
   const locked = () => browser || running() || busy();
   const grantSwitch = (

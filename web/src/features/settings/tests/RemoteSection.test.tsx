@@ -14,6 +14,10 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: harness.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: harness.listen }));
 vi.mock("@/core/remoteWorkspace", () => ({
   isRemoteWorkspace: () => harness.remote,
+  hasFullAccess: () =>
+    harness.context?.grant.input === true &&
+    harness.context?.grant.tabs === true &&
+    harness.context?.grant.app === true,
   getRemoteContext: () => harness.context,
 }));
 vi.mock("@/core/state", () => ({ useTopic: () => harness.workspace }));

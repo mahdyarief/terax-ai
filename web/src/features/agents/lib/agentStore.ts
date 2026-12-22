@@ -6,7 +6,11 @@ import {
   type CliAgentsPatch_Deserialize,
   type Settings_Serialize,
 } from "@/core/commands";
-import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
+import {
+  getRemoteContext,
+  hasFullAccess,
+  isRemoteWorkspace,
+} from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { toast } from "@/ui/toast";
 import { createEffect, createRoot, createSignal } from "solid-js";
@@ -123,10 +127,8 @@ export function connectAgentSettings(): void {
 
 /** Desktop, or a paired `/app/` device with full access (input, tabs, app). */
 export function canChangeAgents(): boolean {
-  const context = getRemoteContext();
-  if (!context) return true;
-  const { input, tabs, app } = context.grant;
-  return input && tabs && app;
+  if (!getRemoteContext()) return true;
+  return hasFullAccess();
 }
 
 /** Changes agents when this device may; other `/app/` devices only read them. */

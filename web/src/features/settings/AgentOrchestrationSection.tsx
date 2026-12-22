@@ -1,6 +1,6 @@
 import { commands, type Stamp, type WorkspaceEnv } from "@/core/commands";
 import { errorMessage } from "@/core/errorMessage";
-import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { hasFullAccess, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { Switch } from "@/ui/switch";
 import { invoke } from "@tauri-apps/api/core";
@@ -33,10 +33,6 @@ type Snapshot = { activeId: string | null; spaces: Target[]; stamp: Stamp };
 
 export function AgentOrchestrationSection() {
   const remote = isRemoteWorkspace();
-  const fullAccess = () => {
-    const grant = getRemoteContext()?.grant;
-    return grant?.input === true && grant.tabs === true && grant.app === true;
-  };
   const topic = remote
     ? (useTopic("workspace") as { value?: Snapshot })
     : undefined;
@@ -51,7 +47,7 @@ export function AgentOrchestrationSection() {
     const space = target();
     if (!space) return undefined;
     if (!remote) return space.mcpRoot;
-    if (!fullAccess() || space.env?.kind !== "local") return undefined;
+    if (!hasFullAccess() || space.env?.kind !== "local") return undefined;
     return space.root ?? undefined;
   };
   let generation = 0;

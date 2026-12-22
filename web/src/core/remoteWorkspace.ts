@@ -64,6 +64,12 @@ declare global {
   var __TERAX_REMOTE_READY__: Promise<unknown> | undefined;
 }
 
+/** A browser this device may act fully on: input, tabs and app all granted. */
+export function hasFullAccess(): boolean {
+  const grant = current?.grant;
+  return grant?.input === true && grant.tabs === true && grant.app === true;
+}
+
 /** The remote `/app/` bundle is active when a context is published. */
 export function isRemoteWorkspace(): boolean {
   return current !== null;
