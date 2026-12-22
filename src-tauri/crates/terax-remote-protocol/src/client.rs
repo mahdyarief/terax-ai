@@ -11,7 +11,8 @@
 //! their own, which the reader thread only feeds; the agent stops reading a
 //! terminal while `PTY_WINDOW` bytes of it are uncredited (`pty_credit`), so
 //! a channel holds at most that much. When the stream ends, every open
-//! terminal gets an `Exit` with the reason.
+//! terminal gets an `Exit` with the reason. A host's terminal can speak before
+//! the reply that names it; those first frames wait for `pty_open` to return.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -38,7 +39,7 @@ use crate::handshake::{
 };
 use crate::message::{
     decode, encode, Browse, Call, CallId, Envelope, PtyId, PtySpec, Reply, WireError, WireExecSpec,
-    PTY_CHUNK,
+    PTY_CHUNK, PTY_WINDOW,
 };
 
 /// The largest file an upload sends: one `WriteAtomic` frame, with room
@@ -104,8 +105,58 @@ struct Shared {
     closed: Mutex<Option<String>>,
     /// Gets each `Changed` the agent pushes.
     on_changed: Mutex<Option<OnChanged>>,
+    ptys: Mutex<Ptys>,
+}
+
+/// Ids held beyond one per outstanding open: frames of a terminal that was
+/// just detached may still be on their way.
+const MAX_STRAY_PTYS: usize = 16;
+
+#[derive(Default)]
+struct Ptys {
     /// Open terminals' channels.
-    ptys: Mutex<HashMap<PtyId, mpsc::Sender<PtyEvent>>>,
+    open: HashMap<PtyId, mpsc::Sender<PtyEvent>>,
+    /// How many `pty_open` calls are waiting.
+    opening: usize,
+    /// What arrived for ids no channel has yet, while an open is waiting: a
+    /// host picks the id, and the terminal's first frames can overtake the
+    /// reply that names it.
+    early: HashMap<PtyId, Early>,
+}
+
+#[derive(Default)]
+struct Early {
+    bytes: Vec<u8>,
+    exit: Option<PtyEvent>,
+}
+
+impl Ptys {
+    fn data(&mut self, id: PtyId, bytes: Vec<u8>) {
+        if let Some(pty) = self.open.get(&id) {
+            let _ = pty.send(PtyEvent::Data(bytes));
+        } else if let Some(early) = self.early(id) {
+            // Nothing is credited yet, so a new terminal never sends more.
+            if early.bytes.len() + bytes.len() <= PTY_WINDOW as usize {
+                early.bytes.extend(bytes);
+            }
+        }
+    }
+
+    fn exit(&mut self, id: PtyId, exit: PtyEvent) {
+        if let Some(pty) = self.open.remove(&id) {
+            let _ = pty.send(exit);
+        } else if let Some(early) = self.early(id) {
+            early.exit = Some(exit);
+        }
+    }
+
+    fn early(&mut self, id: PtyId) -> Option<&mut Early> {
+        let room = self.early.len() < self.opening + MAX_STRAY_PTYS;
+        if self.opening == 0 || !(room || self.early.contains_key(&id)) {
+            return None;
+        }
+        Some(self.early.entry(id).or_default())
+    }
 }
 
 /// Receives the paths of an `Envelope::Changed`, on the reader thread: it
@@ -119,7 +170,7 @@ impl Shared {
         self.calls.lock().unwrap().clear();
         self.pings.lock().unwrap().clear();
         let reason = self.aborted().to_string();
-        for (_, pty) in self.ptys.lock().unwrap().drain() {
+        for (_, pty) in self.ptys.lock().unwrap().open.drain() {
             let _ = pty.send(PtyEvent::Exit {
                 code: None,
                 reason: Some(reason.clone()),
@@ -127,16 +178,51 @@ impl Shared {
         }
     }
 
-    fn aborted(&self) -> io::Error {
-        let why = self.closed.lock().unwrap().clone();
-        io::Error::new(
-            io::ErrorKind::ConnectionAborted,
-            format!(
-                "the connection to the agent ended: {}",
-                why.unwrap_or_else(|| "closed".into())
-            ),
-        )
+    /// Ends one waiting `pty_open`. A terminal that `opened` gets what came
+    /// before its reply, then its live frames.
+    fn finish_open(&self, opened: Option<(PtyId, mpsc::Sender<PtyEvent>)>) {
+        // Held to the end, so `close` cannot miss a channel added here.
+        let closed = self.closed.lock().unwrap();
+        let mut ptys = self.ptys.lock().unwrap();
+        ptys.opening -= 1;
+        if let Some((id, events)) = opened {
+            let early = ptys.early.remove(&id).unwrap_or_default();
+            for chunk in early.bytes.chunks(PTY_CHUNK) {
+                let _ = events.send(PtyEvent::Data(chunk.to_vec()));
+            }
+            let exit = early.exit.or_else(|| {
+                closed.is_some().then(|| PtyEvent::Exit {
+                    code: None,
+                    reason: Some(aborted(closed.clone()).to_string()),
+                })
+            });
+            match exit {
+                Some(exit) => {
+                    let _ = events.send(exit);
+                }
+                None => {
+                    ptys.open.insert(id, events);
+                }
+            }
+        }
+        if ptys.opening == 0 {
+            ptys.early.clear();
+        }
     }
+
+    fn aborted(&self) -> io::Error {
+        aborted(self.closed.lock().unwrap().clone())
+    }
+}
+
+fn aborted(why: Option<String>) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        format!(
+            "the connection to the agent ended: {}",
+            why.unwrap_or_else(|| "closed".into())
+        ),
+    )
 }
 
 pub struct RemoteWorkspace {
@@ -275,8 +361,7 @@ impl RemoteWorkspace {
     }
 
     /// Starts a terminal on the server; returns its id, the program it runs
-    /// and its events. The channel is registered before the agent is asked,
-    /// so no output is missed.
+    /// and its events, including any that arrived before the reply.
     pub fn pty_open(&self, spec: PtySpec) -> io::Result<(PtyId, String, mpsc::Receiver<PtyEvent>)> {
         if !self.session.has(CAP_PTY) {
             return Err(io::Error::new(
@@ -286,30 +371,25 @@ impl RemoteWorkspace {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.register(|shared| shared.ptys.lock().unwrap().insert(id, tx))?;
+        self.register(|shared| shared.ptys.lock().unwrap().opening += 1)?;
         match self.op(Call::PtyOpen { id, spec }) {
             Ok(Reply::PtyOpened {
                 program,
                 id: given,
             }) => {
-                // A host mints the id; a connection-scoped agent echoes the
+                // A host mints the id; a connection-scoped agent keeps the
                 // one the client chose.
-                let host_id = given.unwrap_or(id);
-                if host_id != id {
-                    let mut ptys = self.shared.ptys.lock().unwrap();
-                    if let Some(events) = ptys.remove(&id) {
-                        ptys.insert(host_id, events);
-                    }
-                }
-                Ok((host_id, program, rx))
+                let id = given.unwrap_or(id);
+                self.shared.finish_open(Some((id, tx)));
+                Ok((id, program, rx))
             }
             Ok(other) => {
-                self.shared.ptys.lock().unwrap().remove(&id);
+                self.shared.finish_open(None);
                 let _ = self.send(&Envelope::PtyClose { id });
                 Err(unexpected(&other))
             }
             Err(error) => {
-                self.shared.ptys.lock().unwrap().remove(&id);
+                self.shared.finish_open(None);
                 Err(error)
             }
         }
@@ -415,7 +495,7 @@ impl RemoteWorkspace {
     pub fn pty_detach(&self, id: PtyId) -> io::Result<()> {
         self.require_host()?;
         self.send(&Envelope::PtyDetach { id })?;
-        self.shared.ptys.lock().unwrap().remove(&id);
+        self.shared.ptys.lock().unwrap().open.remove(&id);
         Ok(())
     }
 
@@ -426,7 +506,7 @@ impl RemoteWorkspace {
     pub fn pty_attach_events(&self, id: PtyId) -> io::Result<mpsc::Receiver<PtyEvent>> {
         self.require_host()?;
         let (tx, rx) = mpsc::channel();
-        self.register(|shared| shared.ptys.lock().unwrap().insert(id, tx))?;
+        self.register(|shared| shared.ptys.lock().unwrap().open.insert(id, tx))?;
         Ok(rx)
     }
 
@@ -650,14 +730,11 @@ fn read_loop(mut reader: impl Read, shared: &Shared, hello: mpsc::Sender<io::Res
                 }
             }
             Ok(Some(Envelope::PtyData { id, bytes, .. })) => {
-                if let Some(pty) = shared.ptys.lock().unwrap().get(&id) {
-                    let _ = pty.send(PtyEvent::Data(bytes));
-                }
+                shared.ptys.lock().unwrap().data(id, bytes);
             }
             Ok(Some(Envelope::PtyExit { id, code, reason })) => {
-                if let Some(pty) = shared.ptys.lock().unwrap().remove(&id) {
-                    let _ = pty.send(PtyEvent::Exit { code, reason });
-                }
+                let exit = PtyEvent::Exit { code, reason };
+                shared.ptys.lock().unwrap().exit(id, exit);
             }
             Ok(Some(other)) => {
                 shared.close(format!("unexpected message from the agent: {other:?}"));
@@ -1359,6 +1436,136 @@ mod tests {
             ws.ping(Duration::from_millis(50)).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
+    }
+
+    fn spec() -> PtySpec {
+        PtySpec {
+            cwd: None,
+            cols: 80,
+            rows: 24,
+            command: None,
+            env: Vec::new(),
+            blocks: false,
+        }
+    }
+
+    fn data(id: PtyId, bytes: &[u8]) -> Envelope {
+        Envelope::PtyData {
+            id,
+            seq: 1,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn output_and_exit_before_the_open_reply_reach_their_own_terminal() {
+        let caps = [CAP_WORKSPACE, CAP_PTY, CAP_HOST];
+        let (ws, mut fake) = connect_with(options(), &caps);
+        let ws = Arc::new(ws.unwrap());
+        let mut open = || {
+            let ws = ws.clone();
+            let caller = thread::spawn(move || ws.pty_open(spec()).unwrap());
+            let (call, Call::PtyOpen { id, .. }) = fake.request() else {
+                panic!("an open")
+            };
+            (caller, call, id)
+        };
+        let (first, first_call, _) = open();
+        let (second, second_call, second_id) = open();
+        // The host's own ids may equal an id this client chose for another open.
+        let opened = |id| {
+            Ok(Reply::PtyOpened {
+                program: "sh".into(),
+                id: Some(id),
+            })
+        };
+        let exit = |id| Envelope::PtyExit {
+            id,
+            code: Some(3),
+            reason: None,
+        };
+        fake.send(&data(second_id, b"one "));
+        fake.send(&data(second_id, b"two"));
+        fake.send(&exit(second_id));
+        fake.reply(first_call, opened(second_id));
+        fake.send(&data(900, b"early"));
+        fake.reply(second_call, opened(900));
+
+        let collect = |events: mpsc::Receiver<PtyEvent>| {
+            let mut out = Vec::new();
+            loop {
+                match events.recv_timeout(Duration::from_secs(2)).expect("an event") {
+                    PtyEvent::Data(bytes) => out.extend(bytes),
+                    PtyEvent::Exit { code, .. } => return (out, code),
+                }
+            }
+        };
+        let (id, _, events) = first.join().unwrap();
+        assert_eq!(id, second_id);
+        assert_eq!(collect(events), (b"one two".to_vec(), Some(3)));
+        let (id, _, events) = second.join().unwrap();
+        assert_eq!(id, 900);
+        fake.send(&data(900, b" late"));
+        fake.send(&exit(900));
+        assert_eq!(collect(events), (b"early late".to_vec(), Some(3)));
+    }
+
+    #[test]
+    fn frames_of_unknown_terminals_are_bounded_and_dropped_with_the_last_open() {
+        let mut opts = options();
+        opts.call_timeout = Duration::from_millis(300);
+        let (ws, mut fake) = connect_with(opts, &[CAP_WORKSPACE, CAP_PTY, CAP_HOST]);
+        let ws = Arc::new(ws.unwrap());
+        // A pong comes after every frame sent before it was handled.
+        let settle = |fake: &mut Fake| {
+            let ping = {
+                let ws = ws.clone();
+                thread::spawn(move || ws.ping(Duration::from_secs(5)).unwrap())
+            };
+            loop {
+                match fake.recv() {
+                    Some(Envelope::Ping { nonce }) => break fake.send(&Envelope::Pong { nonce }),
+                    Some(Envelope::Cancel { .. }) => {}
+                    other => panic!("a ping, got {other:?}"),
+                }
+            }
+            ping.join().unwrap();
+        };
+        let held = || ws.shared.ptys.lock().unwrap().early.len();
+
+        fake.send(&data(1000, b"nobody is opening"));
+        settle(&mut fake);
+        assert_eq!(held(), 0);
+
+        // One open fails, the next one is never answered.
+        for answered in [true, false] {
+            let caller = {
+                let ws = ws.clone();
+                thread::spawn(move || ws.pty_open(spec()).map(|_| ()).unwrap_err().kind())
+            };
+            let (call, _) = fake.request();
+            for id in 1000..1100 {
+                fake.send(&data(id, b"x"));
+            }
+            if answered {
+                let gone = io::Error::from(io::ErrorKind::NotFound);
+                fake.reply(call, Err(WireError::from_io(&gone)));
+            }
+            let kind = if answered { io::ErrorKind::NotFound } else { io::ErrorKind::TimedOut };
+            assert_eq!(caller.join().unwrap(), kind);
+            settle(&mut fake);
+            assert_eq!((held(), ws.shared.ptys.lock().unwrap().opening), (0, 0));
+        }
+
+        let mut ptys = Ptys { opening: 1, ..Ptys::default() };
+        for id in 0..100 {
+            ptys.data(id, vec![0; PTY_CHUNK]);
+        }
+        for _ in 0..100 {
+            ptys.data(0, vec![0; PTY_CHUNK]);
+        }
+        assert_eq!(ptys.early.len(), 1 + MAX_STRAY_PTYS);
+        assert_eq!(ptys.early[&0].bytes.len(), PTY_WINDOW as usize);
     }
 
     #[test]
