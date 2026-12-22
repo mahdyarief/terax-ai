@@ -1,5 +1,11 @@
 import { commands } from "@/core/commands";
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { invoke } from "@tauri-apps/api/core";
+
+function hasFullAccess(): boolean {
+  const grant = getRemoteContext()?.grant;
+  return grant?.input === true && grant.tabs === true && grant.app === true;
+}
 
 /** What Settings shows about the terminal host (Phase 5, Task 5.6). */
 export type HostStatus = {
@@ -30,15 +36,25 @@ export const setHostEnabled = (enabled: boolean) =>
 export const hostStopAll = () => commands.hostStopAll();
 
 export const hostDetached = (): Promise<DetachedShell[]> =>
-  isRemoteWorkspace() ? Promise.resolve([]) : commands.hostDetached();
+  isRemoteWorkspace() && !hasFullAccess()
+    ? Promise.resolve([])
+    : commands.hostDetached();
 
 export const hostStopDetached = (shell: DetachedShell) =>
-  commands.hostStopDetached(shell.id, shell.startedMs, shell.instance);
+  isRemoteWorkspace() && !hasFullAccess()
+    ? Promise.reject(new Error("stopping detached terminals needs full access"))
+    : commands.hostStopDetached(shell.id, shell.startedMs, shell.instance);
 
 export const hostStopAllDetached = (shells: readonly DetachedShell[]) =>
-  commands.hostStopAllDetached(
-    shells.map(({ id, startedMs, instance }) => ({ id, startedMs, instance })),
-  );
+  isRemoteWorkspace() && !hasFullAccess()
+    ? Promise.reject(new Error("stopping detached terminals needs full access"))
+    : commands.hostStopAllDetached(
+        shells.map(({ id, startedMs, instance }) => ({
+          id,
+          startedMs,
+          instance,
+        })),
+      );
 
 const MAX_INSTANCE_LENGTH = 256;
 
@@ -63,22 +79,32 @@ export function detachedShellKey(shell: DetachedShell): string {
 // success would attach the same PTY twice. Failed attempts stay retryable.
 const reattachment = new Map<string, Promise<number>>();
 
-export function hostReattachDetached(shell: DetachedShell): Promise<number> {
-  if (isRemoteWorkspace())
+export function hostReattachDetached(
+  shell: DetachedShell,
+  spaceId: string | null = null,
+): Promise<number> {
+  if (isRemoteWorkspace() && !hasFullAccess())
     return Promise.reject(
-      new Error("detached shells can only be reattached from a desktop window"),
+      new Error("reattaching detached terminals needs full access"),
     );
   if (!isReattachableDetachedShell(shell))
     return Promise.reject(new Error("invalid detached shell identity"));
   const key = detachedShellKey(shell);
   const existing = reattachment.get(key);
   if (existing) return existing;
-  const pending = commands
-    .hostReattachDetached(shell.id, shell.startedMs, shell.instance)
-    .catch((error) => {
-      reattachment.delete(key);
-      throw error;
-    });
+  const pending = (
+    isRemoteWorkspace()
+      ? invoke<number>("host_reattach_detached", {
+          id: shell.id,
+          startedMs: shell.startedMs,
+          instance: shell.instance,
+          spaceId,
+        })
+      : commands.hostReattachDetached(shell.id, shell.startedMs, shell.instance)
+  ).catch((error) => {
+    reattachment.delete(key);
+    throw error;
+  });
   reattachment.set(key, pending);
   return pending;
 }

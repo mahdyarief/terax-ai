@@ -204,7 +204,7 @@ export default function ResumePalette(props: Props) {
     inFlight = `detached:${key}`;
     setBusy(inFlight);
     try {
-      const ptyId = await hostReattachDetached(shell);
+      const ptyId = await hostReattachDetached(shell, props.spaceId);
       setReattached((previous) => new Set(previous).add(key));
       props.onReattached?.(ptyId);
       props.onDismiss();

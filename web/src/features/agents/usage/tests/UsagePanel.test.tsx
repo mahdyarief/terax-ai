@@ -1,3 +1,4 @@
+import { setRemoteContext } from "@/core/remoteWorkspace";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -5,6 +6,7 @@ import UsagePanel, { type UsageSnapshot } from "../UsagePanel";
 
 afterEach(() => {
   cleanup();
+  setRemoteContext(null);
   vi.useRealTimers();
 });
 
@@ -103,9 +105,7 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
     ],
   });
   const { view, request, close } = setup(data);
-  await waitFor(() =>
-    expect(request).toHaveBeenCalledWith("space-a", "read"),
-  );
+  await waitFor(() => expect(request).toHaveBeenCalledWith("space-a", "read"));
   expect(await view.findByText("5h window")).toBeTruthy();
   expect(view.getByText(/42\.5% used/)).toBeTruthy();
   expect(view.getByText(/57\.5% remaining/)).toBeTruthy();
@@ -132,7 +132,12 @@ it("filters rows by provider, model, session, worker and local date range", asyn
   vi.setSystemTime(new Date(2026, 5, 15, 12).getTime());
   const data = snapshot({
     rows: [
-      row({ provider: "claude", model: "model-a", session: "s-1", worker: "w-1" }),
+      row({
+        provider: "claude",
+        model: "model-a",
+        session: "s-1",
+        worker: "w-1",
+      }),
       row({
         provider: "codex",
         model: "model-b",
@@ -289,7 +294,9 @@ it("distinguishes zero estimate from missing estimate", async () => {
     view.getAllByText("Estimated $0.00 · not billed · rate 2025-12-22"),
   ).toHaveLength(1);
   expect(
-    view.getByText(/Estimated \$0\.00 · not billed · rate 2025-12-22 \(1 unavailable\)/),
+    view.getByText(
+      /Estimated \$0\.00 · not billed · rate 2025-12-22 \(1 unavailable\)/,
+    ),
   ).toBeTruthy();
 });
 
@@ -303,7 +310,9 @@ it("handles opt-in enable, disable, confirmed clear and desktop-only controls", 
   await waitFor(() =>
     expect(request).toHaveBeenLastCalledWith("space-a", "enable"),
   );
-  expect(await view.findByRole("button", { name: "Disable collection" })).toBeTruthy();
+  expect(
+    await view.findByRole("button", { name: "Disable collection" }),
+  ).toBeTruthy();
   await waitFor(() =>
     expect(view.getByRole("button", { name: "Clear history" })).toHaveProperty(
       "disabled",
@@ -312,7 +321,9 @@ it("handles opt-in enable, disable, confirmed clear and desktop-only controls", 
   );
 
   fireEvent.click(view.getByRole("button", { name: "Clear history" }));
-  expect(await view.findByRole("group", { name: "Confirm clear history" })).toBeTruthy();
+  expect(
+    await view.findByRole("group", { name: "Confirm clear history" }),
+  ).toBeTruthy();
   expect(request).not.toHaveBeenCalledWith("space-a", "clear");
   request.mockResolvedValueOnce(snapshot({ enabled: true, rows: [] }));
   fireEvent.click(view.getByRole("button", { name: "Confirm clear" }));
@@ -330,21 +341,51 @@ it("handles opt-in enable, disable, confirmed clear and desktop-only controls", 
   await waitFor(() =>
     expect(request).toHaveBeenLastCalledWith("space-a", "disable"),
   );
-  expect(await view.findByRole("button", { name: "Enable collection" })).toBeTruthy();
+  expect(
+    await view.findByRole("button", { name: "Enable collection" }),
+  ).toBeTruthy();
 });
 
-it("hides enable, disable and clear in remote mode and shows read-only note", async () => {
+it("hides enable, disable and clear in a limited browser and asks for full access", async () => {
   const { view, request } = setup(snapshot({ enabled: false }), true);
-  expect(await view.findByText(/only on the host desktop app/i)).toBeTruthy();
+  expect(
+    await view.findByText("Changing collection needs full access."),
+  ).toBeTruthy();
+  expect(view.queryByText(/host desktop app/i)).toBeNull();
   expect(view.queryByRole("button", { name: "Enable collection" })).toBeNull();
   expect(view.queryByRole("button", { name: "Clear history" })).toBeNull();
   expect(request).toHaveBeenCalledWith("space-a", "read");
 });
 
+it("shows collection controls in a browser with full access", async () => {
+  setRemoteContext({
+    session: { id: "browser", label: "remote" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
+  const { view, request } = setup(snapshot({ enabled: false }), true);
+  const enable = await view.findByRole("button", {
+    name: "Enable collection",
+  });
+  expect(view.queryByText("Changing collection needs full access.")).toBeNull();
+  expect(view.queryByText(/host desktop app/i)).toBeNull();
+  request.mockResolvedValueOnce(snapshot({ enabled: true }));
+  fireEvent.click(enable);
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith("space-a", "enable"),
+  );
+  expect(
+    await view.findByRole("button", { name: "Disable collection" }),
+  ).toBeTruthy();
+  expect(view.getByRole("button", { name: "Clear history" })).toBeTruthy();
+});
+
 it("shows a denied state without exposing rows", async () => {
   const { view, request } = setup(new Error("Permission denied"));
   expect(await view.findByText("Access denied")).toBeTruthy();
-  expect(view.getByText(/Nothing is read until permission is granted/i)).toBeTruthy();
+  expect(
+    view.getByText(/Nothing is read until permission is granted/i),
+  ).toBeTruthy();
   expect(view.queryByRole("list", { name: "Usage records" })).toBeNull();
   expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty(
     "disabled",
@@ -378,7 +419,12 @@ it("keeps a plain structured non-forbidden error retryable", async () => {
     .fn<Request>()
     .mockRejectedValue({ code: "unavailable", message: "host unavailable" });
   const view = render(() => (
-    <UsagePanel spaceId="space-a" remote={false} close={vi.fn()} request={request} />
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
   ));
   flush();
   expect(await view.findByText("host unavailable")).toBeTruthy();

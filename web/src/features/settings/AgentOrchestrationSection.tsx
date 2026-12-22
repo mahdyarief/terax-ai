@@ -1,6 +1,6 @@
-import { commands, type Stamp } from "@/core/commands";
+import { commands, type Stamp, type WorkspaceEnv } from "@/core/commands";
 import { errorMessage } from "@/core/errorMessage";
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { Switch } from "@/ui/switch";
 import { invoke } from "@tauri-apps/api/core";
@@ -18,6 +18,8 @@ import { SectionHeader, SettingRow } from "./form";
 const McpManager = lazy(() => import("./mcp/McpManager"));
 type Target = {
   mcpRoot?: string;
+  root?: string | null;
+  env?: WorkspaceEnv;
   id: string;
   name: string;
   orchestration?: {
@@ -31,6 +33,10 @@ type Snapshot = { activeId: string | null; spaces: Target[]; stamp: Stamp };
 
 export function AgentOrchestrationSection() {
   const remote = isRemoteWorkspace();
+  const fullAccess = () => {
+    const grant = getRemoteContext()?.grant;
+    return grant?.input === true && grant.tabs === true && grant.app === true;
+  };
   const topic = remote
     ? (useTopic("workspace") as { value?: Snapshot })
     : undefined;
@@ -41,6 +47,13 @@ export function AgentOrchestrationSection() {
   const snapshot = () => (topic ? topic.value : local());
   const target = () =>
     snapshot()?.spaces.find((space) => space.id === selected());
+  const mcpRoot = () => {
+    const space = target();
+    if (!space) return undefined;
+    if (!remote) return space.mcpRoot;
+    if (!fullAccess() || space.env?.kind !== "local") return undefined;
+    return space.root ?? undefined;
+  };
   let generation = 0;
   async function refresh() {
     const current = ++generation;
@@ -151,7 +164,7 @@ export function AgentOrchestrationSection() {
           </p>
         </Show>
       </Show>
-      <Show when={!remote && target()?.mcpRoot} keyed>
+      <Show when={mcpRoot()} keyed>
         {(root) => (
           <Loading>
             <McpManager root={root} />

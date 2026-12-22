@@ -1,4 +1,5 @@
 import { errorMessage } from "@/core/errorMessage";
+import { getRemoteContext } from "@/core/remoteWorkspace";
 import {
   createEffect,
   createMemo,
@@ -93,9 +94,7 @@ function formatWindow(minutes: number) {
 
 function authLabel(auth: string) {
   const value = auth.trim();
-  return !value || /unknown/i.test(value)
-    ? "Auth: unknown"
-    : `Auth: ${value}`;
+  return !value || /unknown/i.test(value) ? "Auth: unknown" : `Auth: ${value}`;
 }
 
 function isDenied(error: unknown) {
@@ -124,13 +123,21 @@ function localDateInput(ms: number) {
 function parseDateInput(value: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const date = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+  );
   return Number.isNaN(date.getTime()) ? null : date.getTime();
 }
 
 function addLocalDays(ms: number, days: number) {
   const date = new Date(ms);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime();
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + days,
+  ).getTime();
 }
 
 function unique(sorted: string[]) {
@@ -144,6 +151,11 @@ export type UsagePanelProps = {
   request: (spaceId: string, action: Action) => Promise<UsageSnapshot>;
 };
 export default function UsagePanel(props: UsagePanelProps) {
+  const fullAccess = () => {
+    const grant = getRemoteContext()?.grant;
+    return grant?.input === true && grant.tabs === true && grant.app === true;
+  };
+  const canCollect = () => !props.remote || fullAccess();
   const [snapshot, setSnapshot] = createSignal<UsageSnapshot>();
   const [busy, setBusy] = createSignal<Action | null>(null);
   const [error, setError] = createSignal("");
@@ -297,7 +309,10 @@ export default function UsagePanel(props: UsagePanelProps) {
       if (row.estimatedCostMicros != null) {
         estimate += row.estimatedCostMicros;
         estimateCount++;
-        if (row.rateVersion && (!estimateRate || estimateRate === row.rateVersion))
+        if (
+          row.rateVersion &&
+          (!estimateRate || estimateRate === row.rateVersion)
+        )
           estimateRate = row.rateVersion;
         else if (row.rateVersion && estimateRate !== row.rateVersion)
           estimateRate = "mixed";
@@ -427,11 +442,10 @@ export default function UsagePanel(props: UsagePanelProps) {
                 is off, no session logs are read.
               </p>
               <Show
-                when={!props.remote}
+                when={canCollect()}
                 fallback={
                   <p class="text-koma-dim">
-                    Collection can be enabled, disabled or cleared only on the
-                    host desktop app. This view is read-only.
+                    Changing collection needs full access.
                   </p>
                 }
               >
@@ -508,9 +522,7 @@ export default function UsagePanel(props: UsagePanelProps) {
               <strong>CLI clients and quotas</strong>
               <Show
                 when={snap.clients.length > 0}
-                fallback={
-                  <p class="text-koma-dim">No CLI clients detected.</p>
-                }
+                fallback={<p class="text-koma-dim">No CLI clients detected.</p>}
               >
                 <For each={snap.clients}>
                   {(client) => (
@@ -529,17 +541,24 @@ export default function UsagePanel(props: UsagePanelProps) {
                         {(quota) => {
                           const used = Math.min(
                             100,
-                            Math.max(0, Number.isFinite(quota.usedPercent)
-                              ? quota.usedPercent
-                              : 0),
+                            Math.max(
+                              0,
+                              Number.isFinite(quota.usedPercent)
+                                ? quota.usedPercent
+                                : 0,
+                            ),
                           );
                           const remaining = Math.max(0, 100 - used);
                           return (
                             <div class="flex flex-col gap-1">
                               <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span>{formatWindow(quota.windowMinutes)} window</span>
+                                <span>
+                                  {formatWindow(quota.windowMinutes)} window
+                                </span>
                                 <span>{formatPercent(used)}% used</span>
-                                <span>{formatPercent(remaining)}% remaining</span>
+                                <span>
+                                  {formatPercent(remaining)}% remaining
+                                </span>
                               </div>
                               <div
                                 class="h-1.5 w-full bg-koma-border"
@@ -559,9 +578,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                         }}
                       </For>
                       <Show
-                        when={
-                          client.quotas.length === 0 && client.installed
-                        }
+                        when={client.quotas.length === 0 && client.installed}
                       >
                         <span class="text-koma-dim">Quota unavailable</span>
                       </Show>
@@ -575,14 +592,20 @@ export default function UsagePanel(props: UsagePanelProps) {
               aria-label="Filters"
               class="flex flex-col gap-2 border-t border-koma-border pt-2"
             >
-              <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Date range">
+              <div
+                class="flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label="Date range"
+              >
                 <For
-                  each={[
-                    ["day", "Day"],
-                    ["week", "Week"],
-                    ["month", "Month"],
-                    ["custom", "Custom"],
-                  ] as const}
+                  each={
+                    [
+                      ["day", "Day"],
+                      ["week", "Week"],
+                      ["month", "Month"],
+                      ["custom", "Custom"],
+                    ] as const
+                  }
                 >
                   {([value, label]) => (
                     <button
@@ -675,9 +698,7 @@ export default function UsagePanel(props: UsagePanelProps) {
             >
               <div class="flex flex-wrap items-center gap-2">
                 <strong class="flex-1">Recorded spend</strong>
-                <span class="text-koma-dim">
-                  {filtered().length} records
-                </span>
+                <span class="text-koma-dim">{filtered().length} records</span>
               </div>
               <Show when={!snap.enabled}>
                 <p class="text-koma-dim">
@@ -698,10 +719,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                     <span>{totals().estimatedCost}</span>
                   </Show>
                 </p>
-                <ul
-                  aria-label="Usage records"
-                  class="flex flex-col gap-1"
-                >
+                <ul aria-label="Usage records" class="flex flex-col gap-1">
                   <For each={filtered()}>
                     {(row) => (
                       <li class="flex flex-col gap-0.5 border border-koma-border p-2">
@@ -728,7 +746,9 @@ export default function UsagePanel(props: UsagePanelProps) {
                           <span>In: {formatCount(row.input)}</span>
                           <span>Out: {formatCount(row.output)}</span>
                           <span>Cache read: {formatCount(row.cacheRead)}</span>
-                          <span>Cache write: {formatCount(row.cacheWrite)}</span>
+                          <span>
+                            Cache write: {formatCount(row.cacheWrite)}
+                          </span>
                         </div>
                       </li>
                     )}

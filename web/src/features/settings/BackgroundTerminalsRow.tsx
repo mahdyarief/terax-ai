@@ -1,20 +1,21 @@
-import { Button } from "@/ui/button";
-import type { Switch } from "@/ui/switch";
-import { toast } from "@/ui/toast";
-import { createSignal, For, onSettled, Show } from "solid-js";
-import { SettingRow, useSettings } from "./form";
+import { useTopic } from "@/core/state";
 import {
+  type DetachedShell,
+  type HostRowState,
   hostDetached,
-  hostRowText,
   hostReattachDetached,
+  hostRowText,
   hostStatus,
   hostStopAll,
   hostStopAllDetached,
   hostStopDetached,
   setHostEnabled,
-  type DetachedShell,
-  type HostRowState,
 } from "@/features/terminal/lib/host";
+import { Button } from "@/ui/button";
+import type { Switch } from "@/ui/switch";
+import { toast } from "@/ui/toast";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { SettingRow, useSettings } from "./form";
 
 // `Switch` comes from the page: importing it here splits it into its own startup
 // chunk and the settings window goes over its size budget.
@@ -23,6 +24,10 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
   const prefs = () => settings.prefs;
   const update = (patch: Parameters<typeof settings.update>[0]) =>
     settings.update(patch);
+  const workspace = useTopic("workspace") as {
+    value?: { activeId?: string | null };
+  };
+  const activeSpaceId = () => workspace.value?.activeId ?? null;
   const [host, setHost] = createSignal<HostRowState>({ kind: "loading" });
   const [detached, setDetached] = createSignal<DetachedShell[]>([]);
 
@@ -84,7 +89,7 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
 
   async function reattachDetached(shell: DetachedShell) {
     try {
-      await hostReattachDetached(shell);
+      await hostReattachDetached(shell, activeSpaceId());
       toast.message("Reattached terminal", {
         description: "The original shell session is open in the workspace.",
       });

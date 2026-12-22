@@ -1,6 +1,13 @@
-import { toast } from "@/ui/toast";
 import { commands, type SettingsSnapshot_Serialize } from "@/core/commands";
-import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { setRemoteContext } from "@/core/remoteWorkspace";
+import { toast } from "@/ui/toast";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
@@ -11,16 +18,14 @@ vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
 
 const topic = vi.hoisted(() => ({
   read: () => ({}) as unknown as SettingsSnapshot_Serialize,
+  workspace: (): { activeId: string | null } => ({ activeId: "space-a" }),
 }));
 vi.mock("@/core/state", () => ({
-  useTopic: (name: string) => {
-    expect(name).toBe("settings");
-    return {
-      get value() {
-        return topic.read();
-      },
-    };
-  },
+  useTopic: (name: string) => ({
+    get value() {
+      return name === "settings" ? topic.read() : topic.workspace();
+    },
+  }),
 }));
 vi.mock("@/core/commands", () => ({
   commands: {
@@ -39,6 +44,7 @@ vi.mock("@tauri-apps/plugin-autostart", () => ({
 
 afterEach(() => {
   cleanup();
+  setRemoteContext(null);
   vi.clearAllMocks();
 });
 
@@ -286,4 +292,40 @@ it("renders the terminal paste toggle", async () => {
   expect(toggle).toBeTruthy();
   fireEvent.click(toggle);
   await vi.waitFor(() => expect(commands.settingsUpdate).toHaveBeenCalled());
+});
+
+it("keeps launch at login disabled in a browser and calls no autostart plugin", async () => {
+  const autostart = await import("@tauri-apps/plugin-autostart");
+  setRemoteContext({
+    session: { id: "browser", label: "remote" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
+  const [prefs] = createSignal({
+    ...defaults,
+    revision: 0,
+    schemaVersion: 1,
+    autostart: true,
+  } as SettingsSnapshot_Serialize);
+  topic.read = prefs;
+  const view = render(() => (
+    <SettingsProvider>
+      <GeneralSection />
+    </SettingsProvider>
+  ));
+  const toggle = await view.findByRole("switch", {
+    name: "Launch at login",
+  });
+  expect(toggle).toHaveProperty("disabled", true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(
+    view.getByText(
+      "Set this in the Terax window; a headless host starts from its service.",
+    ),
+  ).toBeTruthy();
+  await vi.waitFor(() => expect(commands.ptyListShells).toHaveBeenCalled());
+  expect(autostart.isEnabled).not.toHaveBeenCalled();
+  expect(autostart.enable).not.toHaveBeenCalled();
+  expect(autostart.disable).not.toHaveBeenCalled();
+  expect(commands.settingsUpdate).not.toHaveBeenCalled();
 });

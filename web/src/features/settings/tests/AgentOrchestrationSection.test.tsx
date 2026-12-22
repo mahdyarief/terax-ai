@@ -8,16 +8,30 @@ const bridge = vi.hoisted(() => ({
   snapshot: vi.fn(),
   command: vi.fn(),
   read: (): unknown => null,
+  grant: null as null | { input: boolean; tabs: boolean; app: boolean },
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
   invoke: bridge.snapshot,
+}));
+vi.mock("../mcp/McpManager", () => ({
+  default: (props: { root: string }) => (
+    <div data-testid="mcp-manager">{props.root}</div>
+  ),
 }));
 vi.mock("@/core/commands", () => ({
   commands: { workspaceCommand: bridge.command },
 }));
 vi.mock("@/core/remoteWorkspace", () => ({
   isRemoteWorkspace: () => bridge.remote,
+  getRemoteContext: () =>
+    bridge.grant
+      ? {
+          session: { id: "browser", label: "remote" },
+          grant: bridge.grant,
+          documentNonce: "a".repeat(32),
+        }
+      : null,
 }));
 vi.mock("@/core/state", () => ({
   useTopic: () => ({
@@ -40,6 +54,7 @@ const initial = { stamp, spaces: [alpha, beta], activeId: "a" };
 afterEach(() => {
   cleanup();
   bridge.remote = true;
+  bridge.grant = null;
   vi.resetAllMocks();
 });
 
@@ -93,4 +108,45 @@ it("loads a restricted desktop snapshot and surfaces conflicts without retrying"
   fireEvent.change(control, { target: { checked: true } });
   expect(await view.findByText(/stale_context/)).toBeTruthy();
   expect(bridge.command).toHaveBeenCalledTimes(1);
+});
+
+it("shows the MCP manager for a local Space with full access and not for SSH", async () => {
+  bridge.remote = true;
+  bridge.grant = { input: true, tabs: true, app: true };
+  const local = {
+    ...alpha,
+    root: "/work/local",
+    env: { kind: "local" },
+  };
+  const ssh = {
+    ...alpha,
+    id: "s",
+    name: "Server",
+    root: "/srv",
+    env: { kind: "ssh", host: "example" },
+  };
+  bridge.read = () => ({ ...initial, spaces: [local, ssh], activeId: "a" });
+  const view = render(() => <AgentOrchestrationSection />);
+  expect((await view.findByTestId("mcp-manager")).textContent).toBe(
+    "/work/local",
+  );
+  fireEvent.change(view.getByRole("combobox"), { target: { value: "s" } });
+  flush();
+  await vi.waitFor(() => expect(view.queryByTestId("mcp-manager")).toBeNull());
+});
+
+it("does not show the MCP manager to a limited browser", async () => {
+  bridge.remote = true;
+  bridge.grant = { input: true, tabs: true, app: false };
+  const local = {
+    ...alpha,
+    root: "/work/local",
+    env: { kind: "local" },
+  };
+  bridge.read = () => ({ ...initial, spaces: [local], activeId: "a" });
+  const view = render(() => <AgentOrchestrationSection />);
+  await view.findByRole("switch", {
+    name: "Agent Orchestration for Alpha",
+  });
+  expect(view.queryByTestId("mcp-manager")).toBeNull();
 });

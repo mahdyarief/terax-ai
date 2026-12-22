@@ -7,6 +7,7 @@ import {
 } from "@/core/commands";
 import { dyPrefs, setDyPref } from "@/core/dyPrefs";
 import { IS_MAC } from "@/core/platform";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { cn } from "@/core/utils";
 import type { OsNotificationResult } from "@/features/agents";
 import { Button } from "@/ui/button";
@@ -25,8 +26,11 @@ import {
   PreferenceSelect,
   ToggleRow,
 } from "./preferences/controls";
+
 const Slider = lazy(() => import("@/ui/Slider"), { export: "Slider" });
-const ResumeAgents = lazy(() => import("./ResumeAgents").then((m) => ({ default: m.ResumeAgents })));
+const ResumeAgents = lazy(() =>
+  import("./ResumeAgents").then((m) => ({ default: m.ResumeAgents })),
+);
 const BackgroundTerminalsRow = lazy(() =>
   import("./BackgroundTerminalsRow").then((m) => ({
     default: m.BackgroundTerminalsRow,
@@ -66,6 +70,7 @@ const notificationTestInfo: Record<NotificationTestState, [string, string]> = {
 
 export function GeneralSection() {
   const settings = useSettings();
+  const remote = isRemoteWorkspace();
   const prefs = () => settings.prefs;
   const update = (patch: SettingsPatch_Deserialize) => settings.update(patch);
   const [shells, setShells] = createSignal<ShellInfo[]>([]);
@@ -80,13 +85,15 @@ export function GeneralSection() {
 
   onSettled(() => {
     let active = true;
-    void isEnabled()
-      .then((enabled) => {
-        if (active && !autostartChanged && enabled !== prefs().autostart) {
-          void update({ autostart: enabled }).catch(() => {});
-        }
-      })
-      .catch(() => {});
+    if (!remote) {
+      void isEnabled()
+        .then((enabled) => {
+          if (active && !autostartChanged && enabled !== prefs().autostart) {
+            void update({ autostart: enabled }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
     void commands
       .ptyListShells()
       .then((value) => {
@@ -232,9 +239,10 @@ export function GeneralSection() {
             aria-label="Live Server base port"
             onChange={(e) => {
               const n = Math.round(Number(e.currentTarget.value));
-              const port = Number.isFinite(n) && e.currentTarget.value.trim() !== ""
-                ? Math.min(65535, Math.max(1024, n))
-                : dyPrefs().liveServerBasePort;
+              const port =
+                Number.isFinite(n) && e.currentTarget.value.trim() !== ""
+                  ? Math.min(65535, Math.max(1024, n))
+                  : dyPrefs().liveServerBasePort;
               e.currentTarget.value = String(port);
               setDyPref("liveServerBasePort", port);
             }}
@@ -497,13 +505,18 @@ export function GeneralSection() {
       <SettingGroup title="Startup">
         <SettingRow
           label="Launch at login"
-          description="Open Terax automatically when you sign in."
+          description={
+            remote
+              ? "Set this in the Terax window; a headless host starts from its service."
+              : "Open Terax automatically when you sign in."
+          }
         >
           <Switch
             aria-label="Launch at login"
             checked={prefs().autostart}
-            disabled={autostartBusy()}
+            disabled={remote || autostartBusy()}
             onCheckedChange={(autostart) => {
+              if (remote) return;
               autostartChanged = true;
               setAutostartBusy(true);
               settings.submit(async () => {

@@ -160,7 +160,7 @@ describe("ResumePalette", () => {
     fireEvent.click(detached);
     fireEvent.click(detached);
     expect(host.reattach).toHaveBeenCalledTimes(1);
-    expect(host.reattach).toHaveBeenCalledWith(shell);
+    expect(host.reattach).toHaveBeenCalledWith(shell, "here");
     finish(55);
     await waitFor(() =>
       expect(
@@ -257,9 +257,7 @@ describe("ResumePalette", () => {
     fireEvent.click(row);
     // Second click while the first is in flight must not open a second shell.
     fireEvent.click(row);
-    await waitFor(() =>
-      expect(props.onOpenActive).toHaveBeenCalledWith(42, 9),
-    );
+    await waitFor(() => expect(props.onOpenActive).toHaveBeenCalledWith(42, 9));
     expect(props.onOpenActive).toHaveBeenCalledTimes(1);
     expect(host.reattach).not.toHaveBeenCalled();
   });
