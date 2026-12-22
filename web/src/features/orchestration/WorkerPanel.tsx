@@ -9,13 +9,17 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { CopyButton } from "@/ui/copy-button";
+import AgentSelect, { agentName } from "./AgentSelect";
 import StopRequests, { type StopRequest } from "./StopRequests";
 import WorkerHandoff from "./WorkerHandoff";
 import TeamSettings, { MODEL_PATTERN, type Team } from "./TeamSettings";
 
 const WorkerWorktrees = lazy(() => import("./WorkerWorktrees"));
 type Member = {
-  provider: "claude" | "codex";
+  provider: string;
+  // Host to panel only: the resolved command, never sent back.
+  command?: string;
   model?: string;
   tabName: string;
   brief: string;
@@ -64,6 +68,7 @@ export type Run = {
   runId: string;
   tabName: string;
   status: string;
+  brief?: string;
   revision: number;
   canTakeover: boolean;
   tabId?: number;
@@ -117,6 +122,8 @@ const defaultMembers = (): Member[] => [
   { provider: "codex", tabName: "review", brief: "" },
 ];
 const workers = (n: number) => `${n} ${n === 1 ? "worker" : "workers"}`;
+const withoutCommand = ({ command: _command, ...member }: Member): Member =>
+  member;
 const modelsValid = (members: Member[]) =>
   members.every((m) => m.model === undefined || MODEL_PATTERN.test(m.model));
 // getRandomValues also works on HTTP LAN clients without randomUUID.
@@ -173,6 +180,7 @@ function Session(props: Props) {
   const [team, setTeam] = createSignal<Team>();
   const [catalog, setCatalog] = createSignal<WorkerResult>();
   const [briefs, setBriefs] = createSignal<string[]>([]);
+  const [commands, setCommands] = createSignal<(string | undefined)[]>([]);
   const [error, setError] = createSignal("");
   // The draft holds input that exists nowhere else, so replacing it needs a yes.
   const [touched, setTouched] = createSignal(false);
@@ -218,12 +226,13 @@ function Session(props: Props) {
       if (request.kind === "list") setCatalog(result);
       if (request.kind === "settings") setTeam(result.team);
       if (request.kind === "reserve") {
+        setCommands(result.members?.map((m) => m.command) ?? []);
         setApproval(result.approvalId);
         setBriefs(result.briefs ?? []);
       }
       if (request.kind === "claimProposals") {
-        const { members } = result;
-        if (!members?.length) throw new Error("No proposals returned");
+        if (!result.members?.length) throw new Error("No proposals returned");
+        const members = result.members.map(withoutCommand);
         // The host no longer lists these, so the draft is their only copy.
         requestId = newRequestId();
         setDraft(members);
@@ -243,6 +252,9 @@ function Session(props: Props) {
           });
           if (current !== generation) return;
           setRuns(reserved.runs);
+          setCommands(
+            (reserved.members ?? result.members).map((m) => m.command),
+          );
           setApproval(reserved.approvalId);
           setBriefs(reserved.briefs ?? []);
         } catch (e) {
@@ -452,7 +464,7 @@ function Session(props: Props) {
               {(proposal) => (
                 <div class="flex items-center gap-2">
                   <span class="min-w-0 flex-1 truncate">
-                    {proposal.member.tabName} · {proposal.member.provider}
+                    {proposal.member.tabName} · {agentName(proposal.member.provider)}
                     {proposal.member.model && ` · ${proposal.member.model}`}
                   </span>
                   <Show when={proposals().length > 1}>
@@ -546,21 +558,13 @@ function Session(props: Props) {
                       />
                     </label>
                     <label class="flex flex-col gap-1">
-                      Provider
-                      <select
-                        aria-label={`Worker ${i + 1} provider`}
-                        class="border border-koma-border bg-koma-bg p-2 text-xs"
+                      Agent
+                      <AgentSelect
+                        label={`Worker ${i + 1} agent`}
                         value={member().provider}
                         disabled={frozen() || !!member().role}
-                        onChange={(e) =>
-                          update(i, {
-                            provider: e.currentTarget.value as Member["provider"],
-                          })
-                        }
-                      >
-                        <option value="claude">claude</option>
-                        <option value="codex">codex</option>
-                      </select>
+                        onChange={(provider) => update(i, { provider })}
+                      />
                     </label>
                     <Show when={draft().length > 1}>
                       <Button
@@ -600,8 +604,7 @@ function Session(props: Props) {
                           );
                           update(i, {
                             role: role?.id,
-                            provider: (role?.provider ??
-                              member().provider) as Member["provider"],
+                            provider: role?.provider ?? member().provider,
                           });
                         }}
                       >
@@ -645,7 +648,7 @@ function Session(props: Props) {
                     </details>
                   </Show>
                   <label class="flex flex-col gap-1">
-                    Brief · {member().tabName || "untitled"} · {member().provider}
+                    Brief · {member().tabName || "untitled"} · {agentName(member().provider)}
                     <textarea
                       aria-label={`Worker ${i + 1} brief`}
                       class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
@@ -698,16 +701,21 @@ function Session(props: Props) {
           {(id) => (
             <div class="flex flex-wrap gap-2">
               <For each={draft()}>
-                {(member) => (
+                {(member, i) => (
                   <section
                     aria-label={`Review ${member.tabName}`}
                     class="flex w-full flex-col gap-1 border-t border-koma-border pt-2"
                   >
                     <strong class="break-all">
-                      {member.tabName} · {member.provider} ·{" "}
+                      {member.tabName} · {agentName(member.provider)} ·{" "}
                       {member.model ?? "CLI default model"}
                       {member.role && ` · ${member.role}`}
                     </strong>
+                    <Show when={commands()[i()]}>
+                      <code class="break-all text-koma-dim">
+                        {commands()[i()]}
+                      </code>
+                    </Show>
                     <pre class="whitespace-pre-wrap break-all">
                       {member.brief}
                     </pre>
@@ -779,14 +787,17 @@ function Session(props: Props) {
                   disabled={!run.tabId}
                   onClick={() => run.tabId && props.focus(run.tabId)}
                 >
-                  {run.tabName} · {run.status}
+                  {run.tabName} ·{" "}
+                  {run.status === "waiting_paste"
+                    ? "waiting for you to paste"
+                    : run.status}
                   <Show when={run.role}>
                     {" · "}
                     {run.role}
                   </Show>
                   <Show when={run.provider}>
                     {" · "}
-                    {run.provider}
+                    {agentName(run.provider ?? "")}
                   </Show>
                   <Show when={run.model}>
                     {" · "}
@@ -847,7 +858,9 @@ function Session(props: Props) {
                   >
                     <p>
                       Stop {pendingStop.tabName} ·{" "}
-                      {pendingStop.provider ?? "unknown provider"}? Stops the
+                      {pendingStop.provider
+                        ? agentName(pendingStop.provider)
+                        : "unknown agent"}? Stops the
                       worker process and may lose unsaved work.
                     </p>
                     <div class="flex gap-2">
@@ -868,6 +881,19 @@ function Session(props: Props) {
                         Cancel
                       </Button>
                     </div>
+                  </div>
+                )}
+              </Show>
+              <Show when={run.status === "waiting_paste" && run.brief}>
+                {(brief) => (
+                  <div class="flex flex-col items-start gap-1">
+                    <p class="text-koma-dim">
+                      Copy the brief and paste it into this worker's terminal.
+                    </p>
+                    <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
+                      {brief()}
+                    </pre>
+                    <CopyButton text={brief()} label="Copy brief" />
                   </div>
                 )}
               </Show>

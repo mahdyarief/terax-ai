@@ -1,5 +1,6 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
+import AgentSelect, { AGENT_ID_PATTERN } from "./AgentSelect";
 import { createMemo, createSignal, For, Show } from "solid-js";
 
 export type Team = {
@@ -89,7 +90,7 @@ export default function TeamSettings(props: Props) {
       models().length <= MAX_MODELS &&
       models().every(
         (m) =>
-          (m.provider === "claude" || m.provider === "codex") &&
+          AGENT_ID_PATTERN.test(m.provider) &&
           MODEL_PATTERN.test(m.model),
       ) &&
       new Set(models().map((m) => `${m.provider} ${m.model}`)).size ===
@@ -292,7 +293,7 @@ export default function TeamSettings(props: Props) {
       return false;
     if (
       team.roles.some(
-        (role) => role.provider !== "claude" && role.provider !== "codex",
+        (role) => !AGENT_ID_PATTERN.test(role.provider),
       )
     )
       return false;
@@ -337,18 +338,12 @@ export default function TeamSettings(props: Props) {
         <For each={models()} keyed={false}>
           {(entry, i) => (
             <div class="flex flex-wrap items-end gap-2">
-              <select
-                aria-label={`Allowed model ${i + 1} provider`}
-                class="border border-koma-border bg-koma-bg p-2 text-xs"
+              <AgentSelect
+                label={`Allowed model ${i + 1} agent`}
                 value={entry().provider}
                 disabled={busy()}
-                onChange={(e) =>
-                  setModel(i, { provider: e.currentTarget.value })
-                }
-              >
-                <option value="claude">claude</option>
-                <option value="codex">codex</option>
-              </select>
+                onChange={(provider) => setModel(i, { provider })}
+              />
               <input
                 aria-label={`Allowed model ${i + 1} name`}
                 class="min-w-0 flex-1 border border-koma-border bg-koma-bg p-2 text-xs"
@@ -565,19 +560,13 @@ export default function TeamSettings(props: Props) {
                   />
                 </label>
                 <label class="flex flex-col gap-1">
-                  Provider
-                  <select
-                    aria-label={`Role ${i + 1} provider`}
-                    class="border border-koma-border bg-koma-bg p-2 text-xs"
+                  Agent
+                  <AgentSelect
+                    label={`Role ${i + 1} agent`}
                     value={role().provider}
                     disabled={busy()}
-                    onChange={(e) =>
-                      setRole(i, { provider: e.currentTarget.value })
-                    }
-                  >
-                    <option value="claude">claude</option>
-                    <option value="codex">codex</option>
-                  </select>
+                    onChange={(provider) => setRole(i, { provider })}
+                  />
                 </label>
                 <Button
                   size="sm"

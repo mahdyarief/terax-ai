@@ -288,7 +288,7 @@ it("adds up to three workers, removes them, and requires unique tab names", asyn
 it("allows two workers on the same provider", async () => {
   const { view, send, fill } = setup();
   const provider = view.getByRole("combobox", {
-    name: "Worker 2 provider",
+    name: "Worker 2 agent",
   }) as HTMLSelectElement;
   fireEvent.change(provider, { target: { value: "claude" } });
   flush();
@@ -318,7 +318,7 @@ it("freezes worker fields while a request is in flight or under review", async (
     name: "Worker 1 tab name",
   }) as HTMLInputElement;
   const provider = view.getByRole("combobox", {
-    name: "Worker 1 provider",
+    name: "Worker 1 agent",
   }) as HTMLSelectElement;
   const remove = view.getByRole("button", {
     name: "Remove worker 1",
@@ -442,10 +442,10 @@ it("reviews three of four proposals with one claim, one reserve and one approve"
     const text = view.getByRole("region", {
       name: `Review ${m.tabName}`,
     }).textContent;
-    expect(text).toContain(`${m.tabName} · claude · ${m.model}`);
+    expect(text).toContain(`${m.tabName} · Claude · ${m.model}`);
     expect(text).toContain(m.brief);
   }
-  expect(view.getByText(/job-4 · claude/)).toBeTruthy();
+  expect(view.getByText(/job-4 · Claude/)).toBeTruthy();
   send.mockResolvedValueOnce({ runs: [] });
   fireEvent.click(approve);
   fireEvent.click(approve);
@@ -507,8 +507,8 @@ it("leaves draft and proposals unchanged when a claim fails", async () => {
   fireEvent.click(button);
   expect((await view.findByRole("alert")).textContent).toContain("expired");
   expect(kinds(send)).toEqual(["list", "claimProposals"]);
-  expect(view.getByText(/job-1 · claude/)).toBeTruthy();
-  expect(view.getByText(/job-2 · claude/)).toBeTruthy();
+  expect(view.getByText(/job-1 · Claude/)).toBeTruthy();
+  expect(view.getByText(/job-2 · Claude/)).toBeTruthy();
   expect(briefs().map((b) => b.value)).toEqual(["", ""]);
 });
 
@@ -560,7 +560,7 @@ it("sends an optional manual model and shows it before approval", async () => {
   expect(request.members.map((m) => m.model)).toEqual(["opus", undefined]);
   expect(
     view.getByRole("region", { name: "Review implement" }).textContent,
-  ).toContain("implement · claude · opus");
+  ).toContain("implement · Claude · opus");
   expect(
     view.getByRole("region", { name: "Review review" }).textContent,
   ).toContain("CLI default model");
@@ -620,7 +620,7 @@ it("shows run provider, completion and report", async () => {
     },
   });
   const row = await view.findByRole("button", { name: /implement · done/ });
-  expect(row.textContent).toContain("claude");
+  expect(row.textContent).toContain("Claude");
   expect(row.textContent).toContain("complete");
   expect(view.getByText("All checks passed")).toBeTruthy();
 });
@@ -675,7 +675,7 @@ it("confirms a stop naming tab and provider, and Cancel sends nothing", async ()
   flush();
   const group = view.getByRole("group", { name: "Confirm stop implement" });
   expect(group.textContent).toContain("implement");
-  expect(group.textContent).toContain("claude");
+  expect(group.textContent).toContain("Claude");
   expect(group.textContent).toContain("unsaved work");
   fireEvent.click(view.getByRole("button", { name: "Cancel" }));
   flush();
@@ -762,4 +762,76 @@ it("clears a pending stop confirmation on workspace switch", async () => {
   change("B");
   flush();
   expect(view.queryByText("Confirm stop")).toBeNull();
+});
+
+it("shows the resolved command before approval and never sends it back", async () => {
+  const { view, send } = setup({ initial: withProposals(1, 4) });
+  const button = await view.findByRole("button", { name: "Review 1 worker" });
+  const member = {
+    ...propose(1)[0].member,
+    provider: "antigravity",
+    command: "agy --model opus-1",
+  };
+  send
+    .mockResolvedValueOnce({ runs: [], members: [member] })
+    .mockResolvedValueOnce({ runs: [], approvalId: "ticket" });
+  fireEvent.click(button);
+  const approve = await view.findByRole("button", { name: "Approve 1 worker" });
+  const text = view.getByRole("region", { name: "Review job-1" }).textContent;
+  expect(text).toContain("Antigravity");
+  expect(text).toContain("agy --model opus-1");
+  fireEvent.click(approve);
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
+  for (const [request] of send.mock.calls.slice(2)) {
+    if (request.kind !== "reserve" && request.kind !== "approve")
+      throw new Error("Unexpected request");
+    expect(request.members[0]).toMatchObject({ provider: "antigravity" });
+    expect(request.members[0]).not.toHaveProperty("command");
+  }
+});
+
+it("shows the command returned for a manual review", async () => {
+  const { view, send, fill } = setup();
+  fill();
+  send.mockResolvedValueOnce({
+    runs: [],
+    approvalId: "ticket",
+    members: [
+      { provider: "claude", tabName: "implement", brief: "", command: "cc -x" },
+      { provider: "codex", tabName: "review", brief: "" },
+    ],
+  });
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await view.findByText("Approve 2 workers");
+  expect(
+    view.getByRole("region", { name: "Review implement" }).textContent,
+  ).toContain("cc -x");
+});
+
+it("offers the brief to copy only while a run waits for a paste", async () => {
+  const run = {
+    runId: "r1",
+    tabName: "free",
+    status: "waiting_paste",
+    revision: 1,
+    canTakeover: false,
+    provider: "freebuff",
+    brief: "Paste me\nexactly",
+  };
+  const { view, send } = setup({ initial: { runs: [run] } });
+  await view.findByRole("button", { name: /free · waiting for you to paste/ });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Copy brief" }));
+    await view.findByRole("button", { name: "Copied" });
+    expect(writeText).toHaveBeenCalledWith("Paste me\nexactly");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(kinds(send)).toEqual(["list"]);
+  send.mockResolvedValueOnce({ runs: [{ ...run, status: "running" }] });
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await view.findByRole("button", { name: /free · running/ });
+  expect(view.queryByText(/Paste me/)).toBeNull();
 });

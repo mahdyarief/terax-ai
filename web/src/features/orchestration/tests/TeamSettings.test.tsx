@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { agentSettings, enabledAgentProfiles } from "@/features/agents";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import TeamSettings, { type Team } from "../TeamSettings";
@@ -76,7 +77,7 @@ it("clones the draft, keeps revision, and saves shared settings with MCP on", as
   fireEvent.input(roleId, { target: { value: "review-2" } });
   flush();
   const provider = view.getByRole("combobox", {
-    name: "Role 2 provider",
+    name: "Role 2 agent",
   }) as HTMLSelectElement;
   fireEvent.change(provider, { target: { value: "codex" } });
   flush();
@@ -252,7 +253,7 @@ it("duplicates a role once per click with a unique id and saves the copy", async
   ).toBe("Build");
   expect(
     (
-      view.getByRole("combobox", { name: "Role 2 provider" }) as
+      view.getByRole("combobox", { name: "Role 2 agent" }) as
         HTMLSelectElement
     ).value,
   ).toBe("codex");
@@ -510,15 +511,14 @@ it("adds and removes roles, supports both providers, and closes without saving",
   fireEvent.click(view.getByRole("button", { name: "Add role" }));
   flush();
   const provider = view.getByRole("combobox", {
-    name: "Role 2 provider",
+    name: "Role 2 agent",
   }) as HTMLSelectElement;
   fireEvent.change(provider, { target: { value: "codex" } });
   flush();
   expect(provider.value).toBe("codex");
-  expect([...provider.options].map((option) => option.value)).toEqual([
-    "claude",
-    "codex",
-  ]);
+  expect([...provider.options].map((option) => option.value)).toEqual(
+    enabledAgentProfiles(agentSettings()).map((agent) => agent.id),
+  );
 
   fireEvent.click(view.getByRole("button", { name: "Remove role 1" }));
   flush();
@@ -696,7 +696,7 @@ it("loads old settings without models, then adds, validates and removes entries"
   type(2, "claude-opus[1m]");
   expect(saveButton.disabled).toBe(true);
   fireEvent.change(
-    view.getByRole("combobox", { name: "Allowed model 2 provider" }),
+    view.getByRole("combobox", { name: "Allowed model 2 agent" }),
     { target: { value: "codex" } },
   );
   flush();
@@ -725,4 +725,22 @@ it("stops at sixteen allowed models and places them above roles", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(view.getByText("Skills (optional presets)")).toBeTruthy();
+});
+
+it("keeps a role whose agent is no longer offered and lists the shared agents", async () => {
+  const { view, save } = setup({
+    roles: [
+      { id: "old", provider: "commandcode", instructions: "", skills: [] },
+    ],
+  });
+  const select = view.getByRole("combobox", {
+    name: "Role 1 agent",
+  }) as HTMLSelectElement;
+  expect(select.value).toBe("commandcode");
+  expect([...select.options].map((o) => o.value)).toEqual(
+    expect.arrayContaining(["claude", "codex", "antigravity", "opencode"]),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0].roles[0].provider).toBe("commandcode");
 });
