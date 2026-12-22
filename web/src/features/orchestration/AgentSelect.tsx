@@ -24,7 +24,8 @@ export default function AgentSelect(props: {
     >
       <Show when={!agents().some((a) => a.id === props.value)}>
         <option value={props.value} selected>
-          {props.value} (unavailable)
+          {props.value}
+          {agents().length > 0 && " (unavailable)"}
         </option>
       </Show>
       <For each={agents()}>

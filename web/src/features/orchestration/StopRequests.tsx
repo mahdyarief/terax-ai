@@ -18,23 +18,23 @@ export default function StopRequests(props: Props) {
   return (
     <Show when={props.requests.length}>
       <section aria-label="Pending stop requests" class="space-y-2">
-        <For each={props.requests}>
+        <For each={props.requests} keyed={(r) => r.id}>
           {(request) => (
             <div class="flex items-center justify-between gap-3 rounded border p-2">
               <span>
-                {request.tabName} ({request.provider}) · stop requested
+                {request().tabName} ({request().provider}) · stop requested
               </span>
               <div class="flex gap-1">
                 <Button
                   disabled={props.disabled}
-                  onClick={() => props.decide(request.id, true)}
+                  onClick={() => props.decide(request().id, true)}
                 >
                   Confirm stop
                 </Button>
                 <Button
                   variant="outline"
                   disabled={props.disabled}
-                  onClick={() => props.decide(request.id, false)}
+                  onClick={() => props.decide(request().id, false)}
                 >
                   Deny
                 </Button>

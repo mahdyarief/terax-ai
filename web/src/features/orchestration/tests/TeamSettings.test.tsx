@@ -4,6 +4,16 @@ import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import TeamSettings, { type Team } from "../TeamSettings";
 
+// A fixed list: the real one arrives from the host's settings topic.
+vi.mock("@/features/agents", () => ({
+  agentSettings: () => undefined,
+  enabledAgentProfiles: () =>
+    ["Claude", "Codex", "Antigravity", "OpenCode"].map((label) => ({
+      id: label.toLowerCase(),
+      label,
+    })),
+}));
+
 afterEach(cleanup);
 
 const makeTeam = (patch: Partial<Team> = {}): Team => ({

@@ -1,6 +1,8 @@
 import { errorMessage } from "@/core/errorMessage";
+import { useTopic } from "@/core/state";
 import { Button } from "@/ui/button";
 import {
+  createEffect,
   createSignal,
   For,
   Loading,
@@ -193,20 +195,68 @@ function Session(props: Props) {
   let generation = 0;
   // Solid may batch two clicks before the disabled state is committed.
   let pending = false;
-  onSettled(() => {
-    const initial = ++generation;
-    void props.send({ ...scope, kind: "list" }).then(
-      (result) => {
-        if (initial === generation) {
-          setRuns(result.runs);
-          setCatalog(result);
-        }
-      },
-      (e) => {
-        if (initial === generation) setError(errorMessage(e));
-      },
+  let alive = true;
+  let listing = false;
+  let listNeeded = false;
+  /** Reads the list when nothing else is in flight; later calls join into one. */
+  async function relist() {
+    if (!alive || pending || listing || !listNeeded) return;
+    listNeeded = false;
+    listing = true;
+    const current = generation;
+    const seen = listed;
+    try {
+      const result = await props.send({ ...scope, kind: "list" });
+      if (current === generation) showList(result);
+      // An action overtook this reply, and it did not list by itself.
+      else if (seen === listed) listNeeded = true;
+    } catch (e) {
+      // An error during a review would offer to drop the approval.
+      if (current === generation && !approval()) setError(errorMessage(e));
+    } finally {
+      listing = false;
+      void relist();
+    }
+  }
+  let listed = 0;
+  function showList(result: WorkerResult) {
+    listed++;
+    setRuns(result.runs);
+    setCatalog(result);
+    // Drop questions about something that has changed or gone meanwhile.
+    setConfirmStop((stop) =>
+      result.runs.some(
+        (r) => r.runId === stop?.runId && r.revision === stop.revision,
+      )
+        ? stop
+        : undefined,
     );
+    setConfirmClaim((ids) =>
+      ids?.every((id) => result.proposals?.some((p) => p.id === id))
+        ? ids
+        : undefined,
+    );
+  }
+  const topic = useTopic(`workers:${scope.spaceId}`) as {
+    value?: { activationEpoch: number; revision: number };
+  };
+  const revision = () =>
+    topic.value?.activationEpoch === scope.activationEpoch
+      ? topic.value.revision
+      : undefined;
+  // The first list covers a revision that is already known here.
+  let seenRevision = untrack(revision);
+  createEffect(revision, (next) => {
+    if (next === undefined || next === seenRevision) return;
+    seenRevision = next;
+    listNeeded = true;
+    void relist();
+  });
+  onSettled(() => {
+    listNeeded = true;
+    void relist();
     return () => {
+      alive = false;
       generation++;
     };
   });
@@ -219,11 +269,16 @@ function Session(props: Props) {
     const current = ++generation;
     setBusy(true);
     setError("");
+    if (request.kind === "list") {
+      // Sent now, so it covers every earlier change and any overtaken list.
+      listNeeded = false;
+      listed++;
+    }
     try {
       const result = await props.send({ ...scope, ...request });
       if (current !== generation) return;
-      setRuns(result.runs);
-      if (request.kind === "list") setCatalog(result);
+      if (request.kind === "list") showList(result);
+      else setRuns(result.runs);
       if (request.kind === "settings") setTeam(result.team);
       if (request.kind === "reserve") {
         setCommands(result.members?.map((m) => m.command) ?? []);
@@ -265,12 +320,8 @@ function Session(props: Props) {
       if (
         request.kind === "bindCoordinator" ||
         request.kind === "decideStop"
-      ) {
-        const listed = await props.send({ ...scope, kind: "list" });
-        if (current !== generation) return;
-        setRuns(listed.runs);
-        setCatalog(listed);
-      }
+      )
+        listNeeded = true;
       if (request.kind === "approve" || request.kind === "cancel") {
         setApproval(undefined);
         requestId = "";
@@ -284,18 +335,12 @@ function Session(props: Props) {
     } catch (e) {
       if (current !== generation) return;
       setError(errorMessage(e));
-      if (request.kind === "approve") {
-        // A partial launch may have escaped; read current runs once, never retry the launch.
-        void props.send({ ...scope, kind: "list" }).then(
-          (result) => {
-            if (current === generation) setRuns(result.runs);
-          },
-          () => {},
-        );
-      }
+      // A partial launch may have escaped; read current runs once, never retry the launch.
+      if (request.kind === "approve") listNeeded = true;
     } finally {
       pending = false;
       setBusy(false);
+      void relist();
     }
   }
   function review() {
@@ -460,20 +505,20 @@ function Session(props: Props) {
         <Show when={proposals().length}>
           <div class="flex flex-col gap-1 border-t border-koma-border pt-2">
             <strong>Coordinator proposals</strong>
-            <For each={proposals()}>
+            <For each={proposals()} keyed={(p) => p.id}>
               {(proposal) => (
                 <div class="flex items-center gap-2">
                   <span class="min-w-0 flex-1 truncate">
-                    {proposal.member.tabName} · {agentName(proposal.member.provider)}
-                    {proposal.member.model && ` · ${proposal.member.model}`}
+                    {proposal().member.tabName} · {agentName(proposal().member.provider)}
+                    {proposal().member.model && ` · ${proposal().member.model}`}
                   </span>
                   <Show when={proposals().length > 1}>
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={frozen()}
-                      aria-label={`Review only ${proposal.member.tabName}`}
-                      onClick={() => claim([proposal.id])}
+                      aria-label={`Review only ${proposal().member.tabName}`}
+                      onClick={() => claim([proposal().id])}
                     >
                       Review
                     </Button>
@@ -777,37 +822,40 @@ function Session(props: Props) {
             {error()}
           </p>
         </Show>
-        <For each={runs()}>
+        <For each={runs()} keyed={(r) => r.runId}>
           {(run) => (
             <div class="flex flex-col gap-1 border-t border-koma-border py-2">
               <div class="flex items-center gap-2">
                 <button
                   type="button"
                   class="flex-1 text-left"
-                  disabled={!run.tabId}
-                  onClick={() => run.tabId && props.focus(run.tabId)}
+                  disabled={!run().tabId}
+                  onClick={() => {
+                    const { tabId } = run();
+                    if (tabId) props.focus(tabId);
+                  }}
                 >
-                  {run.tabName} ·{" "}
-                  {run.status === "waiting_paste"
+                  {run().tabName} ·{" "}
+                  {run().status === "waiting_paste"
                     ? "waiting for you to paste"
-                    : run.status}
-                  <Show when={run.role}>
+                    : run().status}
+                  <Show when={run().role}>
                     {" · "}
-                    {run.role}
+                    {run().role}
                   </Show>
-                  <Show when={run.provider}>
+                  <Show when={run().provider}>
                     {" · "}
-                    {agentName(run.provider ?? "")}
+                    {agentName(run().provider ?? "")}
                   </Show>
-                  <Show when={run.model}>
+                  <Show when={run().model}>
                     {" · "}
-                    {run.model}
+                    {run().model}
                   </Show>
-                  <Show when={run.complete && run.status !== "complete"}>
+                  <Show when={run().complete && run().status !== "complete"}>
                     {" · complete"}
                   </Show>
                 </button>
-                <Show when={run.canTakeover}>
+                <Show when={run().canTakeover}>
                   <Button
                     size="sm"
                     disabled={busy()}
@@ -815,26 +863,26 @@ function Session(props: Props) {
                     onClick={() =>
                       void act({
                         kind: "takeover",
-                        runId: run.runId,
-                        revision: run.revision,
+                        runId: run().runId,
+                        revision: run().revision,
                       })
                     }
                   >
                     Take over
                   </Button>
                 </Show>
-                <Show when={run.canStop}>
+                <Show when={run().canStop}>
                   <Button
                     size="sm"
                     disabled={busy()}
                     variant="outline"
-                    aria-label={`Stop ${run.tabName}`}
+                    aria-label={`Stop ${run().tabName}`}
                     onClick={() =>
                       setConfirmStop({
-                        runId: run.runId,
-                        tabName: run.tabName,
-                        provider: run.provider,
-                        revision: run.revision,
+                        runId: run().runId,
+                        tabName: run().tabName,
+                        provider: run().provider,
+                        revision: run().revision,
                       })
                     }
                   >
@@ -845,7 +893,7 @@ function Session(props: Props) {
               <Show
                 keyed
                 when={
-                  confirmStop()?.runId === run.runId
+                  confirmStop()?.runId === run().runId
                     ? confirmStop()
                     : undefined
                 }
@@ -884,7 +932,7 @@ function Session(props: Props) {
                   </div>
                 )}
               </Show>
-              <Show when={run.status === "waiting_paste" && run.brief}>
+              <Show when={run().status === "waiting_paste" && run().brief}>
                 {(brief) => (
                   <div class="flex flex-col items-start gap-1">
                     <p class="text-koma-dim">
@@ -897,14 +945,14 @@ function Session(props: Props) {
                   </div>
                 )}
               </Show>
-              <Show when={run.report}>
+              <Show when={run().report}>
                 <p class="select-text whitespace-pre-wrap break-all text-koma-dim">
-                  {run.report}
+                  {run().report}
                 </p>
               </Show>
               <WorkerHandoff
                 scope={scope}
-                run={run}
+                run={run()}
                 disabled={busy()}
                 send={props.send}
                 onSnapshot={setRuns}

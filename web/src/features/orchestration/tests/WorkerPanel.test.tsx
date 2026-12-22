@@ -1,10 +1,52 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { createSignal, flush, onCleanup } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkerPanel, {
   type WorkerRequest,
   type WorkerResult,
 } from "../WorkerPanel";
+
+type WorkersTopic = { activationEpoch: number; revision: number };
+const topics = vi.hoisted(() => ({
+  names: [] as string[],
+  value: (() => undefined) as () => unknown,
+  publish: (_value: unknown) => {},
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => {
+    topics.names.push(name);
+    onCleanup(() => topics.names.splice(topics.names.indexOf(name), 1));
+    return {
+      get value() {
+        return topics.value();
+      },
+    };
+  },
+  useStateStreamToken: () => () => undefined,
+}));
+beforeEach(() => {
+  const [value, setValue] = createSignal<WorkersTopic>();
+  topics.value = value;
+  topics.publish = (next) => {
+    setValue(next as WorkersTopic);
+    flush();
+  };
+});
+const publish = (revision: number, activationEpoch = 1) =>
+  topics.publish({ activationEpoch, revision });
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flush();
+};
+// A fixed list: the real one arrives from the host's settings topic.
+vi.mock("@/features/agents", () => ({
+  agentSettings: () => undefined,
+  enabledAgentProfiles: () =>
+    ["Claude", "Codex", "Antigravity", "OpenCode"].map((label) => ({
+      id: label.toLowerCase(),
+      label,
+    })),
+}));
 
 afterEach(cleanup);
 function setup(options: { activePane?: number; initial?: WorkerResult } = {}) {
@@ -42,6 +84,7 @@ function setup(options: { activePane?: number; initial?: WorkerResult } = {}) {
 }
 it("separates review from approval, retaining one id for uncertain retries", async () => {
   const { view, send, fill } = setup();
+  await settle();
   fill();
   send.mockRejectedValueOnce(new Error("disconnected"));
   fireEvent.click(view.getByText("Review tasks"));
@@ -65,6 +108,7 @@ it("separates review from approval, retaining one id for uncertain retries", asy
 });
 it("cannot approve A or see its briefs after switching to B", async () => {
   const { view, send, fill, change, briefs } = setup();
+  await settle();
   fill();
   fireEvent.click(view.getByText("Review tasks"));
   await view.findByText("Approve 2 workers");
@@ -77,6 +121,7 @@ it("cannot approve A or see its briefs after switching to B", async () => {
 
 it("retries lost approval replies with the same ticket and exact task text", async () => {
   const { view, send, fill } = setup();
+  await settle();
   fill();
   fireEvent.click(view.getByText("Review tasks"));
   const approve = await view.findByText("Approve 2 workers");
@@ -116,6 +161,7 @@ it("refreshes runs on demand", async () => {
 
 it("keeps the approve diagnostic and briefs, lists runs once, and lets the user edit the stale draft", async () => {
   const { view, send, fill, briefs } = setup();
+  await settle();
   fill();
   fireEvent.click(view.getByText("Review tasks"));
   const approve = await view.findByText("Approve 2 workers");
@@ -834,4 +880,143 @@ it("offers the brief to copy only while a run waits for a paste", async () => {
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   await view.findByRole("button", { name: /free · running/ });
   expect(view.queryByText(/Paste me/)).toBeNull();
+});
+
+it("lists once per revision of its own epoch and shows proposals and stops without Refresh", async () => {
+  const { view, send } = setup({ initial: withProposals(0, 4) });
+  await settle();
+  expect(topics.names).toEqual(["workers:A"]);
+  send.mockResolvedValue({
+    ...withProposals(1, 4),
+    stops: [{ id: "s1", runId: "r1", tabName: "qa", provider: "codex" }],
+  });
+  publish(1);
+  await view.findByRole("button", { name: "Review 1 worker" });
+  expect(view.getByText(/qa \(codex\) · stop requested/)).toBeTruthy();
+  expect(kinds(send)).toEqual(["list", "list"]);
+  publish(1);
+  publish(2, 9);
+  await settle();
+  expect(kinds(send)).toHaveLength(2);
+  publish(2);
+  await settle();
+  expect(kinds(send)).toEqual(["list", "list", "list"]);
+});
+
+it("does not list twice on open when the revision is already known", async () => {
+  publish(5);
+  const { send } = setup({ initial: { runs: [] } });
+  await settle();
+  expect(kinds(send)).toEqual(["list"]);
+});
+
+it("joins changes during a request into one list afterwards", async () => {
+  const { view, send, fill } = setup({ initial: withProposals(0, 4) });
+  await settle();
+  fill();
+  let reserve!: (result: WorkerResult) => void;
+  send.mockImplementationOnce(() => new Promise((r) => (reserve = r)));
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  publish(1);
+  publish(2);
+  await settle();
+  expect(kinds(send)).toEqual(["list", "reserve"]);
+  reserve({ runs: [], approvalId: "ticket" });
+  await view.findByText("Approve 2 workers");
+  await settle();
+  expect(kinds(send)).toEqual(["list", "reserve", "list"]);
+});
+
+it("joins changes during a list into one more list", async () => {
+  const { send } = setup({ initial: { runs: [] } });
+  await settle();
+  let finish!: (result: WorkerResult) => void;
+  send.mockImplementationOnce(() => new Promise((r) => (finish = r)));
+  publish(1);
+  publish(2);
+  publish(3);
+  await settle();
+  expect(kinds(send)).toHaveLength(2);
+  finish({ runs: [] });
+  await settle();
+  expect(kinds(send)).toHaveLength(3);
+});
+
+it("keeps the draft and an open approval through changes and a failed list", async () => {
+  const { view, send, fill, briefs } = setup();
+  await settle();
+  fill();
+  publish(1);
+  await settle();
+  expect(briefs().map((b) => b.value)).toEqual(["Task\n0", "Task\n1"]);
+  fireEvent.click(view.getByText("Review tasks"));
+  await view.findByText("Approve 2 workers");
+  const before = send.mock.calls.length;
+  send.mockRejectedValueOnce(new Error("offline"));
+  publish(2);
+  await settle();
+  publish(3);
+  await settle();
+  expect(send.mock.calls).toHaveLength(before + 2);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(briefs().map((b) => b.value)).toEqual(["Task\n0", "Task\n1"]);
+  send.mockResolvedValueOnce({ runs: [] });
+  fireEvent.click(view.getByText("Approve 2 workers"));
+  await view.findByText("Review tasks");
+  expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+    kind: "approve",
+    approvalId: "ticket",
+    members: [{ brief: "Task\n0" }, { brief: "Task\n1" }],
+  });
+});
+
+it("keeps a typed worker message and drops an outdated stop question on a change", async () => {
+  const { view, send } = setup({
+    initial: { runs: [{ ...stoppable, canSend: true }] },
+  });
+  const message = (await view.findByRole("textbox", {
+    name: "Message to implement",
+  })) as HTMLTextAreaElement;
+  fireEvent.input(message, { target: { value: "half typed" } });
+  fireEvent.click(view.getByRole("button", { name: "Stop implement" }));
+  flush();
+  expect(view.getByRole("button", { name: "Confirm stop" })).toBeTruthy();
+  send.mockResolvedValue({
+    runs: [{ ...stoppable, canSend: true, revision: 4, report: "Halfway" }],
+  });
+  publish(1);
+  await view.findByText("Halfway");
+  expect(message.isConnected).toBe(true);
+  expect(message.value).toBe("half typed");
+  expect(view.queryByRole("button", { name: "Confirm stop" })).toBeNull();
+});
+
+it("drops the subscription on close and follows the Space", async () => {
+  const { view, send, change } = setup();
+  await settle();
+  change("B");
+  flush();
+  expect(topics.names).toEqual(["workers:B"]);
+  await settle();
+  view.unmount();
+  expect(topics.names).toEqual([]);
+  send.mockClear();
+  publish(7);
+  await settle();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("still loads the catalog when an action overtakes the first list", async () => {
+  let first!: (result: WorkerResult) => void;
+  const { view, send, fill } = setup();
+  await settle();
+  send.mockImplementationOnce(() => new Promise((r) => (first = r)));
+  publish(1);
+  fill();
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await view.findByText("Approve 2 workers");
+  send.mockResolvedValue(withProposals(1, 4));
+  first({ runs: [] });
+  await view.findByText(/job-1 · Claude/);
+  expect(kinds(send)).toEqual(["list", "reserve", "list"]);
 });
