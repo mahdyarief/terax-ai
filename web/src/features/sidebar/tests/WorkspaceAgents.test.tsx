@@ -250,7 +250,7 @@ it("restores visible icons in order, dropping duplicate and stale ids", () => {
     "terax.sidebar.native",
     "agents,missing,agents,explorer,desktop",
   );
-  const ui = render(() => <SidebarRail view="agents" onSelect={vi.fn()} />);
+  const ui = render(() => <SidebarRail agents view="agents" onSelect={vi.fn()} />);
   expect(
     ui.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
   ).toEqual(["Agents", "Files", "Customize sidebar"]);

@@ -598,13 +598,14 @@ export function App(props: {
   let pendingFocus = false;
   let surface!: HTMLDivElement;
   let focusSearch: (() => void) | undefined;
+  const agentsView = createMemo(() => !!meta()?.orchestration?.enabled);
   const sidebar = createSidebar(() => ({
     isFocused: () => explorer?.isFocused() ?? false,
     focus: () => {
       if (explorer) explorer.focus();
       else pendingFocus = true;
     },
-  }));
+  }), agentsView, remote);
   const lastTerminal = createMemo(() => {
     const view = space();
     if (!view) return null;
@@ -1740,6 +1741,7 @@ export function App(props: {
                   }}
                   changedCount={repo()?.changedCount}
                   problemCount={problemCount(diagnosticsByPath())}
+                  agents={agentsView()}
                 >
                   {renderSidebarView(sidebar.view())}
                 </RemoteDrawer>
@@ -1751,6 +1753,7 @@ export function App(props: {
             controller={sidebar}
             changedCount={repo()?.changedCount}
             problemCount={problemCount(diagnosticsByPath())}
+            agents={agentsView()}
             desktop={remote}
             renderView={renderSidebarView}
           >

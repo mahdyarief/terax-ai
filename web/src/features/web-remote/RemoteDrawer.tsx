@@ -12,6 +12,8 @@ export function RemoteDrawer(props: {
   onView: (view: View) => void;
   changedCount?: number;
   problemCount?: number;
+  /** Agent Orchestration is on for the active Space. */
+  agents?: boolean;
   children: JSX.Element;
 }) {
   let sheet!: HTMLDivElement;
@@ -92,6 +94,7 @@ export function RemoteDrawer(props: {
             changedCount={props.changedCount}
             problemCount={props.problemCount}
             desktop
+            agents={props.agents}
           />
         </div>
       </div>

@@ -23,6 +23,19 @@ const views = [
 
 const RailSettings = lazy(() => import("./RailSettings"));
 
+const orderKey = (web?: boolean) =>
+  web ? "terax.sidebar.web" : "terax.sidebar.native";
+
+/** What to show when Agents is not available: Files, unless it is hidden. */
+export function viewWithoutAgents(web?: boolean): SidebarView {
+  const stored = read(orderKey(web))?.split(",") ?? [];
+  const ids = views
+    .filter((v) => v.id !== "agents" && (v.id !== "desktop" || web))
+    .map((v) => v.id);
+  if (stored.includes("explorer")) return "explorer";
+  return stored.flatMap((id) => ids.filter((v) => v === id))[0] ?? "explorer";
+}
+
 export function SidebarRail(props: {
   vertical?: boolean;
   view: SidebarView;
@@ -30,21 +43,27 @@ export function SidebarRail(props: {
   changedCount?: number;
   problemCount?: number;
   desktop?: boolean;
+  /** Agent Orchestration is on for the active Space. */
+  agents?: boolean;
 }) {
-  const available = views.filter(
-    (item) => item.id !== "desktop" || props.desktop,
+  const known = views.filter((item) => item.id !== "desktop" || props.desktop);
+  const available = createMemo(() =>
+    known.filter((item) => item.id !== "agents" || props.agents),
   );
-  const key = props.desktop ? "terax.sidebar.web" : "terax.sidebar.native";
-  const defaults = available.map((item) => item.id);
+  const key = orderKey(props.desktop);
+  const defaults = known.map((item) => item.id);
   const stored = read(key)?.split(",") ?? [];
   const initial = [...new Set(stored)].filter((id): id is SidebarView =>
     defaults.some((value) => value === id),
   );
   const [order, setOrder] = createSignal(initial.length ? initial : defaults);
   const [editing, edit] = createSignal(false);
-  const shown = createMemo(() =>
-    order().flatMap((id) => available.filter((v) => v.id === id)),
-  );
+  const shown = createMemo(() => {
+    const list = order().flatMap((id) =>
+      available().filter((v) => v.id === id),
+    );
+    return list.length ? list : known.filter((v) => v.id === "explorer");
+  });
   const badge = (id: SidebarView) =>
     id === "source-control"
       ? (props.changedCount ?? 0)
@@ -118,14 +137,17 @@ export function SidebarRail(props: {
       <Show when={editing()}>
         <Loading>
           <RailSettings
-            items={available}
-            order={order()}
+            items={available()}
+            order={shown().map((v) => v.id)}
             onClose={() => edit(false)}
             onSave={(ids) => {
               const first = ids[0];
               if (!first) return;
-              setOrder(ids);
-              write(key, ids.join(","));
+              // Agents keeps its place while it is not listed.
+              const at = props.agents ? -1 : order().indexOf("agents");
+              const next = at < 0 ? ids : [...ids.slice(0, at), "agents" as const, ...ids.slice(at)];
+              setOrder(next);
+              write(key, next.join(","));
               if (!ids.includes(props.view)) props.onSelect(first);
               edit(false);
             }}

@@ -128,7 +128,8 @@ it("remote /app/ opens palette and settings and shows the default sidebar views"
   const labels = [
     ...view.container.querySelectorAll("button[aria-pressed]"),
   ].map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["Files", "Git", "Problems", "Agents", "Diagrams", "Desktop"]);
+  // Agents only shows while the Space has Agent Orchestration on.
+  expect(labels).toEqual(["Files", "Git", "Problems", "Diagrams", "Desktop"]);
   expect(files.getAttribute("aria-pressed")).toBe("true");
   expect(git.getAttribute("aria-pressed")).toBe("false");
   expect(view.queryByRole("button", { name: "Panels" })).toBeNull();
