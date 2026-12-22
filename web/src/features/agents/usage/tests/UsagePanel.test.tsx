@@ -3,7 +3,10 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import UsagePanel, { type UsageSnapshot } from "../UsagePanel";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 type Action = "read" | "refresh" | "enable" | "disable" | "clear";
 type Request = (spaceId: string, action: Action) => Promise<UsageSnapshot>;
@@ -125,6 +128,8 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
 });
 
 it("filters rows by provider, model, session, worker and local date range", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12).getTime());
   const data = snapshot({
     rows: [
       row({ provider: "claude", model: "model-a", session: "s-1", worker: "w-1" }),
@@ -247,6 +252,42 @@ it("shows a denied state without exposing rows", async () => {
     true,
   );
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("treats a plain structured forbidden error on refresh as denied and clears prior data", async () => {
+  const { view, request } = setup(
+    snapshot({ rows: [row({ session: "stale-after-denial" })] }),
+  );
+  expect(await view.findByText("Session: stale-after-denial")).toBeTruthy();
+
+  request.mockRejectedValueOnce({
+    code: "forbidden",
+    message: "usage permission required",
+  });
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  expect(await view.findByText("Access denied")).toBeTruthy();
+  expect(view.queryByText("Session: stale-after-denial")).toBeNull();
+  expect(view.queryByText("usage permission required")).toBeNull();
+  expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+});
+
+it("keeps a plain structured non-forbidden error retryable", async () => {
+  const request = vi
+    .fn<Request>()
+    .mockRejectedValue({ code: "unavailable", message: "host unavailable" });
+  const view = render(() => (
+    <UsagePanel spaceId="space-a" remote={false} close={vi.fn()} request={request} />
+  ));
+  flush();
+  expect(await view.findByText("host unavailable")).toBeTruthy();
+  expect(view.queryByText("Access denied")).toBeNull();
+  expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty(
+    "disabled",
+    false,
+  );
 });
 
 it("keeps non-denial errors retryable and shows stale quota wording", async () => {

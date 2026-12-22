@@ -91,10 +91,14 @@ function authLabel(auth: string) {
 }
 
 function isDenied(error: unknown) {
-  const text =
-    error instanceof Error
-      ? `${error.name} ${error.message}`
-      : String(error ?? "");
+  const code =
+    error &&
+    typeof error === "object" &&
+    typeof (error as { code?: unknown }).code === "string"
+      ? (error as { code: string }).code
+      : "";
+  const name = error instanceof Error ? error.name : "";
+  const text = `${name} ${code} ${errorMessage(error)}`;
   return /\b(denied|forbidden|permission|unauthori[sz]ed|not allowed)\b/i.test(
     text,
   );
