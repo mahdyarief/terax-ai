@@ -87,6 +87,9 @@ struct Live {
     coordinator: Option<u32>,
     role: Option<String>,
     report: Option<String>,
+    /// The brief of a manual agent until the person has handled it. Terax
+    /// shows it and never types it into the terminal.
+    paste: Option<String>,
     task_revision: u32,
     complete: bool,
 
@@ -101,6 +104,11 @@ struct Live {
     epoch: u64,
 }
 impl Live {
+    /// A report proves the worker has its task, so the paste is over.
+    fn set_report(&mut self, message: &str) {
+        self.report = Some(message.to_owned());
+        self.paste = None;
+    }
     /// Follow the bound tab by id; a rename or move never rebinds the run.
     fn follow_tab(&mut self, model: &Workspace, epoch: u64) {
         if let Some(tab) = model
@@ -134,6 +142,8 @@ fn run_status(run: &Live) -> &'static str {
         "reported"
     } else if run.manual {
         "manual"
+    } else if run.paste.is_some() {
+        "waiting_paste"
     } else {
         "running"
     }
@@ -330,6 +340,12 @@ impl Workers {
                     .unwrap_or_default()});
             if let Some(model) = &run.model {
                 row["model"] = json!(model);
+            }
+            // The brief can hold team instructions; only who may assign reads it.
+            if let Some(brief) = run.paste.as_ref().filter(|_| {
+                run_status(run) == "waiting_paste" && view.permissions.allows(Permission::Assign)
+            }) {
+                row["brief"] = json!(brief);
             }
             runs.push(row);
         }
@@ -575,6 +591,17 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     crate::modules::pty::worker::stop(&target, pty)?;
                     let _ = host.registry.record_exit(&view, run_id, &pty.to_string());
                     host.live.remove(run_id);
+                    response = host.snapshot(&view);
+                }
+                Action::DismissBrief { run_id, revision } => {
+                    if !permissions.allows(Permission::Assign) {
+                        return Err("permission denied".into());
+                    }
+                    host.live
+                        .get_mut(run_id)
+                        .filter(|r| stoppable(r, &req.space_id, req.activation_epoch, *revision))
+                        .ok_or("stale_context")?
+                        .paste = None;
                     response = host.snapshot(&view);
                 }
                 Action::SendMessage {
@@ -884,6 +911,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                                 provider: members[i].provider.clone(),
                                 model: members[i].model.clone(),
                                 report: None,
+                                paste: launches[i].manual.then(|| members[i].brief.clone()),
                                 coordinator,
                                 owner_session: session.clone(),
                                 role: members[i].role.clone(),
@@ -1104,6 +1132,7 @@ mod tests {
             coordinator: None,
             role: Some("worker".into()),
             report: None,
+            paste: None,
             task_revision: 0,
             complete: false,
             space: space.into(),
@@ -1509,6 +1538,34 @@ mod tests {
             .unwrap()
             .iter()
             .all(|r| r["canStop"] == false));
+    }
+
+    #[test]
+    fn manual_brief_waits_for_a_person_until_a_report_or_a_dismissal() {
+        let mut workers = Workers::default();
+        let waiting = Live { paste: Some("do it".into()), ..live("space") };
+        workers.live.insert("r".into(), waiting);
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let row = |workers: &Workers, permissions| {
+            let view = HostView { permissions, ..host_view(&scope) };
+            workers.snapshot(&view)["runs"][0].clone()
+        };
+        let assign = Permissions::none().allow(Permission::Assign);
+        let shown = row(&workers, assign);
+        assert_eq!((&shown["status"], &shown["brief"]), (&json!("waiting_paste"), &json!("do it")));
+        let viewer = row(&workers, Permissions::none());
+        assert_eq!((&viewer["status"], viewer.get("brief")), (&json!("waiting_paste"), None));
+
+        workers.live.get_mut("r").unwrap().set_report("started");
+        let shown = row(&workers, assign);
+        assert_eq!((&shown["status"], shown.get("brief")), (&json!("reported"), None));
+
+        let run = workers.live.get_mut("r").unwrap();
+        *run = Live { paste: None, ..live("space") };
+        assert_eq!(row(&workers, assign)["status"], "running");
+        let dismiss = json!({"spaceId":"s","activationEpoch":1,"bootId":"b",
+            "action":{"kind":"dismissBrief","runId":"r","revision":1}});
+        assert!(serde_json::from_value::<Request>(dismiss).is_ok());
     }
 
     #[test]

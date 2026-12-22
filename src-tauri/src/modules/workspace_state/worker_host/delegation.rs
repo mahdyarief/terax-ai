@@ -353,12 +353,7 @@ fn dispatch_scoped(
                 .collect::<Vec<_>>())),
             "skill_read" => read_skill(&team, &args["id"], &run.skills),
             "task_report" => {
-                run.report = Some(
-                    args["message"]
-                        .as_str()
-                        .ok_or("invalid_params")?
-                        .to_string(),
-                );
+                run.set_report(args["message"].as_str().ok_or("invalid_params")?);
                 // A name can move to another tab after a report. The approval
                 // revision must not match a different worker's report.
                 *report_seq = report_seq.checked_add(1).ok_or("revision_overflow")?;

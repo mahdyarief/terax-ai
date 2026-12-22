@@ -44,6 +44,11 @@ pub(crate) enum Action {
         run_id: String,
         revision: u64,
     },
+    /// The person has pasted the brief, or does not want to.
+    DismissBrief {
+        run_id: String,
+        revision: u64,
+    },
     SendMessage {
         run_id: String,
         revision: u64,
