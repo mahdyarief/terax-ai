@@ -20,6 +20,7 @@
   {"op": "task_artifact", "args": {"id": "run-1", "requestId": "msg-2", "message": "New schema", "artifact": "docs/schema.json"}, "normalized": {"id": "run-1", "requestId": "msg-2", "message": "New schema", "artifact": "docs/schema.json"}},
   {"op": "task_inbox", "args": {}, "normalized": {}},
   {"op": "task_report", "args": {"message": "Endpoint done.\nTests next."}, "normalized": {"message": "Endpoint done.\nTests next."}},
+  {"op": "task_report", "args": {"message": "Done.", "artifact": "out/report.md"}, "normalized": {"message": "Done.", "artifact": "out/report.md"}},
   {"op": "task_complete", "args": {"name": "backend", "revision": 3}, "normalized": {"name": "backend", "revision": 3}},
   {"op": "skill_list", "args": {}, "normalized": {}},
   {"op": "skill_read", "args": {"id": "lint"}, "normalized": {"id": "lint"}},

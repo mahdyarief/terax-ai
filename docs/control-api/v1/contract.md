@@ -54,7 +54,8 @@ Private terminals, remote Spaces and Spaces without a root get no operations.
 | Worker | `task_report`, `task_inbox`, `skill_list`, `skill_read` | A running worker Terax started |
 
 The last two groups need orchestration ON for the Space and MCP enabled in the
-team settings. No operation runs a shell command, types into a terminal, writes
+team settings. While a person has taken a worker over, it gets no worker
+operations; messages sent to it before that are no longer delivered. No operation runs a shell command, types into a terminal, writes
 a file or approves anything.
 
 ## Limits
@@ -67,7 +68,7 @@ a file or approves anything.
 | `id`, `requestId`, `role` | 128 bytes |
 | `brief` | 8192 bytes |
 | `message` | 2048 bytes; 256 for `notify` |
-| `artifact` | 1024 bytes, relative to the Space root, no `.` or `..` parts |
+| `artifact` | 1024 bytes, relative to the Space root, no `.` or `..` parts; the file of a `task_report` is at most 10 MiB |
 | Integers | unsigned 32-bit; `line`, `column` and `tabId` start at 1; `percent` is 20 to 80 |
 | `get_selection` | 8192 bytes of text; the person has about 4 seconds to answer |
 | `get_diagnostics` page | 24 KiB; continue with `nextOffset` and `revision` |
@@ -97,6 +98,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `not_a_repository`, `repo_unavailable`, `status_unavailable`, `no_changes` | `show_diff` has no repository, cannot read it, or the file has no such change. |
 | `open_failed` | The tab could not be opened. |
 | `not_found`, `ambiguous_name` | No such worker or file; two workers share the name. |
+| `too_large` | The result file of a `task_report` is over 10 MiB. |
 | `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent id is not configured, or the two disagree. |
 | `model_not_allowed`, `model_unsupported`, `unsupported_command` | The team list, the agent or its command does not allow this launch. |
 | `queue_full`, `request_conflict` | 16 requests are waiting; the `requestId` was used for other content. |

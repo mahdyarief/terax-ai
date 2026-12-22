@@ -78,6 +78,7 @@ export type Run = {
   canReturn?: boolean;
   tabId?: number;
   report?: string;
+  artifact?: string;
   provider?: string;
   model?: string;
   complete?: boolean;

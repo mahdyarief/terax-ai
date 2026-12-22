@@ -7,7 +7,8 @@ fn public_code(error: &str) -> &str {
     match error {
         "stale_context" | "unsupported" | "not_found" | "ambiguous_name" | "unknown_role"
         | "queue_full" | "request_conflict" | "unknown_agent" | "unsupported_command"
-        | "model_unsupported" | "model_not_allowed" | "provider_mismatch" | "invalid_params" => error,
+        | "model_unsupported" | "model_not_allowed" | "provider_mismatch" | "invalid_params"
+        | "too_large" => error,
         _ => "permission_denied",
     }
 }
@@ -168,6 +169,12 @@ fn diff_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_too_large_result_is_named_and_unknown_failures_are_not() {
+        assert_eq!(public_code("too_large"), "too_large");
+        assert_eq!(public_code("cannot open /home/me/x"), "permission_denied");
+    }
+
     #[test]
     fn contract_codes_reach_the_agent_and_other_errors_stay_private() {
         for code in [

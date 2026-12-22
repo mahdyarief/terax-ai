@@ -297,6 +297,9 @@ fn public_run(id: &str, run: &Live) -> Value {
     if let Some(model) = &run.model {
         value["model"] = json!(model);
     }
+    if let Some(result) = &run.artifact {
+        value["artifact"] = json!(result.path);
+    }
     value
 }
 
@@ -415,7 +418,10 @@ fn dispatch_scoped(
                 .collect::<Vec<_>>())),
             "skill_read" => read_skill(&team, &args["id"], &run.skills),
             "task_report" => {
-                run.set_report(args["message"].as_str().ok_or("invalid_params")?);
+                let message = args["message"].as_str().ok_or("invalid_params")?;
+                let root = meta.root.as_deref().ok_or("no_context")?;
+                let file = args["artifact"].as_str().map(|f| result_file(root, f)).transpose()?;
+                run.set_report(message, file);
                 // A name can move to another tab after a report. The approval
                 // revision must not match a different worker's report.
                 *report_seq = report_seq.checked_add(1).ok_or("revision_overflow")?;
@@ -477,18 +483,7 @@ fn dispatch_scoped(
             let artifact = args["artifact"].as_str();
             let root = meta.root.as_deref().ok_or("no_context")?;
             if let Some(path) = artifact {
-                let base = dunce::canonicalize(root).map_err(|_| "not_found")?;
-                let relative = std::path::Path::new(path);
-                if !relative
-                    .components()
-                    .all(|x| matches!(x, std::path::Component::Normal(_)))
-                {
-                    return Err("permission_denied".into());
-                }
-                let target = dunce::canonicalize(base.join(relative)).map_err(|_| "not_found")?;
-                if !target.starts_with(&base) || !target.is_file() {
-                    return Err("permission_denied".into());
-                }
+                confine_to_root(root, path)?;
             }
             run.inbox
                 .send(
@@ -855,6 +850,12 @@ pub(super) mod tests {
         run.role = None;
         run.model = Some("gpt-5".into());
         assert_eq!(public_run("run", &run)["model"], "gpt-5");
+        assert!(public_run("run", &run).get("artifact").is_none());
+        let path = Some("out/a.md".to_owned());
+        run.set_report("done", Some(mailbox::ResultRef { root: "/private/root".into(), path }));
+        let shown = public_run("run", &run);
+        assert_eq!((&shown["artifact"], &shown["report"]), (&json!("out/a.md"), &json!("done")));
+        assert!(!shown.to_string().contains("/private/root"));
         for op in ["agent_assign", "task_create"] {
             let args = json!({"name":"tab","brief":"next","requestId":op});
             let request = follow_up(&run, &json!("run"), op, &args);

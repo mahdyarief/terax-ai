@@ -139,6 +139,11 @@ mod tests {
                 json!({"message": "ok"}),
             ),
             (
+                &["task", "report", "--message", "ok", "--artifact", "out/a b.md"],
+                "task_report",
+                json!({"message": "ok", "artifact": "out/a b.md"}),
+            ),
+            (
                 &["task", "complete", "--tab", "w", "--revision", "3"],
                 "task_complete",
                 json!({"name": "w", "revision": 3}),

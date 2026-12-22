@@ -95,8 +95,8 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["id", "requestId", "message", "artifact"]),
         ),
         "task_report" => (
-            "Record a progress report message.",
-            json!({ "message": text(2048) }),
+            "Record a progress report, optionally with a workspace-relative result file.",
+            json!({ "message": text(2048), "artifact": text(1024) }),
             json!(["message"]),
         ),
         "task_complete" => (
@@ -171,6 +171,7 @@ mod tests {
             "agent_spawn" => json!({
                 "role": text(128), "provider": provider(), "model": model()
             }),
+            "task_report" => json!({ "artifact": text(1024) }),
             _ => json!({}),
         }
     }

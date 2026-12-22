@@ -33,7 +33,8 @@ impl Workers {
             .filter(|(_, r)| r.space == space && !r.hidden)
             .map(|(id, r)| {
                 let mail = r.inbox.list(id).map_or(0, |m| m.len());
-                (id, &r.name, r.revision, r.task_revision, run_status(r), &r.report, mail)
+                let file = r.artifact.as_ref().and_then(|a| a.path.as_ref());
+                (id, &r.name, r.revision, r.task_revision, run_status(r), (&r.report, file), mail)
             })
             .collect();
         runs.sort();
@@ -238,8 +239,8 @@ mod tests {
 
         type Edit = fn(&mut Live);
         let edits: [Edit; 5] = [
-            |r| r.set_report("half"),
-            |r| r.set_report("done"),
+            |r| r.set_report("half", None),
+            |r| r.set_report("done", None),
             |r| r.complete = true,
             |r| r.name = "renamed".into(),
             |r| r.hidden = true,

@@ -90,6 +90,8 @@ struct Live {
     coordinator: Option<u32>,
     role: Option<String>,
     report: Option<String>,
+    /// The result file of the latest report, only ever passed on as a path.
+    artifact: Option<mailbox::ResultRef>,
     /// The brief of a manual agent until the person has handled it. Terax
     /// shows it and never types it into the terminal.
     paste: Option<String>,
@@ -108,8 +110,9 @@ struct Live {
 }
 impl Live {
     /// A report proves the worker has its task, so the paste is over.
-    fn set_report(&mut self, message: &str) {
+    fn set_report(&mut self, message: &str, artifact: Option<mailbox::ResultRef>) {
         self.report = Some(message.to_owned());
+        self.artifact = artifact;
         self.paste = None;
     }
     /// Follow the bound tab by id; a rename or move never rebinds the run.
@@ -178,8 +181,12 @@ fn confine_to_root(root: &str, artifact: &str) -> Result<(String, String), Strin
 
 /// A reported result authorizes opening only when its recorded root still
 /// canonicalizes to the worker's current root and the path matches exactly.
-fn artifact_authorized(messages: &[mailbox::Message], base: &str, artifact: &str) -> bool {
-    messages.iter().filter_map(|m| m.result.as_ref()).any(|r| {
+fn artifact_authorized<'a>(
+    mut results: impl Iterator<Item = &'a mailbox::ResultRef>,
+    base: &str,
+    artifact: &str,
+) -> bool {
+    results.any(|r| {
         dunce::canonicalize(&r.root).is_ok_and(|sent| sent.to_str() == Some(base))
             && r.path.as_deref() == Some(artifact)
     })
@@ -192,6 +199,18 @@ fn resolve_in_root(root: &str, artifact: &str) -> Result<String, String> {
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| "not_found".into())
+}
+
+/// The largest file a report may refer to; the editor reads no larger one.
+const MAX_RESULT_BYTES: u64 = 10 * 1024 * 1024;
+
+fn result_file(root: &str, artifact: &str) -> Result<mailbox::ResultRef, String> {
+    let target = resolve_in_root(root, artifact)?;
+    if std::fs::metadata(target).map_err(|_| "not_found")?.len() > MAX_RESULT_BYTES {
+        return Err("too_large".into());
+    }
+    let (root, path) = confine_to_root(root, artifact)?;
+    Ok(mailbox::ResultRef { root, path: Some(path) })
 }
 
 fn visible_leaf(
@@ -435,6 +454,9 @@ impl Workers {
                     .unwrap_or_default()});
             if let Some(model) = &run.model {
                 row["model"] = json!(model);
+            }
+            if let Some(result) = &run.artifact {
+                row["artifact"] = json!(result.path);
             }
             // The brief can hold team instructions; only who may assign reads it.
             if let Some(brief) = run.paste.as_ref().filter(|_| {
@@ -775,8 +797,11 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     let authorized = host
                         .live
                         .get(run_id)
-                        .and_then(|r| r.inbox.list(run_id).ok())
-                        .is_some_and(|m| artifact_authorized(&m, base, artifact));
+                        .and_then(|r| Some((r.inbox.list(run_id).ok()?, r.artifact.as_ref())))
+                        .is_some_and(|(messages, reported)| {
+                            let sent = messages.iter().filter_map(|m| m.result.as_ref());
+                            artifact_authorized(sent.chain(reported), base, artifact)
+                        });
                     if !authorized {
                         return Err("permission denied".into());
                     }
@@ -1025,6 +1050,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                                 provider: members[i].provider.clone(),
                                 model: members[i].model.clone(),
                                 report: None,
+                                artifact: None,
                                 paste: launches[i].manual.then(|| members[i].brief.clone()),
                                 coordinator,
                                 owner_session: session.clone(),
@@ -1247,6 +1273,7 @@ mod tests {
             coordinator: None,
             role: Some("worker".into()),
             report: None,
+            artifact: None,
             paste: None,
             task_revision: 0,
             complete: false,
@@ -1729,7 +1756,7 @@ mod tests {
         let viewer = row(&workers, Permissions::none());
         assert_eq!((&viewer["status"], viewer.get("brief")), (&json!("waiting_paste"), None));
 
-        workers.live.get_mut("r").unwrap().set_report("started");
+        workers.live.get_mut("r").unwrap().set_report("started", None);
         let shown = row(&workers, assign);
         assert_eq!((&shown["status"], shown.get("brief")), (&json!("reported"), None));
 
@@ -1871,7 +1898,47 @@ mod tests {
     }
 
     #[test]
+    fn a_reported_file_is_checked_and_shown_only_as_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("report.md"), "SECRET CONTENT").unwrap();
+        std::fs::write(dir.path().join("outside.md"), "no").unwrap();
+        let sized = |name: &str, len| {
+            std::fs::File::create(root.join(name)).unwrap().set_len(len).unwrap();
+        };
+        sized("max.bin", MAX_RESULT_BYTES);
+        sized("big.bin", MAX_RESULT_BYTES + 1);
+        let path = root.to_str().unwrap();
+        assert!(result_file(path, "max.bin").is_ok());
+        assert_eq!(result_file(path, "big.bin").unwrap_err(), "too_large");
+        for bad in ["../outside.md", "/etc/passwd", "sub", "missing.md"] {
+            assert!(result_file(path, bad).is_err(), "{bad} must fail");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../outside.md", root.join("link.md")).unwrap();
+            assert_eq!(result_file(path, "link.md").unwrap_err(), "permission_denied");
+        }
+
+        let mut workers = Workers::default();
+        let mut run = live("space");
+        run.set_report("done", Some(result_file(path, "report.md").unwrap()));
+        workers.live.insert("r".into(), run);
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let shown = workers.snapshot(&host_view(&scope))["runs"][0].clone();
+        assert_eq!(shown["artifact"], "report.md");
+        assert!(!shown.to_string().contains("SECRET") && !shown.to_string().contains(path));
+        // The file belongs to its report: the next report replaces both.
+        workers.live.get_mut("r").unwrap().set_report("more", None);
+        assert!(workers.snapshot(&host_view(&scope))["runs"][0].get("artifact").is_none());
+    }
+
+    #[test]
     fn artifact_authorized_only_for_current_root_and_exact_path() {
+        let artifact_authorized = |messages: &[mailbox::Message], base: &str, path: &str| {
+            super::artifact_authorized(messages.iter().filter_map(|m| m.result.as_ref()), base, path)
+        };
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         let other = dir.path().join("other");

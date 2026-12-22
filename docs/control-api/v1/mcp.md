@@ -96,8 +96,8 @@ on every call.
 | `agent_stop` | Coordinator | `name`, `requestId` | Requests confirmation to stop a worker. |
 | `task_send` | Coordinator | `id`, `requestId`, `message` | Leaves a message for one worker; `id` is its `runId` from `agent_list`. Nothing is typed into its terminal. |
 | `task_artifact` | Coordinator | `id`, `requestId`, `message`, `artifact` | Same, with an existing file named relative to the Space root. The file is not copied. |
-| `task_inbox` | Worker | none | Reads the messages for its own run: `requestId`, `message`, `artifact`. The newest 32 are kept. |
-| `task_report` | Worker | `message` | Records the worker's progress report. |
+| `task_inbox` | Worker | none | Reads the messages for its own run: `requestId`, `message`, `artifact`. The newest 32 are kept. Messages from before a person took the worker over are no longer delivered. |
+| `task_report` | Worker | `message`, optional `artifact` | Records the worker's progress report, with a result file named relative to the Space root. `agent_list` and `agent_status` give its path as `artifact`, never its content. The next report replaces both. |
 | `task_complete` | Coordinator | `name`, `revision` | Marks a worker complete only after a report and at the matching revision. |
 | `skill_list` | Coordinator, Worker | none | Coordinator: shared skill ids. Worker: its assigned skill ids (shared + role + worker + task skills). |
 | `skill_read` | Coordinator, Worker | `id` | Reads one skill from the same allowed set. |
@@ -212,7 +212,7 @@ terax agent stop --tab <name> --request-id <id>
 terax task send --id <run-id> --message "<text>" --request-id <id>
 terax task artifact --id <run-id> --message "<text>" --request-id <id> --artifact <file>
 terax task inbox
-terax task report --message "<text>"
+terax task report --message "<text>" [--artifact <file>]
 terax task complete --tab <name> --revision <n>
 terax skill list
 terax skill read --id <skill-id>

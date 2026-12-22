@@ -135,3 +135,25 @@ it("does not open an artifact the host did not resolve", async () => {
   await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   expect(onOpen).not.toHaveBeenCalled();
 });
+
+it("opens a reported result file and shows a refusal to someone who cannot send", async () => {
+  const onOpen = vi.fn();
+  const { view, send } = setup({
+    onOpen,
+    run: run({ canSend: false, report: "Done", artifact: "out/report.md" }),
+  });
+  const open = view.getByRole("button", {
+    name: "Open artifact out/report.md for implement",
+  });
+  send.mockRejectedValueOnce(new Error("not_found"));
+  fireEvent.click(open);
+  expect((await view.findByRole("alert")).textContent).toContain("not_found");
+  expect(onOpen).not.toHaveBeenCalled();
+  send.mockResolvedValueOnce({ runs: [], path: "/root/out/report.md" });
+  fireEvent.click(open);
+  await waitFor(() => expect(onOpen).toHaveBeenCalledWith("/root/out/report.md"));
+  expect(send.mock.lastCall?.[0]).toMatchObject({
+    kind: "resolveArtifact",
+    artifact: "out/report.md",
+  });
+});

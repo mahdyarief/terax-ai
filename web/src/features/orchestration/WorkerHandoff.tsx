@@ -107,8 +107,21 @@ export default function WorkerHandoff(props: Props) {
     }
   }
 
+  const openButton = (path: () => string) => (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={busy() || props.disabled || !props.onOpen}
+      aria-label={`Open artifact ${path()} for ${props.run.tabName}`}
+      onClick={() => void resolve(path())}
+    >
+      Open {path()}
+    </Button>
+  );
+
   return (
     <div class="flex flex-col gap-1">
+      <Show when={props.run.artifact}>{(path) => openButton(path)}</Show>
       <Show when={props.run.messages?.length}>
         <div
           role="group"
@@ -123,17 +136,7 @@ export default function WorkerHandoff(props: Props) {
                   {entry.text}
                 </p>
                 <Show when={entry.artifact}>
-                  {(path) => (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy() || props.disabled || !props.onOpen}
-                      aria-label={`Open artifact ${path()} for ${props.run.tabName}`}
-                      onClick={() => void resolve(path())}
-                    >
-                      Open {path()}
-                    </Button>
-                  )}
+                  {(path) => openButton(path)}
                 </Show>
               </div>
             )}
@@ -176,12 +179,12 @@ export default function WorkerHandoff(props: Props) {
           >
             Send
           </Button>
-          <Show when={error()}>
-            <p role="alert" class="select-text text-destructive">
-              {error()}
-            </p>
-          </Show>
         </form>
+      </Show>
+      <Show when={error()}>
+        <p role="alert" class="select-text text-destructive">
+          {error()}
+        </p>
       </Show>
     </div>
   );

@@ -58,7 +58,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("message", 2048, false),
             ("artifact", 1024, false),
         ],
-        "task_report" => &[("message", 2048, true)],
+        "task_report" => &[("message", 2048, true), ("artifact", 1024, false)],
         "task_complete" => &[("name", 64, false), ("revision", 0, false)],
         "skill_read" => &[("id", 128, false)],
         _ => unreachable!("AGENT_OPS covers every handled operation"),
@@ -72,7 +72,10 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
     let mut out = Map::new();
     for &(key, max, multiline) in fields {
         let Some(value) = obj.get(key) else {
-            if op == "agent_spawn" && matches!(key, "role" | "provider" | "model") {
+            if matches!(
+                (op, key),
+                ("agent_spawn", "role" | "provider" | "model") | ("task_report", "artifact")
+            ) {
                 continue;
             }
             return Err(invalid(format!("{key} is required")));
@@ -193,6 +196,7 @@ mod tests {
                 json!({"name": "a", "brief": "b", "requestId": "q"}),
             ),
             ("task_report", json!({"message": "ok\n\t"})),
+            ("task_report", json!({"message": "ok", "artifact": "out/a.md"})),
             ("task_complete", json!({"name": "a", "revision": 3})),
             ("skill_read", json!({"id": "s"})),
         ];
@@ -275,6 +279,10 @@ mod tests {
             ),
             ("agent_stop", json!({"name": "a"})),
             ("task_report", json!({"message": 1})),
+            ("task_report", json!({"message": "a", "artifact": null})),
+            ("task_report", json!({"message": "a", "artifact": "a\nb"})),
+            ("task_report", json!({"message": "a", "artifact": "a".repeat(1025)})),
+            ("task_report", json!({"artifact": "a.md"})),
             ("skill_read", json!({"id": "   "})),
             ("task_complete", json!({"name": "a"})),
             ("task_complete", json!({"name": "a", "revision": -1})),
