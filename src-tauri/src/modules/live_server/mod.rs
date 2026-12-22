@@ -632,18 +632,19 @@ mod tests {
     fn a_server_takes_the_first_free_port_from_the_base_port() {
         tauri::async_runtime::block_on(async {
             let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
-            // Below the range systems give out for port 0, so no other test can
-            // take the base while it is free. Hold it: the next one is used.
+            // Below the range systems give out for port 0. Nothing here closes a
+            // port and expects it back: a child that another test forks keeps a
+            // copy of the socket until exec, so the port stays taken for a moment.
             let start = 20_000 + (std::process::id() % 10_000) as u16;
             let held = bind_from(address, start).await.unwrap();
             let base = held.local_addr().unwrap().port();
-            let free = bind_from(address, base).await.unwrap();
-            let port = free.local_addr().unwrap().port();
+            if base != start {
+                let taken = tokio::net::TcpListener::bind((address, start)).await;
+                assert!(taken.is_err(), "{start} was free, but {base} was used");
+            }
+            let next = bind_from(address, base).await.unwrap();
+            let port = next.local_addr().unwrap().port();
             assert!(port > base && port < base + PORT_TRIES, "{base} -> {port}");
-            drop(free);
-            drop(held);
-            let first = bind_from(address, base).await.unwrap();
-            assert_eq!(first.local_addr().unwrap().port(), base);
         });
     }
 
