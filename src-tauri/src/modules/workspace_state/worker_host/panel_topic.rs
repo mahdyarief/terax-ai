@@ -1,7 +1,9 @@
 //! `workers:<spaceId>`: tells an open panel that its list has changed.
 //!
-//! The value is only `{ activationEpoch, revision }`. The revision comes from
-//! comparing what the panel would list, so no call site has to announce it.
+//! The value is only `{ activationEpoch, revision, waiting }`. The revision
+//! comes from comparing what the panel would list, so no call site has to
+//! announce it. `waiting` counts the open decisions of the Space; a closed
+//! panel asks how many of them are its own.
 use super::*;
 
 /// Orders publications; the workers lock is never held while publishing.
@@ -11,13 +13,14 @@ pub(super) struct Panel {
     epoch: u64,
     revision: u64,
     listed: String,
+    waiting: usize,
 }
 
 impl Panel {
     /// Nothing is published until there was something to list.
     fn value(&self) -> Option<Value> {
         (self.revision > 0)
-            .then(|| json!({"activationEpoch":self.epoch,"revision":self.revision}))
+            .then(|| json!({"activationEpoch":self.epoch,"revision":self.revision,"waiting":self.waiting}))
     }
 }
 
@@ -40,17 +43,31 @@ impl Workers {
     fn note(&mut self, space: &str, epoch: u64) -> Result<(), String> {
         let listed = self.listed(space)?;
         let empty = Workers::default().listed(space)?;
+        let waiting = self.waiting(space, None);
         let panel = self.panels.entry(space.to_owned()).or_insert(Panel {
             epoch,
             revision: 0,
             listed: empty,
+            waiting,
         });
         if panel.listed != listed {
             panel.listed = listed;
             panel.revision += 1;
         }
         panel.epoch = epoch;
+        panel.waiting = waiting;
         Ok(())
+    }
+
+    /// The expiry to sleep until, unless an earlier or equal one is planned.
+    fn plan_wake(&mut self) -> Option<u64> {
+        let watched = self.coordinators.iter().filter(|(id, _)| self.panels.contains_key(*id));
+        let next = watched.filter_map(|(_, c)| c.next_expiry()).min()?;
+        if self.wake.is_some_and(|planned| planned <= next) {
+            return None;
+        }
+        self.wake = Some(next);
+        self.wake
     }
 
     /// Bring every known Space up to date. A Space that is off or gone loses
@@ -121,9 +138,9 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
         if active || watcher {
             host.watching = active;
         }
-        Ok((updates, active, start))
+        Ok((updates, active, start, host.plan_wake()))
     });
-    let Ok((updates, active, start)) = synced else {
+    let Ok((updates, active, start, wake)) = synced else {
         return false;
     };
     let stream = app.state::<StateStream>();
@@ -135,7 +152,25 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
     if start {
         watch(app.clone());
     }
+    if let Some(at) = wake {
+        expire_at(app.clone(), at);
+    }
     active
+}
+
+/// Sleeps once until a waiting decision expires, so it is not counted for ever.
+fn expire_at(app: AppHandle, at: u64) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(at.saturating_sub(clock()))).await;
+        let _ = fs::blocking(move || {
+            if let Ok(mut host) = app.state::<Mutex<Workers>>().lock() {
+                host.wake = host.wake.filter(|planned| *planned != at);
+            }
+            sync(&app, None);
+            Ok(())
+        })
+        .await;
+    });
 }
 
 /// Worker exits, tab changes and the off switch happen without a worker
@@ -198,7 +233,7 @@ mod tests {
 
         host.live.insert("run".into(), live(&a));
         let first = sync(&mut host, &model, &a).unwrap();
-        assert_eq!(first, json!({"activationEpoch":1,"revision":1}));
+        assert_eq!(first, json!({"activationEpoch":1,"revision":1,"waiting":0}));
         assert_eq!(sync(&mut host, &model, &a), Some(first));
 
         type Edit = fn(&mut Live);
@@ -212,6 +247,43 @@ mod tests {
         for (edit, revision) in edits.into_iter().zip(2..) {
             edit(host.live.get_mut("run").unwrap());
             assert_eq!(sync(&mut host, &model, &a).unwrap()["revision"], revision);
+        }
+    }
+
+    #[test]
+    fn a_waiting_decision_is_counted_until_it_expires() {
+        use delegation::tests::{coordinator, propose_named, role_less_team, stop_for};
+        let mut model = Workspace::new();
+        let (a, b) = (space(&mut model, "A"), space(&mut model, "B"));
+        toggle(&mut model, &a, true);
+        toggle(&mut model, &b, true);
+        let mut host = Workers::default();
+        host.coordinators.insert(a.clone(), coordinator(1, true, 2));
+        assert_eq!(sync(&mut host, &model, &a).unwrap()["waiting"], 0);
+        assert_eq!(host.plan_wake(), None);
+
+        let now = clock();
+        let c = host.coordinators.get_mut(&a).unwrap();
+        propose_named(c, &role_less_team(), "one");
+        let value = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(value, json!({"activationEpoch":1,"revision":2,"waiting":1}));
+        assert_eq!(sync(&mut host, &model, &b), None);
+        let proposal = host.plan_wake().unwrap();
+        assert!(proposal >= now + delegation::PROPOSAL_TTL_MS);
+        assert_eq!(host.plan_wake(), None, "one sleeper per expiry");
+
+        // A stop request expires sooner, so it plans its own wake.
+        let run = Live { coordinator: Some(2), ..live(&a) };
+        let stop = stop_for("run", &run, now + 60_000);
+        host.live.insert("run".into(), run);
+        host.coordinators.get_mut(&a).unwrap().stops.insert("s".into(), stop);
+        assert_eq!(sync(&mut host, &model, &a).unwrap()["waiting"], 2);
+        assert_eq!(host.plan_wake(), Some(now + 60_000));
+
+        for (at, waiting, revision) in [(now + 60_000, 1, 4), (proposal, 0, 5)] {
+            host.coordinators.get_mut(&a).unwrap().expire(at);
+            let value = sync(&mut host, &model, &a).unwrap();
+            assert_eq!((&value["waiting"], &value["revision"]), (&json!(waiting), &json!(revision)));
         }
     }
 

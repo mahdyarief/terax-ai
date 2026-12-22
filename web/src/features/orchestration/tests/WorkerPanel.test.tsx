@@ -1206,3 +1206,40 @@ it("says once that the view permission is missing", async () => {
   await settle();
   expect(kinds(send)).toEqual(["list"]);
 });
+
+it("names the coordinator tab and returns a worker only when the host offers it", async () => {
+  const taken = {
+    ...stoppable,
+    status: "manual",
+    canStop: false,
+    canTakeover: false,
+    revision: 4,
+  };
+  const { view, send } = setup({
+    initial: {
+      runs: [
+        { ...taken, canReturn: true },
+        { ...taken, runId: "other", tabName: "other" },
+      ],
+      coordinator: 1,
+      coordinatorName: "lead",
+    },
+  });
+  await view.findByText("Coordinator · lead");
+  const buttons = view.getAllByRole("button", { name: /Return to coordinator/ });
+  expect(buttons).toHaveLength(1);
+  send.mockResolvedValueOnce({
+    runs: [{ ...taken, status: "running", canTakeover: true, revision: 5 }],
+  });
+  fireEvent.click(buttons[0]);
+  await view.findByRole("button", { name: "Take over" });
+  expect(send).toHaveBeenLastCalledWith({
+    spaceId: "A",
+    activationEpoch: 1,
+    bootId: boot,
+    kind: "returnRun",
+    runId: stoppable.runId,
+    revision: 4,
+  });
+  expect(view.queryByRole("button", { name: /Return to coordinator/ })).toBeNull();
+});

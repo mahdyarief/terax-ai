@@ -1403,6 +1403,34 @@ impl Registry {
         })
     }
 
+    pub fn human_controlled(&self, run_id: &str) -> bool {
+        self.runs.get(run_id).is_some_and(|run| run.control == Control::Human)
+    }
+
+    /// Ends an explicit takeover. The new revision keeps every request made
+    /// before or during the takeover stale.
+    pub fn give_back(
+        &mut self,
+        view: &HostView<'_>,
+        run_id: &str,
+        expected_revision: u64,
+    ) -> Result<u64, RegistryError> {
+        let key = self.sync_scope(view)?;
+        if !view.permissions.allows(Permission::Takeover) {
+            return Err(RegistryError::MissingPermission);
+        }
+        let run = self.runs.get_mut(run_id).ok_or(RegistryError::WorkerNotFound)?;
+        if run.scope != key {
+            return Err(RegistryError::CrossScope);
+        }
+        if run.worker_revision != expected_revision || run.control != Control::Human {
+            return Err(RegistryError::StaleContext);
+        }
+        run.worker_revision = run.worker_revision.checked_add(1).ok_or(RegistryError::Capacity)?;
+        run.control = Control::Agent;
+        Ok(run.worker_revision)
+    }
+
     /// Requests a one-time approval for a follow-up assignment to an existing
     /// agent-controlled run. Only host-computed fingerprints and ids are kept.
     #[cfg(test)]

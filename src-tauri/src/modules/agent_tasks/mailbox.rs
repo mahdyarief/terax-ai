@@ -31,6 +31,9 @@ pub(crate) struct Message {
     pub request_id: String,
     pub text: String,
     pub result: Option<ResultRef>,
+    /// Cancelled by a takeover: kept for the panel and for retries, no longer
+    /// delivered to the worker.
+    pub withdrawn: bool,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +70,7 @@ impl Mailbox {
             request_id: request_id.to_owned(),
             text: text.to_owned(),
             result,
+            withdrawn: false,
         };
         let inbox = self.inboxes.entry(recipient.to_owned()).or_default();
         if let Some(existing) = inbox
@@ -84,6 +88,12 @@ impl Mailbox {
         }
         inbox.push(message.clone());
         Ok(message)
+    }
+
+    pub(crate) fn withdraw_all(&mut self) {
+        for message in self.inboxes.values_mut().flatten() {
+            message.withdrawn = true;
+        }
     }
 
     pub(crate) fn list(&self, recipient: &str) -> Result<Vec<Message>, RegistryError> {

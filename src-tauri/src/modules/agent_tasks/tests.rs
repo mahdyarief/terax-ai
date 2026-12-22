@@ -340,6 +340,16 @@ fn stale_revision_takeover_and_reused_tab_name() {
         registry.takeover(&read_only, &run_id, 2),
         Err(RegistryError::MissingPermission)
     );
+    assert_eq!(
+        registry.give_back(&read_only, &run_id, 2),
+        Err(RegistryError::MissingPermission)
+    );
+    assert_eq!(registry.give_back(&view_a, &run_id, 1), Err(RegistryError::StaleContext));
+    assert_eq!(registry.give_back(&view_a, &run_id, 2), Ok(3));
+    assert!(!registry.human_controlled(&run_id));
+    // Only a takeover can be given back, and only once.
+    assert_eq!(registry.give_back(&view_a, &run_id, 3), Err(RegistryError::StaleContext));
+    assert_eq!(registry.takeover(&view_a, &run_id, 3).unwrap().worker_revision, 4);
 
     registry
         .record_exit(&view_a, &run_id, "pty-pane-1")
@@ -373,7 +383,7 @@ fn stale_revision_takeover_and_reused_tab_name() {
         Err(RegistryError::MemberNotStarting)
     );
     assert_eq!(
-        registry.request_followup(&view_a, &run_id, 2, "f-dead", "fp-dead", NOW + 100),
+        registry.request_followup(&view_a, &run_id, 4, "f-dead", "fp-dead", NOW + 100),
         Err(RegistryError::HumanControl)
     );
 }

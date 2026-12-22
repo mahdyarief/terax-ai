@@ -111,6 +111,7 @@ import type {
   UsagePanelProps,
   UsageSnapshot,
 } from "@/features/agents/usage/UsagePanel";
+import WorkersButton from "@/features/orchestration/WorkersButton";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
@@ -481,13 +482,20 @@ export function App(props: {
     },
   );
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
-  if (native) {
+  if (workspaceAvailable) {
+    const pageRequests = remote ? useTopic("control-requests") : undefined;
     installControlBridge({
+      requests: pageRequests && (() => pageRequests.value),
       toolView:()=>({space:meta()?.id??"",tabs:space()?.tabs??[],active:space()?.activeTabId??undefined,secondary:secondaryTabId(),ratio:splitRatio(),split:setSecondaryTabId,resize:setSplitRatio,focus:async(tabId)=>commands.workspaceCommand({kind:"focusTab",tabId})}),
       secondary: !!props.spaceWindowId,
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,
-      editor: (spaceId, path) => workspace()?.openEditors?.find(
+      // A page has no list of editors in other spaces, only its own tabs.
+      editor: (spaceId, path) => remote
+        ? meta()?.id===spaceId
+          ? space()?.tabs.find((tab) => tab.kind==="editor" && tab.path===path)?.id
+          : undefined
+        : workspace()?.openEditors?.find(
         (entry) => entry.spaceId===spaceId && entry.tab.kind==="editor" && entry.tab.path===path
       )?.tab.id,
       beside: (spaceId,origin,tabId)=>{
@@ -1874,11 +1882,16 @@ export function App(props: {
           workerControls={
             <Show when={workerSpace()}>
               {(context) => (
-                <button type="button"
-                  class="h-6 border border-koma-border px-2 text-xs text-koma-fg hover:bg-koma-hover"
-                  aria-expanded={workerPanelSpace() === context().key ? "true" : "false"}
-                  onClick={() => setWorkerPanelSpace((id) => id === context().key ? undefined : context().key)}
-                >Workers</button>
+                <WorkersButton
+                  {...context()}
+                  open={workerPanelSpace() === context().key}
+                  toggle={() => setWorkerPanelSpace((id) => id === context().key ? undefined : context().key)}
+                  send={({ spaceId, bootId, activationEpoch, ...action }) =>
+                    invoke("orchestration_workers", {
+                      request: { spaceId, bootId, activationEpoch, action },
+                    })
+                  }
+                />
               )}
             </Show>
           }

@@ -40,6 +40,11 @@ pub(crate) enum Action {
         run_id: String,
         revision: u64,
     },
+    /// Ends a takeover: the coordinator that owned the run directs it again.
+    ReturnRun {
+        run_id: String,
+        revision: u64,
+    },
     StopRun {
         run_id: String,
         revision: u64,
@@ -63,6 +68,8 @@ pub(crate) enum Action {
         artifact: String,
     },
     List,
+    /// How many decisions wait for this caller, for a closed panel.
+    Waiting,
     DecideStop {
         id: String,
         allow: bool,

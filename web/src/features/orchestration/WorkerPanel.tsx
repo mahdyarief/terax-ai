@@ -39,6 +39,7 @@ type Request =
     }
   | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
+  | { kind: "returnRun"; runId: string; revision: number }
   | { kind: "stopRun"; runId: string; revision: number }
   | { kind: "dismissBrief"; runId: string; revision: number }
   | {
@@ -74,6 +75,7 @@ export type Run = {
   brief?: string;
   revision: number;
   canTakeover: boolean;
+  canReturn?: boolean;
   tabId?: number;
   report?: string;
   provider?: string;
@@ -100,6 +102,7 @@ export type WorkerResult = {
   skills?: string[];
   mcp?: boolean;
   coordinator?: number;
+  coordinatorName?: string;
   stops?: StopRequest[];
   proposals?: { id: string; member: Member }[];
   members?: Member[];
@@ -491,6 +494,9 @@ function Session(props: Props) {
             Close
           </Button>
         </header>
+        <Show when={catalog()?.coordinatorName}>
+          {(name) => <p class="truncate">Coordinator · {name()}</p>}
+        </Show>
         <Show
           when={
             props.worktreeRoot && props.onOpenWorktree && props.worktreeRoot
@@ -975,6 +981,23 @@ function Session(props: Props) {
                     }
                   >
                     Take over
+                  </Button>
+                </Show>
+                <Show when={run().canReturn}>
+                  <Button
+                    size="sm"
+                    disabled={busy()}
+                    variant="outline"
+                    aria-label={`Return to coordinator: ${run().tabName}`}
+                    onClick={() =>
+                      void act({
+                        kind: "returnRun",
+                        runId: run().runId,
+                        revision: run().revision,
+                      })
+                    }
+                  >
+                    Return to coordinator
                   </Button>
                 </Show>
                 <Show when={run().canStop}>

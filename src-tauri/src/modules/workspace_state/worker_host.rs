@@ -137,6 +137,8 @@ pub(crate) struct Workers {
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
     panels: HashMap<String, panel_topic::Panel>,
+    /// When the panel topic wakes up to drop an expired decision.
+    wake: Option<u64>,
     watching: bool,
 }
 
@@ -344,6 +346,74 @@ impl Workers {
             true
         });
         self.tickets.retain(|_, v| v.deadline >= view.now_ms);
+        if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
+            c.refresh(app, model, view);
+        }
+    }
+
+    /// Decisions that wait in one Space: all of them, or only what the given
+    /// session may decide.
+    fn waiting(&self, space: &str, viewer: Option<(&str, Permissions)>) -> usize {
+        let Some(c) = self.coordinators.get(space).filter(|c| c.live) else {
+            return 0;
+        };
+        let may = |p| viewer.is_none_or(|(_, permissions)| permissions.allows(p));
+        let mut count = 0;
+        if may(Permission::Assign) && may(Permission::Approve) {
+            count += c.open_proposals();
+        }
+        if may(Permission::Stop) {
+            let decidable = |stop: &&delegation::Stop| {
+                self.live.get(&stop.run).is_some_and(|r| {
+                    stop.matches(r, viewer.map_or(&r.owner_session, |(session, _)| session), c.pty)
+                })
+            };
+            count += c.stops.values().filter(decidable).count();
+        }
+        count
+    }
+
+    /// Only an explicit takeover can be returned, and only to the coordinator
+    /// that owned the run, still bound under the same activation.
+    fn returnable(&self, run_id: &str, run: &Live, epoch: u64) -> bool {
+        run.manual
+            && !run.hidden
+            && run.epoch == epoch
+            && self.registry.human_controlled(run_id)
+            && self
+                .coordinators
+                .get(&run.space)
+                .is_some_and(|c| c.live && run.coordinator == Some(c.pty))
+    }
+
+    fn take_over(&mut self, view: &HostView, run_id: &str, revision: u64) -> Result<(), String> {
+        let run = self
+            .live
+            .get_mut(run_id)
+            .filter(|r| r.space == view.scope.space_id && !r.manual && r.revision == revision)
+            .ok_or("stale_context")?;
+        let changed = self.registry.takeover(view, run_id, revision).map_err(failure)?;
+        run.manual = true;
+        run.revision = changed.worker_revision;
+        run.inbox.withdraw_all();
+        Ok(())
+    }
+
+    fn return_run(&mut self, view: &HostView, run_id: &str, revision: u64) -> Result<(), String> {
+        self.live
+            .get(run_id)
+            .filter(|r| r.space == view.scope.space_id && r.revision == revision)
+            .filter(|r| self.returnable(run_id, r, view.activation_epoch))
+            .ok_or("stale_context")?;
+        // A completion the coordinator prepared before the takeover is stale too.
+        let seq = self.report_seq.checked_add(1).ok_or("revision_overflow")?;
+        let revision = self.registry.give_back(view, run_id, revision).map_err(failure)?;
+        self.report_seq = seq;
+        let run = self.live.get_mut(run_id).ok_or("stale_context")?;
+        run.manual = false;
+        run.revision = revision;
+        run.task_revision = seq;
+        Ok(())
     }
 
     fn snapshot(&self, view: &HostView) -> Value {
@@ -356,6 +426,8 @@ impl Workers {
                 "provider":run.provider,"report":run.report,"complete":run.complete,
                 "role":run.role,"status":run_status(run),
                 "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover),
+                "canReturn":view.permissions.allows(Permission::Takeover)
+                    && self.returnable(id, run, view.activation_epoch),
                 "canStop":!run.manual && view.permissions.allows(Permission::Stop),
                 "canSend":!run.manual && !run.complete && view.permissions.allows(Permission::Assign),
                 "messages":run.inbox.list(id).map(|m| m.into_iter().map(|e| json!({"sender":e.sender,
@@ -465,6 +537,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
             if !matches!(
                 &req.action,
                 Action::List
+                    | Action::Waiting
                     | Action::Takeover { .. }
                     | Action::StopRun { .. }
                     | Action::Cancel { .. }
@@ -542,8 +615,15 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         .map(|m| delegation::with_command(m, &settings))
                         .collect::<Vec<_>>());
                 }
+                Action::Waiting => {
+                    let viewer = Some((session.as_str(), permissions));
+                    response = json!({"waiting":host.waiting(&req.space_id, viewer)});
+                }
                 Action::List => {
                     response["canManage"] = json!(manage);
+                    if let Some(c) = host.coordinators.get(&req.space_id).filter(|c| c.live) {
+                        response["coordinatorName"] = json!(c.name);
+                    }
                     if permissions.allows(Permission::Stop) {
                         let team = super::team_store::load(&team_path)?;
                         if let Some(c) = host
@@ -703,21 +783,11 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     response["path"] = json!(resolve_in_root(base, artifact)?);
                 }
                 Action::Takeover { run_id, revision } => {
-                    let live = host
-                        .live
-                        .get_mut(run_id)
-                        .filter(|r| r.space == req.space_id && !r.manual)
-                        .ok_or("stale_context")?;
-                    if live.revision != *revision {
-                        return Err("stale_context".into());
-                    }
-                    let changed = host
-                        .registry
-                        .takeover(&view, run_id, *revision)
-                        .map_err(failure)?;
-                    let run = host.live.get_mut(run_id).ok_or("stale_context")?;
-                    run.manual = true;
-                    run.revision = changed.worker_revision;
+                    host.take_over(&view, run_id, *revision)?;
+                    response = host.snapshot(&view);
+                }
+                Action::ReturnRun { run_id, revision } => {
+                    host.return_run(&view, run_id, *revision)?;
                     response = host.snapshot(&view);
                 }
                 Action::Reserve {
@@ -1676,7 +1746,91 @@ mod tests {
         let mut workers = Workers::default();
         workers.live.insert("r".into(), live("space"));
         assert!(workers.live.remove("r").is_some());
-        assert!(workers.live.get("r").is_none());
+        assert!(!workers.live.contains_key("r"));
+    }
+
+    fn view_with(scope: &SpaceScope, permissions: Permissions) -> HostView<'_> {
+        HostView { permissions, ..host_view(scope) }
+    }
+
+    #[test]
+    fn returning_a_taken_over_run_revives_nothing_older() {
+        let (mut workers, model, scope, [a, b]) = two_live_workers();
+        let space = scope.space_id.clone();
+        for run in workers.live.values_mut() {
+            run.coordinator = Some(2);
+            run.revision = 1;
+        }
+        let bind = |live, pty| delegation::tests::coordinator(5, live, pty);
+        workers.coordinators.insert(space.clone(), bind(true, 2));
+        let all = view_with(&scope, Permissions::none().allow(Permission::Takeover));
+        let offered = |w: &Workers, id: &str| {
+            let runs = w.snapshot(&all)["runs"].clone();
+            let row = runs.as_array().unwrap().iter().find(|r| r["runId"] == id).unwrap().clone();
+            row["canReturn"].as_bool().unwrap()
+        };
+        assert!(!offered(&workers, &a), "nothing to return before a takeover");
+        send(&mut workers, &a, "early", "sent before the takeover");
+        workers.live.get_mut(&a).unwrap().task_revision = 7;
+        workers.report_seq = 7;
+        workers.take_over(&all, &a, 1).unwrap();
+        assert!(offered(&workers, &a) && !offered(&workers, &b));
+        let viewer = workers.snapshot(&view_with(&scope, Permissions::none()));
+        assert!(viewer["runs"].as_array().unwrap().iter().all(|r| r["canReturn"] == false));
+
+        // Wrong revision, missing permission, other activation, other coordinator.
+        assert!(workers.return_run(&all, &a, 1).is_err());
+        assert!(workers.return_run(&host_view(&scope), &a, 2).is_err());
+        assert!(workers.return_run(&HostView { activation_epoch: 7, ..all }, &a, 2).is_err());
+        for gone in [None, Some(bind(false, 2)), Some(bind(true, 9))] {
+            workers.coordinators.remove(&space);
+            workers.coordinators.extend(gone.map(|c| (space.clone(), c)));
+            assert!(!offered(&workers, &a));
+            assert!(workers.return_run(&all, &a, 2).is_err());
+        }
+
+        workers.coordinators.insert(space.clone(), bind(true, 2));
+        workers.return_run(&all, &a, 2).unwrap();
+        assert!(!offered(&workers, &a));
+        let run = &workers.live[&a];
+        assert_eq!((run.revision, run.manual, run.task_revision), (3, false, 8));
+        assert!(stoppable(run, &space, 5, 3));
+        assert!(!stoppable(run, &space, 5, 1) && !stoppable(run, &space, 5, 2));
+        assert!(run.inbox.list(&a).unwrap().iter().all(|m| m.withdrawn));
+        send(&mut workers, &a, "new", "sent after the return");
+        assert!(!workers.live[&a].inbox.list(&a).unwrap()[1].withdrawn);
+        assert!(workers.return_run(&all, &a, 3).is_err());
+
+        // A run that became manual on its own was never taken over.
+        workers.live.get_mut(&b).unwrap().follow_tab(&model, 6);
+        assert!(workers.live[&b].manual && !offered(&workers, &b));
+    }
+
+    #[test]
+    fn waiting_counts_only_what_the_caller_may_decide() {
+        use delegation::tests::{coordinator, propose_named, role_less_team, stop_for};
+        let mut workers = Workers::default();
+        let run = Live { coordinator: Some(2), ..live("space") };
+        let mut c = coordinator(5, true, 2);
+        for name in ["a", "b"] {
+            propose_named(&mut c, &role_less_team(), name);
+        }
+        c.stops.insert("s".into(), stop_for("run", &run, clock() + 60_000));
+        c.stops.insert("gone".into(), stop_for("exited", &run, clock() + 60_000));
+        workers.live.insert("run".into(), run);
+        workers.coordinators.insert("space".into(), c);
+        let none = Permissions::none();
+        let decide = none.allow(Permission::Assign).allow(Permission::Approve);
+        let count = |w: &Workers, session, p| w.waiting("space", Some((session, p)));
+        assert_eq!(workers.waiting("space", None), 3);
+        assert_eq!(workers.waiting("other", None), 0);
+        assert_eq!(count(&workers, "sess", decide.allow(Permission::Stop)), 3);
+        assert_eq!(count(&workers, "sess", decide), 2);
+        assert_eq!(count(&workers, "sess", none.allow(Permission::Assign)), 0);
+        assert_eq!(count(&workers, "sess", none.allow(Permission::Stop)), 1);
+        assert_eq!(count(&workers, "elsewhere", none.allow(Permission::Stop)), 0);
+        workers.coordinators.get_mut("space").unwrap().live = false;
+        assert_eq!(workers.waiting("space", None), 0);
     }
 
     #[test]
@@ -1712,6 +1866,7 @@ mod tests {
                 root: root.into(),
                 path: path.map(str::to_owned),
             }),
+            withdrawn: false,
         }
     }
 

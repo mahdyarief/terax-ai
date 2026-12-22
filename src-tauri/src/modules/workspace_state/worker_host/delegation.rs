@@ -42,6 +42,10 @@ pub(super) struct Coordinator {
     tab: u32,
     epoch: u32,
     proposals: HashMap<String, Proposal>,
+    /// The bound terminal still runs, visible, in its Space and activation.
+    pub(super) live: bool,
+    /// The coordinator's tab name; only shown while `live`.
+    pub(super) name: String,
 }
 impl Coordinator {
     /// Orchestration is still the activation this binding was made under. Saving
@@ -59,16 +63,39 @@ impl Coordinator {
         meta: &SpaceMeta,
         team: &Team,
     ) -> bool {
-        self.settings_current(meta, team)
-            && terminal_leaf(model, self.tab, self.pane)
-                .is_some_and(|(t, m)| !t.private && m.id == meta.id && m.env.is_local())
+        self.settings_current(meta, team) && self.attached(app, model, meta)
+    }
+    fn attached(&self, app: &AppHandle, model: &Workspace, meta: &SpaceMeta) -> bool {
+        terminal_leaf(model, self.tab, self.pane)
+            .is_some_and(|(t, m)| !t.private && m.id == meta.id && m.env.is_local())
             && app
                 .state::<PtyState>()
                 .pane_target(self.pane, Some(self.pty))
                 .is_some_and(|t| t.owner.as_ref() == meta.terminal_window())
     }
-    /// What the panel lists from this binding. No clock: an expired proposal
-    /// stays until the next write, and its claim is refused.
+    /// Follow the bound tab and drop what has expired.
+    pub(super) fn refresh(&mut self, app: &AppHandle, model: &Workspace, view: &HostView) {
+        let space = model.spaces().iter().find(|s| s.meta.id == view.scope.space_id);
+        self.live = u64::from(self.epoch) == view.activation_epoch
+            && space.is_some_and(|s| self.attached(app, model, &s.meta));
+        if let Some(tab) = space.and_then(|s| s.tabs.iter().find(|t| t.id == self.tab)) {
+            self.name.clone_from(&tab.title);
+        }
+        self.expire(view.now_ms);
+    }
+    pub(super) fn expire(&mut self, now: u64) {
+        self.proposals.retain(|_, p| p.until > now);
+        self.stops.retain(|_, s| s.until > now);
+    }
+    /// When the next waiting decision expires.
+    pub(super) fn next_expiry(&self) -> Option<u64> {
+        let open = self.proposals.values().filter(|p| p.member.is_some()).map(|p| p.until);
+        open.chain(self.stops.values().map(|s| s.until)).min()
+    }
+    pub(super) fn open_proposals(&self) -> usize {
+        self.proposals.values().filter(|p| p.member.is_some()).count()
+    }
+    /// What the panel lists from this binding.
     pub(super) fn listed(&self) -> impl serde::Serialize + '_ {
         let mut proposals: Vec<_> = self
             .proposals
@@ -79,7 +106,8 @@ impl Coordinator {
         proposals.sort();
         let mut stops: Vec<_> = self.stops.keys().collect();
         stops.sort();
-        (self.pane, self.pty, proposals, stops)
+        let name = self.live.then_some(&self.name);
+        (self.pane, self.pty, name, proposals, stops)
     }
     pub(super) fn cancel_proposals(&mut self) {
         self.proposals.clear();
@@ -224,6 +252,8 @@ pub(super) fn bind(
         epoch: meta.orchestration.unwrap_or_default().activation_epoch,
         proposals: HashMap::new(),
         stops: HashMap::new(),
+        live: true,
+        name: String::new(),
     })
 }
 
@@ -367,7 +397,7 @@ fn dispatch_scoped(
                 let messages = run.inbox.list(run_id).map_err(|e| e.code())?;
                 let mut page = Vec::new();
                 let mut size = 0;
-                for m in messages.into_iter().rev() {
+                for m in messages.into_iter().rev().filter(|m| !m.withdrawn) {
                     let value = json!({"requestId":m.request_id,"message":m.text,"artifact":m.result.and_then(|r|r.path)});
                     size += value.to_string().len();
                     if size > 24000 {
@@ -528,19 +558,12 @@ fn dispatch_scoped(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::super::worker_roles::{Role, Skill};
     use super::*;
     #[test]
     fn retries_never_recreate_claimed_drafts() {
-        let mut c = Coordinator {
-            pane: 1,
-            pty: 2,
-            tab: 3,
-            epoch: 4,
-            proposals: HashMap::new(),
-            stops: HashMap::new(),
-        };
+        let mut c = coordinator(4, true, 2);
         let team = Team {
             roles: vec![Role {
                 id: "review".into(),
@@ -607,16 +630,21 @@ mod tests {
         .unwrap()
     }
 
-    fn bound(model: &Workspace) -> Coordinator {
-        let pref = model.spaces()[0].meta.orchestration.unwrap();
+    pub(in super::super) fn coordinator(epoch: u32, live: bool, pty: u32) -> Coordinator {
         Coordinator {
             pane: 1,
-            pty: 2,
+            pty,
             tab: 3,
-            epoch: pref.activation_epoch,
+            epoch,
             proposals: HashMap::new(),
             stops: HashMap::new(),
+            live,
+            name: "lead".into(),
         }
+    }
+
+    fn bound(model: &Workspace) -> Coordinator {
+        coordinator(model.spaces()[0].meta.orchestration.unwrap().activation_epoch, true, 2)
     }
 
     fn toggle(model: &mut Workspace, enabled: bool) {
@@ -729,11 +757,15 @@ mod tests {
         );
     }
 
-    fn role_less_team() -> Team {
+    pub(in super::super) fn role_less_team() -> Team {
         Team { mcp: true, ..Default::default() }
     }
 
-    fn propose_named(c: &mut Coordinator, team: &Team, name: &str) -> String {
+    pub(in super::super) fn stop_for(run: &str, r: &Live, until: u64) -> Stop {
+        Stop { run: run.into(), name: r.name.clone(), revision: r.revision, until }
+    }
+
+    pub(in super::super) fn propose_named(c: &mut Coordinator, team: &Team, name: &str) -> String {
         let args = json!({"name":name,"provider":"claude","brief":"test","requestId":name});
         c.propose(&args, team, &Settings::default()).unwrap()["proposalId"].as_str().unwrap().into()
     }
