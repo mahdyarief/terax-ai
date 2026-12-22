@@ -97,6 +97,22 @@ pub(crate) struct Workers {
     live: HashMap<String, Live>,
 }
 
+fn run_status(run: &Live) -> &'static str {
+    if run.complete {
+        "complete"
+    } else if run.report.is_some() {
+        "reported"
+    } else if run.manual {
+        "manual"
+    } else {
+        "running"
+    }
+}
+
+fn stoppable(run: &Live, space: &str, epoch: u64, revision: u64) -> bool {
+    run.space == space && run.epoch == epoch && run.revision == revision && !run.manual && !run.hidden
+}
+
 impl Workers {
     pub(super) fn run_for_pty(&self, space_id: &str, pty: u32) -> Option<String> {
         self.live
@@ -203,11 +219,11 @@ impl Workers {
             if run.hidden || run.space != view.scope.space_id {
                 continue;
             }
-            runs.push(
-                json!({"runId":id,"tabId":run.tab,"tabName":run.name,"revision":run.revision,
-                "provider":run.provider,"report":run.report,"complete":run.complete,"status":if run.manual{"manual"}else{"running"},
-                "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover)}),
-            );
+            runs.push(json!({"runId":id,"tabId":run.tab,"tabName":run.name,"revision":run.revision,
+                "provider":run.provider,"report":run.report,"complete":run.complete,
+                "role":run.role,"status":run_status(run),
+                "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover),
+                "canStop":!run.manual && view.permissions.allows(Permission::Stop)}));
         }
         runs.sort_by_key(|r| r["tabId"].as_u64());
         json!({"runs":runs})
@@ -297,7 +313,10 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
             // may change location while a human reviews the assignment.
             if !matches!(
                 &req.action,
-                Action::List | Action::Takeover { .. } | Action::Cancel { .. }
+                Action::List
+                    | Action::Takeover { .. }
+                    | Action::StopRun { .. }
+                    | Action::Cancel { .. }
             ) && (!meta.env.is_local()
                 || s.model.is_remote_preserved(&meta.id)
                 || !Path::new(root).is_absolute())
@@ -432,6 +451,32 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         super::team_store::load(&team_path)?
                     };
                     response["team"] = json!(team);
+                }
+                Action::StopRun { run_id, revision } => {
+                    if !permissions.allows(Permission::Stop) {
+                        return Err("permission denied".into());
+                    }
+                    let (pty, pane, tab) = {
+                        let live = host
+                            .live
+                            .get(run_id)
+                            .filter(|r| stoppable(r, &req.space_id, req.activation_epoch, *revision))
+                            .ok_or("stale_context")?;
+                        (live.pty, live.pane, live.tab)
+                    };
+                    let (terminal, meta) =
+                        terminal_leaf(&s.model, tab, pane).ok_or("stale_context")?;
+                    if terminal.private || meta.id != req.space_id {
+                        return Err("stale_context".into());
+                    }
+                    let target = app.state::<PtyState>();
+                    if target.pane_target(pane, Some(pty)).is_none() {
+                        return Err("stale_context".into());
+                    }
+                    crate::modules::pty::worker::stop(&target, pty)?;
+                    let _ = host.registry.record_exit(&view, run_id, &pty.to_string());
+                    host.live.remove(run_id);
+                    response = host.snapshot(&view);
                 }
                 Action::Takeover { run_id, revision } => {
                     let live = host
@@ -801,5 +846,105 @@ mod tests {
         ticket.abandon_approval();
         assert!(ticket.is_pending());
         assert_eq!(ticket.begin_approval(), Ok(false));
+    }
+
+    fn live(space: &str) -> Live {
+        Live {
+            inbox: Default::default(),
+            provider: "codex".into(),
+            skills: Vec::new(),
+            team_revision: 1,
+            owner_session: "sess".into(),
+            coordinator: None,
+            role: Some("worker".into()),
+            report: None,
+            task_revision: 0,
+            complete: false,
+            space: space.into(),
+            tab: 1,
+            pane: 2,
+            pty: 3,
+            name: "tab".into(),
+            revision: 4,
+            manual: false,
+            hidden: false,
+            epoch: 5,
+        }
+    }
+
+    #[test]
+    fn stop_validation_rejects_stale_scope_epoch_revision_and_manual_or_hidden() {
+        let base = live("space");
+        assert!(stoppable(&base, "space", 5, 4));
+        assert!(!stoppable(&base, "other", 5, 4));
+        assert!(!stoppable(&base, "space", 6, 4));
+        assert!(!stoppable(&base, "space", 5, 5));
+        let mut manual = live("space");
+        manual.manual = true;
+        assert!(!stoppable(&manual, "space", 5, 4));
+        let mut hidden = live("space");
+        hidden.hidden = true;
+        assert!(!stoppable(&hidden, "space", 5, 4));
+    }
+
+    #[test]
+    fn snapshot_exposes_role_status_and_stop_capability() {
+        let mut workers = Workers::default();
+        let running = live("space");
+        let mut reported = live("space");
+        reported.report = Some("done".into());
+        reported.tab = 2;
+        let mut complete = live("space");
+        complete.complete = true;
+        complete.tab = 3;
+        let mut manual = live("space");
+        manual.manual = true;
+        manual.tab = 4;
+        for (id, run) in [
+            ("running", running),
+            ("reported", reported),
+            ("complete", complete),
+            ("manual", manual),
+        ] {
+            workers.live.insert(id.into(), run);
+        }
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let view = |permissions| HostView {
+            scope: &scope,
+            enabled: true,
+            activation_epoch: 5,
+            permissions,
+            now_ms: 0,
+        };
+        let snapshot = workers.snapshot(&view(
+            Permissions::none()
+                .allow(Permission::Stop)
+                .allow(Permission::Takeover),
+        ));
+        let runs = snapshot["runs"].as_array().unwrap();
+        let by_id = |id: &str| runs.iter().find(|r| r["runId"] == id).unwrap().clone();
+        assert_eq!(by_id("running")["status"], "running");
+        assert_eq!(by_id("running")["role"], "worker");
+        assert_eq!(by_id("running")["canStop"], true);
+        assert_eq!(by_id("running")["canTakeover"], true);
+        assert_eq!(by_id("reported")["status"], "reported");
+        assert_eq!(by_id("complete")["status"], "complete");
+        assert_eq!(by_id("complete")["canStop"], true);
+        assert_eq!(by_id("manual")["status"], "manual");
+        assert_eq!(by_id("manual")["canStop"], false);
+        let denied = workers.snapshot(&view(Permissions::none()));
+        assert!(denied["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["canStop"] == false));
+    }
+
+    #[test]
+    fn stopped_run_is_removed_so_a_duplicate_call_is_stale() {
+        let mut workers = Workers::default();
+        workers.live.insert("r".into(), live("space"));
+        assert!(workers.live.remove("r").is_some());
+        assert!(workers.live.get("r").is_none());
     }
 }

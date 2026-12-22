@@ -37,6 +37,10 @@ pub(crate) enum Action {
         run_id: String,
         revision: u64,
     },
+    StopRun {
+        run_id: String,
+        revision: u64,
+    },
     List,
     DecideStop {
         id: String,
@@ -186,5 +190,18 @@ mod tests {
         assert!(serde_json::from_value::<Request>(value).is_err());
         let member = serde_json::json!({"provider":"codex","tabName":"review","brief":"x","executable":"/other"});
         assert!(serde_json::from_value::<Member>(member).is_err());
+    }
+    #[test]
+    fn stop_run_requires_run_and_revision_only() {
+        let value = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot",
+            "action":{"kind":"stopRun","runId":"run","revision":2}});
+        let request: Request = serde_json::from_value(value).unwrap();
+        assert!(matches!(request.action, Action::StopRun { run_id, revision } if run_id == "run" && revision == 2));
+        let missing = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot",
+            "action":{"kind":"stopRun","runId":"run"}});
+        assert!(serde_json::from_value::<Request>(missing).is_err());
+        let extra = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot",
+            "action":{"kind":"stopRun","runId":"run","revision":2,"permissions":true}});
+        assert!(serde_json::from_value::<Request>(extra).is_err());
     }
 }
