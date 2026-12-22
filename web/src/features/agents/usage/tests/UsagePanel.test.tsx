@@ -194,6 +194,105 @@ it("filters rows by provider, model, session, worker and local date range", asyn
   expect(view.getByText("No usage in this range.")).toBeTruthy();
 });
 
+it("renders per-row estimates separately from actual cost and keeps zero distinct from unknown", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12).getTime());
+  const data = snapshot({
+    rows: [
+      row({
+        session: "actual",
+        costMicros: 30_000,
+        estimatedCostMicros: 999_000,
+        rateVersion: "2025-12-22",
+      }),
+      row({
+        session: "estimated",
+        costMicros: null,
+        estimatedCostMicros: 500_000,
+        rateVersion: "2025-12-22",
+      }),
+    ],
+  });
+  const { view } = setup(data);
+  const records = () => view.getAllByRole("listitem");
+  await waitFor(() => expect(records()).toHaveLength(2));
+
+  // Actual row: no estimate shown, never double counted.
+  expect(view.getByText("Session: actual")).toBeTruthy();
+  const actualItem = records().find((li) =>
+    li.textContent?.includes("Session: actual"),
+  )!;
+  expect(actualItem.textContent).not.toContain("Estimated");
+  const estimatedItem = records().find((li) =>
+    li.textContent?.includes("Session: estimated"),
+  )!;
+  expect(estimatedItem.textContent).toContain(
+    "Estimated $0.50 · not billed · rate 2025-12-22",
+  );
+
+  // Totals: actual total stays $0.03, separate estimate sums only the
+  // estimate-only row; actual row's estimate is excluded.
+  expect(view.getByText("Cost $0.03 (1 unavailable)")).toBeTruthy();
+  expect(
+    view.getAllByText("Estimated $0.50 · not billed · rate 2025-12-22"),
+  ).toHaveLength(2);
+
+  // Filter hides the estimated row: estimate total disappears.
+  fireEvent.click(view.getByRole("button", { name: "Custom" }));
+  flush();
+  fireEvent.change(view.getByLabelText("From date"), {
+    target: { value: "2026-06-15" },
+  });
+  fireEvent.change(view.getByLabelText("To date"), {
+    target: { value: "2026-06-15" },
+  });
+  fireEvent.change(view.getByLabelText("Session"), {
+    target: { value: "actual" },
+  });
+  flush();
+  await waitFor(() => expect(records()).toHaveLength(1));
+  expect(view.queryByText(/Estimated \$0\.50/)).toBeNull();
+  expect(view.getAllByText("Cost $0.03")).toHaveLength(2);
+});
+
+it("distinguishes zero estimate from missing estimate", async () => {
+  const data = snapshot({
+    rows: [
+      row({
+        session: "zero",
+        costMicros: null,
+        estimatedCostMicros: 0,
+        rateVersion: "2025-12-22",
+      }),
+      row({
+        session: "unknown",
+        costMicros: null,
+        estimatedCostMicros: null,
+        rateVersion: null,
+      }),
+    ],
+  });
+  const { view } = setup(data);
+  const records = () => view.getAllByRole("listitem");
+  await waitFor(() => expect(records()).toHaveLength(2));
+  const zeroItem = records().find((li) =>
+    li.textContent?.includes("Session: zero"),
+  )!;
+  expect(zeroItem.textContent).toContain(
+    "Estimated $0.00 · not billed · rate 2025-12-22",
+  );
+  const unknownItem = records().find((li) =>
+    li.textContent?.includes("Session: unknown"),
+  )!;
+  expect(unknownItem.textContent).toContain("Estimated unavailable");
+  expect(
+    view.getAllByText("Estimated $0.00 · not billed · rate 2025-12-22"),
+  ).toHaveLength(1);
+  expect(
+    view.getByText(/Estimated \$0\.00 · not billed · rate 2025-12-22 \(1 unavailable\)/),
+  ).toBeTruthy();
+});
+
 it("handles opt-in enable, disable, confirmed clear and desktop-only controls", async () => {
   const { view, request } = setup(snapshot({ enabled: false }));
   expect(await view.findByText(/opt-in per workspace/i)).toBeTruthy();

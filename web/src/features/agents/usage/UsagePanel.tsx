@@ -35,6 +35,8 @@ export type UsageSnapshot = {
     cacheRead: number;
     cacheWrite: number;
     costMicros: number | null;
+    estimatedCostMicros?: number | null;
+    rateVersion?: string | null;
   }[];
 };
 
@@ -67,6 +69,12 @@ function formatCount(value: number) {
 
 function formatCost(micros: number | null) {
   return micros == null ? "unavailable" : usdFormat.format(micros / 1_000_000);
+}
+
+function estimateLabel(row: UsageSnapshot["rows"][number]) {
+  if (row.estimatedCostMicros == null) return "Estimated unavailable";
+  const rate = row.rateVersion ? ` · rate ${row.rateVersion}` : "";
+  return `Estimated ${usdFormat.format(row.estimatedCostMicros / 1_000_000)} · not billed${rate}`;
 }
 
 function formatPercent(value: number) {
@@ -280,7 +288,39 @@ export default function UsagePanel(props: UsagePanelProps) {
         : knownCount === rows.length
           ? `Cost ${usdFormat.format(knownCost / 1_000_000)}`
           : `Cost ${usdFormat.format(knownCost / 1_000_000)} (${rows.length - knownCount} unavailable)`;
-    return { input, output, cacheRead, cacheWrite, cost };
+    let estimate = 0;
+    let estimateCount = 0;
+    let estimateUnknown = 0;
+    let estimateRate: string | null = null;
+    for (const row of rows) {
+      if (row.costMicros != null) continue;
+      if (row.estimatedCostMicros != null) {
+        estimate += row.estimatedCostMicros;
+        estimateCount++;
+        if (row.rateVersion && (!estimateRate || estimateRate === row.rateVersion))
+          estimateRate = row.rateVersion;
+        else if (row.rateVersion && estimateRate !== row.rateVersion)
+          estimateRate = "mixed";
+      } else {
+        estimateUnknown++;
+      }
+    }
+    const estimatedCost =
+      estimateCount === 0
+        ? estimateUnknown > 0
+          ? "Estimated unavailable"
+          : null
+        : `Estimated ${usdFormat.format(estimate / 1_000_000)} · not billed${
+            estimateRate ? ` · rate ${estimateRate}` : ""
+          }${estimateUnknown > 0 ? ` (${estimateUnknown} unavailable)` : ""}`;
+    return {
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      cost,
+      estimatedCost,
+    };
   });
 
   const quotaReset = (quota: {
@@ -654,6 +694,9 @@ export default function UsagePanel(props: UsagePanelProps) {
                   <span>Cache read: {formatCount(totals().cacheRead)}</span>
                   <span>Cache write: {formatCount(totals().cacheWrite)}</span>
                   <span>{totals().cost}</span>
+                  <Show when={totals().estimatedCost}>
+                    <span>{totals().estimatedCost}</span>
+                  </Show>
                 </p>
                 <ul
                   aria-label="Usage records"
@@ -670,6 +713,11 @@ export default function UsagePanel(props: UsagePanelProps) {
                           <span class="tabular-nums">
                             Cost {formatCost(row.costMicros)}
                           </span>
+                          <Show when={row.costMicros == null}>
+                            <span class="tabular-nums">
+                              {estimateLabel(row)}
+                            </span>
+                          </Show>
                         </div>
                         <div class="flex flex-wrap gap-x-2 gap-y-0.5 text-koma-dim">
                           <span>Session: {row.session}</span>
