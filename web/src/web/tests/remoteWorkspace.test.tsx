@@ -689,7 +689,8 @@ describe("stage 4 QA fixes (B4)", () => {
     const src = read("web/src/features/spaces/SpaceList.tsx");
     // §5.3: space drag is enabled when caps.spaces.reorder (true remotely);
     // tab drag stays native because /app/ has no moveTab.
-    expect(src).toContain('if (source.kind === "tab" && remote) return;');
+    // A press still opens the tab: SpaceList.remote.test.tsx.
+    expect(src).toContain('if (drag.source.kind === "tab" && remote) {');
     expect(src).toContain('kind: "reorderSpaces"');
     expect(src).not.toContain("remote ? activate?.() : undefined");
   });

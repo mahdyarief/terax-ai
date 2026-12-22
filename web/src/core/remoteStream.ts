@@ -29,9 +29,23 @@ async function call(cmd: string, args: Record<string, unknown>) {
   }
 }
 
+/** The space the host last named as the one this page shows. */
+let shownSpace: string | undefined;
+
+/** A listed space may be refused; the one the page shows still ends it. */
+function mayBeRefused(topic: string) {
+  if (/^(explorer|workers):/.test(topic)) return true;
+  return (
+    topic.startsWith("space:") &&
+    shownSpace !== undefined &&
+    topic !== `space:${shownSpace}`
+  );
+}
+
 /** Remote `/app/` state transport: table commands through POST /api/app/invoke. */
 export const remoteStateTransport: StateTransport = {
   async open() {
+    shownSpace = undefined;
     const token = await call("state_stream_open", {});
     if (typeof token !== "string" || token.length === 0)
       throw new Error("state_stream_open returned no token");
@@ -43,7 +57,7 @@ export const remoteStateTransport: StateTransport = {
     } catch (error) {
       if (
         // One refused panel must not end the stream of the whole page.
-        /^(explorer|workers):/.test(topic) &&
+        mayBeRefused(topic) &&
         error instanceof AccessDenied &&
         error.code === "not_found"
       )
@@ -55,6 +69,12 @@ export const remoteStateTransport: StateTransport = {
     await call("state_unsubscribe", { topic, token });
   },
   async poll(token, since) {
-    return call("state_poll", { token, since });
+    const body = await call("state_poll", { token, since });
+    const { frames } = (body ?? {}) as {
+      frames?: { topic: string; data?: { activeId?: string } | null }[];
+    };
+    const workspace = frames?.find((frame) => frame.topic === "workspace");
+    if (workspace) shownSpace = workspace.data?.activeId;
+    return body;
   },
 };

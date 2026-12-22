@@ -802,6 +802,33 @@ fn browser_workspace_only_projects_orchestration_with_a_live_space_grant() {
     assert_eq!(project(&scope)["orchestrationManage"], true);
 }
 
+#[test]
+fn a_space_taken_from_a_device_sends_no_tabs_or_name() {
+    use crate::modules::web_remote::devices::DeviceStore;
+    let service = WorkspaceService::default();
+    let mut current = session(PathBuf::new());
+    let kept = current.model.active_id().unwrap().to_owned();
+    current.model.apply(WorkspaceCommand::CreateSpace {
+        name: "Taken away".into(), root: None, env: WorkspaceEnv::Local,
+    }, 2.).unwrap();
+    let taken = current.model.spaces().iter().map(|s| s.meta.id.clone()).find(|id| *id != kept).unwrap();
+    *service.0.session.lock().unwrap() = Some(current);
+    let devices = DeviceStore::memory();
+    let mut scope = AccessScope {
+        space_ids: [kept, taken.clone()].into(), device_id: "d".into(), grant_epoch: 1,
+        session_id: "session".into(), document_id: "document".into(), tab: "tab".into(),
+    };
+    let listed = |scope: &AccessScope| {
+        service.remote_workspace_view(scope, &devices, Some(&taken), None).unwrap().to_string()
+    };
+    assert!(service.remote_space_view(&scope, &taken, None).is_ok());
+    assert!(listed(&scope).contains("Taken away"));
+    scope.space_ids.remove(&taken);
+    assert_eq!(service.remote_space_view(&scope, &taken, None).unwrap_err().code, "not_found");
+    let after = listed(&scope);
+    assert!(!after.contains("Taken away") && !after.contains(&format!("\"{taken}\"")), "{after}");
+}
+
 fn mk_stamp(boot: &str, rev: &str) -> Stamp {
     Stamp { boot_id: BootId(boot.into()), rev: rev.into() }
 }

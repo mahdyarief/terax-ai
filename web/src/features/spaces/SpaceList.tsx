@@ -103,19 +103,17 @@ function ConnectedSpace(props: {
   id: string;
   here: boolean;
   view: SpaceView_Serialize | undefined;
-  children: (tabs: () => readonly Tab_Serialize[]) => JSX.Element;
+  /** `tabs` is undefined until the host has answered. */
+  children: (
+    tabs: () => readonly Tab_Serialize[] | undefined,
+  ) => JSX.Element;
 }) {
-  // Remote pages subscribe only to workspace + space:<activeId>; other
-  // spaces are listed from the workspace view without extra subscriptions.
-  const remote = isRemoteWorkspace();
-  const topic = remote
-    ? { value: undefined }
-    : useTopic(`space:${untrack(() => props.id)}`);
+  const topic = useTopic(`space:${untrack(() => props.id)}`);
   const tabs = () =>
     !props.here
       ? []
-      : ((props.view ?? (topic.value as SpaceView_Serialize | undefined))
-          ?.tabs ?? []);
+      : (props.view ?? (topic.value as SpaceView_Serialize | null | undefined))
+          ?.tabs;
   return props.children(tabs);
 }
 
@@ -266,8 +264,14 @@ export default function SpaceList(props: {
     void workspaceAction({ kind: "switchSpace", spaceId: id });
     close();
   }
-  function jumpTo(tabId: number) {
-    void workspaceAction({ kind: "focusTab", tabId });
+  function jumpTo(spaceId: string, tabId: number) {
+    // The host focuses only tabs of the Space this page shows.
+    if (remote && spaceId !== state.activeId)
+      void commands
+        .workspaceCommand({ kind: "switchSpace", spaceId })
+        .then(() => commands.workspaceCommand({ kind: "focusTab", tabId }))
+        .catch((error) => toast.error(errorMessage(error)));
+    else void workspaceAction({ kind: "focusTab", tabId });
     close();
   }
 
@@ -275,8 +279,6 @@ export default function SpaceList(props: {
 
   function start(event: PointerEvent, source: Source) {
     if (event.button !== 0 || drag) return;
-    // Tab moves use server commands /app/ refuses; tabs stay native-only.
-    if (source.kind === "tab" && remote) return;
     drag = {
       source,
       pointer: event.pointerId,
@@ -315,6 +317,11 @@ export default function SpaceList(props: {
     )
       return;
     if (!drag.active) {
+      // Tab moves use server commands /app/ refuses: a press only opens it.
+      if (drag.source.kind === "tab" && remote) {
+        drag = undefined;
+        return;
+      }
       drag.active = true;
       setDragging(drag.source);
     }
@@ -533,9 +540,9 @@ export default function SpaceList(props: {
                             />
                           </Show>
                           <Show when={!isEditing()}>
-                            <Show when={here() && !transfer(id)}>
+                            <Show when={here() && !transfer(id) && tabs()}>
                               <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground/50">
-                                {tabs().length}
+                                {tabs()?.length}
                               </span>
                             </Show>
                             <Show when={transfer(id)}>
@@ -643,7 +650,7 @@ export default function SpaceList(props: {
                             data-drop="space"
                             data-space-id={id}
                           >
-                            <For each={tabs()} keyed={(tab) => tab.id}>
+                            <For each={tabs() ?? []} keyed={(tab) => tab.id}>
                               {(tab) => (
                                 <TabRow
                                   tab={tab()}
@@ -659,7 +666,7 @@ export default function SpaceList(props: {
                                   }
                                   onMove={move}
                                   onEnd={finish}
-                                  onJump={() => jumpTo(tab().id)}
+                                  onJump={() => jumpTo(id, tab().id)}
                                   onClose={() =>
                                     state.onClose({
                                       kind: "tab",
@@ -669,9 +676,9 @@ export default function SpaceList(props: {
                                 />
                               )}
                             </For>
-                            <Show when={tabs().length === 0}>
+                            <Show when={!tabs()?.length}>
                               <span class="px-2 py-1 text-[10.5px] text-muted-foreground/50">
-                                {status()}
+                                {tabs() || transfer(id) ? status() : "Loading tabs…"}
                               </span>
                             </Show>
                           </div>

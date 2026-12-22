@@ -754,8 +754,16 @@ impl SolidAccess {
                     {
                         serde_json::Value::Null
                     }
+                    Err(err) if err.code == "not_found" && names_other_space(topic, doc) => {
+                        serde_json::Value::Null
+                    }
                     Err(err) => return Err(err),
                 };
+                if topic == "workspace" {
+                    if let Some(doc) = access.documents.lock().unwrap().get_mut(token) {
+                        doc.shown_space = data["activeId"].as_str().map(str::to_string);
+                    }
+                }
                 out.push(serde_json::json!({
                     "topic": topic,
                     "rev": doc.rev,
@@ -2769,6 +2777,14 @@ pub(crate) fn null_on_topic_error(topic: &str) -> bool {
     topic.starts_with("explorer:") || topic.starts_with("git:")
 }
 
+/// A listed space may go away without ending the page; the one it shows may not.
+fn names_other_space(topic: &str, doc: &scoped::RemoteDocument) -> bool {
+    topic.strip_prefix("space:").is_some_and(|id| {
+        doc.shown_space.as_deref().is_some_and(|shown| shown != id)
+            && doc.selected_space.as_deref() != Some(id)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3389,6 +3405,29 @@ mod tests {
         // Relative path is rejected (confine-style check happens before canonicalize).
         let err = list_scoped_dirs("/", host, Some("relative/path")).unwrap_err();
         assert_eq!(err.code, "invalid_request");
+    }
+
+    #[test]
+    fn only_a_lost_space_the_page_does_not_show_is_null() {
+        let scope = AccessScope {
+            device_id: "dev".into(),
+            tab: String::new(),
+            session_id: "sess".into(),
+            document_id: "doc".into(),
+            grant_epoch: 1,
+            space_ids: Default::default(),
+        };
+        let mut doc = scoped::RemoteDocument::new(&scope);
+        assert!(!names_other_space("space:b", &doc), "nothing shown yet");
+        // A page that never switched: the host chose what it shows.
+        doc.shown_space = Some("a".into());
+        assert!(names_other_space("space:b", &doc));
+        assert!(!names_other_space("space:a", &doc));
+        doc.selected_space = Some("c".into());
+        assert!(names_other_space("space:b", &doc));
+        assert!(!names_other_space("space:c", &doc));
+        assert!(!names_other_space("workspace", &doc));
+        assert!(!names_other_space("workers:b", &doc));
     }
 
     #[test]

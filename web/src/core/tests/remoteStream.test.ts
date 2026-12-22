@@ -217,12 +217,12 @@ describe("remote state transport (POST /api/app/invoke table)", () => {
     good.dispose();
   });
 
-  it("keeps the other topics when a workers topic is refused", async () => {
+  it.each(["workers:a", "space:b"])("keeps the other topics when %s is refused", async (topic) => {
     setRemoteContext(context("s1", NONCE_A));
     const h = harness();
     const normal = core.invoke.getMockImplementation()!;
     core.invoke.mockImplementation((cmd, args) => {
-      if (cmd !== "state_subscribe" || args.topic !== "workers:a")
+      if (cmd !== "state_subscribe" || args.topic !== topic)
         return normal(cmd, args);
       h.calls.push({ cmd, args });
       return Promise.reject({ code: "not_found", message: "not granted" });
@@ -241,11 +241,11 @@ describe("remote state transport (POST /api/app/invoke table)", () => {
     });
     await vi.waitFor(() => expect(h.polls()).toHaveLength(2));
     const panel = createRoot((dispose) => ({
-      store: h.useTopic("workers:a"),
+      store: h.useTopic(topic),
       dispose,
     }));
     const refused = () =>
-      h.subscribes().filter((c) => c.args.topic === "workers:a");
+      h.subscribes().filter((c) => c.args.topic === topic);
     await vi.waitFor(() => expect(refused()).toHaveLength(1));
     // Longer than the retry delay of the stream.
     await new Promise((resolve) => setTimeout(resolve, 650));
@@ -254,6 +254,45 @@ describe("remote state transport (POST /api/app/invoke table)", () => {
     expect(h.opens()).toHaveLength(1);
     expect(page.store.value).toEqual({ activeId: "a" });
     expect(panel.store.value).toBeUndefined();
+    panel.dispose();
+    page.dispose();
+  });
+
+  it("still ends the page when the space it shows is refused", async () => {
+    const topic = "space:a";
+    setRemoteContext(context("s1", NONCE_A));
+    const h = harness();
+    const normal = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation((cmd, args) => {
+      if (cmd !== "state_subscribe" || args.topic !== topic)
+        return normal(cmd, args);
+      h.calls.push({ cmd, args });
+      return Promise.reject({ code: "not_found", message: "not granted" });
+    });
+    const page = createRoot((dispose) => ({
+      store: h.useTopic("workspace"),
+      dispose,
+    }));
+    await vi.waitFor(() => expect(h.polls()).toHaveLength(1));
+    h.pending[0]!.resolve({
+      rev: 1,
+      snapshot: true,
+      frames: [
+        { topic: "workspace", rev: 1, kind: "replace", data: { activeId: "a" } },
+      ],
+    });
+    await vi.waitFor(() => expect(h.polls()).toHaveLength(2));
+    const panel = createRoot((dispose) => ({
+      store: h.useTopic(topic),
+      dispose,
+    }));
+    const refused = () =>
+      h.subscribes().filter((c) => c.args.topic === topic);
+    await vi.waitFor(() => expect(refused()).toHaveLength(1));
+    await vi.waitFor(() => {
+      flush();
+      expect(page.store.value).toBeUndefined();
+    });
     panel.dispose();
     page.dispose();
   });

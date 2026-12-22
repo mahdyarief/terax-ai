@@ -19,15 +19,25 @@ vi.mock("@/features/web-remote/folderPickerStore", () => picker);
 vi.mock("@/core/commands", () => ({
   commands: { workspaceCommand: vi.fn().mockResolvedValue(null) },
 }));
-vi.mock("@/core/state", () => ({
-  useTopic() {
-    return {
-      get value() {
-        return undefined;
-      },
-    };
-  },
+// Topics the list holds, and what the host answered for each.
+const host = vi.hoisted(() => ({
+  held: [] as string[],
+  read: (_topic: string): unknown => undefined,
 }));
+vi.mock("@/core/state", async () => {
+  const { onCleanup } = await import("solid-js");
+  return {
+    useTopic(topic: string) {
+      host.held.push(topic);
+      onCleanup(() => host.held.splice(host.held.indexOf(topic), 1));
+      return {
+        get value() {
+          return host.read(topic);
+        },
+      };
+    },
+  };
+});
 vi.mock("@/ui/toast", () => ({
   toast: { error: vi.fn() },
 }));
@@ -60,6 +70,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setRemoteContext(null);
+  host.read = () => undefined;
   vi.clearAllMocks();
   picker.pickRemoteFolder.mockReset();
   sessionStorage.clear();
@@ -325,4 +336,121 @@ it("remote: change folder keeps name for custom space name", async () => {
   );
   await new Promise((r) => setTimeout(r, 20));
   expect(commands.workspaceCommand).toHaveBeenCalledTimes(1);
+});
+
+const terminal = (id: number, title: string) => ({
+  id,
+  kind: "terminal",
+  title,
+  cwd: null,
+});
+/** Three Spaces, "a" active; answers for "b" and "c" arrive later. */
+async function openList(spaces = [...sample, space("c", "Third")]) {
+  publishRemote();
+  const [views, setViews] = createSignal<Record<string, unknown>>({});
+  const [list, setList] = createSignal(spaces);
+  const [open, setOpen] = createSignal(true);
+  const onClose = vi.fn();
+  host.read = (topic) => views()[topic];
+  render(() => (
+    <SpaceSwitcher
+      open={open()}
+      onOpenChange={setOpen}
+      spaces={list()}
+      windowLabel="main"
+      activeId="a"
+      activeView={{ tabs: [terminal(1, "one")], activeTabId: 1 } as never}
+      onClose={onClose}
+      root="/work"
+    />
+  ));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  const row = (id: string) =>
+    document.querySelector<HTMLElement>(`.group[data-space-id="${id}"]`)!;
+  const answer = (value: Record<string, unknown>) => {
+    setViews(value);
+    flush();
+  };
+  const expand = (id: string) => {
+    fireEvent.click(within(row(id)).getByRole("button", { name: "Expand" }));
+    flush();
+  };
+  return { dialog, row, answer, expand, setList, setOpen, onClose };
+}
+
+it("remote: every Space shows its own tabs and count, live", async () => {
+  const { dialog, row, answer, expand, setOpen } = await openList();
+  expect([...host.held].sort()).toEqual(["space:a", "space:b", "space:c"]);
+  expand("b");
+  expect(dialog.queryByText("No tabs")).toBeNull();
+  expect(dialog.getByText("Loading tabs…")).toBeTruthy();
+  expect(row("b").textContent).not.toContain("0");
+
+  answer({
+    "space:b": { tabs: [terminal(2, "two"), terminal(3, "three")] },
+    "space:c": { tabs: [] },
+  });
+  expect(within(row("b")).getByText("2")).toBeTruthy();
+  expect(within(row("c")).getByText("0")).toBeTruthy();
+  expect(dialog.getByText("three")).toBeTruthy();
+  expect(dialog.queryByText("Loading tabs…")).toBeNull();
+  expand("c");
+  expect(dialog.getByText("No tabs")).toBeTruthy();
+
+  answer({ "space:b": { tabs: [terminal(3, "three")] }, "space:c": { tabs: [] } });
+  expect(within(row("b")).getByText("1")).toBeTruthy();
+  expect(dialog.queryByText("two")).toBeNull();
+
+  setOpen(false);
+  flush();
+  expect(host.held).toEqual([]);
+});
+
+it("remote: a tab of an inactive Space opens that Space, then the tab", async () => {
+  const { dialog, answer, expand } = await openList();
+  answer({ "space:b": { tabs: [terminal(2, "two"), terminal(3, "three")] } });
+  expand("b");
+  const tab = dialog.getByText("three").closest("button")!;
+  // A drag is not a press: /app cannot move tabs.
+  fireEvent.pointerDown(tab, { pointerId: 1, button: 0, clientX: 20, clientY: 15 });
+  fireEvent.pointerMove(tab, { pointerId: 1, clientX: 20, clientY: 57 });
+  fireEvent.pointerUp(tab, { pointerId: 1 });
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+  fireEvent.pointerDown(tab, { pointerId: 1, button: 0, clientX: 20, clientY: 15 });
+  fireEvent.pointerUp(tab, { pointerId: 1 });
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledTimes(2),
+  );
+  expect(vi.mocked(commands.workspaceCommand).mock.calls).toEqual([
+    [{ kind: "switchSpace", spaceId: "b" }],
+    [{ kind: "focusTab", tabId: 3 }],
+  ]);
+});
+
+it("remote: closing a tab of an inactive Space names that tab", async () => {
+  const { dialog, answer, expand, onClose } = await openList();
+  answer({ "space:b": { tabs: [terminal(2, "two"), terminal(3, "three")] } });
+  expand("b");
+  const tab = dialog.getByText("three").closest<HTMLElement>("[data-tab-id]")!;
+  fireEvent.click(within(tab).getByRole("button", { name: "Close tab" }));
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 3 });
+});
+
+it("remote: a Space shown elsewhere keeps its text, a lost one just goes", async () => {
+  const elsewhere = { ...space("b", "Second"), view: "space-b" };
+  const { dialog, row, answer, expand, setList } = await openList([
+    space("a", "First"),
+    elsewhere,
+    space("c", "Third"),
+  ]);
+  answer({ "space:b": { tabs: [terminal(2, "two")] }, "space:c": { tabs: [] } });
+  expand("b");
+  expect(dialog.getByText("Opened in a focus window")).toBeTruthy();
+  expect(dialog.queryByText("two")).toBeNull();
+  answer({ "space:b": { tabs: [terminal(2, "two")] }, "space:c": null });
+  setList([space("a", "First"), elsewhere]);
+  flush();
+  expect(row("c")).toBeNull();
+  expect([...host.held].sort()).toEqual(["space:a", "space:b"]);
 });

@@ -49,6 +49,8 @@ pub struct RemoteDocument {
     pub grant_epoch: u64,
     pub subscriptions: BTreeSet<String>,
     pub selected_space: Option<String>,
+    /// The active space in the last workspace view this page was sent.
+    pub shown_space: Option<String>,
     pub focused_tab: Option<u32>,
     /// This page already got a space of its own; it never gets a second one.
     pub own_space: bool,
@@ -75,6 +77,7 @@ impl RemoteDocument {
             grant_epoch: scope.grant_epoch,
             subscriptions: BTreeSet::new(),
             selected_space: None,
+            shown_space: None,
             focused_tab: None,
             own_space: false,
             leaving: false,
