@@ -76,6 +76,8 @@ pub(crate) enum Action {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Member {
     pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub tab_name: String,
     pub brief: String,
     #[serde(default)]
@@ -119,7 +121,7 @@ pub(super) fn resolve(members: &[Member]) -> Result<Vec<TrustedProfile>, String>
             let profile =
                 TrustedProfile::new(&member.provider, path.to_str().ok_or("invalid CLI path")?)
                     .map_err(|e| e.to_string())?;
-            interactive_argv(&profile, &member.brief).map_err(|e| e.to_string())?;
+            interactive_argv(&profile, member.model.as_deref(), &member.brief).map_err(|e| e.to_string())?;
             Ok(profile)
         })
         .collect()
@@ -189,6 +191,9 @@ mod tests {
             );
         }
         assert_ne!(digest, batch_digest("/root", &task, &[], "doc", 1).unwrap());
+        task[0].model = Some("gpt-5".into());
+        assert_ne!(digest, batch_digest("/root", &task, &profiles, "doc", 1).unwrap());
+        task[0].model = None;
         task[0].brief.push('!');
         assert_ne!(
             digest,

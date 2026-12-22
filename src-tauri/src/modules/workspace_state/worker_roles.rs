@@ -1,9 +1,11 @@
 use std::collections::HashSet;
 
+use crate::modules::agent_adapters::valid_model;
 use serde::{Deserialize, Serialize};
 
 const MAX_ROLES: usize = 16;
 const MAX_SKILLS: usize = 32;
+const MAX_MODELS: usize = 16;
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_PROMPT_BYTES: usize = 16 * 1024;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -18,6 +20,16 @@ pub struct Team {
     pub shared: Vec<String>,
     pub roles: Vec<Role>,
     pub mcp: bool,
+    /// Models a proposal or reservation may name. Empty means any.
+    #[serde(default)]
+    pub models: Vec<AllowedModel>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllowedModel {
+    pub provider: String,
+    pub model: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -78,6 +90,17 @@ impl Team {
         if self.skills.len() > MAX_SKILLS {
             return Err("too_many_skills".into());
         }
+        if self.models.len() > MAX_MODELS {
+            return Err("too_many_models".into());
+        }
+        for entry in &self.models {
+            if !valid_provider(&entry.provider) {
+                return Err("invalid_provider".into());
+            }
+            if !valid_model(&entry.model) {
+                return Err("invalid_model".into());
+            }
+        }
         valid_text(&self.instructions)?;
         let mut ids = HashSet::new();
         for skill in &self.skills {
@@ -120,6 +143,20 @@ impl Team {
             return Err("config_too_large".into());
         }
         Ok(())
+    }
+
+    /// No model means the CLI default, which is always allowed.
+    pub fn check_model(&self, provider: &str, model: Option<&str>) -> Result<(), String> {
+        let Some(model) = model else { return Ok(()) };
+        if !valid_model(model) {
+            return Err("invalid_params".into());
+        }
+        let listed = |m: &AllowedModel| m.provider == provider && m.model == model;
+        if self.models.is_empty() || self.models.iter().any(listed) {
+            Ok(())
+        } else {
+            Err("model_not_allowed".into())
+        }
     }
 
     fn has_skill(&self, id: &str) -> bool {
@@ -276,7 +313,37 @@ mod tests {
                 skills: vec!["beta".into(), "alpha".into()],
             }],
             mcp: true,
+            models: vec![],
         }
+    }
+
+    #[test]
+    fn allowed_models_limit_named_models_only() {
+        let entry = |provider: &str, model: &str| AllowedModel {
+            provider: provider.into(),
+            model: model.into(),
+        };
+        let mut team = sample();
+        assert!(team.check_model("codex", Some("anything")).is_ok());
+        assert_eq!(team.check_model("codex", Some("-m")), Err("invalid_params".into()));
+        team.models = vec![entry("codex", "gpt-5")];
+        assert!(team.validate().is_ok());
+        assert!(team.check_model("codex", None).is_ok());
+        assert!(team.check_model("codex", Some("gpt-5")).is_ok());
+        for (provider, model) in [("codex", "gpt-6"), ("claude", "gpt-5")] {
+            assert_eq!(team.check_model(provider, Some(model)), Err("model_not_allowed".into()));
+        }
+        team.models = vec![entry("codex", "--yolo")];
+        assert_eq!(team.validate(), Err("invalid_model".into()));
+        team.models = vec![entry("codex", "gpt-5"); MAX_MODELS + 1];
+        assert_eq!(team.validate(), Err("too_many_models".into()));
+    }
+
+    #[test]
+    fn settings_saved_before_the_model_list_still_load() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        assert!(value.as_object_mut().unwrap().remove("models").is_some());
+        assert_eq!(serde_json::from_value::<Team>(value).unwrap(), sample());
     }
 
     #[test]

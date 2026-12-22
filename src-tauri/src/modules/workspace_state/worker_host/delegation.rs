@@ -130,6 +130,7 @@ impl Coordinator {
         }
         let member = Member {
             provider: provider.to_string(),
+            model: request["model"].as_str().map(str::to_owned),
             role: role.map(|r| r.id.clone()),
             tab_name: request["name"]
                 .as_str()
@@ -210,10 +211,20 @@ fn follow_up(run: &Live, run_id: &Value, op: &str, args: &Value) -> Value {
     let mut request = args.clone();
     request["role"] = json!(run.role);
     request["provider"] = json!(run.provider);
+    request["model"] = json!(run.model);
     request["name"] = json!(format!("{}-next", run.name));
     request["operation"] = json!(op);
     request["origin"] = run_id.clone();
     request
+}
+
+fn public_run(id: &str, run: &Live) -> Value {
+    let mut value = json!({"runId":id,"name":run.name,"provider":run.provider,
+        "revision":run.task_revision,"report":run.report,"complete":run.complete});
+    if let Some(model) = &run.model {
+        value["model"] = json!(model);
+    }
+    value
 }
 
 fn read_skill(team: &Team, id: &Value, allowed: &[String]) -> Result<Value, String> {
@@ -355,7 +366,7 @@ fn dispatch_scoped(
         {
             run.name.clone_from(&tab.title);
         }
-        runs.push(json!({"runId":id,"name":run.name,"provider":run.provider,"revision":run.task_revision,"report":run.report,"complete":run.complete}));
+        runs.push(public_run(id, run));
     }
     match op {
         "" => Ok(json!([
@@ -733,11 +744,38 @@ mod tests {
     }
 
     #[test]
+    fn a_role_is_optional_but_must_match_a_named_provider_and_allowed_model() {
+        let mut team = saved_team(&tempfile::tempdir().unwrap().path().join("team.json"));
+        team.models = vec![super::super::super::worker_roles::AllowedModel {
+            provider: "codex".into(),
+            model: "gpt-5".into(),
+        }];
+        let mut c = bound(&model_on());
+        for (extra, expected) in [
+            (json!({}), "invalid_params"),
+            (json!({"role":"gone"}), "unknown_role"),
+            (json!({"role":"review","provider":"claude"}), "provider_mismatch"),
+            (json!({"role":"review","model":"gpt-6"}), "model_not_allowed"),
+            (json!({"provider":"codex","model":"--yolo"}), "invalid_params"),
+        ] {
+            let mut args = json!({"name":"qa","brief":"test","requestId":"one"});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert_eq!(c.propose(&args, &team).unwrap_err(), expected, "{extra}");
+        }
+        let args = json!({"name":"qa","role":"review","model":"gpt-5","brief":"test","requestId":"one"});
+        c.propose(&args, &team).unwrap();
+        let member = &c.pending(&team, clock())[0]["member"];
+        assert_eq!((&member["provider"], &member["model"]), (&json!("codex"), &json!("gpt-5")));
+    }
+
+    #[test]
     fn assign_without_a_role_reuses_the_provider_and_only_proposes() {
         let team = role_less_team();
         let mut c = bound(&model_on());
         let mut run = super::super::tests::live("space");
         run.role = None;
+        run.model = Some("gpt-5".into());
+        assert_eq!(public_run("run", &run)["model"], "gpt-5");
         for op in ["agent_assign", "task_create"] {
             let args = json!({"name":"tab","brief":"next","requestId":op});
             let request = follow_up(&run, &json!("run"), op, &args);
@@ -745,6 +783,7 @@ mod tests {
         }
         for p in c.pending(&team, clock()) {
             assert_eq!(p["member"]["provider"], "codex");
+            assert_eq!(p["member"]["model"], "gpt-5");
             assert_eq!(p["member"]["tabName"], "tab-next");
             assert_eq!(p["member"]["role"], Value::Null);
         }

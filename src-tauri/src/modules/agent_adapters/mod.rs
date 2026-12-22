@@ -41,6 +41,7 @@ pub enum AdapterError {
     UnknownProvider,
     InvalidBrief,
     InvalidExecutable,
+    InvalidModel,
 }
 
 impl fmt::Display for AdapterError {
@@ -49,6 +50,7 @@ impl fmt::Display for AdapterError {
             Self::UnknownProvider => f.write_str("unknown provider"),
             Self::InvalidBrief => f.write_str("invalid brief"),
             Self::InvalidExecutable => f.write_str("invalid executable"),
+            Self::InvalidModel => f.write_str("invalid_params"),
         }
     }
 }
@@ -80,17 +82,36 @@ impl TrustedProfile {
     }
 }
 
+/// The model is its own argument, so it can never change the brief or add a flag.
 pub fn interactive_argv(
     profile: &TrustedProfile,
+    model: Option<&str>,
     brief: &str,
 ) -> Result<Vec<String>, AdapterError> {
     validate_brief(brief)?;
-    Ok(vec![profile.executable.clone(), brief.to_string()])
+    let mut argv = vec![profile.executable.clone()];
+    if let Some(model) = model {
+        if !valid_model(model) {
+            return Err(AdapterError::InvalidModel);
+        }
+        argv.extend(["--model".to_string(), model.to_string()]);
+    }
+    argv.push(brief.to_string());
+    Ok(argv)
+}
+
+/// A leading dash would reach the agent CLI as an option.
+pub fn valid_model(model: &str) -> bool {
+    (1..=64).contains(&model.len())
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/[]-".contains(&b))
 }
 
 #[cfg(test)]
 pub fn interactive_command(profile: &TrustedProfile, brief: &str) -> Result<Command, AdapterError> {
-    let argv = interactive_argv(profile, brief)?;
+    let argv = interactive_argv(profile, None, brief)?;
     let mut command = Command::new(&argv[0]);
     command.arg(&argv[1]);
     Ok(command)
@@ -145,7 +166,7 @@ mod tests {
         assert_eq!(profile.executable(), "claude");
         let brief = "line one\nline two\n\tindented";
         assert_eq!(
-            interactive_argv(&profile, brief),
+            interactive_argv(&profile, None, brief),
             Ok(vec![
                 "claude".to_string(),
                 "line one\nline two\n\tindented".to_string(),
@@ -159,7 +180,7 @@ mod tests {
         assert_eq!(profile.provider(), AgentProvider::Codex);
         let brief = "first line\nsecond line\r\nthird line";
         assert_eq!(
-            interactive_argv(&profile, brief),
+            interactive_argv(&profile, None, brief),
             Ok(vec!["codex".to_string(), brief.to_string()])
         );
     }
@@ -184,6 +205,23 @@ mod tests {
             command.get_program().to_str(),
             Some("sh" | "bash" | "zsh" | "cmd" | "powershell")
         ));
+    }
+
+    #[test]
+    fn model_is_two_arguments_before_the_brief_and_never_an_option() {
+        let profile = TrustedProfile::new("codex", "codex").unwrap();
+        assert_eq!(
+            interactive_argv(&profile, Some("gpt-5.2/high[1m]"), "do it").unwrap(),
+            ["codex", "--model", "gpt-5.2/high[1m]", "do it"]
+        );
+        let long = "a".repeat(65);
+        for bad in ["", "-m", "--yolo", "a b", "a\n", "a;b", "$(x)", "é", long.as_str()] {
+            assert_eq!(
+                interactive_argv(&profile, Some(bad), "do it"),
+                Err(AdapterError::InvalidModel),
+                "accepted {bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -212,7 +250,7 @@ mod tests {
             too_long.as_str(),
         ] {
             assert_eq!(
-                interactive_argv(&profile, bad),
+                interactive_argv(&profile, None, bad),
                 Err(AdapterError::InvalidBrief),
                 "accepted {bad:?}"
             );

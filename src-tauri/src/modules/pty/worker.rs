@@ -33,6 +33,7 @@ const INHERITED_CONTROL_VARS: [&str; 5] = [
 
 fn command_for(
     profile: &TrustedProfile,
+    model: Option<&str>,
     brief: &str,
     root: &Path,
     control: Option<&ShellControlEnv>,
@@ -40,7 +41,7 @@ fn command_for(
     if !root.is_absolute() || !root.is_dir() {
         return Err("workspace root is not an absolute directory".into());
     }
-    let argv = interactive_argv(profile, brief).map_err(|error| error.to_string())?;
+    let argv = interactive_argv(profile, model, brief).map_err(|error| error.to_string())?;
     let mut command = CommandBuilder::new(&argv[0]);
     for arg in &argv[1..] {
         command.arg(arg);
@@ -77,6 +78,7 @@ pub(crate) fn spawn_worker(
     pane_id: u32,
     root: &Path,
     profile: &TrustedProfile,
+    model: Option<&str>,
     brief: &str,
 ) -> Result<u32, String> {
     let (control_env, pending) = match app.try_state::<ControlState>() {
@@ -89,7 +91,7 @@ pub(crate) fn spawn_worker(
         },
         None => (None, None),
     };
-    let command = command_for(profile, brief, root, control_env.as_ref())?;
+    let command = command_for(profile, model, brief, root, control_env.as_ref())?;
 
     let state = app
         .try_state::<PtyState>()
@@ -167,7 +169,7 @@ mod tests {
         let root = std::env::temp_dir();
         let profile = TrustedProfile::new("claude", "claude").unwrap();
         let brief = "review the staged tab\nsecond line";
-        let command = command_for(&profile, brief, &root, None).unwrap();
+        let command = command_for(&profile, None, brief, &root, None).unwrap();
         assert_eq!(
             command.get_argv(),
             &vec![OsString::from("claude"), OsString::from(brief)]
@@ -183,10 +185,10 @@ mod tests {
     fn invalid_brief_or_root_is_rejected_without_spawning() {
         let profile = TrustedProfile::new("codex", "codex").unwrap();
         let root = std::env::temp_dir();
-        assert!(command_for(&profile, "-flag", &root, None).is_err());
-        assert!(command_for(&profile, "a brief", Path::new("relative/root"), None).is_err());
+        assert!(command_for(&profile, None, "-flag", &root, None).is_err());
+        assert!(command_for(&profile, None, "a brief", Path::new("relative/root"), None).is_err());
         let missing = root.join("terax-koma-ui-worker-root-does-not-exist");
-        assert!(command_for(&profile, "a brief", &missing, None).is_err());
+        assert!(command_for(&profile, None, "a brief", &missing, None).is_err());
     }
 
     #[test]
@@ -201,7 +203,7 @@ mod tests {
             cli_path: Some("/opt/terax/terax-cli".into()),
             cli_bin_dir: Some(bin_dir.clone()),
         };
-        let command = command_for(&profile, "a brief", &root, Some(&env)).unwrap();
+        let command = command_for(&profile, None, "a brief", &root, Some(&env)).unwrap();
         assert_eq!(
             command.get_env("TERAX_CONTROL_ADDR"),
             Some(OsStr::new("127.0.0.1:4000"))

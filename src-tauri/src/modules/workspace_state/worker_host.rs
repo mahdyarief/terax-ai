@@ -71,6 +71,7 @@ pub(crate) use delegation::public_agent;
 struct Live {
     inbox: mailbox::Mailbox,
     provider: String,
+    model: Option<String>,
     skills: Vec<String>,
     owner_session: String,
     coordinator: Option<u32>,
@@ -294,7 +295,7 @@ impl Workers {
             if run.hidden || run.space != view.scope.space_id {
                 continue;
             }
-            runs.push(json!({"runId":id,"tabId":run.tab,"tabName":run.name,"revision":run.revision,
+            let mut row = json!({"runId":id,"tabId":run.tab,"tabName":run.name,"revision":run.revision,
                 "provider":run.provider,"report":run.report,"complete":run.complete,
                 "role":run.role,"status":run_status(run),
                 "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover),
@@ -302,7 +303,11 @@ impl Workers {
                 "canSend":!run.manual && !run.complete && view.permissions.allows(Permission::Assign),
                 "messages":run.inbox.list(id).map(|m| m.into_iter().map(|e| json!({"sender":e.sender,
                     "text":e.text,"artifact":e.result.and_then(|r|r.path)})).collect::<Vec<_>>())
-                    .unwrap_or_default()}));
+                    .unwrap_or_default()});
+            if let Some(model) = &run.model {
+                row["model"] = json!(model);
+            }
+            runs.push(row);
         }
         runs.sort_by_key(|r| r["tabId"].as_u64());
         json!({"runs":runs})
@@ -799,6 +804,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             staged.leaf,
                             &staged.root,
                             &profiles[i],
+                            members[i].model.as_deref(),
                             &members[i].brief,
                         );
                         let outcome = match &spawn {
@@ -848,6 +854,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             Live {
                                 inbox: mailbox::Mailbox::default(),
                                 provider: members[i].provider.clone(),
+                                model: members[i].model.clone(),
                                 report: None,
                                 coordinator,
                                 owner_session: session.clone(),
@@ -990,6 +997,7 @@ mod tests {
         Live {
             inbox: Default::default(),
             provider: "codex".into(),
+            model: None,
             skills: Vec::new(),
             owner_session: "sess".into(),
             coordinator: None,

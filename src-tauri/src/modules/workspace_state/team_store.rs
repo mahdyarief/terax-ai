@@ -51,6 +51,7 @@ pub(super) fn compose(team: &Team, members: &[Member]) -> Result<Vec<Member>, St
             if m.brief.trim().is_empty() {
                 return Err("Missing task".into());
             }
+            team.check_model(&m.provider, m.model.as_deref())?;
             let mut member = m.clone();
             member.brief = team.compose(
                 m.role.as_deref(),
