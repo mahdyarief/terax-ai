@@ -1555,6 +1555,10 @@ pub(crate) async fn workspace_close(
             {
                 service.changed(s);
             }
+            // The page only detaches its view. A quit lists no panes, so background terminals stay.
+            for leaf in &result.dispose_leaf_ids {
+                ptys.stop_leaf("main", *leaf);
+            }
             result.close_window |= last_exit;
             Ok(result)
         })
