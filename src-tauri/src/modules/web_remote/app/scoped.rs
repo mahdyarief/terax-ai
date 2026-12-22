@@ -62,8 +62,8 @@ pub struct RemoteDocument {
     pub explorer_order: VecDeque<String>,
     /// Full scoped snapshot is owed before the next poll frame batch.
     pub needs_snapshot: bool,
-    /// A long poll is currently in flight for this token.
-    pub poll_in_flight: bool,
+    /// The newest long poll of this token; an older one ends.
+    pub poll: u64,
 }
 
 impl RemoteDocument {
@@ -83,12 +83,19 @@ impl RemoteDocument {
             scm_repos: HashMap::new(),
             explorer_order: VecDeque::new(),
             needs_snapshot: true,
-            poll_in_flight: false,
+            poll: 0,
         }
     }
 
     pub fn bump(&mut self) {
         self.rev = self.rev.saturating_add(1).max(1);
+    }
+
+    /// Starts a poll and takes the place of the last one. After a lost connection
+    /// the host may hold that one for a while; the page that came back must not wait.
+    pub fn claim_poll(&mut self) -> u64 {
+        self.poll += 1;
+        self.poll
     }
 
     pub fn matches_scope(&self, scope: &AccessScope) -> bool {
@@ -696,6 +703,15 @@ mod tests {
             space_ids: BTreeSet::new(),
         };
         RemoteDocument::new(&scope)
+    }
+
+    #[test]
+    fn a_page_that_comes_back_polls_at_once_and_replaces_its_lost_poll() {
+        let mut doc = doc();
+        let lost = doc.claim_poll();
+        let next = doc.claim_poll();
+        assert_ne!(doc.poll, lost);
+        assert_eq!(doc.poll, next);
     }
 
     fn add_root(doc: &mut RemoteDocument, id: &str) {

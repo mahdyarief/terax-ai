@@ -719,7 +719,7 @@ impl SolidAccess {
             .and_then(|v| v.as_str())
             .ok_or_else(|| AccessError::invalid_request("missing token"))?;
         let since = scoped::parse_since(args)?;
-        let (rev, needs_snapshot) = {
+        let (rev, needs_snapshot, poll) = {
             let mut docs = self.documents.lock().unwrap();
             let Some(doc) = docs.get_mut(token) else {
                 return Err(scoped::stream_expired("scoped document expired"));
@@ -731,14 +731,7 @@ impl SolidAccess {
                 self.drop_document(token, &old, false);
                 return Err(scoped::stream_expired("scoped document expired"));
             }
-            if doc.poll_in_flight {
-                return Err(AccessError::new(
-                    "session_superseded",
-                    "state poll already outstanding",
-                ));
-            }
-            doc.poll_in_flight = true;
-            (doc.rev, doc.needs_snapshot)
+            (doc.rev, doc.needs_snapshot, doc.claim_poll())
         };
         let label = scoped::relay_label(&self.app, scope).ok();
         let mut rx = self.changes.subscribe();
@@ -800,6 +793,9 @@ impl SolidAccess {
                 if !self.doc_matches(token, scope) {
                     return Err(scoped::stream_expired("scoped document expired"));
                 }
+                if !self.newest_poll(token, poll) {
+                    return Err(AccessError::new("poll_replaced", "a newer state poll took over"));
+                }
                 match changed {
                     Err(_) => {
                         return Ok(serde_json::json!({
@@ -843,13 +839,17 @@ impl SolidAccess {
         {
             let mut docs = self.documents.lock().unwrap();
             if let Some(doc) = docs.get_mut(token) {
-                doc.poll_in_flight = false;
-                if result.is_ok() && needs_snapshot {
+                if result.is_ok() && needs_snapshot && doc.poll == poll {
                     doc.needs_snapshot = false;
                 }
             }
         }
         result
+    }
+
+    fn newest_poll(&self, token: &str, poll: u64) -> bool {
+        let docs = self.documents.lock().unwrap();
+        docs.get(token).is_some_and(|d| d.poll == poll)
     }
 
     fn doc_matches(&self, token: &str, scope: &AccessScope) -> bool {
