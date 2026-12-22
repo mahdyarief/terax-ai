@@ -221,7 +221,8 @@ Run inside the target terminal pane so the `TERAX_CONTROL_*` variables are
 present. A bound coordinator that has no MCP client can use these commands for
 the same operations; the same capabilities and human approvals apply. Agent,
 task, skill and role commands print one JSON line, `{"ok":true,"result":{...}}`;
-the others do with `--json`.
+the others do with `--json`. A refusal is one JSON line on standard error,
+`{"ok":false,"error":{"code":"...","message":"..."}}`, with a non-zero exit status.
 
 ```sh
 terax context

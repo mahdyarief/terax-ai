@@ -32,6 +32,19 @@ fn json_flag_parsing_respects_the_option_separator() {
 }
 
 #[test]
+fn a_refused_agent_command_shows_its_code_without_a_flag() {
+    let error = CliError::new("stale_context", "Public operation rejected", EXIT_REQUEST);
+    let line = |values: &[&str]| failure_line(args(values), &error);
+    let json = json!({"ok": false, "error": {"code": "stale_context", "message": "Public operation rejected"}});
+    for command in [["agent", "status"], ["task", "complete"], ["skill", "read"], ["role", "list"]] {
+        assert_eq!(serde_json::from_str::<Value>(&line(&command)).unwrap(), json);
+    }
+    assert_eq!(serde_json::from_str::<Value>(&line(&["ping", "--json"])).unwrap(), json);
+    assert_eq!(line(&["ping"]), "terax: Public operation rejected");
+    assert_eq!(line(&["task"]), "terax: Public operation rejected", "a file named task");
+}
+
+#[test]
 fn rejects_zero_line_before_reading_path() {
     let error =
         parse_args(args(&["open", "--line", "0", "missing.rs"])).expect_err("reject zero line");

@@ -168,26 +168,14 @@ pub fn main_entry() -> ExitCode {
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let mut display_args: Vec<OsString> = env::args_os().skip(1).collect();
-            let json = extract_json_flag(&mut display_args);
-            if json {
-                eprintln!(
-                    "{}",
-                    json!({
-                        "ok": false,
-                        "error": { "code": error.code, "message": error.message }
-                    })
-                );
-            } else {
-                eprintln!("terax: {}", error.message);
-            }
+            eprintln!("{}", failure_line(env::args_os().skip(1).collect(), &error));
             ExitCode::from(error.exit)
         }
     }
 }
 
 fn run(args: Vec<OsString>) -> Result<(), CliError> {
-    if args.len() >= 2 && matches!(args[0].to_str(),Some("agent"|"task"|"role"|"skill")) {
+    if is_agent_command(&args) {
         let words = args.into_iter().map(|arg| arg.into_string().map_err(|_| usage_error("Expected UTF-8"))).collect::<Result<Vec<_>,_>>()?;
         let (op, params) = agent_cli::parse(&words).map_err(usage_error)?;
         return public::run(&op,params,true);
@@ -287,6 +275,19 @@ fn parse_args(mut args: Vec<OsString>) -> Result<Config, CliError> {
         }
     };
     Ok(Config { json, action })
+}
+
+/// Agent commands print JSON without a flag, so their refusals keep the code too.
+fn failure_line(mut args: Vec<OsString>, error: &CliError) -> String {
+    if extract_json_flag(&mut args) || is_agent_command(&args) {
+        json!({ "ok": false, "error": { "code": error.code, "message": error.message } }).to_string()
+    } else {
+        format!("terax: {}", error.message)
+    }
+}
+
+fn is_agent_command(args: &[OsString]) -> bool {
+    args.len() >= 2 && matches!(args[0].to_str(), Some("agent" | "task" | "role" | "skill"))
 }
 
 fn extract_json_flag(args: &mut Vec<OsString>) -> bool {
