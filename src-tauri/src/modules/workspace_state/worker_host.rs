@@ -16,6 +16,7 @@ enum TicketState {
 }
 
 struct Ticket {
+    space: String,
     batch: ReservedBatch,
     key: String,
     digest: String,
@@ -71,7 +72,6 @@ struct Live {
     inbox: mailbox::Mailbox,
     provider: String,
     skills: Vec<String>,
-    team_revision: u32,
     owner_session: String,
     coordinator: Option<u32>,
     role: Option<String>,
@@ -185,6 +185,22 @@ fn visible_leaf(
 }
 
 impl Workers {
+    /// Reservations made under the older settings are void; free their slots.
+    /// An approval that is already starting fails on the digest instead.
+    fn settings_saved(&mut self, space: &str, mcp: bool) {
+        let Self { tickets, registry, .. } = self;
+        tickets.retain(|_, t| {
+            let void = t.space == space && t.is_pending();
+            if void {
+                registry.abandon_batch(&t.batch.batch_id);
+            }
+            !void
+        });
+        if !mcp {
+            self.coordinators.remove(space);
+        }
+    }
+
     pub(super) fn run_for_pty(&self, space_id: &str, pty: u32) -> Option<String> {
         self.live
             .iter()
@@ -431,13 +447,13 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         return Err("MCP disabled".into());
                     }
                     if let Some(pane) = pane {
-                        let c = delegation::bind(app, &s.model, meta, *pane, team.revision, &host)?;
+                        let c = delegation::bind(app, &s.model, meta, *pane, &host)?;
                         host.coordinators.insert(req.space_id.clone(), c);
                     } else {
                         host.coordinators.remove(&req.space_id);
                     }
                 }
-                Action::ClaimProposal { id } => {
+                Action::ClaimProposals { ids } => {
                     if !permissions.allows(Permission::Assign) || !permissions.allows(Permission::Approve) {
                         return Err("permission denied".into());
                     }
@@ -447,12 +463,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         .get_mut(&req.space_id)
                         .filter(|c| c.valid(app, &s.model, meta, &team))
                         .ok_or("stale_context")?;
-                    let proposal = c
-                        .proposals
-                        .get_mut(id)
-                        .filter(|v| v.until > clock())
-                        .ok_or("expired")?;
-                    response["member"] = json!(proposal.member.take().ok_or("already claimed")?);
+                    response["members"] = json!(c.claim(ids, &team, clock())?);
                 }
                 Action::List => {
                     response["canManage"] = json!(manage);
@@ -481,12 +492,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             if permissions.allows(Permission::Assign)
                                 && permissions.allows(Permission::Approve)
                             {
-                                response["proposals"] = json!(c
-                                    .proposals
-                                    .iter()
-                                    .filter(|(_, p)| p.until > clock() && p.member.is_some())
-                                    .map(|(id, p)| json!({"id":id,"member":p.member}))
-                                    .collect::<Vec<_>>());
+                                response["proposals"] = json!(c.pending(&team, clock()));
                             }
                         }
                         response["roles"] = json!(team
@@ -509,7 +515,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         return Err("manage permission required".into());
                     }
                     let team = if let Action::SaveSettings { team } = &req.action {
-                        super::team_store::save(&team_path, team.clone())?
+                        let saved = super::team_store::save(&team_path, team.clone())?;
+                        host.settings_saved(&req.space_id, saved.mcp);
+                        saved
                     } else {
                         super::team_store::load(&team_path)?
                     };
@@ -677,6 +685,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     host.tickets
                         .entry(batch.approval_id.clone())
                         .or_insert(Ticket {
+                            space: req.space_id.clone(),
                             key,
                             digest,
                             batch,
@@ -839,7 +848,6 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             Live {
                                 inbox: mailbox::Mailbox::default(),
                                 provider: members[i].provider.clone(),
-                                team_revision: team.revision,
                                 report: None,
                                 coordinator,
                                 owner_session: session.clone(),
@@ -910,6 +918,7 @@ mod tests {
 
     fn ticket() -> Ticket {
         Ticket {
+            space: "space".into(),
             batch: ReservedBatch {
                 batch_id: "batch".into(),
                 approval_id: "approval".into(),
@@ -977,12 +986,11 @@ mod tests {
         assert_eq!(ticket.begin_approval(), Ok(false));
     }
 
-    fn live(space: &str) -> Live {
+    pub(super) fn live(space: &str) -> Live {
         Live {
             inbox: Default::default(),
             provider: "codex".into(),
             skills: Vec::new(),
-            team_revision: 1,
             owner_session: "sess".into(),
             coordinator: None,
             role: Some("worker".into()),
@@ -1097,6 +1105,29 @@ mod tests {
                     .collect(),
             },
         )
+    }
+
+    #[test]
+    fn saving_settings_voids_pending_reservations_and_keeps_runs() {
+        let (mut workers, _, scope, [a, b]) = two_live_workers();
+        let hold = |workers: &mut Workers, key: &str, space: &str| {
+            let batch = reserve(workers, &scope, key, &["third"]).unwrap();
+            let id = batch.approval_id.clone();
+            workers.tickets.insert(id.clone(), Ticket { space: space.into(), batch, ..ticket() });
+            id
+        };
+        let old = hold(&mut workers, "old", &scope.space_id);
+        assert_eq!(
+            reserve(&mut workers, &scope, "full", &["fourth"]),
+            Err(RegistryError::SlotLimit)
+        );
+        workers.settings_saved("other", true);
+        assert!(workers.tickets.contains_key(&old));
+        workers.settings_saved(&scope.space_id, true);
+        assert!(!workers.tickets.contains_key(&old));
+        assert!(workers.live.contains_key(&a) && workers.live.contains_key(&b));
+        // The slot is free again for a reservation under the new settings.
+        hold(&mut workers, "new", &scope.space_id);
     }
 
     fn rename(model: &mut Workspace, tab: u32, title: &str) {

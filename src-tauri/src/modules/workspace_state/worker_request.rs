@@ -62,8 +62,8 @@ pub(crate) enum Action {
     BindCoordinator {
         pane: Option<u32>,
     },
-    ClaimProposal {
-        id: String,
+    ClaimProposals {
+        ids: Vec<String>,
     },
     Settings,
     DiscoverSkills,

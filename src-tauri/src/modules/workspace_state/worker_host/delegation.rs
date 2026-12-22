@@ -1,10 +1,19 @@
 use super::super::{team_store, worker_request::Member, worker_roles::Team};
 use super::*;
 
+const PROPOSAL_TTL_MS: u64 = 10 * 60 * 1000;
+
 pub(super) struct Proposal {
     digest: String,
-    pub(super) until: u64,
-    pub(super) member: Option<Member>,
+    /// Settings revision it was made under; any later save cancels it.
+    revision: u32,
+    until: u64,
+    member: Option<Member>,
+}
+impl Proposal {
+    fn current(&self, team: &Team, now: u64) -> bool {
+        self.revision == team.revision && self.until > now
+    }
 }
 pub(super) struct Stop {
     pub(super) run: String,
@@ -28,16 +37,15 @@ pub(super) struct Coordinator {
     pub(super) pty: u32,
     tab: u32,
     epoch: u32,
-    revision: u32,
-    pub(super) proposals: HashMap<String, Proposal>,
+    proposals: HashMap<String, Proposal>,
 }
 impl Coordinator {
-    /// The switch and team settings are still the ones this binding was made under.
+    /// Orchestration is still the activation this binding was made under. Saving
+    /// team settings keeps the binding; proposals carry their own revision.
     fn settings_current(&self, meta: &SpaceMeta, team: &Team) -> bool {
         let pref = meta.orchestration.unwrap_or_default();
         pref.enabled
             && team.mcp
-            && team.revision == self.revision
             && pref.activation_epoch == self.epoch
     }
     pub(super) fn valid(
@@ -55,16 +63,60 @@ impl Coordinator {
                 .pane_target(self.pane, Some(self.pty))
                 .is_some_and(|t| t.owner.as_ref() == meta.terminal_window())
     }
-    fn propose(&mut self, request: &Value, team: &Team) -> Result<Value, String> {
-        let role = team
-            .roles
+    /// Oldest first, so "the first three" is the same set on every list.
+    pub(super) fn pending(&self, team: &Team, now: u64) -> Vec<Value> {
+        let mut open: Vec<_> = self
+            .proposals
             .iter()
-            .find(|r| r.id == request["role"])
-            .ok_or("unknown_role")?;
+            .filter(|(_, p)| p.current(team, now) && p.member.is_some())
+            .collect();
+        open.sort_by_key(|(id, p)| (p.until, *id));
+        open.into_iter()
+            .map(|(id, p)| json!({"id":id,"member":p.member}))
+            .collect()
+    }
+    /// All or nothing: every id is checked before the first one is taken.
+    pub(super) fn claim(
+        &mut self,
+        ids: &[String],
+        team: &Team,
+        now: u64,
+    ) -> Result<Vec<Member>, String> {
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        if !(1..=MAX_BATCH_MEMBERS).contains(&ids.len()) || distinct.len() != ids.len() {
+            return Err("invalid_params".into());
+        }
+        let members = ids
+            .iter()
+            .map(|id| {
+                let proposal = self
+                    .proposals
+                    .get(id)
+                    .filter(|p| p.current(team, now))
+                    .ok_or("expired")?;
+                proposal.member.clone().ok_or("already claimed")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for id in ids {
+            if let Some(p) = self.proposals.get_mut(id) {
+                p.member = None;
+            }
+        }
+        Ok(members)
+    }
+    fn propose(&mut self, request: &Value, team: &Team) -> Result<Value, String> {
+        let role = match request["role"].as_str() {
+            Some(id) => Some(team.roles.iter().find(|r| r.id == id).ok_or("unknown_role")?),
+            None => None,
+        };
+        let provider = request["provider"]
+            .as_str()
+            .or(role.map(|r| r.provider.as_str()))
+            .ok_or("invalid_params")?;
         let id = fingerprint((&request["requestId"], self.pty, self.epoch))?;
         let digest = fingerprint(request)?;
         let now = clock();
-        self.proposals.retain(|_, p| p.until > now);
+        self.proposals.retain(|_, p| p.current(team, now));
         if let Some(old) = self.proposals.get(&id) {
             if old.digest != digest {
                 return Err("request_conflict".into());
@@ -77,8 +129,8 @@ impl Coordinator {
             return Err("queue_full".into());
         }
         let member = Member {
-            provider: role.provider.clone(),
-            role: Some(role.id.clone()),
+            provider: provider.to_string(),
+            role: role.map(|r| r.id.clone()),
             tab_name: request["name"]
                 .as_str()
                 .ok_or("invalid_params")?
@@ -94,7 +146,8 @@ impl Coordinator {
             id.clone(),
             Proposal {
                 digest,
-                until: now + 60000,
+                revision: team.revision,
+                until: now + PROPOSAL_TTL_MS,
                 member: Some(member),
             },
         );
@@ -107,7 +160,6 @@ pub(super) fn bind(
     model: &Workspace,
     meta: &SpaceMeta,
     pane: u32,
-    revision: u32,
     host: &Workers,
 ) -> Result<Coordinator, String> {
     let tab = resolve_control_context(model, Some(pane))
@@ -130,7 +182,6 @@ pub(super) fn bind(
         pane,
         pty: target.pty_id,
         tab,
-        revision,
         epoch: meta.orchestration.unwrap_or_default().activation_epoch,
         proposals: HashMap::new(),
         stops: HashMap::new(),
@@ -152,6 +203,17 @@ pub(super) fn skills(team: &Team, m: &Member) -> Vec<String> {
         }
     }
     ids
+}
+
+/// The next task reuses what the owner approved for this run, role or not.
+fn follow_up(run: &Live, run_id: &Value, op: &str, args: &Value) -> Value {
+    let mut request = args.clone();
+    request["role"] = json!(run.role);
+    request["provider"] = json!(run.provider);
+    request["name"] = json!(format!("{}-next", run.name));
+    request["operation"] = json!(op);
+    request["origin"] = run_id.clone();
+    request
 }
 
 fn read_skill(team: &Team, id: &Value, allowed: &[String]) -> Result<Value, String> {
@@ -217,7 +279,6 @@ fn dispatch_scoped(
     } = &mut *host;
     let current = |r: &Live| {
         r.space == meta.id
-            && r.team_revision == team.revision
             && !r.manual
             && !r.hidden
             && r.epoch == u64::from(pref.activation_epoch)
@@ -254,7 +315,11 @@ fn dispatch_scoped(
                 page.reverse();
                 Ok(json!(page))
             }
-            "skill_list" => Ok(json!(run.skills)),
+            "skill_list" => Ok(json!(run
+                .skills
+                .iter()
+                .filter(|id| team.skills.iter().any(|s| s.id == **id))
+                .collect::<Vec<_>>())),
             "skill_read" => read_skill(&team, &args["id"], &run.skills),
             "task_report" => {
                 run.report = Some(
@@ -388,12 +453,7 @@ fn dispatch_scoped(
                 return Ok(json!({"status":"pending_confirmation","id":key}));
             }
             if op == "agent_assign" || op == "task_create" {
-                let role = r.role.as_ref().ok_or("unsupported")?;
-                let mut request = args.clone();
-                request["role"] = json!(role);
-                request["name"] = json!(format!("{}-next", r.name));
-                request["operation"] = json!(op);
-                request["origin"] = item["runId"].clone();
+                let request = follow_up(r, &item["runId"], op, args);
                 let mut result = c.propose(&request, &team)?;
                 result["delivery"] = json!("new_run_requires_review");
                 return Ok(result);
@@ -420,7 +480,6 @@ mod tests {
             pty: 2,
             tab: 3,
             epoch: 4,
-            revision: 0,
             proposals: HashMap::new(),
             stops: HashMap::new(),
         };
@@ -435,17 +494,8 @@ mod tests {
         let mut args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
         let first = c.propose(&args, &team).unwrap();
         assert_eq!(first, c.propose(&args, &team).unwrap());
-        let key = first["proposalId"].as_str().unwrap();
-        assert_eq!(
-            c.proposals
-                .get_mut(key)
-                .unwrap()
-                .member
-                .take()
-                .unwrap()
-                .provider,
-            "codex"
-        );
+        let key = first["proposalId"].as_str().unwrap().to_owned();
+        assert_eq!(c.claim(&[key], &team, clock()).unwrap()[0].provider, "codex");
         assert_eq!(c.propose(&args, &team).unwrap()["status"], "claimed");
         args["brief"] = json!("different");
         assert_eq!(c.propose(&args, &team).unwrap_err(), "request_conflict");
@@ -499,14 +549,13 @@ mod tests {
         .unwrap()
     }
 
-    fn bound(model: &Workspace, team: &Team) -> Coordinator {
+    fn bound(model: &Workspace) -> Coordinator {
         let pref = model.spaces()[0].meta.orchestration.unwrap();
         Coordinator {
             pane: 1,
             pty: 2,
             tab: 3,
             epoch: pref.activation_epoch,
-            revision: team.revision,
             proposals: HashMap::new(),
             stops: HashMap::new(),
         }
@@ -549,13 +598,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let team = saved_team(&dir.path().join("team.json"));
         let mut model = model_on();
-        let old = bound(&model, &team);
+        let old = bound(&model);
         assert!(old.settings_current(&model.spaces()[0].meta, &team));
         toggle(&mut model, false);
         assert!(!old.settings_current(&model.spaces()[0].meta, &team));
         toggle(&mut model, true);
         assert!(!old.settings_current(&model.spaces()[0].meta, &team));
-        assert!(bound(&model, &team).settings_current(&model.spaces()[0].meta, &team));
+        assert!(bound(&model).settings_current(&model.spaces()[0].meta, &team));
     }
 
     #[test]
@@ -573,17 +622,21 @@ mod tests {
             let team = saved_team(&path);
             let model = model_on();
             let meta = &model.spaces()[0].meta;
-            let mut old = bound(&model, &team);
+            let mut old = bound(&model);
             let args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
-            old.propose(&args, &team).unwrap();
-            assert!(old.settings_current(meta, &team));
+            let id = old.propose(&args, &team).unwrap()["proposalId"].clone();
+            let ids = [id.as_str().unwrap().to_owned()];
+            assert_eq!(old.pending(&team, clock()).len(), 1);
 
             let mut changed = team.clone();
             edit(&mut changed);
             team_store::save(&path, changed).unwrap();
             let reloaded = team_store::load(&path).unwrap();
             assert_eq!(reloaded.revision, team.revision + 1);
-            assert!(!old.settings_current(meta, &reloaded));
+            // The coordinator stays bound; only what it asked for before is void.
+            assert!(old.settings_current(meta, &reloaded));
+            assert!(old.pending(&reloaded, clock()).is_empty());
+            assert_eq!(old.claim(&ids, &reloaded, clock()).err().as_deref(), Some("expired"));
         }
     }
 
@@ -595,9 +648,9 @@ mod tests {
         let model = model_on();
         let args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
         let proposed = |team: &Team| {
-            let mut c = bound(&model, team);
+            let mut c = bound(&model);
             let id = c.propose(&args, team).unwrap()["proposalId"].clone();
-            c.proposals.get_mut(id.as_str().unwrap()).unwrap().member.take().unwrap()
+            c.claim(&[id.as_str().unwrap().into()], team, clock()).unwrap().remove(0)
         };
         let before = proposed(&team);
 
@@ -616,5 +669,84 @@ mod tests {
             team_store::compose(&changed, &[before]).err().as_deref(),
             Some("provider_mismatch")
         );
+    }
+
+    fn role_less_team() -> Team {
+        Team { mcp: true, ..Default::default() }
+    }
+
+    fn propose_named(c: &mut Coordinator, team: &Team, name: &str) -> String {
+        let args = json!({"name":name,"provider":"claude","brief":"test","requestId":name});
+        c.propose(&args, team).unwrap()["proposalId"].as_str().unwrap().into()
+    }
+
+    #[test]
+    fn group_claim_is_all_or_nothing_and_keeps_the_requested_order() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let [a, b, d] = ["a", "b", "d"].map(|n| propose_named(&mut c, &team, n));
+        let now = clock();
+        for bad in [vec![], vec![a.clone(), a.clone()], vec![a.clone(); 4]] {
+            assert_eq!(c.claim(&bad, &team, now).err().as_deref(), Some("invalid_params"));
+        }
+        let missing = [a.clone(), "gone".into()];
+        assert_eq!(c.claim(&missing, &team, now).err().as_deref(), Some("expired"));
+        assert_eq!(c.pending(&team, now).len(), 3);
+        let names: Vec<_> = c
+            .claim(&[b.clone(), a.clone()], &team, now)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.tab_name)
+            .collect();
+        assert_eq!(names, ["b", "a"]);
+        let taken = [d.clone(), a];
+        assert_eq!(c.claim(&taken, &team, now).err().as_deref(), Some("already claimed"));
+        assert_eq!(c.pending(&team, now)[0]["id"], json!(d));
+    }
+
+    #[test]
+    fn proposals_live_ten_minutes_and_the_queue_holds_sixteen() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let id = propose_named(&mut c, &team, "w0");
+        let made = c.proposals[&id].until - PROPOSAL_TTL_MS;
+        assert_eq!(PROPOSAL_TTL_MS, 600_000);
+        assert_eq!(c.pending(&team, made + 599_999).len(), 1);
+        assert!(c.claim(&[id], &team, made + 600_000).is_err());
+        for i in 1..16 {
+            propose_named(&mut c, &team, &format!("w{i}"));
+        }
+        let args = json!({"name":"x","provider":"claude","brief":"test","requestId":"x"});
+        assert_eq!(c.propose(&args, &team).unwrap_err(), "queue_full");
+    }
+
+    #[test]
+    fn a_running_worker_cannot_read_a_removed_skill() {
+        let mut team = saved_team(&tempfile::tempdir().unwrap().path().join("team.json"));
+        let member = Member { role: Some("review".into()), ..Default::default() };
+        let granted = skills(&team, &member);
+        let id = json!("lint");
+        assert!(read_skill(&team, &id, &granted).is_ok());
+        team.roles[0].skills.clear();
+        team.skills.clear();
+        assert_eq!(read_skill(&team, &id, &granted).unwrap_err(), "permission_denied");
+    }
+
+    #[test]
+    fn assign_without_a_role_reuses_the_provider_and_only_proposes() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let mut run = super::super::tests::live("space");
+        run.role = None;
+        for op in ["agent_assign", "task_create"] {
+            let args = json!({"name":"tab","brief":"next","requestId":op});
+            let request = follow_up(&run, &json!("run"), op, &args);
+            assert_eq!(c.propose(&request, &team).unwrap()["status"], "pending_review");
+        }
+        for p in c.pending(&team, clock()) {
+            assert_eq!(p["member"]["provider"], "codex");
+            assert_eq!(p["member"]["tabName"], "tab-next");
+            assert_eq!(p["member"]["role"], Value::Null);
+        }
     }
 }
