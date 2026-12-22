@@ -35,7 +35,7 @@ it("passes the editor's owning workspace and callbacks to the file pane", async 
   }));
   const close = vi.fn();
   const open = vi.fn(async () => {});
-  const Editor = editorRegistry({ spaceFor, open, close }).editor!;
+  const Editor = editorRegistry({ spaceFor, isActive: () => true, open, close }).editor!;
   const view = render(() => (
     <Editor
       kind="editor"
@@ -64,6 +64,7 @@ it("passes the editor's owning workspace and callbacks to the file pane", async 
 it("does not register a built-in AI diff pane", () => {
   const registry = editorRegistry({
     spaceFor: vi.fn(),
+    isActive: vi.fn(),
     open: vi.fn(),
     close: vi.fn(),
   });

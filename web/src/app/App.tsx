@@ -995,6 +995,7 @@ export function App(props: {
       const id = editorSpaces().get(tabId);
       return id ? workspace()?.spaces.find((space) => space.id === id) : meta();
     },
+    isActive: (tabId) => tabId === space()?.activeTabId,
     open: openEditor,
     close: (tabId) => void close.request({ kind: "tab", tabId }),
   });

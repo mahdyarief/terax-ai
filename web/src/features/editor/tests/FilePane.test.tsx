@@ -602,3 +602,28 @@ it("keeps Mermaid Split in sync and scopes the mode to this file and tab", async
   const other = open("/root/other.mermaid");
   expect((await other.findByRole("button", { name: "Preview" })).getAttribute("aria-pressed")).toBe("true");
 });
+
+it.each([
+  { active: true, focused: "File editor" },
+  { active: false, focused: "Terminal" },
+])("takes the focus when shown only in the active tab: $active", async ({ active, focused }) => {
+  native.view = {
+    focus: () => screen.getByRole("textbox", { name: "File editor" }).focus(),
+  } as unknown as EditorView;
+  const [visible, setVisible] = createSignal(true);
+  const { findByRole, getByRole } = render(() => (
+    <>
+      <input aria-label="Terminal" />
+      <FilePane kind="editor" tab={tab} active={active} visible={visible()} registerCapabilities={() => () => {}} />
+    </>
+  ));
+  getByRole("textbox", { name: "Terminal" }).focus();
+  await findByRole("textbox", { name: "File editor" }, { timeout: 10000 });
+  await vi.waitFor(() => expect(document.activeElement).toBe(getByRole("textbox", { name: focused })));
+  getByRole("textbox", { name: "Terminal" }).focus();
+  setVisible(false);
+  flush();
+  setVisible(true);
+  flush();
+  expect(document.activeElement).toBe(getByRole("textbox", { name: focused }));
+});

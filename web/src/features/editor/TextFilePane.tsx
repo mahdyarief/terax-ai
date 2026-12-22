@@ -296,8 +296,8 @@ export function TextFilePane(props: TextFileProps) {
   createEffect(
     () => props.visible,
     (visible) => {
-      if (visible) view?.focus();
-      else setSavingAs(false);
+      if (!visible) setSavingAs(false);
+      else if (untrack(() => props.active) !== false) view?.focus();
     },
   );
 
@@ -325,7 +325,7 @@ export function TextFilePane(props: TextFileProps) {
     const pendingJump = props.takePendingJump();
     if (pendingJump)
       jumpTo(pendingJump.line, pendingJump.column, pendingJump.focus);
-    else if (props.visible) next.focus();
+    else if (props.visible && props.active !== false) next.focus();
   }
 
   const diagnosticCounts = EditorView.updateListener.of((update) => {

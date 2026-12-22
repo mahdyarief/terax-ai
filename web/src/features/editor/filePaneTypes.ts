@@ -14,6 +14,8 @@ export type FilePaneProps = PaneContentData<"editor"> & {
   spaceId?: string;
   workspace?: WorkspaceEnv;
   workspaceRoot?: string | null;
+  /** False beside the active tab: a pane shown there leaves the focus alone. */
+  active?: boolean;
   onClose?(): void;
   onOpenFile?(
     path: string,
