@@ -1,3 +1,6 @@
+// The dialog loads this chunk lazily; loading it with the file keeps its
+// import time out of the wait for the Cancel button.
+import "@/ui/dialog-surface";
 import { CloseDialog } from "@/app/CloseDialog";
 import { createCloseController, reportError } from "@/app/close";
 import { type ClosePlan, commands } from "@/core/commands";

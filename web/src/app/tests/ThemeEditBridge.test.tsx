@@ -1,3 +1,6 @@
+// The bridge imports this on the first request; loading it with the file keeps
+// its import time out of the wait for the window focus.
+import "../theme-editing/themeEditor";
 import type {
   SpaceView_Serialize,
   WorkspaceView_Serialize,
