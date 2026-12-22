@@ -96,5 +96,10 @@ export default defineConfig(async () => ({
       },
     },
   },
-  test: { environment: "jsdom" },
+  test: {
+    environment: "jsdom",
+    setupFiles: [resolve(root, "src/vitest.setup.ts")],
+    // Above the async wait set there, so a missing element names itself.
+    testTimeout: 20_000,
+  },
 }));
