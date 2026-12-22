@@ -444,6 +444,10 @@ function AgentDialog(props: {
           >
             {commandError() ?? "Typed into a new terminal; aliases and flags work."}
           </span>
+          <span class="text-[10.5px] text-muted-foreground">
+            Paired devices with full app access can read commands, so do not put
+            passwords or keys in them.
+          </span>
         </div>
         <div class="flex flex-col gap-1">
           <FieldLabel>How the task is given</FieldLabel>

@@ -78,6 +78,7 @@ it("lists Freebuff and saves how an agent gets its task and model", async () => 
   const task = (await screen.findByRole("textbox", {
     name: "Task option",
   })) as HTMLInputElement;
+  expect(screen.getByText(/do not put passwords or keys in them/)).toBeDefined();
   const model = screen.getByRole("textbox", {
     name: "Model option",
   }) as HTMLInputElement;
