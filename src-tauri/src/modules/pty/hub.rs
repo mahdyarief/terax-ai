@@ -251,6 +251,7 @@ impl HubCore {
                     entry.label = label;
                     entry.reported_seq = 0;
                     entry.attached = false;
+                    entry.queue.set_attached(false);
                     entry.nudged = None;
                     entry.queue.restart_native(now);
                 }
@@ -264,6 +265,7 @@ impl HubCore {
                 let window_hidden = self.streams.get(&label).is_some_and(|s| s.window_hidden);
                 queue.set_native_visible(!window_hidden && class.is_visible(), now);
                 queue.set_shown(class.is_visible());
+                queue.set_attached(false);
                 self.entries.insert(
                     id,
                     Entry {
@@ -339,6 +341,7 @@ impl HubCore {
     fn detach(&mut self, label: &Arc<str>, now: Instant) {
         for entry in self.entries.values_mut().filter(|e| &e.label == label) {
             entry.attached = false;
+            entry.queue.set_attached(false);
             entry.nudged = None;
             entry.queue.restart_native(now);
         }
@@ -386,6 +389,7 @@ impl HubCore {
                 continue;
             };
             entry.attached = true;
+            entry.queue.set_attached(true);
             if ack.bytes == 0 {
                 continue;
             }

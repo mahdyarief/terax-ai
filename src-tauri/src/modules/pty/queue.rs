@@ -178,6 +178,8 @@ pub(super) struct OutputQueue {
     pub(super) replay_watch: tokio::sync::watch::Sender<u64>,
     /// A window reports this terminal on screen, even if the window is hidden.
     shown: AtomicBool,
+    /// A window holds this terminal, also in a tab it does not show.
+    attached: AtomicBool,
     state: Mutex<QueueState>,
     changed: Condvar,
     /// Reader-visible fast path: set when output is discarded for any reason.
@@ -207,6 +209,7 @@ impl OutputQueue {
             replay: Mutex::new(ReplayTap::default()),
             replay_watch: tokio::sync::watch::channel(0u64).0,
             shown: AtomicBool::new(false),
+            attached: AtomicBool::new(false),
             state: Mutex::new(QueueState {
                 native: None,
                 pending: VecDeque::new(),
@@ -506,6 +509,12 @@ impl OutputQueue {
     }
     pub fn set_shown(&self, shown: bool) {
         self.shown.store(shown, Ordering::Release);
+    }
+    pub fn set_attached(&self, attached: bool) {
+        self.attached.store(attached, Ordering::Release);
+    }
+    pub fn attached(&self) -> bool {
+        self.attached.load(Ordering::Acquire)
     }
     /// No window has it on screen and no browser streams it.
     pub fn unwatched(&self) -> bool {

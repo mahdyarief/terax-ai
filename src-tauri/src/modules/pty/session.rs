@@ -225,10 +225,10 @@ impl Drop for Session {
 impl Session {
     pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
     pub(crate) fn replay_sized(&self) -> (u64, Vec<u8>, Vec<(usize, u16, u16)>) { self.output.replay_sized() }
-    /// A shell at its prompt that nobody looks at: a hidden browser pane may
-    /// give it its own size.
+    /// A shell at its prompt that no window holds and no browser streams.
     pub(crate) fn unused(&self) -> bool {
-        self.output.unwatched() && !self.has_foreground_job()
+        let held = self.output.attached() && !crate::modules::web_remote::is_headless();
+        !held && self.output.unwatched() && !self.has_foreground_job()
     }
     /// A job owns the terminal (its foreground group is not the shell's).
     pub(super) fn has_foreground_job(&self) -> bool {

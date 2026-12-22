@@ -1456,3 +1456,16 @@ fn a_space_window_can_release_and_recover_the_same_output_queue() {
     assert!(h.core.entries[&1].attached);
     assert!(Arc::ptr_eq(&h.core.entries[&1].queue, &queue));
 }
+
+#[test]
+fn a_terminal_in_a_background_tab_stays_attached_until_its_window_goes() {
+    let mut h = Harness::new();
+    let token = h.open();
+    let queue = h.register(1, PresentationClass::Hidden);
+    assert!(!queue.attached());
+    h.attach(token, &[1]);
+    assert!(queue.attached());
+    assert!(queue.unwatched());
+    h.core.apply(Command::ResetWebview { label: h.label() }, h.now);
+    assert!(!queue.attached());
+}
