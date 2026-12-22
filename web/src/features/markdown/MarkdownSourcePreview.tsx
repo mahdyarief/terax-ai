@@ -260,7 +260,7 @@ export function LiveMarkdownPreview(props: LiveMarkdownPreviewProps) {
           </Show>
           <div
             ref={body}
-            class="select-text space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+            class="markdown-body select-text"
           />
         </div>
       </div>

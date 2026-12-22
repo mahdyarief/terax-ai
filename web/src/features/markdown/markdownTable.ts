@@ -118,7 +118,7 @@ function formatMenu(
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className =
-    "flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground opacity-70 transition-opacity hover:text-foreground hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40 group-hover:opacity-100 group-focus-within:opacity-100";
+    "flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40";
   trigger.title = label;
   trigger.setAttribute("aria-label", label);
   trigger.append(
@@ -191,11 +191,10 @@ export function wrapMarkdownTable(
 ) {
   const wrapper = document.createElement("div");
   wrapper.className =
-    "group relative my-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar p-2";
+    "markdown-table";
   wrapper.setAttribute("data-streamdown", "table-wrapper");
   const viewport = document.createElement("div");
-  viewport.className =
-    "max-h-[300px] overflow-auto rounded-md border border-border bg-background";
+  viewport.className = "markdown-table-viewport";
   viewport.append(table);
 
   const controls = document.createElement("div");

@@ -1,12 +1,19 @@
+import "./markdownPreview.css";
 import { openExternalUrl } from "@/core/external-link";
 import { writeClipboardText } from "@/core/textClipboard";
 import { cn } from "@/core/utils";
 import type { HastNode } from "@/features/markdown/lib/assetPath";
+import type { CalloutKind } from "@/features/markdown/lib/callouts";
 import { buttonVariants } from "@/ui/button";
 import {
+  Alert02Icon,
   ArrowRight01Icon,
+  BulbIcon,
   CheckmarkCircle01Icon,
   CopyIcon,
+  InformationCircleIcon,
+  Message02Icon,
+  StopCircleIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { classifyImage, classifyLink } from "./markdownContent";
@@ -23,30 +30,15 @@ type RenderOptions = {
   signal: AbortSignal;
 };
 
-const styles: Record<string, string> = {
-  blockquote:
-    "my-4 border-muted-foreground/30 border-l-4 pl-4 text-muted-foreground italic",
-  code: "rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.875em] text-foreground",
-  h1: "mt-6 mb-2 font-semibold text-3xl",
-  h2: "mt-6 mb-2 font-semibold text-2xl",
-  h3: "mt-6 mb-2 font-semibold text-xl",
-  h4: "mt-6 mb-2 font-semibold text-lg",
-  h5: "mt-6 mb-2 font-semibold text-base",
-  h6: "mt-6 mb-2 font-semibold text-sm",
-  hr: "my-6 border-border",
-  li: "py-1 [&>p]:inline",
-  ol: "list-inside list-decimal whitespace-normal [li_&]:pl-6",
-  pre: "overflow-x-auto",
-  strong: "font-semibold",
-  sub: "text-sm",
-  sup: "text-sm",
-  table: "w-full divide-y divide-border",
-  tbody: "divide-y divide-border",
-  td: "px-4 py-2 text-sm",
-  th: "whitespace-nowrap px-4 py-2 text-left font-semibold text-sm",
-  thead: "bg-muted/80",
-  tr: "border-border",
-  ul: "list-inside list-disc whitespace-normal [li_&]:pl-6",
+const callouts: Record<
+  CalloutKind,
+  { title: string; icon: Parameters<typeof codeIcon>[0] }
+> = {
+  note: { title: "Note", icon: InformationCircleIcon },
+  tip: { title: "Tip", icon: BulbIcon },
+  important: { title: "Important", icon: Message02Icon },
+  warning: { title: "Warning", icon: Alert02Icon },
+  caution: { title: "Caution", icon: StopCircleIcon },
 };
 
 const attributes: Record<string, string> = {
@@ -114,12 +106,12 @@ function nodeText(node: HastNode): string {
 }
 
 function mermaidBlock(text: string, signal: AbortSignal) {
-  const holder = element("div");
+  const holder = element("div", "markdown-diagram");
   // The source shows until the lazy viewer takes over, or if it cannot load.
   holder.append(
     element(
       "pre",
-      "my-4 overflow-x-auto font-mono text-[11.5px] text-muted-foreground",
+      "overflow-x-auto font-mono text-[11.5px] text-muted-foreground",
       text,
     ),
   );
@@ -135,7 +127,7 @@ function mathBlock(code: HastNode, text: string, options: RenderOptions) {
   const display = code.properties?.dataMath === "display";
   const span = element(
     display ? "div" : "span",
-    display ? "math-display my-4 text-center" : "math-inline",
+    display ? "math-display" : "math-inline",
   );
   // KaTeX is a pinned lazy dependency (styles imported in
   // markdown/katexStyles.ts); loaded on demand, source text is the
@@ -162,7 +154,6 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   const text = nodeText(code).replace(/\n$/, "");
   const lower = language.toLowerCase();
   if (lower === "mermaid") return mermaidBlock(text, options.signal);
-  if (lower === "math") return mathBlock(code, text, options);
   const prompt = posixShell.has(lower)
     ? "$"
     : psShell.has(lower)
@@ -180,8 +171,8 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   const card = element(
     "div",
     prompt
-      ? "not-prose my-2 overflow-hidden rounded-lg border border-border/50 bg-muted/40"
-      : "not-prose my-2 overflow-hidden rounded-lg border border-border/50 bg-muted/30",
+      ? "markdown-code bg-muted/40"
+      : "markdown-code bg-muted/30",
   );
   const header = element(
     "div",
@@ -245,8 +236,8 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   const pre = element(
     "pre",
     prompt
-      ? "m-0 overflow-x-auto px-3 py-2 font-mono text-[12px] leading-relaxed text-foreground"
-      : "m-0 px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-foreground",
+      ? "overflow-x-auto"
+      : undefined,
   );
   if (prompt) {
     pre.classList.add(
@@ -256,7 +247,7 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
       const row = element("span", "flex");
       const prefix = element(
         "span",
-        "mr-2 select-none text-muted-foreground/70",
+        "mr-2 select-none text-muted-foreground",
         prompt,
       );
       prefix.setAttribute("aria-hidden", "true");
@@ -339,7 +330,7 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
 
       const holder = element(
         "span",
-        "markdown-image group relative my-4 inline-block",
+        "markdown-image",
       );
       const unavailable = element(
         "span",
@@ -352,7 +343,7 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
         return holder;
       }
 
-      const img = element("img", "max-w-full rounded-lg");
+      const img = element("img");
       img.alt = alt;
       if (typeof props.title === "string") img.title = props.title;
       for (const dimension of ["width", "height"] as const) {
@@ -400,10 +391,26 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
       if (code && lang) return codeBlock(code, lang, options);
     }
 
-    const result = document.createElement(tag);
-    if (Object.hasOwn(styles, tag)) result.className = styles[tag];
-    for (const [property, attribute] of Object.entries(attributes)) {
-      const value = props[property];
+    if (tag === "code" && props.dataMath)
+      return mathBlock(node, nodeText(node).trim(), options);
+
+    const callout = callouts[props.dataCallout as CalloutKind];
+    const result = document.createElement(callout ? "div" : tag);
+    if (callout) {
+      result.className = "markdown-callout";
+      result.dataset.callout = String(props.dataCallout);
+      result.setAttribute("role", "note");
+      result.setAttribute("aria-label", callout.title);
+      const title = element("p", "markdown-callout-title");
+      title.append(codeIcon(callout.icon, 16), callout.title);
+      result.append(title);
+    }
+    if (tag === "pre") result.className = "markdown-pre";
+    if (tag === "li" && String(props.className).includes("task-list-item"))
+      result.className = "markdown-task";
+    for (const [property, value] of Object.entries(props)) {
+      if (!Object.hasOwn(attributes, property)) continue;
+      const attribute = attributes[property];
       if (value === true) result.setAttribute(attribute, "");
       else if (typeof value === "string" || typeof value === "number")
         result.setAttribute(attribute, String(value));
@@ -421,6 +428,10 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
       result.type = "checkbox";
       result.disabled = true;
       result.checked = props.checked === true;
+      result.setAttribute(
+        "aria-label",
+        result.checked ? "Completed task" : "Incomplete task",
+      );
     }
     if (result instanceof HTMLAnchorElement) {
       const link = classifyLink(options.path, String(props.href ?? ""));
@@ -430,6 +441,11 @@ export function renderMarkdown(tree: HastNode, options: RenderOptions) {
     for (const child of node.children ?? []) {
       result.append(visit(child, insideLink || tag === "a"));
     }
+    if (
+      result.className === "markdown-task" &&
+      result.querySelector<HTMLInputElement>("input")?.checked
+    )
+      result.dataset.done = "";
     if (result instanceof HTMLTableElement) {
       tableCount += 1;
       return wrapMarkdownTable(

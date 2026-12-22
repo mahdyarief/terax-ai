@@ -15,6 +15,16 @@ export function mermaidConfig(theme: MermaidTheme = mermaidTheme()) {
   const text = color("--foreground", "#111111", "#e2e2e2");
   const line = color("--muted-foreground", "#656565", "#ababab");
   const accent = color("--sidebar-ring", "#147442", "#8bdba1");
+  // Chart series use the theme's terminal hues.
+  const blue = color("--terminal-ansi-blue", "#2f6bb5", "#6ea8e8");
+  const hues = [
+    color("--terminal-ansi-green", "#2f7d4f", "#6ec48f"),
+    color("--terminal-ansi-magenta", "#8a4fb5", "#b98ce0"),
+    color("--terminal-ansi-cyan", "#227d85", "#5fc6cc"),
+    color("--terminal-ansi-red", "#c0392f", "#e35d5d"),
+  ];
+  // Second, so a line stands out on the bars; too light for labels on a slice.
+  const yellow = color("--terminal-ansi-yellow", "#a37413", "#e0b34d");
   return {
     startOnLoad: false,
     securityLevel: "strict" as const,
@@ -37,6 +47,28 @@ export function mermaidConfig(theme: MermaidTheme = mermaidTheme()) {
       actorBkg: panel,
       actorBorder: accent,
       actorTextColor: text,
+      ...Object.fromEntries(
+        [blue, ...hues, line].map((hue, i) => [`pie${i + 1}`, hue]),
+      ),
+      pieOpacity: "1",
+      pieStrokeColor: background,
+      pieOuterStrokeColor: background,
+      pieSectionTextColor: background,
+      pieTitleTextColor: text,
+      pieLegendTextColor: text,
+      xyChart: {
+        backgroundColor: background,
+        titleColor: text,
+        xAxisLabelColor: text,
+        xAxisTitleColor: text,
+        xAxisTickColor: line,
+        xAxisLineColor: line,
+        yAxisLabelColor: text,
+        yAxisTitleColor: text,
+        yAxisTickColor: line,
+        yAxisLineColor: line,
+        plotColorPalette: [blue, yellow, ...hues].join(","),
+      },
     },
     themeCSS: `
       .node, .node *, .cluster rect, .actor, .edgeLabel, [filter*="drop-shadow"] {

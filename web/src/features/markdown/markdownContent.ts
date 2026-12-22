@@ -5,6 +5,7 @@ import {
   isAllowedLocalImage,
   resolveRelativeAsset,
 } from "@/features/markdown/lib/assetPath";
+import { rehypeCallouts } from "@/features/markdown/lib/callouts";
 import { rehypeHeadingAnchors } from "@/features/markdown/lib/headingAnchors";
 import {
   escapeLooseDollars,
@@ -44,6 +45,7 @@ const processor = unified()
   })
   .use(rehypeMarkMath)
   .use(rehypeHeadingAnchors)
+  .use(rehypeCallouts)
   .freeze();
 
 // remark-math is not a dependency here (I owns the manifest). Math fences and

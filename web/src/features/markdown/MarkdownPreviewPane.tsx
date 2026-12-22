@@ -1,4 +1,3 @@
-import "./markdownPreview.css";
 import { createAssetGrant } from "@/core/assetGrant";
 import type { WorkspaceEnv } from "@/core/commands";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
@@ -428,7 +427,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
           {(fm) => (
             <section
               aria-label="Frontmatter"
-              class="mb-5 select-text rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-[12px]"
+              class="markdown-frontmatter select-text"
             >
               <Show
                 when={fm().fields}
@@ -454,7 +453,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         </Show>
         <div
           ref={body}
-          class="select-text space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+          class="markdown-body select-text"
         />
       </div>
     </div>

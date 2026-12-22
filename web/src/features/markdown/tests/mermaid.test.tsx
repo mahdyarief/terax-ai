@@ -221,6 +221,8 @@ it("uses flat panel colours and crisp strokes in the Mermaid SVG", async () => {
     themeVariables: {
       primaryColor: "#f5f6f7",
       primaryBorderColor: "#147442",
+      pie1: "#2f6bb5",
+      xyChart: { plotColorPalette: expect.stringMatching(/^#2f6bb5,/) },
     },
   });
 });

@@ -48,7 +48,7 @@ export function MermaidBlock(props: { code: string }) {
     <Show
       when={svg()}
       fallback={
-        <div class="my-4 rounded-md border border-border/60 bg-muted/30 p-3 text-[12px]">
+        <div class="rounded-md border border-border/60 bg-muted/30 p-3 text-[12px]">
           <Show
             when={error()}
             fallback={
@@ -69,7 +69,20 @@ export function MermaidBlock(props: { code: string }) {
     >
       {(diagram) => (
         <>
-          <div class="group relative my-4">
+          <div>
+            <div class="mb-2 flex items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => setOpen(true)}
+                title="Expand"
+                aria-label="Expand diagram"
+                class="flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] shadow-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                <Icon icon={ArrowExpandDiagonal01Icon} size={12} />
+                Expand
+              </button>
+              <MermaidCopyButtons copy={copy} />
+            </div>
             {/* biome-ignore lint/a11y/useSemanticElements: the diagram is block content, which a button cannot hold. */}
             <div
               class="flex justify-center overflow-x-auto [&_svg]:h-auto [&_svg]:max-w-full"
@@ -86,19 +99,6 @@ export function MermaidBlock(props: { code: string }) {
               title="Open large view"
               innerHTML={diagram()}
             />
-            <div class="absolute top-1 right-1 z-10 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-              <button
-                type="button"
-                onClick={() => setOpen(true)}
-                title="Expand"
-                aria-label="Expand diagram"
-                class="flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-1 text-[11px] shadow-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
-              >
-                <Icon icon={ArrowExpandDiagonal01Icon} size={12} />
-                Expand
-              </button>
-              <MermaidCopyButtons copy={copy} />
-            </div>
           </div>
           <Show when={open()}>
             <Dialog
