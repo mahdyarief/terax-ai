@@ -565,6 +565,8 @@ export function RemoteTerminal(props: {
               return;
             }
             setStatus((prev) => (prev === "closed" ? prev : "reconnecting"));
+            // It would also retry by itself, next to the one opened below.
+            events.close();
             reconnectLater();
           });
         };

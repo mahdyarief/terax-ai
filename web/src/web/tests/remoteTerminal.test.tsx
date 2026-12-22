@@ -244,6 +244,18 @@ describe("RemoteTerminal stream lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 1100));
     expect(FakeEventSource.instances).toHaveLength(1);
   });
+
+  it("a dropped stream is closed before the next one opens", async () => {
+    stubDom();
+    const [ptyId] = createSignal(1);
+    render(() => <RemoteTerminal ptyId={ptyId()} />);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    const dropped = FakeEventSource.instances[0]!;
+    dropped.readyState = 0;
+    dropped.emit("error");
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(2), { timeout: 3000 });
+    expect(FakeEventSource.instances.map((s) => s.closed)).toEqual([true, false]);
+  });
 });
 
 describe("RemoteTerminal typing bar", () => {
