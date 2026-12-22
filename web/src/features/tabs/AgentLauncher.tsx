@@ -146,6 +146,9 @@ export function AgentLauncher(props: {
     persist(fallback);
   }
 
+  let keepButton: HTMLButtonElement | undefined;
+  let pressingKeep = false;
+
   function keepForWorkspace() {
     const a = agent();
     const v = validation();
@@ -331,7 +334,14 @@ export function AgentLauncher(props: {
           autocorrect="off"
           aria-invalid={validation().ok ? "false" : "true"}
           onInput={(event) => setDraft(event.currentTarget.value)}
-          onBlur={() => persist(value())}
+          onBlur={(event) => {
+            if (event.relatedTarget === keepButton) return;
+            if (pressingKeep) {
+              pressingKeep = false;
+              return;
+            }
+            persist(value());
+          }}
           class="h-8 rounded-xl bg-input/40 px-2.5 font-mono text-xs"
           placeholder={defaultCommand()}
         />
@@ -367,7 +377,31 @@ export function AgentLauncher(props: {
                   Aliases and flags are supported.{" "}
                   <button
                     type="button"
+                    ref={(el) => {
+                      keepButton = el;
+                    }}
                     disabled={unavailable() || !agent()}
+                    onPointerDown={() => {
+                      pressingKeep = true;
+                    }}
+                    onMouseDown={() => {
+                      pressingKeep = true;
+                    }}
+                    onTouchStart={() => {
+                      pressingKeep = true;
+                    }}
+                    onPointerUp={() => {
+                      pressingKeep = false;
+                    }}
+                    onMouseUp={() => {
+                      pressingKeep = false;
+                    }}
+                    onTouchEnd={() => {
+                      pressingKeep = false;
+                    }}
+                    onPointerCancel={() => {
+                      pressingKeep = false;
+                    }}
                     onClick={keepForWorkspace}
                     class="underline-offset-2 hover:text-foreground hover:underline"
                   >

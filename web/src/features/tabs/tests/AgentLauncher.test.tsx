@@ -165,6 +165,142 @@ it("keeps a command for one workspace and resets back to the agent's own", () =>
   expect(input.value).toBe("claude");
 });
 
+it("keeps a workspace-only command when Set for only is clicked after a blur on the desktop", () => {
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      env={{ kind: "ssh", host: "box" }}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+    />
+  ));
+  const input = ui.getByRole("textbox") as HTMLInputElement;
+  const keep = ui.getByRole("button", { name: "Set for SSH: box only" });
+  fireEvent.input(input, { target: { value: "claude --box" } });
+  flush();
+  fireEvent.mouseDown(keep);
+  fireEvent.blur(input);
+  flush();
+  fireEvent.mouseUp(keep);
+  fireEvent.click(keep);
+  flush();
+  expect(
+    agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
+  ).toBe("claude --box");
+  expect(agentSettings().overrides.claude?.command).toBeUndefined();
+  // Reset returns to the agent's own command.
+  fireEvent.click(ui.getByRole("button", { name: "Reset" }));
+  flush();
+  expect(input.value).toBe("claude");
+});
+
+it("keeps a workspace-only command by touch and keyboard activation", () => {
+  const touchUi = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      env={{ kind: "ssh", host: "box" }}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+    />
+  ));
+  const touchInput = touchUi.getByRole("textbox") as HTMLInputElement;
+  const touchKeep = touchUi.getByRole("button", {
+    name: "Set for SSH: box only",
+  });
+  fireEvent.input(touchInput, { target: { value: "claude --touch" } });
+  flush();
+  fireEvent.touchStart(touchKeep);
+  fireEvent.blur(touchInput);
+  flush();
+  fireEvent.touchEnd(touchKeep);
+  fireEvent.click(touchKeep);
+  flush();
+  expect(
+    agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
+  ).toBe("claude --touch");
+  expect(agentSettings().overrides.claude?.command).toBeUndefined();
+  cleanup();
+
+  saveAgentSettings(DEFAULT_AGENT_SETTINGS);
+  const keysUi = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      env={{ kind: "ssh", host: "box" }}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+    />
+  ));
+  const keysInput = keysUi.getByRole("textbox") as HTMLInputElement;
+  const keysKeep = keysUi.getByRole("button", {
+    name: "Set for SSH: box only",
+  });
+  fireEvent.input(keysInput, { target: { value: "claude --keys" } });
+  flush();
+  // Tab moves focus to the button: WebKit still reports it as relatedTarget.
+  fireEvent.blur(keysInput, { relatedTarget: keysKeep });
+  fireEvent.click(keysKeep);
+  flush();
+  expect(
+    agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
+  ).toBe("claude --keys");
+  expect(agentSettings().overrides.claude?.command).toBeUndefined();
+});
+
+it("keeps a workspace-only command after a blur on a full-access /app/ device", () => {
+  setRemoteContext({
+    session: { id: "s1", label: "remote-1" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      env={{ kind: "ssh", host: "box" }}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+      onRemoteLaunch={vi.fn()}
+    />
+  ));
+  flush();
+  const input = ui.getByRole("textbox") as HTMLInputElement;
+  const keep = ui.getByRole("button", { name: "Set for SSH: box only" });
+  fireEvent.input(input, { target: { value: "claude --remote" } });
+  flush();
+  fireEvent.mouseDown(keep);
+  fireEvent.blur(input);
+  flush();
+  fireEvent.mouseUp(keep);
+  fireEvent.click(keep);
+  flush();
+  expect(
+    agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
+  ).toBe("claude --remote");
+  expect(agentSettings().overrides.claude?.command).toBeUndefined();
+});
+
+it("still saves the agent's own command on a plain blur", () => {
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      env={{ kind: "ssh", host: "box" }}
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+    />
+  ));
+  const input = ui.getByRole("textbox") as HTMLInputElement;
+  fireEvent.input(input, { target: { value: "claude --personal" } });
+  flush();
+  fireEvent.blur(input);
+  flush();
+  expect(agentSettings().overrides.claude?.command).toBe("claude --personal");
+  expect(agentSettings().overrides.claude?.workspaceCommands).toBeUndefined();
+});
+
 it("Manage agents button calls onManageAgents", () => {
   const onManage = vi.fn();
   const ui = render(() => (
