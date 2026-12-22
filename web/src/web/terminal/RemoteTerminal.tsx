@@ -781,7 +781,8 @@ export function RemoteTerminal(props: {
         const paused = () =>
           (hidden && !warm) || document.visibilityState === "hidden";
         const open = () => {
-          if (sizing) return;
+          // Shown meanwhile: the visit does not wait for that answer.
+          if (sizing && hidden) return;
           const size = hidden && fits() ? paneGrid() : null;
           if (!size) {
             connect();
@@ -799,7 +800,8 @@ export function RemoteTerminal(props: {
             .catch(() => undefined)
             .then(() => {
               sizing = false;
-              if (!disposed && !source && !exited && !paused()) connect();
+              if (!disposed && !source && !exited && !paused() && reconnectTimer === null)
+                connect();
             });
         };
         onVisibility = () => {

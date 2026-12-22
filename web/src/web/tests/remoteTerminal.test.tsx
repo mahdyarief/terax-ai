@@ -581,6 +581,24 @@ describe("terminals drawn ahead of their first visit", () => {
     view.unmount();
   });
 
+  it("opens a visited pane although its hidden size request has no answer", async () => {
+    const { view, show, all, open, answer } = space([tab(1, 0), tab(2, 1)]);
+    let settle = () => {};
+    apiMock.sendResize.mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => { settle = () => resolve(undefined); }),
+    );
+    await answer(101);
+    await vi.waitFor(() => expect(apiMock.sendResize).toHaveBeenCalledTimes(1));
+    expect(all()).toEqual([101]);
+    show(2);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102]));
+    settle();
+    await pause();
+    expect(all()).toEqual([101, 102]);
+    expect(open()).toHaveLength(1);
+    view.unmount();
+  });
+
   it("takes no focus and opens no pending terminal", async () => {
     const { view, all, answer } = space([tab(1, 0), { id: 2, pty: null, rank: 1 }, tab(3, 2), tab(4)]);
     await answer(101);
