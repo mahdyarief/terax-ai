@@ -495,3 +495,142 @@ it("shows run provider, completion and report", async () => {
   expect(row.textContent).toContain("complete");
   expect(view.getByText("All checks passed")).toBeTruthy();
 });
+
+const stoppable = {
+  runId: "r1",
+  tabName: "implement",
+  status: "running",
+  revision: 3,
+  canTakeover: false,
+  canStop: true,
+  provider: "claude",
+};
+
+it("shows Stop only when the host permits it, with role and no duplicate complete", async () => {
+  const { view } = setup({
+    initial: {
+      runs: [
+        {
+          runId: "r0",
+          tabName: "idle",
+          status: "reported",
+          revision: 1,
+          canTakeover: false,
+          role: null,
+        },
+        {
+          runId: "r1",
+          tabName: "review",
+          status: "complete",
+          revision: 2,
+          canTakeover: false,
+          canStop: true,
+          provider: "codex",
+          role: "reviewer",
+          complete: true,
+        },
+      ],
+    },
+  });
+  const row = await view.findByRole("button", { name: /review · complete/ });
+  expect(view.queryByRole("button", { name: "Stop idle" })).toBeNull();
+  expect(row.textContent).toContain("reviewer");
+  expect(row.textContent).not.toContain("complete · complete");
+  expect(view.getByRole("button", { name: "Stop review" })).toBeTruthy();
+});
+
+it("confirms a stop naming tab and provider, and Cancel sends nothing", async () => {
+  const { view, send } = setup({ initial: { runs: [stoppable] } });
+  await view.findByRole("button", { name: "Stop implement" });
+  fireEvent.click(view.getByRole("button", { name: "Stop implement" }));
+  flush();
+  const group = view.getByRole("group", { name: "Confirm stop implement" });
+  expect(group.textContent).toContain("implement");
+  expect(group.textContent).toContain("claude");
+  expect(group.textContent).toContain("unsaved work");
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  flush();
+  expect(view.queryByRole("group", { name: "Confirm stop implement" })).toBeNull();
+  expect(send.mock.calls.filter(([r]) => r.kind === "stopRun")).toHaveLength(0);
+});
+
+it("sends stopRun with the run revision and scope only after Confirm, once", async () => {
+  const { view, send } = setup({ initial: { runs: [stoppable] } });
+  let resolveStop!: (result: WorkerResult) => void;
+  send.mockImplementationOnce(
+    () => new Promise<WorkerResult>((r) => (resolveStop = r)),
+  );
+  fireEvent.click(
+    await view.findByRole("button", { name: "Stop implement" }),
+  );
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Stop implement" }));
+  flush();
+  expect(send.mock.calls.filter(([r]) => r.kind === "stopRun")).toHaveLength(0);
+  const confirm = view.getByRole("button", { name: "Confirm stop" });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  const stops = send.mock.calls.filter(([r]) => r.kind === "stopRun");
+  expect(stops).toHaveLength(1);
+  expect(stops[0][0]).toMatchObject({
+    kind: "stopRun",
+    runId: "r1",
+    revision: 3,
+    spaceId: "A",
+    activationEpoch: 1,
+    bootId: "boot",
+  });
+  resolveStop({ runs: [] });
+  await waitFor(() =>
+    expect(view.queryByText("implement · running")).toBeNull(),
+  );
+});
+
+it("reports stop failures without removing the run or retrying", async () => {
+  const { view, send } = setup({ initial: { runs: [stoppable] } });
+  send.mockRejectedValueOnce(new Error("stop failed"));
+  fireEvent.click(
+    await view.findByRole("button", { name: "Stop implement" }),
+  );
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Stop implement" }));
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Confirm stop" }));
+  flush();
+  expect((await view.findByRole("alert")).textContent).toContain("stop failed");
+  await Promise.resolve();
+  flush();
+  expect(view.getByText(/implement · running/)).toBeTruthy();
+  expect(send.mock.calls.filter(([r]) => r.kind === "stopRun")).toHaveLength(1);
+});
+
+it("clears a pending stop confirmation on refresh with a changed revision", async () => {
+  const { view, send } = setup({ initial: { runs: [stoppable] } });
+  fireEvent.click(
+    await view.findByRole("button", { name: "Stop implement" }),
+  );
+  flush();
+  expect(view.queryByText("Confirm stop")).toBeTruthy();
+  send.mockResolvedValueOnce({
+    runs: [{ ...stoppable, revision: 4 }],
+  });
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(view.queryByRole("button", { name: "Confirm stop" })).toBeNull(),
+  );
+  expect(
+    send.mock.calls.filter(([r]) => r.kind === "stopRun"),
+  ).toHaveLength(0);
+});
+
+it("clears a pending stop confirmation on workspace switch", async () => {
+  const { view, change } = setup({ initial: { runs: [stoppable] } });
+  fireEvent.click(
+    await view.findByRole("button", { name: "Stop implement" }),
+  );
+  flush();
+  expect(view.queryByText("Confirm stop")).toBeTruthy();
+  change("B");
+  flush();
+  expect(view.queryByText("Confirm stop")).toBeNull();
+});

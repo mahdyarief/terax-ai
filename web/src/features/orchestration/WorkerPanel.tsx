@@ -31,6 +31,7 @@ type Request =
     }
   | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
+  | { kind: "stopRun"; runId: string; revision: number }
   | { kind: "settings" }
   | { kind: "discoverSkills" }
   | { kind: "saveSettings"; team: Team }
@@ -53,6 +54,8 @@ type Run = {
   report?: string;
   provider?: string;
   complete?: boolean;
+  canStop?: boolean;
+  role?: string | null;
 };
 export type WorkerResult = {
   approvalId?: string;
@@ -126,6 +129,12 @@ function Session(props: Props) {
   const [draft, setDraft] = createSignal<Member[]>(defaultMembers());
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [approval, setApproval] = createSignal<string>();
+  const [confirmStop, setConfirmStop] = createSignal<{
+    runId: string;
+    tabName: string;
+    provider?: string;
+    revision: number;
+  }>();
   const [busy, setBusy] = createSignal(false);
   const [team, setTeam] = createSignal<Team>();
   const [catalog, setCatalog] = createSignal<WorkerResult>();
@@ -156,6 +165,7 @@ function Session(props: Props) {
   async function act(request: Request) {
     if (pending) return;
     pending = true;
+    setConfirmStop(undefined);
     const current = ++generation;
     setBusy(true);
     setError("");
@@ -236,6 +246,19 @@ function Session(props: Props) {
     if (members.length <= 1) return;
     requestId = "";
     setDraft(members.filter((_, j) => j !== i));
+  }
+  function confirmStopRun() {
+    const pendingStop = confirmStop();
+    if (!pendingStop) return;
+    setConfirmStop(undefined);
+    const run = runs().find((r) => r.runId === pendingStop.runId);
+    if (!run || !run.canStop || run.revision !== pendingStop.revision)
+      return;
+    void act({
+      kind: "stopRun",
+      runId: run.runId,
+      revision: run.revision,
+    });
   }
   return (
     <aside
@@ -579,11 +602,17 @@ function Session(props: Props) {
                   onClick={() => run.tabId && props.focus(run.tabId)}
                 >
                   {run.tabName} · {run.status}
+                  <Show when={run.role}>
+                    {" · "}
+                    {run.role}
+                  </Show>
                   <Show when={run.provider}>
                     {" · "}
                     {run.provider}
                   </Show>
-                  <Show when={run.complete}>{" · complete"}</Show>
+                  <Show when={run.complete && run.status !== "complete"}>
+                    {" · complete"}
+                  </Show>
                 </button>
                 <Show when={run.canTakeover}>
                   <Button
@@ -601,7 +630,65 @@ function Session(props: Props) {
                     Take over
                   </Button>
                 </Show>
+                <Show when={run.canStop}>
+                  <Button
+                    size="sm"
+                    disabled={busy()}
+                    variant="outline"
+                    aria-label={`Stop ${run.tabName}`}
+                    onClick={() =>
+                      setConfirmStop({
+                        runId: run.runId,
+                        tabName: run.tabName,
+                        provider: run.provider,
+                        revision: run.revision,
+                      })
+                    }
+                  >
+                    Stop
+                  </Button>
+                </Show>
               </div>
+              <Show
+                keyed
+                when={
+                  confirmStop()?.runId === run.runId
+                    ? confirmStop()
+                    : undefined
+                }
+              >
+                {(pendingStop) => (
+                  <div
+                    role="group"
+                    aria-label={`Confirm stop ${pendingStop.tabName}`}
+                    class="flex flex-col gap-1 border-l-2 border-destructive pl-2 text-xs"
+                  >
+                    <p>
+                      Stop {pendingStop.tabName} ·{" "}
+                      {pendingStop.provider ?? "unknown provider"}? Stops the
+                      worker process and may lose unsaved work.
+                    </p>
+                    <div class="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={busy()}
+                        onClick={confirmStopRun}
+                      >
+                        Confirm stop
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy()}
+                        onClick={() => setConfirmStop(undefined)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </Show>
               <Show when={run.report}>
                 <p class="select-text whitespace-pre-wrap break-all text-koma-dim">
                   {run.report}
