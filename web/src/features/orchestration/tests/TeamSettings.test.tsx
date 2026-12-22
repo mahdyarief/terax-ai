@@ -350,6 +350,110 @@ it("filters skills in memory and keeps hidden selections intact", async () => {
   expect(save.mock.calls[0][0].shared).toEqual(["review"]);
 });
 
+it("keeps an edited skill row visible even when it stops matching the filter", () => {
+  const { view } = setup({
+    skills: [{ id: "style", text: "Use tabs" }],
+  });
+  const filter = view.getByRole("textbox", {
+    name: "Filter skills",
+  }) as HTMLInputElement;
+  fireEvent.input(filter, { target: { value: "tabs" } });
+  flush();
+  const text = view.getByRole("textbox", {
+    name: "Skill 1 text",
+  }) as HTMLTextAreaElement;
+  fireEvent.focus(text);
+  fireEvent.input(text, { target: { value: "Use spaces" } });
+  flush();
+  expect(
+    (view.getByRole("textbox", { name: "Skill 1 text" }) as
+      HTMLTextAreaElement).value,
+  ).toBe("Use spaces");
+  expect(view.queryByText('No skills match "tabs".')).toBeNull();
+
+  fireEvent.input(filter, { target: { value: "zzz" } });
+  flush();
+  expect(view.queryByRole("textbox", { name: "Skill 1 text" })).toBeNull();
+});
+
+it("clears an active filter when adding a skill or a discovered skill", async () => {
+  const discover = vi.fn().mockResolvedValue([
+    {
+      id: "review",
+      text: "Check diffs",
+      source: "skills/review/SKILL.md",
+      revision: "r2",
+    },
+  ]);
+  const { view } = setup(
+    { skills: [{ id: "style", text: "Use tabs" }] },
+    discover,
+  );
+  fireEvent.click(
+    view.getByRole("button", { name: "Discover workspace skills" }),
+  );
+  flush();
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+  const filter = view.getByRole("textbox", {
+    name: "Filter skills",
+  }) as HTMLInputElement;
+  fireEvent.input(filter, { target: { value: "style" } });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Add skill" }));
+  flush();
+  expect(filter.value).toBe("");
+  expect(view.getByRole("textbox", { name: "Skill 2 id" })).toBeTruthy();
+
+  fireEvent.input(filter, { target: { value: "review" } });
+  flush();
+  fireEvent.click(
+    view.getByRole("button", { name: "Add review to draft" }),
+  );
+  flush();
+  expect(filter.value).toBe("");
+  expect(
+    (view.getByRole("textbox", { name: "Skill 3 id" }) as HTMLInputElement)
+      .value,
+  ).toBe("review");
+});
+
+it("keeps duplicated long role ids within 64 characters and unique", async () => {
+  const long = "a".repeat(64);
+  const { view, save } = setup({
+    roles: [
+      { id: long, provider: "claude", instructions: "", skills: [] },
+    ],
+  });
+  fireEvent.click(view.getByRole("button", { name: "Duplicate role 1" }));
+  flush();
+  const second = view.getByRole("textbox", {
+    name: "Role 2 id",
+  }) as HTMLInputElement;
+  const firstCopy = second.value;
+  expect(firstCopy.length).toBe(64);
+  expect(firstCopy.endsWith("-copy")).toBe(true);
+  expect(
+    (view.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
+
+  fireEvent.click(view.getByRole("button", { name: "Duplicate role 1" }));
+  flush();
+  const copy2 = view.getByRole("textbox", {
+    name: "Role 2 id",
+  }) as HTMLInputElement;
+  expect(copy2.value.length).toBe(64);
+  expect(copy2.value.endsWith("-copy-2")).toBe(true);
+  expect(copy2.value).not.toBe(firstCopy);
+
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  const ids = save.mock.calls[0][0].roles.map((role) => role.id);
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(3);
+  expect(ids.every((id) => id.length <= 64)).toBe(true);
+});
+
 it("filters discovered skills by source without new requests", async () => {
   const discover = vi.fn().mockResolvedValue([
     { id: "style", text: "Use tabs", source: ".claude/skills/style/SKILL.md", revision: "r1" },

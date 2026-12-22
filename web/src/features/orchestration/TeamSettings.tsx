@@ -32,6 +32,8 @@ type Props = {
 
 const MAX_SKILLS = 32;
 const MAX_ROLES = 16;
+// worker_roles.rs valid_id allows at most 64 bytes.
+const ROLE_ID_MAX = 64;
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 const cloneTeam = (team: Team): Team => ({
@@ -140,15 +142,22 @@ export default function TeamSettings(props: Props) {
     const q = needle();
     return !q || id.toLowerCase().includes(q) || text.toLowerCase().includes(q);
   };
+  // A row stays visible while it is edited, even if the edit stops matching.
+  const [editing, setEditing] = createSignal(-1);
+  const skillVisible = (i: number, id: string, text: string) =>
+    i === editing() || matches(id, text);
   const noSkillMatch = createMemo(
     () =>
       !!needle() &&
-      !draft().skills.some((skill) => matches(skill.id, skill.text)),
+      !draft().skills.some(
+        (skill, i) => i === editing() || matches(skill.id, skill.text),
+      ),
   );
 
   function addDiscoveredSkill(skill: DiscoveredSkill) {
     if (draft().skills.length >= MAX_SKILLS || draftSkillIds().has(skill.id))
       return;
+    setQuery("");
     setDraft({
       ...draft(),
       skills: [...draft().skills, { id: skill.id, text: skill.text }],
@@ -161,6 +170,7 @@ export default function TeamSettings(props: Props) {
     const taken = new Set(skills.map((skill) => skill.id));
     let n = skills.length + 1;
     while (taken.has(`skill-${n}`)) n++;
+    setQuery("");
     setDraft({
       ...draft(),
       skills: [...skills, { id: `skill-${n}`, text: "" }],
@@ -212,8 +222,13 @@ export default function TeamSettings(props: Props) {
     const roles = draft().roles;
     if (roles.length >= MAX_ROLES) return;
     const taken = new Set(roles.map((role) => role.id));
-    let id = `${roles[i].id}-copy`;
-    for (let n = 2; taken.has(id); n++) id = `${roles[i].id}-copy-${n}`;
+    const raw = roles[i].id;
+    let suffix = "-copy";
+    let id = `${raw.slice(0, ROLE_ID_MAX - suffix.length)}${suffix}`;
+    for (let n = 2; taken.has(id); n++) {
+      suffix = `-copy-${n}`;
+      id = `${raw.slice(0, ROLE_ID_MAX - suffix.length)}${suffix}`;
+    }
     setDraft({
       ...draft(),
       roles: [
@@ -295,7 +310,10 @@ export default function TeamSettings(props: Props) {
             class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
             value={query()}
             readonly={busy()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
+            onInput={(e) => {
+              setEditing(-1);
+              setQuery(e.currentTarget.value);
+            }}
           />
         </label>
         <Show when={noSkillMatch()}>
@@ -303,7 +321,7 @@ export default function TeamSettings(props: Props) {
         </Show>
         <For each={draft().skills} keyed={false}>
           {(skill, i) => (
-            <Show when={matches(skill().id, skill().text)}>
+            <Show when={skillVisible(i, skill().id, skill().text)}>
               <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
                 <div class="flex flex-wrap items-end gap-2">
                   <label class="flex min-w-0 flex-1 flex-col gap-1">
@@ -313,6 +331,8 @@ export default function TeamSettings(props: Props) {
                       class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
                       value={skill().id}
                       readonly={busy()}
+                      onFocus={() => setEditing(i)}
+                      onBlur={() => setEditing(-1)}
                       onInput={(e) => updateSkillId(i, e.currentTarget.value)}
                     />
                   </label>
@@ -333,6 +353,8 @@ export default function TeamSettings(props: Props) {
                     class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
                     value={skill().text}
                     readonly={busy()}
+                    onFocus={() => setEditing(i)}
+                    onBlur={() => setEditing(-1)}
                     onInput={(e) => {
                       const text = e.currentTarget.value;
                       setDraft({
