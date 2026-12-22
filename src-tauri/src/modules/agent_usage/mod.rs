@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 mod adapters;
 mod inventory;
 mod ledger;
+mod rate;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -424,7 +425,12 @@ fn snapshot(
         };
         object.insert("quotas".to_string(), quotas);
     }
-    let rows = serde_json::to_value(&ledger.rows).map_err(|_| "Invalid usage snapshot")?;
+    let mut rows = serde_json::to_value(&ledger.rows).map_err(|_| "Invalid usage snapshot")?;
+    if let Some(rows) = rows.as_array_mut() {
+        for row in rows {
+            rate::annotate(row);
+        }
+    }
     Ok(json!({
         "enabled": ledger.enabled_since.is_some(),
         "partial": ledger.partial,
@@ -1113,6 +1119,41 @@ mod tests {
         );
         assert_eq!(third["rows"].as_array().unwrap().len(), 3);
         assert_eq!(third["rows"][2]["input"], json!(30));
+    }
+
+    #[test]
+    fn snapshot_estimates_supported_model_from_scanned_fields() {
+        let dir = temp_dir("estimate");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        let line = json!({
+            "type": "assistant",
+            "sessionId": SESSION,
+            "timestamp": SAMPLE_AT,
+            "message": {
+                "id": "m-est",
+                "model": "claude-sonnet-4-5-20250929",
+                "usage": {
+                    "input_tokens": 1_000_000,
+                    "output_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0
+                }
+            }
+        })
+        .to_string();
+        fs::write(&file, format!("{line}\n")).unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let bindings = vec![binding("claude", SESSION, None)];
+        call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
+        let snap = call(&ledger_path, &root, &home, bindings, "refresh", false, ACTIVATION + 1);
+        let row = &snap["rows"][0];
+        assert_eq!(row["model"], json!("claude-sonnet-4-5-20250929"));
+        assert_eq!(row["input"], json!(1_000_000));
+        assert_eq!(row["estimatedCostMicros"], json!(3_000_000));
+        assert_eq!(row["rateVersion"], json!(rate::RATE_VERSION));
     }
 
     #[test]
