@@ -132,6 +132,16 @@ export function SettingsWindow(
       void stop.then((fn) => fn()).catch(console.error);
     };
   });
+  // The overlay hides a terminal that would otherwise keep the focus and get the keys.
+  onSettled(() => {
+    if (!props.onClose) return;
+    const previous = document.activeElement;
+    document.getElementById(`tab-${active().id}`)?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus();
+    };
+  });
   function navigate(event: KeyboardEvent) {
     const index = tabs.indexOf(active());
     let next: number;

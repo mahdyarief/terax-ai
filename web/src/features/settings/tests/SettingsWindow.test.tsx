@@ -64,3 +64,15 @@ it("sends legacy assistant tabs to General and keeps native navigation and keybo
   view.unmount();
   await vi.waitFor(() => expect(bridge.stop).toHaveBeenCalledOnce());
 });
+
+it("takes the focus from the page as an overlay and gives it back", () => {
+  const terminal = document.body.appendChild(document.createElement("textarea"));
+  terminal.focus();
+  const view = render(() => (
+    <SettingsWindow initialTab="about" onClose={() => {}} />
+  ));
+  expect(document.activeElement).toBe(view.getByRole("tab", { name: "About" }));
+  view.unmount();
+  expect(document.activeElement).toBe(terminal);
+  terminal.remove();
+});
