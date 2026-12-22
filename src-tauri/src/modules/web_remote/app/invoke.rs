@@ -12,7 +12,7 @@ use super::sessions::{
     InvokeRequestBody, InvokeResult, SessionError, MAX_APP_TABS_HTTP, MAX_APP_TABS_HTTPS,
     MAX_RELAY_SESSIONS,
 };
-use crate::modules::web_remote::devices::Caller;
+use crate::modules::web_remote::devices::{Caller, Grant};
 
 /// Positive allowlist: only the scoped contract table and the commands
 /// listed here reach the app; each still passes `policy::allowed` (app
@@ -211,8 +211,10 @@ fn is_browser_event(cmd: &str, body: &InvokeRequestBody) -> bool {
             if args.get("event").and_then(|e| e.as_str()) == Some(crate::modules::remote::commands::STATE_EVENT))
 }
 
-/// Agent start commands run on the host, so only the person at it may change
-/// them: a browser reads them for its picker and never writes them.
+/// A paired device with full access (input, tabs and app all true, the same as
+/// [`Grant::ALL`]) may change agent start commands, because it can already
+/// type any command in a terminal. Every other device reads them for its
+/// picker and is refused.
 fn changes_agent_commands(cmd: &str, body: &InvokeRequestBody) -> bool {
     const KEYS: [&str; 2] = ["cliAgents", "agentLaunchCommands"];
     let InvokeRequestBody::Json(args) = body else {
@@ -665,10 +667,10 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
         );
     }
 
-    if changes_agent_commands(&cmd, &body) {
+    if changes_agent_commands(&cmd, &body) && caller.grant != Grant::ALL {
         return super::super::server::access_error_response(
             crate::modules::web_remote::access::AccessError::denied(
-                "agent commands can only be changed on the computer running Terax",
+                "changing agents needs full access; set it for this device on the computer running Terax",
             ),
             0,
         );
@@ -830,6 +832,8 @@ mod tests {
                     InvokeRequestBody::Json(_) => {
                         if cmd == "pty_list_shells" {
                             Ok(InvokeResult::OkJson("[\"bash\"]".into()))
+                        } else if cmd == "settings_update" || cmd == "settings_reset" {
+                            Ok(InvokeResult::OkJson("null".into()))
                         } else {
                             Ok(InvokeResult::Err(serde_json::json!("boom")))
                         }
@@ -1289,6 +1293,191 @@ mod tests {
             .unwrap();
         let (status, body) = client("/api/app/session", &[("x-terax-document", doc.as_str())], b"{}").await;
         assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+    }
+
+    #[tokio::test]
+    async fn agent_settings_need_full_access_from_the_current_device_grant() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::sync::watch;
+
+        use crate::modules::web_remote::devices::{DeviceStore, Grant, Pairing};
+        use crate::modules::web_remote::http_rules::HostPolicy;
+        use crate::modules::web_remote::server::{accept_loop, Assets, TabEvents};
+        use crate::modules::web_remote::stream::{PtySessions, StreamLimits};
+        use crate::modules::web_remote::tabs::TabRegistry;
+
+        struct NoAssets;
+        impl Assets for NoAssets {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        struct NoPtys;
+        impl PtySessions for NoPtys {
+            fn terminal(
+                &self,
+                _: u32,
+            ) -> Option<Arc<dyn crate::modules::web_remote::stream::Terminal>> {
+                None
+            }
+        }
+        struct NoEvents;
+        impl TabEvents for NoEvents {
+            fn open(&self, _: &str, _: &str) -> Option<u32> {
+                None
+            }
+            fn close(&self, _: u32) -> bool {
+                false
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let host = Arc::new(MockHost::new());
+        let relay = Arc::new(SessionManager::new(host.clone()));
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let documents = Arc::new(crate::modules::web_remote::access::DocumentRegistry::default());
+
+        let deps = Deps {
+            assets: Arc::new(NoAssets),
+            tabs: Arc::new(TabRegistry::new()),
+            hosts: HostPolicy::loopback(port),
+            viewers: Arc::new(AtomicUsize::new(0)),
+            devices: devices.clone(),
+            pairing: Arc::new(Pairing::default()),
+            sessions: Arc::new(NoPtys),
+            limits: Arc::new(StreamLimits::default()),
+            events: Arc::new(NoEvents),
+            https: false,
+            relay: Some(relay),
+            schemes: None,
+            ports: None,
+            audit: None,
+            rate_limit: None,
+            transfers: None,
+            access: Arc::new(AllowAllAccess),
+            documents: documents.clone(),
+            qa_pairing_code: None,
+            qa_space_ids: Default::default(),
+        };
+        tokio::spawn(accept_loop(listener, deps, stop_rx));
+
+        async fn open_session(
+            port: u16,
+            devices: &DeviceStore,
+            documents: &crate::modules::web_remote::access::DocumentRegistry,
+            device_id: &str,
+            token: &str,
+        ) -> (String, String) {
+            let doc = crate::modules::web_remote::access::mint_document_nonce();
+            let epoch = devices.authenticate(token).map(|c| c.grant_epoch).unwrap_or(0);
+            assert!(documents.bind(&doc, device_id, epoch));
+            let client = reqwest_free_post(port, token);
+            let (status, body) = client(
+                "/api/app/session",
+                &[("x-terax-document", doc.as_str())],
+                b"{}",
+            )
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            (doc, sess["id"].as_str().unwrap().to_string())
+        }
+
+        async fn invoke(
+            port: u16,
+            token: &str,
+            doc: &str,
+            session: &str,
+            cmd: &str,
+            args: serde_json::Value,
+        ) -> (u16, Vec<u8>) {
+            let client = reqwest_free_post(port, token);
+            let body = serde_json::json!({"session": session, "cmd": cmd, "args": args});
+            client(
+                "/api/app/invoke",
+                &[("x-terax-document", doc)],
+                serde_json::to_vec(&body).unwrap().as_slice(),
+            )
+            .await
+        }
+
+        let agent_requests = || -> Vec<(&'static str, serde_json::Value)> {
+            vec![
+                (
+                    "settings_update",
+                    serde_json::json!({"patch": {"cliAgents": {"stored": null}}}),
+                ),
+                (
+                    "settings_update",
+                    serde_json::json!({"patch": {"agentLaunchCommands": {}}}),
+                ),
+                ("settings_reset", serde_json::json!({"keys": ["cliAgents"]})),
+            ]
+        };
+
+        let (full, full_token) = devices.add_with_grant("full", Grant::ALL);
+        let (doc, session) =
+            open_session(port, &devices, &documents, &full.id, &full_token).await;
+        for (cmd, args) in agent_requests() {
+            let (status, body) = invoke(port, &full_token, &doc, &session, cmd, args).await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        }
+        let (status, body) = invoke(
+            port,
+            &full_token,
+            &doc,
+            &session,
+            "settings_update",
+            serde_json::json!({"patch": {"showHidden": true}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+
+        let (no_input, no_input_token) =
+            devices.add_with_grant("no-input", Grant { input: false, ..Grant::ALL });
+        let (no_tabs, no_tabs_token) =
+            devices.add_with_grant("no-tabs", Grant { tabs: false, ..Grant::ALL });
+        for (id, token) in [
+            (no_input.id, no_input_token),
+            (no_tabs.id, no_tabs_token),
+        ] {
+            let (doc, session) = open_session(port, &devices, &documents, &id, &token).await;
+            for (cmd, args) in agent_requests() {
+                let (status, body) = invoke(port, &token, &doc, &session, cmd, args).await;
+                assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+                assert!(
+                    String::from_utf8_lossy(&body).contains("changing agents needs full access"),
+                    "{}",
+                    String::from_utf8_lossy(&body)
+                );
+            }
+            let (status, body) = invoke(
+                port,
+                &token,
+                &doc,
+                &session,
+                "settings_update",
+                serde_json::json!({"patch": {"showHidden": true}}),
+            )
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        }
+
+        // Lowering the grant while the browser's session is open is refused at
+        // the next request.
+        assert!(devices.update(&full.id, Grant { input: false, ..Grant::ALL }));
+        let (status, body) = invoke(
+            port,
+            &full_token,
+            &doc,
+            &session,
+            "settings_update",
+            serde_json::json!({"patch": {"cliAgents": {"stored": null}}}),
+        )
+        .await;
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
     }
 
     type PostFuture = Pin<Box<dyn Future<Output = (u16, Vec<u8>)> + Send>>;
