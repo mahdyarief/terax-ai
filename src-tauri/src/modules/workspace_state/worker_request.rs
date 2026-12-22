@@ -41,6 +41,19 @@ pub(crate) enum Action {
         run_id: String,
         revision: u64,
     },
+    SendMessage {
+        run_id: String,
+        revision: u64,
+        request_id: String,
+        message: String,
+        #[serde(default)]
+        artifact: Option<String>,
+    },
+    ResolveArtifact {
+        run_id: String,
+        revision: u64,
+        artifact: String,
+    },
     List,
     DecideStop {
         id: String,

@@ -4,6 +4,7 @@ use super::*;
 use crate::modules::{agent_tasks::*, web_remote::WebRemoteState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Component;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TicketState {
@@ -111,6 +112,58 @@ fn run_status(run: &Live) -> &'static str {
 
 fn stoppable(run: &Live, space: &str, epoch: u64, revision: u64) -> bool {
     run.space == space && run.epoch == epoch && run.revision == revision && !run.manual && !run.hidden
+}
+
+/// Resolve `artifact` under the trusted `root`. Rejects `..`, absolute paths and
+/// symlink escapes, and requires a regular file.
+fn confine_to_root(root: &str, artifact: &str) -> Result<(String, String), String> {
+    let base = dunce::canonicalize(root).map_err(|_| "not_found")?;
+    let relative = Path::new(artifact);
+    if !relative.components().all(|x| matches!(x, Component::Normal(_))) {
+        return Err("permission_denied".into());
+    }
+    let target = dunce::canonicalize(base.join(relative)).map_err(|_| "not_found")?;
+    if !target.starts_with(&base) || !target.is_file() {
+        return Err("permission_denied".into());
+    }
+    let base = base.to_str().ok_or("not_found")?.to_owned();
+    Ok((base, artifact.to_owned()))
+}
+
+/// A reported result authorizes opening only when its recorded root still
+/// canonicalizes to the worker's current root and the path matches exactly.
+fn artifact_authorized(messages: &[mailbox::Message], base: &str, artifact: &str) -> bool {
+    messages.iter().filter_map(|m| m.result.as_ref()).any(|r| {
+        dunce::canonicalize(&r.root).is_ok_and(|sent| sent.to_str() == Some(base))
+            && r.path.as_deref() == Some(artifact)
+    })
+}
+
+fn resolve_in_root(root: &str, artifact: &str) -> Result<String, String> {
+    let (base, relative) = confine_to_root(root, artifact)?;
+    Path::new(&base)
+        .join(relative)
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "not_found".into())
+}
+
+fn visible_leaf(
+    app: &AppHandle,
+    model: &Workspace,
+    space: &str,
+    tab: u32,
+    pane: u32,
+    pty: u32,
+) -> Result<(), String> {
+    let leaf = terminal_leaf(model, tab, pane).ok_or("stale_context")?;
+    if leaf.0.private || leaf.1.id != space {
+        return Err("stale_context".into());
+    }
+    match app.state::<PtyState>().pane_target(pane, Some(pty)) {
+        Some(_) => Ok(()),
+        None => Err("stale_context".into()),
+    }
 }
 
 impl Workers {
@@ -223,7 +276,11 @@ impl Workers {
                 "provider":run.provider,"report":run.report,"complete":run.complete,
                 "role":run.role,"status":run_status(run),
                 "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover),
-                "canStop":!run.manual && view.permissions.allows(Permission::Stop)}));
+                "canStop":!run.manual && view.permissions.allows(Permission::Stop),
+                "canSend":!run.manual && !run.complete && view.permissions.allows(Permission::Assign),
+                "messages":run.inbox.list(id).map(|m| m.into_iter().map(|e| json!({"sender":e.sender,
+                    "text":e.text,"artifact":e.result.and_then(|r|r.path)})).collect::<Vec<_>>())
+                    .unwrap_or_default()}));
         }
         runs.sort_by_key(|r| r["tabId"].as_u64());
         json!({"runs":runs})
@@ -477,6 +534,71 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     let _ = host.registry.record_exit(&view, run_id, &pty.to_string());
                     host.live.remove(run_id);
                     response = host.snapshot(&view);
+                }
+                Action::SendMessage {
+                    run_id,
+                    revision,
+                    request_id,
+                    message,
+                    artifact,
+                } => {
+                    if !permissions.allows(Permission::Assign) {
+                        return Err("permission denied".into());
+                    }
+                    let (artifact_root, (tab, pane, pty)) = {
+                        let live = host
+                            .live
+                            .get(run_id)
+                            .filter(|r| stoppable(r, &req.space_id, req.activation_epoch, *revision))
+                            .ok_or("stale_context")?;
+                        let root = match artifact.as_deref() {
+                            Some(path) => Some(confine_to_root(
+                                meta.root.as_deref().unwrap_or_default(),
+                                path,
+                            )?),
+                            None => None,
+                        };
+                        (root, (live.tab, live.pane, live.pty))
+                    };
+                    visible_leaf(app, &s.model, &req.space_id, tab, pane, pty)?;
+                    let run = host.live.get_mut(run_id).ok_or("stale_context")?;
+                    if run.complete {
+                        return Err("stale_context".into());
+                    }
+                    let (root, relative) = match &artifact_root {
+                        Some((base, rel)) => (Some(base.as_str()), Some(rel.as_str())),
+                        None => (None, None),
+                    };
+                    run.inbox
+                        .send("user", run_id, request_id, message, root, relative)
+                        .map_err(failure)?;
+                    response = host.snapshot(&view);
+                }
+                Action::ResolveArtifact {
+                    run_id,
+                    revision,
+                    artifact,
+                } => {
+                    let (root, tab, pane, pty) = {
+                        let live = host
+                            .live
+                            .get(run_id)
+                            .filter(|r| stoppable(r, &req.space_id, req.activation_epoch, *revision))
+                            .ok_or("stale_context")?;
+                        (meta.root.as_deref().unwrap_or_default().to_owned(), live.tab, live.pane, live.pty)
+                    };
+                    visible_leaf(app, &s.model, &req.space_id, tab, pane, pty)?;
+                    let base = dunce::canonicalize(&root).map_err(|_| "not_found")?;
+                    let base = base.to_str().ok_or("not_found")?;
+                    let authorized = host
+                        .live
+                        .get(run_id)
+                        .and_then(|r| r.inbox.list(run_id).ok())
+                        .is_some_and(|m| artifact_authorized(&m, base, &artifact));
+                    if !authorized {
+                        return Err("permission denied".into());
+                    }
+                    response["path"] = json!(resolve_in_root(base, artifact)?);
                 }
                 Action::Takeover { run_id, revision } => {
                     let live = host
@@ -932,6 +1054,17 @@ mod tests {
         assert_eq!(by_id("complete")["canStop"], true);
         assert_eq!(by_id("manual")["status"], "manual");
         assert_eq!(by_id("manual")["canStop"], false);
+        // Assign is absent here, so nobody can send; a completed worker is
+        // refused even when the caller later gains Assign.
+        assert_eq!(by_id("running")["canSend"], false);
+        let sender = workers.snapshot(&view(Permissions::none().allow(Permission::Assign)));
+        let sent = sender["runs"].as_array().unwrap();
+        let can_send = |id: &str| {
+            sent.iter().find(|r| r["runId"] == id).unwrap()["canSend"].clone()
+        };
+        assert_eq!(can_send("running"), true);
+        assert_eq!(can_send("complete"), false);
+        assert_eq!(can_send("manual"), false);
         let denied = workers.snapshot(&view(Permissions::none()));
         assert!(denied["runs"]
             .as_array()
@@ -946,5 +1079,60 @@ mod tests {
         workers.live.insert("r".into(), live("space"));
         assert!(workers.live.remove("r").is_some());
         assert!(workers.live.get("r").is_none());
+    }
+
+    #[test]
+    fn artifact_confined_to_trusted_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("report.md"), "ok").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/nested.txt"), "ok").unwrap();
+        std::fs::write(dir.path().join("outside.md"), "no").unwrap();
+        let root = root.to_str().unwrap();
+
+        let resolved = resolve_in_root(root, "report.md").unwrap();
+        assert!(resolved.ends_with("report.md"));
+        assert!(resolved.starts_with(dunce::canonicalize(root).unwrap().to_str().unwrap()));
+        assert!(resolve_in_root(root, "sub/nested.txt").is_ok());
+
+        for escape in ["../outside.md", "/etc/passwd", "sub/../../outside.md", "missing.md"] {
+            assert!(resolve_in_root(root, escape).is_err(), "{escape} must fail");
+        }
+        // A directory is not an artifact attachment.
+        assert_eq!(resolve_in_root(root, "sub"), Err("permission_denied".into()));
+    }
+
+    fn message(root: &str, path: Option<&str>) -> mailbox::Message {
+        mailbox::Message {
+            sender: "user".into(),
+            recipient: "run".into(),
+            request_id: "req".into(),
+            text: "t".into(),
+            result: Some(mailbox::ResultRef {
+                root: root.into(),
+                path: path.map(str::to_owned),
+            }),
+        }
+    }
+
+    #[test]
+    fn artifact_authorized_only_for_current_root_and_exact_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let root = root.to_str().unwrap();
+        let other = other.to_str().unwrap();
+
+        assert!(artifact_authorized(&[message(root, Some("report.md"))], root, "report.md"));
+        // Root must resolve to the same directory as the worker's current root.
+        assert!(!artifact_authorized(&[message(other, Some("report.md"))], root, "report.md"));
+        // Path must match exactly, not by traversal.
+        assert!(!artifact_authorized(&[message(root, Some("report.md"))], root, "../report.md"));
+        assert!(!artifact_authorized(&[message(root, None)], root, "report.md"));
+        assert!(!artifact_authorized(&[], root, "report.md"));
     }
 }
