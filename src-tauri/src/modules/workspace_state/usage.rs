@@ -129,6 +129,8 @@ fn collect_leaf_bindings(
         PaneNode::Leaf {
             pty_id: Some(pty),
             session: Some(session),
+            host_id,
+            pane_id,
             ..
         } => {
             let provider = session.agent.trim().to_ascii_lowercase();
@@ -137,6 +139,8 @@ fn collect_leaf_bindings(
                 return;
             }
             let worker = run(space_id, *pty);
+            let host = host_id.as_ref().map(|h| h.as_str().to_string());
+            let pane = pane_id.as_ref().map(|p| p.as_str().to_string());
             let duplicate = out.iter().any(|(space, binding)| {
                 space == space_id
                     && binding.provider == provider
@@ -150,6 +154,8 @@ fn collect_leaf_bindings(
                         provider,
                         session: session_id,
                         worker,
+                        host,
+                        pane,
                     },
                 ));
             }
@@ -197,22 +203,36 @@ fn collect_bindings(model: &Workspace, space_id: &str, workers: &Workers) -> Vec
     unambiguous_for(&collect_occurrences(model, workers), space_id)
 }
 
-fn ending_leaf_session(node: &PaneNode, pty_id: u32) -> Option<(String, String)> {
+type EndingLeaf = (String, String, Option<String>, Option<String>);
+
+fn ending_leaf(node: &PaneNode, pty_id: u32) -> Option<EndingLeaf> {
     match node {
         PaneNode::Leaf {
             pty_id: Some(pty),
             session: Some(session),
+            host_id,
+            pane_id,
             ..
         } if *pty == pty_id => {
             let provider = session.agent.trim().to_ascii_lowercase();
             let session_id = session.session_id.trim().to_string();
-            (provider != "" && session_id != "").then_some((provider, session_id))
+            (provider != "" && session_id != "").then(|| {
+                (
+                    provider,
+                    session_id,
+                    host_id.as_ref().map(|h| h.as_str().to_string()),
+                    pane_id.as_ref().map(|p| p.as_str().to_string()),
+                )
+            })
         }
         PaneNode::Leaf { .. } => None,
-        PaneNode::Split { children, .. } => children
-            .iter()
-            .find_map(|child| ending_leaf_session(child, pty_id)),
+        PaneNode::Split { children, .. } => children.iter().find_map(|child| ending_leaf(child, pty_id)),
     }
+}
+
+#[cfg(test)]
+fn ending_leaf_session(node: &PaneNode, pty_id: u32) -> Option<(String, String)> {
+    ending_leaf(node, pty_id).map(|(provider, session, _, _)| (provider, session))
 }
 
 /// Capture the scan inputs for a leaf whose session identity is about to be
@@ -230,10 +250,10 @@ pub(super) fn finish_target(
             continue;
         }
         let session = space.tabs.iter().find_map(|tab| match &tab.kind {
-            TabKind::Terminal(terminal) => ending_leaf_session(&terminal.tree, pty_id),
+            TabKind::Terminal(terminal) => ending_leaf(&terminal.tree, pty_id),
             _ => None,
         });
-        if let Some((provider, session_id)) = session {
+        if let Some((provider, session_id, host, pane)) = session {
             let Some(root) = space
                 .meta
                 .root
@@ -249,6 +269,8 @@ pub(super) fn finish_target(
                     provider,
                     session: session_id,
                     worker: workers.run_for_pty(&space.meta.id, pty_id),
+                    host,
+                    pane,
                 },
             ));
         }
@@ -347,7 +369,9 @@ pub(crate) async fn dispatch(
 mod tests {
     use super::*;
     use terax_state::workspace::pane::SplitDir;
-    use terax_state::workspace::{AgentSessionRef, PaneNode};
+    use terax_state::workspace::{
+        AgentSessionRef, HostId, PaneId, PaneNode, WorkspaceCommand, WorkspaceEnv,
+    };
 
     #[test]
     fn request_is_strict() {
@@ -424,6 +448,8 @@ mod tests {
             provider: provider.into(),
             session: session.into(),
             worker: worker.map(str::to_string),
+            host: None,
+            pane: None,
         }
     }
 
@@ -556,5 +582,176 @@ mod tests {
 
         // Missing store returns before spawning any scan task.
         finish_scan(dir.join("missing.json"), root, bindings);
+    }
+
+    fn space_with_tab(model: &mut Workspace, name: &str, root: &str) -> String {
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: name.to_owned(),
+                    root: Some(root.to_owned()),
+                    env: WorkspaceEnv::Local,
+                },
+                1.0,
+            )
+            .unwrap();
+        let space = model.active_id().unwrap().to_owned();
+        model
+            .apply(
+                WorkspaceCommand::OpenTab {
+                    space_id: space.clone(),
+                    tab: terax_state::workspace::OpenTab::Terminal {
+                        cwd: Some(root.to_owned()),
+                        blocks: false,
+                        private: false,
+                        shell: None,
+                    },
+                    activate: true,
+                },
+                1.0,
+            )
+            .unwrap()
+            .unwrap();
+        space
+    }
+
+    fn bind_leaf(model: &mut Workspace, space: &str, pty: u32, agent: &str, session: &str, pane: &str) {
+        let mut host = None;
+        for s in model.spaces_mut() {
+            if s.meta.id != space {
+                continue;
+            }
+            for tab in &mut s.tabs {
+                if let TabKind::Terminal(terminal) = &mut tab.kind {
+                    if let PaneNode::Leaf {
+                        pty_id,
+                        session: slot,
+                        host_id,
+                        pane_id,
+                        ..
+                    } = &mut terminal.tree
+                    {
+                        *pty_id = Some(pty);
+                        *slot = Some(AgentSessionRef {
+                            agent: agent.into(),
+                            session_id: session.into(),
+                        });
+                        *host_id = Some(HostId("host-1".into()));
+                        *pane_id = Some(PaneId(pane.into()));
+                        host = Some(());
+                    }
+                }
+            }
+        }
+        assert!(host.is_some(), "space {space} has no terminal leaf");
+    }
+
+    #[test]
+    fn two_workspaces_attribute_only_their_own_leaves() {
+        let mut model = Workspace::new();
+        let a = space_with_tab(&mut model, "A", "/repo/a");
+        let b = space_with_tab(&mut model, "B", "/repo/b");
+        bind_leaf(&mut model, &a, 11, "claude", "sess-a", "pane-a");
+        bind_leaf(&mut model, &b, 22, "codex", "sess-b", "pane-b");
+        let workers = Workers::default();
+        let a_bindings = collect_bindings(&model, &a, &workers);
+        let b_bindings = collect_bindings(&model, &b, &workers);
+        assert_eq!(a_bindings.len(), 1);
+        assert_eq!(a_bindings[0].session, "sess-a");
+        assert_eq!(a_bindings[0].host.as_deref(), Some("host-1"));
+        assert_eq!(a_bindings[0].pane.as_deref(), Some("pane-a"));
+        assert_eq!(b_bindings.len(), 1);
+        assert_eq!(b_bindings[0].session, "sess-b");
+        assert_eq!(b_bindings[0].pane.as_deref(), Some("pane-b"));
+        // A does not see B's session and vice versa.
+        assert!(a_bindings.iter().all(|x| x.session != "sess-b"));
+        assert!(b_bindings.iter().all(|x| x.session != "sess-a"));
+    }
+
+    #[test]
+    fn two_workers_same_provider_are_kept_apart_by_run_id() {
+        let mut model = Workspace::new();
+        let space = space_with_tab(&mut model, "A", "/repo/a");
+        // Two leaves in the same tab tree, same provider, distinct worker runs.
+        {
+            let s = &mut model.spaces_mut()[0];
+            for tab in &mut s.tabs {
+                if let TabKind::Terminal(terminal) = &mut tab.kind {
+                    let mut left = test_leaf(1, "claude", "sess-1");
+                    let mut right = test_leaf(2, "claude", "sess-2");
+                    for (leaf, pane) in [(&mut left, "p1"), (&mut right, "p2")] {
+                        if let PaneNode::Leaf { pane_id, .. } = leaf {
+                            *pane_id = Some(PaneId(pane.into()));
+                        }
+                    }
+                    terminal.tree = PaneNode::Split {
+                        id: 9,
+                        dir: SplitDir::Row,
+                        children: vec![left, right],
+                        ratios: vec![0.5, 0.5],
+                        sizes: Vec::new(),
+                    };
+                }
+            }
+        }
+        let workers = Workers::default();
+        let bindings = collect_bindings(&model, &space, &workers);
+        assert_eq!(bindings.len(), 2, "same provider, distinct sessions both attributed");
+        assert_eq!(bindings[0].provider, "claude");
+        assert_eq!(bindings[1].provider, "claude");
+        assert_ne!(bindings[0].session, bindings[1].session);
+    }
+
+    #[test]
+    fn reused_session_id_alone_does_not_merge_two_workspaces() {
+        // Same provider+session id live in two spaces: ambiguous, neither attributed.
+        let mut model = Workspace::new();
+        let a = space_with_tab(&mut model, "A", "/repo/a");
+        let b = space_with_tab(&mut model, "B", "/repo/b");
+        bind_leaf(&mut model, &a, 11, "claude", "same-id", "pane-a");
+        bind_leaf(&mut model, &b, 22, "claude", "same-id", "pane-b");
+        let workers = Workers::default();
+        assert!(collect_bindings(&model, &a, &workers).is_empty());
+        assert!(collect_bindings(&model, &b, &workers).is_empty());
+    }
+
+    #[test]
+    fn tab_rename_does_not_change_attribution() {
+        let mut model = Workspace::new();
+        let space = space_with_tab(&mut model, "A", "/repo/a");
+        bind_leaf(&mut model, &space, 11, "claude", "sess-a", "pane-a");
+        let workers = Workers::default();
+        let before = collect_bindings(&model, &space, &workers);
+        let tab_id = model.spaces()[0].tabs[0].id.clone();
+        model
+            .apply(
+                WorkspaceCommand::RenameTab {
+                    tab_id,
+                    title: "renamed-title".into(),
+                },
+                2.0,
+            )
+            .unwrap();
+        let after = collect_bindings(&model, &space, &workers);
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].provider, "claude");
+        assert_eq!(after[0].session, "sess-a");
+        assert_eq!(after[0].pane.as_deref(), Some("pane-a"));
+    }
+
+    #[test]
+    fn profile_change_has_no_trustworthy_key_so_no_field_is_invented() {
+        // The host exposes no account profile key; attribution must not invent
+        // one. Binding carries only evidence the host actually has.
+        let mut model = Workspace::new();
+        let space = space_with_tab(&mut model, "A", "/repo/a");
+        bind_leaf(&mut model, &space, 11, "claude", "sess-a", "pane-a");
+        let workers = Workers::default();
+        let bindings = collect_bindings(&model, &space, &workers);
+        assert_eq!(bindings.len(), 1);
+        // Provider/session/host/pane present; no profile field exists to fake.
+        assert_eq!(bindings[0].provider, "claude");
+        assert_eq!(bindings[0].session, "sess-a");
     }
 }

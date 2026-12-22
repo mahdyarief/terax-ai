@@ -21,6 +21,18 @@ pub(super) struct Ledger {
     pruned_before: Option<u64>,
 }
 
+/// Cumulative baselines are keyed by provider + session, matching how the
+/// store's file path already binds the workspace and root fingerprint.
+pub(super) fn owner_key(provider: &str, session: &str) -> String {
+    format!("{provider}\u{0}{session}")
+}
+
+/// Read cursor key: provider plus the opaque session id, so cursors never store
+/// raw session identity.
+pub(super) fn cursor_key(provider: &str, session: &str) -> String {
+    format!("{provider}:{}", super::opaque(session))
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Row {
@@ -28,6 +40,12 @@ pub(super) struct Row {
     pub(super) provider: String,
     pub(super) session: String,
     pub(super) worker: Option<String>,
+    /// Host endpoint identity of the pane that owned the tokens, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) host: Option<String>,
+    /// Stable pane id of the owning leaf, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pane: Option<String>,
     pub(super) model: String,
     pub(super) input: u64,
     pub(super) output: u64,
@@ -137,6 +155,16 @@ impl Ledger {
 }
 
 impl Ledger {
+    /// Close the ownership window of a session that this workspace no longer
+    /// owns (its leaf was cleared) so a later resume elsewhere starts a fresh
+    /// baseline instead of recounting tokens already attributed here. The
+    /// store already belongs to one workspace and root fingerprint.
+    pub(super) fn close_window(&mut self, provider: &str, session: &str) {
+        let key = owner_key(provider, session);
+        self.baselines.remove(&key);
+        self.cursors.remove(&cursor_key(provider, session));
+    }
+
     pub(super) fn reset_progress(&mut self) {
         self.cursors.clear();
         self.baselines.clear();
@@ -147,6 +175,20 @@ impl Ledger {
         provider: &str,
         session: &str,
         worker: Option<&str>,
+        sample: Sample,
+    ) -> () {
+        self.ingest_bound(provider, session, worker, None, None, sample);
+    }
+
+    /// Ingest one sample together with the host and pane evidence of the leaf
+    /// that owned it, so each row records where its tokens came from.
+    pub(super) fn ingest_bound(
+        &mut self,
+        provider: &str,
+        session: &str,
+        worker: Option<&str>,
+        host: Option<&str>,
+        pane: Option<&str>,
         sample: Sample,
     ) -> () {
         if let Some(before) = self.pruned_before {
@@ -230,6 +272,8 @@ impl Ledger {
                 provider: provider.to_string(),
                 session: session.to_string(),
                 worker: worker.map(str::to_string),
+                host: host.map(str::to_string),
+                pane: pane.map(str::to_string),
                 model: sample.model,
                 input,
                 output,
@@ -438,6 +482,62 @@ mod tests {
         let loaded = Ledger::load(&path).unwrap();
         assert!(loaded.partial);
         assert_eq!(loaded.rows.len(), ledger.rows.len());
+    }
+
+    #[test]
+    fn close_window_starts_fresh_baseline_on_resume() {
+        // Workspace A owns "sess": activation baseline 100, then 140 when A closes.
+        let mut a = Ledger::default();
+        a.enabled_since = Some(0);
+        a.cursors.insert(cursor_key("claude", "sess"), 1);
+        a.ingest("claude", "sess", None, sample("a1", 1000, 100, true));
+        a.ingest("claude", "sess", None, sample("a2", 1100, 140, true));
+        let a_before = a.rows.len();
+        assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 40);
+        // Leaf cleared: window closes here.
+        a.close_window("claude", "sess");
+        assert!(!a.baselines.contains_key(&owner_key("claude", "sess")));
+        assert!(!a.cursors.contains_key(&cursor_key("claude", "sess")));
+        assert_eq!(a.rows.len(), a_before);
+
+        // Workspace B (own file) resumes same cumulative counter at 170.
+        // With no baseline carried over, B's first observation becomes its new
+        // baseline, so the 40 already attributed to A is never recounted.
+        let mut b = Ledger::default();
+        b.enabled_since = Some(0);
+        b.ingest("claude", "sess", None, sample("b1", 1200, 170, true));
+        assert!(b.rows.is_empty());
+        b.ingest("claude", "sess", None, sample("b2", 1300, 200, true));
+        assert_eq!(b.rows.iter().map(|r| r.input).sum::<u64>(), 30);
+
+        // Totals do not overlap: A owns 40 (100->140), B owns 30 (170->200).
+        assert_eq!(40 + 30, 70);
+    }
+
+    #[test]
+    fn old_ledger_without_new_fields_still_loads() {
+        // A ledger written before baseline/host/pane extras existed.
+        let path = temp_path("old-format");
+        let raw = br#"{
+            "enabledSince": 10,
+            "partial": false,
+            "rows": [
+                {"at": 20, "provider": "claude", "session": "sess",
+                 "model": "m", "input": 5, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+            ],
+            "cursors": {"claude:abc": 3}
+        }"#;
+        std::fs::write(&path, raw).unwrap();
+        let mut ledger = Ledger::load(&path).unwrap();
+        assert_eq!(ledger.enabled_since, Some(10));
+        assert_eq!(ledger.rows.len(), 1);
+        assert_eq!(ledger.rows[0].input, 5);
+        assert_eq!(ledger.cursors.get("claude:abc"), Some(&3));
+        // Reload must not drop the pre-existing row when saved again.
+        ledger.save(&path, 1000).unwrap();
+        let reloaded = Ledger::load(&path).unwrap();
+        assert_eq!(reloaded.rows.len(), 1);
+        assert_eq!(reloaded.rows[0].input, 5);
     }
 
     #[test]

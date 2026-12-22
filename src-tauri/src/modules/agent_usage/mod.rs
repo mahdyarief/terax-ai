@@ -39,11 +39,20 @@ pub(crate) struct Quota {
     pub at: u64,
 }
 
+/// Usage attribution evidence for one live leaf. The store itself already
+/// binds the workspace id and root fingerprint (its file name), and the
+/// ledger's activation, cursor and cumulative baseline bind the active time
+/// range. `worker` is the orchestration run id when the leaf belongs to one.
+/// There is no trustworthy host source for an account profile key, so none is
+/// invented here; a profile change cannot be told apart, only session evidence
+/// is attributed. Tab titles are never used.
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
     pub provider: String,
     pub session: String,
     pub worker: Option<String>,
+    pub host: Option<String>,
+    pub pane: Option<String>,
 }
 
 const MAX_SCAN_BYTES_PER_FILE: u64 = 1024 * 1024;
@@ -164,6 +173,17 @@ fn execute_inner(
             scan_bindings(&mut ledger, path, home, root, &bindings);
         }
     }
+    if finish {
+        // The ending leaf's ownership window closes here: its baseline and
+        // cursor drop so a resume in another workspace starts fresh instead of
+        // recounting tokens already attributed to this workspace.
+        for binding in &bindings {
+            ledger.close_window(
+                &binding.provider.trim().to_ascii_lowercase(),
+                binding.session.trim(),
+            );
+        }
+    }
     if save {
         ledger.save(path, now)?;
     }
@@ -250,7 +270,7 @@ fn scan_bindings(
             session,
             &hashed,
             &cursor_key,
-            binding.worker.as_deref(),
+            binding,
             &file,
             budget,
         );
@@ -266,7 +286,7 @@ fn scan_file(
     session: &str,
     hashed_session: &str,
     cursor_key: &str,
-    worker: Option<&str>,
+    binding: &Binding,
     path: &Path,
     limit: u64,
 ) -> u64 {
@@ -332,7 +352,14 @@ fn scan_file(
             cache_quotas(ledger_path, provider, quotas);
         }
         if let Some(sample) = sample {
-            ledger.ingest(provider, hashed_session, worker, sample);
+            ledger.ingest_bound(
+                provider,
+                hashed_session,
+                binding.worker.as_deref(),
+                binding.host.as_deref(),
+                binding.pane.as_deref(),
+                sample,
+            );
         }
     }
     let read = buf.len() as u64;
@@ -697,6 +724,8 @@ mod tests {
             provider: provider.to_string(),
             session: session.to_string(),
             worker: worker.map(str::to_string),
+            host: None,
+            pane: None,
         }
     }
 
@@ -973,6 +1002,75 @@ mod tests {
         assert_eq!(rows[1]["input"], json!(30));
         let total: u64 = rows.iter().map(|r| r["input"].as_u64().unwrap()).sum();
         assert_eq!(total, 70);
+    }
+
+    fn evidence_binding(
+        provider: &str,
+        session: &str,
+        worker: Option<&str>,
+        host: Option<&str>,
+        pane: Option<&str>,
+    ) -> Binding {
+        Binding {
+            provider: provider.into(),
+            session: session.into(),
+            worker: worker.map(str::to_string),
+            host: host.map(str::to_string),
+            pane: pane.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn rows_record_host_and_pane_evidence() {
+        let dir = temp_dir("evidence");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        fs::write(&file, format!("{}\n", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5))).unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let bindings = vec![evidence_binding(
+            "claude",
+            SESSION,
+            Some("run-1"),
+            Some("host-1"),
+            Some("pane-1"),
+        )];
+        call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
+        call(&ledger_path, &root, &home, bindings, "refresh", false, ACTIVATION + 1);
+        let loaded = ledger::Ledger::load(&ledger_path).unwrap();
+        assert_eq!(loaded.rows.len(), 1);
+        assert_eq!(loaded.rows[0].host.as_deref(), Some("host-1"));
+        assert_eq!(loaded.rows[0].pane.as_deref(), Some("pane-1"));
+        assert_eq!(loaded.rows[0].worker.as_deref(), Some("run-1"));
+    }
+
+    #[test]
+    fn finish_closes_ownership_window_before_saving() {
+        let dir = temp_dir("finish-window");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = codex_path(&home, SESSION);
+        fs::write(
+            &file,
+            format!("{}\n{}\n", codex_meta(&root), codex_token_line(SAMPLE_AT, 100)),
+        )
+        .unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let bindings = vec![binding("codex", SESSION, None)];
+        call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
+        call(&ledger_path, &root, &home, bindings.clone(), "refresh", false, ACTIVATION + 1);
+
+        // Workspace A finishes: window closes, baseline + cursor drop.
+        call(&ledger_path, &root, &home, bindings, "finish", false, ACTIVATION + 2);
+        let loaded = ledger::Ledger::load(&ledger_path).unwrap();
+        assert!(
+            !loaded
+                .cursors
+                .contains_key(&ledger::cursor_key("codex", SESSION)),
+            "finish must drop the session cursor so a resume elsewhere cannot reuse it"
+        );
     }
 
     #[test]
