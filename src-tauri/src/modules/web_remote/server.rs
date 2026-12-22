@@ -1226,8 +1226,12 @@ async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     if name.is_empty() {
         return secure(text(StatusCode::BAD_REQUEST, "Give this device a name."));
     }
-    let code_full = match deps.pairing.consume(&pairing.code) {
+    let all_spaces = deps.access.all_space_ids();
+    let code_full = match deps.pairing.consume(&pairing.code, !all_spaces.is_empty()) {
         Ok(full) => full,
+        Err(error @ crate::modules::web_remote::devices::PairError::NotReady) => {
+            return secure(text(StatusCode::SERVICE_UNAVAILABLE, error.message()));
+        }
         Err(error) => return secure(text(StatusCode::FORBIDDEN, error.message())),
     };
     // Production pairings start watch-only; a desktop admin widens grants.
@@ -1245,7 +1249,6 @@ async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
             deps.qa_space_ids.clone(),
         )
     } else if code_full {
-        let all_spaces = deps.access.all_space_ids();
         deps.devices.add_first_full(name, true, all_spaces)
     } else {
         deps.devices.add_with_grant_and_spaces(
@@ -1527,7 +1530,7 @@ pub(super) mod tests {
     #[derive(Default)]
     struct OpenTestAccess {
         closed: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
-        spaces: std::collections::BTreeSet<String>,
+        spaces: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     }
 
     impl crate::modules::web_remote::access::AccessProvider for OpenTestAccess {
@@ -1535,7 +1538,7 @@ pub(super) mod tests {
             true
         }
         fn all_space_ids(&self) -> std::collections::BTreeSet<String> {
-            self.spaces.clone()
+            self.spaces.lock().unwrap().clone()
         }
         fn snapshot(
             &self,
@@ -2178,7 +2181,7 @@ pub(super) mod tests {
         let all_spaces: std::collections::BTreeSet<String> =
             ["s1".to_string(), "s2".to_string()].into_iter().collect();
         deps.access = Arc::new(OpenTestAccess {
-            spaces: all_spaces.clone(),
+            spaces: std::sync::Arc::new(std::sync::Mutex::new(all_spaces.clone())),
             ..Default::default()
         });
         tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));
@@ -2251,6 +2254,76 @@ pub(super) mod tests {
         let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
         let later_device = deps.devices.authenticate(token).expect("paired later device");
         assert!(later_device.space_ids.is_empty());
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn a_full_first_device_code_waits_until_a_space_exists_and_a_normal_code_still_pairs() {
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = format!("localhost:{port}");
+        let (stop, stopped) = watch::channel(false);
+        let mut deps = deps(port);
+        let spaces = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::BTreeSet::<String>::new(),
+        ));
+        deps.access = Arc::new(OpenTestAccess {
+            spaces: spaces.clone(),
+            ..Default::default()
+        });
+        tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));
+
+        let full_code = deps.pairing.start_full();
+        let body = format!("{{\"code\":\"{full_code}\",\"deviceName\":\"first\"}}");
+        for _ in 0..crate::modules::web_remote::devices::PAIRING_ATTEMPTS {
+            let response = post(port, &host, "/api/pair", &[], &body);
+            assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+            assert!(
+                response.contains("Terax is still starting. Try this code again in a moment."),
+                "{response}"
+            );
+            assert!(
+                deps.devices.list().is_empty(),
+                "a device was added before the workspace loaded"
+            );
+        }
+
+        let normal = deps.pairing.start();
+        let response = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{normal}\",\"deviceName\":\"watcher\"}}"),
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            response.contains("\"grant\":{\"input\":false,\"tabs\":false,\"app\":false}"),
+            "{response}"
+        );
+        let cookie = set_cookie(&response).expect("a device cookie");
+        let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        let watcher = deps.devices.authenticate(token).expect("paired watcher");
+        assert!(watcher.space_ids.is_empty());
+
+        spaces.lock().unwrap().insert("s1".to_string());
+        let response = post(port, &host, "/api/pair", &[], &body);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            response.contains("\"grant\":{\"input\":true,\"tabs\":true,\"app\":true}"),
+            "{response}"
+        );
+        let cookie = set_cookie(&response).expect("a device cookie");
+        let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        let first = deps.devices.authenticate(token).expect("paired first device");
+        assert_eq!(
+            first.grant,
+            crate::modules::web_remote::devices::Grant::ALL
+        );
+        let expected: std::collections::BTreeSet<String> =
+            ["s1".to_string()].into_iter().collect();
+        assert_eq!(first.space_ids, expected);
         let _ = stop.send(true);
     }
 

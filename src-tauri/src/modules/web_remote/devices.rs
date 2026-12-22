@@ -346,8 +346,14 @@ impl DeviceStore {
             last_seen: now(),
         };
         let info = device.info();
-        self.devices.lock().unwrap().push(device);
-        self.save();
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        devices.push(device);
+        if let Err(error) = self.persist_candidate(&devices) {
+            log::warn!("could not save remote devices: {error}");
+        }
         (info, token)
     }
 
@@ -732,8 +738,9 @@ impl DeviceStore {
         };
         let info = device.info();
         devices.push(device);
-        drop(devices);
-        self.save();
+        if let Err(error) = self.persist_candidate(&devices) {
+            log::warn!("could not save remote devices: {error}");
+        }
         (info, token)
     }
 
@@ -1095,17 +1102,6 @@ impl DeviceStore {
         devices.iter().find(|d| d.id == id).map(|d| d.name.clone())
     }
 
-    fn save(&self) {
-        let devices = self
-            .devices
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        if let Err(error) = self.persist_candidate(&devices) {
-            log::warn!("could not save remote devices: {error}");
-        }
-    }
-
     fn persist_candidate(&self, devices: &[Device]) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
         let file = File {
@@ -1193,6 +1189,7 @@ pub const PAIRING_OPEN_CODES: usize = 8;
 #[derive(Debug, PartialEq, Eq)]
 pub enum PairError {
     NotStarted,
+    NotReady,
     Expired,
     TooManyAttempts,
     Wrong,
@@ -1202,6 +1199,7 @@ impl PairError {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotStarted => "No pairing is in progress.",
+            Self::NotReady => "Terax is still starting. Try this code again in a moment.",
             Self::Expired => "That pairing code expired. Start pairing again.",
             Self::TooManyAttempts => "Too many attempts. Start pairing again.",
             Self::Wrong => "That code is not right.",
@@ -1312,7 +1310,8 @@ impl Pairing {
 
     /// Answers a code once, and only while it is fresh and the wrong-attempt
     /// limit has not been reached. Returns whether the code was a full one.
-    pub fn consume(&self, code: &str) -> Result<bool, PairError> {
+    /// A full code stays open until the host has at least one Space.
+    pub fn consume(&self, code: &str, has_spaces: bool) -> Result<bool, PairError> {
         let mut open = self.open.lock().unwrap();
         let now = Instant::now();
         let before = open.codes.len();
@@ -1339,6 +1338,9 @@ impl Pairing {
         match matched {
             Some(index) => {
                 let full = open.codes[index].full;
+                if full && !has_spaces {
+                    return Err(PairError::NotReady);
+                }
                 open.codes.remove(index);
                 Ok(full)
             }
@@ -1491,13 +1493,13 @@ mod tests {
         let code = pairing.start();
         assert_eq!(code.len(), CODE_LEN);
         assert!(code.chars().all(|c| CODE_ALPHABET.contains(&(c as u8))));
-        assert_eq!(pairing.consume(&code.to_ascii_lowercase()), Ok(false));
-        assert_eq!(pairing.consume(&code), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume(&code.to_ascii_lowercase(), true), Ok(false));
+        assert_eq!(pairing.consume(&code, true), Err(PairError::NotStarted));
 
         let code = pairing.start();
         pairing.expire();
-        assert_eq!(pairing.consume(&code), Err(PairError::Expired));
-        assert_eq!(pairing.consume(&code), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume(&code, true), Err(PairError::Expired));
+        assert_eq!(pairing.consume(&code, true), Err(PairError::NotStarted));
     }
 
     #[test]
@@ -1505,10 +1507,10 @@ mod tests {
         let pairing = Pairing::default();
         let code = pairing.start();
         for _ in 0..PAIRING_ATTEMPTS {
-            assert_eq!(pairing.consume("AAAAAA"), Err(PairError::Wrong));
+            assert_eq!(pairing.consume("AAAAAA", true), Err(PairError::Wrong));
         }
-        assert_eq!(pairing.consume(&code), Err(PairError::TooManyAttempts));
-        assert_eq!(pairing.consume(&code), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume(&code, true), Err(PairError::TooManyAttempts));
+        assert_eq!(pairing.consume(&code, true), Err(PairError::NotStarted));
     }
 
     #[test]
@@ -1517,10 +1519,10 @@ mod tests {
         let first = pairing.start();
         let second = pairing.start();
         for _ in 0..PAIRING_ATTEMPTS {
-            assert_eq!(pairing.consume("AAAAAA"), Err(PairError::Wrong));
+            assert_eq!(pairing.consume("AAAAAA", true), Err(PairError::Wrong));
         }
-        assert_eq!(pairing.consume(&first), Err(PairError::TooManyAttempts));
-        assert_eq!(pairing.consume(&second), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume(&first, true), Err(PairError::TooManyAttempts));
+        assert_eq!(pairing.consume(&second, true), Err(PairError::NotStarted));
     }
 
     #[test]
@@ -1529,9 +1531,9 @@ mod tests {
         let laptop = pairing.start();
         let phone = pairing.start();
         assert_ne!(laptop, phone);
-        assert_eq!(pairing.consume(&laptop), Ok(false));
-        assert_eq!(pairing.consume(&phone), Ok(false));
-        assert_eq!(pairing.consume(&phone), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume(&laptop, true), Ok(false));
+        assert_eq!(pairing.consume(&phone, true), Ok(false));
+        assert_eq!(pairing.consume(&phone, true), Err(PairError::NotStarted));
     }
 
     #[test]
@@ -1539,9 +1541,9 @@ mod tests {
         let pairing = Pairing::default();
         let oldest = pairing.start();
         let newer: Vec<String> = (0..PAIRING_OPEN_CODES).map(|_| pairing.start()).collect();
-        assert_eq!(pairing.consume(&oldest), Err(PairError::Wrong));
+        assert_eq!(pairing.consume(&oldest, true), Err(PairError::Wrong));
         for code in &newer {
-            assert_eq!(pairing.consume(code), Ok(false));
+            assert_eq!(pairing.consume(code, true), Ok(false));
         }
     }
 
@@ -1550,11 +1552,11 @@ mod tests {
         let pairing = Pairing::default();
         pairing.start();
         for _ in 0..PAIRING_ATTEMPTS - 1 {
-            assert_eq!(pairing.consume("AAAAAA"), Err(PairError::Wrong));
+            assert_eq!(pairing.consume("AAAAAA", true), Err(PairError::Wrong));
         }
         let code = pairing.start();
-        assert_eq!(pairing.consume("AAAAAA"), Err(PairError::Wrong));
-        assert_eq!(pairing.consume(&code), Ok(false));
+        assert_eq!(pairing.consume("AAAAAA", true), Err(PairError::Wrong));
+        assert_eq!(pairing.consume(&code, true), Ok(false));
     }
 
     #[test]
@@ -1562,15 +1564,15 @@ mod tests {
         let pairing = Pairing::default();
         let code = pairing.start();
         let typed = format!("{} - {}", &code[..3], &code[3..]).to_ascii_lowercase();
-        assert_eq!(pairing.consume(&typed), Ok(false));
+        assert_eq!(pairing.consume(&typed, true), Ok(false));
     }
 
     #[test]
     fn a_seeded_mixed_alphanumeric_code_pairs_once() {
         let pairing = Pairing::default();
         assert!(pairing.seed("ab39xk"));
-        assert_eq!(pairing.consume("AB39XK"), Ok(false));
-        assert_eq!(pairing.consume("AB39XK"), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume("AB39XK", true), Ok(false));
+        assert_eq!(pairing.consume("AB39XK", true), Err(PairError::NotStarted));
     }
 
     #[test]
@@ -1580,7 +1582,7 @@ mod tests {
         for _ in 0..PAIRING_OPEN_CODES + 2 {
             pairing.start();
         }
-        assert_eq!(pairing.consume("ab39xk"), Ok(false));
+        assert_eq!(pairing.consume("ab39xk", true), Ok(false));
     }
 
     #[test]
@@ -1589,7 +1591,21 @@ mod tests {
         assert!(!pairing.seed("AB39X")); // too short
         assert!(!pairing.seed("AB39XK7")); // 7 chars: refused, never silently truncated
         assert!(!pairing.seed("AIO012")); // I/O/0/1 never issued; normalize drops them
-        assert_eq!(pairing.consume("AB39XK"), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume("AB39XK", true), Err(PairError::NotStarted));
+    }
+
+    #[test]
+    fn a_full_code_stays_open_while_the_host_has_no_space() {
+        let pairing = Pairing::default();
+        let full = pairing.start_full();
+        for _ in 0..PAIRING_ATTEMPTS {
+            assert_eq!(pairing.consume(&full, false), Err(PairError::NotReady));
+        }
+        assert_eq!(pairing.consume(&full, true), Ok(true));
+        assert_eq!(pairing.consume(&full, true), Err(PairError::NotStarted));
+
+        let desktop = pairing.start();
+        assert_eq!(pairing.consume(&desktop, false), Ok(false));
     }
 
     #[test]
@@ -1717,6 +1733,59 @@ mod tests {
         assert!(store.set_space_ids(&info.id, std::collections::BTreeSet::new()));
         assert!(store.authenticate(&token).unwrap().space_ids.is_empty());
         assert!(!store.set_space_ids("missing", spaces));
+    }
+
+    #[test]
+    fn a_pairing_race_does_not_resurrect_a_revoked_device_after_reload() {
+        let directory = tempfile::tempdir().unwrap();
+        let huge: std::collections::BTreeSet<String> = (0..4000)
+            .map(|index| format!("space-{index:05}-{}", "x".repeat(48)))
+            .collect();
+        let delays = [
+            Duration::from_micros(0),
+            Duration::from_micros(20),
+            Duration::from_micros(50),
+            Duration::from_micros(100),
+            Duration::from_micros(200),
+            Duration::from_micros(500),
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+        ];
+        for full in [false, true] {
+            for delay in delays {
+                let path = directory.path().join(format!(
+                    "remote-devices-{full}-{}.json",
+                    delay.as_nanos()
+                ));
+                let store = std::sync::Arc::new(DeviceStore::load(Some(path.clone())));
+                let (victim, victim_token) =
+                    store.add_with_grant_and_spaces("victim", Grant::ALL, huge.clone());
+                let pair_store = store.clone();
+                let pair = std::thread::spawn(move || {
+                    if full {
+                        pair_store.add_first_full(
+                            "paired",
+                            true,
+                            std::collections::BTreeSet::new(),
+                        )
+                    } else {
+                        pair_store.add_with_grant_and_spaces(
+                            "paired",
+                            Grant::ALL,
+                            std::collections::BTreeSet::new(),
+                        )
+                    }
+                });
+                std::thread::sleep(delay);
+                assert!(store.revoke(&victim.id));
+                let _ = pair.join().unwrap();
+                let reloaded = DeviceStore::load(Some(path));
+                assert!(
+                    reloaded.authenticate(&victim_token).is_none(),
+                    "revoked device returned after reload (full={full}, delay={delay:?})"
+                );
+            }
+        }
     }
 }
 
@@ -2761,9 +2830,9 @@ mod owner_tests {
     fn a_full_pairing_code_is_marked_once_and_desktop_codes_are_not() {
         let pairing = Pairing::default();
         let full = pairing.start_full();
-        assert_eq!(pairing.consume(&full), Ok(true));
-        assert_eq!(pairing.consume(&full), Err(PairError::NotStarted));
+        assert_eq!(pairing.consume(&full, true), Ok(true));
+        assert_eq!(pairing.consume(&full, true), Err(PairError::NotStarted));
         let desktop = pairing.start();
-        assert_eq!(pairing.consume(&desktop), Ok(false));
+        assert_eq!(pairing.consume(&desktop, true), Ok(false));
     }
 }
