@@ -35,6 +35,8 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         "agent_spawn" => &[
             ("name", 64, false),
             ("role", 128, false),
+            ("provider", 64, false),
+            ("model", 64, false),
             ("brief", 8192, true),
             ("requestId", 128, false),
         ],
@@ -69,9 +71,12 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
     }
     let mut out = Map::new();
     for &(key, max, multiline) in fields {
-        let value = obj
-            .get(key)
-            .ok_or_else(|| invalid(format!("{key} is required")))?;
+        let Some(value) = obj.get(key) else {
+            if op == "agent_spawn" && matches!(key, "role" | "provider" | "model") {
+                continue;
+            }
+            return Err(invalid(format!("{key} is required")));
+        };
         if key == "revision" {
             let revision = value
                 .as_u64()
@@ -85,7 +90,26 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             );
         }
     }
+    if op == "agent_spawn" {
+        check_spawn(&out)?;
+    }
     Ok(Value::Object(out))
+}
+
+fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
+    let field = |key: &str| args.get(key).and_then(Value::as_str);
+    if field("role").is_none() && field("provider").is_none() {
+        return Err(invalid("role or provider is required"));
+    }
+    if field("provider").is_some_and(|p| !matches!(p, "claude" | "codex")) {
+        return Err(invalid("provider must be claude or codex"));
+    }
+    // A leading dash would reach the agent CLI as an option.
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "._:/[]-".contains(c);
+    if field("model").is_some_and(|m| m.starts_with('-') || !m.chars().all(allowed)) {
+        return Err(invalid("model has unsupported characters"));
+    }
+    Ok(())
 }
 
 fn text(value: &Value, key: &str, max: usize, multiline: bool) -> Result<String, String> {
@@ -171,6 +195,57 @@ mod tests {
         for (op, args) in cases {
             assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
         }
+    }
+    #[test]
+    fn spawn_accepts_a_role_a_provider_or_both() {
+        let spawn = |extra: Value| {
+            let mut args = json!({"name": "a", "brief": "b", "requestId": "q"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            args
+        };
+        for extra in [
+            json!({"role": "r"}),
+            json!({"provider": "claude"}),
+            json!({"provider": "codex", "model": "gpt-5"}),
+            json!({"role": "r", "provider": "claude", "model": "claude-opus-5-6[1m]"}),
+            json!({"role": "r", "model": "us.vendor/model_x:1"}),
+            json!({"provider": "claude", "model": "m".repeat(64)}),
+        ] {
+            let args = spawn(extra);
+            assert_eq!(validate("agent_spawn", args.clone()).unwrap(), args);
+        }
+        for extra in [
+            json!({}),
+            json!({"model": "opus"}),
+            json!({"role": null, "provider": "claude"}),
+            json!({"role": " ", "provider": "claude"}),
+            json!({"provider": "Claude"}),
+            json!({"provider": "gemini"}),
+            json!({"provider": "claude", "effort": "high"}),
+        ] {
+            assert_invalid("agent_spawn", spawn(extra));
+        }
+        for model in [
+            "",
+            "-opus",
+            "--model",
+            "a b",
+            "opus\n",
+            "a;b",
+            "é",
+            &"m".repeat(65),
+        ] {
+            assert_invalid(
+                "agent_spawn",
+                spawn(json!({"provider": "claude", "model": model})),
+            );
+        }
+        assert_invalid(
+            "agent_assign",
+            json!({"name": "a", "brief": "b", "requestId": "q", "model": "opus"}),
+        );
     }
     #[test]
     fn rejects_bad_fields_and_enforces_bounds() {

@@ -5,6 +5,24 @@ fn text(max: usize) -> Value {
     json!({ "type": "string", "minLength": 1, "maxLength": max })
 }
 
+fn provider() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["claude", "codex"],
+        "description": "Required without a role. With a role it must match the role's provider.",
+    })
+}
+
+fn model() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": r"^[A-Za-z0-9._:/\[\]][A-Za-z0-9._:/\[\]-]*$",
+        "description": "Model for the worker CLI. Omit for the CLI default.",
+    })
+}
+
 fn revision() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": 4294967295u32 })
 }
@@ -25,14 +43,16 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["name"]),
         ),
         "agent_spawn" => (
-            "Start a named worker from a role with its initial brief.",
+            "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Call once per worker to propose several; a person approves them before anything starts.",
             json!({
                 "name": text(64),
                 "role": text(128),
+                "provider": provider(),
+                "model": model(),
                 "brief": text(8192),
                 "requestId": text(128),
             }),
-            json!(["name", "role", "brief", "requestId"]),
+            json!(["name", "brief", "requestId"]),
         ),
         "agent_assign" => (
             "Assign a new brief to an existing named worker.",
@@ -119,7 +139,7 @@ mod tests {
     const FIELDS: [(&str, &[&str]); 14] = [
         ("agent_list", &[]),
         ("agent_status", &["name"]),
-        ("agent_spawn", &["name", "role", "brief", "requestId"]),
+        ("agent_spawn", &["name", "brief", "requestId"]),
         ("agent_assign", &["name", "brief", "requestId"]),
         ("agent_stop", &["name", "requestId"]),
         ("task_create", &["name", "brief", "requestId"]),
@@ -144,8 +164,21 @@ mod tests {
         }
     }
 
-    fn sample(fields: &[&str]) -> Value {
+    fn optional(op: &str) -> Value {
+        match op {
+            "agent_spawn" => json!({
+                "role": text(128), "provider": provider(), "model": model()
+            }),
+            _ => json!({}),
+        }
+    }
+
+    fn sample(op: &str, fields: &[&str]) -> Value {
         let mut object = serde_json::Map::new();
+        // Schemas cannot say "role or provider" without a top-level anyOf, which the Claude API rejects.
+        if op == "agent_spawn" {
+            object.insert("provider".into(), json!("claude"));
+        }
         for field in fields {
             let value = if *field == "revision" {
                 json!(0)
@@ -182,7 +215,12 @@ mod tests {
             assert_eq!(input["additionalProperties"], false, "{op}");
             assert_eq!(input["required"], json!(fields), "{op}");
             let properties = input["properties"].as_object().expect("properties");
-            assert_eq!(properties.len(), fields.len(), "{op}");
+            let optional = optional(op);
+            let optional = optional.as_object().unwrap();
+            assert_eq!(properties.len(), fields.len() + optional.len(), "{op}");
+            for (field, schema) in optional {
+                assert_eq!(properties.get(field), Some(schema), "{op}: {field}");
+            }
             for field in fields {
                 let property = properties
                     .get(*field)
@@ -198,9 +236,43 @@ mod tests {
     }
 
     #[test]
+    fn spawn_arguments_match_between_mcp_and_cli() {
+        let properties = tool("agent_spawn").unwrap()["inputSchema"]["properties"].clone();
+        let cases = [
+            vec![("role", "r")],
+            vec![("provider", "claude"), ("model", "opus")],
+            vec![("role", "r"), ("provider", "codex"), ("model", "gpt-5")],
+            vec![],
+            vec![("provider", "claude"), ("model", "-opus")],
+            vec![("provider", "claude"), ("model", "a b")],
+            vec![("provider", "other")],
+        ];
+        for extra in cases {
+            let mut words = ["agent", "spawn"].map(String::from).to_vec();
+            let mut args = serde_json::Map::new();
+            for (key, value) in [("name", "w"), ("brief", "b"), ("requestId", "q")]
+                .into_iter()
+                .chain(extra)
+            {
+                assert!(properties.get(key).is_some(), "{key}");
+                let flag = match key {
+                    "name" => "--tab".to_string(),
+                    "requestId" => "--request-id".to_string(),
+                    _ => format!("--{key}"),
+                };
+                words.extend([flag, value.to_string()]);
+                args.insert(key.to_string(), json!(value));
+            }
+            let mcp = validate("agent_spawn", Value::Object(args));
+            let cli = crate::agent_cli::parse(&words).map(|(_, params)| params);
+            assert_eq!(cli, mcp, "{words:?}");
+        }
+    }
+
+    #[test]
     fn schema_required_fields_are_accepted_and_each_one_is_required() {
         for (op, fields) in FIELDS {
-            let args = sample(fields);
+            let args = sample(op, fields);
             assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
             for missing in fields {
                 let mut object = args.as_object().unwrap().clone();

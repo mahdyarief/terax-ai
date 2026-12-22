@@ -35,10 +35,11 @@ in the desktop and paired web panels. Web access requires explicit per-device, p
 5. **Role.** A **coordinator** is a terminal pane explicitly bound by a human
    with "Bind current terminal" (`BindCoordinator`). Binding requires `manage`
    permission and `team.mcp`, and the coordinator is invalidated when the pane,
-   PTY generation, Space, epoch, or team revision changes. A terminal that is
+   PTY generation, Space, or epoch changes. Saving team settings keeps the
+   binding. A terminal that is
    already a live worker cannot be bound (`ineligible terminal`). A **worker**
    is a live non-manual, non-hidden run launched by the human from `WorkerPanel`
-   in the current epoch and team revision, not yet complete. Worker scope takes
+   in the current epoch, not yet complete. Worker scope takes
    precedence when a pane matches both; a worker may only call worker-scoped
    tools, and a coordinator may only call coordinator-scoped tools.
 
@@ -54,10 +55,10 @@ on every call.
 | `open_file` | Any allowed pane | `path`, optional `line`, `column`, `focus` | Opens a file in the editor. |
 | `show_preview` | Any allowed pane | `path`, `mode` (`preview`\|`split`), `beside`, `focus` | Shows a file preview. |
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads editor diagnostics. |
-| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator. |
-| `agent_status` | Coordinator | `name` | Reads one of those workers' current status. |
-| `agent_spawn` | Coordinator | `name`, `role`, `brief`, `requestId` | Proposes a new worker; requires human approval. |
-| `agent_assign` / `task_create` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a role-bearing worker owned by this coordinator; requires human review. |
+| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. |
+| `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with `model` when known. |
+| `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `model` | Proposes one new worker; requires human approval. |
+| `agent_assign` / `task_create` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. |
 | `agent_stop` | Coordinator | `name`, `requestId` | Requests confirmation to stop a worker. |
 | `task_report` | Worker | `message` | Records the worker's progress report. |
 | `task_complete` | Coordinator | `name`, `revision` | Marks a worker complete only after a report and at the matching revision. |
@@ -69,6 +70,17 @@ String bounds enforced both by MCP schema/CLI validation and the host:
 `name` ≤ 64, `role`/`id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
 bytes, and all must be non-empty. Unknown fields are rejected.
 
+For `agent_spawn`:
+
+- At least one of `role` or `provider` is required, otherwise `invalid_params`.
+- `provider` is `claude` or `codex`. With a role it defaults to the role's
+  provider; a different one returns `provider_mismatch`.
+- `model` is 1 to 64 bytes of `A-Z a-z 0-9 . _ : / [ ] -` and must not start
+  with `-`. Without it the worker uses the CLI default.
+- When the team settings list allowed models, a model outside the list returns
+  `model_not_allowed`. An empty list allows any valid model, and leaving
+  `model` out is always allowed.
+
 ### Proposal flow and human review
 
 `agent_spawn`, `agent_assign`, and `task_create` never launch a PTY directly.
@@ -79,21 +91,37 @@ epoch) and return:
 { "proposalId": "<id>", "status": "pending_review" }
 ```
 
-- Proposals live for 60 seconds and the queue holds at most 16 entries; a
+- Proposals live for 10 minutes and the queue holds at most 16 entries; a
   reused `requestId` with different arguments returns `request_conflict`, while
   an identical retry is idempotent (`pending_review` or `claimed`).
 - A human sees the proposal under "Coordinator proposals" in `WorkerPanel`,
-  clicks "Load" (`ClaimProposal`) to fill the draft, then reviews and launches
-  via the normal Reserve → Approve flow. The model cannot approve its own
-  request.
-- `agent_assign`/`task_create` target an existing worker with a role and create
-  a follow-up run named `<name>-next`; they require human review before launch.
+  loads one or more into the draft, then reviews and launches them via the
+  normal Reserve → Approve flow. The model is shown before approval and is part
+  of what is approved. A coordinator cannot approve its own request.
+- Loading uses the human-only action `claimProposals { ids }` with 1 to 3
+  distinct ids. It returns `members` in the requested order and is all or
+  nothing: if one id is expired or already claimed, none is taken.
+- A Space runs at most 3 workers.
+- `agent_assign`/`task_create` target an existing worker, with or without a
+  role, and create a follow-up run named `<name>-next`; they require human review before launch.
 - `agent_stop` returns `{ "status": "pending_confirmation", "id": "<id>" }`;
   a human allows or denies it in `StopRequests` (`DecideStop`). Confirmed stops
   affect only the exact PTY generation; the request expires after 60 seconds.
 - `task_complete` succeeds only when the worker has reported, the supplied
   `revision` matches the current task revision (`u32`), and the run is not
   already complete.
+
+### Example: two Opus workers, one backend and one tests
+
+No saved role is needed. The coordinator calls `agent_spawn` once per worker:
+
+```json
+{ "name": "backend", "provider": "claude", "model": "opus", "brief": "Implement the endpoint.", "requestId": "backend-1" }
+{ "name": "tests", "provider": "claude", "model": "opus", "brief": "Write tests for the endpoint.", "requestId": "tests-1" }
+```
+
+Both wait in `WorkerPanel`, where a person can load them together and approve
+them as one group.
 
 ## CLI equivalents
 
@@ -103,7 +131,7 @@ present. Output is one JSON line: `{"ok":true,"result":{...}}`.
 ```sh
 terax agent list
 terax agent status --tab <name>
-terax agent spawn --tab <name> --role <role-id> --brief "<text>" --request-id <id>
+terax agent spawn --tab <name> [--role <role-id>] [--provider claude|codex] [--model <model>] --brief "<text>" --request-id <id>
 terax agent assign --tab <name> --brief "<text>" --request-id <id>
 terax task create --tab <name> --brief "<text>" --request-id <id>
 terax agent stop --tab <name> --request-id <id>
@@ -115,7 +143,8 @@ terax role list
 ```
 
 Flags map to the same camelCase API fields (`--tab` → `name`,
-`--request-id` → `requestId`, etc.). Unknown or duplicate flags are usage
+`--request-id` → `requestId`, etc.). `agent spawn` needs `--role` or
+`--provider`, with the same errors as MCP. Unknown or duplicate flags are usage
 errors. The CLI offers no approve, launch, takeover, settings, or coordinator
 binding commands.
 
@@ -146,8 +175,8 @@ binding commands.
 
 - **Local PTY required.** The MCP client runs inside the authorized host terminal. Browser sessions use the scoped relay for human controls. SSH and private terminals cannot use orchestration.
 - **Explicit human approvals.** Worker launch, follow-up runs, and stops always
-  wait for a human; proposals/stops expire after 60 seconds and cap at 16 per
-  coordinator. There is no self-approval or bypass.
+  wait for a human; proposals expire after 10 minutes, stop requests after 60
+  seconds, and each queue caps at 16 per coordinator. There is no self-approval or bypass.
 - **Capability-filtered surface.** In addition to IDE tools, a worker sees only `task_report`,
   `skill_list`, and `skill_read` (restricted to its assigned skills); a
   coordinator sees the agent/task/skill/role tools but not `task_report`.
@@ -156,6 +185,9 @@ binding commands.
 - **No shell/PTY control.** The MCP surface never offers shell execution,
   keystroke injection, PTY writes, or generic file writes; only the four
   generic editor/context tools and orchestration tools are exposed.
-- **Team revision coupling.** Changing team settings (including toggling MCP)
-  invalidates live proposals and coordinator binding (`stale_context`).
+- **Team revision coupling.** Saving team settings cancels every proposal,
+  reservation, and approval made under the older revision. The coordinator stays
+  bound and its running workers stay visible, but a worker can only read skills
+  that still exist. Turning off MCP or orchestration still blocks all
+  orchestration operations.
 - Keep secrets out of briefs and reports: briefs may appear in process arguments, and reports are visible to authorized panel users.
