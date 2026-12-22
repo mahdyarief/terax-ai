@@ -245,7 +245,7 @@ fn task_locations_resolve_symlinks_before_trusting_destinations() {
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
 }
 
-fn working_files(root: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, u32)> {
+fn working_files(root: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, bool)> {
     let mut files = std::collections::BTreeMap::new();
     let mut directories = vec![root.to_path_buf()];
     while let Some(directory) = directories.pop() {
@@ -259,13 +259,16 @@ fn working_files(root: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, u3
                 directories.push(entry.path());
                 continue;
             }
+            // Git records only the executable bit, and checks 100755 out as
+            // 0777 & ~umask, so the exact exec bits depend on the caller's
+            // umask; the invariant is whether the file is executable at all.
             #[cfg(unix)]
             let executable = {
                 use std::os::unix::fs::PermissionsExt;
-                metadata.permissions().mode() & 0o111
+                metadata.permissions().mode() & 0o111 != 0
             };
             #[cfg(not(unix))]
-            let executable = 0;
+            let executable = false;
             files.insert(
                 super::plumbing::forward_slashes(
                     &entry.path().strip_prefix(root).unwrap().to_string_lossy(),
@@ -381,8 +384,11 @@ fn archive_restore_preserves_complete_working_tree_and_committed_history() {
         [0, 255, 128, 0]
     );
     #[cfg(unix)]
-    for executable in ["committed.sh", "enable.sh", "new.sh"] {
-        assert_eq!(expected[executable].1, 0o111);
+    {
+        for executable in ["committed.sh", "enable.sh", "new.sh"] {
+            assert!(expected[executable].1, "{executable} lost its executable bit");
+        }
+        assert!(!expected["disable.sh"].1, "disable.sh gained an executable bit");
     }
 }
 
