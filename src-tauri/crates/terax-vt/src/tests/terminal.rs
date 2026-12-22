@@ -147,3 +147,19 @@ fn scrollback_limit_bounds_retained_rows() {
     t.set_scrollback_limits(0, 0).unwrap();
     assert_eq!(t.scrollback_rows().unwrap(), 0);
 }
+
+#[test]
+fn colour_queries_are_answered_with_the_set_theme_and_not_before() {
+    let query = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?996n";
+    let mut term = Terminal::new(80, 24, 100).unwrap();
+    term.write(query);
+    assert_eq!(String::from_utf8_lossy(&term.take_replies()), "");
+    term.set_colors([1; 3], [255; 3], [1; 3]).unwrap();
+    term.write(query);
+    let light = String::from_utf8(term.take_replies()).unwrap();
+    assert!(light.contains("]11;rgb:ffff/ffff/ffff") && light.contains("[?997;2n"), "{light:?}");
+    term.set_colors([255; 3], [30; 3], [255; 3]).unwrap();
+    term.write(query);
+    let dark = String::from_utf8(term.take_replies()).unwrap();
+    assert!(dark.contains("]11;rgb:1e1e/1e1e/1e1e") && dark.contains("[?997;1n"), "{dark:?}");
+}

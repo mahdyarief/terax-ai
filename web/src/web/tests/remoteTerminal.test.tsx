@@ -108,6 +108,11 @@ const apiMock = vi.hoisted(() => ({
   documentQuery: () => "?document=n1",
 }));
 vi.mock("../api", () => apiMock);
+const setColors = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("@/core/commands", async (original) => {
+  const real = await original<typeof import("@/core/commands")>();
+  return { ...real, commands: { ...real.commands, ptySetColors: setColors } };
+});
 
 import { RemoteTerminal, RemoteTerminalView } from "../terminal/RemoteTerminal";
 
@@ -183,6 +188,24 @@ describe("RemoteTerminal stream lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(document.activeElement).toBe(field);
     view.unmount();
+  });
+
+  it("tells the host the theme it draws with, only from the app page", async () => {
+    stubDom();
+    setColors.mockClear();
+    const monitor = render(() => <RemoteTerminal ptyId={8} />);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    FakeEventSource.instances[0]!.emit("open");
+    expect(setColors).not.toHaveBeenCalled();
+    monitor.unmount();
+    const app = render(() => <RemoteTerminal ptyId={9} app />);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
+    FakeEventSource.instances[1]!.emit("open");
+    expect(setColors).toHaveBeenCalledExactlyOnceWith(
+      9,
+      expect.objectContaining({ background: expect.any(Array) }),
+    );
+    app.unmount();
   });
 
   it("cancels pending resize when a tab disappears before the debounce", async () => {

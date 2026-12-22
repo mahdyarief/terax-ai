@@ -81,6 +81,9 @@ pub struct PtyState {
     /// (fail-closed): a persisted hosted pane only reattaches when an
     /// endpoint here reattaches it via `hosted::reattach_verified`.
     hosted_endpoints: RwLock<Vec<(hosted::VerifiedEndpoint, Vec<hosted::PtyInfo>)>>,
+    /// The theme last pushed for any terminal, for one opened or joined before
+    /// a view tells its own.
+    last_colors: Mutex<Option<TerminalColors>>,
 }
 
 struct PendingOpen {
@@ -101,6 +104,7 @@ impl Default for PtyState {
             invalidation,
             _invalidation_keepalive: keepalive,
             hosted_endpoints: RwLock::new(Vec::new()),
+            last_colors: Mutex::default(),
         }
     }
 }
@@ -508,6 +512,7 @@ pub async fn pty_open(
         None => (None, None),
     };
     let workspace = WorkspaceEnv::from_option(workspace);
+    let colors = colors.filter(|_| shows_terminals(webview.label()));
     // An SSH workspace must never produce a local child process. Remote
     // shells use only the selected live registry lease, without local credentials.
     let blocks = blocks.unwrap_or(false);
@@ -749,10 +754,15 @@ pub async fn pty_resize(
 #[tauri::command]
 #[specta::specta]
 pub async fn pty_set_colors(
+    webview: tauri::Webview,
     state: tauri::State<'_, PtyState>,
     id: u32,
     colors: TerminalColors,
 ) -> Result<(), String> {
+    if !shows_terminals(webview.label()) {
+        return Ok(());
+    }
+    *state.last_colors.lock().unwrap() = Some(colors);
     let session = state
         .sessions
         .read()
@@ -763,6 +773,12 @@ pub async fn pty_set_colors(
     tauri::async_runtime::spawn_blocking(move || session.set_colors(colors))
         .await
         .map_err(|error| error.to_string())?
+}
+
+/// Nobody sees the windows of a headless host, and their theme (light, without
+/// a desktop to follow) is not the one its browsers draw with.
+fn shows_terminals(label: &str) -> bool {
+    label.starts_with("remote-") || !crate::modules::web_remote::is_headless()
 }
 
 fn can_present(state: &PtyState, session: &Session, label: &str, id: u32) -> bool {

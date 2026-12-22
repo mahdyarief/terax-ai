@@ -15,6 +15,7 @@ import {
   WebGlCellRenderer,
   type WebGlRendererProfile,
 } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
+import { commands, type TerminalColors } from "@/core/commands";
 import { toast } from "@/ui/toast";
 import type { RemoteTab } from "@/web/tabs";
 import {
@@ -463,6 +464,20 @@ export function RemoteTerminal(props: {
         theme.palette.map(rgbToInt),
       );
     };
+    // Programs that ask for the terminal's colours must hear the ones drawn
+    // here; the host's own window can have another theme.
+    const tellColors = () => {
+      if (!props.app) return;
+      const { foreground, background, cursor, palette } = theme;
+      void commands
+        .ptySetColors(ptyId, {
+          foreground,
+          background,
+          cursor,
+          palette,
+        } as TerminalColors)
+        .catch(() => undefined);
+    };
     // Theme switches rewrite the root's class and style.
     const themeObserver =
       props.app && typeof MutationObserver !== "undefined"
@@ -652,7 +667,10 @@ export function RemoteTerminal(props: {
               next.cursor.join() !== theme.cursor.join();
             theme = next;
             if (props.app) setBackground(`rgb(${next.background.join(" ")})`);
-            if (changed) colorModel();
+            if (changed) {
+              colorModel();
+              tellColors();
+            }
             const nextProfile = profile();
             if (changed && nextProfile) {
               renderer?.configure(nextProfile, schedule, failed);
@@ -660,7 +678,9 @@ export function RemoteTerminal(props: {
             }
           };
           events.addEventListener("open", () => {
-            if (!disposed) setStatus("live");
+            if (disposed) return;
+            setStatus("live");
+            tellColors();
           });
           reapplyTheme = applyTheme;
           events.addEventListener("meta", (event) => {

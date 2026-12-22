@@ -67,7 +67,6 @@ impl Terminal {
             identity: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         };
         terminal.set_scrollback_limits(8 * 1024 * 1024, scrollback_lines)?;
-        terminal.set_colors([255; 3], [0; 3], [255; 3])?;
         terminal.install_effects()?;
         let terminfo = byte_string(b"xterm-ghostty");
         unsafe {
@@ -105,7 +104,7 @@ impl Terminal {
         cursor: [u8; 3],
     ) -> Result<(), Error> {
         let [r, g, b] = background.map(u32::from);
-        self.effects.get_mut().light = r * 2126 + g * 7152 + b * 722 >= 1_275_000;
+        self.effects.get_mut().light = Some(r * 2126 + g * 7152 + b * 722 >= 1_275_000);
         for (option, [r, g, b]) in [
             (sys::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, foreground),
             (sys::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, background),

@@ -28,6 +28,7 @@ fn ui_modes_restore_primary_buffer_and_preserve_query_order() {
 fn pixel_geometry_modes_and_termcap_replies() {
     let mut term = Terminal::new(80, 24, 1000).unwrap();
     term.set_pixel_size(720, 432).unwrap();
+    term.set_colors([255; 3], [0; 3], [255; 3]).unwrap();
     term.write(
         b"\x1b[?2004$p\x1b[14t\x1b[16t\x1b[18t\x1b[?996n\x1bP+q544E;524742\x1b\\\x1bP$qm\x1b\\",
     );
@@ -240,6 +241,7 @@ fn captured_editors_draw_file_and_restore_the_shell() {
 #[test]
 fn tmux_passthrough_query_and_cursor_match_the_adapted_model() {
     let mut terminal = Terminal::new(80, 24, 100).unwrap();
+    terminal.set_colors([255; 3], [0; 3], [255; 3]).unwrap();
     let fixture = b"shell$ \x1bPtmux;\x1b\x1b]11;?\x07\x1b\\after\x1b[6n";
     for chunk in fixture.chunks(3) {
         terminal.write(chunk);

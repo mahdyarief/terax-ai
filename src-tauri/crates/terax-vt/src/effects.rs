@@ -39,7 +39,8 @@ pub(super) struct Effects {
     pub(super) size: sys::GhosttySizeReportSize,
     markers: Markers,
     clipboard_writer: Option<ClipboardWriter>,
-    pub(super) light: bool,
+    /// Unknown until a theme is set: the colour queries then stay unanswered.
+    pub(super) light: Option<bool>,
     pub(super) direct_input: bool,
     replies: VecDeque<u8>,
     events: Vec<TerminalEvent>,
@@ -60,7 +61,7 @@ impl Default for Effects {
             },
             markers: Markers::default(),
             clipboard_writer: None,
-            light: false,
+            light: None,
             direct_input: false,
             replies: VecDeque::new(),
             events: Vec::new(),
@@ -359,7 +360,10 @@ unsafe extern "C" fn color_scheme(
     out: *mut sys::GhosttyColorScheme,
 ) -> bool {
     unsafe {
-        *out = if (*userdata.cast::<Effects>()).light {
+        let Some(light) = (*userdata.cast::<Effects>()).light else {
+            return false;
+        };
+        *out = if light {
             sys::GHOSTTY_COLOR_SCHEME_LIGHT
         } else {
             sys::GHOSTTY_COLOR_SCHEME_DARK

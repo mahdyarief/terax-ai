@@ -692,6 +692,9 @@ pub(super) fn app_host(
     tab_id: Option<u32>,
     native_vt: bool,
 ) -> Result<Host, String> {
+    let colors = colors.or_else(|| {
+        *app.try_state::<super::PtyState>()?.last_colors.lock().unwrap()
+    });
     #[cfg(feature = "native-vt")]
     let native = if native_vt {
         Some(init_native(|| {
