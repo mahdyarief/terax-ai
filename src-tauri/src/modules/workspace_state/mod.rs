@@ -1682,10 +1682,7 @@ impl WorkspaceService {
     ) -> Result<Stamp, LifecycleError> {
         let space_id = target.pane.space_id.0.clone();
         let out = self.with_session(|session| {
-            if !accepts_pty_base(session, &base) {
-                check_base(&session.stamp, &base)?;
-            }
-            match write_target(&mut session.model, &target) {
+            match bind_target(session, &base, &target)? {
                 TargetWrite::Changed => {
                     let _next = session.stamp.bumped().map_err(|e| LifecycleError::invalid(e.message).to_string())?;
                     bump_stamp(session)?;
@@ -2226,6 +2223,15 @@ enum TargetWrite {
     Unchanged,
     NotFound,
     Conflict,
+}
+
+/// The shell starts without the lock, so a tab switch or a rename may come in
+/// between. Only the pane itself decides whether the shell still belongs there.
+fn bind_target(session: &mut Session, base: &Stamp, target: &Target) -> Result<TargetWrite, String> {
+    if session.stamp.boot_id != base.boot_id {
+        check_base(&session.stamp, base)?;
+    }
+    Ok(write_target(&mut session.model, target))
 }
 
 fn write_target(model: &mut Workspace, target: &Target) -> TargetWrite {

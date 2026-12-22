@@ -934,3 +934,29 @@ fn open_snapshot_rejects_old_base_after_a_non_toggle_change() {
     assert_eq!(conflict.current, Some(current.bumped().unwrap()));
     assert!(service.pane_snapshot().is_ok());
 }
+
+#[test]
+fn a_shell_that_started_during_a_tab_switch_still_gets_its_pane() {
+    let mut s = session("unused".into());
+    let base = s.stamp.clone();
+    s.model.ensure_pane_ids().unwrap();
+    let space = s.model.spaces()[0].meta.id.clone();
+    let TabKind::Terminal(terminal) = &s.model.spaces()[0].tabs[0].kind else { panic!("terminal") };
+    let mut panes = Vec::new();
+    collect_pane_projections(&space, 1, &terminal.tree, &mut panes);
+    let target = |id: u32| Target {
+        pane: panes[0].pane.clone(),
+        host_id: HostId("local".into()),
+        session_id: SessionId(format!("sess-{id}")),
+        pty_instance: terax_state::workspace::PtyInstanceId(format!("local-{id}")),
+        pty_id: id,
+    };
+    // Something else changed while the shell was starting.
+    bump_stamp(&mut s).unwrap();
+    let other_boot = mk_stamp("other-boot", "0");
+    assert!(bind_target(&mut s, &other_boot, &target(1)).is_err());
+    assert!(matches!(bind_target(&mut s, &base, &target(1)), Ok(TargetWrite::Changed)));
+    assert!(matches!(bind_target(&mut s, &base, &target(2)), Ok(TargetWrite::Conflict)));
+    s.model.spaces_mut()[0].tabs.clear();
+    assert!(matches!(bind_target(&mut s, &base, &target(1)), Ok(TargetWrite::NotFound)));
+}
