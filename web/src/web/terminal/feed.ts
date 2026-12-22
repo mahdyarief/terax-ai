@@ -21,6 +21,8 @@ export type MetaMessage = {
   readonly rows: number;
   readonly truncated: boolean;
   readonly theme: RemoteTheme | null;
+  /** The grids the snapshot was written for: byte offset, columns, rows. */
+  readonly sizes?: readonly (readonly [number, number, number])[];
 };
 
 /** The part of the Ghostty model a feed touches. */
@@ -39,6 +41,9 @@ export function decodeBase64(text: string): Uint8Array {
   return bytes;
 }
 
+/** RIS. `clear` alone keeps the prompt line, and the replay prints it again. */
+const FULL_RESET = new TextEncoder().encode("\x1bc");
+
 export class RemoteTerminalFeed {
   cols = 80;
   rows = 24;
@@ -54,15 +59,42 @@ export class RemoteTerminalFeed {
    */
   replaying = false;
 
+  /**
+   * The grid this view asked the host for. Until the answer the terminal has
+   * it already, so the picture does not change its size when the answer comes.
+   */
+  private wanted: { cols: number; rows: number } | null = null;
+  /** The last snapshot had output. */
+  private printed = false;
+  private sizes: NonNullable<MetaMessage["sizes"]> = [];
+
   constructor(private readonly terminal: FeedTerminal) {}
 
   meta(message: MetaMessage): void {
+    this.wanted = null;
     const resized = message.cols !== this.cols || message.rows !== this.rows;
     this.cols = message.cols;
     this.rows = message.rows;
     this.truncated = message.truncated;
     this.theme = message.theme;
+    this.sizes = message.sizes ?? [];
     if (resized) this.terminal.resize(this.cols, this.rows);
+  }
+
+  get waiting(): boolean {
+    return this.wanted !== null;
+  }
+
+  /** Before a snapshot: draw it at the grid this view is about to ask for. */
+  want(size: { cols: number; rows: number }): void {
+    this.wanted = { cols: size.cols, rows: size.rows };
+  }
+
+  /** The host did not take the wanted grid. */
+  unwant(): void {
+    if (!this.wanted) return;
+    this.wanted = null;
+    this.terminal.resize(this.cols, this.rows);
   }
 
   /** A full rebuild: the log no longer reaches back to where this viewer was. */
@@ -70,7 +102,19 @@ export class RemoteTerminalFeed {
     this.replaying = true;
     try {
       this.terminal.clear();
-      this.terminal.write(decodeBase64(data));
+      this.terminal.write(FULL_RESET);
+      const bytes = decodeBase64(data);
+      // A shell's redraw after a size change is only right at that size.
+      this.printed = bytes.length > 0;
+      const sizes = this.sizes;
+      for (let i = 0; i + 1 < sizes.length; i += 1) {
+        const [offset, cols, rows] = sizes[i]!;
+        this.terminal.resize(cols, rows);
+        this.terminal.write(bytes.subarray(offset, sizes[i + 1]![0]));
+      }
+      const { cols, rows } = this.wanted ?? this;
+      this.terminal.resize(cols, rows);
+      this.terminal.write(bytes.subarray(sizes.at(-1)?.[0] ?? 0));
       this.sequence = sequenceOf(id, this.sequence);
     } finally {
       this.replaying = false;
@@ -91,6 +135,11 @@ export class RemoteTerminalFeed {
 
   resize(message: { cols: number; rows: number }): void {
     if (message.cols === this.cols && message.rows === this.rows) return;
+    // The shell prints its prompt again: pass through its old grid, so that
+    // Ghostty clears the present one also when it has the new grid already.
+    // A shell that was still starting prints its first one, and only that.
+    if (this.wanted && this.printed) this.terminal.resize(this.cols, this.rows);
+    this.wanted = null;
     this.cols = message.cols;
     this.rows = message.rows;
     this.terminal.resize(this.cols, this.rows);

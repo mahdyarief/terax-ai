@@ -163,10 +163,12 @@ export async function sendResize(
   size: { cols: number; rows: number },
   documentNonce = "",
   session?: string,
+  /** The pane is not shown: the host refuses when anyone uses the terminal. */
+  hidden = false,
 ): Promise<void> {
   await postChecked(
     `/api/pty/${ptyId}/resize`,
-    JSON.stringify(size),
+    JSON.stringify(hidden ? { ...size, hidden } : size),
     identityHeaders(documentNonce, session),
   );
 }

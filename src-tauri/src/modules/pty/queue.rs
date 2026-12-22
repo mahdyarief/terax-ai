@@ -176,6 +176,8 @@ pub(super) struct OutputQueue {
     /// Bounded replay tap for web-remote viewers (integrator wiring).
     pub(super) replay: Mutex<ReplayTap>,
     pub(super) replay_watch: tokio::sync::watch::Sender<u64>,
+    /// A window reports this terminal on screen, even if the window is hidden.
+    shown: AtomicBool,
     state: Mutex<QueueState>,
     changed: Condvar,
     /// Reader-visible fast path: set when output is discarded for any reason.
@@ -187,13 +189,24 @@ pub(super) struct OutputQueue {
 }
 
 #[derive(Default)]
-pub(super) struct ReplayTap { pub seq: u64, pub base_seq: u64, pub bytes: Vec<u8> }
+pub(super) struct ReplayTap {
+    pub seq: u64,
+    pub base_seq: u64,
+    pub bytes: Vec<u8>,
+    /// Each grid (columns, rows) and the sequence its output starts after.
+    pub sizes: VecDeque<(u64, u16, u16)>,
+}
+
+/// shortcut: output older than this many size changes replays at the oldest
+/// one kept; raise it when a long log is seen to wrap wrongly.
+const MAX_REPLAY_SIZES: usize = 64;
 
 impl OutputQueue {
     pub fn new(wake: Option<Arc<Wake>>) -> Self {
         Self {
             replay: Mutex::new(ReplayTap::default()),
             replay_watch: tokio::sync::watch::channel(0u64).0,
+            shown: AtomicBool::new(false),
             state: Mutex::new(QueueState {
                 native: None,
                 pending: VecDeque::new(),
@@ -467,6 +480,37 @@ impl OutputQueue {
     }
 
     pub fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { let r = self.replay.lock().unwrap_or_else(|e| e.into_inner()); (r.base_seq, r.seq, r.bytes.clone()) }
+    /// `replay_snapshot` with the grids its bytes were written for, by offset.
+    pub fn replay_sized(&self) -> (u64, Vec<u8>, Vec<(usize, u16, u16)>) {
+        let r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
+        let offset = |seq: u64| seq.saturating_sub(r.base_seq) as usize;
+        let sizes = r.sizes.iter().map(|&(seq, cols, rows)| (offset(seq), cols, rows));
+        (r.seq, r.bytes.clone(), sizes.collect())
+    }
+    /// The output from here on is written for this grid; `before` is the one
+    /// it replaces, for the first change.
+    pub fn record_size(&self, before: (u16, u16), now: (u16, u16)) {
+        let mut r = self.replay.lock().unwrap_or_else(|e| e.into_inner());
+        let (seq, base) = (r.seq, r.base_seq);
+        if r.sizes.is_empty() {
+            r.sizes.push_back((base, before.0, before.1));
+        }
+        // No output came for the last one.
+        if r.sizes.back().is_some_and(|last| last.0 == seq) {
+            r.sizes.pop_back();
+        }
+        r.sizes.push_back((seq, now.0, now.1));
+        while r.sizes.len() > MAX_REPLAY_SIZES || r.sizes.get(1).is_some_and(|next| next.0 <= base) {
+            r.sizes.pop_front();
+        }
+    }
+    pub fn set_shown(&self, shown: bool) {
+        self.shown.store(shown, Ordering::Release);
+    }
+    /// No window has it on screen and no browser streams it.
+    pub fn unwatched(&self) -> bool {
+        !self.shown.load(Ordering::Acquire) && self.replay_watch.receiver_count() == 0
+    }
     pub fn replay_subscribe(&self) -> tokio::sync::watch::Receiver<u64> { self.replay_watch.subscribe() }
 
     /// Reader side. Blocks while the 2 MiB pending plus in-flight bound (and

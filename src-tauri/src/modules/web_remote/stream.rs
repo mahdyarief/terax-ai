@@ -47,6 +47,8 @@ pub struct ReplaySnapshot {
     pub truncated: bool,
     pub sequence: u64,
     pub events: Vec<ReplayEvent>,
+    /// The grids the output was written for: byte offset, columns, rows.
+    pub sizes: Vec<(usize, u16, u16)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayError {
@@ -90,6 +92,10 @@ pub(crate) trait Terminal: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
     /// Fits the shell to a typing device's screen; no lease, like typing.
     fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String>;
+    /// Nobody uses it, so a pane that is not shown may resize it.
+    fn unused(&self) -> bool {
+        false
+    }
     /// The live grid, for terminals whose log carries no resize events.
     fn size(&self) -> Option<(u16, u16)> {
         None
@@ -110,9 +116,9 @@ struct SolidTerminal { session: Arc<crate::modules::pty::session::Session> }
 impl Terminal for SolidTerminal {
     fn subscribe(&self) -> watch::Receiver<u64> { self.session.replay_subscribe() }
     fn snapshot(&self) -> ReplaySnapshot {
-        let (_base, seq, bytes) = self.session.replay_snapshot();
+        let (seq, bytes, sizes) = self.session.replay_sized();
         let (cols, rows) = self.session.size_now().unwrap_or((80, 24));
-        ReplaySnapshot { cols, rows, truncated: false, sequence: seq, events: if bytes.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes }] } }
+        ReplaySnapshot { cols, rows, truncated: false, sequence: seq, events: if bytes.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes }] }, sizes }
     }
     fn replay_after(&self, checkpoint: u64) -> Result<Vec<ReplayEvent>, ReplayError> {
         let (base, seq, bytes) = self.session.replay_snapshot();
@@ -138,6 +144,7 @@ impl Terminal for SolidTerminal {
         self.session.resize(portable_pty::PtySize { cols, rows, pixel_width: 0, pixel_height: 0 })
     }
     fn size(&self) -> Option<(u16, u16)> { self.session.size_now() }
+    fn unused(&self) -> bool { self.session.unused() }
 }
 fn rgb3(rgb: crate::modules::pty::terminal_colors::Rgb) -> [u8; 3] { rgb }
 
@@ -326,6 +333,7 @@ fn send_snapshot(terminal: &Arc<dyn Terminal>, tx: &mpsc::Sender<Item>, cursor: 
         "rows": snapshot.rows,
         "truncated": snapshot.truncated,
         "theme": terminal.theme(),
+        "sizes": snapshot.sizes,
     })
     .to_string();
     sse::send(tx, sse::event(None, "meta", &meta));
@@ -502,6 +510,7 @@ mod tests {
                 cols,
                 rows,
                 truncated: log.base > 0,
+                sizes: Vec::new(),
             }
         }
 

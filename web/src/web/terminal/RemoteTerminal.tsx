@@ -105,6 +105,9 @@ function Missing(props: { text: string; onMount?: () => void }) {
   );
 }
 
+/** The longest wait for the shell to take this pane's size. */
+const FIT_MS = 400;
+
 type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
 
 /** Whether the zoomed drawing is scrolled up from its newest lines. */
@@ -154,6 +157,8 @@ export function RemoteTerminal(props: {
   warm?: boolean;
   /** A new stream starts, its first content is drawn, or it broke. */
   onStream?: (state: "opening" | "drawn" | "lost") => void;
+  /** The pane changed its size while it was hidden: its picture is old. */
+  onStale?: () => void;
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
@@ -221,6 +226,27 @@ export function RemoteTerminal(props: {
   let swipe: { y: number } | null = null;
   let following = true;
   let lastSent: GridSize | null = null;
+  // The present stream told the shell's size; `arrived`: just now.
+  let sizeKnown = false;
+  let arrived = false;
+  // While the shell gets this pane's size, the last picture stays, unscaled.
+  const [fitting, setFitting] = createSignal(true);
+  let fitTimer: ReturnType<typeof setTimeout> | undefined;
+  let feedRef: RemoteTerminalFeed | null = null;
+  let redraw: (() => void) | null = null;
+  const settleFit = () => {
+    clearTimeout(fitTimer);
+    feedRef?.unwant();
+    setFitting(false);
+    redraw?.();
+  };
+  // `metrics` at once: a signal shows a new value only after the task.
+  let fontRef: TerminalFontMetrics | null = null;
+  const paneGrid = (): GridSize | null => {
+    const font = fontRef;
+    const fitted = font && fitTerminalViewport(box().width, box().height, font);
+    return fitted ? { cols: fitted.cols, rows: fitted.rows } : null;
+  };
   let beforeFit: { ptyId: number; size: GridSize } | null = null;
   let pinch: { distance: number; zoom: number } | null = null;
 
@@ -237,7 +263,9 @@ export function RemoteTerminal(props: {
   const fits = () => props.canResize === true;
   const fitScale = () =>
     fits()
-      ? fittedScale(box(), natural())
+      ? fitting()
+        ? 1
+        : fittedScale(box(), natural())
       : readingScale(box().width, natural().width, zoom());
 
   createEffect(
@@ -294,26 +322,30 @@ export function RemoteTerminal(props: {
         active(),
       ] as const,
     ([fit, font, bounds, id]) => {
-      if (!fit || !font || !bounds.width || !bounds.height) return;
-      lastSent = null;
+      clearTimeout(fitTimer);
+      if (!fit || !font || !bounds.width || !bounds.height || !sizeKnown) return;
+      const current = () =>
+        feedRef && { cols: feedRef.cols, rows: feedRef.rows };
+      const target = untrack(paneGrid);
+      if (!resizeToSend(target, null, current())) {
+        settleFit();
+        return;
+      }
+      setFitting(true);
+      // A visit fits at once; a pane being dragged waits until it rests.
+      const wait = arrived ? 0 : 150;
+      arrived = false;
       const timer = setTimeout(() => {
-        const model = modelRef;
-        const fitted = fitTerminalViewport(
-          bounds.width,
-          bounds.height,
-          font,
-        );
-        const next = resizeToSend(
-          fitted ? { cols: fitted.cols, rows: fitted.rows } : null,
-          lastSent,
-          model ? { cols: model.cols, rows: model.rows } : null,
-        );
+        const shell = current();
+        // A host that does not answer must not hold the picture.
+        fitTimer = setTimeout(() => {
+          lastSent = null;
+          settleFit();
+        }, FIT_MS);
+        const next = resizeToSend(target, lastSent, current());
         if (!next) return;
-        if (model && beforeFit?.ptyId !== id) {
-          beforeFit = {
-            ptyId: id,
-            size: { cols: model.cols, rows: model.rows },
-          };
+        if (shell && beforeFit?.ptyId !== id) {
+          beforeFit = { ptyId: id, size: shell };
         }
         lastSent = next;
         void sendResize(
@@ -323,8 +355,9 @@ export function RemoteTerminal(props: {
           props.session,
         ).catch(() => {
           lastSent = null;
+          settleFit();
         });
-      }, 150);
+      }, wait);
       return () => clearTimeout(timer);
     },
   );
@@ -360,6 +393,26 @@ export function RemoteTerminal(props: {
     },
   );
 
+  // The size a hidden pane was drawn at.
+  let drawnBox: { width: number; height: number } | null = null;
+  createEffect(
+    () => [isHidden(), box()] as const,
+    ([hide, bounds]) => {
+      if (!hide) {
+        drawnBox = null;
+        return;
+      }
+      if (!drawnBox?.width) drawnBox = bounds;
+      if (drawnBox.width === bounds.width && drawnBox.height === bounds.height)
+        return;
+      const timer = setTimeout(() => {
+        drawnBox = bounds;
+        props.onStale?.();
+      }, 500);
+      return () => clearTimeout(timer);
+    },
+  );
+
   createEffect(
     () => props.warm === true,
     (value) => {
@@ -381,6 +434,12 @@ export function RemoteTerminal(props: {
     let snapshotFeed: RemoteTerminalFeed | undefined;
     // A snapshot of the present stream is not on the canvas yet.
     let undrawn = false;
+    // The canvas shows output of an earlier stream.
+    let drawn = false;
+    // `meta` came; its snapshot replaces the content next.
+    let replacing = false;
+    // A hidden pane asks for its size before it opens the stream.
+    let sizing = false;
     let disposed = false;
     let source: EventSource | null = null;
     let renderer: WebGlCellRenderer | null = null;
@@ -417,7 +476,6 @@ export function RemoteTerminal(props: {
     });
     let unsubDamage: (() => void) | null = null;
     let exited = false;
-    let resuming = false;
     ended = false;
     lastSent = null;
     setStatus("loading");
@@ -445,6 +503,9 @@ export function RemoteTerminal(props: {
       if (onVisibility)
         document.removeEventListener("visibilitychange", onVisibility);
       if (frame) cancelAnimationFrame(frame);
+      clearTimeout(fitTimer);
+      redraw = null;
+      feedRef = null;
       unsubDamage?.();
       unsubDamage = null;
       setBlockSurface(null);
@@ -468,8 +529,8 @@ export function RemoteTerminal(props: {
       }, 1000);
     }
 
-    // Publish the grid and its CSS transform before the next canvas frame,
-    // including the first snapshot after switching tabs.
+    // Publish the grid and its CSS transform with the canvas frame that shows
+    // it: a frame held back must keep its own size.
     const syncGrid = () => {
       if (!m || !model) return;
       const size = gridCssSize(model.cols, model.rows, m);
@@ -482,7 +543,11 @@ export function RemoteTerminal(props: {
     const paint = () => {
       frame = 0;
       if (!renderer || !model || disposed) return;
+      if (replacing && snapshotFeed) return;
+      // The last picture stays until the shell has this size.
+      if (feedRef?.waiting && drawn) return;
       if (model.deferPresentation()) return;
+      syncGrid();
       renderer.resize(model.cols, model.rows);
       renderer.render({
         model,
@@ -514,6 +579,7 @@ export function RemoteTerminal(props: {
     const schedule = () => {
       if (!frame && !disposed) frame = requestAnimationFrame(paint);
     };
+    redraw = schedule;
     const profile = (): WebGlRendererProfile | null =>
       m
         ? { metrics: m, theme, scale: m.scale, contrast: NO_TEXT_CONTRAST }
@@ -543,6 +609,7 @@ export function RemoteTerminal(props: {
         cursorModel(model);
         m = await measureTerminalFont(WEB_TERMINAL_FONT);
         if (disposed) return;
+        fontRef = m;
         setMetrics(m);
         syncGrid();
         if (controller) {
@@ -555,10 +622,15 @@ export function RemoteTerminal(props: {
         if (props.leafId != null && !hidden)
           setRemotePtyModel(props.leafId, model);
         const feed = new RemoteTerminalFeed(model);
+        feedRef = feed;
         // No reply sink: replayed output (and live output) sends no replies.
         model.setReplySink(null);
         connect = () => {
           undrawn = false;
+          drawn = feed.sequence > 0;
+          sizeKnown = false;
+          lastSent = null;
+          setFitting(true);
           props.onStream?.("opening");
           const events = new EventSource(
             `/api/pty/${ptyId}/stream${documentQuery(
@@ -598,12 +670,20 @@ export function RemoteTerminal(props: {
             } catch {
               return;
             }
-            syncGrid();
+            replacing = true;
+            if (!hidden && fits()) {
+              const target = resizeToSend(paneGrid(), null, {
+                cols: feed.cols,
+                rows: feed.rows,
+              });
+              if (target) feed.want(target);
+            }
             applyTheme();
             setStatus("live");
-            // Another view may have resized the shell meanwhile: fit once.
-            if (resuming) setActive((n) => n + 1);
-            resuming = false;
+            // Fit once, now that the shell's size is known.
+            sizeKnown = true;
+            arrived = true;
+            setActive((n) => n + 1);
             schedule();
           });
           events.addEventListener("snapshot", (event) => {
@@ -615,6 +695,7 @@ export function RemoteTerminal(props: {
             }
             feed.snapshot(msg.lastEventId, msg.data);
             snapshotFeed = feed;
+            replacing = false;
             undrawn = true;
             if (model) {
               const offset = resumeScroll(scrollKey, model.scrollPosition().history, feed.sequence, feed.truncated);
@@ -632,7 +713,8 @@ export function RemoteTerminal(props: {
             if (disposed) return;
             try {
               feed.resize(JSON.parse((event as MessageEvent<string>).data));
-              syncGrid();
+              lastSent = null;
+              settleFit();
             } catch {
               return;
             }
@@ -678,6 +760,28 @@ export function RemoteTerminal(props: {
         };
         const paused = () =>
           (hidden && !warm) || document.visibilityState === "hidden";
+        const open = () => {
+          if (sizing) return;
+          const size = hidden && fits() ? paneGrid() : null;
+          if (!size) {
+            connect();
+            return;
+          }
+          // Nobody sees the shell redraw now. Refused: drawn as it is.
+          sizing = true;
+          void sendResize(
+            ptyId,
+            size,
+            props.documentNonce ?? "",
+            props.session,
+            true,
+          )
+            .catch(() => undefined)
+            .then(() => {
+              sizing = false;
+              if (!disposed && !source && !exited && !paused()) connect();
+            });
+        };
         onVisibility = () => {
           if (disposed) return;
           if (paused()) {
@@ -686,8 +790,7 @@ export function RemoteTerminal(props: {
             source = null;
           } else if (!source && !exited) {
             cancelReconnect();
-            resuming = true;
-            connect();
+            open();
           }
         };
         document.addEventListener("visibilitychange", onVisibility);
@@ -696,7 +799,7 @@ export function RemoteTerminal(props: {
           if (!disposed) dispose();
         });
         // Asked for first: the renderer is built while the host answers.
-        if (!paused()) connect();
+        if (!paused()) open();
         renderer = new WebGlCellRenderer();
         renderer.configure(initial, schedule, failed);
         renderer.attach(hostEl);
@@ -1105,6 +1208,8 @@ export function RemoteTerminalView(props: {
   let warmed = false;
   let endWarm: ((drawn: boolean) => void) | null = null;
   let queued: WarmPane | null = null;
+  /** Drawn before and still kept: a new drawing does not close it. */
+  let redrawing = false;
   const unseenPty = createMemo(() => {
     if (props.visible || props.warmRank === undefined) return null;
     const id = ptyOf(findTab());
@@ -1115,13 +1220,17 @@ export function RemoteTerminalView(props: {
     const end = (drawn: boolean) => {
       setSeen(id);
       setWarming(false);
-      if (!drawn) setKept(null);
+      if (!drawn && !redrawing) setKept(null);
       finishWarm(pane);
     };
     const pane: WarmPane = {
       rank: () => untrack(() => props.warmRank ?? 0),
-      limit: () => untrack(() => props.warmLimit ?? MAX_HIDDEN),
+      limit: () =>
+        untrack(() =>
+          kept() === id ? Infinity : (props.warmLimit ?? MAX_HIDDEN),
+        ),
       start: () => {
+        redrawing = untrack(kept) === id;
         // One the owner chose counts as visited: it is not the first to go.
         warmed = !untrack(() => props.warmNow);
         setKept(id);
@@ -1130,7 +1239,7 @@ export function RemoteTerminalView(props: {
       stop: () => {
         setWarming(false);
         // The owner opened this very pane: its stream goes on.
-        if (!untrack(() => props.visible)) setKept(null);
+        if (!redrawing && !untrack(() => props.visible)) setKept(null);
       },
       giveUp: () => end(false),
     };
@@ -1220,6 +1329,7 @@ export function RemoteTerminalView(props: {
                   if (warming() && state !== "opening")
                     endWarm?.(state === "drawn");
                 }}
+                onStale={() => setSeen(null)}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
                 typingBar={props.typingBar}

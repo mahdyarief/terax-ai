@@ -263,6 +263,7 @@ impl HubCore {
             } => {
                 let window_hidden = self.streams.get(&label).is_some_and(|s| s.window_hidden);
                 queue.set_native_visible(!window_hidden && class.is_visible(), now);
+                queue.set_shown(class.is_visible());
                 self.entries.insert(
                     id,
                     Entry {
@@ -301,6 +302,7 @@ impl HubCore {
                         if seq > entry.reported_seq {
                             entry.reported = class;
                             entry.reported_seq = seq;
+                            entry.queue.set_shown(class.is_visible());
                             entry
                                 .queue
                                 .set_native_visible(!window_hidden && class.is_visible(), now);

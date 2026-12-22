@@ -47,6 +47,15 @@ vi.mock("../terminal/model", () => ({
 vi.mock("../terminal/feed", () => ({
   RemoteTerminalFeed: class {
     theme = null;
+    waiting = false;
+    get cols() {
+      return modelMock.model.cols;
+    }
+    get rows() {
+      return modelMock.model.rows;
+    }
+    want() {}
+    unwant() {}
     meta() {}
     snapshot() {}
     data() {}
@@ -129,16 +138,22 @@ class FakeEventSource {
 
 afterEach(() => {
   modelMock.model.deferPresentation.mockReturnValue(true);
+  Object.assign(modelMock.model, { cols: 80, rows: 24 });
   FakeEventSource.instances = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
+const observers: Array<() => void> = [];
 function stubDom() {
+  observers.length = 0;
   vi.stubGlobal("EventSource", FakeEventSource as unknown);
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(run: () => void) {
+        observers.push(run);
+      }
       observe() {}
       disconnect() {}
     },
@@ -279,8 +294,9 @@ describe("RemoteTerminal stream lifecycle", () => {
     expect(openStreams()).toHaveLength(1);
     expect(terminal(21)).toBe(first);
 
+    streams(22)[0]!.emit("meta", "{}");
     // Waking the window must not resize the hidden shell.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 600));
     apiMock.sendResize.mockClear();
     window.dispatchEvent(new Event("focus"));
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -446,6 +462,7 @@ describe("terminals drawn ahead of their first visit", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
     modelMock.model.deferPresentation.mockReturnValue(false);
+    Object.assign(modelMock.model, { cols: 100, rows: 40 });
     apiMock.sendResize.mockClear();
     apiMock.sendInput.mockClear();
     onPending.mockClear();
@@ -517,10 +534,27 @@ describe("terminals drawn ahead of their first visit", () => {
     await pause();
     expect(all()).toEqual([101, 103, 104, 102]);
     expect(open()).toHaveLength(1);
-    // The panes stay drawn, and none of them touched its shell.
+    // The panes stay drawn, and none of them claimed its shell.
     expect(view.container.querySelectorAll("[data-terminal-drop-leaf]")).toHaveLength(4);
-    expect((apiMock.sendResize.mock.calls as unknown[][]).every(([id]) => id === 101)).toBe(true);
+    expect((apiMock.sendResize.mock.calls as unknown[][]).every(([, , , , hidden]) => hidden)).toBe(true);
     expect(apiMock.sendInput).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("asks for a hidden shell's size once before its stream, and again after the pane changed", async () => {
+    const { view, all, answer } = space([tab(1, 0), tab(2, 1)]);
+    const resizes = () => apiMock.sendResize.mock.calls as unknown[][];
+    await answer(101);
+    await answer(102);
+    // The shown shell has its size already; the hidden one is told so.
+    expect(resizes()).toEqual([[102, { cols: 100, rows: 40 }, "", undefined, true]]);
+    await pause(700);
+    expect(all()).toEqual([101, 102]);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(700);
+    observers.forEach((run) => run());
+    await vi.waitFor(() => expect(all()).toEqual([101, 102, 102]));
+    expect(resizes().filter(([id]) => id === 102)).toHaveLength(2);
+    expect(view.container.querySelectorAll("[data-terminal-drop-leaf]")).toHaveLength(2);
     view.unmount();
   });
 

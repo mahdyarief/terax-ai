@@ -407,3 +407,27 @@ fn only_the_first_bytes_and_the_immediate_threshold_poke_the_hub() {
     assert!(queue.push(&[4; 100]));
     assert!(!pokes());
 }
+
+#[test]
+fn the_replay_log_knows_the_grid_each_part_was_written_for() {
+    let q = OutputQueue::new(None);
+    q.push(b"one");
+    q.record_size((80, 24), (150, 40));
+    q.record_size((150, 40), (150, 45));
+    q.push(b"two");
+    let (seq, bytes, sizes) = q.replay_sized();
+    assert_eq!((seq, bytes.as_slice()), (6, b"onetwo".as_slice()));
+    assert_eq!(sizes, vec![(0, 80, 24), (3, 150, 45)]);
+}
+
+#[test]
+fn a_terminal_on_screen_or_streamed_is_watched() {
+    let q = OutputQueue::new(None);
+    assert!(q.unwatched());
+    let stream = q.replay_subscribe();
+    assert!(!q.unwatched());
+    drop(stream);
+    assert!(q.unwatched());
+    q.set_shown(true);
+    assert!(!q.unwatched());
+}

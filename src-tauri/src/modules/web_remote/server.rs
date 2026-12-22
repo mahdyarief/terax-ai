@@ -1137,6 +1137,9 @@ struct ResizeRequest {
     cols: u16,
     #[serde(default)]
     rows: u16,
+    /// From a pane that is not shown: only when nobody uses the shell.
+    #[serde(default)]
+    hidden: bool,
 }
 
 /// The monitor fits a shell to its screen: a device with the input grant may
@@ -1172,7 +1175,7 @@ async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response
     let Ok(request) = serde_json::from_slice::<ResizeRequest>(&body) else {
         return secure(text(StatusCode::BAD_REQUEST, "Expected cols and rows."));
     };
-    let (cols, rows) = (request.cols, request.rows);
+    let (cols, rows, hidden) = (request.cols, request.rows, request.hidden);
     if !(2..=512).contains(&cols) || !(1..=256).contains(&rows) {
         return secure(text(StatusCode::BAD_REQUEST, "That size is out of range."));
     }
@@ -1184,6 +1187,9 @@ async fn pty_resize(deps: &Deps, request: Request<ReqBody>, id: u32) -> Response
         && deps.sessions.terminal(id).and_then(|t| t.generation()) != pinned_generation
     {
         return secure(text(StatusCode::NOT_FOUND, "No such terminal."));
+    }
+    if hidden && !terminal.unused() {
+        return secure(text(StatusCode::CONFLICT, "The terminal is in use."));
     }
     match terminal.resize_remote(cols, rows) {
         Ok(()) => secure(json(StatusCode::OK, &serde_json::json!({ "ok": true }))),
@@ -1733,6 +1739,7 @@ pub(super) mod tests {
         generation: std::sync::Mutex<Option<u64>>,
         /// Scripted generations: each call pops unless one remains.
         generation_seq: std::sync::Mutex<Vec<u64>>,
+        unused: std::sync::atomic::AtomicBool,
     }
 
     impl stream::Terminal for RecordingTerminal {
@@ -1748,6 +1755,7 @@ pub(super) mod tests {
                 cols: 80,
                 rows: 24,
                 truncated: false,
+                sizes: Vec::new(),
             }
         }
 
@@ -1778,6 +1786,10 @@ pub(super) mod tests {
         fn resize_remote(&self, cols: u16, rows: u16) -> Result<(), String> {
             self.resizes.lock().unwrap().push((cols, rows));
             Ok(())
+        }
+
+        fn unused(&self) -> bool {
+            self.unused.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         fn generation(&self) -> Option<u64> {
@@ -2440,6 +2452,16 @@ pub(super) mod tests {
         let resized = post(port, &host, resize, &h, size);
         assert!(resized.starts_with("HTTP/1.1 200"), "{resized}");
         assert_eq!(*terminal.resizes.lock().unwrap(), vec![(45, 30)]);
+
+        // A pane that is not shown leaves a shell in use alone.
+        let ahead = "{\"cols\":50,\"rows\":31,\"hidden\":true}";
+        let used = post(port, &host, resize, &h, ahead);
+        assert!(used.starts_with("HTTP/1.1 409"), "{used}");
+        assert_eq!(terminal.resizes.lock().unwrap().len(), 1);
+        terminal.unused.store(true, std::sync::atomic::Ordering::Relaxed);
+        let free = post(port, &host, resize, &h, ahead);
+        assert!(free.starts_with("HTTP/1.1 200"), "{free}");
+        assert_eq!(terminal.resizes.lock().unwrap().pop(), Some((50, 31)));
 
         let zero = "{\"cols\":0,\"rows\":30}";
         let bad = post(port, &host, resize, &h, zero);

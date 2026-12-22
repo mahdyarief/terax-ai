@@ -13,7 +13,7 @@ describe("RemoteTerminalFeed", () => {
     const feed = new RemoteTerminalFeed(term);
     feed.snapshot("1", b64("hello"));
     expect(term.clear).toHaveBeenCalledTimes(1);
-    expect(Array.from(term.write.mock.calls[0][0] as Uint8Array)).toEqual(Array.from(new TextEncoder().encode("hello")));
+    expect(Array.from(term.write.mock.calls[1][0] as Uint8Array)).toEqual(Array.from(new TextEncoder().encode("hello")));
     feed.data("2", b64(" world"));
     expect(term.clear).toHaveBeenCalledTimes(1);
     expect(feed.sequence).toBe(2);
@@ -26,7 +26,7 @@ describe("RemoteTerminalFeed", () => {
     feed.data("2", b64("b"));
     feed.data("3", b64("c"));
     expect(term.clear).toHaveBeenCalledTimes(1);
-    expect(term.write).toHaveBeenCalledTimes(3);
+    expect(term.write).toHaveBeenCalledTimes(4);
   });
 
   it("replaying flag is true during writes and false after", () => {

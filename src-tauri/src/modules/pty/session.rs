@@ -224,6 +224,32 @@ impl Drop for Session {
 
 impl Session {
     pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
+    pub(crate) fn replay_sized(&self) -> (u64, Vec<u8>, Vec<(usize, u16, u16)>) { self.output.replay_sized() }
+    /// A shell at its prompt that nobody looks at: a hidden browser pane may
+    /// give it its own size.
+    pub(crate) fn unused(&self) -> bool {
+        self.output.unwatched() && !self.has_foreground_job()
+    }
+    /// A job owns the terminal (its foreground group is not the shell's).
+    pub(super) fn has_foreground_job(&self) -> bool {
+        if self.shell_pid == 0 {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let leader = self
+                .master
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|master| master.process_group_leader());
+            matches!(leader, Some(pid) if pid > 0 && pid as u32 != self.shell_pid)
+        }
+        #[cfg(windows)]
+        {
+            super::foreground::shell_has_children(self.shell_pid)
+        }
+    }
     pub(crate) fn replay_subscribe(&self) -> watch::Receiver<u64> { self.output.replay_subscribe() }
     pub(crate) fn colors_now(&self) -> Option<TerminalColors> { self.colors.snapshot() }
     /// The shell's grid as the kernel has it, whoever resized it last.
@@ -297,6 +323,9 @@ impl Session {
     pub(crate) fn resize(&self, size: PtySize) -> Result<(), String> {
         let master = self.master.lock().unwrap();
         let master = master.as_ref().ok_or("PTY has exited")?;
+        if let Some(old) = master.get_size().ok().filter(|old| (old.cols, old.rows) != (size.cols, size.rows)) {
+            self.output.record_size((old.cols, old.rows), (size.cols, size.rows));
+        }
         #[cfg(feature = "native-vt")]
         if let Some(native) = &self.native {
             native.run("resize", |model| {
