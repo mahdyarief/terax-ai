@@ -76,6 +76,23 @@ describe("buildGraph", () => {
     expect(mmd).toContain('["&lt;big&gt;&amp;file.ts"]');
   });
 
+  it("measures a generated 2000-file graph without a time limit", () => {
+    const files = Array.from({ length: 2000 }, (_, index) => ({
+      rel: `pkg/m${index}.ts`,
+      content:
+        index + 1 < 2000 ? `import "./m${index + 1}";` : 'import "./m0";',
+    }));
+    const started = performance.now();
+    const graph = buildGraph(files);
+    const elapsed = Math.round(performance.now() - started);
+    console.info(
+      `import-graph measurement: ${graph.nodes.length} nodes, ${graph.edges.length} edges, ${graph.cycles.length} cycle, ${elapsed} ms`,
+    );
+    expect(graph.nodes).toHaveLength(2000);
+    expect(graph.edges).toHaveLength(2000);
+    expect(graph.cycles).toHaveLength(1);
+  });
+
   it("scales to a large fixture with bounded node ids", () => {
     const files = Array.from({ length: 1000 }, (_, index) => ({
       rel: `src/m${index}.ts`,

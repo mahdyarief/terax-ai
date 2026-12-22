@@ -88,6 +88,74 @@ it("requires fresh consent for the same selection, expires and rejects replay", 
     vi.useRealTimers();
   }
 });
+it("refuses layout targeting nothing and keeps repeated split and resize idempotent", async () => {
+  const v = fixture();
+  const layout = (action: string, tabId?: number, percent?: number) =>
+    workspaceTool(() => v, "a", 1, "manage_layout", { action, tabId, percent });
+  expect((await layout("focus", 99)).ok).toBe(false);
+  expect(v.focus).not.toHaveBeenCalled();
+  expect((await layout("split", 1)).ok).toBe(false);
+  expect((await layout("resize", undefined, 70)).ok).toBe(false);
+  await layout("split", 2);
+  await layout("split", 2);
+  await layout("split", 2);
+  expect(v.secondary).toBe(2);
+  await layout("resize", undefined, 35);
+  expect(v.ratio).toBe(0.35);
+  await layout("resize", undefined, 35);
+  expect(v.ratio).toBe(0.35);
+  expect((await layout("resize", undefined, 90)).ok).toBe(false);
+});
+
+it("denies a pending selection and layout once the caller terminal closes", async () => {
+  vi.useFakeTimers();
+  vi.mocked(toast).mockClear();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const v = fixture();
+  v.tabs = [
+    ...v.tabs,
+    { kind: "editor", id: 4, title: "file" } as ToolView["tabs"][number],
+  ];
+  v.active = 4;
+  const cleanup = selectionReader(4, () => ({ text: "selected", version: {} }));
+  try {
+    const pending = workspaceTool(() => v, "a", 1, "get_selection", {});
+    expect(vi.mocked(toast)).toHaveBeenCalledTimes(1);
+    v.tabs = v.tabs.filter((tab) => tab.id !== 1);
+    vi.mocked(toast).mock.calls.at(-1)?.[1]?.action?.onClick?.(
+      new MouseEvent("click"),
+    );
+    expect((await pending).ok).toBe(false);
+    expect(
+      (await workspaceTool(() => v, "a", 1, "manage_layout", { action: "restore" }))
+        .ok,
+    ).toBe(false);
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("focuses only a public terminal and reports the action once", async () => {
+  const v = fixture();
+  expect(
+    await workspaceTool(() => v, "a", 1, "manage_layout", {
+      action: "focus",
+      tabId: 2,
+    }),
+  ).toEqual({ ok: true, result: { action: "focus" } });
+  expect(v.focus).toHaveBeenCalledWith(2);
+  expect(v.focus).toHaveBeenCalledTimes(1);
+  expect(
+    (await workspaceTool(() => v, "a", 1, "manage_layout", {
+      action: "focus",
+      tabId: 3,
+    })).ok,
+  ).toBe(false);
+  expect(v.focus).toHaveBeenCalledTimes(1);
+});
+
 it("coalesces rapid statuses", async () => {
   const v = fixture();
   await workspaceTool(() => v, "a", 1, "notify", { message: "ok" });

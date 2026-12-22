@@ -10,6 +10,11 @@ import { GitDiffPane } from "../GitDiffPane";
 const commands = vi.hoisted(() => ({
   gitDiffContent: vi.fn(),
   gitCommitFileDiff: vi.fn(),
+  gitStage: vi.fn(),
+  gitUnstage: vi.fn(),
+  gitDiscard: vi.fn(),
+  gitApplyHunks: vi.fn(),
+  gitCommit: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands }));
 vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
@@ -45,6 +50,14 @@ const textDiff: GitDiffContentResult = {
   isBinary: false,
   fallbackPatch: "",
   truncated: false,
+};
+
+const expectNoWrites = () => {
+  expect(commands.gitStage).not.toHaveBeenCalled();
+  expect(commands.gitUnstage).not.toHaveBeenCalled();
+  expect(commands.gitDiscard).not.toHaveBeenCalled();
+  expect(commands.gitApplyHunks).not.toHaveBeenCalled();
+  expect(commands.gitCommit).not.toHaveBeenCalled();
 };
 
 beforeEach(() => {
@@ -202,4 +215,74 @@ it("refreshes visible working diffs for matching repository changes and on react
   flush();
   expect(await view.findByText("Binary / patch fallback")).toBeTruthy();
   expect(commands.gitDiffContent).toHaveBeenCalledTimes(3);
+});
+
+it("requests unstaged mode for an untracked file and sends only the diff read", async () => {
+  commands.gitDiffContent.mockResolvedValue(textDiff);
+  const untracked: WorkingTab = {
+    ...working,
+    id: 7,
+    title: "new.ts",
+    path: "new.ts",
+    originalPath: null,
+    mode: "-",
+  };
+  const view = render(() => (
+    <ThemeProvider defaultMode="light">
+      <GitDiffPane tab={untracked} env={null} editorTheme="auto" />
+    </ThemeProvider>
+  ));
+  await waitFor(() =>
+    expect(view.container.querySelector(".cm-content")).toBeTruthy(),
+  );
+  expect(commands.gitDiffContent).toHaveBeenCalledWith(
+    "/repo",
+    "new.ts",
+    false,
+    null,
+    null,
+  );
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(1);
+  expect(commands.gitCommitFileDiff).not.toHaveBeenCalled();
+  expectNoWrites();
+});
+
+it("forwards the original path for a renamed file and sends no write command", async () => {
+  commands.gitDiffContent.mockResolvedValue(textDiff);
+  const renamed: WorkingTab = { ...working, id: 8, mode: "+" };
+  const view = render(() => (
+    <ThemeProvider defaultMode="light">
+      <GitDiffPane tab={renamed} env={null} editorTheme="auto" />
+    </ThemeProvider>
+  ));
+  await waitFor(() =>
+    expect(view.container.querySelector(".cm-content")).toBeTruthy(),
+  );
+  expect(commands.gitDiffContent).toHaveBeenCalledWith(
+    "/repo",
+    "file.ts",
+    true,
+    "previous.ts",
+    null,
+  );
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(1);
+  expect(commands.gitCommitFileDiff).not.toHaveBeenCalled();
+  expectNoWrites();
+});
+
+it("surfaces a non-repository read failure without retrying or writing", async () => {
+  commands.gitDiffContent.mockRejectedValue({
+    message: "fatal: not a git repository",
+  });
+  const view = render(() => (
+    <ThemeProvider defaultMode="light">
+      <GitDiffPane tab={working} env={null} editorTheme="auto" />
+    </ThemeProvider>
+  ));
+  expect(
+    await view.findByText("fatal: not a git repository"),
+  ).toBeTruthy();
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(1);
+  expect(commands.gitCommitFileDiff).not.toHaveBeenCalled();
+  expectNoWrites();
 });
