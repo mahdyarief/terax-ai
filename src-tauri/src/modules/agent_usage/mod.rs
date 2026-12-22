@@ -88,6 +88,18 @@ pub(crate) fn execute(
     action: &str,
     show_quota: bool,
 ) -> Result<Value, String> {
+    execute_at(path, root, bindings, action, show_quota, now_ms())
+}
+
+/// `at` is when the leaf changed, not when this task got the ledger lock.
+pub(crate) fn execute_at(
+    path: &Path,
+    root: &Path,
+    bindings: Vec<Binding>,
+    action: &str,
+    show_quota: bool,
+    at: u64,
+) -> Result<Value, String> {
     execute_inner(
         path,
         root,
@@ -95,9 +107,42 @@ pub(crate) fn execute(
         bindings,
         action,
         show_quota,
-        now_ms(),
+        at,
         &inventory::clients,
     )
+}
+
+/// Binding identity as the ledger stores it: provider and opaque session.
+fn owners(bindings: &[Binding]) -> Vec<(String, String)> {
+    bindings
+        .iter()
+        .map(|b| (b.provider.trim().to_ascii_lowercase(), b.session.trim()))
+        .filter(|(provider, session)| !provider.is_empty() && !session.is_empty())
+        .map(|(provider, session)| (provider, opaque(session)))
+        .collect()
+}
+
+/// Open a window for each live leaf that never had one. A known window is left
+/// alone, so a finished session stays finished.
+fn open_missing(ledger: &mut ledger::Ledger, bindings: &[Binding], at: u64) {
+    for (provider, session) in owners(bindings) {
+        if !ledger.window_known(&ledger::owner_key(&provider, &session)) {
+            ledger.open_unknown(&provider, &session, at);
+        }
+    }
+}
+
+/// The same `execute_at` against a fixture home, for the workspace_state tests.
+#[cfg(test)]
+pub(crate) fn execute_in(
+    home: &Path,
+    path: &Path,
+    root: &Path,
+    bindings: Vec<Binding>,
+    action: &str,
+    at: u64,
+) -> Value {
+    execute_inner(path, root, Some(home), bindings, action, false, at, &|_| Vec::new()).unwrap()
 }
 
 /// Cheap outside-lock check before spawning a background finish scan.
@@ -127,22 +172,25 @@ fn execute_inner(
     let mut scan = false;
     let mut refresh_clients = false;
     let mut save = false;
-    let mut finish = false;
+    let mut background = false;
 
     match action {
         "read" => {}
         "refresh" => {
             refresh_clients = true;
             if ledger.enabled_since.is_some() {
+                open_missing(&mut ledger, &bindings, now);
                 scan = true;
                 save = true;
             }
         }
         "enable" => {
+            // Open the live leaves now, so tokens before the first refresh count.
             if ledger.enabled_since.is_none() {
                 ledger.enabled_since = Some(now);
                 ledger.reset_progress();
             }
+            open_missing(&mut ledger, &bindings, now);
             save = true;
         }
         "disable" => {
@@ -155,35 +203,38 @@ fn execute_inner(
             let was_enabled = ledger.enabled_since.is_some();
             ledger = ledger::Ledger::default();
             ledger.enabled_since = if was_enabled { Some(now) } else { None };
+            if was_enabled {
+                open_missing(&mut ledger, &bindings, now);
+            }
             clear_quotas(path);
             save = true;
         }
-        "finish" => {
+        // Leaf changes. Each carries its own time, so they may run in any order.
+        // Nothing is written when usage is off for this workspace.
+        "bind" | "rebind" | "finish" | "drop" => {
+            background = true;
             if ledger.enabled_since.is_some() {
-                scan = true;
-                save = true;
-            }
-            finish = true;
-        }
-        // The leaf bound (or cleared) is named explicitly, so the window can
-        // open before the first sample arrives. Nothing is written when usage
-        // is off for this workspace.
-        "bind" | "clear_leaf" => {
-            if ledger.enabled_since.is_some() {
-                save = true;
-                for binding in &bindings {
-                    let provider = binding.provider.trim().to_ascii_lowercase();
-                    // Windows and rows key on the opaque session, matching
-                    // scan_file; a raw key would never match.
-                    let session = opaque(binding.session.trim());
-                    if provider.is_empty() || binding.session.trim().is_empty() {
-                        continue;
+                for (provider, session) in owners(&bindings) {
+                    let key = ledger::owner_key(&provider, &session);
+                    match action {
+                        // A repeated report of the same session changes nothing.
+                        "rebind" if ledger.open_at(&key, now) => continue,
+                        "bind" | "rebind" => {
+                            ledger.open_window(&provider, &session, now);
+                            // Its finish ran first and left the reading to us.
+                            scan |= ledger.closed_after(&key, now);
+                        }
+                        "finish" => {
+                            // Not open means its bind is still queued: do not
+                            // move the cursor past samples that bind will own.
+                            scan |= ledger.open_at(&key, now);
+                            // Close before scanning, or the last read takes the
+                            // next owner's samples.
+                            ledger.close_window(&provider, &session, now);
+                        }
+                        _ => ledger.drop_window(&provider, &session, now),
                     }
-                    if action == "bind" {
-                        ledger.open_window(&provider, &session, now);
-                    } else {
-                        ledger.close_window(&provider, &session, now);
-                    }
+                    save = true;
                 }
             }
         }
@@ -191,49 +242,14 @@ fn execute_inner(
     }
 
     if scan {
-        // No window means this ledger has no trustworthy start time (older
-        // ledger, or enabled before any bind). Open one now: rows already saved
-        // stay, earlier samples only move the baseline, and the ledger is
-        // flagged partial because the earlier ownership is unknown.
-        for binding in &bindings {
-            let provider = binding.provider.trim().to_ascii_lowercase();
-            let session = binding.session.trim();
-            if provider.is_empty() || session.is_empty() {
-                continue;
-            }
-            let hashed = opaque(session);
-            if ledger.window_known(&ledger::owner_key(&provider, &hashed)).is_none() {
-                // Existing rows with no window means an older ledger: its past
-                // ownership is untrustworthy, so flag it partial.
-                if !ledger.rows.is_empty() {
-                    ledger.partial = true;
-                }
-                ledger.open_window(&provider, &hashed, now);
-            }
-        }
         if let Some(home) = home {
             scan_bindings(&mut ledger, path, home, root, &bindings);
-        }
-    }
-    if finish {
-        // The ending leaf's ownership window closes here. Cursor and baseline
-        // stay, so a resume in this workspace never rescans from byte 0.
-        for binding in &bindings {
-            let session = binding.session.trim();
-            if session.is_empty() {
-                continue;
-            }
-            ledger.close_window(
-                &binding.provider.trim().to_ascii_lowercase(),
-                &opaque(session),
-                now,
-            );
         }
     }
     if save {
         ledger.save(path, now)?;
     }
-    if finish {
+    if background {
         // Background completion has no snapshot caller; never probe CLI versions here.
         return Ok(Value::Null);
     }
@@ -382,7 +398,12 @@ fn scan_file(
         ledger.partial = true;
         return buf.len() as u64;
     }
+    // Samples after the close stay unread: a bind still queued may own them.
+    let closed_at = ledger.closed_at(&ledger::owner_key(provider, hashed_session));
+    let mut offset = 0;
     for line in buf[..complete].split(|byte| *byte == b'\n') {
+        let start = offset;
+        offset += line.len() + 1;
         if line.iter().all(|byte| byte.is_ascii_whitespace()) {
             continue;
         }
@@ -398,6 +419,12 @@ fn scan_file(
             cache_quotas(ledger_path, provider, quotas);
         }
         if let Some(sample) = sample {
+            if closed_at.is_some_and(|end| sample.at > end) {
+                ledger
+                    .cursors
+                    .insert(cursor_key.to_string(), cursor.saturating_add(start as u64));
+                return offset as u64;
+            }
             ledger.ingest_bound(
                 provider,
                 hashed_session,
@@ -873,7 +900,7 @@ mod tests {
             bindings,
             "finish",
             true,
-            ACTIVATION + 1,
+            SAMPLE_MS + 1,
             &probe,
         )
         .unwrap();
@@ -1281,7 +1308,7 @@ mod tests {
             .contains_key(&ledger::cursor_key("codex", SESSION)));
 
         // Resume the same session: baseline is 170, so only 170->200 = 30 new.
-        call(&path, &root, &home, bindings.clone(), "bind", false, SAMPLE_MS + 1800);
+        call(&path, &root, &home, bindings.clone(), "bind", false, SAMPLE_MS + 2500);
         fs::write(
             &file,
             format!(
@@ -1645,7 +1672,7 @@ mod tests {
             bindings.clone(),
             "finish",
             false,
-            ACTIVATION + 1,
+            SAMPLE_MS + 1,
         );
         assert_eq!(finished, Value::Null);
         let read = call(
@@ -1900,5 +1927,73 @@ mod tests {
         let rows = matching["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["input"], json!(40));
+    }
+
+    #[test]
+    fn enable_after_a_finished_session_counts_it_again() {
+        let dir = temp_dir("reenable-finished");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        let ledger_path = dir.join("ledger.json");
+        let live = vec![binding("claude", SESSION, None)];
+        let run = |bindings: &[Binding], action: &str, at: u64| {
+            call(&ledger_path, &root, &home, bindings.to_vec(), action, false, SAMPLE_MS + at)
+        };
+        run(&[], "enable", 0);
+        run(&live, "bind", 100);
+        run(&live, "finish", 200);
+        run(&[], "disable", 300);
+        // The session came back while usage was off, so no bind was recorded.
+        run(&live, "enable", 500);
+        let first = claude_line(SESSION, "m1", "2027-01-15T08:00:01Z", 10, 5);
+        fs::write(&file, format!("{first}\n")).unwrap();
+        let snap = run(&live, "refresh", 2000);
+        assert_eq!(snap["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["rows"][0]["input"], json!(10));
+        assert_eq!(snap["partial"], json!(false));
+
+        run(&live, "clear", 2500);
+        let second = claude_line(SESSION, "m2", "2027-01-15T08:00:03Z", 20, 5);
+        fs::write(&file, format!("{first}\n{second}\n")).unwrap();
+        let snap = run(&live, "refresh", 4000);
+        assert_eq!(snap["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["rows"][0]["input"], json!(20));
+    }
+
+    #[test]
+    fn unknown_start_is_partial_only_when_samples_were_skipped() {
+        for (at, partial) in [("2027-01-15T08:00:01Z", true), ("2027-01-15T07:59:00Z", false)] {
+            let dir = temp_dir("unknown-start");
+            let home = dir.join("home");
+            let root = dir.join("root");
+            fs::create_dir_all(&root).unwrap();
+            let line = claude_line(SESSION, "m1", at, 10, 5);
+            fs::write(claude_path(&home, &root, SESSION), format!("{line}\n")).unwrap();
+            let ledger_path = dir.join("ledger.json");
+            let live = vec![binding("claude", SESSION, None)];
+            call(&ledger_path, &root, &home, vec![], "enable", false, SAMPLE_MS);
+            let snap = call(&ledger_path, &root, &home, live, "refresh", false, SAMPLE_MS + 2000);
+            assert!(snap["rows"].as_array().unwrap().is_empty());
+            assert_eq!(snap["partial"], json!(partial), "sample at {at}");
+        }
+    }
+
+    #[test]
+    fn recorded_map_of_an_old_ledger_is_dropped() {
+        let dir = temp_dir("recorded");
+        let ledger_path = dir.join("ledger.json");
+        fs::write(
+            &ledger_path,
+            json!({ "enabledSince": SAMPLE_MS, "recorded": { "k": SAMPLE_MS },
+                    "windows": { "claude\u{0}s": [SAMPLE_MS, null] } })
+            .to_string(),
+        )
+        .unwrap();
+        let root = dir.join("root");
+        let snap = call(&ledger_path, &root, &dir, vec![], "refresh", false, SAMPLE_MS + 1);
+        assert_eq!(snap["enabled"], json!(true));
+        assert!(!fs::read_to_string(&ledger_path).unwrap().contains("recorded"));
     }
 }

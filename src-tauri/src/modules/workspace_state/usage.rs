@@ -2,7 +2,7 @@
 //! team store, bound to live terminal session refs and worker runs.
 use super::worker_host::{Caller, Workers};
 use super::{workspace_app, WorkspaceService};
-use crate::modules::agent_usage::{execute as run_ledger, Binding};
+use crate::modules::agent_usage::{execute as run_ledger, execute_at as run_ledger_at, Binding};
 use crate::modules::fs;
 use crate::modules::web_remote::WebRemoteState;
 use serde::Deserialize;
@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Webview};
-use terax_state::workspace::{PaneNode, SpaceMeta, TabKind, Workspace};
+use terax_state::workspace::{AgentSessionRef, PaneNode, SpaceMeta, TabKind, Workspace};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,7 +27,6 @@ enum Action {
     Enable,
     Disable,
     Clear,
-    Bind,
 }
 
 impl Action {
@@ -38,7 +37,6 @@ impl Action {
             Action::Enable => "enable",
             Action::Disable => "disable",
             Action::Clear => "clear",
-            Action::Bind => "bind",
         }
     }
 
@@ -237,86 +235,124 @@ fn ending_leaf_session(node: &PaneNode, pty_id: u32) -> Option<(String, String)>
     ending_leaf(node, pty_id).map(|(provider, session, _, _)| (provider, session))
 }
 
-/// Capture the scan inputs for the single leaf whose session identity is about
-/// to change: the ending leaf on a clear, the newly bound leaf on a bind. Only
-/// that leaf's binding is returned, never other sessions.
-pub(super) fn finish_target(
+/// One leaf change to record in a space's ledger, stamped when it happened.
+pub(super) struct LeafChange {
+    path: PathBuf,
+    root: PathBuf,
+    binding: Binding,
+    action: &'static str,
+    at: u64,
+}
+
+/// The change for every local space that holds this leaf. A session that is
+/// also live elsewhere cannot be attributed: it gets `shared`, or nothing.
+fn leaf_changes(
     model: &Workspace,
     workspace_path: &Path,
     pty_id: u32,
     workers: &Workers,
-) -> Option<(PathBuf, PathBuf, Vec<Binding>)> {
+    at: u64,
+    action: &'static str,
+    shared: Option<&'static str>,
+) -> Vec<LeafChange> {
     let all = collect_occurrences(model, workers);
-    let mut ending: Vec<(String, String, Binding)> = Vec::new();
+    let mut changes = Vec::new();
     for space in model.spaces() {
-        if !space.meta.env.is_local() || model.is_remote_preserved(&space.meta.id) {
-            continue;
-        }
-        let session = space.tabs.iter().find_map(|tab| match &tab.kind {
+        let space_id = &space.meta.id;
+        let Some((provider, session, host, pane)) = space.tabs.iter().find_map(|tab| match &tab.kind {
             TabKind::Terminal(terminal) => ending_leaf(&terminal.tree, pty_id),
             _ => None,
-        });
-        if let Some((provider, session_id, host, pane)) = session {
-            let Some(root) = space
-                .meta
-                .root
-                .clone()
-                .filter(|root| !root.is_empty() && Path::new(root).is_absolute())
-            else {
-                continue;
-            };
-            ending.push((
-                space.meta.id.clone(),
-                root,
-                Binding {
-                    provider,
-                    session: session_id,
-                    worker: workers.run_for_pty(&space.meta.id, pty_id),
-                    host,
-                    pane,
-                },
-            ));
+        }) else {
+            continue;
+        };
+        let Ok((_, root)) = local_root(model, space_id) else {
+            continue;
+        };
+        let Ok(path) = ledger_path(workspace_path, space_id, &root) else {
+            continue;
+        };
+        let binding = Binding {
+            provider,
+            session,
+            worker: workers.run_for_pty(space_id, pty_id),
+            host,
+            pane,
+        };
+        let action = if ambiguous(&all, space_id, &binding) {
+            shared
+        } else {
+            Some(action)
+        };
+        if let Some(action) = action {
+            changes.push(LeafChange { path, root: PathBuf::from(root), binding, action, at });
         }
     }
-    if ending.len() != 1 {
+    changes
+}
+
+/// Store the leaf's session and return the ledger changes it causes: the old
+/// session finishes, then the new one binds. None when no leaf has this pty.
+pub(super) fn replace_leaf_session(
+    model: &mut Workspace,
+    workspace_path: &Path,
+    pty_id: u32,
+    value: Option<AgentSessionRef>,
+    workers: &Workers,
+    at: u64,
+) -> Option<Vec<LeafChange>> {
+    let identity = |session: &Option<AgentSessionRef>| {
+        session
+            .as_ref()
+            .map(|s| (s.agent.trim().to_ascii_lowercase(), s.session_id.trim().to_string()))
+    };
+    let same = identity(&super::leaf_ref_in(model, pty_id)) == identity(&value);
+    let mut changes = if same {
+        Vec::new()
+    } else {
+        leaf_changes(model, workspace_path, pty_id, workers, at, "finish", Some("drop"))
+    };
+    if !super::set_leaf_session_in(model, pty_id, value) {
         return None;
     }
-    let (space_id, root, binding) = ending.pop()?;
-    if ambiguous(&all, &space_id, &binding) {
-        return None;
-    }
-    let path = ledger_path(workspace_path, &space_id, &root).ok()?;
-    Some((path, PathBuf::from(root), vec![binding]))
+    let action = if same { "rebind" } else { "bind" };
+    changes.extend(leaf_changes(model, workspace_path, pty_id, workers, at, action, None));
+    Some(changes)
 }
 
 fn should_finish(path: &Path) -> bool {
     crate::modules::agent_usage::is_enabled(path)
 }
 
-pub(super) fn finish_scan(path: PathBuf, root: PathBuf, bindings: Vec<Binding>) {
-    // Absent or disabled store means usage is known OFF: skip before spawning.
-    if !should_finish(&path) {
+/// Record leaf changes in the background, skipping spaces with usage off.
+pub(super) fn record_changes(mut changes: Vec<LeafChange>) {
+    changes.retain(|change| should_finish(&change.path));
+    if changes.is_empty() {
         return;
     }
     tauri::async_runtime::spawn(async move {
         let _ = fs::blocking(move || {
-            run_ledger(&path, &root, bindings, "finish", false).map(|_| ())
+            for c in changes {
+                if let Err(e) = run_ledger_at(&c.path, &c.root, vec![c.binding], c.action, false, c.at) {
+                    log::warn!("usage {} not recorded: {e}", c.action);
+                }
+            }
+            Ok(())
         })
         .await;
     });
 }
 
-/// Open or close the ownership window. Nothing is written when usage is off.
-pub(super) fn window_scan(path: PathBuf, root: PathBuf, bindings: Vec<Binding>) {
-    if !should_finish(&path) {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        let _ = fs::blocking(move || {
-            run_ledger(&path, &root, bindings, "bind", false).map(|_| ())
-        })
-        .await;
-    });
+/// Time of a leaf change in the ledger's clock. Never repeats, so two changes
+/// in one millisecond keep their order. Call it under the session lock.
+pub(super) fn change_time() -> u64 {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    *last = now.max(*last + 1);
+    *last
 }
 
 fn execute_request(app: &AppHandle, caller: &Caller, request: &Request) -> Result<Value, String> {
@@ -384,9 +420,10 @@ pub(crate) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use terax_state::workspace::pane::SplitDir;
     use terax_state::workspace::{
-        AgentSessionRef, HostId, PaneId, PaneNode, WorkspaceCommand, WorkspaceEnv,
+        HostId, PaneId, WorkspaceCommand, WorkspaceEnv,
     };
 
     #[test]
@@ -595,9 +632,7 @@ mod tests {
         assert!(should_finish(&path));
         run_ledger(&path, &root, vec![], "disable", false).unwrap();
         assert!(!should_finish(&path));
-
-        // Missing store returns before spawning any scan task.
-        finish_scan(dir.join("missing.json"), root, bindings);
+        assert!(!should_finish(&dir.join("missing.json")));
     }
 
     fn space_with_tab(model: &mut Workspace, name: &str, root: &str) -> String {
@@ -769,5 +804,255 @@ mod tests {
         // Provider/session/host/pane present; no profile field exists to fake.
         assert_eq!(bindings[0].provider, "claude");
         assert_eq!(bindings[0].session, "sess-a");
+    }
+
+    const S1: &str = "12345678-1234-1234-1234-123456789abc";
+    const S2: &str = "12345678-1234-1234-1234-123456789abd";
+    /// 2027-01-15T08:00:00Z, where every fixture below starts.
+    const START: u64 = 1_800_000_000_000;
+
+    /// Two spaces on one root, A (pty 1) and B (pty 2), with usage enabled and
+    /// provider logs in a fixture home. Times are seconds after START.
+    struct Rig {
+        provider: &'static str,
+        dir: PathBuf,
+        root: PathBuf,
+        model: Workspace,
+        spaces: [String; 2],
+        totals: std::collections::HashMap<String, u64>,
+    }
+
+    impl Rig {
+        fn new(provider: &'static str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "terax-usage-rig-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let root = dir.join("root");
+            std::fs::create_dir_all(&root).unwrap();
+            let mut model = Workspace::new();
+            let spaces = ["A", "B"].map(|name| space_with_tab(&mut model, name, root.to_str().unwrap()));
+            for (space, pty) in spaces.iter().zip([1, 2]) {
+                // A new space already has a tab; keep one leaf per pty.
+                model.spaces_mut().iter_mut().find(|s| &s.meta.id == space).unwrap().tabs.truncate(1);
+                bind_leaf(&mut model, space, pty, provider, S1, "pane");
+                assert!(super::super::set_leaf_session_in(&mut model, pty, None));
+            }
+            let rig = Rig { provider, dir, root, model, spaces, totals: Default::default() };
+            for space in [0, 1] {
+                rig.run(space, "enable", 0);
+            }
+            rig
+        }
+
+        fn run(&self, space: usize, action: &str, at: u64) -> Value {
+            let id = &self.spaces[space];
+            let path = ledger_path(&self.dir.join("workspace.json"), id, self.root.to_str().unwrap()).unwrap();
+            let live = collect_bindings(&self.model, id, &Workers::default());
+            crate::modules::agent_usage::execute_in(
+                &self.dir.join("home"), &path, &self.root, live, action, START + at * 1000,
+            )
+        }
+
+        fn set(&mut self, pty: u32, session: Option<&str>, at: u64) -> Vec<LeafChange> {
+            let value = session.map(|id| AgentSessionRef {
+                agent: self.provider.into(),
+                session_id: id.into(),
+            });
+            replace_leaf_session(
+                &mut self.model,
+                &self.dir.join("workspace.json"),
+                pty,
+                value,
+                &Workers::default(),
+                START + at * 1000,
+            )
+            .unwrap()
+        }
+
+        fn record(&self, changes: Vec<LeafChange>) {
+            for c in changes {
+                let home = self.dir.join("home");
+                crate::modules::agent_usage::execute_in(&home, &c.path, &c.root, vec![c.binding], c.action, c.at);
+            }
+        }
+
+        /// Append one usage event in the provider's own log format.
+        fn log(&mut self, session: &str, at: u64, input: u64) {
+            use std::io::Write;
+            let home = self.dir.join("home");
+            let time = format!("2027-01-15T08:{:02}:{:02}.000Z", at / 60, at % 60);
+            let (file, header, line) = if self.provider == "claude" {
+                let project: String = self
+                    .root
+                    .to_string_lossy()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                let line = serde_json::json!({
+                    "parentUuid": null, "isSidechain": false, "userType": "external",
+                    "cwd": self.root, "sessionId": session, "version": "2.0.0", "gitBranch": "main",
+                    "message": {
+                        "model": "claude-sonnet-4-5", "id": format!("msg_{at}"), "type": "message",
+                        "role": "assistant", "content": [{ "type": "text", "text": "ok" }],
+                        "stop_reason": null,
+                        "usage": {
+                            "input_tokens": input, "cache_creation_input_tokens": 0,
+                            "cache_read_input_tokens": 0, "output_tokens": 1, "service_tier": "standard"
+                        }
+                    },
+                    "requestId": format!("req_{at}"), "type": "assistant",
+                    "uuid": format!("uuid-{at}"), "timestamp": time
+                });
+                (home.join(".claude/projects").join(project).join(format!("{session}.jsonl")), None, line)
+            } else {
+                let header = serde_json::json!({
+                    "timestamp": "2027-01-15T08:00:00.000Z", "type": "session_meta",
+                    "payload": {
+                        "id": session, "timestamp": "2027-01-15T08:00:00.000Z", "cwd": self.root,
+                        "originator": "codex_cli_rs", "cli_version": "0.80.0", "source": "cli",
+                        "model_provider": "openai"
+                    }
+                });
+                let total = self.totals.entry(session.into()).or_default();
+                *total += input;
+                let usage = |tokens: u64| serde_json::json!({
+                    "input_tokens": tokens, "cached_input_tokens": 0, "output_tokens": 1,
+                    "reasoning_output_tokens": 0, "total_tokens": tokens + 1
+                });
+                let line = serde_json::json!({
+                    "timestamp": time, "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "total_token_usage": usage(*total), "last_token_usage": usage(input),
+                            "model_context_window": 272000
+                        },
+                        "rate_limits": null
+                    }
+                });
+                let name = format!("rollout-2027-01-15T08-00-00-{session}.jsonl");
+                (home.join(".codex/sessions/2027/01/15").join(name), Some(header), line)
+            };
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let fresh = !file.exists();
+            let mut out = std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
+            if let Some(header) = header.filter(|_| fresh) {
+                writeln!(out, "{header}").unwrap();
+            }
+            writeln!(out, "{line}").unwrap();
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn input_total(snapshot: &Value) -> u64 {
+        let rows = snapshot["rows"].as_array().unwrap();
+        rows.iter().map(|row| row["input"].as_u64().unwrap()).sum()
+    }
+
+    #[test]
+    fn replaced_session_counts_once_across_two_spaces() {
+        for provider in ["claude", "codex"] {
+            let mut rig = Rig::new(provider);
+            // Before anyone owns them: only sets the Codex running total.
+            rig.log(S1, 1, 1000);
+            rig.log(S2, 1, 1000);
+            let steps: [(u32, Option<&str>, u64); 7] = [
+                (1, Some(S1), 2),
+                (1, Some(S1), 4), // repeated report, changes nothing
+                (1, Some(S2), 6),
+                (2, Some(S1), 8),
+                (2, None, 10),
+                (1, Some(S1), 12),
+                (1, Some(S1), 14),
+            ];
+            let samples = [(S1, 3, 10), (S1, 5, 1), (S2, 7, 100), (S1, 9, 20), (S1, 11, 5000), (S1, 13, 40)];
+            for (index, (pty, session, at)) in steps.into_iter().enumerate() {
+                let changes = rig.set(pty, session, at);
+                rig.record(changes);
+                if let Some((session, at, input)) = samples.get(index) {
+                    rig.log(session, *at, *input);
+                }
+            }
+            let a = rig.run(0, "refresh", 20);
+            let b = rig.run(1, "refresh", 20);
+            assert_eq!(input_total(&a), 10 + 1 + 100 + 40, "{provider} A");
+            assert_eq!(input_total(&b), 20, "{provider} B");
+            assert_eq!((&a["partial"], &b["partial"]), (&false.into(), &false.into()), "{provider}");
+        }
+    }
+
+    #[test]
+    fn queued_changes_give_the_same_totals_in_either_order() {
+        for provider in ["claude", "codex"] {
+            for reversed in [false, true] {
+                // Clear then rebind, both still queued when the log has grown.
+                let mut rig = Rig::new(provider);
+                rig.log(S1, 1, 1000);
+                let bind = rig.set(1, Some(S1), 2);
+                rig.record(bind);
+                let mut queue = vec![rig.set(1, None, 4), rig.set(1, Some(S1), 6)];
+                for (at, input) in [(3, 10), (5, 5000), (7, 40)] {
+                    rig.log(S1, at, input);
+                }
+                if reversed {
+                    queue.reverse();
+                }
+                queue.into_iter().for_each(|changes| rig.record(changes));
+                let snap = rig.run(0, "refresh", 9);
+                assert_eq!(input_total(&snap), 50, "{provider} rebind, reversed {reversed}");
+
+                // Bind then clear, both queued: nothing else will read the log.
+                let mut rig = Rig::new(provider);
+                rig.log(S1, 1, 1000);
+                let mut queue = vec![rig.set(1, Some(S1), 2), rig.set(1, None, 4)];
+                for (at, input) in [(3, 10), (5, 5000)] {
+                    rig.log(S1, at, input);
+                }
+                if reversed {
+                    queue.reverse();
+                }
+                queue.into_iter().for_each(|changes| rig.record(changes));
+                assert_eq!(input_total(&rig.run(0, "read", 9)), 10, "{provider} clear, reversed {reversed}");
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_a_shared_session_stops_counting_without_guessing() {
+        for provider in ["claude", "codex"] {
+            let mut rig = Rig::new(provider);
+            rig.log(S1, 1, 1000);
+            let bind = rig.set(1, Some(S1), 2);
+            rig.record(bind);
+            let shared = rig.set(2, Some(S1), 4);
+            assert!(shared.is_empty(), "a shared session opens nothing");
+            rig.log(S1, 5, 10);
+            let clear = rig.set(1, None, 6);
+            rig.record(clear);
+            rig.log(S1, 7, 20);
+            let clear = rig.set(2, None, 8);
+            rig.record(clear);
+            let bind = rig.set(1, Some(S1), 10);
+            rig.record(bind);
+            rig.log(S1, 11, 40);
+            let a = rig.run(0, "refresh", 12);
+            assert_eq!(input_total(&a), 40, "{provider}");
+            assert_eq!(a["partial"], true, "{provider}: the shared part is unknown");
+        }
+    }
+
+    #[test]
+    fn change_times_never_repeat() {
+        let times: Vec<u64> = (0..100).map(|_| change_time()).collect();
+        assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

@@ -17,18 +17,12 @@ pub(super) struct Ledger {
     baselines: BTreeMap<String, Baseline>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     seen: BTreeMap<String, u64>,
-    /// Every sample key this ledger has scanned, with its timestamp, whether or
-    /// not it landed in a window. A sample only becomes a row once this map has
-    /// it, so a window opened later never claims lines already read elsewhere.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    recorded: BTreeMap<String, u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pruned_before: Option<u64>,
-    /// Ownership intervals keyed by provider + session: `(start, end)`. An
-    /// absent end is an open window. Samples inside `[start, end]` belong to
-    /// this workspace; earlier and later samples only move the baseline.
+    /// Ownership changes keyed by provider + session: time -> opened (true) or
+    /// closed (false). Keyed by time so late background tasks land in order.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    windows: BTreeMap<String, (u64, Option<u64>)>,
+    owned: BTreeMap<String, BTreeMap<u64, bool>>,
 }
 
 /// Cumulative baselines are keyed by provider + session, matching how the
@@ -124,8 +118,14 @@ impl Ledger {
             })
             .collect();
         self.seen.retain(|_, at| *at >= cutoff);
-        self.recorded.retain(|_, at| *at >= cutoff);
         self.baselines.retain(|_, b| b.at >= cutoff);
+        self.owned.retain(|_, changes| {
+            let recent = changes.split_off(&cutoff);
+            let last = changes.pop_last().filter(|(_, open)| *open);
+            *changes = recent;
+            changes.extend(last);
+            !changes.is_empty()
+        });
 
         if self.encoded_len() > MAX_BYTES {
             self.rows.sort_by(|a, b| a.at.cmp(&b.at));
@@ -166,58 +166,85 @@ impl Ledger {
 }
 
 impl Ledger {
-    /// Open ownership of a session this workspace just bound. A window still
-    /// open closes at the same instant it is reopened, so a cold-resume clear
-    /// that is immediately followed by a rebind never drops a sample to a gap.
+    /// This workspace owns the session from `at` on.
     pub(super) fn open_window(&mut self, provider: &str, session: &str, at: u64) {
-        let key = owner_key(provider, session);
-        let start = match self.windows.get(&key) {
-            Some((previous, None)) if *previous < at => *previous,
-            Some((_, Some(end))) if *end >= at => *end,
-            _ => at,
-        };
-        self.windows.insert(key, (start, None));
+        self.owned
+            .entry(owner_key(provider, session))
+            .or_default()
+            .insert(at, true);
     }
 
-    /// Test seam: attribute samples as if the session was bound at `at`.
-    #[cfg(test)]
-    pub(super) fn bind_at(&mut self, provider: &str, session: &str, at: u64) {
+    /// Ownership ends at `at`. Cursors and baselines stay so a resume in this
+    /// workspace never resurveys byte 0.
+    pub(super) fn close_window(&mut self, provider: &str, session: &str, at: u64) {
+        self.owned
+            .entry(owner_key(provider, session))
+            .or_default()
+            .insert(at, false);
+    }
+
+    /// End ownership at `at` and forget what came before it: another live leaf
+    /// shared the session, so its unread samples cannot be attributed.
+    pub(super) fn drop_window(&mut self, provider: &str, session: &str, at: u64) {
+        if let Some(changes) = self.owned.get_mut(&owner_key(provider, session)) {
+            changes.retain(|change, _| *change > at);
+        }
+        self.close_window(provider, session, at);
+    }
+
+    /// Open a window whose real start is unknown. The close just before it
+    /// marks earlier samples as unowned with an unknown past (`unknown_past`).
+    pub(super) fn open_unknown(&mut self, provider: &str, session: &str, at: u64) {
+        self.close_window(provider, session, at.saturating_sub(1));
         self.open_window(provider, session, at);
     }
 
-    /// Close ownership where the leaf was cleared. Cursors and baselines stay
-    /// so a resume in this workspace never resurveys byte 0.
-    pub(super) fn close_window(&mut self, provider: &str, session: &str, at: u64) {
-        let key = owner_key(provider, session);
-        match self.windows.get_mut(&key) {
-            Some((_, end @ None)) => *end = Some(at),
-            _ => return,
-        }
-        if self.windows.get(&key).is_some_and(|(start, _)| *start >= at) {
-            self.windows.remove(&key);
-        }
+    pub(super) fn window_known(&self, key: &str) -> bool {
+        self.owned.contains_key(key)
     }
 
-    /// `Some(true)` open, `Some(false)` closed, `None` never recorded. A ledger
-    /// that predates window tracking (or was enabled before any bind) has none
-    /// and gets a window opened at the first scan instead.
-    pub(super) fn window_known(&self, key: &str) -> Option<bool> {
-        self.windows
+    pub(super) fn open_at(&self, key: &str, at: u64) -> bool {
+        self.owned
             .get(key)
-            .map(|(_, end)| end.is_none())
+            .and_then(|changes| changes.range(..=at).next_back())
+            .is_some_and(|(_, open)| *open)
     }
 
-    /// True when this sample falls inside a window this workspace owns.
+    /// A close later than `at` was already recorded, with no open in between.
+    pub(super) fn closed_after(&self, key: &str, at: u64) -> bool {
+        self.owned
+            .get(key)
+            .and_then(|changes| changes.range(at.saturating_add(1)..).next())
+            .is_some_and(|(_, open)| !*open)
+    }
+
+    /// When ownership ended, if the latest change is a close.
+    pub(super) fn closed_at(&self, key: &str) -> Option<u64> {
+        let (at, open) = self.owned.get(key)?.last_key_value()?;
+        (!*open).then_some(*at)
+    }
+
+    /// True when this workspace owns a sample at `at`; the closing instant
+    /// still belongs to the window it ends.
     pub(super) fn inside_window(&self, key: &str, at: u64) -> bool {
-        self.windows
-            .get(key)
-            .is_some_and(|(start, end)| at >= *start && end.is_none_or(|end| at <= end))
+        self.open_at(key, at) || (at > 0 && self.open_at(key, at - 1))
     }
 
+    /// The first change is a close at or after `at`: this workspace held the
+    /// session from a time it does not know.
+    fn unknown_past(&self, key: &str, at: u64) -> bool {
+        self.owned
+            .get(key)
+            .and_then(|changes| changes.first_key_value())
+            .is_some_and(|(close, open)| !*open && at <= *close)
+    }
+
+    /// Usage turned off, or the ledger was cleared: everything learned about
+    /// ownership goes too, so a resume after re-enable is not read as closed.
     pub(super) fn reset_progress(&mut self) {
         self.cursors.clear();
         self.baselines.clear();
-        self.recorded.clear();
+        self.owned.clear();
         self.seen.clear();
     }
 
@@ -250,14 +277,13 @@ impl Ledger {
         let owner = owner_key(provider, session);
         let enabled = matches!(self.enabled_since, Some(since) if sample.at >= since);
         let owns = self.inside_window(&owner, sample.at);
+        if enabled && !owns && self.unknown_past(&owner, sample.at) {
+            self.partial = true;
+        }
         let active = enabled && owns;
         let has_key = !sample.key.is_empty();
         if active && has_key && self.seen.contains_key(&sample.key) {
             return;
-        }
-
-        if has_key && self.recorded.get(&sample.key).is_none_or(|seen| *seen < sample.at) {
-            self.recorded.insert(sample.key.clone(), sample.at);
         }
         let mut input = sample.input;
         let mut output = sample.output;
@@ -312,9 +338,7 @@ impl Ledger {
             );
         }
 
-        // Only samples already recorded (the cursor passed them) get attributed,
-        // so a window opened now never claims lines a finished window read.
-        if !active || !self.recorded.contains_key(&sample.key) {
+        if !active {
             return;
         }
         if has_key {
@@ -392,7 +416,7 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(10);
         ledger.cursors.insert("src".into(), 42);
-        ledger.bind_at("claude", "sess", 10);
+        ledger.open_window("claude", "sess", 10);
         let mut s = sample("k1", 20, 7, false);
         s.cost_micros = Some(1234);
         ledger.ingest("claude", "sess", Some("w1"), s);
@@ -414,7 +438,7 @@ mod tests {
     fn cumulative_counts_only_deltas_and_handles_reset() {
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(100);
-        ledger.bind_at("claude", "sess", 0);
+        ledger.open_window("claude", "sess", 0);
         for (at, input) in [(1000, 100), (1100, 140), (1200, 140), (1300, 170)] {
             ledger.ingest(
                 "claude",
@@ -440,7 +464,7 @@ mod tests {
     fn cumulative_cost_tracks_delta() {
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(100);
-        ledger.bind_at("claude", "sess", 0);
+        ledger.open_window("claude", "sess", 0);
         let mut first = sample("c1", 1000, 100, true);
         first.cost_micros = Some(1000);
         ledger.ingest("claude", "sess", None, first);
@@ -462,7 +486,7 @@ mod tests {
     fn preactivation_ignored_but_updates_baseline() {
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(1000);
-        ledger.bind_at("claude", "sess", 1000);
+        ledger.open_window("claude", "sess", 1000);
         ledger.ingest("claude", "sess", None, sample("old-cum", 900, 100, true));
         ledger.ingest("claude", "sess", None, sample("old-non", 900, 50, false));
         assert!(ledger.rows.is_empty());
@@ -479,7 +503,7 @@ mod tests {
     fn dedup_same_key_once() {
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(0);
-        ledger.bind_at("claude", "sess", 0);
+        ledger.open_window("claude", "sess", 0);
         ledger.ingest("claude", "sess", None, sample("dup", 100, 9, false));
         ledger.ingest("claude", "sess", None, sample("dup", 100, 9, false));
         ledger.ingest("claude", "sess", None, sample("other", 101, 4, false));
@@ -492,7 +516,7 @@ mod tests {
         let now = 100 * DAY;
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(0);
-        ledger.bind_at("claude", "sess", 0);
+        ledger.open_window("claude", "sess", 0);
         ledger.ingest(
             "claude",
             "sess",
@@ -529,7 +553,7 @@ mod tests {
         let path = temp_path("size");
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(0);
-        ledger.bind_at("claude", "sess", 0);
+        ledger.open_window("claude", "sess", 0);
         let big_model = "m".repeat(900);
         let count = MAX_BYTES / 800 + 500;
         for i in 0..count as u64 {
@@ -556,7 +580,7 @@ mod tests {
         let mut a = Ledger::default();
         a.enabled_since = Some(0);
         a.cursors.insert(cursor_key("claude", "sess"), 1);
-        a.bind_at("claude", "sess", 0);
+        a.open_window("claude", "sess", 0);
         a.ingest("claude", "sess", None, sample("a1", 1000, 100, true));
         a.ingest("claude", "sess", None, sample("a2", 1100, 140, true));
         assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 40);
@@ -571,7 +595,7 @@ mod tests {
 
         // Resume in the same workspace: the kept baseline means the 40 already
         // counted is never repeated and only the new 60 lands.
-        a.bind_at("claude", "sess", 1300);
+        a.open_window("claude", "sess", 1300);
         a.ingest("claude", "sess", None, sample("a3", 1300, 200, true));
         assert_eq!(a.rows.len(), 2);
         assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 100);
@@ -608,7 +632,7 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.enabled_since = Some(0);
         ledger.cursors.insert("src".into(), 5);
-        ledger.bind_at("claude", "sess", 0);
+        ledger.open_window("claude", "sess", 0);
         ledger.ingest("claude", "sess", None, sample("k1", 100, 90, true));
         ledger.ingest("claude", "sess", None, sample("k2", 200, 120, true));
         assert_eq!(ledger.rows.len(), 1);
