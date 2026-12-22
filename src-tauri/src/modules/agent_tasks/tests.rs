@@ -958,3 +958,65 @@ fn registry_state_stays_bounded() {
     );
     assert_eq!(final_batch.members.len(), 1);
 }
+
+#[test]
+fn lost_connection_retries_keep_one_run_and_refuse_another_session() {
+    let mut registry = Registry::new();
+    let owner = scope("space-a", "session-a");
+    let intruder = scope("space-a", "session-b");
+    let view = make_view(&owner, 1, true);
+    let other = make_view(&intruder, 1, true);
+    let req = request("lost-1", NOW + 100, &[("backend", "claude")]);
+    let refused = |registry: &mut Registry, approval_id: &str| {
+        assert_eq!(
+            registry.reserve_batch(&other, req.clone()),
+            Err(RegistryError::SessionMismatch)
+        );
+        assert_eq!(
+            registry.decide_approval(&other, approval_id, ApprovalDecision::Allow),
+            Err(RegistryError::SessionMismatch)
+        );
+    };
+
+    // The response to the approval is lost: the decision is already recorded.
+    let batch = reserve_approved(&mut registry, &view, req.clone());
+    refused(&mut registry, &batch.approval_id);
+    assert_eq!(registry.reserve_batch(&view, req.clone()).unwrap(), batch);
+    assert_eq!(
+        registry.decide_approval(&view, &batch.approval_id, ApprovalDecision::Allow),
+        Err(RegistryError::ApprovalNotPending)
+    );
+
+    // The connection drops while the process is starting.
+    let start = start_member(&mut registry, &view, &batch, 0);
+    refused(&mut registry, &batch.approval_id);
+    let retry = registry.reserve_batch(&view, req.clone()).unwrap();
+    assert_eq!(retry.members[0].status, MemberStatus::Starting);
+    assert_eq!(retry.members[0].run_id, start.run_id);
+    assert_eq!(
+        registry.begin_member(&view, &batch.batch_id, &start.member_id, |_| true),
+        Err(RegistryError::MemberNotReserved)
+    );
+    let run_id = spawn_started(&mut registry, &view, &start, "pane-a")
+        .run_id
+        .unwrap();
+    assert_eq!(run_id, start.run_id);
+
+    // The worker is running when the client returns, even past the deadline.
+    refused(&mut registry, &batch.approval_id);
+    let retry = registry.reserve_batch(&view, req.clone()).unwrap();
+    assert_eq!(retry.members[0].status, MemberStatus::Started);
+    assert_eq!(retry.members[0].run_id, run_id);
+    let late = view_with(&owner, 1, true, all_permissions(), NOW + 101);
+    let mut late_req = req.clone();
+    late_req.deadline_ms = NOW + 200;
+    assert_eq!(
+        registry.reserve_batch(&late, late_req),
+        Err(RegistryError::ApprovalExpired)
+    );
+    assert_eq!(registry.runs.len(), 1);
+    assert_eq!(registry.active_slots(&owner.key()), 1);
+    let run = registry.runs.get(&run_id).unwrap();
+    assert_eq!(run.task_id, batch.members[0].task_id);
+    assert_eq!(run.control, Control::Agent);
+}

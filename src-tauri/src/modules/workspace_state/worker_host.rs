@@ -89,6 +89,24 @@ struct Live {
     hidden: bool,
     epoch: u64,
 }
+impl Live {
+    /// Follow the bound tab by id; a rename or move never rebinds the run.
+    fn follow_tab(&mut self, model: &Workspace, epoch: u64) {
+        if let Some(tab) = model
+            .spaces()
+            .iter()
+            .find(|s| s.meta.id == self.space)
+            .and_then(|s| s.tabs.iter().find(|t| t.id == self.tab))
+        {
+            self.name.clone_from(&tab.title);
+        }
+        self.hidden = terminal_leaf(model, self.tab, self.pane)
+            .is_none_or(|(t, m)| t.private || m.id != self.space);
+        if epoch != self.epoch || self.hidden {
+            self.manual = true;
+        }
+    }
+}
 #[derive(Default)]
 pub(crate) struct Workers {
     registry: Registry,
@@ -248,19 +266,7 @@ impl Workers {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
                 return false;
             }
-            if let Some(tab) = model
-                .spaces()
-                .iter()
-                .find(|s| s.meta.id == run.space)
-                .and_then(|s| s.tabs.iter().find(|t| t.id == run.tab))
-            {
-                run.name.clone_from(&tab.title);
-            }
-            run.hidden = terminal_leaf(model, run.tab, run.pane)
-                .is_none_or(|(t, m)| t.private || m.id != run.space);
-            if view.activation_epoch != run.epoch || run.hidden {
-                run.manual = true;
-            }
+            run.follow_tab(model, view.activation_epoch);
             true
         });
         self.tickets.retain(|_, v| v.deadline >= view.now_ms);
@@ -900,6 +906,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use terax_state::workspace::TabEdge;
 
     fn ticket() -> Ticket {
         Ticket {
@@ -991,6 +998,297 @@ mod tests {
             manual: false,
             hidden: false,
             epoch: 5,
+        }
+    }
+
+    /// Two spawned workers of one provider, bound to real staged tabs.
+    fn two_live_workers() -> (Workers, Workspace, SpaceScope, [String; 2]) {
+        let mut model = Workspace::new();
+        let root = std::env::current_dir().unwrap();
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "A".into(),
+                    root: Some(root.to_string_lossy().into_owned()),
+                    env: WorkspaceEnv::default(),
+                },
+                1.,
+            )
+            .unwrap();
+        let space = model.active_id().unwrap().to_owned();
+        let scope = SpaceScope::new("boot", &space, "sess").unwrap();
+        let mut workers = Workers::default();
+        let batch = reserve(&mut workers, &scope, "req", &["alpha", "beta"]).unwrap();
+        workers
+            .registry
+            .decide_approval(&host_view(&scope), &batch.approval_id, ApprovalDecision::Allow)
+            .unwrap();
+        let mut ids = Vec::new();
+        for (pty, member) in (10..).zip(&batch.members) {
+            let staged =
+                super::super::worker_tabs::stage(&model, &space, &member.tab_name).unwrap();
+            workers
+                .registry
+                .begin_member(&host_view(&scope), &batch.batch_id, &member.member_id, |_| true)
+                .unwrap();
+            let record = workers
+                .registry
+                .finish_spawn(
+                    &host_view(&scope),
+                    &batch.batch_id,
+                    &member.member_id,
+                    SpawnOutcome::Started(SpawnBinding {
+                        pane_id: staged.leaf.to_string(),
+                        pty_instance_id: pty.to_string(),
+                        pty_generation: u64::from(pty),
+                        boot_id: None,
+                        provider_session_id: None,
+                    }),
+                )
+                .unwrap();
+            let run_id = record.run_id.unwrap();
+            workers.live.insert(
+                run_id.clone(),
+                Live {
+                    tab: staged.tab,
+                    pane: staged.leaf,
+                    pty,
+                    name: member.tab_name.clone(),
+                    ..live(&space)
+                },
+            );
+            model = staged.model;
+            ids.push(run_id);
+        }
+        (workers, model, scope, ids.try_into().unwrap())
+    }
+
+    fn host_view(scope: &SpaceScope) -> HostView<'_> {
+        HostView {
+            scope,
+            enabled: true,
+            activation_epoch: 5,
+            permissions: Permissions::none()
+                .allow(Permission::Assign)
+                .allow(Permission::Approve),
+            now_ms: 0,
+        }
+    }
+
+    fn reserve(
+        workers: &mut Workers,
+        scope: &SpaceScope,
+        key: &str,
+        names: &[&str],
+    ) -> Result<ReservedBatch, RegistryError> {
+        workers.registry.reserve_batch(
+            &host_view(scope),
+            ReserveRequest {
+                idempotency_key: key.into(),
+                fingerprint: "digest".into(),
+                deadline_ms: 100,
+                members: names
+                    .iter()
+                    .map(|name| MemberSpec {
+                        tab_name: (*name).into(),
+                        provider: "codex".into(),
+                        fingerprint: "brief".into(),
+                    })
+                    .collect(),
+            },
+        )
+    }
+
+    fn rename(model: &mut Workspace, tab: u32, title: &str) {
+        model
+            .apply(WorkspaceCommand::RenameTab { tab_id: tab, title: title.into() }, 2.)
+            .unwrap();
+    }
+
+    fn follow(workers: &mut Workers, model: &Workspace) {
+        for run in workers.live.values_mut() {
+            run.follow_tab(model, 5);
+        }
+    }
+
+    fn send(workers: &mut Workers, id: &str, request: &str, text: &str) {
+        let run = workers.live.get_mut(id).unwrap();
+        run.inbox.send("user", id, request, text, None, None).unwrap();
+    }
+
+    #[test]
+    fn swap_cwd_change_and_rename_keep_messages_and_reports_on_the_original_run() {
+        let (mut workers, mut model, scope, [a, b]) = two_live_workers();
+        let space = scope.space_id.clone();
+        let (tab_a, tab_b) = (workers.live[&a].tab, workers.live[&b].tab);
+        send(&mut workers, &a, "m1", "for alpha");
+        workers.live.get_mut(&a).unwrap().report = Some("alpha report".into());
+
+        let place = WorkspaceCommand::PlaceTab {
+            tab_id: tab_b,
+            target_tab_id: tab_a,
+            edge: TabEdge::Before,
+        };
+        model.apply(place, 2.).unwrap();
+        let order: Vec<_> = model.spaces()[0].tabs.iter().map(|t| t.id).collect();
+        let at = |tab| order.iter().position(|id| *id == tab).unwrap();
+        assert!(at(tab_b) < at(tab_a), "the tabs must really swap");
+        let leaf_id = workers.live[&a].pane;
+        let cwd = PaneAction::SetCwd { leaf_id, cwd: "/elsewhere".into() };
+        model.apply_pane(tab_a, cwd).unwrap();
+        assert!(model.pane_cwd_matches(tab_a, leaf_id, "/elsewhere"));
+        rename(&mut model, tab_a, "gamma");
+        follow(&mut workers, &model);
+
+        // Both sends are repeated, as a client does after a lost response.
+        for _ in 0..2 {
+            send(&mut workers, &a, "m2", "after rename");
+            send(&mut workers, &b, "m2", "for beta");
+        }
+        assert_eq!(workers.run_for_pty(&space, 10), Some(a.clone()));
+        assert_eq!(workers.run_for_pty(&space, 11), Some(b.clone()));
+        let snapshot = workers.snapshot(&host_view(&scope));
+        let runs = snapshot["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        let row = |id: &str| runs.iter().find(|r| r["runId"] == id).unwrap();
+        let texts = |id: &str| {
+            let list = row(id)["messages"].as_array().unwrap();
+            list.iter().map(|m| m["text"].as_str().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(row(&a)["tabName"], "gamma");
+        assert_eq!(row(&a)["report"], "alpha report");
+        assert_eq!(texts(&a), ["for alpha", "after rename"]);
+        assert_eq!(row(&b)["tabName"], "beta");
+        assert_eq!(row(&b)["report"], Value::Null);
+        assert_eq!(texts(&b), ["for beta"]);
+    }
+
+    #[test]
+    fn renamed_worker_never_receives_mail_for_a_reused_or_duplicate_name() {
+        let (mut workers, mut model, scope, [a, b]) = two_live_workers();
+        let (tab_a, tab_b) = (workers.live[&a].tab, workers.live[&b].tab);
+        rename(&mut model, tab_a, "gamma");
+        follow(&mut workers, &model);
+        // The registry holds the assigned name until the worker exits.
+        assert_eq!(
+            reserve(&mut workers, &scope, "old", &["alpha"]),
+            Err(RegistryError::AmbiguousTab)
+        );
+        // The new name is a separate assignment with its own run.
+        let fresh = reserve(&mut workers, &scope, "new", &["gamma"]).unwrap();
+        assert!(![&a, &b].contains(&&fresh.members[0].run_id));
+
+        // The other worker now takes the freed title; the run id still decides.
+        rename(&mut model, tab_b, "alpha");
+        follow(&mut workers, &model);
+        send(&mut workers, &b, "m1", "for run b");
+        assert_eq!(workers.live[&a].name, "gamma");
+        assert_eq!(workers.live[&b].name, "alpha");
+        assert!(workers.live[&a].inbox.list(&a).unwrap().is_empty());
+        assert_eq!(workers.live[&b].inbox.list(&b).unwrap().len(), 1);
+
+        // Exit frees the assigned name, and reuse gets another run id.
+        workers.registry.record_exit(&host_view(&scope), &a, "10").unwrap();
+        let reused = reserve(&mut workers, &scope, "reuse", &["alpha"]).unwrap();
+        assert!(![&a, &b, &fresh.members[0].run_id].contains(&&reused.members[0].run_id));
+    }
+
+    #[test]
+    fn empty_name_is_refused_and_same_name_in_another_space_stays_separate() {
+        let (mut workers, mut model, scope, [a, _]) = two_live_workers();
+        for name in ["", " ", " alpha"] {
+            assert_eq!(
+                reserve(&mut workers, &scope, "empty", &[name]),
+                Err(RegistryError::InvalidParams)
+            );
+        }
+        assert!(super::super::worker_tabs::stage(&model, &scope.space_id, "").is_err());
+
+        let root = model.spaces()[0].meta.root.clone();
+        let create = WorkspaceCommand::CreateSpace {
+            name: "B".into(),
+            root,
+            env: WorkspaceEnv::default(),
+        };
+        model.apply(create, 2.).unwrap();
+        let other = model.active_id().unwrap().to_owned();
+        assert_ne!(other, scope.space_id);
+        let other_scope = SpaceScope::new("boot", &other, "sess").unwrap();
+        let batch = reserve(&mut workers, &other_scope, "req", &["alpha"]).unwrap();
+        let run_id = batch.members[0].run_id.clone();
+        assert_ne!(run_id, a);
+        let staged = super::super::worker_tabs::stage(&model, &other, "alpha").unwrap();
+        let run = Live { tab: staged.tab, pane: staged.leaf, pty: 12, ..live(&other) };
+        workers.live.insert(run_id.clone(), run);
+        follow(&mut workers, &staged.model);
+        send(&mut workers, &run_id, "m1", "other space");
+        assert!(workers.live[&a].inbox.list(&a).unwrap().is_empty());
+        assert_eq!(workers.run_for_pty(&scope.space_id, 12), None);
+        assert_eq!(workers.run_for_pty(&other, 12), Some(run_id.clone()));
+        let ids = |scope| {
+            let snapshot = workers.snapshot(&host_view(scope));
+            let runs = snapshot["runs"].as_array().unwrap();
+            runs.iter().map(|r| r["runId"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&other_scope), [run_id]);
+        assert_eq!(ids(&scope).len(), 2);
+    }
+
+    #[test]
+    fn private_or_moved_tab_hides_the_run_and_keeps_it_manual() {
+        let (mut workers, mut model, scope, [a, b]) = two_live_workers();
+        let (tab_a, tab_b) = (workers.live[&a].tab, workers.live[&b].tab);
+        let set_private = |model: &mut Workspace, private| {
+            let tabs = &mut model.spaces_mut()[0].tabs;
+            let tab = tabs.iter_mut().find(|t| t.id == tab_a).unwrap();
+            let TabKind::Terminal(terminal) = &mut tab.kind else {
+                panic!("worker tab must be a terminal");
+            };
+            terminal.private = private;
+        };
+        let visible = |workers: &Workers| {
+            workers.snapshot(&host_view(&scope))["runs"].as_array().unwrap().len()
+        };
+        set_private(&mut model, true);
+        follow(&mut workers, &model);
+        assert!(!stoppable(&workers.live[&a], &scope.space_id, 5, 4));
+        assert!(stoppable(&workers.live[&b], &scope.space_id, 5, 4));
+        assert_eq!(visible(&workers), 1);
+
+        // Leaving private mode shows the run but does not restore agent control.
+        set_private(&mut model, false);
+        follow(&mut workers, &model);
+        assert_eq!(visible(&workers), 2);
+        assert!(!stoppable(&workers.live[&a], &scope.space_id, 5, 4));
+
+        let create = WorkspaceCommand::CreateSpace {
+            name: "B".into(),
+            root: None,
+            env: WorkspaceEnv::default(),
+        };
+        model.apply(create, 2.).unwrap();
+        let target_space_id = model.active_id().unwrap().to_owned();
+        model
+            .apply(WorkspaceCommand::MoveTab { tab_id: tab_b, target_space_id }, 3.)
+            .unwrap();
+        follow(&mut workers, &model);
+        assert!(!stoppable(&workers.live[&b], &scope.space_id, 5, 4));
+        assert_eq!(visible(&workers), 1);
+    }
+
+    #[test]
+    fn host_requests_cannot_complete_or_follow_up_a_run() {
+        let parse = |action: Value| {
+            serde_json::from_value::<Request>(json!({
+                "spaceId":"s","activationEpoch":1,"bootId":"b","action":action
+            }))
+        };
+        assert!(parse(json!({"kind":"takeover","runId":"r","revision":1})).is_ok());
+        for kind in ["taskComplete", "complete", "followUp", "taskReport"] {
+            assert!(
+                parse(json!({"kind":kind,"runId":"r","revision":1})).is_err(),
+                "{kind} must be refused"
+            );
         }
     }
 
