@@ -546,6 +546,7 @@ pub(crate) fn check_invoke_permission(
 }
 
 pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) -> Response<Body> {
+    let headers = request.headers().clone();
     let doc_hdr_early = request
         .headers()
         .get(crate::modules::web_remote::http_rules::DOCUMENT_HEADER)
@@ -593,7 +594,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
     if header_cmd.is_some() && header_session.is_some() {
         return secure(text(StatusCode::FORBIDDEN, "403 forbidden"));
     }
-    let (session_id, cmd, class, body) =
+    let (session_id, cmd, class, body, caller) =
         if let (Some(cmd), Some(session_id)) = (header_cmd, header_session) {
             let Some(class) = policy::class(&cmd) else {
                 return secure(text(StatusCode::FORBIDDEN, "Command is not allowed."));
@@ -605,11 +606,19 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
                 Ok(b) => b,
                 Err(resp) => return *resp,
             };
-            (session_id, cmd, class, InvokeRequestBody::Raw(bytes))
+            let caller = match app_caller(deps, &headers) {
+                Ok(caller) => caller,
+                Err(response) => return *response,
+            };
+            (session_id, cmd, class, InvokeRequestBody::Raw(bytes), caller)
         } else {
             let bytes = match read_limited(request.into_body(), MAX_CONTROL_BYTES).await {
                 Ok(b) => b,
                 Err(resp) => return *resp,
+            };
+            let caller = match app_caller(deps, &headers) {
+                Ok(caller) => caller,
+                Err(response) => return *response,
             };
             let Ok(payload) = serde_json::from_slice::<InvokeJsonPayload>(&bytes) else {
                 return secure(text(StatusCode::BAD_REQUEST, "Invalid invoke payload."));
@@ -631,6 +640,7 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
                 payload.cmd,
                 class,
                 InvokeRequestBody::Json(payload.args),
+                caller,
             )
         };
 
@@ -1414,6 +1424,10 @@ mod tests {
                     serde_json::json!({"patch": {"agentLaunchCommands": {}}}),
                 ),
                 ("settings_reset", serde_json::json!({"keys": ["cliAgents"]})),
+                (
+                    "settings_reset",
+                    serde_json::json!({"keys": ["agentLaunchCommands"]}),
+                ),
             ]
         };
 
@@ -1478,6 +1492,147 @@ mod tests {
         )
         .await;
         assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            error["code"],
+            serde_json::json!("grant_changed"),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+
+    #[tokio::test]
+    async fn invoke_rereads_device_grant_after_body_arrives() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::sync::watch;
+
+        use crate::modules::web_remote::devices::{DeviceStore, Grant, Pairing};
+        use crate::modules::web_remote::http_rules::HostPolicy;
+        use crate::modules::web_remote::server::{accept_loop, Assets, TabEvents};
+        use crate::modules::web_remote::stream::{PtySessions, StreamLimits};
+        use crate::modules::web_remote::tabs::TabRegistry;
+
+        struct NoAssets;
+        impl Assets for NoAssets {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        struct NoPtys;
+        impl PtySessions for NoPtys {
+            fn terminal(
+                &self,
+                _: u32,
+            ) -> Option<Arc<dyn crate::modules::web_remote::stream::Terminal>> {
+                None
+            }
+        }
+        struct NoEvents;
+        impl TabEvents for NoEvents {
+            fn open(&self, _: &str, _: &str) -> Option<u32> {
+                None
+            }
+            fn close(&self, _: u32) -> bool {
+                false
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let host = Arc::new(MockHost::new());
+        let relay = Arc::new(SessionManager::new(host.clone()));
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let documents = Arc::new(crate::modules::web_remote::access::DocumentRegistry::default());
+
+        let deps = Deps {
+            assets: Arc::new(NoAssets),
+            tabs: Arc::new(TabRegistry::new()),
+            hosts: HostPolicy::loopback(port),
+            viewers: Arc::new(AtomicUsize::new(0)),
+            devices: devices.clone(),
+            pairing: Arc::new(Pairing::default()),
+            sessions: Arc::new(NoPtys),
+            limits: Arc::new(StreamLimits::default()),
+            events: Arc::new(NoEvents),
+            https: false,
+            relay: Some(relay),
+            schemes: None,
+            ports: None,
+            audit: None,
+            rate_limit: None,
+            transfers: None,
+            access: Arc::new(AllowAllAccess),
+            documents: documents.clone(),
+            qa_pairing_code: None,
+            qa_space_ids: Default::default(),
+        };
+        tokio::spawn(accept_loop(listener, deps, stop_rx));
+
+        let (full, full_token) = devices.add_with_grant("full", Grant::ALL);
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let epoch = devices.authenticate(&full_token).map(|c| c.grant_epoch).unwrap_or(0);
+        assert!(documents.bind(&doc, &full.id, epoch));
+        let client = reqwest_free_post(port, &full_token);
+        let (status, body) = client(
+            "/api/app/session",
+            &[("x-terax-document", doc.as_str())],
+            b"{}",
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let session_id = session["id"].as_str().unwrap().to_string();
+
+        let payload = serde_json::json!({
+            "session": session_id,
+            "cmd": "settings_update",
+            "args": {"patch": {"cliAgents": {"stored": null}}}
+        });
+        let payload = serde_json::to_vec(&payload).unwrap();
+        let split = payload.len() / 2;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let head = format!(
+            "POST /api/app/invoke HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nX-Terax-Remote: 1\r\nCookie: terax_remote={full_token}\r\nContent-Length: {}\r\nConnection: close\r\nx-terax-document: {doc}\r\n\r\n",
+            payload.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&payload[..split]).await.unwrap();
+        stream.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        assert!(devices.update(&full.id, Grant { input: false, ..Grant::ALL }));
+        stream.write_all(&payload[split..]).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let resp_head = String::from_utf8_lossy(&raw[..end]);
+        let status: u16 = resp_head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let resp_body = &raw[end + 4..];
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(resp_body));
+        let error: serde_json::Value = serde_json::from_slice(resp_body).unwrap();
+        assert_eq!(
+            error["code"],
+            serde_json::json!("grant_changed"),
+            "{}",
+            String::from_utf8_lossy(resp_body)
+        );
+        assert!(
+            host.calls.lock().unwrap().is_empty(),
+            "host must not be called: {:?}",
+            host.calls.lock().unwrap()
+        );
     }
 
     type PostFuture = Pin<Box<dyn Future<Output = (u16, Vec<u8>)> + Send>>;
