@@ -268,7 +268,6 @@ describe("RemoteTerminal stream lifecycle", () => {
     modelMock.model.dispose.mockClear();
     const { view, terminal, streams, visit, show } = panes([21, 22]);
     await vi.waitFor(() => expect(streams(21)).toHaveLength(1));
-    expect(view.queryByText("Opening terminal…")).not.toBeNull();
     streams(21)[0]!.emit("open");
     const first = terminal(21);
     await visit(22);
@@ -292,6 +291,29 @@ describe("RemoteTerminal stream lifecycle", () => {
     expect(modelMock.model.dispose).not.toHaveBeenCalled();
     view.unmount();
     expect(openStreams()).toHaveLength(0);
+  });
+
+  it("names a slow opening only after half a second", async () => {
+    stubDom();
+    const { view, terminal, streams, show } = panes([21, 22]);
+    const label = (id: number) =>
+      terminal(id)!.querySelector('[role="status"]')!.textContent;
+    await vi.waitFor(() => expect(streams(21)).toHaveLength(1));
+    expect(label(21)).toBe("");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(label(21)).toBe("");
+    await vi.waitFor(() => expect(label(21)).toBe("Opening terminal…"));
+    streams(21)[0]!.emit("open");
+    await vi.waitFor(() => expect(label(21)).toBe(""));
+    // Trouble is told at once.
+    streams(21)[0]!.emit("error");
+    await vi.waitFor(() => expect(label(21)).toBe("Reconnecting…"));
+    show(22);
+    await vi.waitFor(() => expect(streams(22)).toHaveLength(1));
+    streams(22)[0]!.emit("open");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(label(22)).toBe("");
+    view.unmount();
   });
 
   it("a stream refused before hiding is opened anew on return", async () => {

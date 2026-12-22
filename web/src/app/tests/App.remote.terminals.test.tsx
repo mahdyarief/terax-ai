@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import { App } from "@/app/App";
+import { setRemoteContext } from "@/core/remoteWorkspace";
+import { useTopic } from "@/core/state";
+import { cleanup, render } from "@solidjs/testing-library";
+import { createEffect, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  isTauri: () => true,
+}));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/event")>()),
+  listen: vi.fn(async () => vi.fn()),
+}));
+vi.mock("@/features/theme/ThemeProvider", () => ({
+  useTheme: () => ({ themeId: "terax-default", customThemes: [] }),
+}));
+vi.mock("@tauri-apps/api/path", () => ({
+  homeDir: vi.fn(async () => "/home"),
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: vi.fn(),
+  useStateStreamToken: () => () => "session",
+}));
+vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
+  installThemeEditing: vi.fn(),
+}));
+vi.mock("@/app/windowLifecycle", () => ({
+  createWindowLifecycle: () => ({
+    close: {
+      pending: () => null,
+      request: vi.fn(),
+      cancel: vi.fn(),
+    },
+  }),
+}));
+vi.mock("@/core/commands", () => ({
+  commands: {
+    openSettingsWindow: vi.fn(async () => null),
+    controlFrontendReady: vi.fn(async () => {}),
+    workspaceCommand: vi.fn(async () => null),
+    scmGetTarget: vi.fn(async () => null),
+    scmPlanContext: vi.fn(async () => ({
+      live: true,
+      summaryPath: "/work",
+      graphPath: "/work",
+    })),
+    fsWarmIndex: vi.fn(async () => null),
+    paletteQuery: vi.fn(),
+    paletteRecordUse: vi.fn(async () => null),
+    scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
+    ptyShellName: vi.fn(async () => "sh"),
+    ptyListShells: vi.fn(async () => []),
+    explorerOpen: vi.fn(async () => "root-id"),
+  },
+  setRenderedWorkspaceStamp: vi.fn(),
+  renderedWorkspaceStamp: vi.fn(() => null),
+  useWorkspaceStamp: vi.fn(() => () => null),
+}));
+vi.mock("@/web/remoteApi", () => ({
+  scmOpenScoped: vi.fn(async () => null),
+  fsReadFileScoped: vi.fn(async () => null),
+  fsListDirsScoped: vi.fn(async () => null),
+  gitDiffScoped: vi.fn(async () => null),
+  sysResourceSnapshot: vi.fn(async () => null),
+}));
+
+type Pane = {
+  tabId: number;
+  visible: boolean;
+  spaceId: () => string | null;
+};
+const mounted = new Map<number, Pane>();
+let mounts: number[] = [];
+vi.mock("@/web/terminal/RemoteTerminal", () => ({
+  RemoteTerminalView: (props: Pane) => {
+    const id = untrack(() => props.tabId);
+    mounted.set(id, props);
+    mounts.push(id);
+    onCleanup(() => mounted.delete(id));
+    createEffect(() => props.visible, () => {});
+    return <i data-testid={`terminal-${id}`} />;
+  },
+}));
+
+const terminal = (id: number, cold = true) => ({
+  id,
+  kind: "terminal",
+  title: "shell",
+  cwd: "/work",
+  cold,
+  blocks: false,
+  tree: { kind: "leaf", id: id * 10, cwd: "/work" },
+  activeLeafId: id * 10,
+});
+type View = { activeTabId: number; tabMru: number[]; tabs: unknown[] };
+const view = (active: number, ids: number[]): View => ({
+  activeTabId: active,
+  tabMru: [active],
+  tabs: ids.map((id) => terminal(id)),
+});
+
+beforeEach(() => {
+  mounted.clear();
+  mounts = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  setRemoteContext({
+    session: { id: "s1", label: "remote-1" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
+});
+afterEach(() => {
+  cleanup();
+  setRemoteContext(null);
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** A host with the Spaces "a" and "b", whose topics the test sets. */
+async function open() {
+  const [active, setActive] = createSignal("a");
+  const [ids, setIds] = createSignal(["a", "b"]);
+  const [a, setA] = createSignal<View | undefined>(view(1, [1, 2]));
+  const [b, setB] = createSignal<View | undefined>(view(3, [3]));
+  vi.mocked(useTopic).mockImplementation(((name: string) => ({
+    get value() {
+      if (name === "workspace")
+        return {
+          activeId: active(),
+          spaces: ids().map((id) => ({
+            id, name: id, root: "/work", env: { kind: "local" },
+          })),
+        };
+      if (name === "space:a") return a();
+      if (name === "space:b") return b();
+      return undefined;
+    },
+  })) as never);
+  const page = render(() => <App />);
+  await vi.dynamicImportSettled();
+  await vi.waitFor(() => expect(mounted.get(1)?.visible).toBe(true));
+  return { page, setActive, setIds, setA, setB };
+}
+const visible = () => [...mounted.values()].filter((p) => p.visible).map((p) => p.tabId);
+
+it("a tab switch keeps terminals the host's own window never opened", async () => {
+  const { setA } = await open();
+  setA(view(2, [1, 2]));
+  flush();
+  setA(view(1, [1, 2]));
+  flush();
+  expect(visible()).toEqual([1]);
+  expect(mounts.filter((id) => id === 1 || id === 2).sort()).toEqual([1, 2]);
+});
+
+it("a Space switch keeps the terminals left and shows them before the Space answers", async () => {
+  const { page, setActive, setA } = await open();
+  const first = page.getByTestId("terminal-1");
+  setActive("b");
+  flush();
+  await vi.waitFor(() => expect(visible()).toEqual([3]));
+  expect(page.getByTestId("terminal-1")).toBe(first);
+  // Each pane still belongs to its own Space.
+  expect([mounted.get(1)!.spaceId(), mounted.get(3)!.spaceId()]).toEqual(["a", "b"]);
+
+  // Back: the host has not sent the tabs of "a" yet.
+  setA(undefined);
+  setActive("a");
+  await vi.waitFor(() => expect(visible()).toEqual([1]));
+  setA(view(1, [1, 2]));
+  flush();
+  expect(visible()).toEqual([1]);
+  expect(page.getByTestId("terminal-1")).toBe(first);
+  expect(mounts.filter((id) => id === 1)).toEqual([1]);
+});
+
+it("a closed tab and a lost Space end their kept terminals", async () => {
+  const { setActive, setIds, setA } = await open();
+  setA(view(1, [1]));
+  flush();
+  expect(mounted.has(2)).toBe(false);
+  setActive("b");
+  flush();
+  expect(mounted.has(1)).toBe(true);
+  setIds(["b"]);
+  flush();
+  expect(mounted.has(1)).toBe(false);
+  expect(visible()).toEqual([3]);
+});
+
+it("a terminal moved to another Space belongs to that one only", async () => {
+  const { setActive, setB } = await open();
+  setActive("b");
+  await vi.waitFor(() => expect(visible()).toEqual([3]));
+  setB(view(1, [3, 1]));
+  await vi.waitFor(() => expect(visible()).toEqual([1]));
+  expect(mounted.get(1)!.spaceId()).toBe("b");
+  setActive("a");
+  await vi.waitFor(() => expect(visible()).not.toContain(3));
+});

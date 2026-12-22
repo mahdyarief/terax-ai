@@ -64,6 +64,37 @@ import {
   ZOOM_KEY,
 } from "./view";
 
+/** A shorter wait shows nothing: a text that only flashes looks like a fault. */
+const SLOW_MS = 500;
+
+/** True once `waiting` has lasted `SLOW_MS`. */
+function createSlow(waiting: () => boolean) {
+  const [slow, setSlow] = createSignal(false);
+  createEffect(waiting, (value) => {
+    if (!value) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  });
+  return slow;
+}
+
+/** A missing terminal: said only when it stays missing. */
+function Missing(props: { text: string; onMount?: () => void }) {
+  const slow = createSlow(() => true);
+  return (
+    <p
+      ref={() => props.onMount?.()}
+      role="status"
+      class="p-4 text-sm text-muted-foreground"
+    >
+      {slow() && props.text}
+    </p>
+  );
+}
+
 type Status = "loading" | "live" | "reconnecting" | "closed" | "error";
 
 /** Whether the zoomed drawing is scrolled up from its newest lines. */
@@ -116,6 +147,7 @@ export function RemoteTerminal(props: {
   const [background, setBackground] = createSignal<string | undefined>();
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
   const [status, setStatus] = createSignal<Status>("loading");
+  const slowOpening = createSlow(() => status() === "loading" && !props.hidden);
   const [message, setMessage] = createSignal<string | null>(null);
   const [natural, setNatural] = createSignal({ width: 0, height: 0 });
   const [box, setBox] = createSignal({ width: 0, height: 0 });
@@ -430,7 +462,8 @@ export function RemoteTerminal(props: {
       renderer.render({
         model,
         damage: model.consumeDamage(),
-        cursorVisible: true,
+        // Before the first snapshot this only warms the renderer up.
+        cursorVisible: snapshotFeed !== undefined,
         textBlinkVisible: true,
         selection: null,
         searchMatchAt: () => 0,
@@ -488,11 +521,6 @@ export function RemoteTerminal(props: {
         }
         const initial = profile();
         if (!initial) return;
-        renderer = new WebGlCellRenderer();
-        renderer.configure(initial, schedule, failed);
-        renderer.attach(hostEl);
-        unsubDamage = model.subscribeDamage(schedule);
-        if (disposed) return;
         modelRef = model;
         if (props.leafId != null) setRemotePtyModel(props.leafId, model);
         const feed = new RemoteTerminalFeed(model);
@@ -631,9 +659,18 @@ export function RemoteTerminal(props: {
         unsubscribeContext = subscribeRemoteContext(() => {
           if (!disposed) dispose();
         });
+        // Asked for first: the renderer is built while the host answers.
         if (!paused()) connect();
+        renderer = new WebGlCellRenderer();
+        renderer.configure(initial, schedule, failed);
+        renderer.attach(hostEl);
+        unsubDamage = model.subscribeDamage(schedule);
+        schedule();
       } catch (error) {
         if (disposed) return;
+        // `connect` assigned it, which the type checker does not see.
+        (source as EventSource | null)?.close();
+        source = null;
         ended = true;
         setStatus("error");
         setMessage(error instanceof Error ? error.message : String(error));
@@ -870,8 +907,13 @@ export function RemoteTerminal(props: {
         </Show>
       </div>
 
-      <Show when={status() !== "live"}>
-        <div class="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2">
+      <div
+        role="status"
+        class="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2"
+      >
+        <Show
+          when={status() === "loading" ? slowOpening() : status() !== "live"}
+        >
           <span class="rounded-full bg-black/70 px-2 py-1 text-xs text-white">
             {status() === "loading"
               ? "Opening terminal…"
@@ -881,8 +923,8 @@ export function RemoteTerminal(props: {
                   ? "This terminal has exited."
                   : (message() ?? "The terminal could not be shown.")}
           </span>
-        </div>
-      </Show>
+        </Show>
+      </div>
 
       <Show when={props.typingBar ?? props.typing}>
         <TypingBar
@@ -1047,24 +1089,20 @@ export function RemoteTerminalView(props: {
       when={liveTab()}
       fallback={
         props.visible && (
-          <p class="p-4 text-sm text-muted-foreground">
-            No live terminal is available for this tab.
-          </p>
+          <Missing text="No live terminal is available for this tab." />
         )
       }
     >
       <Show
         when={ptyId() !== null}
         fallback={
-          <p
-            ref={() => {
+          <Missing
+            text="This terminal is pending or disconnected."
+            onMount={() => {
               const id = liveTab()?.id;
               if (id !== undefined) props.onPending?.(id);
             }}
-            class="p-4 text-sm text-muted-foreground"
-          >
-            This terminal is pending or disconnected.
-          </p>
+          />
         }
       >
         <Show when={ptyId()} keyed>

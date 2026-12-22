@@ -923,11 +923,57 @@ export function App(props: {
         ),
       ),
   );
+  // /app/ keeps the terminals of a Space it leaves mounted, so a return shows
+  // them at once; RemoteTerminalView limits how many stay drawn.
+  type OwnedTerminal = {
+    spaceId: string;
+    tab: Tab_Serialize;
+    shown: boolean;
+  };
+  // `space()` follows `meta()` one effect later; this changes together with it.
+  const [viewedSpace, setViewedSpace] = createSignal<string>();
+  createEffect(
+    () => meta()?.id,
+    (id) => {
+      setViewedSpace(id);
+    },
+  );
+  const remoteTerminals = createMemo<OwnedTerminal[]>((previous = []) => {
+    if (!remote) return [];
+    const id = viewedSpace();
+    const view = space();
+    const known = new Set(workspace()?.spaces.map((s) => s.id));
+    // A tab can also have moved here from a Space left earlier.
+    const here = new Set(view?.tabs.map((tab) => tab.id));
+    const kept = previous.filter(
+      (entry) =>
+        known.has(entry.spaceId) &&
+        !here.has(entry.tab.id) &&
+        !(view && entry.spaceId === id),
+    );
+    if (!view || !id) return kept;
+    return [
+      ...kept,
+      ...view.tabs
+        .filter((tab) => tab.kind === "terminal")
+        .map((tab) => ({ spaceId: id, tab, shown: tab.id === view.activeTabId })),
+    ];
+  });
+  // Until a Space entered again has sent its tabs, its last terminal shows.
+  const shownTabId = createMemo(
+    () =>
+      space()?.activeTabId ??
+      remoteTerminals().find((t) => t.shown && t.spaceId === viewedSpace())?.tab
+        .id,
+  );
   const panels = createMemo(() => {
     const tabs = space()?.tabs ?? [];
     const currentIds = new Set(tabs.map((tab) => tab.id));
     return [
       ...tabs,
+      ...remoteTerminals()
+        .filter(({ tab }) => !currentIds.has(tab.id))
+        .map(({ tab }) => tab),
       ...(workspace()?.openEditors ?? [])
         .filter(({ tab }) => !currentIds.has(tab.id))
         .map(({ tab }) => tab),
@@ -1301,7 +1347,9 @@ export function App(props: {
       leafId={pane.leaf.id}
       focused={pane.focused && pane.tab.id === active()?.id}
       visible={pane.visible}
-      spaceId={() => meta()?.id ?? null}
+      spaceId={() =>
+        remoteTerminals().find((t) => t.tab.id === pane.tab.id)?.spaceId ?? null
+      }
       scopedTabs={scopedTabs}
       context={remoteContext}
       grant={remoteGrant}
@@ -1573,20 +1621,22 @@ export function App(props: {
               <Show
                 when={
                   !tab().cold ||
-                  tab().id === space()?.activeTabId ||
+                  // The host's own window decides `cold`, not what this page showed.
+                  (remote && tab().kind === "terminal") ||
+                  tab().id === shownTabId() ||
                   tab().id === secondaryTabId()
                 }
               >
                 <div
-                  data-active-panel={String(tab().id === space()?.activeTabId)}
+                  data-active-panel={String(tab().id === shownTabId())}
                   hidden={
-                    tab().id !== space()?.activeTabId &&
+                    tab().id !== shownTabId() &&
                     tab().id !== secondaryTabId()
                   }
                   style={slotStyle(
                     slotOf(
                       tab().id,
-                      space()?.activeTabId ?? 0,
+                      shownTabId() ?? 0,
                       secondaryTabId(),
                     ),
                     secondaryTabId() != null,
@@ -1599,7 +1649,7 @@ export function App(props: {
                   <PaneTree
                     tab={tab()}
                     visible={
-                      tab().id === space()?.activeTabId ||
+                      tab().id === shownTabId() ||
                       tab().id === secondaryTabId()
                     }
                     registry={registry}
