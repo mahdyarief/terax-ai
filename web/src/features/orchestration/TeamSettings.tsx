@@ -178,6 +178,7 @@ export default function TeamSettings(props: Props) {
   }
 
   function removeSkill(i: number) {
+    setEditing(-1);
     const id = draft().skills[i].id;
     setDraft({
       ...draft(),
@@ -332,7 +333,6 @@ export default function TeamSettings(props: Props) {
                       value={skill().id}
                       readonly={busy()}
                       onFocus={() => setEditing(i)}
-                      onBlur={() => setEditing(-1)}
                       onInput={(e) => updateSkillId(i, e.currentTarget.value)}
                     />
                   </label>
@@ -354,7 +354,6 @@ export default function TeamSettings(props: Props) {
                     value={skill().text}
                     readonly={busy()}
                     onFocus={() => setEditing(i)}
-                    onBlur={() => setEditing(-1)}
                     onInput={(e) => {
                       const text = e.currentTarget.value;
                       setDraft({

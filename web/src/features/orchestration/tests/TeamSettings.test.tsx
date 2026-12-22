@@ -376,6 +376,35 @@ it("keeps an edited skill row visible even when it stops matching the filter", (
   expect(view.queryByRole("textbox", { name: "Skill 1 text" })).toBeNull();
 });
 
+it("keeps a filtered skill row mounted when its id field blurs", () => {
+  const { view } = setup({
+    skills: [{ id: "style", text: "Use tabs" }],
+  });
+  const filter = view.getByRole("textbox", {
+    name: "Filter skills",
+  }) as HTMLInputElement;
+  fireEvent.input(filter, { target: { value: "style" } });
+  flush();
+  const id = view.getByRole("textbox", {
+    name: "Skill 1 id",
+  }) as HTMLInputElement;
+  fireEvent.focus(id);
+  fireEvent.input(id, { target: { value: "other" } });
+  flush();
+  fireEvent.blur(id);
+  flush();
+  const text = view.getByRole("textbox", {
+    name: "Skill 1 text",
+  }) as HTMLTextAreaElement;
+  fireEvent.focus(text);
+  fireEvent.input(text, { target: { value: "Use spaces" } });
+  flush();
+  expect(
+    (view.getByRole("textbox", { name: "Skill 1 text" }) as
+      HTMLTextAreaElement).value,
+  ).toBe("Use spaces");
+});
+
 it("clears an active filter when adding a skill or a discovered skill", async () => {
   const discover = vi.fn().mockResolvedValue([
     {
