@@ -229,6 +229,45 @@ it("keeps focus the user moved while the dialog's first focus is pending", async
   }
 });
 
+it("focuses the first field when an outside input holds focus", async () => {
+  const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({ matches: true })),
+  );
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  try {
+    await quietSolid(async () => {
+      const view = render(() => (
+        <>
+          <input aria-label="Outside" />
+          <TeraxDialog title="Edit agent" onDismiss={() => {}}>
+            <input autofocus aria-label="Name" />
+          </TeraxDialog>
+        </>
+      ));
+      try {
+        const outside = screen.getByLabelText("Outside") as HTMLInputElement;
+        const name = await screen.findByLabelText("Name");
+        outside.focus();
+        expect(document.activeElement).toBe(outside);
+        for (let n = 0; n < 8 && frames.length; n++) frames.shift()?.(n);
+        expect(document.activeElement).toBe(name);
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    scrollTo.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("tears down a dialog immediately when reduced motion is enabled", async () => {
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.stubGlobal(

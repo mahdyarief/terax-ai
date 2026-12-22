@@ -134,14 +134,8 @@ export function DialogSurface(
             props.class,
           )}
           onOpenAutoFocus={(event) => {
-            const owner = content?.ownerDocument ?? document;
-            const active = owner.activeElement;
-            const free =
-              !active ||
-              active === owner.body ||
-              active === content ||
-              active === props.restoreFocus;
-            if (!free) {
+            const active = content?.ownerDocument.activeElement;
+            if (active && active !== content && content?.contains(active)) {
               event.preventDefault();
               return;
             }
