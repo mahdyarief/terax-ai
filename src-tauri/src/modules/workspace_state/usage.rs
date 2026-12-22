@@ -216,7 +216,7 @@ fn ending_leaf(node: &PaneNode, pty_id: u32) -> Option<EndingLeaf> {
         } if *pty == pty_id => {
             let provider = session.agent.trim().to_ascii_lowercase();
             let session_id = session.session_id.trim().to_string();
-            (provider != "" && session_id != "").then(|| {
+            (!provider.is_empty() && !session_id.is_empty()).then(|| {
                 (
                     provider,
                     session_id,
@@ -773,7 +773,7 @@ mod tests {
         bind_leaf(&mut model, &space, 11, "claude", "sess-a", "pane-a");
         let workers = Workers::default();
         let before = collect_bindings(&model, &space, &workers);
-        let tab_id = model.spaces()[0].tabs[0].id.clone();
+        let tab_id = model.spaces()[0].tabs[0].id;
         model
             .apply(
                 WorkspaceCommand::RenameTab {

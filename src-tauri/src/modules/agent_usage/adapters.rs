@@ -1018,7 +1018,7 @@ mod tests {
         let outside_project = outside_projects.join(&encoded);
         fs::create_dir_all(&outside_project).unwrap();
         fs::write(outside_project.join(format!("{SESSION}.jsonl")), b"{}\n").unwrap();
-        symlink(&outside, &home.join(".claude")).unwrap();
+        symlink(&outside, home.join(".claude")).unwrap();
         assert_eq!(discover("claude", &home, &root, SESSION), None);
 
         let home2 = temp_home("parentclaude2");
@@ -1044,7 +1044,7 @@ mod tests {
             b"{}\n",
         )
         .unwrap();
-        symlink(&outside_codex, &home3.join(".codex")).unwrap();
+        symlink(&outside_codex, home3.join(".codex")).unwrap();
         assert_eq!(discover("codex", &home3, &root3, SESSION), None);
 
         let home4 = temp_home("parentcodex2");

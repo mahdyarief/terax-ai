@@ -65,8 +65,9 @@ const MAX_QUOTA_WORKSPACES: usize = 16;
 const CODEX_META_BYTES: usize = 64 * 1024;
 
 static PATH_LOCKS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-static QUOTA_CACHE: OnceLock<Mutex<BTreeMap<PathBuf, BTreeMap<String, Vec<Quota>>>>> =
-    OnceLock::new();
+/// Last quotas per provider, keyed by ledger path.
+type QuotaCache = BTreeMap<PathBuf, BTreeMap<String, Vec<Quota>>>;
+static QUOTA_CACHE: OnceLock<Mutex<QuotaCache>> = OnceLock::new();
 
 fn path_lock(path: &Path) -> Arc<Mutex<()>> {
     let locks = PATH_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -310,7 +311,7 @@ fn scan_bindings(
             continue;
         }
         let hashed = opaque(session);
-        let cursor_key = format!("{provider}:{hashed}");
+        let cursor_key = ledger::cursor_key(&provider, session);
         if !seen.insert(cursor_key.clone()) {
             continue;
         }
@@ -445,7 +446,7 @@ fn scan_file(
     read
 }
 
-fn quota_cache() -> &'static Mutex<BTreeMap<PathBuf, BTreeMap<String, Vec<Quota>>>> {
+fn quota_cache() -> &'static Mutex<QuotaCache> {
     QUOTA_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 

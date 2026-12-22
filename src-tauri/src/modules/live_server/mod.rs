@@ -632,8 +632,10 @@ mod tests {
     fn a_server_takes_the_first_free_port_from_the_base_port() {
         tauri::async_runtime::block_on(async {
             let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
-            // Any free port as the base, then hold it: the next one is used.
-            let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            // Below the range systems give out for port 0, so no other test can
+            // take the base while it is free. Hold it: the next one is used.
+            let start = 20_000 + (std::process::id() % 10_000) as u16;
+            let held = bind_from(address, start).await.unwrap();
             let base = held.local_addr().unwrap().port();
             let free = bind_from(address, base).await.unwrap();
             let port = free.local_addr().unwrap().port();

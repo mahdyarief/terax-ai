@@ -128,7 +128,7 @@ impl Ledger {
         });
 
         if self.encoded_len() > MAX_BYTES {
-            self.rows.sort_by(|a, b| a.at.cmp(&b.at));
+            self.rows.sort_by_key(|row| row.at);
             while self.encoded_len() > MAX_BYTES && !self.rows.is_empty() {
                 let remove = (self.rows.len() / 8).max(1);
                 for row in self.rows.drain(..remove) {
@@ -248,13 +248,14 @@ impl Ledger {
         self.seen.clear();
     }
 
+    #[cfg(test)]
     pub(super) fn ingest(
         &mut self,
         provider: &str,
         session: &str,
         worker: Option<&str>,
         sample: Sample,
-    ) -> () {
+    ) {
         self.ingest_bound(provider, session, worker, None, None, sample);
     }
 
@@ -268,7 +269,7 @@ impl Ledger {
         host: Option<&str>,
         pane: Option<&str>,
         sample: Sample,
-    ) -> () {
+    ) {
         if let Some(before) = self.pruned_before {
             if sample.at <= before {
                 return;
@@ -377,6 +378,13 @@ mod tests {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
+    fn enabled(since: u64) -> Ledger {
+        Ledger {
+            enabled_since: Some(since),
+            ..Ledger::default()
+        }
+    }
+
     fn temp_path(name: &str) -> PathBuf {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -413,8 +421,7 @@ mod tests {
     #[test]
     fn save_and_load_roundtrip_uses_camel_case() {
         let path = temp_path("roundtrip");
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(10);
+        let mut ledger = enabled(10);
         ledger.cursors.insert("src".into(), 42);
         ledger.open_window("claude", "sess", 10);
         let mut s = sample("k1", 20, 7, false);
@@ -436,8 +443,7 @@ mod tests {
 
     #[test]
     fn cumulative_counts_only_deltas_and_handles_reset() {
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(100);
+        let mut ledger = enabled(100);
         ledger.open_window("claude", "sess", 0);
         for (at, input) in [(1000, 100), (1100, 140), (1200, 140), (1300, 170)] {
             ledger.ingest(
@@ -462,8 +468,7 @@ mod tests {
 
     #[test]
     fn cumulative_cost_tracks_delta() {
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(100);
+        let mut ledger = enabled(100);
         ledger.open_window("claude", "sess", 0);
         let mut first = sample("c1", 1000, 100, true);
         first.cost_micros = Some(1000);
@@ -484,8 +489,7 @@ mod tests {
 
     #[test]
     fn preactivation_ignored_but_updates_baseline() {
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(1000);
+        let mut ledger = enabled(1000);
         ledger.open_window("claude", "sess", 1000);
         ledger.ingest("claude", "sess", None, sample("old-cum", 900, 100, true));
         ledger.ingest("claude", "sess", None, sample("old-non", 900, 50, false));
@@ -501,8 +505,7 @@ mod tests {
 
     #[test]
     fn dedup_same_key_once() {
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(0);
+        let mut ledger = enabled(0);
         ledger.open_window("claude", "sess", 0);
         ledger.ingest("claude", "sess", None, sample("dup", 100, 9, false));
         ledger.ingest("claude", "sess", None, sample("dup", 100, 9, false));
@@ -514,8 +517,7 @@ mod tests {
     fn retention_prunes_and_blocks_reimport() {
         let path = temp_path("retention");
         let now = 100 * DAY;
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(0);
+        let mut ledger = enabled(0);
         ledger.open_window("claude", "sess", 0);
         ledger.ingest(
             "claude",
@@ -551,8 +553,7 @@ mod tests {
     #[test]
     fn size_cap_drops_oldest_rows() {
         let path = temp_path("size");
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(0);
+        let mut ledger = enabled(0);
         ledger.open_window("claude", "sess", 0);
         let big_model = "m".repeat(900);
         let count = MAX_BYTES / 800 + 500;
@@ -577,8 +578,7 @@ mod tests {
     #[test]
     fn close_window_keeps_progress_and_stops_attributing() {
         // Workspace A owns "sess": baseline 100, then 140 before the close.
-        let mut a = Ledger::default();
-        a.enabled_since = Some(0);
+        let mut a = enabled(0);
         a.cursors.insert(cursor_key("claude", "sess"), 1);
         a.open_window("claude", "sess", 0);
         a.ingest("claude", "sess", None, sample("a1", 1000, 100, true));
@@ -629,8 +629,7 @@ mod tests {
 
     #[test]
     fn reset_progress_drops_baselines_and_cursors() {
-        let mut ledger = Ledger::default();
-        ledger.enabled_since = Some(0);
+        let mut ledger = enabled(0);
         ledger.cursors.insert("src".into(), 5);
         ledger.open_window("claude", "sess", 0);
         ledger.ingest("claude", "sess", None, sample("k1", 100, 90, true));
