@@ -1,7 +1,12 @@
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
 import { displayAgent } from "@/features/agents";
+import {
+  foldActivity,
+  groupByTab,
+  type ActivityState,
+} from "@/features/agents/monitor/activity";
 import { panes, type RemoteTab } from "@/web/tabs";
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 type Row = {
   tabId: number;
@@ -108,6 +113,29 @@ export default function WorkspaceAgents(props: {
       props.remoteTabs,
     ),
   );
+  const [activity, setActivity] = createSignal<ActivityState>();
+  createEffect(
+    () => ({
+      spaceId: props.spaceId,
+      rows: rows(),
+      liveTabs: new Set(
+        props.tabs
+          .filter((t) => t.kind === "terminal" && !t.private)
+          .map((t) => t.id),
+      ),
+    }),
+    (snapshot) => {
+      setActivity((prev) =>
+        foldActivity(
+          prev,
+          snapshot.spaceId,
+          snapshot.rows,
+          snapshot.liveTabs,
+        ),
+      );
+    },
+  );
+  const groups = createMemo(() => groupByTab(rows(), activity()));
   return (
     <section
       aria-label="Workspace agents"
@@ -117,36 +145,45 @@ export default function WorkspaceAgents(props: {
         Agents <span class="truncate text-koma-dim">{props.name}</span>
       </h2>
       <For
-        each={rows()}
+        each={groups()}
         fallback={
           <p class="p-3 text-koma-dim">No agents detected in this space.</p>
         }
       >
-        {(row) => (
-          <button
-            type="button"
-            class="flex w-full flex-col gap-1 border-b border-koma-border p-2 text-left hover:bg-koma-hover"
-            onClick={() => props.open(row.tabId, row.leafId)}
-          >
-            <span class="truncate w-full">{row.name}</span>
-            <span class="flex w-full items-center gap-2 text-[11px]">
-              <span class="flex-1 truncate text-koma-dim">{row.title}</span>
-              <Show when={row.updatedAt != null}>
-                <span class="text-koma-dim">
-                  {formatElapsed(row.updatedAt!)}
-                </span>
-              </Show>
-              <span
-                class={
-                  /attention|needs-|error/.test(row.status)
-                    ? "text-amber-600 dark:text-amber-400"
-                    : "text-koma-accent"
-                }
-              >
-                {row.status.replaceAll("-", " ")}
-              </span>
-            </span>
-          </button>
+        {(group) => (
+          <div>
+            <h3 class="truncate border-b border-koma-border bg-koma-hover px-2 py-1 text-[11px] text-koma-dim">
+              {group.title}
+            </h3>
+            <For each={group.leaves}>
+              {({ row, activity }) => (
+                <button
+                  type="button"
+                  class="flex w-full flex-col gap-1 border-b border-koma-border p-2 pl-4 text-left hover:bg-koma-hover"
+                  onClick={() => props.open(row.tabId, row.leafId)}
+                >
+                  <span class="w-full truncate">{row.name}</span>
+                  <span class="flex w-full items-center gap-2 text-[11px]">
+                    <Show when={row.updatedAt != null}>
+                      <span class="text-koma-dim">
+                        {formatElapsed(row.updatedAt!)}
+                      </span>
+                    </Show>
+                    <span
+                      class={
+                        /attention|needs-|error/.test(row.status)
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-koma-accent"
+                      }
+                      title={activity?.history.join(" → ")}
+                    >
+                      {row.status.replaceAll("-", " ")}
+                    </span>
+                  </span>
+                </button>
+              )}
+            </For>
+          </div>
         )}
       </For>
     </section>
