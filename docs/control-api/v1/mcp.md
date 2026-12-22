@@ -103,6 +103,11 @@ on every call.
 | `skill_read` | Coordinator, Worker | `id` | Reads one skill from the same allowed set. |
 | `role_list` | Coordinator | none | Lists configured roles (`id`, `provider`). |
 
+`open_file`, `show_preview`, `get_diagnostics` and the other interface tools act
+on the screen that holds the terminal's Space, a desktop window or an `/app`
+page, and `get_diagnostics` reads only that screen's editor. When the page is
+gone they fail; see [Identity](contract.md#identity).
+
 String bounds enforced both by MCP schema/CLI validation and the host:
 `name` ≤ 64, `role`/`id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
 (256 for `notify`), `artifact` ≤ 1024 and `path` ≤ 4096 bytes, and all must be

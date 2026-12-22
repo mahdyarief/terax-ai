@@ -36,6 +36,13 @@ fields are unknown and refused. There is no fallback to the active window. For
 again before it acts in the interface, and answers `stale_context` when one
 changed.
 
+Interface operations run on the one screen that holds the terminal's Space: a
+desktop window or an `/app` page. If that page is disconnected the answer is
+`frontend_unavailable`; if its document, device grant or Space changed during
+the request it is `stale_context`, also when the action had already run. The
+request never moves to another screen or device. A Space that Terax gave back
+to the desktop belongs to the desktop from the next request on.
+
 Private terminals, remote Spaces and Spaces without a root get no operations.
 
 ## Operations
@@ -85,7 +92,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `unsupported` | The operation does not exist, is not offered to this caller, or cannot show this file type. |
 | `invalid_params` | A field is missing, unknown, too long or of the wrong type. |
 | `permission_denied` | Refused by the person, the Space or the current state. Also every internal failure whose text could describe the host. |
-| `stale_context` | The Space, tab, revision or worker changed. Read the state again. |
+| `stale_context` | The Space, tab, page, device grant, revision or worker changed. Read the state again. |
 | `path_not_accessible` | The path is not a file inside the Space root. |
 | `not_a_repository`, `repo_unavailable`, `status_unavailable`, `no_changes` | `show_diff` has no repository, cannot read it, or the file has no such change. |
 | `open_failed` | The tab could not be opened. |
@@ -93,7 +100,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent id is not configured, or the two disagree. |
 | `model_not_allowed`, `model_unsupported`, `unsupported_command` | The team list, the agent or its command does not allow this launch. |
 | `queue_full`, `request_conflict` | 16 requests are waiting; the `requestId` was used for other content. |
-| `frontend_not_ready`, `frontend_unavailable`, `frontend_error` | The interface is still loading, gone, or failed. |
+| `frontend_not_ready`, `frontend_unavailable`, `frontend_error` | The interface is still loading, gone (also a closed `/app` page), or failed. |
 | `frontend_timeout`, `timeout`, `unknown` | No answer in time. The action may have happened. |
 | `server_busy`, `busy`, `server_unavailable` | Too many requests, or the app is starting. |
 | `duplicate_id`, `invalid_request`, `invalid_json`, `unsupported_protocol`, `message_too_large` | The request line itself is wrong. |
