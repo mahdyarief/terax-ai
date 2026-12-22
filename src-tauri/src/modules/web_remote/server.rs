@@ -1226,25 +1226,34 @@ async fn pair(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
     if name.is_empty() {
         return secure(text(StatusCode::BAD_REQUEST, "Give this device a name."));
     }
-    if let Err(error) = deps.pairing.consume(&pairing.code) {
-        return secure(text(StatusCode::FORBIDDEN, error.message()));
-    }
+    let code_full = match deps.pairing.consume(&pairing.code) {
+        Ok(full) => full,
+        Err(error) => return secure(text(StatusCode::FORBIDDEN, error.message())),
+    };
     // Production pairings start watch-only; a desktop admin widens grants.
     // The single disclosed exception is the env-gated QA fixture above
-    // (loopback bind + loopback peer + exact seeded code). Pairing
-    // issuance/grant admin stays native-only and is never promoted here
-    // by request data.
+    // (loopback bind + loopback peer + exact seeded code). A headless host's
+    // first-device code gets Grant::ALL and every existing Space while, under
+    // the same lock as adding the device, no stored device already has it.
+    // Pairing issuance/grant admin stays native-only and is never promoted
+    // here by request data.
     let grant_all = qa_grant_all(deps, peer_loopback, &pairing.code);
-    let grant = if grant_all { Grant::ALL } else { Grant::default() };
-    // Only the env-gated QA fixture device is born with admitted spaces;
-    // production pairings start admitted nowhere until the desktop owner
-    // explicitly assigns spaces (fail-closed).
-    let spaces = if grant_all {
-        deps.qa_space_ids.clone()
+    let (info, token) = if grant_all {
+        deps.devices.add_with_grant_and_spaces(
+            name,
+            Grant::ALL,
+            deps.qa_space_ids.clone(),
+        )
+    } else if code_full {
+        let all_spaces = deps.access.all_space_ids();
+        deps.devices.add_first_full(name, true, all_spaces)
     } else {
-        std::collections::BTreeSet::new()
+        deps.devices.add_with_grant_and_spaces(
+            name,
+            Grant::default(),
+            std::collections::BTreeSet::new(),
+        )
     };
-    let (info, token) = deps.devices.add_with_grant_and_spaces(name, grant, spaces);
     let _ = &info;
     let mut response = secure(json(StatusCode::OK, &info));
     let cookie = cookie_header(&token, deps.https);
@@ -1518,11 +1527,15 @@ pub(super) mod tests {
     #[derive(Default)]
     struct OpenTestAccess {
         closed: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+        spaces: std::collections::BTreeSet<String>,
     }
 
     impl crate::modules::web_remote::access::AccessProvider for OpenTestAccess {
         fn current(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> bool {
             true
+        }
+        fn all_space_ids(&self) -> std::collections::BTreeSet<String> {
+            self.spaces.clone()
         }
         fn snapshot(
             &self,
@@ -2151,6 +2164,93 @@ pub(super) mod tests {
         let expected: std::collections::BTreeSet<String> =
             ["qa-fixture-space".into(), "other".into()].into_iter().collect();
         assert_eq!(caller.space_ids, expected);
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn the_first_full_pairing_code_grants_all_spaces_once_and_later_codes_are_watch_only() {
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = format!("localhost:{port}");
+        let (stop, stopped) = watch::channel(false);
+        let mut deps = deps(port);
+        let all_spaces: std::collections::BTreeSet<String> =
+            ["s1".to_string(), "s2".to_string()].into_iter().collect();
+        deps.access = Arc::new(OpenTestAccess {
+            spaces: all_spaces.clone(),
+            ..Default::default()
+        });
+        tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));
+
+        // A desktop code stays watch-only even when no device has full access.
+        let desktop = deps.pairing.start();
+        let response = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{desktop}\",\"deviceName\":\"desktop-paired\"}}"),
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            response.contains("\"grant\":{\"input\":false,\"tabs\":false,\"app\":false}"),
+            "{response}"
+        );
+        let cookie = set_cookie(&response).expect("a device cookie");
+        let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        assert!(deps.devices.authenticate(token).unwrap().space_ids.is_empty());
+
+        // The full code gives Grant::ALL and all Spaces once.
+        let full_code = deps.pairing.start_full();
+        let response = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{full_code}\",\"deviceName\":\"first\"}}"),
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            response.contains("\"grant\":{\"input\":true,\"tabs\":true,\"app\":true}"),
+            "{response}"
+        );
+        let cookie = set_cookie(&response).expect("a device cookie");
+        let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        let first = deps.devices.authenticate(token).expect("paired first device");
+        assert_eq!(
+            first.grant,
+            crate::modules::web_remote::devices::Grant::ALL
+        );
+        assert_eq!(first.space_ids, all_spaces);
+
+        let again = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{full_code}\",\"deviceName\":\"second\"}}"),
+        );
+        assert!(again.starts_with("HTTP/1.1 403"), "{again}");
+
+        // A store that already has a full device gives watch-only for any code.
+        let later = deps.pairing.start_full();
+        let response = post(
+            port,
+            &host,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{later}\",\"deviceName\":\"later\"}}"),
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            response.contains("\"grant\":{\"input\":false,\"tabs\":false,\"app\":false}"),
+            "{response}"
+        );
+        let cookie = set_cookie(&response).expect("a device cookie");
+        let token = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        let later_device = deps.devices.authenticate(token).expect("paired later device");
+        assert!(later_device.space_ids.is_empty());
         let _ = stop.send(true);
     }
 

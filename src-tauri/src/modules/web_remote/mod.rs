@@ -422,6 +422,16 @@ pub async fn start_listener(
     let info = running.info();
     tauri::async_runtime::spawn(server::accept_loop(bound.listener, deps, stopped));
     *state.running.lock().unwrap() = Some(running);
+    if is_headless() && !state.devices().has_full_access() {
+        if let Some(url) = info.urls.first() {
+            let code = state.pairing.start_full();
+            // Lost the only full-access device? Its owner removes it from
+            // remote-devices.json while Terax is stopped, then restarts.
+            println!(
+                "Pair the first device: {url}#pair={code} (full access, once, 10 minutes)"
+            );
+        }
+    }
     log::info!("remote access listening on port {}", info.port.unwrap_or(0));
     emit_status(app, &info);
     Ok(info)

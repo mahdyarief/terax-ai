@@ -2631,6 +2631,13 @@ impl AccessProvider for SolidAccess {
         ssh_space_roots_for_scope(&self.workspace_service(), scope)
     }
 
+    fn all_space_ids(&self) -> BTreeSet<String> {
+        self.workspace_service()
+            .remote_inventory()
+            .map(|spaces| spaces.into_iter().map(|space| space.id).collect())
+            .unwrap_or_default()
+    }
+
     fn open_shell_tab(
         &self,
         scope: &AccessScope,

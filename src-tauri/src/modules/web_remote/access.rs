@@ -172,6 +172,12 @@ pub trait AccessProvider: Send + Sync {
     fn granted_ssh_space_roots(&self, _scope: &AccessScope) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// Every existing Space the host has, for a headless host's first full
+    /// pairing. Empty until implemented (fail-closed).
+    fn all_space_ids(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
 }
 
 /// Fail-closed provider used until I attaches the real one.

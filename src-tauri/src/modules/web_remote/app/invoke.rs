@@ -12,7 +12,7 @@ use super::sessions::{
     InvokeRequestBody, InvokeResult, SessionError, MAX_APP_TABS_HTTP, MAX_APP_TABS_HTTPS,
     MAX_RELAY_SESSIONS,
 };
-use crate::modules::web_remote::devices::{Caller, Grant};
+use crate::modules::web_remote::devices::{Caller, Grant, OrchestrationGrant};
 
 /// Positive allowlist: only the scoped contract table and the commands
 /// listed here reach the app; each still passes `policy::allowed` (app
@@ -545,6 +545,137 @@ pub(crate) fn check_invoke_permission(
     Ok(())
 }
 
+/// Device management commands answered directly from the caller and the
+/// device store, never relayed (a relayed command does not know its caller).
+/// `None` means the command is not one of them.
+fn handle_device_management(
+    deps: &Deps,
+    caller: &Caller,
+    cmd: &str,
+    body: &InvokeRequestBody,
+) -> Option<Response<Body>> {
+    if !matches!(
+        cmd,
+        "remote_devices_inventory"
+            | "remote_device_update"
+            | "remote_device_revoke"
+            | "remote_device_set_spaces"
+            | "remote_device_set_orchestration"
+    ) {
+        return None;
+    }
+    let InvokeRequestBody::Json(args) = body else {
+        return Some(secure(text(StatusCode::FORBIDDEN, "403 forbidden")));
+    };
+    let bad_request = || secure(text(StatusCode::BAD_REQUEST, "Invalid invoke payload."));
+    let result: Result<serde_json::Value, String> = match cmd {
+        "remote_devices_inventory" => deps
+            .devices
+            .browser_inventory(&caller.id, caller.grant_epoch)
+            .and_then(|rows| serde_json::to_value(rows).map_err(|error| error.to_string())),
+        "remote_device_update" => {
+            #[derive(Deserialize)]
+            struct UpdateArgs {
+                id: String,
+                grant: Grant,
+            }
+            let Ok(args) = serde_json::from_value::<UpdateArgs>(args.clone()) else {
+                return Some(bad_request());
+            };
+            match deps.devices.browser_update_checked(
+                &caller.id,
+                caller.grant_epoch,
+                &args.id,
+                args.grant,
+            ) {
+                Ok(true) => {
+                    if !args.grant.app {
+                        if let Some(relay) = &deps.relay {
+                            relay.close_for_device(&args.id);
+                        }
+                    }
+                    Ok(serde_json::Value::Null)
+                }
+                Ok(false) => Err("No such device.".into()),
+                Err(error) => Err(error),
+            }
+        }
+        "remote_device_revoke" => {
+            #[derive(Deserialize)]
+            struct RevokeArgs {
+                id: String,
+            }
+            let Ok(args) = serde_json::from_value::<RevokeArgs>(args.clone()) else {
+                return Some(bad_request());
+            };
+            match deps
+                .devices
+                .browser_revoke_checked(&caller.id, caller.grant_epoch, &args.id)
+            {
+                Ok(true) => {
+                    if let Some(relay) = &deps.relay {
+                        relay.close_for_device(&args.id);
+                    }
+                    Ok(serde_json::Value::Null)
+                }
+                Ok(false) => Err("No such device.".into()),
+                Err(error) => Err(error),
+            }
+        }
+        "remote_device_set_spaces" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct SpacesArgs {
+                id: String,
+                expected_epoch: u64,
+                space_ids: Vec<String>,
+            }
+            let Ok(args) = serde_json::from_value::<SpacesArgs>(args.clone()) else {
+                return Some(bad_request());
+            };
+            deps.devices
+                .browser_set_spaces(
+                    &caller.id,
+                    caller.grant_epoch,
+                    &args.id,
+                    args.expected_epoch,
+                    args.space_ids.into_iter().collect(),
+                )
+                .and_then(|assignment| {
+                    serde_json::to_value(assignment).map_err(|error| error.to_string())
+                })
+        }
+        "remote_device_set_orchestration" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct OrchestrationArgs {
+                id: String,
+                expected_epoch: u64,
+                space_id: String,
+                grant: OrchestrationGrant,
+            }
+            let Ok(args) = serde_json::from_value::<OrchestrationArgs>(args.clone()) else {
+                return Some(bad_request());
+            };
+            deps.devices
+                .browser_set_orchestration_grant(
+                    &caller.id,
+                    caller.grant_epoch,
+                    &args.id,
+                    args.expected_epoch,
+                    &args.space_id,
+                    args.grant,
+                )
+                .map(|()| serde_json::Value::Null)
+        }
+        _ => unreachable!(),
+    };
+    Some(match result {
+        Ok(value) => secure(json(StatusCode::OK, &value)),
+        Err(error) => secure(text(StatusCode::FORBIDDEN, &error)),
+    })
+}
+
 pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) -> Response<Body> {
     let headers = request.headers().clone();
     let doc_hdr_early = request
@@ -663,6 +794,10 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
     // or relayed: the session must be live for (device, document, epoch).
     if let Err(e) = relay.lookup_scoped(&session_id, &caller.id, &doc_hdr_early, caller.grant_epoch) {
         return super::super::server::access_error_response(e, 0);
+    }
+
+    if let Some(response) = handle_device_management(deps, &caller, &cmd, &body) {
+        return response;
     }
 
     if !super::scoped::SCOPED_COMMANDS.contains(&cmd.as_str())
@@ -1633,6 +1768,361 @@ mod tests {
             "host must not be called: {:?}",
             host.calls.lock().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_full_browser_manages_paired_devices_within_its_own_scope() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::sync::watch;
+
+        use crate::modules::web_remote::devices::{DeviceStore, Grant, OrchestrationGrant, Pairing};
+        use crate::modules::web_remote::http_rules::HostPolicy;
+        use crate::modules::web_remote::server::{accept_loop, Assets, TabEvents};
+        use crate::modules::web_remote::stream::{PtySessions, StreamLimits};
+        use crate::modules::web_remote::tabs::TabRegistry;
+
+        struct NoAssets;
+        impl Assets for NoAssets {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        struct NoPtys;
+        impl PtySessions for NoPtys {
+            fn terminal(
+                &self,
+                _: u32,
+            ) -> Option<Arc<dyn crate::modules::web_remote::stream::Terminal>> {
+                None
+            }
+        }
+        struct NoEvents;
+        impl TabEvents for NoEvents {
+            fn open(&self, _: &str, _: &str) -> Option<u32> {
+                None
+            }
+            fn close(&self, _: u32) -> bool {
+                false
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let host = Arc::new(MockHost::new());
+        let relay = Arc::new(SessionManager::new(host.clone()));
+        let sessions_relay = relay.clone();
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let documents = Arc::new(crate::modules::web_remote::access::DocumentRegistry::default());
+        let deps = Deps {
+            assets: Arc::new(NoAssets),
+            tabs: Arc::new(TabRegistry::new()),
+            hosts: HostPolicy::loopback(port),
+            viewers: Arc::new(AtomicUsize::new(0)),
+            devices: devices.clone(),
+            pairing: Arc::new(Pairing::default()),
+            sessions: Arc::new(NoPtys),
+            limits: Arc::new(StreamLimits::default()),
+            events: Arc::new(NoEvents),
+            https: false,
+            relay: Some(relay),
+            schemes: None,
+            ports: None,
+            audit: None,
+            rate_limit: None,
+            transfers: None,
+            access: Arc::new(AllowAllAccess),
+            documents: documents.clone(),
+            qa_pairing_code: None,
+            qa_space_ids: Default::default(),
+        };
+        tokio::spawn(accept_loop(listener, deps, stop_rx));
+
+        async fn open_session(
+            port: u16,
+            devices: &DeviceStore,
+            documents: &crate::modules::web_remote::access::DocumentRegistry,
+            device_id: &str,
+            token: &str,
+        ) -> (String, String) {
+            let doc = crate::modules::web_remote::access::mint_document_nonce();
+            let epoch = devices.authenticate(token).map(|c| c.grant_epoch).unwrap_or(0);
+            assert!(documents.bind(&doc, device_id, epoch));
+            let client = reqwest_free_post(port, token);
+            let (status, body) = client(
+                "/api/app/session",
+                &[("x-terax-document", doc.as_str())],
+                b"{}",
+            )
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            (doc, sess["id"].as_str().unwrap().to_string())
+        }
+
+        async fn invoke(
+            port: u16,
+            token: &str,
+            doc: &str,
+            session: &str,
+            cmd: &str,
+            args: serde_json::Value,
+        ) -> (u16, Vec<u8>) {
+            let client = reqwest_free_post(port, token);
+            let body = serde_json::json!({"session": session, "cmd": cmd, "args": args});
+            client(
+                "/api/app/invoke",
+                &[("x-terax-document", doc)],
+                serde_json::to_vec(&body).unwrap().as_slice(),
+            )
+            .await
+        }
+
+        let spaces_s1: std::collections::BTreeSet<String> =
+            ["s1".to_string()].into_iter().collect();
+        let (caller, caller_token) =
+            devices.add_with_grant_and_spaces("full", Grant::ALL, spaces_s1.clone());
+        let (doc, session) =
+            open_session(port, &devices, &documents, &caller.id, &caller_token).await;
+
+        let (other, _other_token) = devices.add_with_grant_and_spaces(
+            "other",
+            Grant::ALL,
+            spaces_s1.clone(),
+        );
+        let (target, _target_token) =
+            devices.add_with_grant_and_spaces("target", Grant::default(), spaces_s1.clone());
+        let hidden: std::collections::BTreeSet<String> =
+            ["s1".to_string(), "hidden".to_string()].into_iter().collect();
+        let (hidden_target, hidden_token) =
+            devices.add_with_grant_and_spaces("hidden", Grant::ALL, hidden);
+
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_devices_inventory",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let rows: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let hidden_row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == hidden_target.id.as_str())
+            .unwrap();
+        assert_eq!(hidden_row["spaceIds"], serde_json::json!(["s1"]));
+        assert!(!String::from_utf8_lossy(&body).contains("token"));
+
+        // A device lacking input, tabs or app gets 403 for all five.
+        let five = [
+            ("remote_devices_inventory", serde_json::json!({})),
+            (
+                "remote_device_update",
+                serde_json::json!({"id": target.id, "grant": {"input": true, "tabs": true, "app": true}}),
+            ),
+            ("remote_device_revoke", serde_json::json!({"id": target.id})),
+            (
+                "remote_device_set_spaces",
+                serde_json::json!({"id": target.id, "expectedEpoch": 1, "spaceIds": ["s1"]}),
+            ),
+            (
+                "remote_device_set_orchestration",
+                serde_json::json!({"id": target.id, "expectedEpoch": 1, "spaceId": "s1", "grant": {"view": true}}),
+            ),
+        ];
+        for grant in [
+            Grant { input: false, ..Grant::ALL },
+            Grant { tabs: false, ..Grant::ALL },
+            Grant { app: false, ..Grant::ALL },
+        ] {
+            let (weak, weak_token) =
+                devices.add_with_grant_and_spaces("weak", grant, spaces_s1.clone());
+            let (weak_doc, weak_session) = if grant.app {
+                open_session(port, &devices, &documents, &weak.id, &weak_token).await
+            } else {
+                (doc.clone(), session.clone())
+            };
+            for (cmd, args) in &five {
+                let (status, body) = invoke(
+                    port,
+                    &weak_token,
+                    &weak_doc,
+                    &weak_session,
+                    cmd,
+                    args.clone(),
+                )
+                .await;
+                assert_eq!(status, 403, "{cmd}: {}", String::from_utf8_lossy(&body));
+            }
+            sessions_relay.close_for_device(&weak.id);
+        }
+
+        // Self as target is refused for each write.
+        for (cmd, args) in [
+            (
+                "remote_device_update",
+                serde_json::json!({"id": caller.id, "grant": {"input": false, "tabs": false, "app": false}}),
+            ),
+            ("remote_device_revoke", serde_json::json!({"id": caller.id})),
+            (
+                "remote_device_set_spaces",
+                serde_json::json!({"id": caller.id, "expectedEpoch": 1, "spaceIds": ["s1"]}),
+            ),
+            (
+                "remote_device_set_orchestration",
+                serde_json::json!({"id": caller.id, "expectedEpoch": 1, "spaceId": "s1", "grant": {}}),
+            ),
+        ] {
+            let (status, body) =
+                invoke(port, &caller_token, &doc, &session, cmd, args).await;
+            assert_eq!(status, 403, "{cmd}: {}", String::from_utf8_lossy(&body));
+        }
+
+        // Lower, raise and delete another device.
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_update",
+            serde_json::json!({"id": other.id, "grant": {"input": true, "tabs": false, "app": false}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_update",
+            serde_json::json!({"id": other.id, "grant": {"input": true, "tabs": true, "app": true}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_revoke",
+            serde_json::json!({"id": other.id}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(!devices.contains(&other.id));
+
+        // A Space the caller lacks is refused; a hidden Space survives.
+        let target_epoch = devices
+            .inventory()
+            .into_iter()
+            .find(|row| row.id == hidden_target.id)
+            .unwrap()
+            .grant_epoch;
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_set_spaces",
+            serde_json::json!({"id": hidden_target.id, "expectedEpoch": target_epoch, "spaceIds": ["s1", "s2"]}),
+        )
+        .await;
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_set_spaces",
+            serde_json::json!({"id": hidden_target.id, "expectedEpoch": target_epoch, "spaceIds": ["s1"]}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(devices
+            .authenticate(&hidden_token)
+            .unwrap()
+            .space_ids
+            .contains("hidden"));
+
+        // Explicit orchestration above the caller's ceiling is refused.
+        let caller_epoch = devices.authenticate(&caller_token).unwrap().grant_epoch;
+        devices
+            .set_orchestration_grant(
+                &caller.id,
+                caller_epoch,
+                "s1",
+                OrchestrationGrant::default(),
+            )
+            .unwrap();
+        let caller_epoch = devices.authenticate(&caller_token).unwrap().grant_epoch;
+        documents.invalidate_device(&caller.id);
+        sessions_relay.close_for_device(&caller.id);
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        assert!(documents.bind(&doc, &caller.id, caller_epoch));
+        let client = reqwest_free_post(port, &caller_token);
+        let (status, body) = client(
+            "/api/app/session",
+            &[("x-terax-document", doc.as_str())],
+            b"{}",
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let sess: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let session = sess["id"].as_str().unwrap().to_string();
+        let target_epoch = devices
+            .inventory()
+            .into_iter()
+            .find(|row| row.id == target.id)
+            .unwrap()
+            .grant_epoch;
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_set_orchestration",
+            serde_json::json!({"id": target.id, "expectedEpoch": target_epoch, "spaceId": "s1", "grant": {"view": true}}),
+        )
+        .await;
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
+
+        // Raising to Grant::ALL is capped where the caller is explicitly off.
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_device_update",
+            serde_json::json!({"id": target.id, "grant": {"input": true, "tabs": true, "app": true}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        let row = devices
+            .inventory()
+            .into_iter()
+            .find(|row| row.id == target.id)
+            .unwrap();
+        assert_eq!(
+            devices.orchestration_grant(&target.id, row.grant_epoch, "s1"),
+            Some(OrchestrationGrant::default())
+        );
+
+        // A grant lowered during the session is refused on the next request.
+        assert!(devices.update(&caller.id, Grant { input: false, ..Grant::ALL }));
+        let (status, body) = invoke(
+            port,
+            &caller_token,
+            &doc,
+            &session,
+            "remote_devices_inventory",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
     }
 
     type PostFuture = Pin<Box<dyn Future<Output = (u16, Vec<u8>)> + Send>>;

@@ -63,6 +63,32 @@ impl OrchestrationGrant {
         usage_read: false,
         usage_quota: false,
     };
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            view: self.view || other.view,
+            manage: self.manage || other.manage,
+            approve: self.approve || other.approve,
+            takeover: self.takeover || other.takeover,
+            assign: self.assign || other.assign,
+            stop: self.stop || other.stop,
+            cli_decisions: self.cli_decisions || other.cli_decisions,
+            usage_read: self.usage_read || other.usage_read,
+            usage_quota: self.usage_quota || other.usage_quota,
+        }
+    }
+
+    fn exceeds(self, ceiling: Self) -> bool {
+        (self.view && !ceiling.view)
+            || (self.manage && !ceiling.manage)
+            || (self.approve && !ceiling.approve)
+            || (self.takeover && !ceiling.takeover)
+            || (self.assign && !ceiling.assign)
+            || (self.stop && !ceiling.stop)
+            || (self.cli_decisions && !ceiling.cli_decisions)
+            || (self.usage_read && !ceiling.usage_read)
+            || (self.usage_quota && !ceiling.usage_quota)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -157,6 +183,68 @@ struct File {
     version: u32,
     #[serde(default)]
     devices: Vec<Device>,
+}
+
+fn full_caller<'a>(
+    devices: &'a [Device],
+    caller_id: &str,
+    caller_epoch: u64,
+) -> Result<&'a Device, String> {
+    let caller = devices
+        .iter()
+        .find(|device| device.id == caller_id)
+        .ok_or_else(|| "unauthenticated: this device is no longer paired".to_string())?;
+    if caller.grant_epoch != caller_epoch {
+        return Err(format!(
+            "stale_epoch: expected epoch {caller_epoch}, device is at epoch {}",
+            caller.grant_epoch
+        ));
+    }
+    if caller.grant != Grant::ALL {
+        return Err("forbidden: managing devices needs full access".into());
+    }
+    Ok(caller)
+}
+
+fn refuse_self(caller_id: &str, target_id: &str) -> Result<(), String> {
+    if caller_id == target_id {
+        return Err("forbidden: a device cannot manage itself".into());
+    }
+    Ok(())
+}
+
+/// The target may never end a change with more orchestration permission in a
+/// Space than it had before plus what the caller has. An automatic
+/// full-access grant above that ceiling is stored as an explicit capped
+/// choice; an explicit choice above it is refused.
+fn check_orchestration_ceiling(
+    caller: &Device,
+    target_before: &Device,
+    target_after: &mut Device,
+) -> Result<(), String> {
+    let spaces: Vec<String> = target_after.space_ids.iter().cloned().collect();
+    for space in spaces {
+        let ceiling = target_before
+            .effective_orchestration(&space)
+            .unwrap_or_default()
+            .union(caller.effective_orchestration(&space).unwrap_or_default());
+        let Some(after) = target_after.effective_orchestration(&space) else {
+            continue;
+        };
+        if !after.exceeds(ceiling) {
+            continue;
+        }
+        let automatic_full =
+            target_after.grant == Grant::ALL && !target_after.orchestration.contains_key(&space);
+        if automatic_full {
+            target_after.orchestration.insert(space, ceiling);
+        } else {
+            return Err(format!(
+                "forbidden: orchestration in space {space} would exceed the caller's grant"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A paired device, as one request sees it.
@@ -342,6 +430,311 @@ impl DeviceStore {
         // the inventory row, so sort by id for deterministic output.
         entries.sort_by(|left, right| left.id.cmp(&right.id));
         entries
+    }
+
+    /// Full-access inventory for a browser: the caller must still be paired
+    /// with its current epoch and Grant::ALL. Spaces the caller does not have
+    /// are left out of every row; no row ever holds a token or hash.
+    pub fn browser_inventory(
+        &self,
+        caller_id: &str,
+        caller_epoch: u64,
+    ) -> Result<Vec<DeviceInventoryEntry>, String> {
+        let devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let caller = full_caller(&devices, caller_id, caller_epoch)?;
+        let caller_spaces = &caller.space_ids;
+        let mut entries: Vec<_> = devices
+            .iter()
+            .map(|device| DeviceInventoryEntry {
+                id: device.id.clone(),
+                name: device.name.clone(),
+                last_seen: device.last_seen,
+                grant: device.grant,
+                grant_epoch: device.grant_epoch,
+                space_ids: device
+                    .space_ids
+                    .iter()
+                    .filter(|space| caller_spaces.contains(*space))
+                    .cloned()
+                    .collect(),
+                orchestration: device
+                    .space_ids
+                    .iter()
+                    .filter(|space| caller_spaces.contains(*space))
+                    .filter_map(|space| {
+                        Some((space.clone(), device.effective_orchestration(space)?))
+                    })
+                    .filter(|(_, grant)| *grant != OrchestrationGrant::default())
+                    .collect(),
+            })
+            .collect();
+        entries.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(entries)
+    }
+
+    /// Browser grant change. The caller and the target's ceiling are checked
+    /// under the same lock as the write. Automatic full-access orchestration
+    /// above the ceiling is stored as an explicit capped choice instead.
+    pub fn browser_update_checked(
+        &self,
+        caller_id: &str,
+        caller_epoch: u64,
+        target_id: &str,
+        grant: Grant,
+    ) -> Result<bool, String> {
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let caller = full_caller(&devices, caller_id, caller_epoch)?.clone();
+        refuse_self(caller_id, target_id)?;
+        let Some(index) = devices.iter().position(|device| device.id == target_id) else {
+            return Ok(false);
+        };
+        if devices[index].grant == grant {
+            return Ok(true);
+        }
+        let target_before = devices[index].clone();
+        let next_epoch = devices[index].grant_epoch.saturating_add(1).max(1);
+        let mut candidate = devices.clone();
+        candidate[index].grant = grant;
+        candidate[index].grant_epoch = next_epoch;
+        if !grant.app {
+            for choice in candidate[index].orchestration.values_mut() {
+                *choice = OrchestrationGrant::default();
+            }
+        }
+        check_orchestration_ceiling(&caller, &target_before, &mut candidate[index])?;
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|version| *version += 1);
+        Ok(true)
+    }
+
+    /// Browser revocation; the caller can never revoke itself.
+    pub fn browser_revoke_checked(
+        &self,
+        caller_id: &str,
+        caller_epoch: u64,
+        target_id: &str,
+    ) -> Result<bool, String> {
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _caller = full_caller(&devices, caller_id, caller_epoch)?;
+        refuse_self(caller_id, target_id)?;
+        if !devices.iter().any(|device| device.id == target_id) {
+            return Ok(false);
+        }
+        let mut candidate = devices.clone();
+        candidate.retain(|device| device.id != target_id);
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|version| *version += 1);
+        Ok(true)
+    }
+
+    /// Browser Space assignment. New Spaces must stay inside the target's
+    /// Spaces before plus the caller's, and Spaces the caller cannot see
+    /// (the target's hidden Spaces) are kept rather than dropped. The returned
+    /// assignment only names Spaces the caller has.
+    pub fn browser_set_spaces(
+        &self,
+        caller_id: &str,
+        caller_epoch: u64,
+        target_id: &str,
+        expected_epoch: u64,
+        space_ids: std::collections::BTreeSet<String>,
+    ) -> Result<Assignment, String> {
+        if target_id.trim().is_empty() {
+            return Err("invalid_params: device ID must not be blank".into());
+        }
+        if space_ids.iter().any(|space| space.trim().is_empty()) {
+            return Err("invalid_params: space ID must not be blank".into());
+        }
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let caller = full_caller(&devices, caller_id, caller_epoch)?.clone();
+        refuse_self(caller_id, target_id)?;
+        let index = devices
+            .iter()
+            .position(|device| device.id == target_id)
+            .ok_or_else(|| format!("unknown_device: no paired device has id {target_id}"))?;
+        if devices[index].grant_epoch != expected_epoch {
+            return Err(format!(
+                "stale_epoch: expected epoch {expected_epoch}, device is at epoch {}",
+                devices[index].grant_epoch
+            ));
+        }
+        let mut merged = space_ids.clone();
+        for hidden in &devices[index].space_ids {
+            if !caller.space_ids.contains(hidden) {
+                merged.insert(hidden.clone());
+            }
+        }
+        let allowed: std::collections::BTreeSet<String> = devices[index]
+            .space_ids
+            .union(&caller.space_ids)
+            .cloned()
+            .collect();
+        if let Some(outside) = merged.iter().find(|space| !allowed.contains(*space)) {
+            return Err(format!(
+                "forbidden: space {outside} is not in the caller's or target's Spaces"
+            ));
+        }
+        let visible = |spaces: &std::collections::BTreeSet<String>| {
+            spaces
+                .iter()
+                .filter(|space| caller.space_ids.contains(*space))
+                .cloned()
+                .collect::<std::collections::BTreeSet<String>>()
+        };
+        if devices[index].space_ids == merged {
+            return Ok(Assignment {
+                id: devices[index].id.clone(),
+                grant_epoch: devices[index].grant_epoch,
+                space_ids: visible(&devices[index].space_ids),
+            });
+        }
+        let next_epoch = devices[index]
+            .grant_epoch
+            .checked_add(1)
+            .ok_or_else(|| "epoch_exhausted: grant epoch overflow".to_string())?;
+        let target_before = devices[index].clone();
+        let mut candidate = devices.clone();
+        candidate[index].space_ids = merged;
+        let kept_spaces = candidate[index].space_ids.clone();
+        for (space, choice) in &mut candidate[index].orchestration {
+            if !kept_spaces.contains(space) {
+                *choice = OrchestrationGrant::default();
+            }
+        }
+        candidate[index].grant_epoch = next_epoch;
+        check_orchestration_ceiling(&caller, &target_before, &mut candidate[index])?;
+        self.persist_candidate(&candidate)?;
+        let assignment = Assignment {
+            id: candidate[index].id.clone(),
+            grant_epoch: next_epoch,
+            space_ids: visible(&candidate[index].space_ids),
+        };
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|revision| *revision += 1);
+        Ok(assignment)
+    }
+
+    /// Browser orchestration write. An explicit request above the caller's
+    /// ceiling (its own before plus the caller's) is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn browser_set_orchestration_grant(
+        &self,
+        caller_id: &str,
+        caller_epoch: u64,
+        target_id: &str,
+        expected_epoch: u64,
+        space_id: &str,
+        grant: OrchestrationGrant,
+    ) -> Result<(), String> {
+        if target_id.trim().is_empty() || space_id.trim().is_empty() {
+            return Err("invalid_params: device ID and space ID must not be blank".into());
+        }
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let caller = full_caller(&devices, caller_id, caller_epoch)?.clone();
+        refuse_self(caller_id, target_id)?;
+        let Some(index) = devices.iter().position(|device| device.id == target_id) else {
+            return Err(format!("unknown_device: no paired device has id {target_id}"));
+        };
+        if devices[index].grant_epoch != expected_epoch {
+            return Err(format!(
+                "stale_epoch: expected epoch {expected_epoch}, device is at epoch {}",
+                devices[index].grant_epoch
+            ));
+        }
+        if !devices[index].grant.app {
+            return Err("app_required: orchestration grants need the device app grant".into());
+        }
+        if !devices[index].space_ids.contains(space_id) {
+            return Err(format!(
+                "space_not_assigned: space {space_id} is not assigned to device {target_id}"
+            ));
+        }
+        let next_epoch = devices[index]
+            .grant_epoch
+            .checked_add(1)
+            .ok_or_else(|| "epoch_exhausted: grant epoch overflow".to_string())?;
+        let target_before = devices[index].clone();
+        let mut candidate = devices.clone();
+        candidate[index].grant_epoch = next_epoch;
+        candidate[index]
+            .orchestration
+            .insert(space_id.to_string(), grant);
+        check_orchestration_ceiling(&caller, &target_before, &mut candidate[index])?;
+        self.persist_candidate(&candidate)?;
+        *devices = candidate;
+        drop(devices);
+        self.revision.send_modify(|revision| *revision += 1);
+        Ok(())
+    }
+
+    /// Whether any stored device currently holds Grant::ALL.
+    pub fn has_full_access(&self) -> bool {
+        self.devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .any(|device| device.grant == Grant::ALL)
+    }
+
+    /// Pairs a device under one lock: a full pairing code gets Grant::ALL and
+    /// every existing Space only if no device holds Grant::ALL at that moment;
+    /// otherwise the device is watch-only and assigned nowhere.
+    pub fn add_first_full(
+        &self,
+        name: &str,
+        full_code: bool,
+        all_spaces: std::collections::BTreeSet<String>,
+    ) -> (DeviceInfo, String) {
+        let token = random_hex(32);
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let full = full_code
+            && !devices
+                .iter()
+                .any(|device| device.grant == Grant::ALL);
+        let device = Device {
+            id: random_hex(8),
+            name: name.trim().chars().take(64).collect(),
+            token_sha256: hash_token(&token),
+            grant: if full { Grant::ALL } else { Grant::default() },
+            grant_epoch: 1,
+            space_ids: if full {
+                all_spaces
+            } else {
+                std::collections::BTreeSet::new()
+            },
+            self_removed: std::collections::BTreeSet::new(),
+            orchestration: std::collections::BTreeMap::new(),
+            created_at: now(),
+            last_seen: now(),
+        };
+        let info = device.info();
+        devices.push(device);
+        drop(devices);
+        self.save();
+        (info, token)
     }
 
     /// Owner-only checked replacement of one device's admitted spaces.
@@ -822,6 +1215,9 @@ struct Pending {
     /// The seeded QA fixture code: `start()` (a fresh desktop code) must
     /// never reset the wrong-attempt counter past it or push it out.
     seeded: bool,
+    /// First-device code from a headless host: grants full access if no
+    /// stored device already holds it when the code is used.
+    full: bool,
 }
 
 #[derive(Default)]
@@ -843,6 +1239,16 @@ impl Pairing {
     /// Makes a new code. Earlier codes keep working until they expire, are
     /// used, or are pushed out by newer ones past `PAIRING_OPEN_CODES`.
     pub fn start(&self) -> String {
+        self.issue(false)
+    }
+
+    /// Makes a first-device code for a headless host; using it grants full
+    /// access and every existing Space only while no device has full access.
+    pub fn start_full(&self) -> String {
+        self.issue(true)
+    }
+
+    fn issue(&self, full: bool) -> String {
         let code = self.new_code();
         let mut open = self.open.lock().unwrap();
         let now = Instant::now();
@@ -858,6 +1264,7 @@ impl Pairing {
             code: code.clone(),
             expires: now + PAIRING_TTL,
             seeded: false,
+            full,
         });
         open.attempts = 0;
         code
@@ -898,13 +1305,14 @@ impl Pairing {
             code: normalized,
             expires: now + PAIRING_TTL,
             seeded: true,
+            full: false,
         });
         true
     }
 
     /// Answers a code once, and only while it is fresh and the wrong-attempt
-    /// limit has not been reached.
-    pub fn consume(&self, code: &str) -> Result<(), PairError> {
+    /// limit has not been reached. Returns whether the code was a full one.
+    pub fn consume(&self, code: &str) -> Result<bool, PairError> {
         let mut open = self.open.lock().unwrap();
         let now = Instant::now();
         let before = open.codes.len();
@@ -930,8 +1338,9 @@ impl Pairing {
         }
         match matched {
             Some(index) => {
+                let full = open.codes[index].full;
                 open.codes.remove(index);
-                Ok(())
+                Ok(full)
             }
             None => {
                 open.attempts += 1;
@@ -1082,7 +1491,7 @@ mod tests {
         let code = pairing.start();
         assert_eq!(code.len(), CODE_LEN);
         assert!(code.chars().all(|c| CODE_ALPHABET.contains(&(c as u8))));
-        assert_eq!(pairing.consume(&code.to_ascii_lowercase()), Ok(()));
+        assert_eq!(pairing.consume(&code.to_ascii_lowercase()), Ok(false));
         assert_eq!(pairing.consume(&code), Err(PairError::NotStarted));
 
         let code = pairing.start();
@@ -1120,8 +1529,8 @@ mod tests {
         let laptop = pairing.start();
         let phone = pairing.start();
         assert_ne!(laptop, phone);
-        assert_eq!(pairing.consume(&laptop), Ok(()));
-        assert_eq!(pairing.consume(&phone), Ok(()));
+        assert_eq!(pairing.consume(&laptop), Ok(false));
+        assert_eq!(pairing.consume(&phone), Ok(false));
         assert_eq!(pairing.consume(&phone), Err(PairError::NotStarted));
     }
 
@@ -1132,7 +1541,7 @@ mod tests {
         let newer: Vec<String> = (0..PAIRING_OPEN_CODES).map(|_| pairing.start()).collect();
         assert_eq!(pairing.consume(&oldest), Err(PairError::Wrong));
         for code in &newer {
-            assert_eq!(pairing.consume(code), Ok(()));
+            assert_eq!(pairing.consume(code), Ok(false));
         }
     }
 
@@ -1145,7 +1554,7 @@ mod tests {
         }
         let code = pairing.start();
         assert_eq!(pairing.consume("AAAAAA"), Err(PairError::Wrong));
-        assert_eq!(pairing.consume(&code), Ok(()));
+        assert_eq!(pairing.consume(&code), Ok(false));
     }
 
     #[test]
@@ -1153,14 +1562,14 @@ mod tests {
         let pairing = Pairing::default();
         let code = pairing.start();
         let typed = format!("{} - {}", &code[..3], &code[3..]).to_ascii_lowercase();
-        assert_eq!(pairing.consume(&typed), Ok(()));
+        assert_eq!(pairing.consume(&typed), Ok(false));
     }
 
     #[test]
     fn a_seeded_mixed_alphanumeric_code_pairs_once() {
         let pairing = Pairing::default();
         assert!(pairing.seed("ab39xk"));
-        assert_eq!(pairing.consume("AB39XK"), Ok(()));
+        assert_eq!(pairing.consume("AB39XK"), Ok(false));
         assert_eq!(pairing.consume("AB39XK"), Err(PairError::NotStarted));
     }
 
@@ -1171,7 +1580,7 @@ mod tests {
         for _ in 0..PAIRING_OPEN_CODES + 2 {
             pairing.start();
         }
-        assert_eq!(pairing.consume("ab39xk"), Ok(()));
+        assert_eq!(pairing.consume("ab39xk"), Ok(false));
     }
 
     #[test]
@@ -2082,5 +2491,279 @@ mod owner_tests {
         assert_eq!(entry.orchestration.get("sp-a"), Some(&grant));
         assert!(entry.orchestration.get("sp-a").unwrap().cli_decisions);
         assert!(!entry.orchestration.get("sp-a").unwrap().approve);
+    }
+
+    fn full_caller(store: &DeviceStore, spaces: &[&str]) -> (String, u64) {
+        let set: std::collections::BTreeSet<String> =
+            spaces.iter().map(|space| space.to_string()).collect();
+        let (info, token) = store.add_with_grant_and_spaces("full", Grant::ALL, set);
+        let caller = store.authenticate(&token).expect("paired");
+        (info.id, caller.grant_epoch)
+    }
+
+    fn device_with_spaces(
+        store: &DeviceStore,
+        name: &str,
+        grant: Grant,
+        spaces: &[&str],
+    ) -> (String, u64) {
+        let set: std::collections::BTreeSet<String> =
+            spaces.iter().map(|space| space.to_string()).collect();
+        let (info, token) = store.add_with_grant_and_spaces(name, grant, set);
+        let caller = store.authenticate(&token).expect("paired");
+        (info.id, caller.grant_epoch)
+    }
+
+    fn snapshot(store: &DeviceStore, id: &str) -> Device {
+        store
+            .devices
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|device| device.id == id)
+            .cloned()
+            .expect("paired device")
+    }
+
+    #[test]
+    fn browser_inventory_filters_to_the_callers_spaces() {
+        let store = DeviceStore::memory();
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let (target_id, _) =
+            device_with_spaces(&store, "tablet", Grant::ALL, &["s1", "s2"]);
+        let rows = store.browser_inventory(&caller_id, caller_epoch).unwrap();
+        let target = rows.iter().find(|row| row.id == target_id).unwrap();
+        assert_eq!(
+            target.space_ids,
+            std::collections::BTreeSet::from(["s1".to_string()])
+        );
+        assert!(target.orchestration.keys().all(|space| space == "s1"));
+        let json = serde_json::to_value(target).unwrap();
+        assert!(json.get("tokenSha256").is_none());
+
+        let (watch, watch_epoch) = device_with_spaces(
+            &store,
+            "watch",
+            Grant {
+                input: false,
+                tabs: true,
+                app: true,
+            },
+            &["s1"],
+        );
+        assert!(store.browser_inventory(&watch, watch_epoch).is_err());
+        assert!(store.browser_inventory(&caller_id, caller_epoch + 1).is_err());
+    }
+
+    #[test]
+    fn browser_writes_refuse_non_full_stale_and_self_targets() {
+        let store = DeviceStore::memory();
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let (target_id, target_epoch) =
+            device_with_spaces(&store, "tablet", Grant::default(), &["s1"]);
+        for grant in [
+            Grant { input: false, ..Grant::ALL },
+            Grant { tabs: false, ..Grant::ALL },
+            Grant { app: false, ..Grant::ALL },
+        ] {
+            let (weak, weak_epoch) = device_with_spaces(&store, "weak", grant, &["s1"]);
+            assert!(store
+                .browser_update_checked(&weak, weak_epoch, &target_id, Grant::ALL)
+                .is_err());
+            assert!(store
+                .browser_revoke_checked(&weak, weak_epoch, &target_id)
+                .is_err());
+            assert!(store
+                .browser_set_spaces(
+                    &weak,
+                    weak_epoch,
+                    &target_id,
+                    target_epoch,
+                    std::collections::BTreeSet::from(["s1".to_string()]),
+                )
+                .is_err());
+            assert!(store
+                .browser_set_orchestration_grant(
+                    &weak,
+                    weak_epoch,
+                    &target_id,
+                    target_epoch,
+                    "s1",
+                    OrchestrationGrant { view: true, ..Default::default() },
+                )
+                .is_err());
+            assert!(store.browser_inventory(&weak, weak_epoch).is_err());
+        }
+        assert!(store
+            .browser_update_checked(&caller_id, caller_epoch, &caller_id, Grant::default())
+            .is_err());
+        assert!(store
+            .browser_revoke_checked(&caller_id, caller_epoch, &caller_id)
+            .is_err());
+        assert!(store
+            .browser_set_spaces(
+                &caller_id,
+                caller_epoch,
+                &caller_id,
+                caller_epoch,
+                Default::default(),
+            )
+            .is_err());
+        assert!(store
+            .browser_set_orchestration_grant(
+                &caller_id,
+                caller_epoch,
+                &caller_id,
+                caller_epoch,
+                "s1",
+                OrchestrationGrant::default(),
+            )
+            .is_err());
+        assert!(store
+            .browser_update_checked(&caller_id, caller_epoch + 1, &target_id, Grant::ALL)
+            .is_err());
+    }
+
+    #[test]
+    fn browser_can_lower_raise_and_revoke_another_device() {
+        let store = DeviceStore::memory();
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let (target_id, target_epoch) =
+            device_with_spaces(&store, "tablet", Grant::ALL, &["s1"]);
+
+        assert!(store
+            .browser_update_checked(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                Grant { input: true, tabs: false, app: false },
+            )
+            .unwrap());
+        assert_eq!(
+            snapshot(&store, &target_id).grant,
+            Grant { input: true, tabs: false, app: false }
+        );
+        let lowered_epoch = snapshot(&store, &target_id).grant_epoch;
+        assert!(lowered_epoch > target_epoch);
+
+        assert!(store
+            .browser_update_checked(&caller_id, caller_epoch, &target_id, Grant::ALL)
+            .unwrap());
+        assert_eq!(snapshot(&store, &target_id).grant, Grant::ALL);
+        assert!(store
+            .browser_revoke_checked(&caller_id, caller_epoch, &target_id)
+            .unwrap());
+        assert!(!store.contains(&target_id));
+    }
+
+    #[test]
+    fn browser_spaces_stay_within_caller_and_keep_hidden_spaces() {
+        let store = DeviceStore::memory();
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let (target_id, target_epoch) =
+            device_with_spaces(&store, "tablet", Grant::ALL, &["s1", "hidden"]);
+        let assignment = store
+            .browser_set_spaces(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                target_epoch,
+                std::collections::BTreeSet::from(["s1".to_string()]),
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot(&store, &target_id).space_ids,
+            std::collections::BTreeSet::from(["s1".to_string(), "hidden".to_string()])
+        );
+        assert_eq!(
+            assignment.space_ids,
+            std::collections::BTreeSet::from(["s1".to_string()])
+        );
+
+        let err = store
+            .browser_set_spaces(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                assignment.grant_epoch,
+                std::collections::BTreeSet::from(["s1".to_string(), "s2".to_string()]),
+            )
+            .unwrap_err();
+        assert!(err.contains("space"), "{err}");
+    }
+
+    #[test]
+    fn browser_raising_to_full_is_capped_by_callers_orchestration() {
+        let store = DeviceStore::memory();
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let off = OrchestrationGrant::default();
+        store
+            .set_orchestration_grant(&caller_id, caller_epoch, "s1", off)
+            .unwrap();
+        let caller = snapshot(&store, &caller_id);
+        let (target_id, _) =
+            device_with_spaces(&store, "tablet", Grant::default(), &["s1"]);
+
+        let err = store
+            .browser_set_orchestration_grant(
+                &caller_id,
+                caller.grant_epoch,
+                &target_id,
+                snapshot(&store, &target_id).grant_epoch,
+                "s1",
+                OrchestrationGrant { view: true, ..Default::default() },
+            )
+            .unwrap_err();
+        assert!(err.contains("orchestration"), "{err}");
+
+        assert!(store
+            .browser_update_checked(&caller_id, caller.grant_epoch, &target_id, Grant::ALL)
+            .unwrap());
+        let target = snapshot(&store, &target_id);
+        assert_eq!(
+            store.orchestration_grant(&target_id, target.grant_epoch, "s1"),
+            Some(off),
+            "automatic full access must be capped as an explicit choice"
+        );
+    }
+
+    #[test]
+    fn two_full_devices_cannot_raise_each_other() {
+        let store = DeviceStore::memory();
+        let (a_id, a_epoch) = full_caller(&store, &["s1"]);
+        let (b_id, b_epoch) = device_with_spaces(&store, "full-b", Grant::ALL, &["s1"]);
+        let off = OrchestrationGrant::default();
+        store.set_orchestration_grant(&a_id, a_epoch, "s1", off).unwrap();
+        store.set_orchestration_grant(&b_id, b_epoch, "s1", off).unwrap();
+        let a = snapshot(&store, &a_id);
+        let b = snapshot(&store, &b_id);
+
+        let err = store
+            .browser_set_orchestration_grant(&a_id, a.grant_epoch, &b_id, b.grant_epoch, "s1", OrchestrationGrant { view: true, ..Default::default() })
+            .unwrap_err();
+        assert!(err.contains("orchestration"), "{err}");
+        assert!(store
+            .browser_update_checked(&a_id, a.grant_epoch, &b_id, Grant::default())
+            .unwrap());
+        let b_after_lower = snapshot(&store, &b_id);
+        assert!(store
+            .browser_update_checked(&a_id, a.grant_epoch, &b_id, Grant::ALL)
+            .unwrap());
+        let b = snapshot(&store, &b_id);
+        assert_eq!(
+            store.orchestration_grant(&b_id, b.grant_epoch, "s1"),
+            Some(off)
+        );
+        assert!(b.grant_epoch > b_after_lower.grant_epoch);
+    }
+
+    #[test]
+    fn a_full_pairing_code_is_marked_once_and_desktop_codes_are_not() {
+        let pairing = Pairing::default();
+        let full = pairing.start_full();
+        assert_eq!(pairing.consume(&full), Ok(true));
+        assert_eq!(pairing.consume(&full), Err(PairError::NotStarted));
+        let desktop = pairing.start();
+        assert_eq!(pairing.consume(&desktop), Ok(false));
     }
 }

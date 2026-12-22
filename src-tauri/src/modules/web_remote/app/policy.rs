@@ -75,22 +75,22 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
 
     match cmd {
         // Web remote
-        "remote_access_status" | "remote_devices_list" | "remote_audit_log" => {
-            Some(CommandClass::Read)
-        }
-        // A browser with full app access may pair another device, as the
-        // React app allowed; grants and revoking stay on the desktop.
-        "remote_pairing_start" => Some(CommandClass::Control),
-        // Desktop only. Managing remote access from a browser would let a
-        // paired device widen its own grants or move the listener; reporting
-        // ports would let it aim /proxy/ at any local service.
-        "remote_access_start"
-        | "remote_access_stop"
+        "remote_access_status"
+        | "remote_devices_list"
+        | "remote_audit_log"
+        | "remote_devices_inventory" => Some(CommandClass::Read),
+        // A browser with full app access may pair another device and manage
+        // paired devices within its own Spaces and orchestration scope;
+        // devices.rs checks Grant::ALL and the target/caller rules.
+        "remote_pairing_start"
         | "remote_device_update"
         | "remote_device_revoke"
-        | "remote_devices_inventory"
         | "remote_device_set_spaces"
-        | "remote_device_set_orchestration"
+        | "remote_device_set_orchestration" => Some(CommandClass::Control),
+        // Desktop only. Moving the listener stays native, and reporting
+        // ports would let a browser aim /proxy/ at any local service.
+        "remote_access_start"
+        | "remote_access_stop"
         | "orchestration_settings_snapshot"
         | "remote_report_ports"
         | "remote_relay_push" => Some(CommandClass::Native),
@@ -511,18 +511,39 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_never_manages_remote_access_its_devices_or_the_proxy_ports() {
-        // A paired browser must not grant or revoke devices, move the
-        // listener, or name the ports /proxy/ may reach: those stay on the
-        // desktop, whatever the grant or transport.
+    fn a_browser_manages_paired_devices_only_within_its_own_scope() {
+        // A paired browser with the app grant reaches the five device
+        // management commands; devices.rs checks that the caller holds
+        // Grant::ALL and never widens the target beyond the caller's own
+        // Spaces and orchestration. None of them may be relayed, because a
+        // relayed command does not know its caller.
+        let opened = [
+            ("remote_devices_inventory", CommandClass::Read),
+            ("remote_device_update", CommandClass::Control),
+            ("remote_device_revoke", CommandClass::Control),
+            ("remote_device_set_spaces", CommandClass::Control),
+            ("remote_device_set_orchestration", CommandClass::Control),
+        ];
+        for (cmd, expected) in opened {
+            assert_eq!(class(cmd), Some(expected), "{cmd}");
+            for transport in [
+                Transport::Loopback,
+                Transport::Https,
+                Transport::PlainRemote,
+            ] {
+                assert!(allowed(cmd, true, transport), "{cmd} over {transport:?}");
+                assert!(!allowed(cmd, false, transport), "{cmd} without app");
+            }
+            assert!(
+                !super::super::invoke::RELAY_ALLOWLIST.contains(&cmd),
+                "{cmd} must not be relayed"
+            );
+        }
+        // Starting/stopping the listener, orchestration settings and proxy
+        // ports stay on the desktop, whatever the grant or transport.
         for cmd in [
             "remote_access_start",
             "remote_access_stop",
-            "remote_device_update",
-            "remote_device_revoke",
-            "remote_devices_inventory",
-            "remote_device_set_spaces",
-            "remote_device_set_orchestration",
             "orchestration_settings_snapshot",
             "remote_report_ports",
         ] {
