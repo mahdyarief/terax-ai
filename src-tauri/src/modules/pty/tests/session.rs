@@ -685,7 +685,7 @@ fn an_agent_typed_in_bash_starts_and_exits_and_plain_commands_do_not() {
         std::fs::write(bin.join(name), body).unwrap();
         std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    std::fs::write(home.path().join(".bashrc"), "HISTCONTROL=ignoreboth\n").unwrap();
+    std::fs::write(home.path().join(".bashrc"), "HISTCONTROL=ignoreboth\nalias cx=codex\n").unwrap();
     let rc = home.path().join("rc");
     std::fs::write(&rc, include_str!("../scripts/bashrc.bash")).unwrap();
 
@@ -714,6 +714,9 @@ fn an_agent_typed_in_bash_starts_and_exits_and_plain_commands_do_not() {
     assert_eq!(run("codex", 2.0), codex(), "a repeat history dropped");
     assert_eq!(run(" ls codex; sleep 0.9", 1.4), [], "a private plain line");
     assert_eq!(run(" wrap", 2.0), codex(), "a wrapper's child");
+    assert_eq!(run("wrap", 2.0), codex(), "a wrapper's entry");
+    assert_eq!(run("cx", 2.0), codex(), "an alias");
+    assert_eq!(run("cat codex; sleep 0.9", 1.4), [], "a plain command naming an agent");
     assert_eq!(run("echo codex; false", 0.5), []);
     run("echo status=$?", 0.5);
     let shown = String::from_utf8_lossy(&session.replay_snapshot().2).into_owned();

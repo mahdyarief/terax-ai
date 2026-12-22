@@ -138,7 +138,7 @@ pub enum Signal {
     Prompt,
     /// The shell reported its folder (OSC 7) between commands.
     Cwd(String),
-    /// A command started and the shell did not say which; the number is what
+    /// A command started and its line names no agent; the number is what
     /// [`AgentLink::arm_command`] takes.
     UnnamedCommand(u64),
 }
@@ -558,6 +558,8 @@ impl AgentDetector {
                         let cmd = String::from_utf8_lossy(cmd);
                         if let Some(agent) = command_agent(&cmd, &self.agents) {
                             self.ensure_armed(&agent, emit);
+                        } else {
+                            emit(Signal::UnnamedCommand(command));
                         }
                     }
                     None => emit(Signal::UnnamedCommand(command)),

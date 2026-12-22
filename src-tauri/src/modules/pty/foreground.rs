@@ -112,11 +112,11 @@ pub(super) fn shell_has_children(shell_pid: u32) -> bool {
 
 /// The agent running in process group `group`: its leader, or a child a
 /// wrapper started. One `ps` works on every Unix and is only run for a command
-/// the shell could not name.
+/// whose line names no agent.
 #[cfg(unix)]
 pub(super) fn group_agent(group: libc::pid_t) -> Option<String> {
     let output = std::process::Command::new("ps")
-        .args(["-A", "-o", "pgid=,args="])
+        .args(["-A", "-o", "pgid=", "-o", "args="])
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;

@@ -758,6 +758,7 @@ fn only_a_prompt_moves_the_folder() {
 #[test]
 fn a_command_without_a_name_is_handed_on_and_armed_only_while_it_runs() {
     let mut d = AgentDetector::new();
+    let mut named = AgentDetector::new();
     let link = d.link.clone();
     let mut seen = Vec::new();
     let mut feed = |d: &mut AgentDetector, body: &str| {
@@ -768,7 +769,13 @@ fn a_command_without_a_name_is_handed_on_and_armed_only_while_it_runs() {
         });
         seen.last().copied()
     };
-    assert_eq!(feed(&mut d, "133;C;ls"), None, "a named command needs no look");
+    assert_eq!(
+        feed(&mut named, "133;C;codex"),
+        None,
+        "an agent named by the line needs no look"
+    );
+    assert!(feed(&mut d, "133;C;ls").is_some(), "a command without an agent is handed on");
+    feed(&mut d, "133;D;0");
     let first = feed(&mut d, "133;C").unwrap();
     assert!(link.is_current_command(first));
     feed(&mut d, "133;D;0");
