@@ -5,8 +5,9 @@
 //! shell, no key injection, no hosted fallback, no automatic resume).
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize};
 use tauri::{AppHandle, Manager};
@@ -85,7 +86,7 @@ pub(crate) fn spawn_worker(
     pane_id: u32,
     root: &Path,
     launch: &Launch,
-) -> Result<u32, String> {
+) -> Result<(u32, Ended), String> {
     let (control_env, pending) = match app.try_state::<ControlState>() {
         Some(control) => match control.shell_env(pane_id) {
             Some(env) => {
@@ -134,7 +135,10 @@ pub(crate) fn spawn_worker(
             },
             move || Ok(command),
         )
-        .map(|_| id)
+        .map(|session| {
+            let ended = Ended { finished: session.finished.clone(), pid: session.shell_pid };
+            (id, ended)
+        })
     })();
     state.cancel_open(id);
     if spawned.is_ok() {
@@ -151,6 +155,55 @@ pub(crate) fn stop(state: &PtyState, id: u32) -> Result<(), String> {
     super::reap(id, session, "worker-stop");
     state.notify_invalidated();
     Ok(())
+}
+
+/// Tells whether one worker's process is really gone. A stop only sends a
+/// hangup, which an agent may handle slowly or ignore.
+#[derive(Clone, Default)]
+pub(crate) struct Ended {
+    /// Set by the waiter thread after the process was reaped.
+    finished: Arc<AtomicBool>,
+    pid: u32,
+}
+
+impl Ended {
+    fn now(&self) -> bool {
+        self.finished.load(Ordering::Acquire) && group_gone(self.pid)
+    }
+
+    /// Sleeps in short steps, so never call it with a lock held.
+    pub(crate) fn wait(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while !self.now() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fake(finished: bool) -> Self {
+        Self { finished: Arc::new(AtomicBool::new(finished)), pid: i32::MAX as u32 }
+    }
+}
+
+/// The worker leads its own process group, so this also sees an agent that a
+/// launcher script started. An unknown pid proves nothing.
+#[cfg(unix)]
+fn group_gone(pid: u32) -> bool {
+    let Some(group) = i32::try_from(pid).ok().filter(|pid| *pid > 1) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks for existence.
+    let missing = unsafe { libc::kill(-group, 0) } == -1;
+    missing && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn group_gone(_pid: u32) -> bool {
+    true
 }
 
 /// Reap only the unpublished process created by this admission. A leaf
@@ -176,6 +229,30 @@ mod tests {
             env: vec![],
             manual: false,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_has_ended_only_when_its_whole_process_group_is_gone() {
+        use std::os::unix::process::CommandExt;
+        // The launcher exits at once and leaves a child in its group.
+        let mut launcher = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ended = Ended { finished: Arc::default(), pid: launcher.id() };
+        let mut child = String::new();
+        std::io::Read::read_to_string(launcher.stdout.as_mut().unwrap(), &mut child).unwrap();
+        launcher.wait().unwrap();
+        let short = Duration::from_millis(60);
+        assert!(!ended.wait(short), "the waiter has not reaped it");
+        ended.finished.store(true, Ordering::Release);
+        assert!(!ended.wait(short), "a child still runs");
+        unsafe { libc::kill(child.trim().parse().unwrap(), libc::SIGKILL) };
+        assert!(ended.wait(Duration::from_secs(5)));
+        assert!(!Ended { pid: 0, ..ended }.wait(short), "an unknown pid proves nothing");
     }
 
     #[test]

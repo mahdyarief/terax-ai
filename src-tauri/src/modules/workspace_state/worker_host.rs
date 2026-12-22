@@ -24,6 +24,9 @@ struct Ticket {
     digest: String,
     deadline: u64,
     state: TicketState,
+    /// The sessions it was reviewed with. Its own start uses them up, so a
+    /// later member or a repeated approval cannot look them up again.
+    resumes: Vec<Option<String>>,
 }
 
 impl Ticket {
@@ -78,8 +81,10 @@ impl Ticket {
         self.state == TicketState::Pending
     }
 }
+mod continuation;
 mod delegation;
 mod panel_topic;
+pub(crate) use continuation::session_seen;
 pub(crate) use delegation::public_agent;
 struct Live {
     inbox: mailbox::Mailbox,
@@ -97,6 +102,9 @@ struct Live {
     paste: Option<String>,
     task_revision: u32,
     complete: bool,
+    talk: continuation::Talk,
+    /// This run continued an earlier worker's conversation.
+    continued: bool,
 
     space: String,
     tab: u32,
@@ -139,6 +147,8 @@ pub(crate) struct Workers {
     coordinators: HashMap<String, delegation::Coordinator>,
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
+    /// Oldest first; only for follow-ups to a worker that has exited.
+    exited: Vec<continuation::Past>,
     panels: HashMap<String, panel_topic::Panel>,
     /// When the panel topic wakes up to drop an expired decision.
     wake: Option<u64>,
@@ -156,6 +166,15 @@ fn run_status(run: &Live) -> &'static str {
         "waiting_paste"
     } else {
         "running"
+    }
+}
+
+/// The word a caller and the panel get for how a run starts.
+fn conversation(continues: bool) -> &'static str {
+    if continues {
+        "continues"
+    } else {
+        "new"
     }
 }
 
@@ -268,6 +287,11 @@ impl Workers {
             .iter()
             .find(|(_, run)| run.space == space_id && run.pty == pty)
             .map(|(id, _)| id.clone())
+            // Its last tokens may be read only after it has exited.
+            .or_else(|| {
+                let past = self.exited.iter().find(|p| p.space == space_id && p.pty == pty)?;
+                Some(past.run.clone())
+            })
     }
 }
 pub(crate) enum Caller {
@@ -353,21 +377,26 @@ fn clock() -> u64 {
 impl Workers {
     fn refresh(&mut self, app: &AppHandle, view: &HostView, model: &Workspace) {
         let state = app.state::<PtyState>();
-        self.live.retain(|id, run| {
+        let mut gone = Vec::new();
+        for (id, run) in &mut self.live {
             if run.space != view.scope.space_id {
-                return true;
+                continue;
             }
             if state.pane_target(run.pane, Some(run.pty)).is_none() {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
-                return false;
+                gone.push(id.clone());
+            } else {
+                run.follow_tab(model, view.activation_epoch);
             }
-            run.follow_tab(model, view.activation_epoch);
-            true
-        });
+        }
+        for id in gone {
+            self.retire(&id);
+        }
         self.tickets.retain(|_, v| v.deadline >= view.now_ms);
         if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
             c.refresh(app, model, view);
         }
+        self.forget_exited(&view.scope.space_id, view.activation_epoch);
     }
 
     /// Decisions that wait in one Space: all of them, or only what the given
@@ -413,6 +442,7 @@ impl Workers {
             .ok_or("stale_context")?;
         let changed = self.registry.takeover(view, run_id, revision).map_err(failure)?;
         run.manual = true;
+        run.talk.lose();
         run.revision = changed.worker_revision;
         run.inbox.withdraw_all();
         Ok(())
@@ -517,7 +547,10 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
     // Only the invocation that won approval may release the rest of the batch.
     // A concurrent retry must not cancel another caller's in-flight work.
     let mut admitted = None;
-    for i in 0..count {
+    // The old process of the current member while it ends.
+    let mut claimed: Option<(u32, crate::modules::pty::worker::Ended)> = None;
+    let mut i = 0;
+    while i < count {
         let admission = service.with_session(|s| {
             if s.stamp.boot_id.as_str() != req.boot_id {
                 return Err("stale_context".into());
@@ -725,7 +758,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     }
                     crate::modules::pty::worker::stop(&target, pty)?;
                     let _ = host.registry.record_exit(&view, run_id, &pty.to_string());
-                    host.live.remove(run_id);
+                    host.retire(run_id);
                     response = host.snapshot(&view);
                 }
                 Action::DismissBrief { run_id, revision } => {
@@ -834,12 +867,29 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         epoch: req.activation_epoch,
                         coordinator,
                     };
-                    let Review { members: effective, launches, digest } =
-                        review(&scope, &team, &agent_settings(app), members)?;
+                    let place = continuation::Place {
+                        model: &s.model,
+                        space: &req.space_id,
+                        root,
+                        epoch: req.activation_epoch,
+                        coordinator,
+                    };
+                    let resumes = host.resumes(&place, members);
+                    let Review { members: effective, launches, continues, digest } =
+                        review(&scope, &team, &agent_settings(app), members, &resumes)?;
                     response["members"] = json!(members
                         .iter()
-                        .zip(&launches)
-                        .map(|(m, l)| shown(m, Some(&l.command)))
+                        .zip(launches.iter().zip(&continues))
+                        .map(|(m, (l, continues))| {
+                            let mut value = shown(m, Some(&l.command));
+                            if let Some(origin) = &m.origin {
+                                value["conversation"] = json!(conversation(*continues));
+                                if *continues {
+                                    value["previous"] = json!(host.past(origin).map(|p| p.name));
+                                }
+                            }
+                            value
+                        })
                         .collect::<Vec<_>>());
                     let members = &effective;
                     let key = key(request_id)?;
@@ -888,6 +938,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                             batch,
                             deadline,
                             state: TicketState::Pending,
+                            resumes,
                         });
                 }
                 Action::Cancel {
@@ -931,8 +982,16 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         epoch: req.activation_epoch,
                         coordinator,
                     };
-                    let Review { members: effective, launches, digest } =
-                        review(&scope, &team, &agent_settings(app), members)?;
+                    let place = continuation::Place {
+                        model: &s.model,
+                        space: &req.space_id,
+                        root,
+                        epoch: req.activation_epoch,
+                        coordinator,
+                    };
+                    let resumes = host.approval_resumes(approval_id, &place, members);
+                    let Review { members: effective, launches, continues, digest } =
+                        review(&scope, &team, &agent_settings(app), members, &resumes)?;
                     let members = &effective;
                     let ticket = host
                         .tickets
@@ -940,7 +999,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         .ok_or_else(|| host.missing_review(approval_id))?;
                     ticket.check_review(&key, &digest)?;
                     let batch = ticket.batch.clone();
-                    if i == 0 {
+                    // The second pass, after the old process ended, is already begun.
+                    let first = i == 0 && claimed.is_none();
+                    if first {
                         let committed = host
                             .tickets
                             .get_mut(approval_id)
@@ -966,7 +1027,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     let mut staged = match prepared {
                         Ok(staged) => staged,
                         Err(error) => {
-                            if i == 0 {
+                            if first {
                                 if let Some(t) = host.tickets.get_mut(approval_id) {
                                     t.abandon_approval();
                                 }
@@ -974,7 +1035,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                             return Err(error);
                         }
                     };
-                    if i == 0 {
+                    if first {
                         if let Err(error) =
                             host.registry
                                 .decide_approval(&view, approval_id, ApprovalDecision::Allow)
@@ -986,6 +1047,31 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         }
                     }
                     admitted = Some((approval_id.clone(), batch.batch_id.clone()));
+                    let mut closed = Vec::new();
+                    if continues[i] {
+                        let session = resumes[i].as_deref();
+                        let Some((old, _)) = &claimed else {
+                            let ptys = app.state::<PtyState>();
+                            claimed = Some(host.claim(&view, &place, &members[i], session, |pty| {
+                                crate::modules::pty::worker::stop(&ptys, pty)
+                            })?);
+                            return Ok(response);
+                        };
+                        if session.is_none_or(|id| continuation::open_elsewhere(&s.model, id, *old)) {
+                            return Err("stale_context".into());
+                        }
+                        // The old pane gives the session up, so its usage moves
+                        // to the new run and no restart resumes it there.
+                        closed = super::usage::replace_leaf_session(
+                            &mut staged.model,
+                            &s.path,
+                            *old,
+                            None,
+                            &host,
+                            super::usage::change_time(),
+                        )
+                        .unwrap_or_default();
+                    }
                     let attempt = (|| -> Result<(), String> {
                         let member = batch.members.get(i).ok_or("missing member")?;
                         let start = host
@@ -1001,6 +1087,10 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                             &staged.root,
                             &launches[i],
                         );
+                        let (spawn, ended) = match spawn {
+                            Ok((pty, ended)) => (Ok(pty), ended),
+                            Err(error) => (Err(error), Default::default()),
+                        };
                         let outcome = match &spawn {
                             Ok(pty) => SpawnOutcome::Started(SpawnBinding {
                                 pane_id: staged.leaf.to_string(),
@@ -1057,6 +1147,8 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                                 role: members[i].role.clone(),
                                 task_revision: 1,
                                 complete: false,
+                                talk: continuation::Talk::new(&staged.root.to_string_lossy(), ended),
+                                continued: continues[i],
                                 skills: delegation::skills(&team, &members[i]),
                                 space: req.space_id.clone(),
                                 tab: staged.tab,
@@ -1089,10 +1181,19 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         Ok(())
                     })();
                     attempt?;
+                    claimed = None;
+                    super::usage::record_changes(closed);
                     response = host.snapshot(&view);
                 }
             }
             Ok(response)
+        });
+        // Wait without any lock, then admit the same member again.
+        let admission = admission.and_then(|value| match &claimed {
+            Some((_, ended)) if !ended.wait(continuation::END_TIMEOUT) => {
+                Err(continuation::STILL_RUNNING.to_owned())
+            }
+            _ => Ok(value),
         });
         result = match admission {
             Ok(value) => value,
@@ -1110,16 +1211,28 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
         if replay {
             break;
         }
+        if claimed.is_none() {
+            i += 1;
+        }
     }
     Ok(result)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use terax_state::workspace::TabEdge;
 
-    fn ticket() -> Ticket {
+    pub(in super::super) fn start_run(workers: &mut Workers, space: &str, id: &str, pty: u32) {
+        let run = Live { pty, name: id.into(), coordinator: Some(2), ..live(space) };
+        workers.live.insert(id.into(), run);
+    }
+
+    pub(in super::super) fn exit_run(workers: &mut Workers, id: &str) {
+        workers.retire(id);
+    }
+
+    pub(super) fn ticket() -> Ticket {
         Ticket {
             space: "space".into(),
             owner: "main".into(),
@@ -1141,6 +1254,7 @@ mod tests {
             digest: "digest".into(),
             deadline: 0,
             state: TicketState::Pending,
+            resumes: Vec::new(),
         }
     }
 
@@ -1174,7 +1288,7 @@ mod tests {
             ..Default::default()
         }];
         let digest = |args: &str| {
-            review(&scope, &Default::default(), &settings(args), &members).unwrap().digest
+            review(&scope, &Default::default(), &settings(args), &members, &[]).unwrap().digest
         };
         let ticket = Ticket { digest: digest("--safe"), ..ticket() };
         assert_eq!(ticket.check_review("key", &digest("--safe")), Ok(()));
@@ -1277,6 +1391,8 @@ mod tests {
             paste: None,
             task_revision: 0,
             complete: false,
+            talk: Default::default(),
+            continued: false,
             space: space.into(),
             tab: 1,
             pane: 2,
@@ -1290,7 +1406,7 @@ mod tests {
     }
 
     /// Two spawned workers of one provider, bound to real staged tabs.
-    fn two_live_workers() -> (Workers, Workspace, SpaceScope, [String; 2]) {
+    pub(super) fn two_live_workers() -> (Workers, Workspace, SpaceScope, [String; 2]) {
         let mut model = Workspace::new();
         let root = std::env::current_dir().unwrap();
         model
@@ -1351,7 +1467,7 @@ mod tests {
         (workers, model, scope, ids.try_into().unwrap())
     }
 
-    fn host_view(scope: &SpaceScope) -> HostView<'_> {
+    pub(super) fn host_view(scope: &SpaceScope) -> HostView<'_> {
         HostView {
             scope,
             enabled: true,

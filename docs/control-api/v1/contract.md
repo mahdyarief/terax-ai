@@ -97,7 +97,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `path_not_accessible` | The path is not a file inside the Space root. |
 | `not_a_repository`, `repo_unavailable`, `status_unavailable`, `no_changes` | `show_diff` has no repository, cannot read it, or the file has no such change. |
 | `open_failed` | The tab could not be opened. |
-| `not_found`, `ambiguous_name` | No such worker or file; two workers share the name. |
+| `not_found`, `ambiguous_name` | No such worker or file; two workers share the name. A worker that has exited is found only by `agent_assign` and `task_create`. |
 | `too_large` | The result file of a `task_report` is over 10 MiB. |
 | `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent id is not configured, or the two disagree. |
 | `model_not_allowed`, `model_unsupported`, `unsupported_command` | The team list, the agent or its command does not allow this launch. |

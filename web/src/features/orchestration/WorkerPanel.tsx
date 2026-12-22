@@ -22,6 +22,12 @@ type Member = {
   provider: string;
   // Host to panel only: the resolved command, never sent back.
   command?: string;
+  // Host to panel only: whether a follow-up continues the old conversation,
+  // and the name of the worker that had it.
+  conversation?: "continues" | "new";
+  previous?: string | null;
+  // The run this task follows up, kept for the host.
+  origin?: string;
   model?: string;
   tabName: string;
   brief: string;
@@ -129,8 +135,12 @@ const defaultMembers = (): Member[] => [
   { provider: "codex", tabName: "review", brief: "" },
 ];
 const workers = (n: number) => `${n} ${n === 1 ? "worker" : "workers"}`;
-const withoutCommand = ({ command: _command, ...member }: Member): Member =>
-  member;
+const withoutShown = ({
+  command: _command,
+  conversation: _conversation,
+  previous: _previous,
+  ...member
+}: Member): Member => member;
 const modelsValid = (members: Member[]) =>
   members.every((m) => m.model === undefined || MODEL_PATTERN.test(m.model));
 // getRandomValues also works on HTTP LAN clients without randomUUID.
@@ -194,7 +204,7 @@ function Session(props: Props) {
   const [team, setTeam] = createSignal<Team>();
   const [catalog, setCatalog] = createSignal<WorkerResult>();
   const [briefs, setBriefs] = createSignal<string[]>([]);
-  const [commands, setCommands] = createSignal<(string | undefined)[]>([]);
+  const [reviewed, setReviewed] = createSignal<Member[]>([]);
   const [error, setError] = createSignal("");
   // The draft holds input that exists nowhere else, so dropping it needs a yes.
   const [touched, setTouched] = createSignal(!!kept);
@@ -342,7 +352,7 @@ function Session(props: Props) {
       // copy: keep it before anything else, also when the panel has closed.
       const claimed =
         request.kind === "claimProposals"
-          ? result.members?.map(withoutCommand)
+          ? result.members?.map(withoutShown)
           : undefined;
       if (claimed?.length) drafts.set(key, claimed);
       if (request.kind === "approve") drafts.delete(key);
@@ -355,7 +365,7 @@ function Session(props: Props) {
       else setRuns(result.runs);
       if (request.kind === "settings") setTeam(result.team);
       if (request.kind === "reserve") {
-        setCommands(result.members?.map((m) => m.command) ?? []);
+        setReviewed(result.members ?? []);
         setApproval(result.approvalId);
         setBriefs(result.briefs ?? []);
       }
@@ -381,9 +391,7 @@ function Session(props: Props) {
             return;
           }
           setRuns(reserved.runs);
-          setCommands(
-            (reserved.members ?? result.members ?? []).map((m) => m.command),
-          );
+          setReviewed(reserved.members ?? result.members ?? []);
           setApproval(reserved.approvalId);
           setBriefs(reserved.briefs ?? []);
         } catch (e) {
@@ -402,7 +410,12 @@ function Session(props: Props) {
         if (request.kind === "approve") {
           setTouched(false);
           setDraft(
-            draft().map((m) => ({ ...m, brief: "", taskSkills: undefined })),
+            draft().map((m) => ({
+              ...m,
+              brief: "",
+              taskSkills: undefined,
+              origin: undefined,
+            })),
           );
         } else setManual(true);
       }
@@ -867,10 +880,19 @@ function Session(props: Props) {
                       {member.model ?? "CLI default model"}
                       {member.role && ` · ${member.role}`}
                     </strong>
-                    <Show when={commands()[i()]}>
+                    <Show when={reviewed()[i()]?.command}>
                       <code class="break-all text-koma-dim">
-                        {commands()[i()]}
+                        {reviewed()[i()]?.command}
                       </code>
+                    </Show>
+                    <Show when={reviewed()[i()]?.conversation}>
+                      {(conversation) => (
+                        <p>
+                          {conversation() === "continues"
+                            ? `Continues the old conversation of ${reviewed()[i()]?.previous}. If ${reviewed()[i()]?.previous} is still running, approving ends it first.`
+                            : "Starts a new conversation. The worker does not remember the earlier task."}
+                        </p>
+                      )}
                     </Show>
                     <pre class="whitespace-pre-wrap break-all">
                       {member.brief}

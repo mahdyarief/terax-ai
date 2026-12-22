@@ -13,7 +13,12 @@
 //! validated prior session — never on renderer rebuild, attach, replay,
 //! duplicate hooks, or a stale session.
 
+use std::path::Path;
+
 use terax_control_protocol::hook::AgentName;
+use terax_state::settings::AgentBrief;
+
+use crate::modules::agent_command::ResolvedAgent;
 
 /// Longest session id accepted. Every supported agent uses a UUID or a short
 /// prefixed id; anything longer is not one of theirs.
@@ -54,6 +59,55 @@ pub fn resume_argv(agent: AgentName, session_id: &str) -> Option<Vec<String>> {
     let mut argv: Vec<String> = argv.into_iter().map(str::to_string).collect();
     argv.push(session_id.to_string());
     Some(argv)
+}
+
+/// The arguments that make a worker continue `session_id`: the owner's own
+/// arguments stay, and the model and first prompt may follow.
+///
+/// Only claude and codex: `claude --resume <id> [prompt]` and
+/// `codex resume <id> [prompt]`, both with `--model`, checked against `--help`
+/// of claude 2.1.355 and codex 0.179.0 on 2026-12-22. `None` starts a new
+/// conversation: a wrapper program, or an argument not listed here, could be a
+/// subcommand, choose another session or swallow the id.
+pub fn continue_args(id: &str, agent: &ResolvedAgent, session_id: &str) -> Option<Vec<String>> {
+    let name = AgentName::parse(id)?;
+    // Options without a value, then options with exactly one.
+    let (flags, valued) = match name {
+        AgentName::Claude => (
+            "--allow-dangerously-skip-permissions --chrome --dangerously-skip-permissions \
+             --disable-slash-commands --ide --no-chrome --strict-mcp-config --verbose",
+            "--agent --append-system-prompt --effort --fallback-model --model --permission-mode \
+             --plugin-dir --setting-sources --settings",
+        ),
+        AgentName::Codex => (
+            "--approve-for-me --dangerously-bypass-approvals-and-sandbox --no-alt-screen --oss \
+             --search --strict-config --yolo",
+            "-a --ask-for-approval -c --config --disable --enable -m --model -p --profile -s --sandbox",
+        ),
+        _ => return None,
+    };
+    let listed = |list: &str, word: &str| list.split(' ').any(|option| option == word);
+    let mut words = agent.args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let inline = word.split_once('=').is_some_and(|(flag, _)| listed(valued, flag));
+        let known = inline
+            || listed(flags, word)
+            || listed(valued, word) && words.next().is_some_and(|value| !value.starts_with('-'));
+        if !known {
+            return None;
+        }
+    }
+    let program = Path::new(&agent.program).file_stem()?.to_str()?;
+    let mut resume = resume_argv(name, session_id)?.into_iter();
+    if resume.next()? != program || agent.brief != AgentBrief::Argument {
+        return None;
+    }
+    let mut args = agent.args.clone();
+    // `resume` is a codex subcommand and `--resume` a claude option.
+    let at = if name == AgentName::Codex { 0 } else { args.len() };
+    args.insert(at, resume.next()?);
+    args.extend(resume);
+    Some(args)
 }
 
 /// `resume_argv` as the one line typed into a restored shell. Ids are already
@@ -106,6 +160,62 @@ mod tests {
         let at_max = "a".repeat(256);
         assert!(valid_session_id(&at_max));
         assert!(valid_session_id("sess_1.2:3-4"));
+    }
+
+    fn agent(program: &str, args: &[&str]) -> ResolvedAgent {
+        ResolvedAgent {
+            command: String::new(),
+            program: program.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: vec![],
+            brief: AgentBrief::Argument,
+            model_flag: Some("--model".into()),
+        }
+    }
+
+    #[test]
+    fn a_worker_continues_with_the_owner_arguments_model_and_prompt() {
+        let argv = |id: &str, program: &str, args: &[&str]| {
+            let mut agent = agent(program, args);
+            agent.args = continue_args(id, &agent, "s-1").unwrap();
+            crate::modules::agent_adapters::launch(agent, Some("m"), "next task").unwrap().argv
+        };
+        assert_eq!(
+            argv("claude", "/opt/claude", &["--permission-mode", "plan", "--effort=high"]),
+            ["/opt/claude", "--permission-mode", "plan", "--effort=high", "--resume", "s-1",
+                "--model", "m", "next task"]
+        );
+        assert_eq!(
+            argv("codex", "codex", &["--yolo", "-c", "a=b"]),
+            ["codex", "resume", "--yolo", "-c", "a=b", "s-1", "--model", "m", "next task"]
+        );
+    }
+
+    #[test]
+    fn a_worker_starts_anew_when_resuming_is_not_verified() {
+        for (id, program, args) in [
+            ("claude", "npx", &["claude"][..]),
+            ("claude", "my-claude", &[]),
+            ("claude", "claude", &["--continue"]),
+            ("claude", "claude", &["--resume=other"]),
+            ("claude", "claude", &["--session-id", "x"]),
+            ("claude", "claude", &["--add-dir", "/a"]),
+            ("claude", "claude", &["--model"]),
+            ("claude", "claude", &["--model", "--continue"]),
+            ("codex", "codex", &["exec"]),
+            ("codex", "codex", &["resume", "--last"]),
+            ("codex", "claude", &[]),
+            ("opencode", "opencode", &[]),
+            ("grok", "grok", &[]),
+            ("antigravity", "agy", &[]),
+            ("freebuff", "freebuff", &[]),
+            ("mine", "claude", &[]),
+        ] {
+            assert_eq!(continue_args(id, &agent(program, args), "s-1"), None, "{program} {args:?}");
+        }
+        assert_eq!(continue_args("claude", &agent("claude", &[]), "--last"), None);
+        let manual = ResolvedAgent { brief: AgentBrief::Manual, ..agent("claude", &[]) };
+        assert_eq!(continue_args("claude", &manual, "s-1"), None);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 use super::worker_roles::Team;
 use crate::modules::agent_adapters::{executable, launch, Launch};
 use crate::modules::agent_command;
+use crate::modules::agent_resume::continue_args;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use terax_state::settings::Settings;
@@ -101,6 +102,10 @@ pub(crate) struct Member {
     pub skills: Vec<String>,
     #[serde(default)]
     pub task_skills: Vec<String>,
+    /// The run this task follows up. The host alone decides whether that
+    /// conversation continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 pub(super) fn fingerprint(value: impl Serialize) -> Result<String, String> {
@@ -134,6 +139,9 @@ pub(super) const WORKER_SCOPE: &str = "local";
 pub(super) struct Review {
     pub members: Vec<Member>,
     pub launches: Vec<Launch>,
+    /// Which launches continue an old conversation; their `argv` holds the id,
+    /// so the digest covers this too.
+    pub continues: Vec<bool>,
     pub digest: String,
 }
 
@@ -149,14 +157,23 @@ pub(super) fn review(
     team: &Team,
     settings: &Settings,
     members: &[Member],
+    resumes: &[Option<String>],
 ) -> Result<Review, String> {
     let members = super::team_store::compose(team, members)?;
     check_batch(&members)?;
+    let mut continues = Vec::new();
     let launches = members
         .iter()
-        .map(|member| {
+        .enumerate()
+        .map(|(i, member)| {
             let mut agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
                 .map_err(|e| format!("{}: {e}", e.code()))?;
+            let session = resumes.get(i).and_then(Option::as_deref);
+            let args = session.and_then(|id| continue_args(&member.provider, &agent, id));
+            continues.push(args.is_some());
+            if let Some(args) = args {
+                agent.args = args;
+            }
             // A shell looks the program up on the PATH set in front of it; the
             // last one counts. Windows variable names ignore case.
             let path = agent.env.iter().rev().find(|(name, _)| {
@@ -183,6 +200,7 @@ pub(super) fn review(
     Ok(Review {
         members,
         launches,
+        continues,
         digest,
     })
 }
@@ -244,7 +262,7 @@ pub(super) mod tests {
             ..Member::default()
         };
         let digest = |s: &ReviewScope, team: &Team, args: &str, task: &Member| {
-            review(s, team, &settings(args), std::slice::from_ref(task)).unwrap().digest
+            review(s, team, &settings(args), std::slice::from_ref(task), &[]).unwrap().digest
         };
         let shown = digest(&base, &team, "--safe", &task);
         assert_eq!(shown, digest(&base, &team, "--safe", &task));
@@ -278,7 +296,7 @@ pub(super) mod tests {
                 brief: "b".into(),
                 ..Member::default()
             };
-            review(&scope, &Team::default(), &settings(args), &[task]).err().unwrap()
+            review(&scope, &Team::default(), &settings(args), &[task], &[]).err().unwrap()
         };
         assert!(error("", "missing", None).starts_with("unknown_agent: "));
         assert!(error("| tee log", "codex", None).starts_with("unsupported_command: "));
@@ -309,7 +327,7 @@ pub(super) mod tests {
                 "codex": {"command": command}
             }}}});
             settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
-            review(&scope, &Team::default(), &settings, std::slice::from_ref(&task))
+            review(&scope, &Team::default(), &settings, std::slice::from_ref(&task), &[])
                 .map(|mut r| r.launches.remove(0))
         };
         let (old, new) = (old.path().display(), new.path().display());
@@ -330,7 +348,7 @@ pub(super) mod tests {
         assert!(serde_json::from_value::<Request>(value.clone()).is_ok());
         value["sessionId"] = "other".into();
         assert!(serde_json::from_value::<Request>(value).is_err());
-        for field in ["executable", "command", "args", "env", "flag", "modelFlag"] {
+        for field in ["executable", "command", "args", "env", "flag", "modelFlag", "sessionId", "conversation"] {
             let mut member = serde_json::json!({"provider":"codex","tabName":"review","brief":"x"});
             assert!(serde_json::from_value::<Member>(member.clone()).is_ok());
             member[field] = "/other".into();
@@ -340,6 +358,8 @@ pub(super) mod tests {
             spawn[field] = "/other".into();
             assert!(terax_control_protocol::public::validate("agent_spawn", spawn).is_err(), "{field}");
         }
+        let spawn = serde_json::json!({"name":"a","provider":"codex","brief":"x","requestId":"r","origin":"run-1"});
+        assert!(terax_control_protocol::public::validate("agent_spawn", spawn).is_err());
         // What the panel is shown cannot come back as input.
         let echoed = shown(&Member::default(), Some("codex --x"));
         assert_eq!(echoed["command"], "codex --x");

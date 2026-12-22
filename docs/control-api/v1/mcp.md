@@ -88,10 +88,10 @@ on every call.
 | `open_file` | Any allowed pane | `path`, optional `line`, `column`, `focus` | Opens a file in the editor. |
 | `show_preview` | Any allowed pane | `path`, optional `mode` (`preview`\|`split`), `beside`, `focus` | Shows Markdown or Mermaid; HTML and PDF only in `preview` mode. |
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
-| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. |
-| `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with `model` when known. |
+| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. |
+| `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
 | `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `model` | Proposes one new worker; requires human approval. |
-| `agent_assign` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. |
+| `agent_assign` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
 | `task_create` | Coordinator | `name`, `brief`, `requestId` | Same as `agent_assign`. |
 | `agent_stop` | Coordinator | `name`, `requestId` | Requests confirmation to stop a worker. |
 | `task_send` | Coordinator | `id`, `requestId`, `message` | Leaves a message for one worker; `id` is its `runId` from `agent_list`. Nothing is typed into its terminal. |
@@ -166,12 +166,42 @@ epoch) and return:
 - `agent_assign`/`task_create` target an existing worker, with or without a
   role, and create a follow-up run named `<name>-next` (a long
   name is shortened to fit 64 bytes); they require human review before launch.
+  Their result also has `delivery` and `conversation`.
 - `agent_stop` returns `{ "status": "pending_confirmation", "id": "<id>" }`;
   a human allows or denies it in `StopRequests` (`DecideStop`). Confirmed stops
   affect only the exact PTY generation; the request expires after 60 seconds.
 - `task_complete` succeeds only when the worker has reported, the supplied
   `revision` matches the current task revision (`u32`), and the run is not
   already complete.
+
+### Continuing a conversation
+
+A follow-up from `agent_assign` or `task_create` continues the worker's old
+agent conversation when that is possible, and starts a new one otherwise. The
+caller cannot choose. `conversation` in the result is `continues` or `new` as it
+stands now; the review decides, and shows the person which one it is. If it
+changes after the review, the approval is refused with `stale_context`.
+
+It continues only when all of this holds:
+
+- The agent is `claude` or `codex`, and its command in Settings is that program
+  with options Terax knows are safe to combine with resuming.
+- The agent's hooks reported one session in the worker's own terminal, and it
+  never changed. Without hooks a follow-up is always a new conversation.
+- The worker has reported or is complete, or its process has exited.
+- Nobody took the worker over, no other pane holds the session, and the Space
+  root, the coordinator and the activation are the same.
+
+Approving a continuation ends the old worker's process first and waits up to 5
+seconds. If it does not end, nothing is started for that task and the next
+follow-up is a new conversation. A conversation is continued once; a second
+follow-up to the same worker is a new conversation. The session id is never
+shown to a caller.
+
+After a worker's process has exited, its coordinator can still name it in
+`agent_assign` and `task_create`, but in no other operation. The host keeps the
+last 8 such workers until orchestration is turned off, the coordinator changes,
+Terax restarts, or a new worker takes the name.
 
 ### Example: two Opus workers, one backend and one tests
 

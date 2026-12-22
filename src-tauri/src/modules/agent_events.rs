@@ -49,6 +49,9 @@ impl AgentHost for TauriAgentHost<'_> {
 
     fn emit_event(&self, owner: &str, event: &AgentEvent, link: &AgentLink, run: Option<u64>) {
         agent_state::hook(self.0, event, link, run);
+        if run.is_some_and(|run| link.is_current_run(run)) {
+            crate::modules::workspace_state::worker_host::session_seen(self.0, event);
+        }
         let _ = self.0.emit_to(owner, AGENT_EVENT, event);
     }
 

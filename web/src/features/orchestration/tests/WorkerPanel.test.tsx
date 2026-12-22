@@ -854,6 +854,32 @@ it("shows the resolved command before approval and never sends it back", async (
   }
 });
 
+it.each([
+  ["continues", "backend", "Continues the old conversation of backend."],
+  ["new", undefined, "Starts a new conversation."],
+] as const)("says that a follow-up %s and keeps its origin", async (conversation, previous, text) => {
+  const { view, send } = setup({ initial: withProposals(1, 4) });
+  const button = await view.findByRole("button", { name: "Review 1 worker" });
+  const member = { ...propose(1)[0].member, origin: "run-1" };
+  const shown = { ...member, command: "claude", conversation, previous };
+  send
+    .mockResolvedValueOnce({ runs: [], members: [member] })
+    .mockResolvedValueOnce({ runs: [], approvalId: "ticket", members: [shown] });
+  fireEvent.click(button);
+  const approve = await view.findByRole("button", { name: "Approve 1 worker" });
+  const region = view.getByRole("region", { name: "Review job-1" });
+  expect(region.textContent).toContain(text);
+  fireEvent.click(approve);
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
+  const request = send.mock.calls
+    .map(([sent]) => sent)
+    .find((sent) => sent.kind === "approve");
+  if (request?.kind !== "approve") throw new Error("Unexpected request");
+  expect(request.members[0]).toMatchObject({ origin: "run-1" });
+  expect(request.members[0]).not.toHaveProperty("conversation");
+  expect(request.members[0]).not.toHaveProperty("previous");
+});
+
 it("shows the command returned for a manual review", async () => {
   const { view, send, fill } = setup();
   fill();

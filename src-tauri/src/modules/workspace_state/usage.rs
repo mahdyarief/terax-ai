@@ -647,10 +647,15 @@ mod tests {
             )
             .unwrap();
         let space = model.active_id().unwrap().to_owned();
+        space_tab(model, &space, root);
+        space
+    }
+
+    fn space_tab(model: &mut Workspace, space: &str, root: &str) {
         model
             .apply(
                 WorkspaceCommand::OpenTab {
-                    space_id: space.clone(),
+                    space_id: space.to_owned(),
                     tab: terax_state::workspace::OpenTab::Terminal {
                         cwd: Some(root.to_owned()),
                         blocks: false,
@@ -663,7 +668,6 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        space
     }
 
     fn bind_leaf(model: &mut Workspace, space: &str, pty: u32, agent: &str, session: &str, pane: &str) {
@@ -820,6 +824,7 @@ mod tests {
         model: Workspace,
         spaces: [String; 2],
         totals: std::collections::HashMap<String, u64>,
+        workers: Workers,
     }
 
     impl Rig {
@@ -841,7 +846,7 @@ mod tests {
                 bind_leaf(&mut model, space, pty, provider, S1, "pane");
                 assert!(super::super::set_leaf_session_in(&mut model, pty, None));
             }
-            let rig = Rig { provider, dir, root, model, spaces, totals: Default::default() };
+            let rig = Rig { provider, dir, root, model, spaces, totals: Default::default(), workers: Workers::default() };
             for space in [0, 1] {
                 rig.run(space, "enable", 0);
             }
@@ -851,7 +856,7 @@ mod tests {
         fn run(&self, space: usize, action: &str, at: u64) -> Value {
             let id = &self.spaces[space];
             let path = ledger_path(&self.dir.join("workspace.json"), id, self.root.to_str().unwrap()).unwrap();
-            let live = collect_bindings(&self.model, id, &Workers::default());
+            let live = collect_bindings(&self.model, id, &self.workers);
             crate::modules::agent_usage::execute_in(
                 &self.dir.join("home"), &path, &self.root, live, action, START + at * 1000,
             )
@@ -867,7 +872,7 @@ mod tests {
                 &self.dir.join("workspace.json"),
                 pty,
                 value,
-                &Workers::default(),
+                &self.workers,
                 START + at * 1000,
             )
             .unwrap()
@@ -987,6 +992,45 @@ mod tests {
             assert_eq!(input_total(&a), 10 + 1 + 100 + 40, "{provider} A");
             assert_eq!(input_total(&b), 20, "{provider} B");
             assert_eq!((&a["partial"], &b["partial"]), (&false.into(), &false.into()), "{provider}");
+        }
+    }
+
+    #[test]
+    fn a_continued_session_counts_once_and_under_the_new_worker() {
+        use super::super::worker_host::tests::{exit_run, start_run};
+        for provider in ["claude", "codex"] {
+            let mut rig = Rig::new(provider);
+            let space = rig.spaces[0].clone();
+            rig.log(S1, 1, 1000);
+            start_run(&mut rig.workers, &space, "old", 1);
+            let changes = rig.set(1, Some(S1), 2);
+            rig.record(changes);
+            rig.log(S1, 3, 10);
+            // The old process ends, then its pane gives the session up.
+            exit_run(&mut rig.workers, "old");
+            let changes = rig.set(1, None, 5);
+            rig.record(changes);
+            // The new worker continues it in its own tab, which bind_leaf fills
+            // together with the old one.
+            let old = rig.model.spaces()[0].tabs[0].clone();
+            space_tab(&mut rig.model, &space, rig.root.to_str().unwrap());
+            bind_leaf(&mut rig.model, &space, 3, provider, S1, "pane-new");
+            assert!(super::super::set_leaf_session_in(&mut rig.model, 3, None));
+            rig.model.spaces_mut()[0].tabs[0] = old;
+            start_run(&mut rig.workers, &space, "new", 3);
+            let changes = rig.set(3, Some(S1), 7);
+            rig.record(changes);
+            rig.log(S1, 8, 200);
+            let snap = rig.run(0, "refresh", 9);
+            assert_eq!(input_total(&snap), 210, "{provider}");
+            for (worker, input) in [("old", 10), ("new", 200)] {
+                let rows = snap["rows"].as_array().unwrap().iter();
+                let sum: u64 = rows
+                    .filter(|r| r["worker"] == worker)
+                    .map(|r| r["input"].as_u64().unwrap())
+                    .sum();
+                assert_eq!(sum, input, "{provider} {worker}");
+            }
         }
     }
 

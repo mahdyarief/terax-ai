@@ -197,6 +197,7 @@ impl Coordinator {
                 .as_str()
                 .ok_or("invalid_params")?
                 .to_string(),
+            origin: request["origin"].as_str().map(str::to_owned),
             ..Default::default()
         };
         team_store::compose(team, std::slice::from_ref(&member))?;
@@ -275,7 +276,7 @@ pub(super) fn skills(team: &Team, m: &Member) -> Vec<String> {
 }
 
 /// The next task reuses what the owner approved for this run, role or not.
-fn follow_up(run: &Live, run_id: &Value, op: &str, args: &Value) -> Value {
+fn follow_up(run: &continuation::Past, op: &str, args: &Value) -> Value {
     let mut request = args.clone();
     request["role"] = json!(run.role);
     request["provider"] = json!(run.provider);
@@ -287,13 +288,14 @@ fn follow_up(run: &Live, run_id: &Value, op: &str, args: &Value) -> Value {
     }
     request["name"] = json!(format!("{}{SUFFIX}", &run.name[..end]));
     request["operation"] = json!(op);
-    request["origin"] = run_id.clone();
+    request["origin"] = json!(run.run);
     request
 }
 
 fn public_run(id: &str, run: &Live) -> Value {
     let mut value = json!({"runId":id,"name":run.name,"provider":run.provider,
-        "revision":run.task_revision,"report":run.report,"complete":run.complete});
+        "revision":run.task_revision,"report":run.report,"complete":run.complete,
+        "conversation":conversation(run.continued)});
     if let Some(model) = &run.model {
         value["model"] = json!(model);
     }
@@ -369,6 +371,7 @@ fn dispatch_scoped(
     let mut host = registry.lock().map_err(|_| "unavailable")?;
     let Workers {
         live,
+        exited,
         coordinators,
         report_seq,
         ..
@@ -498,7 +501,36 @@ fn dispatch_scoped(
             Ok(json!({"status":"delivered","runId":key}))
         }
         "agent_spawn" => c.propose(args, &team, &agent_settings(app)),
-        "agent_status" | "task_complete" | "agent_stop" | "task_create" | "agent_assign" => {
+        "task_create" | "agent_assign" => {
+            let named = |p: &continuation::Past| {
+                p.space == meta.id
+                    && p.epoch == u64::from(pref.activation_epoch)
+                    && p.coordinator == Some(pty)
+                    && args["name"] == p.name
+            };
+            // A process that has just exited may not be recorded yet.
+            let gone = |r: &Live| state.pane_target(r.pane, Some(r.pty)).is_none();
+            let mut found: Vec<_> = live
+                .iter()
+                .filter(|(_, r)| current(r) || gone(r))
+                .filter_map(|(id, r)| continuation::Past::of(id, r))
+                .filter(|p| named(p))
+                .collect();
+            if found.is_empty() {
+                found.extend(exited.iter().filter(|p| named(p)).cloned());
+            }
+            let past = found.pop().ok_or("not_found")?;
+            if !found.is_empty() {
+                return Err("ambiguous_name".into());
+            }
+            let settings = agent_settings(app);
+            let root = meta.root.as_deref().unwrap_or_default();
+            let mut result = c.propose(&follow_up(&past, op, args), &team, &settings)?;
+            result["delivery"] = json!("new_run_requires_review");
+            result["conversation"] = json!(conversation(past.continues(&settings, model, root)));
+            Ok(result)
+        }
+        "agent_status" | "task_complete" | "agent_stop" => {
             let mut matching = runs.iter().filter(|r| r["name"] == args["name"]);
             let item = matching.next().ok_or("not_found")?;
             if matching.next().is_some() {
@@ -534,12 +566,6 @@ fn dispatch_scoped(
                     );
                 }
                 return Ok(json!({"status":"pending_confirmation","id":key}));
-            }
-            if op == "agent_assign" || op == "task_create" {
-                let request = follow_up(r, &item["runId"], op, args);
-                let mut result = c.propose(&request, &team, &agent_settings(app))?;
-                result["delivery"] = json!("new_run_requires_review");
-                return Ok(result);
             }
             if item["revision"] != args["revision"] || r.report.is_none() || r.complete {
                 return Err("stale_context".into());
@@ -858,7 +884,7 @@ pub(super) mod tests {
         assert!(!shown.to_string().contains("/private/root"));
         for op in ["agent_assign", "task_create"] {
             let args = json!({"name":"tab","brief":"next","requestId":op});
-            let request = follow_up(&run, &json!("run"), op, &args);
+            let request = follow_up(&continuation::Past::of("run", &run).unwrap(), op, &args);
             assert_eq!(c.propose(&request, &team, &Settings::default()).unwrap()["status"], "pending_review");
         }
         for p in c.pending(&team, &Settings::default(), clock()) {
@@ -879,7 +905,8 @@ pub(super) mod tests {
             (format!("{}é", "a".repeat(58)), "a".repeat(58)),
         ] {
             run.name = name;
-            let request = follow_up(&run, &json!("run"), "agent_assign", &json!({}));
+            let past = continuation::Past::of("run", &run).unwrap();
+            let request = follow_up(&past, "agent_assign", &json!({}));
             assert_eq!(request["name"], format!("{expected}-next"));
             assert!(request["name"].as_str().unwrap().len() <= MAX_TAB_NAME_BYTES);
         }

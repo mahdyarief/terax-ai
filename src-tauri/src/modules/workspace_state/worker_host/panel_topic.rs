@@ -106,6 +106,7 @@ impl Workers {
                     let _ = self.note(&id, epoch);
                 } else {
                     self.panels.remove(&id);
+                    self.exited.retain(|p| p.space != id);
                 }
                 let value = self.panels.get(&id).and_then(Panel::value);
                 (topic(&id), value)
