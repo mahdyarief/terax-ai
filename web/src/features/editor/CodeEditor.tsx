@@ -20,6 +20,7 @@ import {
   wordWrapExtension,
   wrapCompartment,
 } from "@/core/editor/extensions";
+import { isMarkdownPath } from "@/core/utils";
 import { detectIndentUnit } from "@/features/editor/lib/indent";
 import {
   resolveLanguage,
@@ -99,6 +100,13 @@ export function CodeEditor(props: CodeEditorProps) {
   let lastLocalContent: string | undefined;
   const [view, setView] = createSignal<EditorView | null>(null);
   const preferences = () => props.preferences ?? defaultEditorPreferences;
+  // Prose reads best at the pane's full width; the wrap column is for code.
+  const wrapColumn = () => {
+    const column = preferences().wrapColumn;
+    return column !== null && isMarkdownPath(props.path)
+      ? Number.POSITIVE_INFINITY
+      : column;
+  };
   const save = () => {
     if (!props.readOnly) void props.onSave?.();
   };
@@ -107,8 +115,9 @@ export function CodeEditor(props: CodeEditorProps) {
     () => props.path,
     () => {
       // Seed the view once per path. The effects below update the live view.
-      const { prefs, isReadOnly, content, extension } = untrack(() => ({
+      const { prefs, column, isReadOnly, content, extension } = untrack(() => ({
         prefs: preferences(),
+        column: wrapColumn(),
         isReadOnly: props.readOnly ?? false,
         content: props.content,
         extension: props.extension,
@@ -128,7 +137,7 @@ export function CodeEditor(props: CodeEditorProps) {
               close: () => props.onClose?.(),
             })),
             wrapCompartment.of(
-              wordWrapExtension(isReadOnly ? null : prefs.wrapColumn),
+              wordWrapExtension(isReadOnly ? null : column),
             ),
             ...buildSharedExtensions(),
             indentCompartment.of(
@@ -207,13 +216,13 @@ export function CodeEditor(props: CodeEditorProps) {
       [
         view(),
         preferences().theme,
-        preferences().wrapColumn,
+        wrapColumn(),
         preferences().vimMode,
         props.readOnly ?? false,
         props.extension,
       ] as const,
     (
-      [editor, editorTheme, wrapColumn, useVim, isReadOnly, extension],
+      [editor, editorTheme, column, useVim, isReadOnly, extension],
       previous,
     ) => {
       if (!editor || editor !== current || previous?.[0] !== editor) return;
@@ -221,10 +230,10 @@ export function CodeEditor(props: CodeEditorProps) {
         ...(editorTheme !== previous[1]
           ? [theme.reconfigure(editorTheme)]
           : []),
-        ...(wrapColumn !== previous[2] || isReadOnly !== previous[4]
+        ...(column !== previous[2] || isReadOnly !== previous[4]
           ? [
               wrapCompartment.reconfigure(
-                wordWrapExtension(isReadOnly ? null : wrapColumn),
+                wordWrapExtension(isReadOnly ? null : column),
               ),
             ]
           : []),

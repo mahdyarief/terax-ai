@@ -19,6 +19,16 @@ describe("wordWrapExtension", () => {
     );
   });
 
+  it("wraps at the editor's own width without a column for Infinity", () => {
+    const state = EditorState.create({
+      extensions: [wordWrapExtension(Number.POSITIVE_INFINITY)],
+    });
+
+    expect(state.facet(EditorView.contentAttributes)).toEqual([
+      { class: "cm-lineWrapping" },
+    ]);
+  });
+
   it("adds no content attributes when disabled", () => {
     const state = EditorState.create({
       extensions: [wordWrapExtension(null)],

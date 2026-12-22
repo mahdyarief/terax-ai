@@ -169,3 +169,45 @@ test("updates font size without rebuilding the editor", () => {
   expect(host?.style.getPropertyValue("--editor-font-size")).toBe("19px");
   expect(onViewChange).toHaveBeenCalledOnce();
 });
+
+test("wraps Markdown at the editor's width and other files at the column", () => {
+  const [path, setPath] = createSignal("/tmp/a.md");
+  const [wrapColumn, setWrapColumn] = createSignal<number | null>(80);
+  let current: EditorView | null = null;
+  render(() => (
+    <CodeEditor
+      path={path()}
+      content="text"
+      size={4}
+      preferences={{ ...defaultEditorPreferences, wrapColumn: wrapColumn() }}
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  const wrap = () => {
+    flush();
+    const content = (current as EditorView | null)?.contentDOM;
+    return [
+      content?.classList.contains("cm-lineWrapping"),
+      content?.style.getPropertyValue("--terax-editor-wrap-column"),
+    ];
+  };
+  expect(wrap()).toEqual([true, ""]);
+
+  setPath("/tmp/a.ts");
+  expect(wrap()).toEqual([true, "80ch"]);
+  setWrapColumn(100);
+  expect(wrap()).toEqual([true, "100ch"]);
+
+  setPath("/tmp/b.md");
+  expect(wrap()).toEqual([true, ""]);
+  setWrapColumn(null);
+  expect(wrap()).toEqual([false, ""]);
+  setWrapColumn(80);
+  expect(wrap()).toEqual([true, ""]);
+
+  setWrapColumn(null);
+  setPath("/tmp/a.ts");
+  expect(wrap()).toEqual([false, ""]);
+});
