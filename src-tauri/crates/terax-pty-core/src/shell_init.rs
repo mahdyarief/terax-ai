@@ -1591,4 +1591,47 @@ mod tests {
             "fallback exit code must use the captured $? value"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_prompt_command_array_keeps_the_bash_hook() {
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let Ok(version) = Command::new("/bin/bash")
+            .args(["-c", "echo $((BASH_VERSINFO[0]*100+BASH_VERSINFO[1]))"])
+            .output()
+        else {
+            return;
+        };
+        if String::from_utf8_lossy(&version.stdout).trim().parse::<u32>().unwrap_or(0) < 501 {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".bashrc"), "PROMPT_COMMAND=()\n").unwrap();
+        let rc = dir.path().join("rc");
+        std::fs::write(&rc, include_str!("scripts/bashrc.bash")).unwrap();
+
+        let output = Command::new("/bin/bash")
+            .args([
+                "--rcfile",
+                rc.to_str().unwrap(),
+                "-i",
+                "-c",
+                "type -t _terax_command",
+            ])
+            .env("HOME", dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).ends_with("function\n"),
+            "stdout: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
 }

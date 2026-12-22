@@ -164,13 +164,13 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
   if _terax_pc_is_array; then
     if _terax_pc_runs_arrays; then
       _terax_has_precmd=
-      for _terax_command in "${PROMPT_COMMAND[@]}"; do
-        [ "$_terax_command" = _terax_precmd ] && _terax_has_precmd=1
+      for _terax_entry in "${PROMPT_COMMAND[@]}"; do
+        [ "$_terax_entry" = _terax_precmd ] && _terax_has_precmd=1
       done
       if [ -z "$_terax_has_precmd" ]; then
         PROMPT_COMMAND=(_terax_precmd "${PROMPT_COMMAND[@]}")
       fi
-      unset _terax_has_precmd _terax_command
+      unset _terax_has_precmd _terax_entry
     else
       case "${PROMPT_COMMAND[0]-}" in
         *_terax_precmd*) ;;
