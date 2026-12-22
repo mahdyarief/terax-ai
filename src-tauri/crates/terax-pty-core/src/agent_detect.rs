@@ -25,10 +25,11 @@ const NOTIFY_DUPLICATE: Duration = Duration::from_secs(1);
 const MAX_NOTIFY_TITLE: usize = 256;
 const MAX_NOTIFY_BODY: usize = 1024;
 
-const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "pi", "opencode", "grok"];
+pub const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "pi", "opencode", "grok"];
 
-/// Extensions a launcher shim or native binary carries on Windows.
-const LAUNCHER_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1", ".com"];
+/// Extensions of a Windows launcher shim or binary, or of a script `node` runs.
+const LAUNCHER_EXTENSIONS: &[&str] =
+    &[".exe", ".cmd", ".bat", ".ps1", ".com", ".js", ".mjs", ".cjs"];
 
 // OSC 777 marker older agent hooks emit. Legacy 3-field `notify;Terax;<event>`
 // (Claude) or 4-field `notify;Terax;<agent>;<event>` (Codex/Gemini/Pi).
@@ -524,7 +525,7 @@ impl AgentDetector {
                     return;
                 }
                 let cmd = pt.strip_prefix(b"C;").unwrap_or(b"");
-                if let Some(agent) = self.match_agent(cmd) {
+                if let Some(agent) = command_agent(&String::from_utf8_lossy(cmd), &self.agents) {
                     self.ensure_armed(&agent, emit);
                 }
             }
@@ -643,25 +644,78 @@ impl AgentDetector {
         let KittyPending { title, body, .. } = std::mem::take(&mut self.kitty);
         notification(NotificationKind::Osc99, Some(title.as_bytes()), body.as_bytes())
     }
+}
 
-    fn match_agent(&self, cmd: &[u8]) -> Option<String> {
-        let cmd = std::str::from_utf8(cmd).ok()?;
-        for token in cmd.split_whitespace() {
-            let token = token.trim_matches(['"', '\'']);
-            if token.is_empty() || token.starts_with('-') {
-                continue;
+/// Words that run the command after them.
+const RUNNERS: &[&str] = &[
+    "sudo", "env", "command", "exec", "nohup", "time", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn",
+    "bun", "node", "deno", "sh", "bash", "cmd", "powershell", "pwsh", "winpty", "then", "do", "else", "!", "{",
+];
+/// Subcommands of those runners.
+const RUNNER_VERBS: &[&str] = &["exec", "x", "dlx", "run"];
+
+/// The agent a typed command line starts: the program of one of its commands,
+/// never a word that is only an argument (`cat codex`, `git commit -m claude`).
+pub fn command_agent(line: &str, agents: &[String]) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut previous = ' ';
+    for c in line.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => word.push(c),
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            // `>&` and `>|` are redirections.
+            None if matches!(c, ';' | '&' | '|' | '(' | ')') && previous != '>' => {
+                words.push(std::mem::take(&mut word));
+                if let Some(agent) = program_agent(words.iter().map(String::as_str), agents) {
+                    return Some(agent);
+                }
+                words.clear();
             }
-            let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
-            let base = strip_launcher_extension(base).to_ascii_lowercase();
-            if let Some(agent) = self.agents.iter().find(|a| {
-                base.strip_prefix(a.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-            }) {
-                return Some(agent.clone());
-            }
+            None if c.is_whitespace() => words.push(std::mem::take(&mut word)),
+            None => word.push(c),
         }
-        None
+        previous = c;
     }
+    words.push(word);
+    program_agent(words.iter().map(String::as_str), agents)
+}
+
+/// The agent one command runs, from its words: the program itself, or what a
+/// runner such as `npx` or `node` starts.
+pub fn program_agent<'a>(
+    words: impl Iterator<Item = &'a str>,
+    agents: &[String],
+) -> Option<String> {
+    let mut runner = false;
+    for word in words {
+        let assignment = word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        });
+        if word.is_empty() || assignment || runner && word.starts_with('-')
+            || runner && word.eq_ignore_ascii_case("/c")
+        {
+            continue;
+        }
+        let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        let base = strip_launcher_extension(base).to_ascii_lowercase();
+        if RUNNERS.contains(&base.as_str()) || runner && RUNNER_VERBS.contains(&base.as_str()) {
+            runner = true;
+            continue;
+        }
+        return agents
+            .iter()
+            .find(|agent| {
+                base.strip_prefix(agent.as_str()).is_some_and(|rest| {
+                    // `claude-code`, `codex@latest`; but `pi-hole` is not Pi.
+                    rest.is_empty() || rest.starts_with('@') || rest.starts_with('-') && agent.len() > 2
+                })
+            })
+            .cloned();
+    }
+    None
 }
 
 fn strip_launcher_extension(name: &str) -> &str {
@@ -1334,5 +1388,32 @@ mod tests {
             link,
             fake_now,
         )
+    }
+
+    #[test]
+    fn only_a_program_names_an_agent() {
+        let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|a| a.to_string()).collect();
+        for (line, agent) in [
+            ("codex", "codex"),
+            ("  /usr/bin/codex resume", "codex"),
+            ("cd /tmp && codex", "codex"),
+            ("FOO=1 BAR='a b' claude -p \"x; y\"", "claude"),
+            ("npx -y @openai/codex@latest", "codex"),
+            ("pnpm dlx @anthropic-ai/claude-code", "claude"),
+            ("node --no-warnings /opt/codex.js", "codex"),
+            ("while true; do gemini; done", "gemini"),
+            ("codex \"a prompt cut at the limit", "codex"),
+            ("& 'C:\\Program Files\\claude.exe'", "claude"),
+            ("pi", "pi"),
+        ] {
+            assert_eq!(command_agent(line, &agents).as_deref(), Some(agent), "{line}");
+        }
+        for line in [
+            "", "ls codex", "echo codex", "git commit -m claude", "git commit -m 'a; codex'",
+            "vim ~/.codex/config.toml", "cd claude", "which codex", "rg \"x|codex\"",
+            "make >& codex", "npm install codex", "pi-hole status", "claudexyz", "npx cowsay codex",
+        ] {
+            assert_eq!(command_agent(line, &agents), None, "{line}");
+        }
     }
 }

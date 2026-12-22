@@ -68,16 +68,17 @@ fn elapsed_ms() -> u64 {
 
 impl AgentService {
     /// Only project status for PTYs already verified by the scoped snapshot.
+    /// Those all belong to "main", also while a browser shows their space.
     pub(super) fn project_tabs<'a>(
         &self,
         tabs: impl Iterator<Item = &'a mut super::web_remote::tabs::RemoteTabEntry>,
     ) {
         use terax_state::agents::Activity;
         let registry = self.lock();
+        let Some(owner) = registry.windows.get("main") else {
+            return;
+        };
         for entry in tabs {
-            let Some(owner) = registry.windows.get(&entry.window) else {
-                continue;
-            };
             let tab = &mut entry.tab;
             let ids: Vec<_> = tab.panes.iter().filter_map(|pane| {
                 pane.pty_id.filter(|&id| owner.agents.owns_pane(id, pane.leaf_id, tab.id))
@@ -247,7 +248,11 @@ pub(super) fn signal(
     link: &super::pty::agent_detect::AgentLink,
 ) {
     update_pty(app, id, |model, at| {
-        if kind == SignalKind::Exited && link.is_armed() {
+        // The other thread was faster: an exit of a replaced agent, or a start
+        // found in the foreground after that command ended.
+        if kind == SignalKind::Exited && link.is_armed()
+            || kind == SignalKind::Started && !link.is_armed()
+        {
             return Update::default();
         }
         model.apply(
@@ -423,6 +428,29 @@ mod tests {
             },
             at: 0,
         }
+    }
+
+    #[test]
+    fn a_tab_shown_in_a_browser_keeps_its_agent() {
+        use crate::modules::web_remote::tabs::RemoteTabEntry;
+        let service = AgentService::default();
+        let mut agents = WindowAgents::default();
+        let _ = agents.open(7, Some(3), Some(5));
+        let _ = agents.apply(
+            7,
+            ModelEvent::Signal { id: 7, kind: SignalKind::Started, agent: Some("codex"), at: 1 },
+            1,
+        );
+        service.lock().windows.insert("main".into(), Owner { agents, focus: None });
+        let tab = serde_json::from_value(serde_json::json!({
+            "id": 5, "title": "t", "kind": "terminal",
+            "panes": [{ "leafId": 3, "ptyId": 7, "active": true }],
+        }))
+        .unwrap();
+        let mut entries = [RemoteTabEntry { window: "remote-1".into(), tab }];
+        service.project_tabs(entries.iter_mut());
+        let agent = entries[0].tab.agent.as_ref().unwrap();
+        assert_eq!((agent.kind.as_deref(), agent.state.as_str()), (Some("codex"), "idle"));
     }
 
     #[test]

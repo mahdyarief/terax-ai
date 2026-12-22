@@ -47,7 +47,8 @@ impl Terminal {
 
     fn activity(&self) -> Option<Activity> {
         Some(match self.live()?.state {
-            AgentState::Starting | AgentState::Working => Activity::Working,
+            // `Starting` only says the process runs, so it falls to `Idle` below.
+            AgentState::Working => Activity::Working,
             AgentState::Done if self.finished_until.is_some() => Activity::Finished,
             AgentState::NeedsInput | AgentState::NeedsApproval | AgentState::Error
                 if !self.acknowledged =>

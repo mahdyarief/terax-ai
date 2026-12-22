@@ -119,7 +119,7 @@ The same filter answers colour queries (`OSC 4;n;?`, `OSC 10/11/12;?`, `CSI ? 99
 
 ### Agent detection
 
-The reader thread runs an `AgentDetector` (`agent_detect.rs`) over the byte stream. It is armed by `OSC 133;C;<cmd>` or by a self-armed `OSC 777` marker and emits `terax:agent-signal` transitions (`started`, `working`, `attention`, `finished`, `exited`). Detection is driven only by OSC sequences, never by raw output, so a repainting TUI never flaps.
+The reader thread runs an `AgentDetector` (`agent_detect.rs`) over the byte stream. It is armed by `OSC 133;C;<cmd>` when the command runs an agent (`command_agent` in `terax-pty-core`), or by a self-armed `OSC 777` marker. bash names only commands it saved in its history; for a bare `OSC 133;C` the host looks at the programs in the terminal's foreground group 200 ms and 700 ms after the start (`look_for_agent`), and never again for that command. The detector emits `terax:agent-signal` transitions (`started`, `working`, `attention`, `finished`, `exited`). Detection is driven only by OSC sequences, never by raw output, so a repainting TUI never flaps.
 
 ### Enter key
 

@@ -1,9 +1,10 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use memchr::memchr2;
 use terax_control_protocol::hook::clean_text;
+use terax_pty_core::agent_detect::{command_agent, DEFAULT_AGENTS};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -24,11 +25,6 @@ const NOTIFY_BURST: u8 = 5;
 const NOTIFY_DUPLICATE: Duration = Duration::from_secs(1);
 const MAX_NOTIFY_TITLE: usize = 256;
 const MAX_NOTIFY_BODY: usize = 1024;
-
-const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "pi", "opencode", "grok"];
-
-/// Extensions a launcher shim or native binary carries on Windows.
-const LAUNCHER_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1", ".com"];
 
 // OSC 777 marker older agent hooks emit. Legacy 3-field `notify;Terax;<event>`
 // (Claude) or 4-field `notify;Terax;<agent>;<event>` (Codex/Gemini/Pi).
@@ -142,6 +138,9 @@ pub enum Signal {
     Prompt,
     /// The shell reported its folder (OSC 7) between commands.
     Cwd(String),
+    /// A command started and the shell did not say which; the number is what
+    /// [`AgentLink::arm_command`] takes.
+    UnnamedCommand(u64),
 }
 
 /// What a structured agent hook means for the legacy state machine.
@@ -162,6 +161,8 @@ pub enum HookIntent {
 #[derive(Default)]
 pub struct AgentLink {
     run: Mutex<u64>,
+    /// Counts prompt marks, so a late look at a command knows it still runs.
+    command: AtomicU64,
     armed: AtomicBool,
     hooked: AtomicBool,
     waiting: AtomicBool,
@@ -203,6 +204,22 @@ impl AgentLink {
         self.hooked.store(false, Ordering::Release);
         self.waiting.store(false, Ordering::Release);
         was_armed
+    }
+
+    fn next_command(&self) -> u64 {
+        let _run = self.run.lock().unwrap();
+        self.command.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn is_current_command(&self, command: u64) -> bool {
+        self.command.load(Ordering::Acquire) == command
+    }
+
+    /// Arms for an agent found in the terminal's foreground, unless `command`
+    /// ended meanwhile or a hook was faster.
+    pub fn arm_command(&self, command: u64) -> bool {
+        let mut run = self.run.lock().unwrap();
+        self.is_current_command(command) && self.arm_run(&mut run)
     }
 
     pub fn is_current_run(&self, run: u64) -> bool {
@@ -526,15 +543,24 @@ impl AgentDetector {
             Some(b'B' | b'C') => self.in_command = true,
             _ => {}
         }
+        let command = match pt.first() {
+            Some(b'A' | b'C' | b'D') => self.link.next_command(),
+            _ => 0,
+        };
         match pt.first() {
             Some(b'A') => emit(Signal::Prompt),
             Some(b'C') => {
                 if self.link.is_armed() {
                     return;
                 }
-                let cmd = pt.strip_prefix(b"C;").unwrap_or(b"");
-                if let Some(agent) = self.match_agent(cmd) {
-                    self.ensure_armed(&agent, emit);
+                match pt.strip_prefix(b"C;") {
+                    Some(cmd) => {
+                        let cmd = String::from_utf8_lossy(cmd);
+                        if let Some(agent) = command_agent(&cmd, &self.agents) {
+                            self.ensure_armed(&agent, emit);
+                        }
+                    }
+                    None => emit(Signal::UnnamedCommand(command)),
                 }
             }
             Some(b'D') if self.link.is_armed() => {
@@ -661,25 +687,6 @@ impl AgentDetector {
             body.as_bytes(),
         )
     }
-
-    fn match_agent(&self, cmd: &[u8]) -> Option<String> {
-        let cmd = std::str::from_utf8(cmd).ok()?;
-        for token in cmd.split_whitespace() {
-            let token = token.trim_matches(['"', '\'']);
-            if token.is_empty() || token.starts_with('-') {
-                continue;
-            }
-            let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
-            let base = strip_launcher_extension(base).to_ascii_lowercase();
-            if let Some(agent) = self.agents.iter().find(|a| {
-                base.strip_prefix(a.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-            }) {
-                return Some(agent.clone());
-            }
-        }
-        None
-    }
 }
 
 /// The folder in an OSC 7 body, by the rules of the desktop page's `parseOsc7`.
@@ -733,16 +740,6 @@ pub fn local_host_name() -> String {
     }
     #[cfg(not(unix))]
     std::env::var("COMPUTERNAME").unwrap_or_default()
-}
-
-fn strip_launcher_extension(name: &str) -> &str {
-    let lower = name.to_ascii_lowercase();
-    for extension in LAUNCHER_EXTENSIONS {
-        if lower.ends_with(extension) {
-            return &name[..name.len() - extension.len()];
-        }
-    }
-    name
 }
 
 fn is_conemu_command(pt: &[u8]) -> bool {

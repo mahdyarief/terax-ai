@@ -12,7 +12,7 @@ fn run(d: &mut AgentDetector, input: &[u8]) -> Vec<Transition> {
         .filter_map(|signal| match signal {
             Signal::Transition(transition) => Some(transition),
             Signal::Notification(_) => None,
-            Signal::Prompt | Signal::Cwd(_) => None,
+            Signal::Prompt | Signal::Cwd(_) | Signal::UnnamedCommand(_) => None,
         })
         .collect()
 }
@@ -23,7 +23,7 @@ fn notifications(d: &mut AgentDetector, input: &[u8]) -> Vec<TerminalNotificatio
         .filter_map(|signal| match signal {
             Signal::Notification(notification) => Some(notification),
             Signal::Transition(_) => None,
-            Signal::Prompt | Signal::Cwd(_) => None,
+            Signal::Prompt | Signal::Cwd(_) | Signal::UnnamedCommand(_) => None,
         })
         .collect()
 }
@@ -753,4 +753,28 @@ fn only_a_prompt_moves_the_folder() {
     assert!(cwds(&mut d, &split[..9]).is_empty());
     assert_eq!(cwds(&mut d, &split[9..]), ["/split"]);
     assert!(cwds(&mut d, &osc(&format!("7;file:///{}", "a".repeat(OSC_MAX)))).is_empty());
+}
+
+#[test]
+fn a_command_without_a_name_is_handed_on_and_armed_only_while_it_runs() {
+    let mut d = AgentDetector::new();
+    let link = d.link.clone();
+    let mut seen = Vec::new();
+    let mut feed = |d: &mut AgentDetector, body: &str| {
+        d.process(&osc(body), |signal| {
+            if let Signal::UnnamedCommand(command) = signal {
+                seen.push(command);
+            }
+        });
+        seen.last().copied()
+    };
+    assert_eq!(feed(&mut d, "133;C;ls"), None, "a named command needs no look");
+    let first = feed(&mut d, "133;C").unwrap();
+    assert!(link.is_current_command(first));
+    feed(&mut d, "133;D;0");
+    assert!(!link.arm_command(first), "it ended before the look");
+    let second = feed(&mut d, "133;C").unwrap();
+    assert!(link.arm_command(second));
+    assert!(!link.arm_command(second), "armed once");
+    assert_eq!(run(&mut d, &osc("133;D;0")), vec![Transition::Exited]);
 }

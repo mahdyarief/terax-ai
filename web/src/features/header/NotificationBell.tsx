@@ -29,7 +29,7 @@ const notificationLabels = {
 };
 
 const statusLabels: Record<AgentState, string> = {
-  starting: "starting",
+  starting: "running",
   working: "working",
   "needs-input": "waiting",
   "needs-approval": "waiting",

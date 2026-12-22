@@ -23,7 +23,7 @@ fn start(model: &mut WindowAgents, id: u32) {
         .is_empty());
     let change = signal(model, id, Started, 10);
     let entity = &change.entities.upsert[&id.to_string()];
-    assert_eq!(entity["activity"], "working");
+    assert_eq!(entity["activity"], "idle");
     assert_eq!(entity["session"]["paneId"], id + 10);
     assert!(entity["session"]["attentionSince"].is_null());
 }
@@ -66,10 +66,12 @@ fn tab_activity_selects_only_supplied_ptys_and_retains_acknowledged_agent_identi
         model.tab_activity(&[1, 2, 3]),
         Some((Activity::Attention, None))
     );
+    // Started is not working: nothing has said what it does.
     assert_eq!(
-        model.tab_activity(&[1, 2]),
-        Some((Activity::Working, Some("codex")))
+        model.tab_activity(&[1]),
+        Some((Activity::Idle, Some("codex")))
     );
+    assert_eq!(model.tab_activity(&[1, 2]), Some((Activity::Finished, None)));
     assert_eq!(model.tab_activity(&[2]), Some((Activity::Finished, None)));
     assert!(model.tab_activity(&[4]).is_none());
     let changes = model.acknowledge(&[1, 3, 3, 999], 40);
@@ -201,8 +203,10 @@ fn unnamed_idle_terminal_has_no_icon_and_another_working_terminal_can_supply_one
         },
         0,
     );
+    signal(&mut model, 1, Working, 1);
     assert_eq!(model.tab_activity(&[1]), Some((Activity::Working, None)));
     start(&mut model, 2);
+    signal(&mut model, 2, Working, 1);
     assert_eq!(
         model.tab_activity(&[1, 2]),
         Some((Activity::Working, Some("codex")))

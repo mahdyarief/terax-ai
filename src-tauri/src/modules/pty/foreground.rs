@@ -110,9 +110,44 @@ pub(super) fn shell_has_children(shell_pid: u32) -> bool {
     }
 }
 
+/// The agent running in process group `group`: its leader, or a child a
+/// wrapper started. One `ps` works on every Unix and is only run for a command
+/// the shell could not name.
+#[cfg(unix)]
+pub(super) fn group_agent(group: libc::pid_t) -> Option<String> {
+    let output = std::process::Command::new("ps")
+        .args(["-A", "-o", "pgid=,args="])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    agent_in_group(&String::from_utf8_lossy(&output.stdout), group)
+}
+
+#[cfg(unix)]
+fn agent_in_group(listing: &str, group: libc::pid_t) -> Option<String> {
+    use terax_pty_core::agent_detect::{program_agent, DEFAULT_AGENTS};
+    let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|agent| agent.to_string()).collect();
+    listing.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()?.parse() == Ok(group)).then(|| program_agent(words, &agents))?
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_programs_of_the_foreground_group_name_an_agent() {
+        let listing = "  7 codex\n 42 node /usr/bin/wrap.js codex\n 42 /opt/x/codex --model a\n\
+                        50 vim codex\n 51 rg foo|codex\n 52 node --no-warnings /usr/bin/claude\n";
+        assert_eq!(agent_in_group(listing, 42).as_deref(), Some("codex"));
+        assert_eq!(agent_in_group(listing, 52).as_deref(), Some("claude"));
+        for plain in [50, 51, 99] {
+            assert_eq!(agent_in_group(listing, plain), None, "{plain}");
+        }
+    }
 
     #[test]
     fn children_files_list_pids_or_nothing() {

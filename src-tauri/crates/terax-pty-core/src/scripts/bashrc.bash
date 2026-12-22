@@ -70,12 +70,30 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
     return "$_terax_ret"
   }
 
+  # Writes `;<command>` for the pre-exec marker, in PS0's subshell. Only a line
+  # bash just saved is sent: a line kept out of history (a leading space,
+  # HISTIGNORE) stays private, and a repeat ignoredups dropped looks the same.
+  # The marker is then bare, as before.
+  _terax_command() {
+    local HISTTIMEFORMAT= line
+    line=$(builtin history 1)
+    line="${line#"${line%%[0-9]*}"}"
+    [ -n "$line" ] && [ "${line%%[!0-9]*}" = "${_terax_history_next-}" ] || return 0
+    line="${line#"${line%%[!0-9]*}"}"
+    line="${line:2}"
+    line="${line//[[:cntrl:]]/ }"
+    printf ';%s' "${line:0:256}"
+  }
+
   # Runs last in PROMPT_COMMAND, after every prompt framework (starship, ...)
   # rebuilt PS1: the prompt end goes after the prompt text, and in block mode
   # the shell prompt is suppressed for the host's input bar. Appended again
   # whenever a framework dropped it; forks nothing.
   _terax_finish_prompt() {
     local _terax_ret=$?
+    # The number the next saved command gets; none while history is off.
+    _terax_history_next=
+    [[ -o history ]] && _terax_history_next=${HISTCMD-}
     if [ -n "${TERAX_BLOCKS-}" ]; then
       # Host renders its own input bar: suppress the shell prompt (B marker
       # only) and reserve header/gap rows, mirroring the zsh integration.
@@ -184,9 +202,9 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
     if [ -n "${TERAX_BLOCKS-}" ]; then
       # PS0 only expands, never executes: the arithmetic inside the array
       # subscript sets the seen flag while the unset array expands to nothing.
-      PS0='\[\e]133;C\e\\\]${_terax_noop[$((_terax_block_seen=1))]-}'"${PS0:-}"
+      PS0='\[\e]133;C$(_terax_command)\e\\\]${_terax_noop[$((_terax_block_seen=1))]-}'"${PS0:-}"
     else
-      PS0='\[\e]133;C\e\\\]'"${PS0:-}"
+      PS0='\[\e]133;C$(_terax_command)\e\\\]'"${PS0:-}"
     fi
   fi
 

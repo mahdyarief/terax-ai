@@ -669,3 +669,57 @@ fn a_folder_is_recorded_once_per_change_and_never_from_another_host() {
     assert_eq!(moves.try_iter().collect::<Vec<_>>(), ["/a", "/c"]);
     assert_eq!(session.cwd.lock().unwrap().as_deref(), Some("/c"));
 }
+
+/// A real bash with the shipped integration: typed names, repeats that history
+/// drops, private lines, plain commands and a wrapper all end up right.
+#[test]
+fn an_agent_typed_in_bash_starts_and_exits_and_plain_commands_do_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, body) in [
+        ("codex", "#!/bin/bash\nsleep 1.2\n"),
+        ("wrap", "#!/bin/bash\ncodex\n"),
+    ] {
+        std::fs::write(bin.join(name), body).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(home.path().join(".bashrc"), "HISTCONTROL=ignoreboth\n").unwrap();
+    let rc = home.path().join("rc");
+    std::fs::write(&rc, include_str!("../scripts/bashrc.bash")).unwrap();
+
+    let hub = Hub::new();
+    let (mut host, _reaped) = host(1, &hub);
+    let (tx, transitions) = std_mpsc::channel();
+    let tx = Mutex::new(tx);
+    host.signal = Arc::new(move |t| tx.lock().unwrap().send(t).unwrap());
+    let session = spawn_with(host, PtySize::default(), || {
+        let mut command = CommandBuilder::new("/bin/bash");
+        command.args(["--rcfile", rc.to_str().unwrap(), "-i"]);
+        command.env("HOME", home.path());
+        command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        Ok(command)
+    })
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let run = |line: &str, seconds: f32| {
+        runtime.block_on(session.write(format!("{line}\r").into_bytes())).unwrap();
+        thread::sleep(Duration::from_secs_f32(seconds));
+        transitions.try_iter().collect::<Vec<_>>()
+    };
+    let codex = || vec![Transition::Started { agent: "codex".into() }, Transition::Exited];
+    assert_eq!(run("true", 0.5), []);
+    assert_eq!(run("codex", 2.0), codex(), "named by the shell");
+    assert_eq!(run("codex", 2.0), codex(), "a repeat history dropped");
+    assert_eq!(run(" ls codex; sleep 0.9", 1.4), [], "a private plain line");
+    assert_eq!(run(" wrap", 2.0), codex(), "a wrapper's child");
+    assert_eq!(run("echo codex; false", 0.5), []);
+    run("echo status=$?", 0.5);
+    let shown = String::from_utf8_lossy(&session.replay_snapshot().2).into_owned();
+    assert!(shown.contains("status=1"), "the marker keeps the exit status: {shown:?}");
+    assert!(shown.contains("\u{1b}]133;C;echo codex; false\u{1b}\\"), "{shown:?}");
+    assert!(!shown.contains("133;C;ls") && !shown.contains("133;C; ls"), "{shown:?}");
+    session.close_output();
+    let _ = session.killer.lock().unwrap().kill();
+}

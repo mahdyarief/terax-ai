@@ -595,6 +595,48 @@ fn model_signal(transition: &Transition) -> (SignalKind, Option<&str>) {
     }
 }
 
+/// Looks twice, never more, at what a command the shell did not name runs in
+/// the foreground. A shell without a local pty (SSH, terminal host) has no
+/// group to look at.
+#[cfg(unix)]
+fn look_for_agent(
+    master: &Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    link: &Arc<AgentLink>,
+    command: u64,
+    signal: &Arc<dyn Fn(Transition) + Send + Sync>,
+) {
+    let group = |master: &Mutex<Option<Box<dyn MasterPty + Send>>>| {
+        master.lock().unwrap().as_ref()?.process_group_leader()
+    };
+    if group(master).is_none() {
+        return;
+    }
+    // Weak: a closed terminal must not wait for this look.
+    let (master, link, signal) = (Arc::downgrade(master), link.clone(), signal.clone());
+    let spawned = thread::Builder::new()
+        .name("terax-pty-agent".into())
+        .stack_size(WAITER_STACK)
+        .spawn(move || {
+            for wait in [200, 500] {
+                thread::sleep(Duration::from_millis(wait));
+                if !link.is_current_command(command) || link.is_armed() {
+                    return;
+                }
+                let Some(master) = master.upgrade() else { return };
+                let Some(agent) = group(&master).and_then(super::foreground::group_agent) else {
+                    continue;
+                };
+                if link.arm_command(command) {
+                    signal(Transition::Started { agent });
+                }
+                return;
+            }
+        });
+    if let Err(error) = spawned {
+        log::debug!("no look at the foreground command: {error}");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     id: u32,
@@ -960,6 +1002,8 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
     let resume_r = session.resume.clone();
     let recorded = session.cwd.clone();
     let agent_exited_r = agent_exited.clone();
+    #[cfg(unix)]
+    let master_r = session.master.clone();
     let (start_reader, reader_start) = std::sync::mpsc::channel();
     let reader_thread = thread::Builder::new()
         .name("terax-pty-reader".into())
@@ -973,6 +1017,8 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
             // Reused for every filtered read: no per-chunk allocation.
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::with_colors(color_state);
+            #[cfg(unix)]
+            let link_r = link.clone();
             let mut agent_detect = AgentDetector::with_link(link).with_local_host(local_host);
             let mut first_byte = false;
             loop {
@@ -1003,6 +1049,12 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                                 signal(t);
                             }
                             Signal::Notification(n) => notify(n.into_event(id)),
+                            Signal::UnnamedCommand(command) => {
+                                #[cfg(unix)]
+                                look_for_agent(&master_r, &link_r, command, &signal);
+                                #[cfg(not(unix))]
+                                let _ = command;
+                            }
                             Signal::Prompt => {
                                 let line = {
                                     let mut slot = resume_r.lock().unwrap();
