@@ -110,17 +110,26 @@ pub fn valid_agent_id(id: &str) -> bool {
 
 /// The absolute program to start. A relative path would depend on where Terax
 /// itself runs, and Windows starts `.cmd` and `.bat` files through a shell.
-/// Same lookup as the launcher's "available" hint: the login shell's PATH.
-pub fn executable(program: &str) -> Result<String, AdapterError> {
-    executable_in(program, lsp::login_path())
+/// `path` is the PATH the owner's command sets, which a shell also uses for
+/// the lookup. Without one it is the login shell's PATH, as in the launcher.
+pub fn executable(program: &str, path: Option<&str>) -> Result<String, AdapterError> {
+    executable_in(program, path.or(lsp::login_path()))
 }
 
-fn executable_in(program: &str, login: Option<&str>) -> Result<String, AdapterError> {
+fn executable_in(program: &str, search: Option<&str>) -> Result<String, AdapterError> {
     let path = Path::new(program);
     if path.components().count() != 1 && !path.is_absolute() {
         return Err(AdapterError::InvalidExecutable);
     }
-    let found = lsp::resolve_binary_in(program, login).ok_or(AdapterError::Unavailable)?;
+    // An empty or relative entry would mean the folder Terax runs in.
+    let search = search.and_then(|path| {
+        std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
+            .ok()?
+            .into_string()
+            .ok()
+    });
+    let found =
+        lsp::resolve_binary_in(program, search.as_deref()).ok_or(AdapterError::Unavailable)?;
     let native = !cfg!(windows)
         || found
             .extension()
@@ -254,16 +263,28 @@ mod tests {
             executable_in("./terax-login-only", dir.path().to_str()),
             Err(AdapterError::InvalidExecutable)
         );
+        // An empty or relative entry never finds a program in the work folder.
+        let here = tempfile::tempdir_in(".").unwrap();
+        let name = here.path().file_name().unwrap().to_str().unwrap();
+        std::fs::copy(&program, here.path().join("terax-relative")).unwrap();
+        assert!(lsp::resolve_binary_in("terax-relative", Some(name)).is_some());
+        for path in [name, "", ":", &format!("./{name}:")] {
+            assert_eq!(
+                executable_in("terax-relative", Some(path)),
+                Err(AdapterError::Unavailable),
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
     fn executable_is_absolute_and_found() {
         let own = std::env::current_exe().unwrap();
         let own = own.to_str().unwrap();
-        assert!(Path::new(&executable(own).unwrap()).is_absolute());
+        assert!(Path::new(&executable(own, None).unwrap()).is_absolute());
         for relative in ["./claude", "../claude", "bin/claude"] {
-            assert_eq!(executable(relative), Err(AdapterError::InvalidExecutable), "{relative}");
+            assert_eq!(executable(relative, None), Err(AdapterError::InvalidExecutable), "{relative}");
         }
-        assert_eq!(executable("terax-no-such-agent"), Err(AdapterError::Unavailable));
+        assert_eq!(executable("terax-no-such-agent", None), Err(AdapterError::Unavailable));
     }
 }

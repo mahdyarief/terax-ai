@@ -150,7 +150,17 @@ pub(super) fn review(
         .map(|member| {
             let mut agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
                 .map_err(|e| format!("{}: {e}", e.code()))?;
-            agent.program = executable(&agent.program).map_err(|e| e.to_string())?;
+            // A shell looks the program up on the PATH set in front of it; the
+            // last one counts. Windows variable names ignore case.
+            let path = agent.env.iter().rev().find(|(name, _)| {
+                name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
+            });
+            let program = executable(&agent.program, path.map(|(_, value)| value.as_str()))
+                .map_err(|e| e.to_string())?;
+            if path.is_some() && program != agent.program {
+                agent.command = format!("{} (starts {program})", agent.command);
+            }
+            agent.program = program;
             launch(agent, member.model.as_deref(), &member.brief).map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -267,6 +277,44 @@ pub(super) mod tests {
         assert!(error("| tee log", "codex", None).starts_with("unsupported_command: "));
         assert_eq!(error("", "codex", Some("--yolo")), "invalid_params");
         assert_eq!(error("", "/bin/sh", None), "invalid_provider");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_last_path_in_the_command_decides_the_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for dir in [&old, &new] {
+            let program = dir.path().join("terax-two-folders");
+            std::fs::write(&program, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let scope = ReviewScope { root: "/root", session: "doc", epoch: 1, coordinator: None };
+        let task = Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            brief: "b".into(),
+            ..Member::default()
+        };
+        let launch = |command: &str| {
+            let mut settings = Settings::default();
+            let patch = serde_json::json!({"cliAgents": {"stored": {"overrides": {
+                "codex": {"command": command}
+            }}}});
+            settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+            review(&scope, &Team::default(), &settings, std::slice::from_ref(&task))
+                .map(|mut r| r.launches.remove(0))
+        };
+        let (old, new) = (old.path().display(), new.path().display());
+        let command = format!("PATH={old} PATH={new} terax-two-folders");
+        let made = launch(&command).unwrap();
+        let program = format!("{new}/terax-two-folders");
+        assert_eq!(made.argv[0], program);
+        assert_eq!(made.command, format!("{command} (starts {program})"));
+        // An absolute program already says what starts.
+        let command = format!("PATH={old} {program}");
+        assert_eq!(launch(&command).unwrap().command, command);
+        assert_eq!(launch("terax-two-folders").err().unwrap(), "CLI unavailable");
     }
 
     #[test]
