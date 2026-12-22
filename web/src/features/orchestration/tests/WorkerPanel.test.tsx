@@ -397,44 +397,173 @@ it("hides coordinator binding without manage access or MCP", () => {
   ).toBeNull();
 });
 
-it("loads a proposal into the draft only when the user claims it", async () => {
-  const member = {
-    provider: "codex" as const,
-    tabName: "reviewer",
-    brief: "Review the diff",
-  };
-  const { view, send, briefs } = setup({
-    activePane: 4,
-    initial: {
-      runs: [],
-      canManage: true,
-      mcp: true,
-      proposals: [{ id: "p1", member }],
+const propose = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({
+    id: `p${i + 1}`,
+    member: {
+      provider: "claude" as const,
+      model: `opus-${i + 1}`,
+      tabName: `job-${i + 1}`,
+      brief: `Do part ${i + 1}`,
     },
+  }));
+const withProposals = (n: number, coordinator?: number): WorkerResult => ({
+  runs: [],
+  canManage: true,
+  mcp: true,
+  coordinator,
+  proposals: propose(n),
+});
+const kinds = (send: ReturnType<typeof setup>["send"]) =>
+  send.mock.calls.map(([r]) => r.kind);
+const manualForm = (view: ReturnType<typeof setup>["view"]) =>
+  view.getByText("Add workers manually").closest("details")!;
+
+it("reviews three of four proposals with one claim, one reserve and one approve", async () => {
+  const { view, send } = setup({ initial: withProposals(4, 4) });
+  const members = propose(3).map((p) => p.member);
+  const button = await view.findByRole("button", { name: "Review 3 workers" });
+  expect(manualForm(view).open).toBe(false);
+  send
+    .mockResolvedValueOnce({ runs: [], members })
+    .mockResolvedValueOnce({ runs: [], approvalId: "ticket" });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  const approve = await view.findByRole("button", {
+    name: "Approve 3 workers",
   });
-  send.mockResolvedValueOnce({ runs: [], member }).mockResolvedValueOnce({
-    runs: [],
-    canManage: true,
-    mcp: true,
-    proposals: [],
-  });
-  expect(send.mock.calls.map(([r]) => r.kind)).toEqual(["list"]);
-  fireEvent.click(
-    await view.findByRole("button", { name: "Load proposal p1" }),
-  );
-  await waitFor(() => expect(briefs()).toHaveLength(1));
+  expect(kinds(send)).toEqual(["list", "claimProposals", "reserve"]);
   expect(send.mock.calls[1][0]).toMatchObject({
-    kind: "claimProposal",
-    id: "p1",
+    ids: ["p1", "p2", "p3"],
     spaceId: "A",
   });
-  expect(send.mock.calls[2][0]).toMatchObject({ kind: "list" });
-  expect(send.mock.calls.map(([r]) => r.kind)).toEqual([
+  expect(send.mock.calls[2][0]).toMatchObject({ members });
+  for (const m of members) {
+    const text = view.getByRole("region", {
+      name: `Review ${m.tabName}`,
+    }).textContent;
+    expect(text).toContain(`${m.tabName} · claude · ${m.model}`);
+    expect(text).toContain(m.brief);
+  }
+  expect(view.getByText(/job-4 · claude/)).toBeTruthy();
+  send.mockResolvedValueOnce({ runs: [] });
+  fireEvent.click(approve);
+  fireEvent.click(approve);
+  await waitFor(() =>
+    expect(view.queryByText("Approve 3 workers")).toBeNull(),
+  );
+  expect(kinds(send)).toEqual([
     "list",
-    "claimProposal",
-    "list",
+    "claimProposals",
+    "reserve",
+    "approve",
   ]);
-  expect(briefs().map((b) => b.value)).toEqual(["Review the diff"]);
+  expect(send.mock.calls[3][0]).toMatchObject({
+    approvalId: "ticket",
+    members,
+  });
+});
+
+it("reviews one proposal alone and keeps the other listed", async () => {
+  const { view, send } = setup({ initial: withProposals(2, 4) });
+  send
+    .mockResolvedValueOnce({ runs: [], members: [propose(2)[1].member] })
+    .mockResolvedValueOnce({ runs: [], approvalId: "ticket" });
+  fireEvent.click(
+    await view.findByRole("button", { name: "Review only job-2" }),
+  );
+  await view.findByRole("button", { name: "Approve 1 worker" });
+  expect(send.mock.calls[1][0]).toMatchObject({ ids: ["p2"] });
+  expect(view.getByRole("button", { name: "Review 1 worker" })).toBeTruthy();
+});
+
+it("asks before replacing a typed draft", async () => {
+  const { view, send, briefs, fill } = setup({ initial: withProposals(1) });
+  const button = await view.findByRole("button", { name: "Review 1 worker" });
+  fill();
+  fireEvent.click(button);
+  flush();
+  expect(kinds(send)).toEqual(["list"]);
+  fireEvent.click(view.getByRole("button", { name: "Keep draft" }));
+  flush();
+  expect(kinds(send)).toEqual(["list"]);
+  expect(briefs().map((b) => b.value)).toEqual(["Task\n0", "Task\n1"]);
+  fireEvent.click(button);
+  flush();
+  send
+    .mockResolvedValueOnce({ runs: [], members: [propose(1)[0].member] })
+    .mockResolvedValueOnce({ runs: [], approvalId: "ticket" });
+  const replace = view.getByRole("button", { name: "Replace draft" });
+  fireEvent.click(replace);
+  fireEvent.click(replace);
+  await view.findByRole("button", { name: "Approve 1 worker" });
+  expect(kinds(send)).toEqual(["list", "claimProposals", "reserve"]);
+});
+
+it("leaves draft and proposals unchanged when a claim fails", async () => {
+  const { view, send, briefs } = setup({ initial: withProposals(2) });
+  const button = await view.findByRole("button", { name: "Review 2 workers" });
+  send.mockRejectedValueOnce(new Error("expired"));
+  fireEvent.click(button);
+  expect((await view.findByRole("alert")).textContent).toContain("expired");
+  expect(kinds(send)).toEqual(["list", "claimProposals"]);
+  expect(view.getByText(/job-1 · claude/)).toBeTruthy();
+  expect(view.getByText(/job-2 · claude/)).toBeTruthy();
+  expect(briefs().map((b) => b.value)).toEqual(["", ""]);
+});
+
+it("opens the claimed draft for a retry when the reserve fails", async () => {
+  const { view, send, briefs } = setup({ initial: withProposals(1, 4) });
+  const button = await view.findByRole("button", { name: "Review 1 worker" });
+  send
+    .mockResolvedValueOnce({ runs: [], members: [propose(1)[0].member] })
+    .mockRejectedValueOnce(new Error("worker limit"));
+  fireEvent.click(button);
+  await view.findByRole("alert");
+  expect(manualForm(view).open).toBe(true);
+  expect(briefs().map((b) => b.value)).toEqual(["Do part 1"]);
+  send.mockResolvedValueOnce({ runs: [], approvalId: "ticket" });
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await view.findByRole("button", { name: "Approve 1 worker" });
+  expect(send.mock.calls[3][0]).toEqual(send.mock.calls[2][0]);
+});
+
+it("explains the flow without a coordinator and gives an example with one", async () => {
+  const unbound = setup({ initial: { ...withProposals(0) } });
+  await unbound.view.findByText(/Bind a terminal, then ask it/);
+  expect(manualForm(unbound.view).open).toBe(true);
+  cleanup();
+  const { view } = setup({ initial: withProposals(0, 4) });
+  await view.findByText(/Start two Opus workers/);
+  expect(manualForm(view).open).toBe(false);
+  fireEvent.click(view.getByText("Add workers manually"));
+  flush();
+  expect(manualForm(view).open).toBe(true);
+});
+
+it("sends an optional manual model and shows it before approval", async () => {
+  const { view, send, fill } = setup();
+  fill();
+  const model = view.getByRole("textbox", { name: "Worker 1 model" });
+  const review = view.getByRole("button", {
+    name: "Review tasks",
+  }) as HTMLButtonElement;
+  fireEvent.input(model, { target: { value: "-bad" } });
+  flush();
+  expect(review.disabled).toBe(true);
+  fireEvent.input(model, { target: { value: "opus" } });
+  flush();
+  fireEvent.click(review);
+  await view.findByText("Approve 2 workers");
+  const request = send.mock.calls[0][0];
+  if (request.kind !== "reserve") throw new Error("Expected a reservation");
+  expect(request.members.map((m) => m.model)).toEqual(["opus", undefined]);
+  expect(
+    view.getByRole("region", { name: "Review implement" }).textContent,
+  ).toContain("implement · claude · opus");
+  expect(
+    view.getByRole("region", { name: "Review review" }).textContent,
+  ).toContain("CLI default model");
 });
 
 it("disables binding and proposal loading under review or while busy", async () => {
@@ -467,7 +596,7 @@ it("disables binding and proposal loading under review or while busy", async () 
   expect(
     (
       view.getByRole("button", {
-        name: "Load proposal p1",
+        name: "Review 1 worker",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);

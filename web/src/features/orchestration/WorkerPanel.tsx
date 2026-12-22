@@ -11,11 +11,12 @@ import {
 } from "solid-js";
 import StopRequests, { type StopRequest } from "./StopRequests";
 import WorkerHandoff from "./WorkerHandoff";
-import TeamSettings, { type Team } from "./TeamSettings";
+import TeamSettings, { MODEL_PATTERN, type Team } from "./TeamSettings";
 
 const WorkerWorktrees = lazy(() => import("./WorkerWorktrees"));
 type Member = {
   provider: "claude" | "codex";
+  model?: string;
   tabName: string;
   brief: string;
   role?: string;
@@ -51,7 +52,7 @@ type Request =
   | { kind: "discoverSkills" }
   | { kind: "saveSettings"; team: Team }
   | { kind: "bindCoordinator"; pane: number | null }
-  | { kind: "claimProposal"; id: string }
+  | { kind: "claimProposals"; ids: string[] }
   | { kind: "decideStop"; id: string; allow: boolean }
   | { kind: "list" };
 export type WorkerRequest = Request & {
@@ -68,6 +69,7 @@ export type Run = {
   tabId?: number;
   report?: string;
   provider?: string;
+  model?: string;
   complete?: boolean;
   canStop?: boolean;
   role?: string | null;
@@ -92,7 +94,7 @@ export type WorkerResult = {
   coordinator?: number;
   stops?: StopRequest[];
   proposals?: { id: string; member: Member }[];
-  member?: Member;
+  members?: Member[];
   path?: string;
 };
 type Props = {
@@ -114,6 +116,14 @@ const defaultMembers = (): Member[] => [
   { provider: "claude", tabName: "implement", brief: "" },
   { provider: "codex", tabName: "review", brief: "" },
 ];
+const workers = (n: number) => `${n} ${n === 1 ? "worker" : "workers"}`;
+const modelsValid = (members: Member[]) =>
+  members.every((m) => m.model === undefined || MODEL_PATTERN.test(m.model));
+// getRandomValues also works on HTTP LAN clients without randomUUID.
+const newRequestId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
 function tabNamesValid(members: Member[]) {
   if (
     members.some(
@@ -164,6 +174,13 @@ function Session(props: Props) {
   const [catalog, setCatalog] = createSignal<WorkerResult>();
   const [briefs, setBriefs] = createSignal<string[]>([]);
   const [error, setError] = createSignal("");
+  // The draft holds input that exists nowhere else, so replacing it needs a yes.
+  const [touched, setTouched] = createSignal(false);
+  const [confirmClaim, setConfirmClaim] = createSignal<string[]>();
+  const [manual, setManual] = createSignal<boolean>();
+  const bound = () => catalog()?.coordinator !== undefined;
+  const manualOpen = () => manual() ?? !bound();
+  const proposals = () => catalog()?.proposals ?? [];
   let requestId = "";
   let generation = 0;
   // Solid may batch two clicks before the disabled state is committed.
@@ -190,6 +207,7 @@ function Session(props: Props) {
     if (pending) return;
     pending = true;
     setConfirmStop(undefined);
+    setConfirmClaim(undefined);
     const current = ++generation;
     setBusy(true);
     setError("");
@@ -203,14 +221,38 @@ function Session(props: Props) {
         setApproval(result.approvalId);
         setBriefs(result.briefs ?? []);
       }
-      if (request.kind === "claimProposal" && result.member) {
-        requestId = "";
-        setDraft([result.member]);
+      if (request.kind === "claimProposals") {
+        const { members } = result;
+        if (!members?.length) throw new Error("No proposals returned");
+        // The host no longer lists these, so the draft is their only copy.
+        requestId = newRequestId();
+        setDraft(members);
+        setTouched(true);
+        setCatalog((c) =>
+          c && {
+            ...c,
+            proposals: c.proposals?.filter((p) => !request.ids.includes(p.id)),
+          },
+        );
+        try {
+          const reserved = await props.send({
+            ...scope,
+            kind: "reserve",
+            requestId,
+            members,
+          });
+          if (current !== generation) return;
+          setRuns(reserved.runs);
+          setApproval(reserved.approvalId);
+          setBriefs(reserved.briefs ?? []);
+        } catch (e) {
+          if (current === generation) setManual(true);
+          throw e;
+        }
       }
       if (
         request.kind === "bindCoordinator" ||
-        request.kind === "decideStop" ||
-        request.kind === "claimProposal"
+        request.kind === "decideStop"
       ) {
         const listed = await props.send({ ...scope, kind: "list" });
         if (current !== generation) return;
@@ -220,10 +262,12 @@ function Session(props: Props) {
       if (request.kind === "approve" || request.kind === "cancel") {
         setApproval(undefined);
         requestId = "";
-        if (request.kind === "approve")
+        if (request.kind === "approve") {
+          setTouched(false);
           setDraft(
             draft().map((m) => ({ ...m, brief: "", taskSkills: undefined })),
           );
+        } else setManual(true);
       }
     } catch (e) {
       if (current !== generation) return;
@@ -243,14 +287,16 @@ function Session(props: Props) {
     }
   }
   function review() {
-    // getRandomValues also works on HTTP LAN clients without randomUUID.
-    requestId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
-      n.toString(16).padStart(2, "0"),
-    ).join("");
+    requestId ||= newRequestId();
     void act({ kind: "reserve", requestId, members: draft() });
+  }
+  function claim(ids: string[]) {
+    if (touched()) setConfirmClaim(ids);
+    else void act({ kind: "claimProposals", ids });
   }
   function update(i: number, patch: Partial<Member>) {
     requestId = "";
+    setTouched(true);
     setDraft(draft().map((m, j) => (j === i ? { ...m, ...patch } : m)));
   }
   function addWorker() {
@@ -260,6 +306,7 @@ function Session(props: Props) {
     let n = members.length + 1;
     while (taken.has(`worker-${n}`)) n++;
     requestId = "";
+    setTouched(true);
     setDraft([
       ...members,
       { provider: "claude", tabName: `worker-${n}`, brief: "" },
@@ -269,6 +316,7 @@ function Session(props: Props) {
     const members = draft();
     if (members.length <= 1) return;
     requestId = "";
+    setTouched(true);
     setDraft(members.filter((_, j) => j !== i));
   }
   function confirmStopRun() {
@@ -349,12 +397,12 @@ function Session(props: Props) {
             disabled={frozen()}
             onClick={() => void act({ kind: "settings" })}
           >
-            Roles, skills &amp; instructions
+            Models, roles, skills &amp; instructions
           </Button>
         </Show>
         <Show when={catalog()?.canManage && catalog()?.mcp}>
           <Show
-            when={catalog()?.coordinator !== undefined}
+            when={bound()}
             fallback={
               <Button
                 size="sm"
@@ -384,183 +432,288 @@ function Session(props: Props) {
           disabled={frozen()}
           decide={(id, allow) => void act({ kind: "decideStop", id, allow })}
         />
-        <Show when={catalog()?.proposals?.length}>
+        <Show when={catalog()?.canManage && !bound()}>
+          <p class="text-koma-dim">
+            {catalog()?.mcp
+              ? "Bind a terminal, then ask it for workers in plain words."
+              : "Enable MCP in settings, bind a terminal, then ask it for workers."}
+          </p>
+        </Show>
+        <Show when={bound() && !proposals().length && !approval()}>
+          <p class="text-koma-dim">
+            Ask the coordinator: “Start two Opus workers, one for the backend
+            and one for tests.”
+          </p>
+        </Show>
+        <Show when={proposals().length}>
           <div class="flex flex-col gap-1 border-t border-koma-border pt-2">
             <strong>Coordinator proposals</strong>
-            <For each={catalog()?.proposals}>
+            <For each={proposals()}>
               {(proposal) => (
                 <div class="flex items-center gap-2">
-                  <span class="flex-1 truncate">
+                  <span class="min-w-0 flex-1 truncate">
                     {proposal.member.tabName} · {proposal.member.provider}
+                    {proposal.member.model && ` · ${proposal.member.model}`}
                   </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={frozen()}
-                    aria-label={`Load proposal ${proposal.id}`}
-                    onClick={() =>
-                      void act({ kind: "claimProposal", id: proposal.id })
-                    }
-                  >
-                    Load
-                  </Button>
+                  <Show when={proposals().length > 1}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={frozen()}
+                      aria-label={`Review only ${proposal.member.tabName}`}
+                      onClick={() => claim([proposal.id])}
+                    >
+                      Review
+                    </Button>
+                  </Show>
                 </div>
               )}
             </For>
-          </div>
-        </Show>
-        <p class="text-koma-dim">
-          Coordinator stays in focus. 1–3 CLI workers open in background tabs.
-          Keep secrets out of briefs.
-        </p>
-        <For each={draft()} keyed={false}>
-          {(member, i) => (
-            <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
-              <div class="flex flex-wrap items-end gap-2">
-                <label class="flex min-w-0 flex-1 flex-col gap-1">
-                  Worker {i + 1} tab name
-                  <input
-                    aria-label={`Worker ${i + 1} tab name`}
-                    class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
-                    value={member().tabName}
-                    readonly={frozen()}
-                    onInput={(e) =>
-                      update(i, { tabName: e.currentTarget.value })
-                    }
-                  />
-                </label>
-                <label class="flex flex-col gap-1">
-                  Provider
-                  <select
-                    aria-label={`Worker ${i + 1} provider`}
-                    class="border border-koma-border bg-koma-bg p-2 text-xs"
-                    value={member().provider}
-                    disabled={frozen() || !!member().role}
-                    onChange={(e) =>
-                      update(i, {
-                        provider: e.currentTarget.value as Member["provider"],
-                      })
-                    }
-                  >
-                    <option value="claude">claude</option>
-                    <option value="codex">codex</option>
-                  </select>
-                </label>
-                <Show when={draft().length > 1}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={frozen()}
-                    aria-label={`Remove worker ${i + 1}`}
-                    onClick={() => removeWorker(i)}
-                  >
-                    Remove
-                  </Button>
-                </Show>
-              </div>
-              <Show when={catalog()?.roles?.length}>
-                <label>
-                  Role
-                  <select
-                    class="ml-2 bg-koma-bg p-1"
-                    disabled={frozen()}
-                    value={member().role ?? ""}
-                    onChange={(e) => {
-                      const role = catalog()?.roles?.find(
-                        (r) => r.id === e.currentTarget.value,
-                      );
-                      update(i, {
-                        role: role?.id,
-                        provider: (role?.provider ??
-                          member().provider) as Member["provider"],
-                      });
-                    }}
-                  >
-                    <option value="">Custom</option>
-                    <For each={catalog()?.roles}>
-                      {(r) => <option value={r.id}>{r.id}</option>}
-                    </For>
-                  </select>
-                </label>
-              </Show>
-              <Show when={catalog()?.skills?.length}>
-                <details>
-                  <summary>Additional skills</summary>
-                  <For each={catalog()?.skills}>
-                    {(id) => (
-                      <div class="grid grid-cols-2 gap-1">
-                        <span class="col-span-2 truncate">{id}</span>
-                        <For each={["skills", "taskSkills"] as const}>
-                          {(field) => (
-                            <label>
-                              <input
-                                type="checkbox"
-                                disabled={frozen()}
-                                checked={member()[field]?.includes(id) ?? false}
-                                onChange={(e) => {
-                                  const current = member()[field] ?? [];
-                                  update(i, {
-                                    [field]: e.currentTarget.checked
-                                      ? [...current, id]
-                                      : current.filter((x) => x !== id),
-                                  });
-                                }}
-                              />{" "}
-                              {field === "skills" ? "Worker" : "Task"}
-                            </label>
-                          )}
-                        </For>
-                      </div>
-                    )}
-                  </For>
-                </details>
-              </Show>
-              <label class="flex flex-col gap-1">
-                Brief · {member().tabName || "untitled"} · {member().provider}
-                <textarea
-                  aria-label={`Worker ${i + 1} brief`}
-                  class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
-                  value={member().brief}
-                  readonly={frozen()}
-                  onInput={(e) => update(i, { brief: e.currentTarget.value })}
-                />
-              </label>
-            </div>
-          )}
-        </For>
-        <Show when={draft().length < MAX_WORKERS}>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={frozen()}
-            onClick={addWorker}
-          >
-            Add worker
-          </Button>
-        </Show>
-        <Show when={!tabNamesValid(draft())}>
-          <p class="text-koma-dim" aria-live="polite">
-            Each worker needs a unique tab name.
-          </p>
-        </Show>
-        <Show
-          when={approval()}
-          fallback={
             <Button
               size="sm"
-              disabled={
-                busy() ||
-                !tabNamesValid(draft()) ||
-                draft().some((m) => !m.brief.trim())
+              disabled={frozen()}
+              onClick={() =>
+                claim(
+                  proposals()
+                    .slice(0, MAX_WORKERS)
+                    .map((p) => p.id),
+                )
               }
-              onClick={review}
             >
-              Review tasks
+              Review {workers(Math.min(proposals().length, MAX_WORKERS))}
             </Button>
-          }
-        >
+            <Show when={confirmClaim()}>
+              {(ids) => (
+                <div
+                  role="group"
+                  aria-label="Confirm replace draft"
+                  class="flex flex-col gap-1 border-l-2 border-destructive pl-2 text-xs"
+                >
+                  <p>Replace your unsent worker draft with these proposals?</p>
+                  <div class="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={frozen()}
+                      onClick={() =>
+                        void act({ kind: "claimProposals", ids: ids() })
+                      }
+                    >
+                      Replace draft
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setConfirmClaim(undefined)}
+                    >
+                      Keep draft
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Show>
+          </div>
+        </Show>
+        <details open={manualOpen()}>
+          <summary
+            onClick={(e) => {
+              // Controlled, so binding a coordinator can still fold the default.
+              e.preventDefault();
+              setManual(!manualOpen());
+            }}
+          >
+            Add workers manually
+          </summary>
+          <div class="flex flex-col gap-3 pt-2">
+            <p class="text-koma-dim">
+              Coordinator stays in focus. 1–3 CLI workers open in background tabs.
+              Keep secrets out of briefs.
+            </p>
+            <For each={draft()} keyed={false}>
+              {(member, i) => (
+                <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
+                  <div class="flex flex-wrap items-end gap-2">
+                    <label class="flex min-w-0 flex-1 flex-col gap-1">
+                      Worker {i + 1} tab name
+                      <input
+                        aria-label={`Worker ${i + 1} tab name`}
+                        class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
+                        value={member().tabName}
+                        readonly={frozen()}
+                        onInput={(e) =>
+                          update(i, { tabName: e.currentTarget.value })
+                        }
+                      />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                      Provider
+                      <select
+                        aria-label={`Worker ${i + 1} provider`}
+                        class="border border-koma-border bg-koma-bg p-2 text-xs"
+                        value={member().provider}
+                        disabled={frozen() || !!member().role}
+                        onChange={(e) =>
+                          update(i, {
+                            provider: e.currentTarget.value as Member["provider"],
+                          })
+                        }
+                      >
+                        <option value="claude">claude</option>
+                        <option value="codex">codex</option>
+                      </select>
+                    </label>
+                    <Show when={draft().length > 1}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={frozen()}
+                        aria-label={`Remove worker ${i + 1}`}
+                        onClick={() => removeWorker(i)}
+                      >
+                        Remove
+                      </Button>
+                    </Show>
+                  </div>
+                  <label class="flex flex-col gap-1">
+                    Model (optional)
+                    <input
+                      aria-label={`Worker ${i + 1} model`}
+                      class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
+                      placeholder="CLI default"
+                      value={member().model ?? ""}
+                      readonly={frozen()}
+                      onInput={(e) =>
+                        update(i, { model: e.currentTarget.value || undefined })
+                      }
+                    />
+                  </label>
+                  <Show when={catalog()?.roles?.length}>
+                    <label>
+                      Role
+                      <select
+                        class="ml-2 bg-koma-bg p-1"
+                        disabled={frozen()}
+                        value={member().role ?? ""}
+                        onChange={(e) => {
+                          const role = catalog()?.roles?.find(
+                            (r) => r.id === e.currentTarget.value,
+                          );
+                          update(i, {
+                            role: role?.id,
+                            provider: (role?.provider ??
+                              member().provider) as Member["provider"],
+                          });
+                        }}
+                      >
+                        <option value="">Custom</option>
+                        <For each={catalog()?.roles}>
+                          {(r) => <option value={r.id}>{r.id}</option>}
+                        </For>
+                      </select>
+                    </label>
+                  </Show>
+                  <Show when={catalog()?.skills?.length}>
+                    <details>
+                      <summary>Additional skills</summary>
+                      <For each={catalog()?.skills}>
+                        {(id) => (
+                          <div class="grid grid-cols-2 gap-1">
+                            <span class="col-span-2 truncate">{id}</span>
+                            <For each={["skills", "taskSkills"] as const}>
+                              {(field) => (
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    disabled={frozen()}
+                                    checked={member()[field]?.includes(id) ?? false}
+                                    onChange={(e) => {
+                                      const current = member()[field] ?? [];
+                                      update(i, {
+                                        [field]: e.currentTarget.checked
+                                          ? [...current, id]
+                                          : current.filter((x) => x !== id),
+                                      });
+                                    }}
+                                  />{" "}
+                                  {field === "skills" ? "Worker" : "Task"}
+                                </label>
+                              )}
+                            </For>
+                          </div>
+                        )}
+                      </For>
+                    </details>
+                  </Show>
+                  <label class="flex flex-col gap-1">
+                    Brief · {member().tabName || "untitled"} · {member().provider}
+                    <textarea
+                      aria-label={`Worker ${i + 1} brief`}
+                      class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
+                      value={member().brief}
+                      readonly={frozen()}
+                      onInput={(e) => update(i, { brief: e.currentTarget.value })}
+                    />
+                  </label>
+                </div>
+              )}
+            </For>
+            <Show when={draft().length < MAX_WORKERS}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={frozen()}
+                onClick={addWorker}
+              >
+                Add worker
+              </Button>
+            </Show>
+            <Show when={!tabNamesValid(draft())}>
+              <p class="text-koma-dim" aria-live="polite">
+                Each worker needs a unique tab name.
+              </p>
+            </Show>
+            <Show when={!modelsValid(draft())}>
+              <p class="text-koma-dim" aria-live="polite">
+                A model name has up to 64 letters, digits or . _ : / [ ] - and
+                does not start with a dash.
+              </p>
+            </Show>
+            <Show when={!approval()}>
+              <Button
+                size="sm"
+                disabled={
+                  busy() ||
+                  !tabNamesValid(draft()) ||
+                  !modelsValid(draft()) ||
+                  draft().some((m) => !m.brief.trim())
+                }
+                onClick={review}
+              >
+                Review tasks
+              </Button>
+            </Show>
+          </div>
+        </details>
+        <Show when={approval()}>
           {(id) => (
             <div class="flex flex-wrap gap-2">
+              <For each={draft()}>
+                {(member) => (
+                  <section
+                    aria-label={`Review ${member.tabName}`}
+                    class="flex w-full flex-col gap-1 border-t border-koma-border pt-2"
+                  >
+                    <strong class="break-all">
+                      {member.tabName} · {member.provider} ·{" "}
+                      {member.model ?? "CLI default model"}
+                      {member.role && ` · ${member.role}`}
+                    </strong>
+                    <pre class="whitespace-pre-wrap break-all">
+                      {member.brief}
+                    </pre>
+                  </section>
+                )}
+              </For>
               <For each={briefs()}>
                 {(brief, i) => (
                   <details class="w-full">
@@ -581,7 +734,7 @@ function Session(props: Props) {
                   })
                 }
               >
-                Approve {draft().length} workers
+                Approve {workers(draft().length)}
               </Button>
               <Button
                 size="sm"
@@ -602,6 +755,7 @@ function Session(props: Props) {
                     // Drop the stale approval locally so edits need a fresh review, with no request sent.
                     setApproval(undefined);
                     requestId = "";
+                    setManual(true);
                   }}
                 >
                   Edit draft
@@ -633,6 +787,10 @@ function Session(props: Props) {
                   <Show when={run.provider}>
                     {" · "}
                     {run.provider}
+                  </Show>
+                  <Show when={run.model}>
+                    {" · "}
+                    {run.model}
                   </Show>
                   <Show when={run.complete && run.status !== "complete"}>
                     {" · complete"}

@@ -14,6 +14,8 @@ export type Team = {
     skills: string[];
   }[];
   mcp: boolean;
+  // Settings saved before the list existed have no field; empty means any model.
+  models?: { provider: string; model: string }[];
 };
 
 export type DiscoveredSkill = {
@@ -32,6 +34,8 @@ type Props = {
 
 const MAX_SKILLS = 32;
 const MAX_ROLES = 16;
+const MAX_MODELS = 16;
+export const MODEL_PATTERN = /^(?!-)[A-Za-z0-9._:/[\]-]{1,64}$/;
 // worker_roles.rs valid_id allows at most 64 bytes.
 const ROLE_ID_MAX = 64;
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -43,6 +47,7 @@ const cloneTeam = (team: Team): Team => ({
   shared: [...team.shared],
   roles: team.roles.map((role) => ({ ...role, skills: [...role.skills] })),
   mcp: team.mcp === true,
+  models: (team.models ?? []).map((entry) => ({ ...entry })),
 });
 
 export default function TeamSettings(props: Props) {
@@ -53,7 +58,7 @@ export default function TeamSettings(props: Props) {
 
   // Solid may batch two clicks before the disabled state is committed.
   async function save() {
-    if (pending || !valid()) return;
+    if (pending || !valid() || !modelsValid()) return;
     pending = true;
     setBusy(true);
     setError("");
@@ -66,6 +71,30 @@ export default function TeamSettings(props: Props) {
       setBusy(false);
     }
   }
+
+  const models = () => draft().models ?? [];
+  function setModel(
+    i: number,
+    patch: Partial<{ provider: string; model: string }>,
+  ) {
+    setDraft({
+      ...draft(),
+      models: models().map((entry, j) =>
+        j === i ? { ...entry, ...patch } : entry,
+      ),
+    });
+  }
+  const modelsValid = createMemo(
+    () =>
+      models().length <= MAX_MODELS &&
+      models().every(
+        (m) =>
+          (m.provider === "claude" || m.provider === "codex") &&
+          MODEL_PATTERN.test(m.model),
+      ) &&
+      new Set(models().map((m) => `${m.provider} ${m.model}`)).size ===
+        models().length,
+  );
 
   function setRole(i: number, patch: Partial<Team["roles"][number]>) {
     setDraft({
@@ -303,7 +332,71 @@ export default function TeamSettings(props: Props) {
         />
       </label>
       <section class="flex flex-col gap-2 border-t border-koma-border pt-2">
-        <strong>Skills</strong>
+        <strong>Allowed models</strong>
+        <p class="text-koma-dim">Leave empty to allow any model.</p>
+        <For each={models()} keyed={false}>
+          {(entry, i) => (
+            <div class="flex flex-wrap items-end gap-2">
+              <select
+                aria-label={`Allowed model ${i + 1} provider`}
+                class="border border-koma-border bg-koma-bg p-2 text-xs"
+                value={entry().provider}
+                disabled={busy()}
+                onChange={(e) =>
+                  setModel(i, { provider: e.currentTarget.value })
+                }
+              >
+                <option value="claude">claude</option>
+                <option value="codex">codex</option>
+              </select>
+              <input
+                aria-label={`Allowed model ${i + 1} name`}
+                class="min-w-0 flex-1 border border-koma-border bg-koma-bg p-2 text-xs"
+                value={entry().model}
+                readonly={busy()}
+                onInput={(e) => setModel(i, { model: e.currentTarget.value })}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy()}
+                aria-label={`Remove allowed model ${i + 1}`}
+                onClick={() =>
+                  setDraft({
+                    ...draft(),
+                    models: models().filter((_, j) => j !== i),
+                  })
+                }
+              >
+                Remove
+              </Button>
+            </div>
+          )}
+        </For>
+        <Show when={models().length < MAX_MODELS}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy()}
+            onClick={() =>
+              setDraft({
+                ...draft(),
+                models: [...models(), { provider: "claude", model: "" }],
+              })
+            }
+          >
+            Add allowed model
+          </Button>
+        </Show>
+        <Show when={!modelsValid()}>
+          <p class="text-koma-dim" aria-live="polite">
+            Each model needs a unique name: up to 64 letters, digits or . _ : /
+            [ ] - and no leading dash.
+          </p>
+        </Show>
+      </section>
+      <section class="flex flex-col gap-2 border-t border-koma-border pt-2">
+        <strong>Skills (optional presets)</strong>
         <label class="flex flex-col gap-1">
           Filter skills
           <input
@@ -456,7 +549,7 @@ export default function TeamSettings(props: Props) {
         </section>
       </Show>
       <section class="flex flex-col gap-2 border-t border-koma-border pt-2">
-        <strong>Roles</strong>
+        <strong>Roles (optional presets)</strong>
         <For each={draft().roles} keyed={false}>
           {(role, i) => (
             <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
@@ -577,7 +670,7 @@ export default function TeamSettings(props: Props) {
       </Show>
       <Button
         size="sm"
-        disabled={busy() || !valid()}
+        disabled={busy() || !valid() || !modelsValid()}
         onClick={() => void save()}
       >
         Save

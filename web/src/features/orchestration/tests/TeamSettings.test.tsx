@@ -108,6 +108,7 @@ it("clones the draft, keeps revision, and saves shared settings with MCP on", as
       },
     ],
     mcp: true,
+    models: [],
   });
   // The caller's team object was never mutated.
   expect(team.skills).toEqual([{ id: "style", text: "Use tabs" }]);
@@ -666,4 +667,62 @@ it("submits once while a save is in flight and never issues a nested call", asyn
     ).toBe(false),
   );
   expect(save).toHaveBeenCalledTimes(1);
+});
+
+it("loads old settings without models, then adds, validates and removes entries", async () => {
+  const { view, save } = setup();
+  const add = view.getByRole("button", { name: "Add allowed model" });
+  const saveButton = view.getByRole("button", {
+    name: "Save",
+  }) as HTMLButtonElement;
+  const name = (n: number) =>
+    view.getByRole("textbox", { name: `Allowed model ${n} name` });
+  const type = (n: number, value: string) => {
+    fireEvent.input(name(n), { target: { value } });
+    flush();
+  };
+  expect(saveButton.disabled).toBe(false);
+  fireEvent.click(add);
+  flush();
+  expect(saveButton.disabled).toBe(true);
+  for (const bad of ["-opus", "a b", "x".repeat(65)]) {
+    type(1, bad);
+    expect(saveButton.disabled).toBe(true);
+  }
+  type(1, "claude-opus[1m]");
+  expect(saveButton.disabled).toBe(false);
+  fireEvent.click(add);
+  flush();
+  type(2, "claude-opus[1m]");
+  expect(saveButton.disabled).toBe(true);
+  fireEvent.change(
+    view.getByRole("combobox", { name: "Allowed model 2 provider" }),
+    { target: { value: "codex" } },
+  );
+  flush();
+  type(2, "gpt-5");
+  fireEvent.click(view.getByRole("button", { name: "Remove allowed model 1" }));
+  flush();
+  fireEvent.click(saveButton);
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0].models).toEqual([
+    { provider: "codex", model: "gpt-5" },
+  ]);
+});
+
+it("stops at sixteen allowed models and places them above roles", () => {
+  const { view } = setup({
+    models: Array.from({ length: 16 }, (_, i) => ({
+      provider: "claude",
+      model: `m${i}`,
+    })),
+  });
+  expect(view.queryByRole("button", { name: "Add allowed model" })).toBeNull();
+  expect(
+    view
+      .getByText("Allowed models")
+      .compareDocumentPosition(view.getByText("Roles (optional presets)")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(view.getByText("Skills (optional presets)")).toBeTruthy();
 });
