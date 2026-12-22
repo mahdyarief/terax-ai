@@ -304,8 +304,42 @@ it("offers one button for missing hooks and says what to do next", async () => {
 it("says installed hooks are silent instead of offering them", async () => {
   mocks.agentHooksStatus.mockResolvedValue(true);
   const ui = panel();
-  await ui.findByText(/has not reported yet/);
+  await ui.findByText(
+    "Codex reports its status after your first message. If it asks about hooks, allow them.",
+  );
+  expect(ui.queryByText(/has not reported/)).toBeNull();
   expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
+});
+
+it("keeps the old silent text for another agent", async () => {
+  mocks.agentHooksStatus.mockResolvedValue(true);
+  const ui = panel({ entities: silent("claude") });
+  await ui.findByText(/Hooks are on, but Claude Code has not reported yet\./);
+});
+
+it("removes the note once Codex reports", async () => {
+  mocks.agentHooksStatus.mockResolvedValue(true);
+  const [entities, setEntities] = createSignal<
+    Record<string, AgentEntity_Serialize> | undefined
+  >(silent());
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities()}
+      open={vi.fn()}
+      local
+    />
+  ));
+  await ui.findByText(/Codex reports its status after your first message/);
+  setEntities({
+    a: entity({
+      session: { ...entity().session!, agent: "codex", state: "working" },
+    }),
+  });
+  await vi.waitFor(() => expect(ui.queryByText(/Codex reports/)).toBeNull());
+  expect(ui.getByRole("button", { name: /Codex/ })).toBeTruthy();
 });
 
 it("keeps the button and shows why turning on failed", async () => {

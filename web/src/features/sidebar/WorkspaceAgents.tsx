@@ -204,7 +204,9 @@ export default function WorkspaceAgents(props: {
       agent === "codex" ? " Codex asks you to trust new hooks: allow them." : "";
     if (state === "enabled") return `Hooks are on. Restart ${name}.${trust}`;
     if (state === "on")
-      return `Hooks are on, but ${name} has not reported yet.${trust}`;
+      return agent === "codex"
+        ? "Codex reports its status after your first message. If it asks about hooks, allow them."
+        : `Hooks are on, but ${name} has not reported yet.${trust}`;
     if (typeof state === "object")
       return `Could not turn on hooks: ${state.error}`;
     return "Terax's hooks are off, so its status is unknown.";
