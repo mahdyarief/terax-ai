@@ -4,6 +4,7 @@ import {
   isResumableHistory,
   type ResumeHistoryEntry,
   resumeGroups,
+  savedSessions,
 } from "@/features/palette/lib/resumeSearch";
 import type { DetachedShell } from "@/features/terminal/lib/host";
 import { describe, expect, it } from "vitest";
@@ -148,5 +149,73 @@ describe("isResumableHistory", () => {
     expect(isResumableHistory(history({ sessionId: "a b" }))).toBe(false);
     expect(isResumableHistory(history({ agent: "shell" }))).toBe(false);
     expect(isResumableHistory(history({ private: true }))).toBe(false);
+  });
+});
+
+describe("savedSessions", () => {
+  const coldTab = (
+    id: number,
+    overrides: Record<string, unknown> = {},
+  ) =>
+    ({
+      id,
+      title: `Tab ${id}`,
+      kind: "terminal",
+      cold: true,
+      private: false,
+      tree: {
+        kind: "leaf",
+        id: id * 10,
+        ptyId: null,
+        session: { agent: "codex", sessionId: `hist-${id}` },
+      },
+      ...overrides,
+    }) as unknown as Tab_Serialize;
+
+  it("offers a cold restored leaf as a history row bound to its tab and leaf", () => {
+    expect(savedSessions([coldTab(2)])).toEqual([
+      {
+        agent: "codex",
+        sessionId: "hist-2",
+        title: "Tab 2",
+        tabId: 2,
+        leafId: 20,
+      },
+    ]);
+  });
+
+  it("skips private tabs, live panes, unsupported providers, and duplicates", () => {
+    const rows = savedSessions([
+      coldTab(1, { private: true }),
+      // A warm tab or a live pty is already running: never resume a second shell.
+      coldTab(2, { cold: false }),
+      coldTab(3, {
+        tree: {
+          kind: "leaf",
+          id: 30,
+          ptyId: 77,
+          session: { agent: "codex", sessionId: "hist-3" },
+        },
+      }),
+      coldTab(4, {
+        tree: {
+          kind: "leaf",
+          id: 40,
+          ptyId: null,
+          session: { agent: "shell", sessionId: "hist-4" },
+        },
+      }),
+      coldTab(5),
+      // Same identity as the live leaf in tab 3: history must not duplicate it.
+      coldTab(6, {
+        tree: {
+          kind: "leaf",
+          id: 60,
+          ptyId: null,
+          session: { agent: "codex", sessionId: "hist-3" },
+        },
+      }),
+    ]);
+    expect(rows.map((row) => row.sessionId)).toEqual(["hist-5"]);
   });
 });

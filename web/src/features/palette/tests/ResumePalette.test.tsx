@@ -227,4 +227,61 @@ describe("ResumePalette", () => {
     );
     expect(screen.getByRole("option", { name: /Fix login/ })).toBeTruthy();
   });
+
+  it("opens a cold saved tab for a history row and never spawns a shell itself", async () => {
+    const cold: Tab_Serialize[] = [
+      {
+        id: 42,
+        title: "Fix login",
+        kind: "terminal",
+        cold: true,
+        private: false,
+        tree: {
+          kind: "leaf",
+          id: 9,
+          session: { agent: "codex", sessionId: "hist-1" },
+        },
+      } as unknown as Tab_Serialize,
+    ];
+    const { props } = renderPalette({
+      tabs: cold,
+      entities: undefined,
+      history: undefined,
+      showHistory: true,
+      onResumeHistory: undefined,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Fix login/ })).toBeTruthy(),
+    );
+    const row = screen.getByRole("option", { name: /Fix login/ });
+    fireEvent.click(row);
+    // Second click while the first is in flight must not open a second shell.
+    fireEvent.click(row);
+    await waitFor(() =>
+      expect(props.onOpenActive).toHaveBeenCalledWith(42, 9),
+    );
+    expect(props.onOpenActive).toHaveBeenCalledTimes(1);
+    expect(host.reattach).not.toHaveBeenCalled();
+  });
+
+  it("refuses a history row whose saved session is gone", async () => {
+    const { props } = renderPalette({
+      tabs: [],
+      entities: undefined,
+      history: [{ agent: "codex", sessionId: "hist-1", title: "Fix login" }],
+      showHistory: false,
+      onResumeHistory: undefined,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Fix login/ })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("option", { name: /Fix login/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Session no longer available",
+      ),
+    );
+    expect(props.onOpenActive).not.toHaveBeenCalled();
+    expect(host.reattach).not.toHaveBeenCalled();
+  });
 });
