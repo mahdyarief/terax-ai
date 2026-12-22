@@ -229,6 +229,146 @@ it("renames skill refs and prunes them when a skill is removed", async () => {
   });
 });
 
+it("duplicates a role once per click with a unique id and saves the copy", async () => {
+  const { view, save } = setup({
+    roles: [
+      { id: "impl", provider: "codex", instructions: "Build", skills: ["a"] },
+    ],
+    skills: [{ id: "a", text: "" }],
+    shared: ["a"],
+  });
+  const button = view.getByRole("button", { name: "Duplicate role 1" });
+  fireEvent.click(button);
+  fireEvent.click(button, { detail: 2 });
+  flush();
+  const second = view.getByRole("textbox", {
+    name: "Role 2 id",
+  }) as HTMLInputElement;
+  expect(second.value).toBe("impl-copy");
+  expect(
+    (view.getByRole("textbox", { name: "Role 2 instructions" }) as
+      HTMLTextAreaElement).value,
+  ).toBe("Build");
+  expect(
+    (
+      view.getByRole("combobox", { name: "Role 2 provider" }) as
+        HTMLSelectElement
+    ).value,
+  ).toBe("codex");
+  expect(
+    (view.getByRole("checkbox", { name: "Role 2 skill a" }) as
+      HTMLInputElement).checked,
+  ).toBe(true);
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.click(view.getByRole("button", { name: "Duplicate role 1" }));
+  flush();
+  expect(
+    (view.getByRole("textbox", { name: "Role 2 id" }) as HTMLInputElement)
+      .value,
+  ).toBe("impl-copy-2");
+
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0].roles).toEqual([
+    { id: "impl", provider: "codex", instructions: "Build", skills: ["a"] },
+    {
+      id: "impl-copy-2",
+      provider: "codex",
+      instructions: "Build",
+      skills: ["a"],
+    },
+    { id: "impl-copy", provider: "codex", instructions: "Build", skills: ["a"] },
+  ]);
+  expect(save.mock.calls[0][0].shared).toEqual(["a"]);
+});
+
+it("keeps the original role when saving a duplicate fails", async () => {
+  const { view, save } = setup({
+    roles: [
+      { id: "impl", provider: "claude", instructions: "Build", skills: [] },
+    ],
+  });
+  save.mockRejectedValueOnce(new Error("Settings changed."));
+  fireEvent.click(view.getByRole("button", { name: "Duplicate role 1" }));
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  const alert = await view.findByRole("alert");
+  expect(alert.textContent).toContain("Settings changed.");
+  expect(
+    (view.getByRole("textbox", { name: "Role 1 id" }) as HTMLInputElement)
+      .value,
+  ).toBe("impl");
+  expect(
+    (view.getByRole("textbox", { name: "Role 2 id" }) as HTMLInputElement)
+      .value,
+  ).toBe("impl-copy");
+});
+
+it("filters skills in memory and keeps hidden selections intact", async () => {
+  const { view, save } = setup({
+    skills: [
+      { id: "style", text: "Use tabs" },
+      { id: "review", text: "Check diffs" },
+    ],
+    shared: ["review"],
+  });
+  const filter = view.getByRole("textbox", {
+    name: "Filter skills",
+  }) as HTMLInputElement;
+  fireEvent.input(filter, { target: { value: "STY" } });
+  flush();
+  expect(view.getByRole("textbox", { name: "Skill 1 id" })).toBeTruthy();
+  expect(view.queryByRole("textbox", { name: "Skill 2 id" })).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+
+  const review = view.getByRole("checkbox", {
+    name: "Shared skill review",
+  }) as HTMLInputElement;
+  expect(review.checked).toBe(true);
+
+  fireEvent.input(filter, { target: { value: "nothing-here" } });
+  flush();
+  expect(view.getByText('No skills match "nothing-here".')).toBeTruthy();
+  expect(
+    (view.getByRole("checkbox", { name: "Shared skill review" }) as
+      HTMLInputElement).checked,
+  ).toBe(true);
+
+  fireEvent.input(filter, { target: { value: "" } });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  flush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0].skills).toEqual([
+    { id: "style", text: "Use tabs" },
+    { id: "review", text: "Check diffs" },
+  ]);
+  expect(save.mock.calls[0][0].shared).toEqual(["review"]);
+});
+
+it("filters discovered skills by source without new requests", async () => {
+  const discover = vi.fn().mockResolvedValue([
+    { id: "style", text: "Use tabs", source: ".claude/skills/style/SKILL.md", revision: "r1" },
+    { id: "review", text: "Check diffs", source: "skills/review/SKILL.md", revision: "r2" },
+  ]);
+  const { view } = setup({}, discover);
+  fireEvent.click(view.getByRole("button", { name: "Discover workspace skills" }));
+  flush();
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+  const filter = view.getByRole("textbox", {
+    name: "Filter skills",
+  }) as HTMLInputElement;
+  fireEvent.input(filter, { target: { value: "claude" } });
+  flush();
+  expect(view.getByRole("button", { name: "Add style to draft" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Add review to draft" })).toBeNull();
+  expect(discover).toHaveBeenCalledTimes(1);
+});
+
 it("adds and removes roles, supports both providers, and closes without saving", async () => {
   const { view, save, close } = setup();
   fireEvent.click(view.getByRole("button", { name: "Add role" }));

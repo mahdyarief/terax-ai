@@ -134,6 +134,17 @@ export default function TeamSettings(props: Props) {
   const draftSkillIds = createMemo(
     () => new Set(draft().skills.map((skill) => skill.id)),
   );
+  const [query, setQuery] = createSignal("");
+  const needle = createMemo(() => query().trim().toLowerCase());
+  const matches = (id: string, text: string) => {
+    const q = needle();
+    return !q || id.toLowerCase().includes(q) || text.toLowerCase().includes(q);
+  };
+  const noSkillMatch = createMemo(
+    () =>
+      !!needle() &&
+      !draft().skills.some((skill) => matches(skill.id, skill.text)),
+  );
 
   function addDiscoveredSkill(skill: DiscoveredSkill) {
     if (draft().skills.length >= MAX_SKILLS || draftSkillIds().has(skill.id))
@@ -193,6 +204,23 @@ export default function TeamSettings(props: Props) {
     setDraft({
       ...draft(),
       roles: draft().roles.filter((_, j) => j !== i),
+    });
+  }
+
+  function duplicateRole(i: number, doubleClick: boolean) {
+    if (doubleClick) return;
+    const roles = draft().roles;
+    if (roles.length >= MAX_ROLES) return;
+    const taken = new Set(roles.map((role) => role.id));
+    let id = `${roles[i].id}-copy`;
+    for (let n = 2; taken.has(id); n++) id = `${roles[i].id}-copy-${n}`;
+    setDraft({
+      ...draft(),
+      roles: [
+        ...roles.slice(0, i + 1),
+        { ...roles[i], id, skills: [...roles[i].skills] },
+        ...roles.slice(i + 1),
+      ],
     });
   }
 
@@ -260,49 +288,64 @@ export default function TeamSettings(props: Props) {
       </label>
       <section class="flex flex-col gap-2 border-t border-koma-border pt-2">
         <strong>Skills</strong>
+        <label class="flex flex-col gap-1">
+          Filter skills
+          <input
+            aria-label="Filter skills"
+            class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
+            value={query()}
+            readonly={busy()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+          />
+        </label>
+        <Show when={noSkillMatch()}>
+          <p class="text-koma-dim">No skills match "{query()}".</p>
+        </Show>
         <For each={draft().skills} keyed={false}>
           {(skill, i) => (
-            <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
-              <div class="flex flex-wrap items-end gap-2">
-                <label class="flex min-w-0 flex-1 flex-col gap-1">
-                  Skill {i + 1} id
-                  <input
-                    aria-label={`Skill ${i + 1} id`}
-                    class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
-                    value={skill().id}
+            <Show when={matches(skill().id, skill().text)}>
+              <div class="flex flex-col gap-2 border-t border-koma-border pt-2">
+                <div class="flex flex-wrap items-end gap-2">
+                  <label class="flex min-w-0 flex-1 flex-col gap-1">
+                    Skill {i + 1} id
+                    <input
+                      aria-label={`Skill ${i + 1} id`}
+                      class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
+                      value={skill().id}
+                      readonly={busy()}
+                      onInput={(e) => updateSkillId(i, e.currentTarget.value)}
+                    />
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy()}
+                    aria-label={`Remove skill ${i + 1}`}
+                    onClick={() => removeSkill(i)}
+                  >
+                    Remove
+                  </Button>
+                </div>
+                <label class="flex flex-col gap-1">
+                  Skill {i + 1} text
+                  <textarea
+                    aria-label={`Skill ${i + 1} text`}
+                    class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
+                    value={skill().text}
                     readonly={busy()}
-                    onInput={(e) => updateSkillId(i, e.currentTarget.value)}
+                    onInput={(e) => {
+                      const text = e.currentTarget.value;
+                      setDraft({
+                        ...draft(),
+                        skills: draft().skills.map((s, j) =>
+                          j === i ? { ...s, text } : s,
+                        ),
+                      });
+                    }}
                   />
                 </label>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy()}
-                  aria-label={`Remove skill ${i + 1}`}
-                  onClick={() => removeSkill(i)}
-                >
-                  Remove
-                </Button>
               </div>
-              <label class="flex flex-col gap-1">
-                Skill {i + 1} text
-                <textarea
-                  aria-label={`Skill ${i + 1} text`}
-                  class="min-h-20 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
-                  value={skill().text}
-                  readonly={busy()}
-                  onInput={(e) => {
-                    const text = e.currentTarget.value;
-                    setDraft({
-                      ...draft(),
-                      skills: draft().skills.map((s, j) =>
-                        j === i ? { ...s, text } : s,
-                      ),
-                    });
-                  }}
-                />
-              </label>
-            </div>
+            </Show>
           )}
         </For>
         <Show when={draft().skills.length < MAX_SKILLS}>
@@ -334,6 +377,7 @@ export default function TeamSettings(props: Props) {
               <ul class="flex flex-col gap-2">
                 <For each={discovered()}>
                   {(skill) => (
+                    <Show when={matches(skill.id, skill.source)}>
                     <li class="flex flex-col gap-1 border border-koma-border p-2">
                       <div class="flex items-center gap-2">
                         <strong class="min-w-0 flex-1 truncate">
@@ -361,6 +405,7 @@ export default function TeamSettings(props: Props) {
                         {skill.text}
                       </p>
                     </li>
+                    </Show>
                   )}
                 </For>
               </ul>
@@ -428,6 +473,15 @@ export default function TeamSettings(props: Props) {
                   onClick={() => removeRole(i)}
                 >
                   Remove
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy() || draft().roles.length >= MAX_ROLES}
+                  aria-label={`Duplicate role ${i + 1}`}
+                  onClick={(e) => duplicateRole(i, e.detail > 1)}
+                >
+                  Duplicate
                 </Button>
               </div>
               <label class="flex flex-col gap-1">
