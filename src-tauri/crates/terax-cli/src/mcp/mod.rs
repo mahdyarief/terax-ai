@@ -636,6 +636,27 @@ mod tests {
     }
 
     #[test]
+    fn documents_cover_every_tool_and_the_fixture_matches_validation() {
+        let guide = include_str!("../../../../../docs/control-api/v1/mcp.md");
+        let calls: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../../docs/control-api/v1/fixtures/calls.json"
+        ))
+        .unwrap();
+        for op in OPS.iter().chain(AGENT_OPS) {
+            let row = format!("| `{op}` |");
+            assert!(guide.contains(&row), "mcp.md has no row for {op}");
+            assert!(calls.iter().any(|c| c["op"] == *op), "no fixture for {op}");
+        }
+        for call in calls {
+            let got = validate(call["op"].as_str().unwrap(), call["args"].clone());
+            match call["error"].as_str() {
+                Some(code) => assert_eq!(got.unwrap_err().split(':').next(), Some(code), "{call}"),
+                None => assert_eq!(got.unwrap(), call["normalized"], "{call}"),
+            }
+        }
+    }
+
+    #[test]
     fn parse_and_invalid_request_errors_keep_stdout_protocol_only() {
         let input = b"not json\n[]\n{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}\n";
         let (responses, _) = exchange(Fake::new(&[]), input);

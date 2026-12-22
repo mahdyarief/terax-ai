@@ -4,7 +4,7 @@
 
 MCP is a transport over the existing control socket. The stdio server
 (`terax mcp`) speaks JSON-RPC 2.0 to the agent CLI and forwards allowed
-operations to the desktop host through `terax-sdk`. The CLI commands use the
+operations to the Terax host through `terax-sdk`. The CLI commands use the
 same operation names and validation. The host decides identity, capability
 filtering, and approvals; nothing in the MCP payload can claim a pane, space,
 or token.
@@ -14,7 +14,35 @@ a coordinator, launching/approving workers, taking over a worker, deciding
 stop requests, editing team settings, and claiming coordinator proposals exist
 in the desktop and paired web panels. Web access requires explicit per-device, per-Space grants. Stop confirmation requires the session that launched the worker.
 
+## Configure an agent
+
+Start the agent in a Terax terminal: the server finds the app through the
+`TERAX_CONTROL_ADDR`, `TERAX_CONTROL_TOKEN` and `TERAX_PANE_ID` variables of
+that terminal. If the agent does not find `terax`, use the full path that
+`command -v terax` prints there.
+
+**Claude Code** passes its environment on. In `.mcp.json` at the project root:
+
+```json
+{ "mcpServers": { "terax": { "command": "terax", "args": ["mcp"] } } }
+```
+
+**Codex** passes only the variables it is told to. In `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.terax]
+command = "terax"
+args = ["mcp"]
+env_vars = ["TERAX_CONTROL_ADDR", "TERAX_CONTROL_TOKEN", "TERAX_PANE_ID"]
+```
+
+Name the variables only; never write the token into a file. It changes with
+every terminal.
+
 ## Prerequisites
+
+The nine workspace tools need only point 2 and a Space with a root folder. The
+agent, task, skill and role tools need all of these.
 
 1. **Orchestration enabled for the Space.** The Space preference
    `orchestration.enabled` must be true and the terminal must belong to the
@@ -22,16 +50,15 @@ in the desktop and paired web panels. Web access requires explicit per-device, p
 2. **Local, non-private terminal.** `delegation::public_agent` rejects private
    terminals, remote-preserved Spaces, and non-local Space environments. The
    terminal pane must still exist as the authenticated PTY generation for the
-   same owner window. Otherwise the host returns `no_context`.
+   same owner window. Otherwise no tool is listed.
 3. **Team MCP enabled.** In `WorkerPanel` → "Models, roles, skills & instructions"
-   (`TeamSettings`), the "Enable MCP" toggle sets `team.mcp`. Disabling it removes orchestration operations. The four IDE tools remain independent.
+   (`TeamSettings`), the "Enable MCP" toggle sets `team.mcp`. Disabling it removes orchestration operations. The nine workspace tools remain independent.
 4. **Agent CLI wired to the server.** The host injects
    `TERAX_CONTROL_ADDR` (loopback address), `TERAX_CONTROL_TOKEN`, and
-   `TERAX_PANE_ID` into each terminal pane's environment. Point the agent's MCP
-   client configuration at `terax mcp` so the child process is spawned from
-   that pane's terminal and inherits those variables. The SDK refuses
-   non-loopback addresses. Terax does not write any agent's MCP client config
-   itself. An agent without MCP can coordinate with the `terax` command instead,
+   `TERAX_PANE_ID` into each terminal pane's environment. See
+   [Configure an agent](#configure-an-agent). The SDK accepts only a loopback
+   address or a local socket path. The MCP settings in Terax can edit a
+   project's `.mcp.json` after a review. An agent without MCP can coordinate with the `terax` command instead,
    see [CLI equivalents](#cli-equivalents).
 5. **Role.** A **coordinator** is a terminal pane explicitly bound by a human
    with "Bind current terminal" (`BindCoordinator`). Binding requires `manage`
@@ -52,15 +79,24 @@ on every call.
 
 | Tool | Caller | Arguments | Notes |
 |---|---|---|---|
-| `get_context` | Any allowed pane | none | Inspect active tab/workspace context. |
+| `get_context` | Any allowed pane | none | Returns the caller's own `spaceId`, `tabId`, `paneId` and `host`. |
+| `get_selection` | Any allowed pane | none | Asks the person to share the selected editor text once. Returns `text`, or `permission_denied` when they refuse, do not answer in about 4 seconds, or the window is not focused. |
+| `notify` | Any allowed pane | `message` | Shows a short status. Within 1.5 seconds of the last one it is dropped and `coalesced` is true. |
+| `list_terminals` | Any allowed pane | none | Lists the Space's non-private terminal tabs (`tabId`, `title`, `paneId`, `status`, `position`), never their contents. |
+| `manage_layout` | Any allowed pane | `action`; `tabId` for `focus` and `split`; `percent` for `resize`; nothing more for `restore` | Arranges existing terminal tabs. Works only while the caller's tab is the active one, and never closes a tab. |
+| `show_diff` | Any allowed pane | `path`, optional `staged`, `focus` | Opens the working-tree diff of a file, or the staged one. The repository is not changed. |
 | `open_file` | Any allowed pane | `path`, optional `line`, `column`, `focus` | Opens a file in the editor. |
-| `show_preview` | Any allowed pane | `path`, `mode` (`preview`\|`split`), `beside`, `focus` | Shows a file preview. |
-| `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads editor diagnostics. |
+| `show_preview` | Any allowed pane | `path`, optional `mode` (`preview`\|`split`), `beside`, `focus` | Shows Markdown or Mermaid; HTML and PDF only in `preview` mode. |
+| `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
 | `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with `model` when known. |
 | `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `model` | Proposes one new worker; requires human approval. |
-| `agent_assign` / `task_create` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. |
+| `agent_assign` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. |
+| `task_create` | Coordinator | `name`, `brief`, `requestId` | Same as `agent_assign`. |
 | `agent_stop` | Coordinator | `name`, `requestId` | Requests confirmation to stop a worker. |
+| `task_send` | Coordinator | `id`, `requestId`, `message` | Leaves a message for one worker; `id` is its `runId` from `agent_list`. Nothing is typed into its terminal. |
+| `task_artifact` | Coordinator | `id`, `requestId`, `message`, `artifact` | Same, with an existing file named relative to the Space root. The file is not copied. |
+| `task_inbox` | Worker | none | Reads the messages for its own run: `requestId`, `message`, `artifact`. The newest 32 are kept. |
 | `task_report` | Worker | `message` | Records the worker's progress report. |
 | `task_complete` | Coordinator | `name`, `revision` | Marks a worker complete only after a report and at the matching revision. |
 | `skill_list` | Coordinator, Worker | none | Coordinator: shared skill ids. Worker: its assigned skill ids (shared + role + worker + task skills). |
@@ -69,7 +105,8 @@ on every call.
 
 String bounds enforced both by MCP schema/CLI validation and the host:
 `name` ≤ 64, `role`/`id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
-bytes, and all must be non-empty. Unknown fields are rejected.
+(256 for `notify`), `artifact` ≤ 1024 and `path` ≤ 4096 bytes, and all must be
+non-empty. A `message` for `task_send` or `task_artifact` is one line. Unknown fields are rejected.
 
 For `agent_spawn`:
 
@@ -147,16 +184,29 @@ them as one group.
 
 Run inside the target terminal pane so the `TERAX_CONTROL_*` variables are
 present. A bound coordinator that has no MCP client can use these commands for
-the same operations; the same capabilities and human approvals apply. Output is
-one JSON line: `{"ok":true,"result":{...}}`.
+the same operations; the same capabilities and human approvals apply. Agent,
+task, skill and role commands print one JSON line, `{"ok":true,"result":{...}}`;
+the others do with `--json`.
 
 ```sh
+terax context
+terax terminals
+terax selection
+terax notify "<text>"
+terax layout split <tab-id> | focus <tab-id> | resize <percent> | restore
+terax open-file <file> [--line <n>] [--focus]
+terax preview <file> [--mode preview|split] [--beside] [--focus]
+terax diff <file> [--staged] [--focus]
+terax diagnostics <file> [--offset <n> --revision <n>]
 terax agent list
 terax agent status --tab <name>
 terax agent spawn --tab <name> [--role <role-id>] [--provider <agent-id>] [--model <model>] --brief "<text>" --request-id <id>
 terax agent assign --tab <name> --brief "<text>" --request-id <id>
 terax task create --tab <name> --brief "<text>" --request-id <id>
 terax agent stop --tab <name> --request-id <id>
+terax task send --id <run-id> --message "<text>" --request-id <id>
+terax task artifact --id <run-id> --message "<text>" --request-id <id> --artifact <file>
+terax task inbox
 terax task report --message "<text>"
 terax task complete --tab <name> --revision <n>
 terax skill list
@@ -189,24 +239,27 @@ binding commands.
   `"<code>: <message>"` (for example `permission_denied: ...` or
   `no_context: ...`), not JSON-RPC errors. Param validation errors and
   unsupported/out-of-scope tools are JSON-RPC `-32602` errors.
-- Relative file paths in `open_file`, `show_preview`, and `get_diagnostics`
-  are resolved to absolute paths before forwarding; other tools reject extra
+- Calls run one at a time and `notifications/cancelled` has no effect: a
+  started call is finished and answered, and the next request waits for it. A
+  host that does not answer ends it with `timeout` after 7 seconds.
+- Relative file paths in `open_file`, `show_preview`, `show_diff`, and
+  `get_diagnostics` are resolved to absolute paths before forwarding; other tools reject extra
   fields.
 
 ## Limitations
 
-- **Local PTY required.** The MCP client runs inside the authorized host terminal. Browser sessions use the scoped relay for human controls. SSH and private terminals cannot use orchestration.
+- **Local PTY required.** The MCP client runs inside the authorized host terminal. Browser sessions use the scoped relay for human controls. SSH and private terminals get no tools.
 - **Explicit human approvals.** Worker launch, follow-up runs, and stops always
   wait for a human; proposals expire after 10 minutes, stop requests after 60
   seconds, and each queue caps at 16 per coordinator. There is no self-approval or bypass.
-- **Capability-filtered surface.** In addition to IDE tools, a worker sees only `task_report`,
-  `skill_list`, and `skill_read` (restricted to its assigned skills); a
-  coordinator sees the agent/task/skill/role tools but not `task_report`.
+- **Capability-filtered surface.** In addition to the workspace tools, a worker sees only
+  `task_report`, `task_inbox`, `skill_list`, and `skill_read` (restricted to its
+  assigned skills); a coordinator sees the other agent, task, skill and role tools.
   Missing tools are `unsupported`, not permission prompts. Duplicate worker
   names return `ambiguous_name`; unknown names `not_found`.
 - **No shell/PTY control.** The MCP surface never offers shell execution,
-  keystroke injection, PTY writes, or generic file writes; only the four
-  generic editor/context tools and orchestration tools are exposed.
+  keystroke injection, PTY writes, or generic file writes; only the
+  workspace and orchestration tools above are exposed.
 - **Team revision coupling.** Saving team settings cancels every proposal,
   reservation, and approval made under the older revision. The coordinator stays
   bound and its running workers stay visible, but a worker can only read skills
