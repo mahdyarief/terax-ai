@@ -7,6 +7,7 @@ type Stored = Settings_Serialize["cliAgents"]["stored"];
 
 const bridge = vi.hoisted(() => ({
   remote: false,
+  grant: null as null | { input: boolean; tabs: boolean; app: boolean },
   update: vi.fn(),
   toast: vi.fn(),
   read: (): unknown => undefined,
@@ -16,6 +17,14 @@ vi.mock("@/core/commands", () => ({
 }));
 vi.mock("@/core/remoteWorkspace", () => ({
   isRemoteWorkspace: () => bridge.remote,
+  getRemoteContext: () =>
+    bridge.remote
+      ? {
+          session: { id: "s1", label: "remote-1" },
+          grant: bridge.grant ?? { input: false, tabs: false, app: false },
+          documentNonce: "x".repeat(32),
+        }
+      : null,
 }));
 vi.mock("@/ui/toast", () => ({ toast: { error: bridge.toast } }));
 vi.mock("@/core/state", () => ({
@@ -65,6 +74,7 @@ beforeEach(() => {
 afterEach(() => {
   dispose();
   bridge.remote = false;
+  bridge.grant = null;
   vi.resetAllMocks();
 });
 
@@ -150,6 +160,80 @@ it("only reads in /app/", async () => {
   await settle();
   expect(bridge.update).not.toHaveBeenCalled();
   expect(store.agentSettings()).toEqual(before);
+});
+
+it("can change agents on the desktop or in /app/ with full access", async () => {
+  const store = await start();
+  expect(store.canChangeAgents()).toBe(true);
+  bridge.remote = true;
+  for (const grant of [
+    { input: false, tabs: true, app: true },
+    { input: true, tabs: false, app: true },
+    { input: true, tabs: true, app: false },
+  ]) {
+    bridge.grant = grant;
+    expect(store.canChangeAgents()).toBe(false);
+  }
+  bridge.grant = { input: true, tabs: true, app: true };
+  expect(store.canChangeAgents()).toBe(true);
+});
+
+it("saves changes in /app/ with full access without moving the browser's list", async () => {
+  bridge.remote = true;
+  bridge.grant = { input: true, tabs: true, app: true };
+  localStorage.setItem(KEY, JSON.stringify(browser));
+  const store = await start();
+  store.connect();
+  await settle();
+  expect(bridge.update).not.toHaveBeenCalled();
+  expect(store.agentSettings().overrides).toEqual({});
+  const base = store.agentSettings();
+  store.saveAgentSettings({ ...base, order: ["grok"] });
+  await settle();
+  expect(bridge.update).toHaveBeenCalledOnce();
+  expect(bridge.update.mock.calls[0][0].cliAgents).toMatchObject({
+    migrate: false,
+    stored: { order: ["grok"] },
+  });
+  expect(store.agentSettings().order).toEqual(["grok"]);
+});
+
+it("does not save in /app/ when the grant lacks input", async () => {
+  bridge.remote = true;
+  bridge.grant = { input: false, tabs: true, app: true };
+  const store = await start();
+  store.connect();
+  const before = store.agentSettings();
+  store.saveAgentSettings({ ...before, order: ["grok"] });
+  await settle();
+  expect(bridge.update).not.toHaveBeenCalled();
+  expect(store.agentSettings()).toEqual(before);
+});
+
+it("puts the host's list back in /app/ when the host refuses a save", async () => {
+  bridge.remote = true;
+  bridge.grant = { input: true, tabs: true, app: true };
+  const store = await start({
+    overrides: { codex: { command: "codex --host" } },
+    custom: [],
+    order: [],
+  });
+  store.connect();
+  await settle();
+  const before = store.agentSettings();
+  expect(before.overrides.codex?.command).toBe("codex --host");
+  bridge.update.mockRejectedValue({ cliAgents: "refused" });
+  store.saveAgentSettings({
+    ...before,
+    overrides: { codex: { command: "codex --mine" } },
+  });
+  await settle();
+  flush();
+  expect(bridge.toast).toHaveBeenCalledWith(
+    "Could not save the CLI agents: refused",
+  );
+  expect(store.agentSettings()).toEqual(before);
+  expect(store.agentSettings().overrides.codex?.command).toBe("codex --host");
 });
 
 it("sends quick edits in order and goes back to the host's list on failure", async () => {

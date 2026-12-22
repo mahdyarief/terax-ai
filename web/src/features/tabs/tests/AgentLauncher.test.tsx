@@ -1,4 +1,5 @@
 import { commands } from "@/core/commands";
+import { setRemoteContext } from "@/core/remoteWorkspace";
 import {
   agentSettings,
   DEFAULT_AGENT_SETTINGS as EMPTY_SETTINGS,
@@ -35,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setRemoteContext(null);
   vi.clearAllMocks();
 });
 
@@ -178,7 +180,12 @@ it("Manage agents button calls onManageAgents", () => {
   expect(onManage).toHaveBeenCalled();
 });
 
-it("starts the host's command in /app/ without letting the browser change it", () => {
+it("starts the host's command in /app/ without letting a device without full access change it", () => {
+  setRemoteContext({
+    session: { id: "s1", label: "remote-1" },
+    grant: { input: false, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
   const onRemoteLaunch = vi.fn();
   const ui = render(() => (
     <AgentLauncher
@@ -193,9 +200,51 @@ it("starts the host's command in /app/ without letting the browser change it", (
   const input = ui.getByRole("textbox") as HTMLInputElement;
   expect(input.readOnly).toBe(true);
   expect(ui.queryByText(/Set for this computer only/)).toBeNull();
+  expect(ui.getByText("This device needs full access to change commands.")).toBeDefined();
   fireEvent.submit(input.form as HTMLFormElement);
   expect(onRemoteLaunch).toHaveBeenCalledExactlyOnceWith(
     "Claude",
     expect.objectContaining({ command: "claude", instances: 1 }),
+  );
+});
+
+it("lets a full-access /app/ device edit and save the command and passes it to the host", async () => {
+  setRemoteContext({
+    session: { id: "s1", label: "remote-1" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
+  const onRemoteLaunch = vi.fn();
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+      onRemoteLaunch={onRemoteLaunch}
+    />
+  ));
+  flush();
+  const input = ui.getByRole("textbox") as HTMLInputElement;
+  expect(input.readOnly).toBe(false);
+  expect(ui.getByText(/Aliases and flags are supported/)).toBeDefined();
+  expect(ui.getByRole("button", { name: /Set for this computer only/ })).toBeDefined();
+  fireEvent.input(input, { target: { value: "claude --remote" } });
+  flush();
+  expect(
+    (ui.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
+  vi.mocked(commands.settingsUpdate).mockClear();
+  fireEvent.submit(input.form as HTMLFormElement);
+  await waitFor(() =>
+    expect(vi.mocked(commands.settingsUpdate)).toHaveBeenCalledOnce(),
+  );
+  expect(
+    vi.mocked(commands.settingsUpdate).mock.calls[0]?.[0].cliAgents?.stored
+      ?.overrides,
+  ).toEqual({ claude: { command: "claude --remote" } });
+  expect(onRemoteLaunch).toHaveBeenCalledExactlyOnceWith(
+    "Claude",
+    expect.objectContaining({ command: "claude --remote", instances: 1 }),
   );
 });

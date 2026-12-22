@@ -13,6 +13,7 @@ import {
   type AgentLaunchRequest,
   agentSettings,
   builtinAgent,
+  canChangeAgents,
   checkAgentCommand,
   commandForWorkspace,
   connectAgentSettings,
@@ -61,8 +62,8 @@ export function AgentLauncher(props: {
 }) {
   const inputId = createUniqueId();
   connectAgentSettings();
-  // /app/ starts agents with the host's commands and cannot change them.
-  const readOnly = () => props.onRemoteLaunch !== undefined;
+  // /app/ changes commands only with full access; otherwise starts the host's.
+  const readOnly = () => !canChangeAgents();
   const agents = createMemo(() => enabledAgentProfiles(agentSettings()));
   const [picked, setPicked] = createSignal<string | null>(null);
   const [instances, setInstances] = createSignal<AgentInstanceCount>(1);
@@ -361,7 +362,7 @@ export function AgentLauncher(props: {
               >
                 <Show
                   when={!readOnly()}
-                  fallback="Change commands on the computer running Terax."
+                  fallback="This device needs full access to change commands."
                 >
                   Aliases and flags are supported.{" "}
                   <button

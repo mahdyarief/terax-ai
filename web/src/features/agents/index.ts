@@ -47,6 +47,7 @@ export type { OsNotificationResult } from "./lib/notify";
 export { listenForAgentNotificationEffects } from "./notificationEffects";
 export {
   agentSettings,
+  canChangeAgents,
   connectAgentSettings,
   saveAgentSettings,
 } from "./lib/agentStore";

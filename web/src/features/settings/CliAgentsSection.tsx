@@ -1,5 +1,4 @@
 import { type AgentBrief, commands } from "@/core/commands";
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import {
   AGENT_ICON_KEYS,
   AGENT_INTEGRATIONS,
@@ -9,6 +8,7 @@ import {
   agentSettings,
   builtinAgent,
   canAddCustomAgent,
+  canChangeAgents,
   checkAgentCommand,
   connectAgentSettings,
   isAgentOption,
@@ -70,8 +70,8 @@ function workspaceName(key: string) {
  */
 export function CliAgentsSection() {
   connectAgentSettings();
-  // Agent commands run on the host, which refuses changes from /app/.
-  const readOnly = isRemoteWorkspace();
+  // Agent commands run on the host; a paired device needs full access to change them.
+  const readOnly = !canChangeAgents();
   const agents = createMemo(() => resolveAgentProfiles(agentSettings()));
   const [editing, setEditing] = createSignal<AgentProfile | null>(null);
   const save = saveAgentSettings;
@@ -83,7 +83,8 @@ export function CliAgentsSection() {
       />
       <Show when={readOnly}>
         <p role="note" class="text-[11px] text-muted-foreground">
-          Agents can only be changed on the computer running Terax.
+          This device needs full access to change agents. Set it on the computer
+          running Terax.
         </p>
       </Show>
       <section class="flex flex-col gap-2">
