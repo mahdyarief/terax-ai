@@ -223,6 +223,8 @@ function Session(props: Props) {
   let alive = true;
   let listing = false;
   let listNeeded = false;
+  /** Shown while the host could not be reached for the list. */
+  let unreached: string | undefined;
   /** Reads the list when nothing else is in flight; later calls join into one. */
   async function relist() {
     if (!alive || pending || listing || !listNeeded) return;
@@ -232,12 +234,23 @@ function Session(props: Props) {
     const seen = listed;
     try {
       const result = await props.send({ ...scope, kind: "list" });
+      if (unreached && untrack(error) === unreached) setError("");
+      unreached = undefined;
       if (current === generation) showList(result);
       // An action overtook this reply, and it did not list by itself.
       else if (seen === listed) listNeeded = true;
     } catch (e) {
       // An error during a review would offer to drop the approval.
       if (current === generation && !approval()) setError(errorMessage(e));
+      // No answer, unlike a refusal ({ code }): the change that asked for this
+      // list is not announced again, so ask again.
+      if (e instanceof Error) {
+        unreached = errorMessage(e);
+        setTimeout(() => {
+          listNeeded = true;
+          void relist();
+        }, 2000);
+      }
     } finally {
       listing = false;
       void relist();

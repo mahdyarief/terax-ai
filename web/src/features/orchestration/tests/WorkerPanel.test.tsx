@@ -987,6 +987,32 @@ it("lists once per revision of its own epoch and shows proposals and stops witho
   expect(kinds(send)).toEqual(["list", "list", "list"]);
 });
 
+it("asks again for a list that got no answer, but not after a refusal", async () => {
+  const { view, send } = setup({ initial: withProposals(0, 4) });
+  await settle();
+  vi.useFakeTimers();
+  try {
+    send.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    publish(1);
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(view.getByText(/Failed to fetch/)).toBeTruthy();
+    send.mockResolvedValue(withProposals(1, 4));
+    await vi.advanceTimersByTimeAsync(2000);
+    flush();
+    expect(view.getByRole("button", { name: "Review 1 worker" })).toBeTruthy();
+    expect(view.queryByText(/Failed to fetch/)).toBeNull();
+    expect(kinds(send)).toHaveLength(3);
+
+    send.mockRejectedValueOnce({ code: "forbidden", message: "refused" });
+    publish(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(kinds(send)).toHaveLength(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not list twice on open when the revision is already known", async () => {
   publish(5);
   const { send } = setup({ initial: { runs: [] } });
