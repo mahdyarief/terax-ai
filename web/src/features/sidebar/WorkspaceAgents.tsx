@@ -1,7 +1,7 @@
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
 import { displayAgent } from "@/features/agents";
-import type { RemoteTab } from "@/web/tabs";
-import { createMemo, For } from "solid-js";
+import { panes, type RemoteTab } from "@/web/tabs";
+import { createMemo, For, Show } from "solid-js";
 
 type Row = {
   tabId: number;
@@ -9,7 +9,21 @@ type Row = {
   title: string;
   name: string;
   status: string;
+  updatedAt?: number;
 };
+
+export function formatElapsed(
+  updatedAt: number,
+  now: number = Date.now(),
+): string {
+  const seconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
 export function workspaceAgents(
   spaceId: string,
@@ -23,22 +37,9 @@ export function workspaceAgents(
       .map((t) => [t.id, t.title]),
   );
   const rows: Row[] = [];
-  for (const tab of remoteTabs ?? []) {
-    const title = titles.get(tab.id);
-    if (
-      tab.spaceId !== spaceId ||
-      tab.kind !== "terminal" ||
-      !tab.agent ||
-      title === undefined
-    )
-      continue;
-    rows.push({
-      tabId: tab.id,
-      title,
-      name: displayAgent(tab.agent.kind ?? ""),
-      status: tab.agent.state,
-    });
-  }
+  // Shortcut: keyed by tab+active leaf; remote tabs that expose no pane cannot
+  // be matched to a leaf and stay as their own row.
+  const seen = new Set<string>();
   for (const { tabId, leafId, session, managed, activity } of Object.values(
     entities ?? {},
   )) {
@@ -50,13 +51,43 @@ export function workspaceAgents(
       ? "needs-review"
       : (managed?.phase ?? session?.state ?? activity);
     if (!status) continue;
-    rows.push({
+    const key = `${tabId}:${leafId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const updatedAt = session?.updatedAt ?? session?.stateSince;
+    const row: Row = {
       tabId,
       leafId,
       title,
       name: displayAgent(session?.agent ?? ""),
       status,
-    });
+    };
+    if (typeof updatedAt === "number" && updatedAt > 0) row.updatedAt = updatedAt;
+    rows.push(row);
+  }
+  for (const tab of remoteTabs ?? []) {
+    const title = titles.get(tab.id);
+    if (
+      tab.spaceId !== spaceId ||
+      tab.kind !== "terminal" ||
+      !tab.agent ||
+      title === undefined
+    )
+      continue;
+    const leafId = panes(tab).find((pane) => pane.active)?.leafId;
+    const key = leafId == null ? null : `${tab.id}:${leafId}`;
+    if (key !== null && seen.has(key)) continue;
+    const row: Row = {
+      tabId: tab.id,
+      title,
+      name: displayAgent(tab.agent.kind ?? ""),
+      status: tab.agent.state,
+    };
+    if (leafId != null) {
+      row.leafId = leafId;
+      seen.add(`${tab.id}:${leafId}`);
+    }
+    rows.push(row);
   }
   return rows;
 }
@@ -100,6 +131,11 @@ export default function WorkspaceAgents(props: {
             <span class="truncate w-full">{row.name}</span>
             <span class="flex w-full items-center gap-2 text-[11px]">
               <span class="flex-1 truncate text-koma-dim">{row.title}</span>
+              <Show when={row.updatedAt != null}>
+                <span class="text-koma-dim">
+                  {formatElapsed(row.updatedAt!)}
+                </span>
+              </Show>
               <span
                 class={
                   /attention|needs-|error/.test(row.status)

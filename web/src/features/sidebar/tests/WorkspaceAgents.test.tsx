@@ -1,8 +1,12 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
+import { createSignal } from "solid-js";
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
 import type { RemoteTab } from "@/web/tabs";
-import WorkspaceAgents, { workspaceAgents } from "../WorkspaceAgents";
+import WorkspaceAgents, {
+  formatElapsed,
+  workspaceAgents,
+} from "../WorkspaceAgents";
 import { SidebarRail } from "../SidebarRail";
 
 afterEach(() => {
@@ -16,16 +20,169 @@ const tabs = [1, 2, 3].map((id) => ({
   private: id === 3,
 })) as Tab_Serialize[];
 
+const entity = (over: Partial<AgentEntity_Serialize> = {}) =>
+  ({
+    ptyId: null,
+    tabId: 1,
+    leafId: 7,
+    activity: null,
+    session: {
+      ptyId: 1,
+      paneId: null,
+      agent: "claude",
+      state: "working",
+      waitingReason: null,
+      sessionId: null,
+      transcriptPath: null,
+      cwd: null,
+      lastMessage: null,
+      lastPrompt: null,
+      currentTool: null,
+      runningTools: {},
+      subagents: {},
+      pendingPermissions: [],
+      turn: 0,
+      provenance: "hook",
+      startedAt: 1000,
+      updatedAt: 2000,
+      stateSince: 1500,
+      attentionSince: null,
+    },
+    managed: null,
+    ...over,
+  }) as AgentEntity_Serialize;
+
+const remote = (over: Partial<RemoteTab> = {}) =>
+  ({
+    window: "main",
+    id: 1,
+    title: "Tab 1",
+    kind: "terminal",
+    spaceId: "here",
+    agent: { kind: "codex", state: "working" },
+    ...over,
+  }) as RemoteTab;
+
 it("limits remote status to non-private tabs in this workspace", () => {
-  const remote = tabs.map((tab) => ({
+  const remoteTabs = tabs.map((tab) => ({
     ...tab,
     window: "main",
     spaceId: tab.id === 2 ? "other" : "here",
     agent: { kind: "codex", state: "working" },
   })) as RemoteTab[];
-  expect(workspaceAgents("here", tabs, undefined, remote)).toEqual([
+  expect(workspaceAgents("here", tabs, undefined, remoteTabs)).toEqual([
     { tabId: 1, name: "Codex", title: "Tab 1", status: "working" },
   ]);
+});
+
+it("dedupes the same active leaf across native entity and remote snapshot", () => {
+  const remoteTabs = [
+    remote({
+      panes: [{ leafId: 7, ptyId: 1, active: true }],
+    }),
+    remote({ agent: { kind: "codex", state: "working" } }),
+  ];
+  expect(
+    workspaceAgents(
+      "here",
+      tabs,
+      { a: entity(), b: entity() },
+      [remoteTabs[0]],
+    ),
+  ).toEqual([
+    {
+      tabId: 1,
+      leafId: 7,
+      title: "Tab 1",
+      name: "Claude Code",
+      status: "working",
+      updatedAt: 2000,
+    },
+  ]);
+});
+
+it("keeps split-pane agents separate and dedupes only the active leaf", () => {
+  const remoteTabs = [
+    remote({
+      agent: { kind: "codex", state: "attention" },
+      panes: [
+        { leafId: 8, ptyId: 2, active: false },
+        { leafId: 7, ptyId: 1, active: true },
+      ],
+    }),
+  ];
+  const rows = workspaceAgents(
+    "here",
+    tabs,
+    {
+      a: entity(),
+      b: entity({
+        leafId: 8,
+        session: { ...entity().session!, agent: "codex" },
+      }),
+    },
+    remoteTabs,
+  );
+  expect(rows.map((r) => [r.leafId, r.name, r.status])).toEqual([
+    [7, "Claude Code", "working"],
+    [8, "Codex", "working"],
+  ]);
+});
+
+it("attributes a remote-only tab to its active focused pane", () => {
+  const open = vi.fn();
+  const remoteTabs = [
+    remote({
+      panes: [
+        { leafId: 4, ptyId: 1, active: false },
+        { leafId: 9, ptyId: 2, active: true },
+      ],
+    }),
+  ];
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      remoteTabs={remoteTabs}
+      open={open}
+    />
+  ));
+  fireEvent.click(ui.getByRole("button", { name: /Codex/ }));
+  expect(open).toHaveBeenCalledWith(1, 9);
+});
+
+it("drops private, foreign and stale agents", async () => {
+  expect(
+    workspaceAgents(
+      "here",
+      tabs,
+      {
+        privateTab: entity({ tabId: 3, leafId: 1 }),
+        foreign: entity({ tabId: 5, leafId: 2 }),
+      },
+      [remote({ spaceId: "other" }), remote({ id: 3 })],
+    ),
+  ).toEqual([]);
+
+  const [entities, setEntities] = createSignal<
+    Record<string, AgentEntity_Serialize> | undefined
+  >({ a: entity() });
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities()}
+      open={vi.fn()}
+    />
+  ));
+  expect(ui.getByRole("button", { name: /Claude Code/ })).toBeTruthy();
+  setEntities({});
+  await vi.waitFor(() =>
+    expect(ui.queryByRole("button", { name: /Claude Code/ })).toBeNull(),
+  );
+  expect(ui.getByText("No agents detected in this space.")).toBeTruthy();
 });
 
 it("opens the native agent pane and excludes absent tabs", () => {
@@ -46,6 +203,14 @@ it("opens the native agent pane and excludes absent tabs", () => {
   ));
   fireEvent.click(ui.getByRole("button", { name: /Claude Code/ }));
   expect(open).toHaveBeenCalledWith(1, 7);
+});
+
+it("formats elapsed time from an existing timestamp without polling", () => {
+  expect(formatElapsed(1000, 1000)).toBe("0s ago");
+  expect(formatElapsed(1000, 61_000)).toBe("1m ago");
+  expect(formatElapsed(1000, 1000 + 3 * 3_600_000)).toBe("3h ago");
+  expect(formatElapsed(1000, 1000 + 2 * 86_400_000)).toBe("2d ago");
+  expect(formatElapsed(2000, 1000)).toBe("0s ago");
 });
 
 it("restores visible icons in order, dropping duplicate and stale ids", () => {
