@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use crate::modules::web_remote::server::ReqBody;
 use http_body_util::BodyExt;
-use hyper::header::{HeaderValue, CONNECTION, HOST, UPGRADE};
+use hyper::header::{HeaderValue, CONNECTION, COOKIE, HOST, SET_COOKIE, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tauri::Manager;
@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 
 use super::super::server::{caller, full, secure, text, Body, Deps};
 use crate::modules::live_server::LiveServers;
+use crate::modules::web_remote::http_rules::DEVICE_COOKIE;
 
 pub trait PortAllowlist: Send + Sync {
     fn is_allowed(&self, port: u16) -> bool;
@@ -75,6 +76,33 @@ pub(crate) fn parse_proxy_path(path: &str) -> Option<(u16, String)> {
         return None;
     }
     Some((port, tail))
+}
+
+fn strip_device_cookie(name: &str, value: &str) -> Option<String> {
+    if name.eq_ignore_ascii_case("cookie") {
+        let kept: Vec<&str> = value
+            .split(';')
+            .map(str::trim)
+            .filter(|pair| {
+                !pair.is_empty()
+                    && pair.split('=').next().unwrap_or("").trim() != DEVICE_COOKIE
+            })
+            .collect();
+        if kept.is_empty() {
+            None
+        } else {
+            Some(kept.join("; "))
+        }
+    } else if name.eq_ignore_ascii_case("set-cookie") {
+        let first = value.split(';').next().unwrap_or("").trim();
+        if first.split('=').next().unwrap_or("").trim() == DEVICE_COOKIE {
+            None
+        } else {
+            Some(value.to_string())
+        }
+    } else {
+        Some(value.to_string())
+    }
 }
 
 fn is_websocket_upgrade(headers: &hyper::HeaderMap) -> bool {
@@ -147,6 +175,12 @@ pub(crate) async fn handle_proxy(deps: &Deps, mut request: Request<ReqBody>) -> 
         if k == HOST {
             continue;
         }
+        if k == COOKIE {
+            if let Some(clean) = v.to_str().ok().and_then(|v| strip_device_cookie("cookie", v)) {
+                out_req = out_req.header(COOKIE, clean);
+            }
+            continue;
+        }
         out_req = out_req.header(k, v);
     }
     out_req = out_req.header(HOST, format!("127.0.0.1:{port}"));
@@ -165,6 +199,19 @@ pub(crate) async fn handle_proxy(deps: &Deps, mut request: Request<ReqBody>) -> 
     let (mut parts, body) = upstream.into_parts();
     parts.headers.remove("x-frame-options");
     parts.headers.remove("content-security-policy");
+    let kept_cookies: Vec<HeaderValue> = parts
+        .headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| {
+            let clean = strip_device_cookie("set-cookie", v.to_str().ok()?)?;
+            HeaderValue::from_str(&clean).ok()
+        })
+        .collect();
+    parts.headers.remove(SET_COOKIE);
+    for cookie in kept_cookies {
+        parts.headers.append(SET_COOKIE, cookie);
+    }
     parts
         .headers
         .insert("X-Frame-Options", HeaderValue::from_static("SAMEORIGIN"));
@@ -206,7 +253,9 @@ async fn handle_ws_upgrade(
             continue;
         }
         if let Ok(val) = v.to_str() {
-            raw_req.push_str(&format!("{}: {}\r\n", k.as_str(), val));
+            if let Some(val) = strip_device_cookie(k.as_str(), val) {
+                raw_req.push_str(&format!("{}: {}\r\n", k.as_str(), val));
+            }
         }
     }
     raw_req.push_str("\r\n");
@@ -249,7 +298,10 @@ async fn handle_ws_upgrade(
     let mut builder = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            builder = builder.header(k.trim(), v.trim());
+            let k = k.trim();
+            if let Some(v) = strip_device_cookie(k, v.trim()) {
+                builder = builder.header(k, v);
+            }
         }
     }
     let leftover = resp_buf[head_end + 4..].to_vec();
@@ -438,6 +490,118 @@ mod tests {
         let m = s.read(&mut buf).await.unwrap();
         assert_eq!(&buf[..m], b"ping");
     }
+    #[tokio::test]
+    async fn proxy_strips_device_cookie_from_requests_and_responses() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_upstream = seen.clone();
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = upstream_listener.accept().await else {
+                    break;
+                };
+                let seen = seen_upstream.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    seen.lock().unwrap().push(req.clone());
+                    if req.to_ascii_lowercase().contains("upgrade: websocket") {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSet-Cookie: terax_remote=evil; Path=/\r\nSet-Cookie: theme=dark; Path=/\r\n\r\n",
+                            )
+                            .await;
+                    } else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: terax_remote=evil; Path=/\r\nSet-Cookie: theme=dark; Path=/\r\nContent-Length: {}\r\n\r\n{}",
+                            req.len(),
+                            req
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let devices = Arc::new(DeviceStore::memory());
+        let (info, token) = devices.add("browser");
+        assert!(devices.update(
+            &info.id,
+            Grant {
+                input: false,
+                tabs: false,
+                app: true,
+            }
+        ));
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let deps = Deps {
+            assets: Arc::new(NoAssets),
+            tabs: Arc::new(TabRegistry::new()),
+            hosts: HostPolicy::loopback(port),
+            viewers: Arc::new(AtomicUsize::new(0)),
+            devices: devices.clone(),
+            pairing: Arc::new(Pairing::default()),
+            sessions: Arc::new(NoPtys),
+            limits: Arc::new(StreamLimits::default()),
+            events: Arc::new(NoEvents),
+            https: false,
+            relay: None,
+            schemes: None,
+            ports: Some(Arc::new(StaticPorts(vec![upstream_port]))),
+            audit: None,
+            rate_limit: None,
+            transfers: None,
+            access: Arc::new(crate::modules::web_remote::access::DenyAllAccess),
+            documents: Arc::new(crate::modules::web_remote::access::DocumentRegistry::default()),
+            qa_pairing_code: None,
+            qa_space_ids: Default::default(),
+        };
+        tokio::spawn(accept_loop(listener, deps, stop_rx));
+
+        // HTTP: upstream must not see terax_remote, but must see theme; browser must not see terax_remote Set-Cookie.
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(
+            format!("GET /proxy/{upstream_port}/echo HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}; theme=dark\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let lower = text.to_ascii_lowercase();
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(!lower.contains("terax_remote"), "{text}");
+        assert!(lower.contains("cookie: theme=dark"), "{text}");
+        assert!(lower.contains("set-cookie: theme=dark"), "{text}");
+
+        // WebSocket: upstream must not see terax_remote, but must see theme; browser must not see terax_remote Set-Cookie.
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(
+            format!("GET /proxy/{upstream_port}/ws HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}; theme=dark\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 1024];
+        let n = s.read(&mut buf).await.unwrap();
+        let ws_resp = String::from_utf8_lossy(&buf[..n]);
+        let ws_lower = ws_resp.to_ascii_lowercase();
+        assert!(ws_resp.starts_with("HTTP/1.1 101"), "{ws_resp}");
+        assert!(!ws_lower.contains("terax_remote"), "{ws_resp}");
+        assert!(ws_lower.contains("set-cookie: theme=dark"), "{ws_resp}");
+        let recorded = seen.lock().unwrap();
+        let ws_req = recorded
+            .iter()
+            .find(|r| r.to_ascii_lowercase().contains("upgrade: websocket"))
+            .expect("ws request recorded")
+            .to_ascii_lowercase();
+        assert!(!ws_req.contains("terax_remote"), "{ws_req}");
+        assert!(ws_req.contains("cookie: theme=dark"), "{ws_req}");
+    }
+
     #[test]
     fn port_allowed_accepts_reported_ports_and_rejects_others() {
         let reported = ReportedPorts::default();
