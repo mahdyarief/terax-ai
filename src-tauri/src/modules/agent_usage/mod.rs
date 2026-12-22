@@ -165,22 +165,68 @@ fn execute_inner(
             }
             finish = true;
         }
+        // The leaf bound (or cleared) is named explicitly, so the window can
+        // open before the first sample arrives. Nothing is written when usage
+        // is off for this workspace.
+        "bind" | "clear_leaf" => {
+            if ledger.enabled_since.is_some() {
+                save = true;
+                for binding in &bindings {
+                    let provider = binding.provider.trim().to_ascii_lowercase();
+                    // Windows and rows key on the opaque session, matching
+                    // scan_file; a raw key would never match.
+                    let session = opaque(binding.session.trim());
+                    if provider.is_empty() || binding.session.trim().is_empty() {
+                        continue;
+                    }
+                    if action == "bind" {
+                        ledger.open_window(&provider, &session, now);
+                    } else {
+                        ledger.close_window(&provider, &session, now);
+                    }
+                }
+            }
+        }
         _ => return Err("Unknown usage action".to_string()),
     }
 
     if scan {
+        // No window means this ledger has no trustworthy start time (older
+        // ledger, or enabled before any bind). Open one now: rows already saved
+        // stay, earlier samples only move the baseline, and the ledger is
+        // flagged partial because the earlier ownership is unknown.
+        for binding in &bindings {
+            let provider = binding.provider.trim().to_ascii_lowercase();
+            let session = binding.session.trim();
+            if provider.is_empty() || session.is_empty() {
+                continue;
+            }
+            let hashed = opaque(session);
+            if ledger.window_known(&ledger::owner_key(&provider, &hashed)).is_none() {
+                // Existing rows with no window means an older ledger: its past
+                // ownership is untrustworthy, so flag it partial.
+                if !ledger.rows.is_empty() {
+                    ledger.partial = true;
+                }
+                ledger.open_window(&provider, &hashed, now);
+            }
+        }
         if let Some(home) = home {
             scan_bindings(&mut ledger, path, home, root, &bindings);
         }
     }
     if finish {
-        // The ending leaf's ownership window closes here: its baseline and
-        // cursor drop so a resume in another workspace starts fresh instead of
-        // recounting tokens already attributed to this workspace.
+        // The ending leaf's ownership window closes here. Cursor and baseline
+        // stay, so a resume in this workspace never rescans from byte 0.
         for binding in &bindings {
+            let session = binding.session.trim();
+            if session.is_empty() {
+                continue;
+            }
             ledger.close_window(
                 &binding.provider.trim().to_ascii_lowercase(),
-                binding.session.trim(),
+                &opaque(session),
+                now,
             );
         }
     }
@@ -1046,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_closes_ownership_window_before_saving() {
+    fn finish_closes_window_and_keeps_cursor() {
         let dir = temp_dir("finish-window");
         let home = dir.join("home");
         let root = dir.join("root");
@@ -1062,15 +1108,341 @@ mod tests {
         call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
         call(&ledger_path, &root, &home, bindings.clone(), "refresh", false, ACTIVATION + 1);
 
-        // Workspace A finishes: window closes, baseline + cursor drop.
+        // Workspace A finishes: the window closes but the cursor survives, so a
+        // resume here never re-reads the log from byte 0.
         call(&ledger_path, &root, &home, bindings, "finish", false, ACTIVATION + 2);
         let loaded = ledger::Ledger::load(&ledger_path).unwrap();
         assert!(
-            !loaded
+            loaded
                 .cursors
                 .contains_key(&ledger::cursor_key("codex", SESSION)),
-            "finish must drop the session cursor so a resume elsewhere cannot reuse it"
+            "finish must keep the cursor so a same-workspace resume is incremental"
         );
+        assert!(
+            !loaded.inside_window(&ledger::owner_key("codex", &opaque(SESSION)), ACTIVATION + 3),
+            "finish must close the ownership window"
+        );
+    }
+
+    #[test]
+    fn cross_workspace_codex_windows_do_not_double_count() {
+        let dir = temp_dir("cross-codex");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = codex_path(&home, SESSION);
+        fs::write(
+            &file,
+            format!("{}
+{}
+", codex_meta(&root), codex_token_line(SAMPLE_AT, 100)),
+        )
+        .unwrap();
+        let path_a = dir.join("a").join("ledger.json");
+        let path_b = dir.join("b").join("ledger.json");
+        let bindings = vec![binding("codex", SESSION, None)];
+
+        // Both workspaces enabled before the first sample.
+        call(&path_a, &root, &home, vec![], "enable", false, ACTIVATION);
+        call(&path_b, &root, &home, vec![], "enable", false, ACTIVATION + 1);
+        call(&path_a, &root, &home, bindings.clone(), "bind", false, ACTIVATION + 2);
+        call(&path_a, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 10);
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+{}
+",
+                codex_meta(&root),
+                codex_token_line(SAMPLE_AT, 100),
+                codex_token_line("2027-01-15T08:00:01Z", 140)
+            ),
+        )
+        .unwrap();
+        call(&path_a, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 1010);
+        call(&path_a, &root, &home, bindings.clone(), "finish", false, SAMPLE_MS + 1500);
+        // B binds after A finished; A's two samples are already on disk.
+        call(&path_b, &root, &home, bindings.clone(), "bind", false, SAMPLE_MS + 1600);
+        call(&path_b, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 2010);
+
+        let a = ledger::Ledger::load(&path_a).unwrap();
+        let b = ledger::Ledger::load(&path_b).unwrap();
+        // A owns 100->140 = 40 input. B's window opens after A's samples, so B
+        // reads them only to set its baseline and attributes nothing.
+        assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 40);
+        assert!(b.rows.is_empty(), "B must not claim samples A already owned");
+        assert!(!b.partial);
+    }
+
+    #[test]
+    fn cross_workspace_claude_windows_do_not_double_count() {
+        let dir = temp_dir("cross-claude");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        fs::write(&file, format!("{}
+", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5)))
+            .unwrap();
+        let path_a = dir.join("a").join("ledger.json");
+        let path_b = dir.join("b").join("ledger.json");
+        let bindings = vec![binding("claude", SESSION, None)];
+
+        call(&path_a, &root, &home, vec![], "enable", false, ACTIVATION);
+        call(&path_b, &root, &home, vec![], "enable", false, ACTIVATION + 1);
+        call(&path_a, &root, &home, bindings.clone(), "bind", false, ACTIVATION + 2);
+        // A reads m1 and m2 while it owns the session.
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+",
+                claude_line(SESSION, "m1", "2027-01-15T08:00:00Z", 10, 5),
+                claude_line(SESSION, "m2", "2027-01-15T08:00:01Z", 20, 5)
+            ),
+        )
+        .unwrap();
+        call(&path_a, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 1010);
+        call(&path_a, &root, &home, bindings.clone(), "finish", false, SAMPLE_MS + 1500);
+        // B binds over the same log: m1 and m2 predate B's window.
+        call(&path_b, &root, &home, bindings.clone(), "bind", false, SAMPLE_MS + 1600);
+        call(&path_b, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 2010);
+
+        let a = ledger::Ledger::load(&path_a).unwrap();
+        let b = ledger::Ledger::load(&path_b).unwrap();
+        // Per-message input: A owns m1+m2 = 30. B sees both but attributes none.
+        assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 30);
+        assert_eq!(a.rows.len(), 2);
+        assert!(b.rows.is_empty(), "B must not re-count messages A owned");
+        assert!(!b.partial);
+    }
+
+    #[test]
+    fn same_workspace_finish_then_resume_counts_once() {
+        let dir = temp_dir("resume-window");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = codex_path(&home, SESSION);
+        fs::write(
+            &file,
+            format!("{}
+{}
+", codex_meta(&root), codex_token_line(SAMPLE_AT, 100)),
+        )
+        .unwrap();
+        let path = dir.join("ledger.json");
+        let bindings = vec![binding("codex", SESSION, None)];
+
+        call(&path, &root, &home, vec![], "enable", false, ACTIVATION);
+        call(&path, &root, &home, bindings.clone(), "bind", false, ACTIVATION + 2);
+        call(&path, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 10);
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+{}
+",
+                codex_meta(&root),
+                codex_token_line(SAMPLE_AT, 100),
+                codex_token_line("2027-01-15T08:00:01Z", 140)
+            ),
+        )
+        .unwrap();
+        call(&path, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 1010);
+        call(&path, &root, &home, bindings.clone(), "finish", false, SAMPLE_MS + 1500);
+
+        // Finished leaf: a new line is scanned but not attributed; the cursor
+        // survives so the resume below never re-reads from byte 0.
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+{}
+{}
+",
+                codex_meta(&root),
+                codex_token_line(SAMPLE_AT, 100),
+                codex_token_line("2027-01-15T08:00:01Z", 140),
+                codex_token_line("2027-01-15T08:00:02Z", 170)
+            ),
+        )
+        .unwrap();
+        call(&path, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 1700);
+        let closed = ledger::Ledger::load(&path).unwrap();
+        assert_eq!(closed.rows.len(), 1);
+        assert_eq!(closed.rows.iter().map(|r| r.input).sum::<u64>(), 40);
+        assert!(closed
+            .cursors
+            .contains_key(&ledger::cursor_key("codex", SESSION)));
+
+        // Resume the same session: baseline is 170, so only 170->200 = 30 new.
+        call(&path, &root, &home, bindings.clone(), "bind", false, SAMPLE_MS + 1800);
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+{}
+{}
+{}
+",
+                codex_meta(&root),
+                codex_token_line(SAMPLE_AT, 100),
+                codex_token_line("2027-01-15T08:00:01Z", 140),
+                codex_token_line("2027-01-15T08:00:02Z", 170),
+                codex_token_line("2027-01-15T08:00:03Z", 200)
+            ),
+        )
+        .unwrap();
+        call(&path, &root, &home, bindings, "refresh", false, SAMPLE_MS + 3010);
+        let resumed = ledger::Ledger::load(&path).unwrap();
+        // 40 from A's ownership + 30 from the resume, the 170 read while closed
+        // only moved the baseline.
+        assert_eq!(resumed.rows.iter().map(|r| r.input).sum::<u64>(), 70);
+        assert_eq!(resumed.rows.len(), 2);
+    }
+
+    #[test]
+    fn tokens_from_previous_owner_never_land_in_new_ledger() {
+        let dir = temp_dir("takeover");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = codex_path(&home, SESSION);
+        let first = format!("{}
+{}
+", codex_meta(&root), codex_token_line(SAMPLE_AT, 100));
+        fs::write(&file, &first).unwrap();
+        let path_a = dir.join("a").join("ledger.json");
+        let path_b = dir.join("b").join("ledger.json");
+        let bindings = vec![binding("codex", SESSION, None)];
+
+        call(&path_a, &root, &home, vec![], "enable", false, ACTIVATION);
+        call(&path_b, &root, &home, vec![], "enable", false, ACTIVATION + 1);
+        call(&path_a, &root, &home, bindings.clone(), "bind", false, ACTIVATION + 2);
+        // A grows its own usage before finishing.
+        fs::write(
+            &file,
+            format!("{}
+", first.trim_end()) + &format!("{}
+", codex_token_line("2027-01-15T08:00:01Z", 140)),
+        )
+        .unwrap();
+        call(&path_a, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 1010);
+        call(&path_a, &root, &home, bindings.clone(), "finish", false, SAMPLE_MS + 1500);
+        // B binds before any new tokens exist.
+        call(&path_b, &root, &home, bindings.clone(), "bind", false, SAMPLE_MS + 1600);
+        // Only after B took over does the log gain its own tokens.
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+{}
+",
+                codex_meta(&root),
+                codex_token_line("2027-01-15T08:00:01Z", 140),
+                codex_token_line("2027-01-15T08:00:02Z", 200)
+            ),
+        )
+        .unwrap();
+        call(&path_b, &root, &home, bindings, "refresh", false, SAMPLE_MS + 3010);
+
+        let a = ledger::Ledger::load(&path_a).unwrap();
+        let b = ledger::Ledger::load(&path_b).unwrap();
+        assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 40);
+        assert_eq!(b.rows.iter().map(|r| r.input).sum::<u64>(), 60);
+        assert!(a.rows.iter().all(|r| r.at <= SAMPLE_MS + 1500));
+        assert!(b.rows.iter().all(|r| r.at > SAMPLE_MS + 1600));
+    }
+
+    #[test]
+    fn legacy_ledger_keeps_rows_and_never_attributes_the_past() {
+        let dir = temp_dir("legacy-ledger");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        fs::write(
+            &file,
+            format!("{}
+", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5)),
+        )
+        .unwrap();
+        let ledger_path = dir.join("ledger.json");
+        // Rows from an older build: no windows, no recorded map.
+        fs::write(
+            &ledger_path,
+            json!({
+                "enabledSince": ACTIVATION,
+                "partial": false,
+                "rows": [{
+                    "at": SAMPLE_MS, "provider": "claude",
+                    "session": opaque(SESSION), "model": "claude-sonnet-4",
+                    "input": 7, "output": 1, "cacheRead": 0, "cacheWrite": 0
+                }],
+                "cursors": { ledger::cursor_key("claude", SESSION): 0 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let bindings = vec![binding("claude", SESSION, None)];
+        // Refresh happens after the already saved row and log line.
+        let snap = call(&ledger_path, &root, &home, bindings, "refresh", false, SAMPLE_MS + 5000);
+        // The old row survives untouched and the prior line is not re-counted.
+        assert_eq!(snap["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["rows"][0]["input"], json!(7));
+        assert_eq!(snap["partial"], json!(true), "unknown past ownership is partial");
+    }
+
+    #[test]
+    fn cold_resume_clear_then_rebind_counts_once() {
+        // pty/mod.rs types the resume line then clears the leaf binding before
+        // the provider hook binds again. Samples logged in that gap belong to
+        // the resuming workspace, not to a lost window.
+        let dir = temp_dir("cold-resume");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        fs::write(
+            &file,
+            format!("{}
+", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5)),
+        )
+        .unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let bindings = vec![binding("claude", SESSION, None)];
+
+        call(&ledger_path, &root, &home, vec![], "enable", false, ACTIVATION);
+        call(&ledger_path, &root, &home, bindings.clone(), "bind", false, ACTIVATION + 2);
+        call(&ledger_path, &root, &home, bindings.clone(), "refresh", false, ACTIVATION + 10);
+
+        // pty/mod.rs clears the leaf session once the resume line is typed,
+        // which runs the finish scan; the provider hook rebinds a moment later.
+        call(&ledger_path, &root, &home, bindings.clone(), "finish", false, ACTIVATION + 20);
+        call(&ledger_path, &root, &home, bindings.clone(), "bind", false, ACTIVATION + 21);
+        fs::write(
+            &file,
+            format!(
+                "{}
+{}
+",
+                claude_line(SESSION, "m1", SAMPLE_AT, 10, 5),
+                claude_line(SESSION, "m2", SAMPLE_AT, 25, 5)
+            ),
+        )
+        .unwrap();
+        call(&ledger_path, &root, &home, bindings, "refresh", false, ACTIVATION + 30);
+
+        let loaded = ledger::Ledger::load(&ledger_path).unwrap();
+        assert_eq!(loaded.rows.len(), 2, "m1 once, m2 once");
+        assert_eq!(loaded.rows.iter().map(|r| r.input).sum::<u64>(), 35);
     }
 
     #[test]

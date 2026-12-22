@@ -1722,6 +1722,7 @@ impl WorkspaceService {
         let service = self.clone();
         let mut changed_flag = false;
         let mut finish = None;
+        let mut bound = None;
         let _ = self.with_session(|session| {
             let before = view_bytes(&session.model);
             // Capture the ending session while its identity is still bound.
@@ -1735,7 +1736,15 @@ impl WorkspaceService {
             };
             let touched = set_leaf_session_in(&mut session.model, pty_id, value.clone());
             if !touched { return Ok(()); }
-            if value.is_none() { finish = ending; }
+            if value.is_none() {
+                finish = ending;
+            } else {
+                // Ownership window opens now, at the bind site.
+                bound = app.state::<Mutex<worker_host::Workers>>()
+                    .lock()
+                    .ok()
+                    .and_then(|host| usage::finish_target(&session.model, &session.path, pty_id, &host));
+            }
             // Determine affected space for topic; publish all spaces' topics via space ids list
             changed_flag = true;
             let ids: Vec<String> = session.model.spaces().iter().map(|s| s.meta.id.clone()).collect();
@@ -1746,6 +1755,9 @@ impl WorkspaceService {
         });
         if let Some((path, root, bindings)) = finish {
             usage::finish_scan(path, root, bindings);
+        }
+        if let Some((path, root, bindings)) = bound {
+            usage::window_scan(path, root, bindings);
         }
         changed_flag
     }

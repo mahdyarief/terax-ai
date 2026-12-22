@@ -27,6 +27,7 @@ enum Action {
     Enable,
     Disable,
     Clear,
+    Bind,
 }
 
 impl Action {
@@ -37,6 +38,7 @@ impl Action {
             Action::Enable => "enable",
             Action::Disable => "disable",
             Action::Clear => "clear",
+            Action::Bind => "bind",
         }
     }
 
@@ -235,8 +237,9 @@ fn ending_leaf_session(node: &PaneNode, pty_id: u32) -> Option<(String, String)>
     ending_leaf(node, pty_id).map(|(provider, session, _, _)| (provider, session))
 }
 
-/// Capture the scan inputs for a leaf whose session identity is about to be
-/// cleared. Only the ending leaf's binding is returned, never other sessions.
+/// Capture the scan inputs for the single leaf whose session identity is about
+/// to change: the ending leaf on a clear, the newly bound leaf on a bind. Only
+/// that leaf's binding is returned, never other sessions.
 pub(super) fn finish_target(
     model: &Workspace,
     workspace_path: &Path,
@@ -298,6 +301,19 @@ pub(super) fn finish_scan(path: PathBuf, root: PathBuf, bindings: Vec<Binding>) 
     tauri::async_runtime::spawn(async move {
         let _ = fs::blocking(move || {
             run_ledger(&path, &root, bindings, "finish", false).map(|_| ())
+        })
+        .await;
+    });
+}
+
+/// Open or close the ownership window. Nothing is written when usage is off.
+pub(super) fn window_scan(path: PathBuf, root: PathBuf, bindings: Vec<Binding>) {
+    if !should_finish(&path) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = fs::blocking(move || {
+            run_ledger(&path, &root, bindings, "bind", false).map(|_| ())
         })
         .await;
     });
