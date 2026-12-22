@@ -147,16 +147,19 @@ function tabNamesValid(members: Member[]) {
   return names.every(Boolean) && new Set(names).size === names.length;
 }
 
+const draftKey = (p: Pick<Props, "bootId" | "spaceId" | "activationEpoch">) =>
+  JSON.stringify([p.bootId, p.spaceId, p.activationEpoch]);
+/** Unfinished drafts of this window. Never an approval: the review runs again. */
+const drafts = new Map<string, Member[]>();
+/** Requests that still change a draft after their panel has closed. */
+const flights = new Map<string, Promise<void>>();
+
 export default function WorkerPanel(props: Props) {
   // A different workspace or activation invalidates the entire approval, including late replies.
   return (
     <Show
       keyed
-      when={JSON.stringify([
-        props.bootId,
-        props.spaceId,
-        props.activationEpoch,
-      ])}
+      when={draftKey(props)}
     >
       {(_key: string) => <Session {...props} />}
     </Show>
@@ -169,8 +172,12 @@ function Session(props: Props) {
     activationEpoch: props.activationEpoch,
     bootId: props.bootId,
   }));
+  const key = draftKey(scope);
+  const kept = drafts.get(key);
+  // Also used to withdraw a review while the panel closes.
+  const send = untrack(() => props.send);
   const [showTrees, setShowTrees] = createSignal(false);
-  const [draft, setDraft] = createSignal<Member[]>(defaultMembers());
+  const [draft, setDraft] = createSignal<Member[]>(kept ?? defaultMembers());
   const [runs, setRuns] = createSignal<Run[]>([]);
   const [approval, setApproval] = createSignal<string>();
   const [confirmStop, setConfirmStop] = createSignal<{
@@ -185,17 +192,20 @@ function Session(props: Props) {
   const [briefs, setBriefs] = createSignal<string[]>([]);
   const [commands, setCommands] = createSignal<(string | undefined)[]>([]);
   const [error, setError] = createSignal("");
-  // The draft holds input that exists nowhere else, so replacing it needs a yes.
-  const [touched, setTouched] = createSignal(false);
+  // The draft holds input that exists nowhere else, so dropping it needs a yes.
+  const [touched, setTouched] = createSignal(!!kept);
+  const [confirmDiscard, setConfirmDiscard] = createSignal(false);
   const [confirmClaim, setConfirmClaim] = createSignal<string[]>();
-  const [manual, setManual] = createSignal<boolean>();
+  const [manual, setManual] = createSignal<boolean | undefined>(
+    kept ? true : undefined,
+  );
   const bound = () => catalog()?.coordinator !== undefined;
   const manualOpen = () => manual() ?? !bound();
   const proposals = () => catalog()?.proposals ?? [];
   let requestId = "";
   let generation = 0;
   // Solid may batch two clicks before the disabled state is committed.
-  let pending = false;
+  let pending: Request["kind"] | undefined;
   let alive = true;
   let listing = false;
   let listNeeded = false;
@@ -255,17 +265,64 @@ function Session(props: Props) {
   });
   onSettled(() => {
     listNeeded = true;
+    const flight = flights.get(key);
+    if (flight) {
+      // A panel that closed during a claim or approve still owns the draft.
+      pending = "claimProposals";
+      setBusy(true);
+      void flight.then(() => {
+        if (!alive) return;
+        const late = drafts.get(key);
+        setDraft(late ?? defaultMembers());
+        setTouched(!!late);
+        setManual(late ? true : undefined);
+        pending = undefined;
+        setBusy(false);
+        void relist();
+      });
+    }
     void relist();
     return () => {
       alive = false;
       generation++;
+      if (pending !== "approve" && pending !== "cancel")
+        void withdraw(requestId, untrack(approval));
     };
   });
+  /** Frees the reserved slots; if this fails the review simply expires. */
+  async function withdraw(requestId: string, approvalId?: string) {
+    if (!approvalId) return;
+    try {
+      await send({ ...scope, kind: "cancel", requestId, approvalId });
+    } catch {}
+  }
+  function edit(members: Member[]) {
+    requestId = "";
+    setTouched(true);
+    setDraft(members);
+    drafts.set(key, members);
+  }
+  function discard() {
+    requestId = "";
+    drafts.delete(key);
+    setConfirmDiscard(false);
+    setTouched(false);
+    setDraft(defaultMembers());
+  }
   const frozen = () => busy() || !!approval();
   async function act(request: Request) {
     if (pending) return;
-    pending = true;
+    const done = perform(request);
+    if (request.kind !== "claimProposals" && request.kind !== "approve")
+      return done;
+    flights.set(key, done);
+    await done;
+    if (flights.get(key) === done) flights.delete(key);
+  }
+  async function perform(request: Request) {
+    pending = request.kind;
     setConfirmStop(undefined);
+    setConfirmDiscard(false);
     setConfirmClaim(undefined);
     const current = ++generation;
     setBusy(true);
@@ -277,7 +334,19 @@ function Session(props: Props) {
     }
     try {
       const result = await props.send({ ...scope, ...request });
-      if (current !== generation) return;
+      // The host no longer lists claimed proposals, so the draft is their only
+      // copy: keep it before anything else, also when the panel has closed.
+      const claimed =
+        request.kind === "claimProposals"
+          ? result.members?.map(withoutCommand)
+          : undefined;
+      if (claimed?.length) drafts.set(key, claimed);
+      if (request.kind === "approve") drafts.delete(key);
+      if (current !== generation) {
+        if (request.kind === "reserve")
+          void withdraw(request.requestId, result.approvalId);
+        return;
+      }
       if (request.kind === "list") showList(result);
       else setRuns(result.runs);
       if (request.kind === "settings") setTeam(result.team);
@@ -287,12 +356,9 @@ function Session(props: Props) {
         setBriefs(result.briefs ?? []);
       }
       if (request.kind === "claimProposals") {
-        if (!result.members?.length) throw new Error("No proposals returned");
-        const members = result.members.map(withoutCommand);
-        // The host no longer lists these, so the draft is their only copy.
+        if (!claimed?.length) throw new Error("No proposals returned");
+        edit(claimed);
         requestId = newRequestId();
-        setDraft(members);
-        setTouched(true);
         setCatalog((c) =>
           c && {
             ...c,
@@ -304,12 +370,15 @@ function Session(props: Props) {
             ...scope,
             kind: "reserve",
             requestId,
-            members,
+            members: claimed,
           });
-          if (current !== generation) return;
+          if (current !== generation) {
+            void withdraw(requestId, reserved.approvalId);
+            return;
+          }
           setRuns(reserved.runs);
           setCommands(
-            (reserved.members ?? result.members).map((m) => m.command),
+            (reserved.members ?? result.members ?? []).map((m) => m.command),
           );
           setApproval(reserved.approvalId);
           setBriefs(reserved.briefs ?? []);
@@ -339,7 +408,7 @@ function Session(props: Props) {
       // A partial launch may have escaped; read current runs once, never retry the launch.
       if (request.kind === "approve") listNeeded = true;
     } finally {
-      pending = false;
+      pending = undefined;
       setBusy(false);
       void relist();
     }
@@ -353,9 +422,7 @@ function Session(props: Props) {
     else void act({ kind: "claimProposals", ids });
   }
   function update(i: number, patch: Partial<Member>) {
-    requestId = "";
-    setTouched(true);
-    setDraft(draft().map((m, j) => (j === i ? { ...m, ...patch } : m)));
+    edit(draft().map((m, j) => (j === i ? { ...m, ...patch } : m)));
   }
   function addWorker() {
     const members = draft();
@@ -363,9 +430,7 @@ function Session(props: Props) {
     const taken = new Set(members.map((m) => m.tabName.trim().toLowerCase()));
     let n = members.length + 1;
     while (taken.has(`worker-${n}`)) n++;
-    requestId = "";
-    setTouched(true);
-    setDraft([
+    edit([
       ...members,
       { provider: "claude", tabName: `worker-${n}`, brief: "" },
     ]);
@@ -373,9 +438,7 @@ function Session(props: Props) {
   function removeWorker(i: number) {
     const members = draft();
     if (members.length <= 1) return;
-    requestId = "";
-    setTouched(true);
-    setDraft(members.filter((_, j) => j !== i));
+    edit(members.filter((_, j) => j !== i));
   }
   function confirmStopRun() {
     const pendingStop = confirmStop();
@@ -716,6 +779,46 @@ function Session(props: Props) {
                 Add worker
               </Button>
             </Show>
+            <Show when={touched() && !approval()}>
+              <Show
+                when={confirmDiscard()}
+                fallback={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={frozen()}
+                    onClick={() => setConfirmDiscard(true)}
+                  >
+                    Discard draft
+                  </Button>
+                }
+              >
+                <div
+                  role="group"
+                  aria-label="Confirm discard draft"
+                  class="flex flex-col gap-1 border-l-2 border-destructive pl-2 text-xs"
+                >
+                  <p>Discard this unsent worker draft?</p>
+                  <div class="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={frozen()}
+                      onClick={discard}
+                    >
+                      Confirm discard
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setConfirmDiscard(false)}
+                    >
+                      Continue editing
+                    </Button>
+                  </div>
+                </div>
+              </Show>
+            </Show>
             <Show when={!tabNamesValid(draft())}>
               <p class="text-koma-dim" aria-live="polite">
                 Each worker needs a unique tab name.
@@ -806,9 +909,11 @@ function Session(props: Props) {
                   variant="ghost"
                   disabled={busy()}
                   onClick={() => {
-                    // Drop the stale approval locally so edits need a fresh review, with no request sent.
+                    // Edits need a fresh review, which needs these slots and names.
+                    void withdraw(requestId, id());
                     setApproval(undefined);
                     requestId = "";
+                    setError("");
                     setManual(true);
                   }}
                 >

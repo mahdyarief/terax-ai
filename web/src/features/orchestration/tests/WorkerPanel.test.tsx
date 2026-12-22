@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush, onCleanup } from "solid-js";
+import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkerPanel, {
   type WorkerRequest,
@@ -24,7 +24,11 @@ vi.mock("@/core/state", () => ({
   },
   useStateStreamToken: () => () => undefined,
 }));
+// Drafts outlive a panel, so every test is its own Terax run.
+let boot = "";
+let boots = 0;
 beforeEach(() => {
+  boot = `boot-${++boots}`;
   const [value, setValue] = createSignal<WorkersTopic>();
   topics.value = value;
   topics.publish = (next) => {
@@ -59,7 +63,7 @@ function setup(options: { activePane?: number; initial?: WorkerResult } = {}) {
       spaceId={id()}
       name={id()}
       activationEpoch={1}
-      bootId="boot"
+      bootId={boot}
       activePane={options.activePane}
       send={send}
       focus={vi.fn()}
@@ -116,7 +120,15 @@ it("cannot approve A or see its briefs after switching to B", async () => {
   flush();
   expect(view.queryByText("Approve 2 workers")).toBeNull();
   expect(briefs()[0].value).toBe("");
-  expect(send.mock.calls.map(([r]) => r.kind)).toEqual(["reserve", "list"]);
+  expect(kinds(send).sort()).toEqual(["cancel", "list", "reserve"]);
+  expect(send).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "cancel", spaceId: "A" }),
+  );
+  // Back in A the text is there, the approval is not.
+  change("A");
+  flush();
+  expect(briefs().map((b) => b.value)).toEqual(["Task\n0", "Task\n1"]);
+  expect(view.queryByText("Approve 2 workers")).toBeNull();
 });
 
 it("retries lost approval replies with the same ticket and exact task text", async () => {
@@ -194,14 +206,20 @@ it("keeps the approve diagnostic and briefs, lists runs once, and lets the user 
   fireEvent.click(view.getByText("Edit draft"));
   flush();
   expect(view.queryByText("Approve 2 workers")).toBeNull();
-  expect(send).toHaveBeenCalledTimes(3);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(send).toHaveBeenCalledTimes(4);
+  expect(send.mock.calls[3][0]).toMatchObject({
+    kind: "cancel",
+    approvalId: "ticket",
+    requestId: (reserved as { requestId: string }).requestId,
+  });
   const first = briefs()[0];
   expect(first.readOnly).toBe(false);
   fireEvent.input(first, { target: { value: "Edited 0" } });
   flush();
   fireEvent.click(view.getByText("Review tasks"));
   await view.findByText("Approve 2 workers");
-  const next = send.mock.calls[3][0];
+  const next = send.mock.calls[4][0];
   expect(next).toMatchObject({
     kind: "reserve",
     members: [{ brief: "Edited 0" }, { brief: "Task\n1" }],
@@ -224,7 +242,7 @@ it("ignores a stale list reply that resolves after a newer request", async () =>
       spaceId="A"
       name="A"
       activationEpoch={1}
-      bootId="boot"
+      bootId={boot}
       send={send}
       focus={vi.fn()}
       close={vi.fn()}
@@ -395,7 +413,7 @@ it("binds and unbinds the current terminal when MCP is available, refreshing the
       spaceId="A"
       name="A"
       activationEpoch={1}
-      bootId="boot"
+      bootId={boot}
       activePane={4}
       send={send}
       focus={vi.fn()}
@@ -753,7 +771,7 @@ it("sends stopRun with the run revision and scope only after Confirm, once", asy
     revision: 3,
     spaceId: "A",
     activationEpoch: 1,
-    bootId: "boot",
+    bootId: boot,
   });
   resolveStop({ runs: [] });
   await waitFor(() =>
@@ -908,7 +926,7 @@ it("ends the wait only for a run with a brief, once, and shows a refusal", async
   expect(send).toHaveBeenLastCalledWith({
     spaceId: "A",
     activationEpoch: 1,
-    bootId: "boot",
+    bootId: boot,
     kind: "dismissBrief",
     runId: "free",
     revision: 4,
@@ -1059,4 +1077,132 @@ it("still loads the catalog when an action overtakes the first list", async () =
   first({ runs: [] });
   await view.findByText(/job-1 · Claude/);
   expect(kinds(send)).toEqual(["list", "reserve", "list"]);
+});
+
+/** One Space whose panel can be closed and opened again. */
+function reopenable() {
+  const [open, setOpen] = createSignal(true);
+  const send = vi
+    .fn<(r: WorkerRequest) => Promise<WorkerResult>>()
+    .mockResolvedValue(withProposals(1, 4));
+  const view = render(() => (
+    <Show when={open()}>
+      <WorkerPanel
+        spaceId="A"
+        name="A"
+        activationEpoch={1}
+        bootId={boot}
+        send={send}
+        focus={vi.fn()}
+        close={vi.fn()}
+      />
+    </Show>
+  ));
+  const toggle = (next: boolean) => {
+    setOpen(next);
+    flush();
+  };
+  flush();
+  const values = () =>
+    (
+      view.getAllByRole("textbox", { name: /brief/i }) as HTMLTextAreaElement[]
+    ).map((b) => b.value);
+  return { view, send, values, toggle };
+}
+const claimed = { runs: [], members: [propose(1)[0].member] };
+
+it("keeps a claim that lands after the panel closed", async () => {
+  const { view, send, values, toggle } = reopenable();
+  const button = await view.findByRole("button", { name: "Review 1 worker" });
+  let land!: (result: WorkerResult) => void;
+  send.mockImplementationOnce(() => new Promise((r) => (land = r)));
+  fireEvent.click(button);
+  toggle(false);
+  toggle(true);
+  // Nothing can be typed into the draft the claim is about to fill.
+  expect(
+    (view.getByLabelText("Worker 1 brief") as HTMLTextAreaElement).readOnly,
+  ).toBe(true);
+  land(claimed);
+  await waitFor(() => expect(values()).toEqual(["Do part 1"]));
+  await waitFor(() =>
+    expect(kinds(send)).toEqual(["list", "claimProposals", "list"]),
+  );
+  expect(view.queryByRole("button", { name: /^Approve/ })).toBeNull();
+});
+
+it("withdraws a review whose panel closed and keeps its draft until approved", async () => {
+  const { view, send, values, toggle } = reopenable();
+  const button = await view.findByRole("button", { name: "Review 1 worker" });
+  let reserved!: (result: WorkerResult) => void;
+  send
+    .mockResolvedValueOnce(claimed)
+    .mockImplementationOnce(() => new Promise((r) => (reserved = r)));
+  fireEvent.click(button);
+  await waitFor(() => expect(kinds(send)).toContain("reserve"));
+  toggle(false);
+  reserved({ runs: [], approvalId: "late" });
+  await waitFor(() =>
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      kind: "cancel",
+      approvalId: "late",
+    }),
+  );
+  toggle(true);
+  await settle();
+  expect(values()).toEqual(["Do part 1"]);
+  send.mockResolvedValueOnce({ runs: [], approvalId: "next" });
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  const approve = await view.findByRole("button", { name: "Approve 1 worker" });
+  // Closing during the launch neither cancels it nor keeps its draft.
+  let launched!: (result: WorkerResult) => void;
+  send.mockImplementationOnce(() => new Promise((r) => (launched = r)));
+  fireEvent.click(approve);
+  toggle(false);
+  expect(send.mock.lastCall?.[0].kind).toBe("approve");
+  launched({ runs: [] });
+  await settle();
+  toggle(true);
+  expect(values()).toEqual(["", ""]);
+});
+
+it("discards a kept draft only after a second click", async () => {
+  const { view, values, toggle } = reopenable();
+  await settle();
+  const discard = () => view.queryByRole("button", { name: "Discard draft" });
+  expect(discard()).toBeNull();
+  fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+    target: { value: "Mine" },
+  });
+  flush();
+  toggle(false);
+  toggle(true);
+  await settle();
+  expect(values()).toEqual(["Mine", ""]);
+  fireEvent.click(discard()!);
+  flush();
+  expect(values()).toEqual(["Mine", ""]);
+  fireEvent.click(view.getByRole("button", { name: "Confirm discard" }));
+  flush();
+  expect(values()).toEqual(["", ""]);
+  toggle(false);
+  toggle(true);
+  expect(values()).toEqual(["", ""]);
+});
+
+it("says once that the view permission is missing", async () => {
+  const { view, send, toggle } = reopenable();
+  await settle();
+  toggle(false);
+  send.mockClear();
+  send.mockRejectedValue({
+    code: "forbidden",
+    message: "View permission is missing",
+  });
+  toggle(true);
+  expect((await view.findByRole("alert")).textContent).toContain(
+    "View permission is missing",
+  );
+  await settle();
+  expect(kinds(send)).toEqual(["list"]);
 });
