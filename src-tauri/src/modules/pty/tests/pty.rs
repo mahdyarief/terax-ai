@@ -46,6 +46,16 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
 }
 
 #[test]
+fn a_browser_fills_in_colours_but_never_repaints_the_desktop() {
+    assert!(takes_colors("main", false, true));
+    assert!(takes_colors("space-a", false, true));
+    assert!(!takes_colors("remote-1", false, true));
+    assert!(takes_colors("remote-1", false, false));
+    assert!(takes_colors("remote-1", true, true));
+    assert!(!takes_colors("main", true, false));
+}
+
+#[test]
 fn presentation_batches_are_bounded_at_the_boundary() {
     assert!(check_presentation_batch(&[]).is_ok());
     assert!(check_presentation_batch(&vec![1; MAX_PRESENTATION_BATCH]).is_ok());

@@ -762,7 +762,6 @@ pub async fn pty_set_colors(
     if !shows_terminals(webview.label()) {
         return Ok(());
     }
-    *state.last_colors.lock().unwrap() = Some(colors);
     let session = state
         .sessions
         .read()
@@ -770,6 +769,13 @@ pub async fn pty_set_colors(
         .get(&id)
         .cloned()
         .ok_or_else(|| "no session".to_string())?;
+    let headless = crate::modules::web_remote::is_headless();
+    if !takes_colors(webview.label(), headless, session.colors_now().is_some()) {
+        return Ok(());
+    }
+    if shows_terminals(webview.label()) && (headless || !webview.label().starts_with("remote-")) {
+        *state.last_colors.lock().unwrap() = Some(colors);
+    }
     tauri::async_runtime::spawn_blocking(move || session.set_colors(colors))
         .await
         .map_err(|error| error.to_string())?
@@ -779,6 +785,15 @@ pub async fn pty_set_colors(
 /// a desktop to follow) is not the one its browsers draw with.
 fn shows_terminals(label: &str) -> bool {
     label.starts_with("remote-") || !crate::modules::web_remote::is_headless()
+}
+
+// a browser's theme must not repaint what the desktop shows
+fn takes_colors(label: &str, headless: bool, known: bool) -> bool {
+    if label.starts_with("remote-") {
+        headless || !known
+    } else {
+        !headless
+    }
 }
 
 fn can_present(state: &PtyState, session: &Session, label: &str, id: u32) -> bool {
