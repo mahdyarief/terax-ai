@@ -186,7 +186,7 @@ export function RemoteFileViewer(props: {
               {(p) => (
                 <Show
                   when={!p().isBinary}
-                  fallback={<p class="p-4 text-xs">Binary file: open the diff on the desktop</p>}
+                  fallback={<p class="p-4 text-xs">Binary file: open the diff in the app view</p>}
                 >
                   <Show when={p().truncated}>
                     <p class="border-b border-border px-4 py-2 text-xs text-muted-foreground">
@@ -210,7 +210,7 @@ export function RemoteFileViewer(props: {
                           const b = f() as Extract<ScopedFile, { kind: "binary" }>;
                           return (
                             <p>
-                              Binary file ({b.mime}, {formatSize(b.size)}): open it on the desktop
+                              Binary file ({b.mime}, {formatSize(b.size)}): open it in the app view
                             </p>
                           );
                         })()}
@@ -220,7 +220,7 @@ export function RemoteFileViewer(props: {
                           const t = f() as Extract<ScopedFile, { kind: "tooLarge" }>;
                           return (
                             <p>
-                              File is larger than {formatSize(t.limit)} ({formatSize(t.size)}): open it on the desktop
+                              File is larger than {formatSize(t.limit)} ({formatSize(t.size)}): open it in the app view
                             </p>
                           );
                         })()}

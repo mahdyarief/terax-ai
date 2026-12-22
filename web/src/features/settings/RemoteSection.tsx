@@ -18,7 +18,14 @@ import {
   writeOtherHosts,
   type OtherHost,
 } from "@/features/web-remote/otherHosts";
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
+import {
+  getRemoteContext,
+  isRemoteWorkspace,
+} from "@/core/remoteWorkspace";
+import { DeviceList } from "@/features/web-remote/DeviceList";
+import { relayDeviceId } from "@/features/spaces/lib/windows";
+import { useTopic } from "@/core/state";
+import type { WorkspaceView_Serialize } from "@/core/bindings";
 import { Button } from "@/ui/button";
 import { AlertDialog } from "@/ui/dialog";
 import { Input } from "@/ui/input";
@@ -86,9 +93,9 @@ function CopyButton(props: { text: string; label: string }) {
 
 /**
  * Remote access: the listener, its pairings and the devices that may watch,
- * or type, into this machine's terminals. Managed on the desktop only: the
- * bridge refuses these commands from a browser, so a paired device cannot
- * widen its own access.
+ * or type, into this machine's terminals. The listener stays on the desktop.
+ * A browser with full access may change or delete other devices, never its
+ * own; without full access the device list is read-only.
  */
 export function RemoteSection() {
   const [info, setInfo] = createSignal<RemoteAccessInfo_Serialize | null>(null);
@@ -176,9 +183,14 @@ export function RemoteSection() {
       toast.success(`Deleted ${device.name}`);
     });
 
-  // A paired browser may pair another device, but the listener and the
-  // grants stay on the desktop (policy: Native).
+  // A browser with full access may pair a device and manage other devices;
+  // the listener stays on the desktop, and its own row has no controls.
   const browser = isRemoteWorkspace();
+  const context = browser ? getRemoteContext() : null;
+  const fullAccess =
+    context?.grant.input === true &&
+    context?.grant.tabs === true &&
+    context?.grant.app === true;
   const running = () => info()?.running === true;
   const locked = () => browser || running() || busy();
   const grantSwitch = (
@@ -208,6 +220,13 @@ export function RemoteSection() {
       <Show when={error()}>
         <p class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11.5px] text-destructive">
           {error()}
+        </p>
+      </Show>
+      <Show when={browser}>
+        <p class="px-1 text-[11px] text-muted-foreground">
+          {context?.session.headless === true
+            ? "Set by the options Terax was started with."
+            : "Change this in the Terax window."}
         </p>
       </Show>
 
@@ -338,43 +357,59 @@ export function RemoteSection() {
         </Show>
       </div>
 
-      <div class="flex flex-col gap-2">
-        <Label>Devices</Label>
-        <Show
-          when={devices().length > 0}
-          fallback={
-            <p class="px-1 text-[11px] text-muted-foreground">
-              No device has paired yet.
-            </p>
-          }
-        >
-          <p class="px-1 text-[11px] text-muted-foreground">
-            Full app access lets this device run anything you can.
-          </p>
-          <For each={devices()}>
-            {(device) => (
-              <SettingRow
-                label={device.name}
-                description={`Paired ${whenSeconds(device.createdAt)} · last seen ${whenSeconds(device.lastSeen)}`}
-              >
-                <div class="flex items-center gap-4">
-                  {grantSwitch(device, "input", "Type")}
-                  {grantSwitch(device, "tabs", "Tabs")}
-                  {grantSwitch(device, "app", "App")}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={browser}
-                    onClick={() => setPendingDelete(device)}
+      <Show
+        when={browser && fullAccess}
+        fallback={
+          <div class="flex flex-col gap-2">
+            <Label>Devices</Label>
+            <Show when={browser}>
+              <p class="px-1 text-[11px] text-muted-foreground">
+                Changing devices needs full access.
+              </p>
+            </Show>
+            <Show
+              when={devices().length > 0}
+              fallback={
+                <p class="px-1 text-[11px] text-muted-foreground">
+                  No device has paired yet.
+                </p>
+              }
+            >
+              <p class="px-1 text-[11px] text-muted-foreground">
+                Full app access lets this device run anything you can.
+              </p>
+              <For each={devices()}>
+                {(device) => (
+                  <SettingRow
+                    label={device.name}
+                    description={`Paired ${whenSeconds(device.createdAt)} · last seen ${whenSeconds(device.lastSeen)}`}
                   >
-                    Delete
-                  </Button>
-                </div>
-              </SettingRow>
-            )}
-          </For>
-        </Show>
-      </div>
+                    <div class="flex items-center gap-4">
+                      {grantSwitch(device, "input", "Type")}
+                      {grantSwitch(device, "tabs", "Tabs")}
+                      {grantSwitch(device, "app", "App")}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={browser}
+                        onClick={() => setPendingDelete(device)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </SettingRow>
+                )}
+              </For>
+            </Show>
+          </div>
+        }
+      >
+        <BrowserDevices
+          selfDeviceId={
+            context ? relayDeviceId(context.session.label) : null
+          }
+        />
+      </Show>
 
       <Show when={pendingDelete()} keyed>
         {(device) => (
@@ -504,5 +539,19 @@ export function OtherHostsInBrowser() {
         </Button>
       </form>
     </div>
+  );
+}
+
+function BrowserDevices(props: { selfDeviceId: string | null }) {
+  const workspace = useTopic("workspace") as {
+    value?: WorkspaceView_Serialize;
+  };
+  const spaces = () => workspace.value?.spaces ?? [];
+  return (
+    <DeviceList
+      bridge={{ invoke }}
+      spaces={spaces()}
+      selfDeviceId={props.selfDeviceId}
+    />
   );
 }

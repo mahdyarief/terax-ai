@@ -176,7 +176,7 @@ function readStoredTab(): string | null {
 function showUnassignedNotice(): void {
   documentNonce = newDocumentNonce();
   showNotice(
-    "No spaces assigned. Ask the desktop owner to grant access.",
+    "No Spaces assigned. Ask a full-access device or the Terax window for access.",
     "Retry",
     () => {
       document.getElementById(NOTICE_ID)?.remove();

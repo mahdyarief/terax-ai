@@ -708,7 +708,7 @@ describe("stage 4 QA fixes (B4)", () => {
   it("/app/ unassigned is a clean single notice + Retry that mints a fresh nonce, no console.error", () => {
     const runtime = read("web/src/web/runtime/main.ts");
     expect(runtime).toContain("__TERAX_UNASSIGNED__");
-    expect(runtime).toContain("No spaces assigned. Ask the desktop owner to grant access.");
+    expect(runtime).toContain("No Spaces assigned. Ask a full-access device or the Terax window for access.");
     expect(runtime).toContain("documentNonce = newDocumentNonce()");
     expect(runtime).toContain("!(err instanceof UnassignedError)");
     const appMain = read("web/src/app/main.tsx");

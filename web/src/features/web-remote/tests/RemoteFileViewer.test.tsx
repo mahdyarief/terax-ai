@@ -45,7 +45,7 @@ it("shows cards for binary and too-large files", async () => {
     <RemoteFileViewer spaceId="s-1" path="/work/x.png" onClose={vi.fn()} />
   ));
   expect(
-    await first.findByText("Binary file (image/png, 2 KB): open it on the desktop"),
+    await first.findByText("Binary file (image/png, 2 KB): open it in the app view"),
   ).toBeTruthy();
   cleanup();
 
@@ -59,7 +59,29 @@ it("shows cards for binary and too-large files", async () => {
     <RemoteFileViewer spaceId="s-1" path="/work/big.log" onClose={vi.fn()} />
   ));
   expect(
-    await second.findByText("File is larger than 8 MB (20 MB): open it on the desktop"),
+    await second.findByText("File is larger than 8 MB (20 MB): open it in the app view"),
+  ).toBeTruthy();
+});
+
+it("points binary diffs at the app view", async () => {
+  api.gitDiffScoped.mockResolvedValueOnce({
+    originalContent: "",
+    modifiedContent: "",
+    isBinary: true,
+    fallbackPatch: "",
+    truncated: false,
+  });
+  const view = render(() => (
+    <RemoteFileViewer
+      spaceId="s-1"
+      path="/work/x.png"
+      mode="diff"
+      repoId="repo-1"
+      onClose={vi.fn()}
+    />
+  ));
+  expect(
+    await view.findByText("Binary file: open the diff in the app view"),
   ).toBeTruthy();
 });
 

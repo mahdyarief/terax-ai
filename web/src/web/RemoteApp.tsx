@@ -406,7 +406,7 @@ export function MonitorAppSwitch(props: { grant: Grant }) {
             type="button"
             aria-disabled="true"
             aria-expanded={hint() ? "true" : "false"}
-            title="Allow App for this device on the desktop"
+            title="Ask a full-access device to turn on App for this one."
             onClick={() => setHint((open) => !open)}
             class="rounded-full px-2 py-0.5 text-muted-foreground/60"
           >
@@ -418,7 +418,7 @@ export function MonitorAppSwitch(props: { grant: Grant }) {
       </Show>
       <Show when={hint()}>
         <span role="status" class="absolute top-full right-0 z-20 mt-1 max-w-56 rounded-md border bg-card px-2 py-1 text-[10px] whitespace-normal text-muted-foreground shadow-sm">
-          Allow App for this device on the desktop.
+          Ask a full-access device to turn on App for this one.
         </span>
       </Show>
     </nav>
