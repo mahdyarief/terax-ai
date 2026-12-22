@@ -1,7 +1,10 @@
 //! Private 0P messages. Identity, permissions, executable and root are host-owned.
-use crate::modules::agent_adapters::{interactive_argv, AgentProvider, TrustedProfile};
+use super::worker_roles::Team;
+use crate::modules::agent_adapters::{executable, launch, Launch};
+use crate::modules::agent_command;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use terax_state::settings::Settings;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -99,7 +102,6 @@ fn check_batch(members: &[Member]) -> Result<(), String> {
     }
     let mut names = std::collections::HashSet::new();
     for m in members {
-        AgentProvider::parse(&m.provider).map_err(|_| "unsupported worker profile")?;
         if m.tab_name.is_empty()
             || m.tab_name.len() > 64
             || m.tab_name.trim() != m.tab_name
@@ -112,37 +114,69 @@ fn check_batch(members: &[Member]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn resolve(members: &[Member]) -> Result<Vec<TrustedProfile>, String> {
-    check_batch(members)?;
-    members
-        .iter()
-        .map(|member| {
-            let path = which::which(&member.provider).map_err(|_| "CLI unavailable")?;
-            let profile =
-                TrustedProfile::new(&member.provider, path.to_str().ok_or("invalid CLI path")?)
-                    .map_err(|e| e.to_string())?;
-            interactive_argv(&profile, member.model.as_deref(), &member.brief).map_err(|e| e.to_string())?;
-            Ok(profile)
-        })
-        .collect()
+/// The scope of a worker in the agent settings: only local Spaces have workers.
+pub(super) const WORKER_SCOPE: &str = "local";
+
+/// What the owner reviews, rebuilt from the saved settings at every step. The
+/// digest covers all of it, so approval starts exactly what was shown.
+pub(super) struct Review {
+    pub members: Vec<Member>,
+    pub launches: Vec<Launch>,
+    pub digest: String,
 }
 
-pub(super) fn batch_digest(
-    root: &str,
+pub(super) struct ReviewScope<'a> {
+    pub root: &'a str,
+    pub session: &'a str,
+    pub epoch: u64,
+    pub coordinator: Option<u32>,
+}
+
+pub(super) fn review(
+    scope: &ReviewScope<'_>,
+    team: &Team,
+    settings: &Settings,
     members: &[Member],
-    profiles: &[TrustedProfile],
-    session: &str,
-    epoch: u64,
-) -> Result<String, String> {
-    let programs = profiles
+) -> Result<Review, String> {
+    let members = super::team_store::compose(team, members)?;
+    check_batch(&members)?;
+    let launches = members
         .iter()
-        .map(|p| (p.provider().as_str(), p.executable()))
-        .collect::<Vec<_>>();
-    fingerprint((root, members, programs, session, epoch))
+        .map(|member| {
+            let mut agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
+                .map_err(|e| format!("{}: {e}", e.code()))?;
+            agent.program = executable(&agent.program).map_err(|e| e.to_string())?;
+            launch(agent, member.model.as_deref(), &member.brief).map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let digest = fingerprint((
+        scope.coordinator,
+        team.revision,
+        scope.root,
+        &members,
+        &launches,
+        scope.session,
+        scope.epoch,
+    ))?;
+    Ok(Review {
+        members,
+        launches,
+        digest,
+    })
+}
+
+/// A member as the panel shows it. `command` goes out only: `Member` has no
+/// such field, so a request that carries one is refused.
+pub(super) fn shown(member: &Member, command: Option<&str>) -> serde_json::Value {
+    let mut value = serde_json::json!(member);
+    if let Some(command) = command {
+        value["command"] = command.into();
+    }
+    value
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[test]
     fn independent_workers_can_share_a_provider_but_not_an_alias() {
@@ -163,51 +197,93 @@ mod tests {
         ])
         .is_err());
         assert!(check_batch(&[member("one"), member("ONE")]).is_err());
-        assert!(check_batch(&[Member {
-            provider: "/bin/sh".into(),
-            ..member("one")
-        }])
-        .is_err());
+    }
+
+    /// Settings whose codex command is this test binary, so it always exists.
+    pub(in super::super) fn settings(args: &str) -> Settings {
+        let own = std::env::current_exe().unwrap();
+        let mut settings = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"overrides": {
+            "codex": {"command": format!("'{}' {args}", own.display())}
+        }}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        settings
     }
 
     #[test]
-    fn approval_binds_scope_content_and_program() {
-        let profiles = [TrustedProfile::new("codex", "codex").unwrap()];
-        let mut task = [Member {
+    fn approval_binds_scope_content_and_resolved_command() {
+        let scope = |root, session, epoch, coordinator| ReviewScope { root, session, epoch, coordinator };
+        let base = scope("/root", "doc", 1, Some(7));
+        let team = Team::default();
+        let task = Member {
             provider: "codex".into(),
             tab_name: "review".into(),
             brief: "one\ntwo".into(),
             ..Member::default()
-        }];
-        let digest = batch_digest("/root", &task, &profiles, "doc", 1).unwrap();
-        for (root, session, epoch) in [
-            ("/other", "doc", 1),
-            ("/root", "other", 1),
-            ("/root", "doc", 3),
+        };
+        let digest = |s: &ReviewScope, team: &Team, args: &str, task: &Member| {
+            review(s, team, &settings(args), std::slice::from_ref(task)).unwrap().digest
+        };
+        let shown = digest(&base, &team, "--safe", &task);
+        assert_eq!(shown, digest(&base, &team, "--safe", &task));
+        for other in [
+            scope("/other", "doc", 1, Some(7)),
+            scope("/root", "other", 1, Some(7)),
+            scope("/root", "doc", 3, Some(7)),
+            scope("/root", "doc", 1, None),
         ] {
-            assert_ne!(
-                digest,
-                batch_digest(root, &task, &profiles, session, epoch).unwrap()
-            );
+            assert_ne!(shown, digest(&other, &team, "--safe", &task));
         }
-        assert_ne!(digest, batch_digest("/root", &task, &[], "doc", 1).unwrap());
-        task[0].model = Some("gpt-5".into());
-        assert_ne!(digest, batch_digest("/root", &task, &profiles, "doc", 1).unwrap());
-        task[0].model = None;
-        task[0].brief.push('!');
-        assert_ne!(
-            digest,
-            batch_digest("/root", &task, &profiles, "doc", 1).unwrap()
-        );
+        assert_ne!(shown, digest(&base, &team, "--yolo", &task));
+        let edited = Team { revision: 1, ..Team::default() };
+        assert_ne!(shown, digest(&base, &edited, "--safe", &task));
+        for changed in [
+            Member { brief: "one".into(), ..task.clone() },
+            Member { model: Some("gpt-5".into()), ..task.clone() },
+        ] {
+            assert_ne!(shown, digest(&base, &team, "--safe", &changed));
+        }
     }
+
+    #[test]
+    fn review_refuses_unknown_agents_shell_commands_and_option_models() {
+        let scope = ReviewScope { root: "/root", session: "doc", epoch: 1, coordinator: None };
+        let error = |args: &str, provider: &str, model: Option<&str>| {
+            let task = Member {
+                provider: provider.into(),
+                model: model.map(Into::into),
+                tab_name: "a".into(),
+                brief: "b".into(),
+                ..Member::default()
+            };
+            review(&scope, &Team::default(), &settings(args), &[task]).err().unwrap()
+        };
+        assert!(error("", "missing", None).starts_with("unknown_agent: "));
+        assert!(error("| tee log", "codex", None).starts_with("unsupported_command: "));
+        assert_eq!(error("", "codex", Some("--yolo")), "invalid_params");
+        assert_eq!(error("", "/bin/sh", None), "invalid_provider");
+    }
+
     #[test]
     fn rejects_caller_selected_identity_or_program() {
         let mut value = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot","action":{"kind":"list"}});
         assert!(serde_json::from_value::<Request>(value.clone()).is_ok());
         value["sessionId"] = "other".into();
         assert!(serde_json::from_value::<Request>(value).is_err());
-        let member = serde_json::json!({"provider":"codex","tabName":"review","brief":"x","executable":"/other"});
-        assert!(serde_json::from_value::<Member>(member).is_err());
+        for field in ["executable", "command", "args", "env", "flag", "modelFlag"] {
+            let mut member = serde_json::json!({"provider":"codex","tabName":"review","brief":"x"});
+            assert!(serde_json::from_value::<Member>(member.clone()).is_ok());
+            member[field] = "/other".into();
+            assert!(serde_json::from_value::<Member>(member).is_err(), "{field}");
+            let mut spawn = serde_json::json!({"name":"a","provider":"codex","brief":"x","requestId":"r"});
+            assert!(terax_control_protocol::public::validate("agent_spawn", spawn.clone()).is_ok());
+            spawn[field] = "/other".into();
+            assert!(terax_control_protocol::public::validate("agent_spawn", spawn).is_err(), "{field}");
+        }
+        // What the panel is shown cannot come back as input.
+        let echoed = shown(&Member::default(), Some("codex --x"));
+        assert_eq!(echoed["command"], "codex --x");
+        assert!(serde_json::from_value::<Member>(echoed).is_err());
     }
     #[test]
     fn stop_run_requires_run_and_revision_only() {

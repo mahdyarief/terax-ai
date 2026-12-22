@@ -20,7 +20,7 @@ pub const MAX_RECORDS: usize = 128;
 const MAX_IDEMPOTENCY_RECORDS: usize = 128;
 const MAX_ID_BYTES: usize = 128;
 const MAX_TAB_NAME_BYTES: usize = 64;
-const MAX_PROVIDER_BYTES: usize = 32;
+const MAX_PROVIDER_BYTES: usize = 64;
 const MAX_FINGERPRINT_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

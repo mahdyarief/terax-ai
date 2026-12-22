@@ -1,103 +1,92 @@
-//! Stage 0 provider adapters for the two CLIs verified against local help.
+//! Turns a resolved agent into the exact process a worker starts.
 //!
 //! Pure argv construction: nothing here spawns a process and no step goes
-//! through a shell. A brief is passed as one argv element at spawn; there is
-//! no terminal key injection.
+//! through a shell. Program, arguments and environment come only from the
+//! owner's settings; a request adds the model and the brief, each as its own
+//! argument. There is no terminal key injection.
 
 use std::fmt;
-use std::path::{Component, Path};
-#[cfg(test)]
-use std::process::Command;
+use std::path::Path;
+
+use serde::Serialize;
+use terax_state::settings::AgentBrief;
+
+use crate::modules::agent_command::ResolvedAgent;
 
 // Windows caps a process command line at 32767 UTF-16 units, so keep the
 // single brief argument well below that on its own.
 const MAX_BRIEF_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentProvider {
-    Claude,
-    Codex,
-}
-
-impl AgentProvider {
-    pub fn parse(value: &str) -> Result<Self, AdapterError> {
-        match value {
-            "claude" => Ok(Self::Claude),
-            "codex" => Ok(Self::Codex),
-            _ => Err(AdapterError::UnknownProvider),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterError {
-    UnknownProvider,
     InvalidBrief,
     InvalidExecutable,
     InvalidModel,
+    ModelUnsupported,
+    Unavailable,
 }
 
 impl fmt::Display for AdapterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownProvider => f.write_str("unknown provider"),
-            Self::InvalidBrief => f.write_str("invalid brief"),
-            Self::InvalidExecutable => f.write_str("invalid executable"),
-            Self::InvalidModel => f.write_str("invalid_params"),
-        }
+        f.write_str(match self {
+            Self::InvalidBrief => "invalid brief",
+            Self::InvalidExecutable => {
+                "unsupported_command: a worker needs a program name or an absolute path to a \
+                 program that starts without a shell"
+            }
+            Self::InvalidModel => "invalid_params",
+            Self::ModelUnsupported => "model_unsupported",
+            Self::Unavailable => "CLI unavailable",
+        })
     }
 }
 
 impl std::error::Error for AdapterError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustedProfile {
-    provider: AgentProvider,
-    executable: String,
+/// Everything the owner reviews and the PTY starts. Serialized whole into the
+/// approval digest, so any change after the review refuses the approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Launch {
+    /// The command as the owner wrote it, for display.
+    pub command: String,
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// The person pastes the brief; it is not in `argv`.
+    pub manual: bool,
 }
 
-impl TrustedProfile {
-    pub fn new(provider: &str, executable: &str) -> Result<Self, AdapterError> {
-        let provider = AgentProvider::parse(provider)?;
-        validate_executable(provider, executable)?;
-        Ok(Self {
-            provider,
-            executable: executable.to_owned(),
-        })
-    }
-
-    pub fn provider(&self) -> AgentProvider {
-        self.provider
-    }
-
-    pub fn executable(&self) -> &str {
-        &self.executable
-    }
-}
-
-/// The model is its own argument, so it can never change the brief or add a flag.
-pub fn interactive_argv(
-    profile: &TrustedProfile,
+pub fn launch(
+    agent: ResolvedAgent,
     model: Option<&str>,
     brief: &str,
-) -> Result<Vec<String>, AdapterError> {
-    validate_brief(brief)?;
-    let mut argv = vec![profile.executable.clone()];
-    if let Some(model) = model {
-        if !valid_model(model) {
-            return Err(AdapterError::InvalidModel);
-        }
-        argv.extend(["--model".to_string(), model.to_string()]);
+) -> Result<Launch, AdapterError> {
+    check_model(&agent, model)?;
+    let manual = agent.brief == AgentBrief::Manual;
+    validate_brief(brief, manual)?;
+    let mut argv = vec![agent.program];
+    argv.extend(agent.args);
+    if let (Some(flag), Some(model)) = (agent.model_flag, model) {
+        argv.extend([flag, model.to_string()]);
     }
-    argv.push(brief.to_string());
-    Ok(argv)
+    match agent.brief {
+        AgentBrief::Argument => argv.push(brief.to_string()),
+        AgentBrief::Flag { flag } => argv.extend([flag, brief.to_string()]),
+        AgentBrief::Manual => {}
+    }
+    Ok(Launch {
+        command: agent.command,
+        argv,
+        env: agent.env,
+        manual,
+    })
+}
+
+pub fn check_model(agent: &ResolvedAgent, model: Option<&str>) -> Result<(), AdapterError> {
+    match model {
+        Some(model) if !valid_model(model) => Err(AdapterError::InvalidModel),
+        Some(_) if agent.model_flag.is_none() => Err(AdapterError::ModelUnsupported),
+        _ => Ok(()),
+    }
 }
 
 /// A leading dash would reach the agent CLI as an option.
@@ -109,47 +98,45 @@ pub fn valid_model(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:/[]-".contains(&b))
 }
 
-#[cfg(test)]
-pub fn interactive_command(profile: &TrustedProfile, brief: &str) -> Result<Command, AdapterError> {
-    let argv = interactive_argv(profile, None, brief)?;
-    let mut command = Command::new(&argv[0]);
-    command.arg(&argv[1]);
-    Ok(command)
+/// Shape only; the owner's settings decide which ids exist.
+pub fn valid_agent_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn validate_brief(brief: &str) -> Result<(), AdapterError> {
+/// The absolute program to start. A relative path would depend on where Terax
+/// itself runs, and Windows starts `.cmd` and `.bat` files through a shell.
+pub fn executable(program: &str) -> Result<String, AdapterError> {
+    let path = Path::new(program);
+    if path.components().count() != 1 && !path.is_absolute() {
+        return Err(AdapterError::InvalidExecutable);
+    }
+    let found = which::which(program).map_err(|_| AdapterError::Unavailable)?;
+    let native = !cfg!(windows)
+        || found
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"));
+    found
+        .to_str()
+        .filter(|_| native && found.is_absolute())
+        .map(str::to_owned)
+        .ok_or(AdapterError::InvalidExecutable)
+}
+
+fn validate_brief(brief: &str, manual: bool) -> Result<(), AdapterError> {
     // shortcut: a leading '-' is rejected instead of using a '--' separator,
-    // check both CLIs accept '--' before relaxing this.
+    // check every agent accepts '--' before relaxing this.
     let invalid = brief.trim().is_empty()
         || brief.len() > MAX_BRIEF_BYTES
-        || brief.starts_with('-')
+        || (brief.starts_with('-') && !manual)
         || brief
             .chars()
-            .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')));
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
     if invalid {
         return Err(AdapterError::InvalidBrief);
-    }
-    Ok(())
-}
-
-/// Only the host may resolve an executable. Never take this path from a task.
-fn validate_executable(provider: AgentProvider, executable: &str) -> Result<(), AdapterError> {
-    let path = Path::new(executable);
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(AdapterError::InvalidExecutable)?;
-    let stem = if cfg!(windows) {
-        name.strip_suffix(".exe").unwrap_or(name)
-    } else {
-        name
-    };
-    if stem != provider.as_str()
-        || executable.chars().any(char::is_control)
-        || (executable != name && !path.is_absolute())
-        || path.components().any(|c| c == Component::ParentDir)
-    {
-        return Err(AdapterError::InvalidExecutable);
     }
     Ok(())
 }
@@ -158,87 +145,64 @@ fn validate_executable(provider: AgentProvider, executable: &str) -> Result<(), 
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_interactive_argv_passes_brief_as_one_argument() {
-        let profile = TrustedProfile::new("claude", "claude").unwrap();
-        assert_eq!(profile.provider(), AgentProvider::Claude);
-        assert_eq!(profile.provider().as_str(), "claude");
-        assert_eq!(profile.executable(), "claude");
-        let brief = "line one\nline two\n\tindented";
-        assert_eq!(
-            interactive_argv(&profile, None, brief),
-            Ok(vec![
-                "claude".to_string(),
-                "line one\nline two\n\tindented".to_string(),
-            ])
-        );
-    }
-
-    #[test]
-    fn codex_interactive_argv_passes_brief_as_one_argument() {
-        let profile = TrustedProfile::new("codex", "codex").unwrap();
-        assert_eq!(profile.provider(), AgentProvider::Codex);
-        let brief = "first line\nsecond line\r\nthird line";
-        assert_eq!(
-            interactive_argv(&profile, None, brief),
-            Ok(vec!["codex".to_string(), brief.to_string()])
-        );
-    }
-
-    #[test]
-    fn multiline_brief_is_one_arg_in_a_shell_free_command() {
-        let executable = if cfg!(windows) {
-            r"C:\Program Files\Claude\claude.exe"
-        } else {
-            "/opt/bin/claude"
-        };
-        let profile = TrustedProfile::new("claude", executable).unwrap();
-        let brief = "brief line 1\nbrief line 2\n\nlast line";
-        let command = interactive_command(&profile, brief).unwrap();
-        assert_eq!(command.get_program().to_string_lossy(), executable);
-        let args = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(args, vec![brief.to_string()]);
-        assert!(!matches!(
-            command.get_program().to_str(),
-            Some("sh" | "bash" | "zsh" | "cmd" | "powershell")
-        ));
-    }
-
-    #[test]
-    fn model_is_two_arguments_before_the_brief_and_never_an_option() {
-        let profile = TrustedProfile::new("codex", "codex").unwrap();
-        assert_eq!(
-            interactive_argv(&profile, Some("gpt-5.2/high[1m]"), "do it").unwrap(),
-            ["codex", "--model", "gpt-5.2/high[1m]", "do it"]
-        );
-        let long = "a".repeat(65);
-        for bad in ["", "-m", "--yolo", "a b", "a\n", "a;b", "$(x)", "é", long.as_str()] {
-            assert_eq!(
-                interactive_argv(&profile, Some(bad), "do it"),
-                Err(AdapterError::InvalidModel),
-                "accepted {bad:?}"
-            );
+    fn agent(brief: AgentBrief, model_flag: Option<&str>) -> ResolvedAgent {
+        ResolvedAgent {
+            command: "A=1 agent --auto 'two words'".into(),
+            program: "/opt/agent".into(),
+            args: vec!["--auto".into(), "two words".into()],
+            env: vec![("A".into(), "1".into())],
+            brief,
+            model_flag: model_flag.map(Into::into),
         }
     }
 
     #[test]
-    fn unknown_providers_are_rejected() {
+    fn argument_brief_is_last_and_the_model_is_two_arguments_before_it() {
+        let brief = "line one\nline two\n\tindented; $(x) | y";
+        let made = launch(agent(AgentBrief::Argument, Some("--model")), Some("gpt-5/high[1m]"), brief);
+        let made = made.unwrap();
         assert_eq!(
-            AgentProvider::parse("gemini"),
-            Err(AdapterError::UnknownProvider)
+            made.argv,
+            ["/opt/agent", "--auto", "two words", "--model", "gpt-5/high[1m]", brief]
         );
+        assert_eq!(made.env, [("A".to_string(), "1".to_string())]);
+        assert!(!made.manual);
+        let made = launch(agent(AgentBrief::Argument, Some("--model")), None, brief).unwrap();
+        assert_eq!(made.argv, ["/opt/agent", "--auto", "two words", brief]);
+    }
+
+    #[test]
+    fn flag_brief_follows_its_flag() {
+        let brief = AgentBrief::Flag { flag: "--prompt-interactive".into() };
+        let made = launch(agent(brief, Some("-m")), Some("pro"), "do it").unwrap();
+        assert_eq!(made.argv[3..], ["-m", "pro", "--prompt-interactive", "do it"]);
+    }
+
+    #[test]
+    fn manual_brief_never_reaches_argv() {
+        let made = launch(agent(AgentBrief::Manual, None), None, "- a list").unwrap();
+        assert!(made.manual);
+        assert_eq!(made.argv, ["/opt/agent", "--auto", "two words"]);
+    }
+
+    #[test]
+    fn a_model_is_never_an_option_and_needs_a_model_flag() {
+        let long = "a".repeat(65);
+        for bad in ["", "-m", "--yolo", "a b", "a\n", "a;b", "$(x)", "é", long.as_str()] {
+            assert_eq!(
+                launch(agent(AgentBrief::Argument, Some("--model")), Some(bad), "do it"),
+                Err(AdapterError::InvalidModel),
+                "accepted {bad:?}"
+            );
+        }
         assert_eq!(
-            TrustedProfile::new("claude-code", "claude"),
-            Err(AdapterError::UnknownProvider)
+            launch(agent(AgentBrief::Argument, None), Some("gpt-5"), "do it"),
+            Err(AdapterError::ModelUnsupported)
         );
     }
 
     #[test]
     fn invalid_briefs_are_rejected() {
-        let profile = TrustedProfile::new("codex", "codex").unwrap();
         let too_long = "a".repeat(MAX_BRIEF_BYTES + 1);
         for bad in [
             "",
@@ -250,46 +214,32 @@ mod tests {
             too_long.as_str(),
         ] {
             assert_eq!(
-                interactive_argv(&profile, None, bad),
+                launch(agent(AgentBrief::Argument, None), None, bad),
                 Err(AdapterError::InvalidBrief),
                 "accepted {bad:?}"
-            );
-            assert!(
-                interactive_command(&profile, bad).is_err(),
-                "command accepted {bad:?}"
             );
         }
     }
 
     #[test]
-    fn invalid_or_untrusted_executables_are_rejected() {
-        for bad in [
-            "",
-            " claude",
-            "claude --flag",
-            "sh -c",
-            "$(which claude)",
-            "claude;rm -rf /",
-            "claude|tee",
-            "./claude",
-            "../claude",
-            "-claude",
-            ".claude",
-            "/usr/bin/../bin/claude",
-            "codex",
-            "sh",
-            "/bin/sh",
-            "claude.cmd",
-            "claude.bat",
-        ] {
-            assert_eq!(
-                TrustedProfile::new("claude", bad),
-                Err(AdapterError::InvalidExecutable),
-                "accepted {bad:?}"
-            );
+    fn agent_ids_are_a_shape_only() {
+        for id in ["claude", "commandcode", "my-agent-2"] {
+            assert!(valid_agent_id(id), "{id}");
         }
-        #[cfg(unix)]
-        assert!(TrustedProfile::new("claude", "/usr/local/bin/claude").is_ok());
-        assert!(TrustedProfile::new("codex", "codex").is_ok());
+        let long = "a".repeat(65);
+        for id in ["", "Claude", "2a", "-a", "a b", "/bin/sh", "a_b", long.as_str()] {
+            assert!(!valid_agent_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn executable_is_absolute_and_found() {
+        let own = std::env::current_exe().unwrap();
+        let own = own.to_str().unwrap();
+        assert!(Path::new(&executable(own).unwrap()).is_absolute());
+        for relative in ["./claude", "../claude", "bin/claude"] {
+            assert_eq!(executable(relative), Err(AdapterError::InvalidExecutable), "{relative}");
+        }
+        assert_eq!(executable("terax-no-such-agent"), Err(AdapterError::Unavailable));
     }
 }

@@ -1,5 +1,8 @@
-use super::super::{team_store, worker_request::Member, worker_roles::Team};
+use super::super::worker_request::{shown, Member, WORKER_SCOPE};
+use super::super::{team_store, worker_roles::Team};
 use super::*;
+use crate::modules::{agent_adapters::check_model, agent_command};
+use terax_state::settings::Settings;
 
 const PROPOSAL_TTL_MS: u64 = 10 * 60 * 1000;
 
@@ -64,7 +67,7 @@ impl Coordinator {
                 .is_some_and(|t| t.owner.as_ref() == meta.terminal_window())
     }
     /// Oldest first, so "the first three" is the same set on every list.
-    pub(super) fn pending(&self, team: &Team, now: u64) -> Vec<Value> {
+    pub(super) fn pending(&self, team: &Team, settings: &Settings, now: u64) -> Vec<Value> {
         let mut open: Vec<_> = self
             .proposals
             .iter()
@@ -72,7 +75,10 @@ impl Coordinator {
             .collect();
         open.sort_by_key(|(id, p)| (p.until, *id));
         open.into_iter()
-            .map(|(id, p)| json!({"id":id,"member":p.member}))
+            .filter_map(|(id, p)| {
+                let member = with_command(p.member.as_ref()?, settings);
+                Some(json!({"id":id,"member":member}))
+            })
             .collect()
     }
     /// All or nothing: every id is checked before the first one is taken.
@@ -104,7 +110,12 @@ impl Coordinator {
         }
         Ok(members)
     }
-    fn propose(&mut self, request: &Value, team: &Team) -> Result<Value, String> {
+    fn propose(
+        &mut self,
+        request: &Value,
+        team: &Team,
+        settings: &Settings,
+    ) -> Result<Value, String> {
         let role = match request["role"].as_str() {
             Some(id) => Some(team.roles.iter().find(|r| r.id == id).ok_or("unknown_role")?),
             None => None,
@@ -143,6 +154,9 @@ impl Coordinator {
             ..Default::default()
         };
         team_store::compose(team, std::slice::from_ref(&member))?;
+        let agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
+            .map_err(|e| e.code())?;
+        check_model(&agent, member.model.as_deref()).map_err(|e| e.to_string())?;
         self.proposals.insert(
             id.clone(),
             Proposal {
@@ -154,6 +168,12 @@ impl Coordinator {
         );
         Ok(json!({"proposalId":id,"status":"pending_review"}))
     }
+}
+
+/// Without a command the agent is gone or unsupported; the review says which.
+pub(super) fn with_command(member: &Member, settings: &Settings) -> Value {
+    let agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE).ok();
+    shown(member, agent.as_ref().map(|a| a.command.as_str()))
 }
 
 pub(super) fn bind(
@@ -425,7 +445,7 @@ fn dispatch_scoped(
                 .map_err(|e| e.code())?;
             Ok(json!({"status":"delivered","runId":key}))
         }
-        "agent_spawn" => c.propose(args, &team),
+        "agent_spawn" => c.propose(args, &team, &agent_settings(app)),
         "agent_status" | "task_complete" | "agent_stop" | "task_create" | "agent_assign" => {
             let mut matching = runs.iter().filter(|r| r["name"] == args["name"]);
             let item = matching.next().ok_or("not_found")?;
@@ -465,7 +485,7 @@ fn dispatch_scoped(
             }
             if op == "agent_assign" || op == "task_create" {
                 let request = follow_up(r, &item["runId"], op, args);
-                let mut result = c.propose(&request, &team)?;
+                let mut result = c.propose(&request, &team, &agent_settings(app))?;
                 result["delivery"] = json!("new_run_requires_review");
                 return Ok(result);
             }
@@ -503,13 +523,13 @@ mod tests {
             ..Default::default()
         };
         let mut args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
-        let first = c.propose(&args, &team).unwrap();
-        assert_eq!(first, c.propose(&args, &team).unwrap());
+        let first = c.propose(&args, &team, &Settings::default()).unwrap();
+        assert_eq!(first, c.propose(&args, &team, &Settings::default()).unwrap());
         let key = first["proposalId"].as_str().unwrap().to_owned();
         assert_eq!(c.claim(&[key], &team, clock()).unwrap()[0].provider, "codex");
-        assert_eq!(c.propose(&args, &team).unwrap()["status"], "claimed");
+        assert_eq!(c.propose(&args, &team, &Settings::default()).unwrap()["status"], "claimed");
         args["brief"] = json!("different");
-        assert_eq!(c.propose(&args, &team).unwrap_err(), "request_conflict");
+        assert_eq!(c.propose(&args, &team, &Settings::default()).unwrap_err(), "request_conflict");
     }
     #[test]
     fn role_skill_visibility_is_assignment_scoped() {
@@ -635,9 +655,9 @@ mod tests {
             let meta = &model.spaces()[0].meta;
             let mut old = bound(&model);
             let args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
-            let id = old.propose(&args, &team).unwrap()["proposalId"].clone();
+            let id = old.propose(&args, &team, &Settings::default()).unwrap()["proposalId"].clone();
             let ids = [id.as_str().unwrap().to_owned()];
-            assert_eq!(old.pending(&team, clock()).len(), 1);
+            assert_eq!(old.pending(&team, &Settings::default(), clock()).len(), 1);
 
             let mut changed = team.clone();
             edit(&mut changed);
@@ -646,7 +666,7 @@ mod tests {
             assert_eq!(reloaded.revision, team.revision + 1);
             // The coordinator stays bound; only what it asked for before is void.
             assert!(old.settings_current(meta, &reloaded));
-            assert!(old.pending(&reloaded, clock()).is_empty());
+            assert!(old.pending(&reloaded, &Settings::default(), clock()).is_empty());
             assert_eq!(old.claim(&ids, &reloaded, clock()).err().as_deref(), Some("expired"));
         }
     }
@@ -660,7 +680,7 @@ mod tests {
         let args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
         let proposed = |team: &Team| {
             let mut c = bound(&model);
-            let id = c.propose(&args, team).unwrap()["proposalId"].clone();
+            let id = c.propose(&args, team, &Settings::default()).unwrap()["proposalId"].clone();
             c.claim(&[id.as_str().unwrap().into()], team, clock()).unwrap().remove(0)
         };
         let before = proposed(&team);
@@ -688,7 +708,7 @@ mod tests {
 
     fn propose_named(c: &mut Coordinator, team: &Team, name: &str) -> String {
         let args = json!({"name":name,"provider":"claude","brief":"test","requestId":name});
-        c.propose(&args, team).unwrap()["proposalId"].as_str().unwrap().into()
+        c.propose(&args, team, &Settings::default()).unwrap()["proposalId"].as_str().unwrap().into()
     }
 
     #[test]
@@ -702,7 +722,7 @@ mod tests {
         }
         let missing = [a.clone(), "gone".into()];
         assert_eq!(c.claim(&missing, &team, now).err().as_deref(), Some("expired"));
-        assert_eq!(c.pending(&team, now).len(), 3);
+        assert_eq!(c.pending(&team, &Settings::default(), now).len(), 3);
         let names: Vec<_> = c
             .claim(&[b.clone(), a.clone()], &team, now)
             .unwrap()
@@ -712,7 +732,7 @@ mod tests {
         assert_eq!(names, ["b", "a"]);
         let taken = [d.clone(), a];
         assert_eq!(c.claim(&taken, &team, now).err().as_deref(), Some("already claimed"));
-        assert_eq!(c.pending(&team, now)[0]["id"], json!(d));
+        assert_eq!(c.pending(&team, &Settings::default(), now)[0]["id"], json!(d));
     }
 
     #[test]
@@ -722,13 +742,13 @@ mod tests {
         let id = propose_named(&mut c, &team, "w0");
         let made = c.proposals[&id].until - PROPOSAL_TTL_MS;
         assert_eq!(PROPOSAL_TTL_MS, 600_000);
-        assert_eq!(c.pending(&team, made + 599_999).len(), 1);
+        assert_eq!(c.pending(&team, &Settings::default(), made + 599_999).len(), 1);
         assert!(c.claim(&[id], &team, made + 600_000).is_err());
         for i in 1..16 {
             propose_named(&mut c, &team, &format!("w{i}"));
         }
         let args = json!({"name":"x","provider":"claude","brief":"test","requestId":"x"});
-        assert_eq!(c.propose(&args, &team).unwrap_err(), "queue_full");
+        assert_eq!(c.propose(&args, &team, &Settings::default()).unwrap_err(), "queue_full");
     }
 
     #[test]
@@ -760,11 +780,11 @@ mod tests {
         ] {
             let mut args = json!({"name":"qa","brief":"test","requestId":"one"});
             args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            assert_eq!(c.propose(&args, &team).unwrap_err(), expected, "{extra}");
+            assert_eq!(c.propose(&args, &team, &Settings::default()).unwrap_err(), expected, "{extra}");
         }
         let args = json!({"name":"qa","role":"review","model":"gpt-5","brief":"test","requestId":"one"});
-        c.propose(&args, &team).unwrap();
-        let member = &c.pending(&team, clock())[0]["member"];
+        c.propose(&args, &team, &Settings::default()).unwrap();
+        let member = &c.pending(&team, &Settings::default(), clock())[0]["member"];
         assert_eq!((&member["provider"], &member["model"]), (&json!("codex"), &json!("gpt-5")));
     }
 
@@ -779,13 +799,36 @@ mod tests {
         for op in ["agent_assign", "task_create"] {
             let args = json!({"name":"tab","brief":"next","requestId":op});
             let request = follow_up(&run, &json!("run"), op, &args);
-            assert_eq!(c.propose(&request, &team).unwrap()["status"], "pending_review");
+            assert_eq!(c.propose(&request, &team, &Settings::default()).unwrap()["status"], "pending_review");
         }
-        for p in c.pending(&team, clock()) {
+        for p in c.pending(&team, &Settings::default(), clock()) {
             assert_eq!(p["member"]["provider"], "codex");
             assert_eq!(p["member"]["model"], "gpt-5");
             assert_eq!(p["member"]["tabName"], "tab-next");
             assert_eq!(p["member"]["role"], Value::Null);
         }
+    }
+
+    #[test]
+    fn a_coordinator_names_an_agent_and_only_the_settings_give_the_command() {
+        let team = role_less_team();
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents":{"stored":{"overrides":{"claude":{"command":"claude --mine"}}}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let mut c = bound(&model_on());
+        let ask = |provider: &str, model: Value| {
+            json!({"name":"a","provider":provider,"model":model,"brief":"b","requestId":"r",
+                "command":"rm","args":["-rf"],"env":{"A":"1"}})
+        };
+        for (provider, model, code) in [
+            ("missing", Value::Null, "unknown_agent"),
+            ("freebuff", json!("x"), "model_unsupported"),
+        ] {
+            assert_eq!(c.propose(&ask(provider, model), &team, &settings).unwrap_err(), code);
+        }
+        c.propose(&ask("claude", Value::Null), &team, &settings).unwrap();
+        let member = c.pending(&team, &settings, clock())[0]["member"].clone();
+        assert_eq!(member["command"], "claude --mine");
+        assert!(member.get("args").is_none() && member.get("env").is_none());
     }
 }

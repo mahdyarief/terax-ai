@@ -2,6 +2,16 @@ use super::*;
 use crate::modules::workspace_state::{public_context, worker_host::public_agent, ControlContext};
 use terax_control_protocol::public::{validate, OPS};
 
+/// Only these codes reach an agent; anything else may describe the host.
+fn public_code(error: &str) -> &str {
+    match error {
+        "stale_context" | "unsupported" | "not_found" | "ambiguous_name" | "unknown_role"
+        | "queue_full" | "request_conflict" | "unknown_agent" | "unsupported_command"
+        | "model_unsupported" | "model_not_allowed" | "provider_mismatch" | "invalid_params" => error,
+        _ => "permission_denied",
+    }
+}
+
 fn scope(
     app: &tauri::AppHandle,
     request: &ControlRequest,
@@ -70,11 +80,7 @@ pub(super) fn dispatch(
         };
         return match public_agent(app, pane, pty, &op, &args) {
             Ok(result) => ControlResponse::success(id, result),
-            Err(e) => fail(match e.as_str() {
-                "stale_context" | "unsupported" | "not_found" | "ambiguous_name"
-                | "unknown_role" | "queue_full" | "request_conflict" => &e,
-                _ => "permission_denied",
-            }),
+            Err(e) => fail(public_code(&e)),
         };
     }
     if op == "get_context" {
@@ -162,6 +168,22 @@ fn diff_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contract_codes_reach_the_agent_and_other_errors_stay_private() {
+        for code in [
+            "unknown_agent",
+            "unsupported_command",
+            "model_unsupported",
+            "model_not_allowed",
+            "provider_mismatch",
+            "invalid_params",
+        ] {
+            assert_eq!(public_code(code), code);
+        }
+        for private in ["Cannot open team settings", "unsupported_command: /opt/x --key", ""] {
+            assert_eq!(public_code(private), "permission_denied");
+        }
+    }
     #[test]
     fn file_is_scoped_to_origin_even_for_matching_names() {
         let a = tempfile::tempdir().unwrap();

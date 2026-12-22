@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager};
 use super::presentation::PresentationClass;
 use super::session;
 use super::PtyState;
-use crate::modules::agent_adapters::{interactive_argv, TrustedProfile};
+use crate::modules::agent_adapters::Launch;
 use crate::modules::agent_events::TauriAgentHost;
 use crate::modules::control::{ControlState, ShellControlEnv};
 
@@ -32,22 +32,22 @@ const INHERITED_CONTROL_VARS: [&str; 5] = [
 ];
 
 fn command_for(
-    profile: &TrustedProfile,
-    model: Option<&str>,
-    brief: &str,
+    launch: &Launch,
     root: &Path,
     control: Option<&ShellControlEnv>,
 ) -> Result<CommandBuilder, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("workspace root is not an absolute directory".into());
     }
-    let argv = interactive_argv(profile, model, brief).map_err(|error| error.to_string())?;
-    let mut command = CommandBuilder::new(&argv[0]);
-    for arg in &argv[1..] {
-        command.arg(arg);
-    }
+    let (program, args) = launch.argv.split_first().ok_or("missing program")?;
+    let mut command = CommandBuilder::new(program);
+    command.args(args);
     command.cwd(root);
     command.env("TERM", "xterm-256color");
+    // The owner's values go first: they can never replace the control settings.
+    for (name, value) in &launch.env {
+        command.env(name, value);
+    }
     for key in INHERITED_CONTROL_VARS {
         command.env_remove(key);
     }
@@ -59,7 +59,7 @@ fn command_for(
             command.env("TERAX_CLI", cli);
         }
         if let Some(bin_dir) = &control.cli_bin_dir {
-            let base = std::env::var_os("PATH");
+            let base = command.get_env("PATH").map(ToOwned::to_owned);
             let paths = std::iter::once(bin_dir.clone())
                 .chain(base.as_deref().into_iter().flat_map(std::env::split_paths));
             if let Ok(path) = std::env::join_paths(paths) {
@@ -77,9 +77,7 @@ pub(crate) fn spawn_worker(
     tab_id: u32,
     pane_id: u32,
     root: &Path,
-    profile: &TrustedProfile,
-    model: Option<&str>,
-    brief: &str,
+    launch: &Launch,
 ) -> Result<u32, String> {
     let (control_env, pending) = match app.try_state::<ControlState>() {
         Some(control) => match control.shell_env(pane_id) {
@@ -91,7 +89,7 @@ pub(crate) fn spawn_worker(
         },
         None => (None, None),
     };
-    let command = command_for(profile, model, brief, root, control_env.as_ref())?;
+    let command = command_for(launch, root, control_env.as_ref())?;
 
     let state = app
         .try_state::<PtyState>()
@@ -164,12 +162,46 @@ mod tests {
     use super::*;
     use std::ffi::{OsStr, OsString};
 
+    fn launch(argv: &[&str]) -> Launch {
+        Launch {
+            command: "claude".into(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            env: vec![],
+            manual: false,
+        }
+    }
+
+    #[test]
+    fn owner_env_is_passed_but_never_replaces_control_settings() {
+        let root = std::env::temp_dir();
+        let mut agent = launch(&["claude"]);
+        let owner_path = root.join("owner-bin");
+        agent.env = vec![
+            ("MY_FLAG".into(), "a b; $(x)".into()),
+            ("TERAX_CONTROL_TOKEN".into(), "stolen".into()),
+            ("PATH".into(), owner_path.to_str().unwrap().into()),
+        ];
+        let command = command_for(&agent, &root, None).unwrap();
+        assert_eq!(command.get_env("MY_FLAG"), Some(OsStr::new("a b; $(x)")));
+        assert_eq!(command.get_env("TERAX_CONTROL_TOKEN"), None);
+        let env = ShellControlEnv {
+            address: "127.0.0.1:4000".into(),
+            token: "worker-token".into(),
+            pane_id: 17,
+            cli_path: None,
+            cli_bin_dir: Some(root.clone()),
+        };
+        let command = command_for(&agent, &root, Some(&env)).unwrap();
+        assert_eq!(command.get_env("TERAX_CONTROL_TOKEN"), Some(OsStr::new("worker-token")));
+        let path = command.get_env("PATH").unwrap();
+        assert_eq!(std::env::split_paths(path).collect::<Vec<_>>(), [root, owner_path]);
+    }
+
     #[test]
     fn argv_keeps_brief_as_one_argument_and_sets_local_env() {
         let root = std::env::temp_dir();
-        let profile = TrustedProfile::new("claude", "claude").unwrap();
         let brief = "review the staged tab\nsecond line";
-        let command = command_for(&profile, None, brief, &root, None).unwrap();
+        let command = command_for(&launch(&["claude", brief]), &root, None).unwrap();
         assert_eq!(
             command.get_argv(),
             &vec![OsString::from("claude"), OsString::from(brief)]
@@ -182,19 +214,18 @@ mod tests {
     }
 
     #[test]
-    fn invalid_brief_or_root_is_rejected_without_spawning() {
-        let profile = TrustedProfile::new("codex", "codex").unwrap();
+    fn missing_program_or_invalid_root_is_rejected_without_spawning() {
+        let agent = launch(&["codex", "a brief"]);
         let root = std::env::temp_dir();
-        assert!(command_for(&profile, None, "-flag", &root, None).is_err());
-        assert!(command_for(&profile, None, "a brief", Path::new("relative/root"), None).is_err());
+        assert!(command_for(&launch(&[]), &root, None).is_err());
+        assert!(command_for(&agent, Path::new("relative/root"), None).is_err());
         let missing = root.join("terax-koma-ui-worker-root-does-not-exist");
-        assert!(command_for(&profile, None, "a brief", &missing, None).is_err());
+        assert!(command_for(&agent, &missing, None).is_err());
     }
 
     #[test]
     fn fresh_control_env_owns_credentials_and_launcher_path() {
         let root = std::env::temp_dir();
-        let profile = TrustedProfile::new("claude", "claude").unwrap();
         let bin_dir = root.join("terax-koma-ui-worker-bin");
         let env = ShellControlEnv {
             address: "127.0.0.1:4000".into(),
@@ -203,7 +234,7 @@ mod tests {
             cli_path: Some("/opt/terax/terax-cli".into()),
             cli_bin_dir: Some(bin_dir.clone()),
         };
-        let command = command_for(&profile, None, "a brief", &root, Some(&env)).unwrap();
+        let command = command_for(&launch(&["claude", "a brief"]), &root, Some(&env)).unwrap();
         assert_eq!(
             command.get_env("TERAX_CONTROL_ADDR"),
             Some(OsStr::new("127.0.0.1:4000"))

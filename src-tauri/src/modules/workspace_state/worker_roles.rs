@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::modules::agent_adapters::valid_model;
+use crate::modules::agent_adapters::{valid_agent_id, valid_model};
 use serde::{Deserialize, Serialize};
 
 const MAX_ROLES: usize = 16;
@@ -71,10 +71,6 @@ fn valid_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_provider(provider: &str) -> bool {
-    matches!(provider, "claude" | "codex")
-}
-
 /// Append a skill id unless already present, keeping first-seen order.
 fn push_ref<'a>(refs: &mut Vec<&'a str>, id: &'a str) {
     if !refs.contains(&id) {
@@ -94,7 +90,7 @@ impl Team {
             return Err("too_many_models".into());
         }
         for entry in &self.models {
-            if !valid_provider(&entry.provider) {
+            if !valid_agent_id(&entry.provider) {
                 return Err("invalid_provider".into());
             }
             if !valid_model(&entry.model) {
@@ -125,7 +121,7 @@ impl Team {
             if !ids.insert(role.id.as_str()) {
                 return Err("duplicate_id".into());
             }
-            if !valid_provider(&role.provider) {
+            if !valid_agent_id(&role.provider) {
                 return Err("invalid_provider".into());
             }
             valid_text(&role.instructions)?;
@@ -181,7 +177,7 @@ impl Team {
         brief: &str,
     ) -> Result<String, String> {
         self.validate()?;
-        if !valid_provider(provider) {
+        if !valid_agent_id(provider) {
             return Err("invalid_provider".into());
         }
         if has_bad_control(brief) {
@@ -432,7 +428,7 @@ mod tests {
         assert_eq!(team.validate(), Err("invalid_skill_id".into()));
 
         let mut team = sample();
-        team.roles[0].provider = "gemini".into();
+        team.roles[0].provider = "claude --yolo".into();
         assert_eq!(team.validate(), Err("invalid_provider".into()));
 
         let mut team = sample();
@@ -514,7 +510,7 @@ mod tests {
             Err("provider_mismatch".into())
         );
         assert_eq!(
-            team.compose(None, "other", &[], &[], "x"),
+            team.compose(None, "/bin/sh", &[], &[], "x"),
             Err("invalid_provider".into())
         );
         assert_eq!(

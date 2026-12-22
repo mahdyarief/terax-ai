@@ -1,5 +1,5 @@
 //! One service for native workspace windows and scoped browser documents.
-use super::worker_request::{batch_digest, fingerprint, resolve, Action, Request};
+use super::worker_request::{fingerprint, review, shown, Action, Request, Review, ReviewScope};
 use super::*;
 use crate::modules::{agent_tasks::*, web_remote::WebRemoteState};
 use serde_json::{json, Value};
@@ -60,6 +60,16 @@ impl Ticket {
         } else {
             TicketState::Partial
         };
+    }
+
+    /// The approval must name the same request and the same reviewed content:
+    /// brief, model, resolved command, team settings, root and session.
+    fn check_review(&self, key: &str, digest: &str) -> Result<(), String> {
+        if self.key == key && self.digest == digest {
+            Ok(())
+        } else {
+            Err("stale_context".into())
+        }
     }
 
     fn is_pending(&self) -> bool {
@@ -265,6 +275,20 @@ impl Caller {
 fn failure(e: RegistryError) -> String {
     e.code().into()
 }
+fn agent_settings(app: &AppHandle) -> terax_state::settings::Settings {
+    app.state::<SettingsStore>().read_settings(Clone::clone)
+}
+/// Every worker request passes here first, under the workspace lock.
+fn check_enabled(meta: &SpaceMeta, activation_epoch: u64) -> Result<(), String> {
+    let pref = meta.orchestration.unwrap_or_default();
+    if !pref.enabled {
+        return Err("orchestration_disabled".into());
+    }
+    if u64::from(pref.activation_epoch) != activation_epoch {
+        return Err("stale_context".into());
+    }
+    Ok(())
+}
 fn clock() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -363,13 +387,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                 .ok_or("unknown space")?
                 .meta;
             let (session, permissions) = caller.context(app, meta)?;
-            let pref = meta.orchestration.unwrap_or_default();
-            if !pref.enabled {
-                return Err("orchestration_disabled".into());
-            }
-            if u64::from(pref.activation_epoch) != req.activation_epoch {
-                return Err("stale_context".into());
-            }
+            check_enabled(meta, req.activation_epoch)?;
             let scope = SpaceScope::new(&req.boot_id, &req.space_id, &session).map_err(failure)?;
             let view = HostView {
                 scope: &scope,
@@ -468,7 +486,12 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         .get_mut(&req.space_id)
                         .filter(|c| c.valid(app, &s.model, meta, &team))
                         .ok_or("stale_context")?;
-                    response["members"] = json!(c.claim(ids, &team, clock())?);
+                    let settings = agent_settings(app);
+                    response["members"] = json!(c
+                        .claim(ids, &team, clock())?
+                        .iter()
+                        .map(|m| delegation::with_command(m, &settings))
+                        .collect::<Vec<_>>());
                 }
                 Action::List => {
                     response["canManage"] = json!(manage);
@@ -497,7 +520,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             if permissions.allows(Permission::Assign)
                                 && permissions.allows(Permission::Approve)
                             {
-                                response["proposals"] = json!(c.pending(&team, clock()));
+                                response["proposals"] = json!(c.pending(&team, &agent_settings(app), clock()));
                             }
                         }
                         response["roles"] = json!(team
@@ -645,19 +668,25 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         return Err("assign and approve required".into());
                     }
                     let team = super::team_store::load(&team_path)?;
-                    let effective = super::team_store::compose(&team, members)?;
-                    let members = &effective;
-                    let profiles = resolve(members)?;
                     let coordinator = host
                         .coordinators
                         .get(&req.space_id)
                         .filter(|c| c.valid(app, &s.model, meta, &team))
                         .map(|c| c.pty);
-                    let digest = fingerprint((
+                    let scope = ReviewScope {
+                        root,
+                        session: &session,
+                        epoch: req.activation_epoch,
                         coordinator,
-                        team.revision,
-                        batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
-                    ))?;
+                    };
+                    let Review { members: effective, launches, digest } =
+                        review(&scope, &team, &agent_settings(app), members)?;
+                    response["members"] = json!(members
+                        .iter()
+                        .zip(&launches)
+                        .map(|(m, l)| shown(m, Some(&l.command)))
+                        .collect::<Vec<_>>());
+                    let members = &effective;
                     let key = key(request_id)?;
                     let deadline = view.now_ms + 60000;
                     if host.tickets.len() >= 128 && !host.tickets.values().any(|t| t.key == key) {
@@ -725,24 +754,25 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                     }
                     let key = key(request_id)?;
                     let team = super::team_store::load(&team_path)?;
-                    let effective = super::team_store::compose(&team, members)?;
-                    let members = &effective;
-                    let profiles = resolve(members)?;
                     let coordinator = host
                         .coordinators
                         .get(&req.space_id)
                         .filter(|c| c.valid(app, &s.model, meta, &team))
                         .map(|c| c.pty);
-                    let digest = fingerprint((
+                    let scope = ReviewScope {
+                        root,
+                        session: &session,
+                        epoch: req.activation_epoch,
                         coordinator,
-                        team.revision,
-                        batch_digest(root, members, &profiles, &session, req.activation_epoch)?,
-                    ))?;
+                    };
+                    let Review { members: effective, launches, digest } =
+                        review(&scope, &team, &agent_settings(app), members)?;
+                    let members = &effective;
                     let ticket = host
                         .tickets
                         .get(approval_id)
-                        .filter(|t| t.key == key && t.digest == digest)
                         .ok_or("stale_context")?;
+                    ticket.check_review(&key, &digest)?;
                     let batch = ticket.batch.clone();
                     if i == 0 {
                         let committed = host
@@ -803,9 +833,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                             staged.tab,
                             staged.leaf,
                             &staged.root,
-                            &profiles[i],
-                            members[i].model.as_deref(),
-                            &members[i].brief,
+                            &launches[i],
                         );
                         let outcome = match &spawn {
                             Ok(pty) => SpawnOutcome::Started(SpawnBinding {
@@ -964,6 +992,79 @@ mod tests {
         );
         ticket.commit_member(true);
         assert_eq!(ticket.begin_approval(), Ok(true));
+    }
+
+    #[test]
+    fn a_command_changed_after_the_review_refuses_the_approval() {
+        use super::super::worker_request::{tests::settings, Member};
+        let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator: None };
+        let members = [Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            brief: "b".into(),
+            ..Default::default()
+        }];
+        let digest = |args: &str| {
+            review(&scope, &Default::default(), &settings(args), &members).unwrap().digest
+        };
+        let ticket = Ticket { digest: digest("--safe"), ..ticket() };
+        assert_eq!(ticket.check_review("key", &digest("--safe")), Ok(()));
+        for (key, args) in [("key", "--yolo"), ("other", "--safe")] {
+            assert_eq!(ticket.check_review(key, &digest(args)), Err("stale_context".into()));
+        }
+    }
+
+    #[test]
+    fn requests_are_refused_while_off_and_after_off_and_on() {
+        let mut model = Workspace::new();
+        let create = WorkspaceCommand::CreateSpace {
+            name: "A".into(),
+            root: None,
+            env: WorkspaceEnv::default(),
+        };
+        model.apply(create, 1.).unwrap();
+        let toggle = |model: &mut Workspace, enabled| {
+            let meta = &model.spaces()[0].meta;
+            let (space_id, now) = (meta.id.clone(), meta.orchestration.unwrap_or_default());
+            let command = WorkspaceCommand::SetOrchestration {
+                space_id,
+                enabled,
+                expected_revision: now.revision,
+                activation_epoch: now.activation_epoch,
+            };
+            model.apply(command, 2.).unwrap();
+            let meta = &model.spaces()[0].meta;
+            u64::from(meta.orchestration.unwrap().activation_epoch)
+        };
+        let check = |model: &Workspace, epoch| check_enabled(&model.spaces()[0].meta, epoch);
+        assert_eq!(check(&model, 0), Err("orchestration_disabled".into()));
+        let first = toggle(&mut model, true);
+        assert_eq!(check(&model, first), Ok(()));
+        let off = toggle(&mut model, false);
+        assert_eq!(check(&model, off), Err("orchestration_disabled".into()));
+        let second = toggle(&mut model, true);
+        assert_eq!(check(&model, first), Err("stale_context".into()));
+        assert_eq!(check(&model, second), Ok(()));
+    }
+
+    #[test]
+    fn nothing_starts_without_an_approval() {
+        let mut workers = Workers::default();
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let batch = reserve(&mut workers, &scope, "req", &["a"]).unwrap();
+        let member = &batch.members[0].member_id;
+        let begin = |workers: &mut Workers| {
+            let view = host_view(&scope);
+            workers.registry.begin_member(&view, &batch.batch_id, member, |_| true).map(|_| ())
+        };
+        assert_eq!(begin(&mut workers), Err(RegistryError::ApprovalRequired));
+        let mut no_approve = host_view(&scope);
+        no_approve.permissions = Permissions::none().allow(Permission::Assign);
+        assert!(workers
+            .registry
+            .decide_approval(&no_approve, &batch.approval_id, ApprovalDecision::Allow)
+            .is_err());
+        assert_eq!(begin(&mut workers), Err(RegistryError::ApprovalRequired));
     }
 
     #[test]
