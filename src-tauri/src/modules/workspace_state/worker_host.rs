@@ -77,6 +77,7 @@ impl Ticket {
     }
 }
 mod delegation;
+mod panel_topic;
 pub(crate) use delegation::public_agent;
 struct Live {
     inbox: mailbox::Mailbox,
@@ -133,6 +134,8 @@ pub(crate) struct Workers {
     coordinators: HashMap<String, delegation::Coordinator>,
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
+    panels: HashMap<String, panel_topic::Panel>,
+    watching: bool,
 }
 
 fn run_status(run: &Live) -> &'static str {
@@ -219,6 +222,8 @@ impl Workers {
         });
         if !mcp {
             self.coordinators.remove(space);
+        } else if let Some(c) = self.coordinators.get_mut(space) {
+            c.cancel_proposals();
         }
     }
 
@@ -369,10 +374,16 @@ pub(crate) async fn dispatch(
     input: Value,
 ) -> Result<Value, String> {
     let req: Request = serde_json::from_value(input).map_err(|_| "invalid_request")?;
-    fs::blocking(move || execute(&app, &caller, req)).await
+    fs::blocking(move || {
+        let result = execute(&app, &caller, &req);
+        // Also after an error: part of a batch may have started.
+        panel_topic::sync(&app, Some(&req.space_id));
+        result
+    })
+    .await
 }
 
-fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, String> {
+fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, String> {
     let service = app.state::<WorkspaceService>();
     let state = app.state::<Mutex<Workers>>();
     let members = match &req.action {
@@ -663,7 +674,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: Request) -> Result<Value, Stri
                         .live
                         .get(run_id)
                         .and_then(|r| r.inbox.list(run_id).ok())
-                        .is_some_and(|m| artifact_authorized(&m, base, &artifact));
+                        .is_some_and(|m| artifact_authorized(&m, base, artifact));
                     if !authorized {
                         return Err("permission denied".into());
                     }

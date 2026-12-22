@@ -414,6 +414,15 @@ impl SolidAccess {
                 self.workspace_service()
                     .remote_space_view(scope, space_id, doc.focused_tab)
             }
+            // Null, not an error: losing this grant must not stop the page.
+            _ if topic.starts_with("workers:") => {
+                let space_id = topic.strip_prefix("workers:").unwrap_or_default();
+                let state = self.app.state::<WebRemoteState>();
+                Ok(scoped::may_view_workers(&state.devices(), scope, space_id)
+                    .then(|| self.app.state::<StateStream>().topic_value(topic))
+                    .flatten()
+                    .unwrap_or(serde_json::Value::Null))
+            }
             _ if topic.starts_with("explorer:") => {
                 let root_id = topic
                     .strip_prefix("explorer:")
@@ -638,6 +647,12 @@ impl SolidAccess {
                 let space_id = topic.strip_prefix("space:").unwrap_or_default();
                 if !scope.space_ids.contains(space_id) {
                     return Err(AccessError::not_found("space not granted"));
+                }
+            }
+            if let Some(space_id) = topic.strip_prefix("workers:") {
+                let state = self.app.state::<WebRemoteState>();
+                if !scoped::may_view_workers(&state.devices(), scope, space_id) {
+                    return Err(AccessError::not_found("workers not granted"));
                 }
             }
             if topic.starts_with("explorer:") {

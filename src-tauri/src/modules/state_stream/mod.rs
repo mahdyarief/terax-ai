@@ -223,6 +223,7 @@ impl StateStream {
             && label != "main" && crate::space_id_from_label(label).is_none()
             && (topic == "workspace"
                 || topic.starts_with("space:")
+                || topic.starts_with("workers:")
                 || topic.starts_with("workspace-diff:"))
         {
             return Err("workspace topics belong to the main window");

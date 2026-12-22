@@ -140,14 +140,17 @@ pub fn mint_token() -> String {
 /// custom themes it lists.
 pub const GLOBAL_APP_TOPICS: &[&str] = &["settings", "themes:custom"];
 
-/// Legal scoped topics: `workspace`, `space:<id>`, `explorer:<rootId>`,
+/// Legal scoped topics: `workspace`, `space:<id>`, `workers:<spaceId>`, `explorer:<rootId>`,
 /// `explorer:<rootId>:meta`, and [`GLOBAL_APP_TOPICS`]. Anything else is
 /// `invalid_topic`.
 pub fn legal_topic(topic: &str) -> bool {
     if matches!(topic, "workspace" | "cli-decisions") || GLOBAL_APP_TOPICS.contains(&topic) {
         return true;
     }
-    if let Some(id) = topic.strip_prefix("space:") {
+    if let Some(id) = topic
+        .strip_prefix("space:")
+        .or_else(|| topic.strip_prefix("workers:"))
+    {
         return !id.is_empty() && !id.contains(':') && !id.contains('/');
     }
     if let Some(rest) = topic.strip_prefix("explorer:") {
@@ -159,6 +162,19 @@ pub fn legal_topic(topic: &str) -> bool {
         return !repo.is_empty() && !repo.contains(':') && !repo.contains('/');
     }
     false
+}
+
+/// Whether this device may follow `workers:<space_id>`: the Space is granted
+/// to it, as for `space:<id>`, and so is viewing its workers.
+pub fn may_view_workers(
+    devices: &crate::modules::web_remote::devices::DeviceStore,
+    scope: &AccessScope,
+    space_id: &str,
+) -> bool {
+    scope.space_ids.contains(space_id)
+        && devices
+            .orchestration_grant(&scope.device_id, scope.grant_epoch, space_id)
+            .is_some_and(|grant| grant.view)
 }
 
 #[cfg(test)]
@@ -516,9 +532,45 @@ mod tests {
     }
 
     #[test]
+    fn workers_topic_needs_the_space_and_its_view_grant() {
+        use crate::modules::web_remote::devices::{Grant, OrchestrationGrant};
+        let state = crate::modules::web_remote::WebRemoteState::default();
+        let devices = state.devices();
+        let spaces: std::collections::BTreeSet<String> = ["a".into(), "b".into()].into();
+        let (device, _) = devices.add_with_grant_and_spaces("browser", Grant::ALL, spaces.clone());
+        let epoch = || devices.inventory()[0].grant_epoch;
+        let scope = || AccessScope {
+            device_id: device.id.clone(),
+            grant_epoch: epoch(),
+            space_ids: spaces.clone(),
+            session_id: "session".into(),
+            document_id: "document".into(),
+            tab: "tab".into(),
+        };
+        assert!(!may_view_workers(&devices, &scope(), "a"), "no grant");
+        let view = OrchestrationGrant { view: true, ..Default::default() };
+        devices.set_orchestration_grant(&device.id, epoch(), "a", view).unwrap();
+        let subscribed = scope();
+        assert!(may_view_workers(&devices, &subscribed, "a"));
+        assert!(!may_view_workers(&devices, &subscribed, "b"), "grant for another Space");
+        let elsewhere = AccessScope { space_ids: ["b".into()].into(), ..scope() };
+        assert!(!may_view_workers(&devices, &elsewhere, "a"), "Space not granted");
+        // Revoked while subscribed: the same check runs again for every frame.
+        devices
+            .set_orchestration_grant(&device.id, epoch(), "a", OrchestrationGrant::default())
+            .unwrap();
+        assert!(!may_view_workers(&devices, &subscribed, "a"));
+        assert!(!may_view_workers(&devices, &scope(), "a"));
+    }
+
+    #[test]
     fn topics_are_exactly_the_legal_forms() {
         assert!(legal_topic("workspace"));
         assert!(legal_topic("space:default"));
+        assert!(legal_topic("workers:default"));
+        assert!(!legal_topic("workers:"));
+        assert!(!legal_topic("workers:a:b"));
+        assert!(!legal_topic("workers:a/b"));
         assert!(legal_topic("explorer:7"));
         assert!(legal_topic("explorer:7:meta"));
         assert!(legal_topic("settings"));

@@ -66,6 +66,23 @@ impl Coordinator {
                 .pane_target(self.pane, Some(self.pty))
                 .is_some_and(|t| t.owner.as_ref() == meta.terminal_window())
     }
+    /// What the panel lists from this binding. No clock: an expired proposal
+    /// stays until the next write, and its claim is refused.
+    pub(super) fn listed(&self) -> impl serde::Serialize + '_ {
+        let mut proposals: Vec<_> = self
+            .proposals
+            .iter()
+            .filter(|(_, p)| p.member.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        proposals.sort();
+        let mut stops: Vec<_> = self.stops.keys().collect();
+        stops.sort();
+        (self.pane, self.pty, proposals, stops)
+    }
+    pub(super) fn cancel_proposals(&mut self) {
+        self.proposals.clear();
+    }
     /// Oldest first, so "the first three" is the same set on every list.
     pub(super) fn pending(&self, team: &Team, settings: &Settings, now: u64) -> Vec<Value> {
         let mut open: Vec<_> = self
@@ -262,8 +279,13 @@ pub(crate) fn public_agent(
     op: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    app.state::<WorkspaceService>()
-        .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args))
+    let result = app
+        .state::<WorkspaceService>()
+        .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args));
+    if !op.is_empty() {
+        panel_topic::sync(app, None);
+    }
+    result
 }
 
 fn dispatch_scoped(
