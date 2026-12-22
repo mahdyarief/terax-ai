@@ -1,3 +1,7 @@
+import type {
+  AgentBrief,
+  BuiltinAgent_Serialize as HostBuiltin,
+} from "@/core/commands";
 import { validateAgentLaunchCommand, type AgentLauncherId } from "./launcher";
 
 /**
@@ -43,52 +47,50 @@ export type AgentProfile = {
    * a distro that needs other flags. Any other workspace uses `command`.
    */
   workspaceCommands: Record<string, string>;
+  /** How a worker's first task reaches the CLI. */
+  brief: AgentBrief;
+  /** The option that takes a model name; null when the CLI has none. */
+  modelFlag: string | null;
   /** Shipped with Terax: it can be reset, but not deleted. */
   builtin: boolean;
 };
 
-type BuiltinAgent = Omit<
-  AgentProfile,
-  "enabled" | "builtin" | "workspaceCommands"
->;
+/** How a built-in looks. Its command and options come from the host. */
+type BuiltinAgent = Pick<AgentProfile, "id" | "label" | "integration" | "icon">;
 
 export const BUILTIN_AGENTS: readonly BuiltinAgent[] = [
   {
     id: "claude",
     label: "Claude",
-    command: "claude",
     integration: "claude",
     icon: "claude",
   },
   {
     id: "codex",
     label: "Codex",
-    command: "codex",
     integration: "codex",
     icon: "codex",
   },
   {
     id: "antigravity",
     label: "Antigravity",
-    command: "agy",
     integration: null,
     icon: "antigravity",
   },
-  { id: "pi", label: "Pi", command: "pi", integration: "pi", icon: "pi" },
+  { id: "pi", label: "Pi", integration: "pi", icon: "pi" },
   {
     id: "opencode",
     label: "OpenCode",
-    command: "opencode",
     integration: null,
     icon: "opencode",
   },
   {
     id: "grok",
     label: "Grok",
-    command: "grok",
     integration: null,
     icon: "grok",
   },
+  { id: "freebuff", label: "Freebuff", integration: null, icon: "agent" },
 ];
 
 /** What a user changed about a built-in agent. */
@@ -96,6 +98,8 @@ export type BuiltinOverride = {
   label?: string;
   command?: string;
   enabled?: boolean;
+  brief?: AgentBrief;
+  modelFlag?: string | null;
   workspaceCommands?: Record<string, string>;
 };
 
@@ -107,11 +111,13 @@ export type CustomAgent = Omit<
 };
 
 /**
- * The agents preference. Built-ins live in code and only the user's changes
+ * The agents preference. Built-ins live on the host and only the user's changes
  * are stored, so an agent added in a later release shows up on its own and a
  * reset just drops the override.
  */
 export type AgentSettings = {
+  /** The host's table; empty until it has been read. Never saved. */
+  builtins: readonly HostBuiltin[];
   overrides: Record<string, BuiltinOverride>;
   custom: CustomAgent[];
   /** Agent ids in the user's order; agents not listed follow in default order. */
@@ -119,6 +125,7 @@ export type AgentSettings = {
 };
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
+  builtins: [],
   overrides: {},
   custom: [],
   order: [],
@@ -184,17 +191,20 @@ function normalizeWorkspaceCommands(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export const MANUAL_BRIEF: AgentBrief = { kind: "manual" };
+
+const OPTION = /^-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** Mirrors the host, which checks it again on save. */
+export function isAgentOption(value: string): boolean {
+  return value.length <= 64 && OPTION.test(value);
+}
+
 /**
- * Reads the stored preference, dropping anything malformed. With nothing
- * stored yet, the older per-agent command map (`agentLaunchCommands`) is
- * carried over: a changed command becomes an override, and a changed Gemini
- * command, whose built-in Antigravity replaced, becomes a custom agent.
+ * Reads the preference an older release kept in this browser, dropping
+ * anything malformed, so the host can take it over.
  */
-export function normalizeAgentSettings(
-  value: unknown,
-  legacyCommands?: unknown,
-): AgentSettings {
-  if (value === undefined || value === null) return fromLegacy(legacyCommands);
+export function normalizeAgentSettings(value: unknown): AgentSettings {
   const stored = record(value);
   const overrides: Record<string, BuiltinOverride> = {};
   for (const [id, raw] of Object.entries(record(stored.overrides))) {
@@ -232,6 +242,8 @@ export function normalizeAgentSettings(
       enabled: c.enabled !== false,
       integration: isIntegration(c.integration) ? c.integration : null,
       icon: isIconKey(c.icon) ? c.icon : "agent",
+      brief: MANUAL_BRIEF,
+      modelFlag: null,
       ...(workspaceCommands ? { workspaceCommands } : {}),
     });
   }
@@ -243,44 +255,23 @@ export function normalizeAgentSettings(
     (id, i, all): id is string =>
       typeof id === "string" && known.has(id) && all.indexOf(id) === i,
   );
-  return { overrides, custom, order };
-}
-
-function fromLegacy(legacy: unknown): AgentSettings {
-  const commands = record(legacy);
-  const overrides: Record<string, BuiltinOverride> = {};
-  const custom: CustomAgent[] = [];
-  for (const agent of BUILTIN_AGENTS) {
-    // The legacy map keyed the Antigravity launcher as `gemini`.
-    const legacyId = agent.id === "antigravity" ? "gemini" : agent.id;
-    const raw = commands[legacyId];
-    const changed = validateAgentLaunchCommand(raw);
-    if (!changed.ok || changed.command === agent.command) continue;
-    if (legacyId === "gemini") {
-      custom.push({
-        id: "custom-gemini0",
-        label: "Gemini",
-        command: changed.command,
-        enabled: true,
-        integration: "gemini",
-        icon: "gemini",
-      });
-      continue;
-    }
-    overrides[agent.id] = { command: changed.command };
-  }
-  return { overrides, custom, order: custom.map((c) => c.id) };
+  return { builtins: [], overrides, custom, order };
 }
 
 /** Every agent, built-in and custom, in the user's order; disabled ones too. */
 export function resolveAgentProfiles(settings: AgentSettings): AgentProfile[] {
   const all: AgentProfile[] = [
-    ...BUILTIN_AGENTS.map((b) => {
+    ...settings.builtins.map((b) => {
       const o = settings.overrides[b.id] ?? {};
+      const look = BUILTIN_AGENTS.find((l) => l.id === b.id);
       return {
-        ...b,
-        label: o.label ?? b.label,
+        id: b.id,
+        integration: look?.integration ?? null,
+        icon: look?.icon ?? "agent",
+        label: o.label ?? look?.label ?? b.id,
         command: o.command ?? b.command,
+        brief: o.brief ?? b.brief,
+        modelFlag: o.modelFlag === undefined ? b.modelFlag : o.modelFlag,
         enabled: o.enabled ?? true,
         workspaceCommands: o.workspaceCommands ?? {},
         builtin: true,
@@ -305,9 +296,20 @@ export function enabledAgentProfiles(settings: AgentSettings): AgentProfile[] {
   return resolveAgentProfiles(settings).filter((a) => a.enabled);
 }
 
-export function builtinAgent(id: string): BuiltinAgent | undefined {
-  return BUILTIN_AGENTS.find((b) => b.id === id);
+/** The agent as Terax ships it, without the user's changes. */
+export function builtinAgent(
+  settings: AgentSettings,
+  id: string,
+): AgentProfile | undefined {
+  return resolveAgentProfiles({
+    ...DEFAULT_AGENT_SETTINGS,
+    builtins: settings.builtins,
+  }).find((b) => b.id === id);
 }
+
+const sameBrief = (a: AgentBrief, b: AgentBrief) =>
+  a.kind === b.kind &&
+  (a.kind === "flag" ? a.flag : "") === (b.kind === "flag" ? b.flag : "");
 
 /**
  * Applies a change to one agent and returns the new settings. For a built-in
@@ -319,11 +321,18 @@ export function updateAgent(
   change: Partial<
     Pick<
       AgentProfile,
-      "label" | "command" | "enabled" | "integration" | "icon" | "workspaceCommands"
+      | "label"
+      | "command"
+      | "enabled"
+      | "integration"
+      | "icon"
+      | "brief"
+      | "modelFlag"
+      | "workspaceCommands"
     >
   >,
 ): AgentSettings {
-  const builtin = builtinAgent(id);
+  const builtin = builtinAgent(settings, id);
   if (builtin) {
     const current: BuiltinOverride = { ...(settings.overrides[id] ?? {}) };
     if (change.label !== undefined) current.label = change.label;
@@ -331,6 +340,11 @@ export function updateAgent(
     if (change.enabled !== undefined) current.enabled = change.enabled;
     if (change.workspaceCommands !== undefined)
       current.workspaceCommands = change.workspaceCommands;
+    if (change.brief !== undefined) current.brief = change.brief;
+    if (change.modelFlag !== undefined) current.modelFlag = change.modelFlag;
+    if (current.brief && sameBrief(current.brief, builtin.brief))
+      delete current.brief;
+    if (current.modelFlag === builtin.modelFlag) delete current.modelFlag;
     if (current.label === builtin.label) delete current.label;
     if (current.command === builtin.command) delete current.command;
     if (current.enabled === true) delete current.enabled;
@@ -423,60 +437,6 @@ export function moveAgent(
 
 export function canAddCustomAgent(settings: AgentSettings): boolean {
   return settings.custom.length < MAX_CUSTOM_AGENTS;
-}
-
-/**
- * Frozen projection for B's `AgentLauncher`/`features/agents` consumers.
- * Built-ins keep the legacy `AgentLauncherId` spellings (`gemini` is the
- * saved command for the Antigravity slot in the old launcher; see
- * `fromLegacy`), so `id` values stay compatible with existing persisted
- * `agentLaunchCommands` and tab references: `claude`, `codex`, `gemini`,
- * `pi`, `opencode`, `grok` plus any `custom-*` id. The Antigravity built-in
- * projects as id `gemini` with icon `antigravity` — that is the saved-key
- * meaning B already has (the legacy `gemini` launcher entry).
- */
-export type AgentProfileProjection = {
-  readonly id: string;
-  readonly label: string;
-  readonly command: string;
-  readonly integration: AgentIntegration | null;
-  readonly icon: AgentIconKey | null;
-};
-
-export type AgentProfileSource =
-  | Pick<AgentProfile, "id" | "label" | "command" | "integration" | "icon">;
-
-/**
- * Maps a resolved profile to the frozen projection. The internal
- * `antigravity` built-in id projects to the legacy launcher id `gemini`
- * so existing `AgentLauncherId` consumers (B's launcher, persisted
- * `agentLaunchCommands`) keep working unchanged; every other id passes
- * through.
- */
-export function projectAgentProfile(
-  profile: AgentProfileSource,
-): AgentProfileProjection {
-  const id: string =
-    profile.id === "antigravity" ? "gemini" : profile.id;
-  return Object.freeze({
-    id,
-    label: profile.label,
-    command: profile.command,
-    integration: profile.integration,
-    icon: profile.icon ?? null,
-  });
-}
-
-/**
- * The frozen list B consumes. Defaults to the built-in profiles with no
- * user overrides; pass normalized settings to reflect saved edits.
- */
-export function listAgentProfiles(
-  settings: AgentSettings = DEFAULT_AGENT_SETTINGS,
-): readonly AgentProfileProjection[] {
-  return Object.freeze(
-    resolveAgentProfiles(settings).map((p) => projectAgentProfile(p)),
-  );
 }
 
 /** Whether an id is one of the legacy built-in launcher spellings. */

@@ -6,6 +6,7 @@ const ready = vi.hoisted(() => vi.fn<(ready: boolean) => Promise<void>>());
 vi.mock("@/core/commands", () => ({
   commands: { agentDecisionsReady: ready },
 }));
+vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
 
 it("serializes readiness with withdrawal when the approval surface disappears", async () => {
   let finishAnnouncement!: () => void;

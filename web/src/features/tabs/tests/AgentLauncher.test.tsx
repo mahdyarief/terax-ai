@@ -1,11 +1,13 @@
 import { commands } from "@/core/commands";
 import {
   agentSettings,
-  DEFAULT_AGENT_SETTINGS,
+  DEFAULT_AGENT_SETTINGS as EMPTY_SETTINGS,
   saveAgentSettings,
 } from "@/features/agents";
-import { AGENT_SETTINGS_KEY } from "@/features/agents/lib/agentStore";
-import { DEFAULT_AGENT_LAUNCH_COMMANDS } from "@/features/agents/lib/launcher";
+import {
+  hostBuiltins,
+  hostDefaults,
+} from "@/features/agents/tests/hostAgents";
 import { AgentLauncher } from "@/features/tabs/AgentLauncher";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -13,13 +15,19 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@/core/commands", () => ({
   commands: {
-    settingsUpdate: vi.fn().mockResolvedValue(null),
+    settingsUpdate: vi.fn().mockResolvedValue(0),
     workspaceCommand: vi.fn().mockResolvedValue(44),
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(true),
 }));
+
+// Nothing published: the store shows what this test saved.
+vi.mock("@/core/state", () => ({ useTopic: () => ({}) }));
+
+const DEFAULT_AGENT_LAUNCH_COMMANDS = hostDefaults.agentLaunchCommands;
+const DEFAULT_AGENT_SETTINGS = { ...EMPTY_SETTINGS, builtins: hostBuiltins };
 
 beforeEach(() => {
   saveAgentSettings(DEFAULT_AGENT_SETTINGS);
@@ -28,7 +36,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  localStorage.removeItem(AGENT_SETTINGS_KEY);
 });
 
 it("lists the enabled CLI agents, prevents invalid input, saves edits to the profile, and creates the group", async () => {
@@ -50,7 +57,7 @@ it("lists the enabled CLI agents, prevents invalid input, saves edits to the pro
       onBack={onBack}
     />
   ));
-  for (const name of ["Claude", "Codex", "Antigravity", "Pi", "OpenCode"]) {
+  for (const name of ["Claude", "Codex", "Antigravity", "Pi", "OpenCode", "Freebuff"]) {
     expect(ui.getByRole("button", { name })).toBeDefined();
   }
   // Turned off in Settings > CLI Agents.
@@ -169,4 +176,26 @@ it("Manage agents button calls onManageAgents", () => {
   ));
   fireEvent.click(ui.getByText(/Manage agents/));
   expect(onManage).toHaveBeenCalled();
+});
+
+it("starts the host's command in /app/ without letting the browser change it", () => {
+  const onRemoteLaunch = vi.fn();
+  const ui = render(() => (
+    <AgentLauncher
+      spaceId="a"
+      commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+      onBack={vi.fn()}
+      onLaunched={vi.fn()}
+      onRemoteLaunch={onRemoteLaunch}
+    />
+  ));
+  flush();
+  const input = ui.getByRole("textbox") as HTMLInputElement;
+  expect(input.readOnly).toBe(true);
+  expect(ui.queryByText(/Set for this computer only/)).toBeNull();
+  fireEvent.submit(input.form as HTMLFormElement);
+  expect(onRemoteLaunch).toHaveBeenCalledExactlyOnceWith(
+    "Claude",
+    expect.objectContaining({ command: "claude", instances: 1 }),
+  );
 });

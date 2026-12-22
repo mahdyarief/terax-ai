@@ -8,6 +8,146 @@
 //! never asked here, so a local answer is never used to claim an SSH agent
 //! exists (the web policy already classifies this command `Read`).
 
+use terax_state::settings::{AgentBrief, Settings};
+
+/// An agent ready to start as a process, without a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAgent {
+    /// The command as the owner wrote it, to show before approval.
+    pub command: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub brief: AgentBrief,
+    pub model_flag: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveError {
+    UnknownAgent,
+    UnsupportedCommand,
+}
+
+impl ResolveError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::UnknownAgent => "unknown_agent",
+            Self::UnsupportedCommand => "unsupported_command",
+        }
+    }
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnknownAgent => "This agent is not in Settings > CLI Agents, or it is turned off.",
+            Self::UnsupportedCommand => {
+                "This agent's command needs a shell (a pipe, variable, substitution or alias). \
+                 It still works in an agent tab; a worker needs a plain program and arguments."
+            }
+        })
+    }
+}
+
+/// How a worker starts agent `id` in `scope` (`local`, `wsl:<distro>` or
+/// `ssh:<host>`). Only the owner's settings decide the command.
+pub fn resolve(settings: &Settings, id: &str, scope: &str) -> Result<ResolvedAgent, ResolveError> {
+    let agent = settings
+        .agent_launch(id, scope)
+        .ok_or(ResolveError::UnknownAgent)?;
+    let windows = cfg!(windows) && scope == "local";
+    let (env, mut words) =
+        split_command(&agent.command, windows).ok_or(ResolveError::UnsupportedCommand)?;
+    let program = words.remove(0);
+    Ok(ResolvedAgent {
+        command: agent.command,
+        program,
+        args: words,
+        env,
+        brief: agent.brief,
+        model_flag: agent.model_flag,
+    })
+}
+
+type SplitCommand = (Vec<(String, String)>, Vec<String>);
+
+/// Splits a command into leading `NAME=value` pairs and at least one word.
+/// `None` for anything only a shell can run: refusing beats passing `$HOME`
+/// or `|` on as literal text. On Windows a backslash is a path separator.
+fn split_command(command: &str, windows: bool) -> Option<SplitCommand> {
+    let (mut env, mut words) = (Vec::new(), Vec::<String>::new());
+    let mut chars = command.chars().peekable();
+    loop {
+        while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut word = String::new();
+        // Where an unquoted NAME ends, when this word starts with `NAME=`.
+        let mut equals = None;
+        let mut quoted = false;
+        while let Some(c) = chars.next_if(|c| !matches!(c, ' ' | '\t')) {
+            match c {
+                '\'' => {
+                    quoted = true;
+                    loop {
+                        match chars.next()? {
+                            '\'' => break,
+                            c => word.push(c),
+                        }
+                    }
+                }
+                '"' => {
+                    quoted = true;
+                    loop {
+                        match chars.next()? {
+                            '"' => break,
+                            '$' | '`' => return None,
+                            '\\' if !windows => {
+                                let next = chars.next()?;
+                                if !matches!(next, '"' | '\\' | '$' | '`') {
+                                    word.push('\\');
+                                }
+                                word.push(next);
+                            }
+                            c => word.push(c),
+                        }
+                    }
+                }
+                '\\' if !windows => {
+                    quoted = true;
+                    word.push(chars.next()?);
+                }
+                '#' if word.is_empty() && !quoted => return None,
+                c if c.is_control() || "|&;<>()$`*?[]{}~!".contains(c) => return None,
+                c => {
+                    if c == '=' && !quoted && equals.is_none() {
+                        equals = Some(word.len());
+                    }
+                    word.push(c);
+                }
+            }
+        }
+        match equals {
+            Some(at) if words.is_empty() && is_env_name(&word[..at]) => {
+                env.push((word[..at].to_owned(), word[at + 1..].to_owned()));
+            }
+            _ => words.push(word),
+        }
+    }
+    const SHELL_ONLY: [&str; 9] = [
+        "", ".", "alias", "builtin", "cd", "command", "eval", "exec", "source",
+    ];
+    let program = words.first()?;
+    (!SHELL_ONLY.contains(&program.as_str())).then_some((env, words))
+}
+
+fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// The program a start command runs, or `None` when that cannot be told
 /// without a shell (variables, subshells, globs, `~`, relative paths).
 pub(crate) fn command_program(command: &str) -> Option<String> {
@@ -93,6 +233,77 @@ pub async fn agent_command_available(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    fn settings(stored: Value) -> Settings {
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents": {"stored": stored}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        settings
+    }
+
+    fn claude(command: &str) -> Result<ResolvedAgent, ResolveError> {
+        let stored = json!({"overrides": {"claude": {"command": command}}});
+        resolve(&settings(stored), "claude", "local")
+    }
+
+    #[test]
+    fn resolves_builtin_agents_without_any_stored_change() {
+        let agent = resolve(&Settings::default(), "antigravity", "local").unwrap();
+        assert_eq!((agent.program.as_str(), agent.args.len()), ("agy", 0));
+        assert_eq!(agent.brief, AgentBrief::Flag { flag: "--prompt-interactive".into() });
+        assert_eq!(agent.model_flag.as_deref(), Some("--model"));
+        let agent = resolve(&Settings::default(), "freebuff", "local").unwrap();
+        assert_eq!((agent.brief, agent.model_flag), (AgentBrief::Manual, None));
+    }
+
+    #[test]
+    fn a_workspace_command_wins_only_in_that_workspace() {
+        let settings = settings(json!({"overrides": {"claude": {
+            "command": "claude --a", "workspaceCommands": {"ssh:box": "/opt/claude --b"}
+        }}}));
+        assert_eq!(resolve(&settings, "claude", "ssh:box").unwrap().program, "/opt/claude");
+        assert_eq!(resolve(&settings, "claude", "ssh:other").unwrap().args, ["--a"]);
+    }
+
+    #[test]
+    fn unknown_and_disabled_agents_are_refused() {
+        let settings = settings(json!({"overrides": {"grok": {"enabled": false}}}));
+        for id in ["grok", "missing", "", "claude; ls"] {
+            let error = resolve(&settings, id, "local").unwrap_err();
+            assert_eq!(error.code(), "unknown_agent", "{id}");
+        }
+    }
+
+    #[test]
+    fn splits_quotes_and_leading_environment_values() {
+        let agent = claude(r#"A=1 B="two words" ccr code 'it is' "say \"hi\"" x=y '' '$HOME|' a\ b"#).unwrap();
+        assert_eq!(agent.env, [("A".into(), "1".into()), ("B".into(), "two words".into())]);
+        assert_eq!(agent.program, "ccr");
+        assert_eq!(agent.args, ["code", "it is", "say \"hi\"", "x=y", "", "$HOME|", "a b"]);
+        // A quoted name is a program, as in a shell.
+        assert_eq!(claude("'A=1' x").unwrap().program, "A=1");
+        assert_eq!(
+            split_command(r"C:\bin\claude.exe --x", true).unwrap().1,
+            [r"C:\bin\claude.exe", "--x"]
+        );
+    }
+
+    #[test]
+    fn refuses_every_form_that_needs_a_shell() {
+        for bad in [
+            "claude | tee log", "claude && ls", "claude || ls", "claude; ls", "claude &",
+            "claude > out", "claude < in", "$AGENT", "claude $HOME", "claude \"$HOME\"",
+            "claude ${A}", "$(which claude)", "claude `id`", "claude \"`id`\"", "(claude)",
+            "{ claude; }", "claude *.md", "claude a?", "claude [ab]", "~/bin/claude",
+            "A=~/x claude", "claude # note", "! claude", "claude 'open", "claude \"open",
+            "claude \\", "A=1", "''", "exec claude", "command claude", "source x", ". x",
+            "eval claude", "alias a", "cd x",
+        ] {
+            let error = claude(bad).expect_err(bad);
+            assert_eq!(error.code(), "unsupported_command", "{bad}");
+        }
+    }
 
     #[test]
     fn extracts_plain_programs() {

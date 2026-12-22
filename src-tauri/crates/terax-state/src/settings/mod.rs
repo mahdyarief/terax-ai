@@ -1,5 +1,6 @@
 //! Settings shared by the webviews and the flat terax-settings.json store.
 
+mod agents;
 mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,7 @@ use specta::Type;
 
 use crate::shortcuts::{load_shortcuts, parse_shortcuts, ShortcutBindings};
 
+pub use agents::*;
 pub use types::*;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -194,6 +196,9 @@ settings! {
     agent_launch_commands: AgentLaunchCommands = AgentLaunchCommands::default() => "agentLaunchCommands",
         patch = |value| from_value::<AgentLaunchCommands>(value)?.validate(),
         disk = |value| Ok::<_, String>(AgentLaunchCommands::load(&value));
+    cli_agents: CliAgents = CliAgents::default() => "cliAgents",
+        disk = |value| Ok::<_, String>(CliAgents::load(&value)), wire = CliAgentsPatch,
+        edit = CliAgents::patch;
     default_workspace_env: String = "local".into() => "defaultWorkspaceEnv", patch = workspace_env;
     shortcuts: ShortcutBindings = ShortcutBindings::new() => "shortcuts",
         disk = |value| Ok::<_, String>(load_shortcuts(&value)), edit = parse_shortcuts;

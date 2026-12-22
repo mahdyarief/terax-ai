@@ -213,6 +213,22 @@ fn is_browser_event(cmd: &str, body: &InvokeRequestBody) -> bool {
             if args.get("event").and_then(|e| e.as_str()) == Some(crate::modules::remote::commands::STATE_EVENT))
 }
 
+/// Agent start commands run on the host, so only the person at it may change
+/// them: a browser reads them for its picker and never writes them.
+fn changes_agent_commands(cmd: &str, body: &InvokeRequestBody) -> bool {
+    const KEYS: [&str; 2] = ["cliAgents", "agentLaunchCommands"];
+    let InvokeRequestBody::Json(args) = body else {
+        return false;
+    };
+    match cmd {
+        "settings_update" => KEYS.iter().any(|key| args["patch"].get(key).is_some()),
+        "settings_reset" => args["keys"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|k| k.as_str().is_some_and(|k| KEYS.contains(&k)))),
+        _ => false,
+    }
+}
+
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_CONTROL_BYTES: usize = 8 * 1024 * 1024;
@@ -646,6 +662,15 @@ pub(crate) async fn handle_invoke(deps: &Deps, mut request: Request<ReqBody>) ->
         return super::super::server::access_error_response(
             crate::modules::web_remote::access::AccessError::denied(
                 "command not permitted for browser sessions",
+            ),
+            0,
+        );
+    }
+
+    if changes_agent_commands(&cmd, &body) {
+        return super::super::server::access_error_response(
+            crate::modules::web_remote::access::AccessError::denied(
+                "agent commands can only be changed on the computer running Terax",
             ),
             0,
         );
@@ -1168,6 +1193,29 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert_eq!(body, b"[\"bash\"]");
+
+        // Agent start commands are changed on the host only -> 403
+        for (cmd, args) in [
+            ("settings_update", serde_json::json!({"patch": {"cliAgents": {"stored": null}}})),
+            (
+                "settings_update",
+                serde_json::json!({"patch": {"showHidden": true, "agentLaunchCommands": {}}}),
+            ),
+            ("settings_reset", serde_json::json!({"keys": ["showHidden", "cliAgents"]})),
+        ] {
+            let save = serde_json::json!({"session": session_id, "cmd": cmd, "args": args});
+            let (status, _) = client(
+                "/api/app/invoke",
+                &[("x-terax-document", doc.as_str())],
+                serde_json::to_vec(&save).unwrap().as_slice(),
+            )
+            .await;
+            assert_eq!(status, 403, "{save}");
+        }
+        assert!(!changes_agent_commands(
+            "settings_update",
+            &InvokeRequestBody::Json(serde_json::json!({"patch": {"showHidden": true}}))
+        ));
 
         // Error response -> 400
         let err_body = serde_json::json!({

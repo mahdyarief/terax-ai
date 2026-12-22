@@ -366,6 +366,15 @@ export type Agent = Agent_Serialize | Agent_Deserialize;
 
 export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" };
 
+/**  How an agent is given its first task. */
+export type AgentBrief =
+/**  The last argument. */
+{ kind: "argument" } |
+/**  This flag, then the text. */
+{ kind: "flag"; flag: string } |
+/**  The person pastes it. */
+{ kind: "manual" };
+
 export type AgentEntity = AgentEntity_Serialize | AgentEntity_Deserialize;
 
 export type AgentEntity_Deserialize = {
@@ -426,6 +435,31 @@ export type AgentNotification_Serialize = {
 	title: string,
 	body: string | null,
 } & NotificationTarget_Serialize;
+
+/**  What the owner changed about a built-in agent; an absent field follows it. */
+export type AgentOverride = AgentOverride_Serialize | AgentOverride_Deserialize;
+
+/**  What the owner changed about a built-in agent; an absent field follows it. */
+export type AgentOverride_Deserialize = {
+	label?: string | null,
+	command?: string | null,
+	enabled?: boolean | null,
+	brief?: AgentBrief | null,
+	/**  Absent follows the built-in; null means the CLI has no model option. */
+	modelFlag?: string | null,
+	workspaceCommands?: { [key in string]: string },
+};
+
+/**  What the owner changed about a built-in agent; an absent field follows it. */
+export type AgentOverride_Serialize = {
+	label?: string,
+	command?: string,
+	enabled?: boolean,
+	brief?: AgentBrief,
+	/**  Absent follows the built-in; null means the CLI has no model option. */
+	modelFlag?: string,
+	workspaceCommands?: { [key in string]: string },
+};
 
 export type AgentSessionRef = {
 	agent: string,
@@ -639,6 +673,22 @@ export type BufferSelection = {
 	rectangular: boolean,
 };
 
+export type BuiltinAgent = BuiltinAgent_Serialize | BuiltinAgent_Deserialize;
+
+export type BuiltinAgent_Deserialize = {
+	id: string,
+	command: string,
+	brief: AgentBrief,
+	modelFlag?: string | null,
+};
+
+export type BuiltinAgent_Serialize = {
+	id: string,
+	command: string,
+	brief: AgentBrief,
+	modelFlag: string | null,
+};
+
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;
 
 export type CardLayout_Deserialize = {
@@ -732,6 +782,46 @@ export type CheckpointLimits = {
 	capturesSubmoduleContents: boolean,
 	/**  Restoring puts files back; what was staged is not recorded. */
 	capturesIndexState: boolean,
+};
+
+/**
+ *  The `cliAgents` setting. `builtins` is sent for the webviews to read and
+ *  ignored on the way in, so the table above stays the only source.
+ */
+export type CliAgents = CliAgents_Serialize | CliAgents_Deserialize;
+
+export type CliAgentsPatch = CliAgentsPatch_Serialize | CliAgentsPatch_Deserialize;
+
+export type CliAgentsPatch_Deserialize = {
+	stored?: StoredAgents_Deserialize | null,
+	/**  The one-time move out of a browser: refused once this host has agents. */
+	migrate?: boolean,
+};
+
+export type CliAgentsPatch_Serialize = {
+	stored: StoredAgents_Serialize | null,
+	/**  The one-time move out of a browser: refused once this host has agents. */
+	migrate?: boolean,
+};
+
+/**
+ *  The `cliAgents` setting. `builtins` is sent for the webviews to read and
+ *  ignored on the way in, so the table above stays the only source.
+ */
+export type CliAgents_Deserialize = {
+	builtins: BuiltinAgent_Deserialize[],
+	/**  `None` until the owner's agents are saved on this host. */
+	stored?: StoredAgents_Deserialize | null,
+};
+
+/**
+ *  The `cliAgents` setting. `builtins` is sent for the webviews to read and
+ *  ignored on the way in, so the table above stays the only source.
+ */
+export type CliAgents_Serialize = {
+	builtins: BuiltinAgent_Serialize[],
+	/**  `None` until the owner's agents are saved on this host. */
+	stored: StoredAgents_Serialize | null,
 };
 
 export type CloseOutcome = {
@@ -881,6 +971,32 @@ export type CurrentTool_Serialize = {
 	name: string,
 	inputPreview: string,
 	startedAt: number,
+};
+
+export type CustomAgent = CustomAgent_Serialize | CustomAgent_Deserialize;
+
+export type CustomAgent_Deserialize = {
+	id: string,
+	label: string,
+	command: string,
+	enabled?: boolean,
+	integration?: string | null,
+	icon?: string,
+	brief?: AgentBrief,
+	modelFlag?: string | null,
+	workspaceCommands?: { [key in string]: string },
+};
+
+export type CustomAgent_Serialize = {
+	id: string,
+	label: string,
+	command: string,
+	enabled: boolean,
+	integration: string | null,
+	icon: string,
+	brief: AgentBrief,
+	modelFlag: string | null,
+	workspaceCommands?: { [key in string]: string },
 };
 
 export type Detached = Detached_Serialize | Detached_Deserialize;
@@ -2670,6 +2786,7 @@ export type SettingsPatchFields_Deserialize = {
 	agentNotifications?: boolean,
 	agentNotificationSound?: boolean,
 	agentLaunchCommands?: AgentLaunchCommands,
+	cliAgents?: CliAgentsPatch_Deserialize,
 	defaultWorkspaceEnv?: string,
 	shortcuts?: Partial<{ [key in ShortcutId]: KeyBinding_Deserialize[] }>,
 	editorAutoSave?: boolean,
@@ -2721,6 +2838,7 @@ export type SettingsPatchFields_Serialize = {
 	agentNotifications?: boolean,
 	agentNotificationSound?: boolean,
 	agentLaunchCommands?: AgentLaunchCommands,
+	cliAgents?: CliAgentsPatch_Serialize,
 	defaultWorkspaceEnv?: string,
 	shortcuts?: Partial<{ [key in ShortcutId]: KeyBinding_Serialize[] }>,
 	editorAutoSave?: boolean,
@@ -2795,6 +2913,7 @@ export type Settings_Deserialize = {
 	agentNotifications: boolean,
 	agentNotificationSound: boolean,
 	agentLaunchCommands: AgentLaunchCommands,
+	cliAgents: CliAgents_Deserialize,
 	defaultWorkspaceEnv: string,
 	shortcuts: Partial<{ [key in ShortcutId]: KeyBinding_Deserialize[] }>,
 	editorAutoSave: boolean,
@@ -2847,6 +2966,7 @@ export type Settings_Serialize = {
 	agentNotifications: boolean,
 	agentNotificationSound: boolean,
 	agentLaunchCommands: AgentLaunchCommands,
+	cliAgents: CliAgents_Serialize,
 	defaultWorkspaceEnv: string,
 	shortcuts: Partial<{ [key in ShortcutId]: KeyBinding_Serialize[] }>,
 	editorAutoSave: boolean,
@@ -2977,6 +3097,22 @@ export type Status_Serialize = {
 };
 
 export type Step = "previous" | "next";
+
+export type StoredAgents = StoredAgents_Serialize | StoredAgents_Deserialize;
+
+export type StoredAgents_Deserialize = {
+	overrides?: { [key in string]: AgentOverride_Deserialize },
+	custom?: CustomAgent_Deserialize[],
+	/**  Agent ids in the owner's order; the others follow in default order. */
+	order?: string[],
+};
+
+export type StoredAgents_Serialize = {
+	overrides: { [key in string]: AgentOverride_Serialize },
+	custom: CustomAgent_Serialize[],
+	/**  Agent ids in the owner's order; the others follow in default order. */
+	order: string[],
+};
 
 export type SubagentState = "running" | "done";
 

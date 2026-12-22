@@ -21,7 +21,7 @@ fn defaults_match_current_webview_preferences() {
     let mut actual = object(to_value(&defaults).unwrap());
     assert_eq!(actual.remove("schemaVersion"), Some(json!(SCHEMA_VERSION)));
     assert_eq!(actual, expected);
-    assert_eq!(Settings::KEYS.len(), 48);
+    assert_eq!(Settings::KEYS.len(), 49);
     assert_eq!(actual.len(), Settings::KEYS.len());
     assert_eq!(Settings::from_store(Map::new()), defaults);
 }
@@ -187,6 +187,7 @@ fn rejected_patch_reports_range_choice_and_domain_errors_atomically() {
             "opencode": "opencode",
             "grok": "grok"
         },
+        "cliAgents": {"stored": {"overrides": {"claude": {"command": "a\nb"}}}},
         "defaultWorkspaceEnv": "wsl: ",
         "shortcuts": {"missing.action": []},
         "editorAutoSaveDelay": 99,
@@ -264,4 +265,101 @@ fn edits_shortcuts_without_rejecting_untouched_legacy_conflicts() {
         .apply_patch(Map::from_iter([("shortcuts".into(), shortcuts)]))
         .unwrap_err()
         .contains_key("shortcuts"));
+}
+
+fn save_agents(settings: &mut Settings, value: Value) -> Result<(), FieldErrors> {
+    settings.apply_patch(Map::from_iter([("cliAgents".into(), value)]))
+}
+
+#[test]
+fn older_launch_commands_still_start_agents_until_agents_are_stored() {
+    let mut settings = Settings::from_store(object(json!({
+        "agentLaunchCommands": {"claude": "my-claude --x", "gemini": "my-gemini"}
+    })));
+    assert_eq!(settings.cli_agents.stored, None);
+    let command = |s: &Settings, id: &str| s.agent_launch(id, "local").unwrap().command;
+    assert_eq!(command(&settings, "claude"), "my-claude --x");
+    assert_eq!(command(&settings, "codex"), "codex");
+    // The older `gemini` is another CLI, not Antigravity.
+    assert_eq!(command(&settings, "antigravity"), "agy");
+
+    save_agents(&mut settings, json!({"stored": {}})).unwrap();
+    assert_eq!(command(&settings, "claude"), "claude");
+    assert_eq!(settings.agent_launch_commands.claude, "my-claude --x");
+}
+
+#[test]
+fn a_browser_moves_its_agents_once_and_never_over_the_hosts() {
+    let mut settings = Settings::default();
+    let browser = json!({"migrate": true, "stored": {"overrides": {"codex": {"command": "a"}}}});
+    let mut invalid = browser.clone();
+    invalid["stored"]["overrides"]["codex"]["command"] = json!("a\nb");
+    save_agents(&mut settings, invalid).unwrap_err();
+    assert_eq!(settings, Settings::default());
+
+    save_agents(&mut settings, browser.clone()).unwrap();
+    save_agents(
+        &mut settings,
+        json!({"stored": {"overrides": {"codex": {"command": "b"}}}}),
+    )
+    .unwrap();
+    assert!(save_agents(&mut settings, browser)
+        .unwrap_err()
+        .contains_key("cliAgents"));
+    assert_eq!(settings.agent_launch("codex", "local").unwrap().command, "b");
+}
+
+#[test]
+fn custom_agents_and_changes_round_trip_through_the_file() {
+    let stored = json!({
+        "overrides": {"claude": {"modelFlag": null, "brief": {"kind": "manual"},
+            "workspaceCommands": {"ssh:box": "~/bin/claude"}}, "grok": {"enabled": false}},
+        "custom": [{"id": "commandcode", "label": "Command Code", "command": "cmd", "enabled": true,
+            "integration": null, "icon": "agent", "brief": {"kind": "flag", "flag": "-p"},
+            "modelFlag": "--model"}],
+        "order": ["commandcode", "claude"]
+    });
+    let mut settings = Settings::default();
+    save_agents(&mut settings, json!({"stored": stored})).unwrap();
+    let raw = object(to_value(&settings).unwrap());
+    assert_eq!(raw["cliAgents"]["stored"], stored);
+    assert_eq!(Settings::from_store(raw), settings);
+
+    let claude = settings.agent_launch("claude", "ssh:box").unwrap();
+    assert_eq!(claude.command, "~/bin/claude");
+    assert_eq!((claude.brief, claude.model_flag), (AgentBrief::Manual, None));
+    assert_eq!(settings.agent_launch("claude", "local").unwrap().command, "claude");
+    let custom = settings.agent_launch("commandcode", "local").unwrap();
+    assert_eq!(custom.model_flag.as_deref(), Some("--model"));
+    assert_eq!(settings.agent_launch("grok", "local"), None);
+    assert_eq!(settings.agent_launch("missing", "local"), None);
+}
+
+#[test]
+fn malformed_agents_are_refused_on_save_and_dropped_from_the_file() {
+    let custom = |id: &str| json!({"id": id, "label": "A", "command": "a"});
+    let mut bad_flag = custom("a");
+    bad_flag["modelFlag"] = json!("--model x");
+    let stored = |custom: Value| json!({"stored": {"custom": custom}});
+    for bad in [
+        stored(json!([custom("claude")])),
+        stored(json!([custom("9a")])),
+        stored(json!([custom("a"), custom("a")])),
+        stored(json!([bad_flag])),
+        stored(Value::Array((0..33).map(|i| custom(&format!("a{i}"))).collect())),
+        json!({"stored": {"overrides": {"unknown": {}}}}),
+        json!({"stored": {"overrides": {"claude": {"brief": {"kind": "flag", "flag": "--"}}}}}),
+        json!({"stored": {"overrides": {"claude": {"workspaceCommands": {"moon": "a"}}}}}),
+    ] {
+        save_agents(&mut Settings::default(), bad.clone()).expect_err(&bad.to_string());
+    }
+
+    let settings = Settings::from_store(object(json!({"cliAgents": {
+        "builtins": [{"id": "evil", "command": "evil"}],
+        "stored": {"custom": [custom("9a"), custom("ok"), 3], "order": ["9a", "ok"]}
+    }})));
+    let stored = settings.cli_agents.stored.unwrap();
+    assert_eq!(stored.custom.len(), 1);
+    assert_eq!(stored.order, ["ok"]);
+    assert_eq!(settings.cli_agents.builtins, builtin_agents());
 }

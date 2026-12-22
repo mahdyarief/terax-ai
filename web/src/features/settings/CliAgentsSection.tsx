@@ -1,4 +1,5 @@
-import { commands } from "@/core/commands";
+import { type AgentBrief, commands } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import {
   AGENT_ICON_KEYS,
   AGENT_INTEGRATIONS,
@@ -9,6 +10,9 @@ import {
   builtinAgent,
   canAddCustomAgent,
   checkAgentCommand,
+  connectAgentSettings,
+  isAgentOption,
+  MANUAL_BRIEF,
   moveAgent,
   newCustomAgentId,
   removeCustomAgent,
@@ -46,6 +50,12 @@ import { SectionHeader } from "./form";
 
 const NO_INTEGRATION = "none";
 
+const BRIEFS: { value: AgentBrief["kind"]; label: string }[] = [
+  { value: "argument", label: "As the last argument" },
+  { value: "flag", label: "After an option" },
+  { value: "manual", label: "I paste it by hand" },
+];
+
 /** "local", "wsl:<distro>" or "ssh:<host>", shown by name. */
 function workspaceName(key: string) {
   if (key === "local") return "This computer";
@@ -59,6 +69,9 @@ function workspaceName(key: string) {
  * new terminal, so aliases, flags and the shell's PATH all apply.
  */
 export function CliAgentsSection() {
+  connectAgentSettings();
+  // Agent commands run on the host, which refuses changes from /app/.
+  const readOnly = isRemoteWorkspace();
   const agents = createMemo(() => resolveAgentProfiles(agentSettings()));
   const [editing, setEditing] = createSignal<AgentProfile | null>(null);
   const save = saveAgentSettings;
@@ -68,6 +81,11 @@ export function CliAgentsSection() {
         title="CLI Agents"
         description="Agents the launcher starts in a new terminal. Turn them on or off, change their commands, or add your own."
       />
+      <Show when={readOnly}>
+        <p role="note" class="text-[11px] text-muted-foreground">
+          Agents can only be changed on the computer running Terax.
+        </p>
+      </Show>
       <section class="flex flex-col gap-2">
         <div class="flex items-center justify-between">
           <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
@@ -77,7 +95,11 @@ export function CliAgentsSection() {
             size="sm"
             variant="outline"
             class="h-7 gap-1.5 px-2 text-[11px]"
-            disabled={!canAddCustomAgent(agentSettings())}
+            disabled={
+              readOnly ||
+              agentSettings().builtins.length === 0 ||
+              !canAddCustomAgent(agentSettings())
+            }
             onClick={() =>
               setEditing({
                 id: newCustomAgentId(),
@@ -86,6 +108,8 @@ export function CliAgentsSection() {
                 enabled: true,
                 integration: null,
                 icon: "agent",
+                brief: MANUAL_BRIEF,
+                modelFlag: null,
                 workspaceCommands: {},
                 builtin: false,
               })
@@ -100,6 +124,7 @@ export function CliAgentsSection() {
             {(agent, i) => (
               <AgentRow
                 agent={agent}
+                readOnly={readOnly}
                 first={i() === 0}
                 last={i() === agents().length - 1}
                 changed={
@@ -145,11 +170,15 @@ export function CliAgentsSection() {
                         enabled: true,
                         integration: next.integration,
                         icon: next.icon,
+                        brief: next.brief,
+                        modelFlag: next.modelFlag,
                         workspaceCommands: next.workspaceCommands,
                       })
                     : updateAgent(settings, next.id, {
                         label: next.label,
                         command: next.command,
+                        brief: next.brief,
+                        modelFlag: next.modelFlag,
                         workspaceCommands: next.workspaceCommands,
                         ...(next.builtin
                           ? {}
@@ -191,6 +220,7 @@ function IconButton(props: {
 
 function AgentRow(props: {
   agent: AgentProfile;
+  readOnly: boolean;
   first: boolean;
   last: boolean;
   changed: boolean;
@@ -257,24 +287,25 @@ function AgentRow(props: {
           </Show>
         </span>
       </div>
-      <IconButton label="Move up" icon={ArrowUp01Icon} onClick={() => props.onMove(-1)} disabled={props.first} />
-      <IconButton label="Move down" icon={ArrowDown01Icon} onClick={() => props.onMove(1)} disabled={props.last} />
-      <IconButton label="Edit" icon={Edit02Icon} onClick={props.onEdit} />
+      <IconButton label="Move up" icon={ArrowUp01Icon} onClick={() => props.onMove(-1)} disabled={props.readOnly || props.first} />
+      <IconButton label="Move down" icon={ArrowDown01Icon} onClick={() => props.onMove(1)} disabled={props.readOnly || props.last} />
+      <IconButton label="Edit" icon={Edit02Icon} onClick={props.onEdit} disabled={props.readOnly} />
       <Show
         when={props.agent.builtin}
         fallback={
-          <IconButton label="Delete" icon={Delete02Icon} onClick={props.onDelete} danger />
+          <IconButton label="Delete" icon={Delete02Icon} onClick={props.onDelete} disabled={props.readOnly} danger />
         }
       >
         <IconButton
-          label={`Reset to ${builtinAgent(props.agent.id)?.command ?? "default"}`}
+          label={`Reset to ${builtinAgent(agentSettings(), props.agent.id)?.command ?? "default"}`}
           icon={Refresh01Icon}
           onClick={props.onReset}
-          disabled={!props.changed}
+          disabled={props.readOnly || !props.changed}
         />
       </Show>
       <Switch
         checked={props.agent.enabled}
+        disabled={props.readOnly}
         onCheckedChange={props.onToggle}
         aria-label={`Show ${props.agent.label} in the launcher`}
       />
@@ -303,8 +334,24 @@ function AgentDialog(props: {
     Object.entries(draft().workspaceCommands).map(
       ([key, value]) => [key, validateAgentLaunchCommand(value)] as const,
     );
+  const briefFlag = () => {
+    const b = draft().brief;
+    return b.kind === "flag" ? b.flag : null;
+  };
+  const briefOk = () => {
+    const flag = briefFlag();
+    return flag === null || isAgentOption(flag.trim());
+  };
+  const modelOk = () => {
+    const flag = draft().modelFlag?.trim();
+    return !flag || isAgentOption(flag);
+  };
   const canSave = () =>
-    label().ok && command().ok && workspaceCommands().every(([, c]) => c.ok);
+    label().ok &&
+    command().ok &&
+    briefOk() &&
+    modelOk() &&
+    workspaceCommands().every(([, c]) => c.ok);
   // A built-in agent keeps its own icon and hooks.
   const fixed = () => draft().builtin;
   const commandError = () => {
@@ -329,6 +376,11 @@ function AgentDialog(props: {
             ...draft(),
             label: l.label,
             command: c.command,
+            brief:
+              briefFlag() === null
+                ? draft().brief
+                : { kind: "flag", flag: briefFlag()?.trim() ?? "" },
+            modelFlag: draft().modelFlag?.trim() || null,
             workspaceCommands: Object.fromEntries(
               workspaceCommands().flatMap(([key, v]) =>
                 v.ok ? [[key, v.command]] : [],
@@ -391,6 +443,81 @@ function AgentDialog(props: {
             ]}
           >
             {commandError() ?? "Typed into a new terminal; aliases and flags work."}
+          </span>
+        </div>
+        <div class="flex flex-col gap-1">
+          <FieldLabel>How the task is given</FieldLabel>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Select<AgentBrief["kind"]>
+              label="How the task is given"
+              value={draft().brief.kind}
+              options={BRIEFS}
+              onChange={(kind) =>
+                setDraft({
+                  ...draft(),
+                  brief:
+                    kind === "flag"
+                      ? { kind, flag: briefFlag() ?? "--prompt" }
+                      : { kind },
+                })
+              }
+              class="h-8 w-48 text-[12px]"
+              itemClass="text-[12px]"
+            />
+            <Show when={briefFlag() !== null}>
+              <Input
+                value={briefFlag() ?? ""}
+                onInput={(e) =>
+                  setDraft({
+                    ...draft(),
+                    brief: { kind: "flag", flag: e.currentTarget.value },
+                  })
+                }
+                placeholder="--prompt"
+                spellcheck={false}
+                autocapitalize="off"
+                autocorrect="off"
+                aria-label="Task option"
+                aria-invalid={briefOk() ? undefined : "true"}
+                class="h-8 min-w-32 flex-1 font-mono text-[12px]"
+              />
+            </Show>
+          </div>
+          <span
+            class={[
+              "text-[10.5px]",
+              briefOk() ? "text-muted-foreground" : "text-destructive",
+            ]}
+          >
+            {briefOk()
+              ? "Used when a coordinator asks this agent to work on a task."
+              : "Enter one option, such as --prompt."}
+          </span>
+        </div>
+        <div class="flex flex-col gap-1">
+          <FieldLabel>Model option</FieldLabel>
+          <Input
+            value={draft().modelFlag ?? ""}
+            onInput={(e) =>
+              setDraft({ ...draft(), modelFlag: e.currentTarget.value })
+            }
+            placeholder="None"
+            spellcheck={false}
+            autocapitalize="off"
+            autocorrect="off"
+            aria-label="Model option"
+            aria-invalid={modelOk() ? undefined : "true"}
+            class="h-8 font-mono text-[12px]"
+          />
+          <span
+            class={[
+              "text-[10.5px]",
+              modelOk() ? "text-muted-foreground" : "text-destructive",
+            ]}
+          >
+            {modelOk()
+              ? "The option that takes a model name, such as --model. Leave empty if the agent has none."
+              : "Enter one option, such as --model."}
           </span>
         </div>
         <WorkspaceCommandsField

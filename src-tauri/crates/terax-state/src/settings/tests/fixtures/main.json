@@ -71,6 +71,69 @@
     "opencode": "opencode",
     "grok": "grok"
   },
+  "cliAgents": {
+    "builtins": [
+      {
+        "id": "claude",
+        "command": "claude",
+        "brief": {
+          "kind": "argument"
+        },
+        "modelFlag": "--model"
+      },
+      {
+        "id": "codex",
+        "command": "codex",
+        "brief": {
+          "kind": "argument"
+        },
+        "modelFlag": "--model"
+      },
+      {
+        "id": "antigravity",
+        "command": "agy",
+        "brief": {
+          "kind": "flag",
+          "flag": "--prompt-interactive"
+        },
+        "modelFlag": "--model"
+      },
+      {
+        "id": "pi",
+        "command": "pi",
+        "brief": {
+          "kind": "manual"
+        },
+        "modelFlag": null
+      },
+      {
+        "id": "opencode",
+        "command": "opencode",
+        "brief": {
+          "kind": "flag",
+          "flag": "--prompt"
+        },
+        "modelFlag": null
+      },
+      {
+        "id": "grok",
+        "command": "grok",
+        "brief": {
+          "kind": "manual"
+        },
+        "modelFlag": null
+      },
+      {
+        "id": "freebuff",
+        "command": "freebuff",
+        "brief": {
+          "kind": "manual"
+        },
+        "modelFlag": null
+      }
+    ],
+    "stored": null
+  },
   "defaultWorkspaceEnv": "wsl:Ubuntu",
   "shortcuts": {
     "settings.open": [

@@ -106,7 +106,7 @@ macro_rules! launch_commands {
 
 launch_commands!(claude, codex, gemini, pi, opencode, grok);
 
-fn normalized_command(value: &str) -> Option<&str> {
+pub(super) fn normalized_command(value: &str) -> Option<&str> {
     let command = value.trim();
     (!command.is_empty()
         && command.encode_utf16().count() <= 256

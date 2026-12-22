@@ -15,10 +15,10 @@ import {
   builtinAgent,
   checkAgentCommand,
   commandForWorkspace,
+  connectAgentSettings,
   enabledAgentProfiles,
   isAgentLauncherId,
   saveAgentSettings,
-  seedAgentSettings,
   setWorkspaceCommand,
   updateAgent,
   validateAgentLaunchCommand,
@@ -60,11 +60,9 @@ export function AgentLauncher(props: {
   onManageAgents?(): void;
 }) {
   const inputId = createUniqueId();
-  // Commands edited in the older launcher become the CLI Agents profiles once.
-  createEffect(
-    () => props.commands,
-    (commands) => seedAgentSettings(commands),
-  );
+  connectAgentSettings();
+  // /app/ starts agents with the host's commands and cannot change them.
+  const readOnly = () => props.onRemoteLaunch !== undefined;
   const agents = createMemo(() => enabledAgentProfiles(agentSettings()));
   const [picked, setPicked] = createSignal<string | null>(null);
   const [instances, setInstances] = createSignal<AgentInstanceCount>(1);
@@ -96,7 +94,7 @@ export function AgentLauncher(props: {
   const validation = () => validateAgentLaunchCommand(value());
   const defaultCommand = () => {
     const a = agent();
-    return a ? builtinAgent(a.id)?.command : undefined;
+    return a ? builtinAgent(agentSettings(), a.id)?.command : undefined;
   };
   const [found, setFound] = createSignal<boolean | null>(null);
   createEffect(
@@ -122,7 +120,7 @@ export function AgentLauncher(props: {
     if (!a) return null;
     const result = validateAgentLaunchCommand(next);
     if (!result.ok) return null;
-    if (result.command !== storedCommand()) {
+    if (!readOnly() && result.command !== storedCommand()) {
       const settings = agentSettings();
       saveAgentSettings(
         scoped()
@@ -225,7 +223,9 @@ export function AgentLauncher(props: {
           </div>
         </div>
       </div>
-      <Show when={agents().length === 0}>
+      <Show
+        when={agentSettings().builtins.length > 0 && agents().length === 0}
+      >
         <div class="mt-1 border-t border-border/60 px-1 pt-3 text-xs text-muted-foreground">
           No agents are turned on. Turn one on, or add your own, in Settings.
         </div>
@@ -304,6 +304,7 @@ export function AgentLauncher(props: {
             onClick={resetCommand}
             disabled={
               unavailable() ||
+              readOnly() ||
               (!scoped() && (!defaultCommand() || value() === defaultCommand()))
             }
             class="ml-auto flex items-center gap-1 rounded-md px-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
@@ -322,6 +323,7 @@ export function AgentLauncher(props: {
         <Input
           id={inputId}
           disabled={unavailable() || !agent()}
+          readonly={readOnly()}
           value={value()}
           spellcheck="false"
           autocapitalize="off"
@@ -357,15 +359,20 @@ export function AgentLauncher(props: {
                 when={!scoped()}
                 fallback={`Set for ${workspaceLabel(props.env)} only. Reset goes back to ${agent()?.command}.`}
               >
-                Aliases and flags are supported.{" "}
-                <button
-                  type="button"
-                  disabled={unavailable() || !agent()}
-                  onClick={keepForWorkspace}
-                  class="underline-offset-2 hover:text-foreground hover:underline"
+                <Show
+                  when={!readOnly()}
+                  fallback="Change commands on the computer running Terax."
                 >
-                  Set for {workspaceLabel(props.env)} only
-                </button>
+                  Aliases and flags are supported.{" "}
+                  <button
+                    type="button"
+                    disabled={unavailable() || !agent()}
+                    onClick={keepForWorkspace}
+                    class="underline-offset-2 hover:text-foreground hover:underline"
+                  >
+                    Set for {workspaceLabel(props.env)} only
+                  </button>
+                </Show>
               </Show>
             </Show>
           </Show>

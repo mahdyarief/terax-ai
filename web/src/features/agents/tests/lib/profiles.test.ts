@@ -3,36 +3,46 @@ import { describe, expect, it } from "vitest";
 import {
   BUILTIN_AGENTS,
   canAddCustomAgent,
-  DEFAULT_AGENT_SETTINGS,
+  DEFAULT_AGENT_SETTINGS as EMPTY_SETTINGS,
   enabledAgentProfiles,
-  listAgentProfiles,
   normalizeAgentSettings,
-  projectAgentProfile,
   resolveAgentProfiles,
   updateAgent,
 } from "../../lib/profiles";
+import { hostBuiltins } from "../hostAgents";
+
+const DEFAULT_AGENT_SETTINGS = { ...EMPTY_SETTINGS, builtins: hostBuiltins };
 
 describe("agent profiles", () => {
-  it("ships the six built-ins and projects them frozen", () => {
-    const profiles = listAgentProfiles();
-    expect(profiles.map((p) => p.id)).toEqual([
-      "claude",
-      "codex",
-      "gemini",
-      "pi",
-      "opencode",
-      "grok",
-    ]);
-    // Antigravity projects to the legacy `gemini` launcher id.
+  it("shows every agent the host ships, by name", () => {
+    expect(BUILTIN_AGENTS.map((b) => b.id)).toEqual(
+      hostBuiltins.map((b) => b.id),
+    );
+    const profiles = resolveAgentProfiles(DEFAULT_AGENT_SETTINGS);
     expect(profiles[2]).toMatchObject({
-      id: "gemini",
+      label: "Antigravity",
       command: "agy",
-      icon: "antigravity",
-      integration: null,
+      brief: { kind: "flag", flag: "--prompt-interactive" },
+      modelFlag: "--model",
     });
-    expect(Object.isFrozen(profiles)).toBe(true);
-    expect(Object.isFrozen(profiles[0])).toBe(true);
-    expect(BUILTIN_AGENTS.map((b) => b.id)).toContain("antigravity");
+  });
+
+  it("keeps only real changes to how a task is given", () => {
+    const manual = updateAgent(DEFAULT_AGENT_SETTINGS, "claude", {
+      brief: { kind: "manual" },
+      modelFlag: null,
+    });
+    expect(manual.overrides.claude).toEqual({
+      brief: { kind: "manual" },
+      modelFlag: null,
+    });
+    const profile = resolveAgentProfiles(manual)[0];
+    expect([profile.brief.kind, profile.modelFlag]).toEqual(["manual", null]);
+    const back = updateAgent(manual, "claude", {
+      brief: { kind: "argument" },
+      modelFlag: "--model",
+    });
+    expect(back.overrides.claude).toBeUndefined();
   });
 
   it("round-trips unknown saved values by dropping malformed entries", () => {
@@ -48,7 +58,10 @@ describe("agent profiles", () => {
       ],
       order: ["custom-ab12", "claude", "claude", "unknown"],
     });
-    const profiles = resolveAgentProfiles(settings);
+    const profiles = resolveAgentProfiles({
+      ...settings,
+      builtins: hostBuiltins,
+    });
     expect(profiles[0].id).toBe("custom-ab12");
     expect(profiles.find((p) => p.id === "claude")?.label).toBe("My Claude");
     expect(settings.custom).toHaveLength(1);
@@ -71,27 +84,6 @@ describe("agent profiles", () => {
       custom: [{ id: "custom-zzzz", label: "x".repeat(41), command: "c" }],
     });
     expect(long.custom).toHaveLength(0);
-  });
-
-  it("carries legacy launch commands over, including the gemini swap", () => {
-    const settings = normalizeAgentSettings(undefined, {
-      claude: "my-claude",
-      gemini: "my-gemini",
-      codex: "codex",
-    });
-    expect(settings.overrides.claude?.command).toBe("my-claude");
-    expect(settings.overrides.codex).toBeUndefined();
-    expect(settings.custom).toEqual([
-      expect.objectContaining({
-        id: "custom-gemini0",
-        label: "Gemini",
-        command: "my-gemini",
-        integration: "gemini",
-      }),
-    ]);
-    const projected =
-      settings.custom.map((c) => projectAgentProfile(c))[0];
-    expect(projected.id).toBe("custom-gemini0");
   });
 
   it("resets a built-in override when edited back to the default", () => {
