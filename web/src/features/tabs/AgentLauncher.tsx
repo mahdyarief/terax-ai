@@ -147,7 +147,6 @@ export function AgentLauncher(props: {
   }
 
   let keepButton: HTMLButtonElement | undefined;
-  let pressingKeep = false;
 
   function keepForWorkspace() {
     const a = agent();
@@ -335,12 +334,8 @@ export function AgentLauncher(props: {
           aria-invalid={validation().ok ? "false" : "true"}
           onInput={(event) => setDraft(event.currentTarget.value)}
           onBlur={(event) => {
-            if (event.relatedTarget === keepButton) return;
-            if (pressingKeep) {
-              pressingKeep = false;
-              return;
-            }
-            persist(value());
+            // By keyboard; a press on the button never takes the focus.
+            if (event.relatedTarget !== keepButton) persist(value());
           }}
           class="h-8 rounded-xl bg-input/40 px-2.5 font-mono text-xs"
           placeholder={defaultCommand()}
@@ -381,27 +376,8 @@ export function AgentLauncher(props: {
                       keepButton = el;
                     }}
                     disabled={unavailable() || !agent()}
-                    onPointerDown={() => {
-                      pressingKeep = true;
-                    }}
-                    onMouseDown={() => {
-                      pressingKeep = true;
-                    }}
-                    onTouchStart={() => {
-                      pressingKeep = true;
-                    }}
-                    onPointerUp={() => {
-                      pressingKeep = false;
-                    }}
-                    onMouseUp={() => {
-                      pressingKeep = false;
-                    }}
-                    onTouchEnd={() => {
-                      pressingKeep = false;
-                    }}
-                    onPointerCancel={() => {
-                      pressingKeep = false;
-                    }}
+                    // Keeps the focus in the field: its blur saves for every workspace.
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={keepForWorkspace}
                     class="underline-offset-2 hover:text-foreground hover:underline"
                   >

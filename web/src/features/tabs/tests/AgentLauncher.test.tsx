@@ -165,6 +165,14 @@ it("keeps a command for one workspace and resets back to the agent's own", () =>
   expect(input.value).toBe("claude");
 });
 
+/** A press as the browser does it: the field loses focus unless the button refuses it. */
+function press(button: HTMLElement, field: HTMLElement) {
+  if (fireEvent.mouseDown(button)) fireEvent.blur(field);
+  flush();
+  fireEvent.mouseUp(button);
+  fireEvent.click(button);
+}
+
 it("keeps a workspace-only command when Set for only is clicked after a blur on the desktop", () => {
   const ui = render(() => (
     <AgentLauncher
@@ -179,11 +187,7 @@ it("keeps a workspace-only command when Set for only is clicked after a blur on 
   const keep = ui.getByRole("button", { name: "Set for SSH: box only" });
   fireEvent.input(input, { target: { value: "claude --box" } });
   flush();
-  fireEvent.mouseDown(keep);
-  fireEvent.blur(input);
-  flush();
-  fireEvent.mouseUp(keep);
-  fireEvent.click(keep);
+  press(keep, input);
   flush();
   expect(
     agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
@@ -212,10 +216,8 @@ it("keeps a workspace-only command by touch and keyboard activation", () => {
   fireEvent.input(touchInput, { target: { value: "claude --touch" } });
   flush();
   fireEvent.touchStart(touchKeep);
-  fireEvent.blur(touchInput);
-  flush();
   fireEvent.touchEnd(touchKeep);
-  fireEvent.click(touchKeep);
+  press(touchKeep, touchInput);
   flush();
   expect(
     agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
@@ -270,11 +272,7 @@ it("keeps a workspace-only command after a blur on a full-access /app/ device", 
   const keep = ui.getByRole("button", { name: "Set for SSH: box only" });
   fireEvent.input(input, { target: { value: "claude --remote" } });
   flush();
-  fireEvent.mouseDown(keep);
-  fireEvent.blur(input);
-  flush();
-  fireEvent.mouseUp(keep);
-  fireEvent.click(keep);
+  press(keep, input);
   flush();
   expect(
     agentSettings().overrides.claude?.workspaceCommands?.["ssh:box"],
