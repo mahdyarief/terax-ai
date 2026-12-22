@@ -230,7 +230,8 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         | "explorer_set_preferences" | "fs_read_file_scoped"
         | "sys_resource_snapshot" | "scm_open_scoped" | "git_diff_scoped"
         | "fs_list_dirs_scoped" => Some(CommandClass::Read),
-        "workspace_command" | "orchestration_workers" | "agent_usage_snapshot" => {
+        "workspace_command" | "orchestration_workers" | "agent_usage_snapshot"
+        | "control_page_turn" => {
             Some(CommandClass::Control)
         }
 

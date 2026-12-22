@@ -1,4 +1,5 @@
 import { commands, type FrontendResponse_Deserialize } from "@/core/commands";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffect } from "solid-js";
@@ -11,7 +12,8 @@ import {
 import { toast } from "@/ui/toast";
 
 type ControlContext = {
-  window_id: "main";
+  /** The desktop window, or the `/app` page, that shows the caller. */
+  window_id: string;
   space_id: string;
   tab_id: number | null;
   pane_id: number | null;
@@ -27,6 +29,8 @@ type ControlRequest = {
 
 type Options = {
   secondary?: boolean;
+  /** Set in an `/app` page: the requests the host routed to it. */
+  requests?: () => unknown;
   toolView?: () => import("./workspaceTools").ToolView | undefined;
   ready(): boolean;
   navigate(tabId: number, line: number, focus: boolean, column?: number): void;
@@ -230,7 +234,7 @@ async function handleRequest(
 
   const { path, line, focus } = parseOpenRequest(params);
   let focused = false;
-  if (focus) {
+  if (focus && !options.requests) {
     const window = getCurrentWindow();
     try {
       await window.show();
@@ -265,26 +269,59 @@ async function handleRequest(
   };
 }
 
+async function answerRequest(
+  request: ControlRequest,
+  options: Options,
+): Promise<FrontendResponse_Deserialize> {
+  try {
+    return await handleRequest(request, options);
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof RequestError
+          ? { code: error.code, message: error.message }
+          : {
+              code: "frontend_error",
+              message: String((error as Error | null)?.message ?? error),
+            },
+    };
+  }
+}
+
+/** The host allows each request once and only while this page may act on it. */
+async function takePageRequest(request: ControlRequest, options: Options) {
+  const turn = (response?: FrontendResponse_Deserialize) =>
+    invoke<boolean>("control_page_turn", { requestId: request.id, response });
+  try {
+    if (!(await turn())) return;
+    if (!(await turn(await answerRequest(request, options))))
+      console.warn(`[terax] control response expired: ${request.id}`);
+  } catch (error) {
+    console.error("[terax] control request failed:", error);
+  }
+}
+
 export function installControlBridge(options: Options): void {
+  const { requests } = options;
+  if (requests) {
+    createEffect(
+      // Copied, so that a later topic update cannot change a running request.
+      () => JSON.stringify((options.ready() && requests()) || []),
+      (list) => {
+        for (const request of JSON.parse(list) as ControlRequest[])
+          void takePageRequest(request, options);
+      },
+    );
+    return;
+  }
   createEffect(options.ready, (ready) => {
     if (!ready) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
 
     async function respond(request: ControlRequest) {
-      let response: FrontendResponse_Deserialize;
-      try {
-        response = await handleRequest(request, options);
-      } catch (error) {
-        response = {
-          ok: false,
-          error:
-            error instanceof RequestError
-              ? { code: error.code, message: error.message }
-              : { code: "frontend_error", message: String(error) },
-        };
-      }
-
+      const response = await answerRequest(request, options);
       try {
         if (!(await commands.controlRespond(request.id, response))) {
           console.warn(`[terax] control response expired: ${request.id}`);

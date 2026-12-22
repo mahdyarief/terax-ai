@@ -396,6 +396,10 @@ impl SolidAccess {
             "cli-decisions" => super::workspace_state::cli_decision::pending(
                 &self.app, scope, &self.relay_label_of(scope)?,
             ),
+            super::control::page::TOPIC => {
+                let client = super::control::page::client(scope, self.relay_label_of(scope)?);
+                Ok(self.app.state::<super::control::ControlState>().page_requests(&client))
+            }
             "workspace" => self
                 .workspace_service()
                 .remote_workspace_view(
@@ -534,6 +538,11 @@ impl SolidAccess {
                 super::workspace_state::cli_decision::respond(
                     &self.app, scope, &label, args.clone(),
                 )
+            }
+            "control_page_turn" => {
+                self.scoped_doc_tokens(scope)?;
+                let client = super::control::page::client(scope, self.relay_label_of(scope)?);
+                super::control::page::turn(&self.app, &client, args.clone())
             }
             "orchestration_workers" => {
                 use super::workspace_state::worker_host::{dispatch, Caller};

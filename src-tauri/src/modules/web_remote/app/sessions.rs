@@ -298,6 +298,16 @@ pub struct SessionInfo {
     pub tab: String,
 }
 
+/// One live `/app` document: a reload, another tab or a new grant differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayClient {
+    pub label: String,
+    pub session_id: String,
+    pub device_id: String,
+    pub document_id: String,
+    pub grant_epoch: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionError {
     /// The host runs [`MAX_RELAY_SESSIONS`] sessions.
@@ -626,6 +636,21 @@ impl SessionManager {
         let sessions = self.sessions.lock().unwrap();
         let entry = sessions.get(&session_id)?;
         Some((session_id, entry.device_id.clone()))
+    }
+
+    /// The document holding a relay label, and whether its page is connected.
+    pub fn client_for_label(&self, label: &str) -> Option<(RelayClient, bool)> {
+        let session_id = self.label_to_id.lock().unwrap().get(label)?.clone();
+        let sessions = self.sessions.lock().unwrap();
+        let entry = sessions.get(&session_id).filter(|entry| entry.ready)?;
+        let client = RelayClient {
+            label: entry.label.clone(),
+            session_id,
+            device_id: entry.device_id.clone(),
+            document_id: entry.document_id.clone(),
+            grant_epoch: entry.grant_epoch,
+        };
+        Some((client, entry.subscribers > 0))
     }
 
     pub fn push_callback(&self, label: &str, id: u32, payload: serde_json::Value) -> bool {

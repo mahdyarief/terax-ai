@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -22,6 +22,7 @@ use terax_control_protocol::{
 };
 
 use crate::modules::agent_events::{self, AgentHost, HookState, TauriAgentHost};
+use crate::modules::state_stream::StateStream;
 use crate::modules::web_remote::WebRemoteState;
 use crate::modules::workspace_state::WorkspaceService;
 use crate::modules::{fs, workspace};
@@ -60,12 +61,18 @@ struct PaneCredential {
     order: VecDeque<String>,
 }
 
+struct PendingRequest {
+    sender: SyncSender<FrontendResponse>,
+    /// Set when an `/app` page must answer instead of a desktop window.
+    page: Option<page::PageCall>,
+}
+
 struct ControlCore {
     runtime: OnceLock<RuntimeInfo>,
     frontend_ready: AtomicBool,
     shutting_down: AtomicBool,
     active_connections: AtomicUsize,
-    pending: Mutex<HashMap<String, SyncSender<FrontendResponse>>>,
+    pending: Mutex<HashMap<String, PendingRequest>>,
     hooks: HookState,
     panes: Mutex<HashMap<u32, Vec<PaneCredential>>>,
     starting: Mutex<HashSet<String>>,
@@ -602,6 +609,7 @@ pub(crate) fn hosted_public(app:&tauri::AppHandle, pty:u32, id:&str, mut envelop
     }
 }
 
+pub(crate) mod page;
 mod public;
 fn route_request(
     mut request: ControlRequest,
@@ -895,14 +903,6 @@ fn forward_to_frontend_with_timeout(
     state: &ControlState,
     timeout: Duration,
 ) -> ControlResponse {
-    if !state.0.frontend_ready.load(Ordering::Acquire) {
-        return ControlResponse::failure(
-            request.id,
-            "frontend_not_ready",
-            "Terax is still restoring its workspace; try again shortly",
-        );
-    }
-
     let context =
         match crate::modules::workspace_state::control_context(app, request.caller.pane_id) {
             Ok(context) => context,
@@ -914,28 +914,8 @@ fn forward_to_frontend_with_timeout(
 
 fn forward_in_context(
     request: ControlRequest, app: &tauri::AppHandle, state: &ControlState,
-    timeout: Duration, context: crate::modules::workspace_state::ControlContext,
+    timeout: Duration, mut context: crate::modules::workspace_state::ControlContext,
 ) -> ControlResponse {
-    if !state.0.frontend_ready.load(Ordering::Acquire) {
-        return ControlResponse::failure(request.id, "frontend_not_ready", "Workspace not ready");
-    }
-    let id = request.id.clone();
-    let (sender, receiver) = mpsc::sync_channel(1);
-    {
-        let mut pending = state.0.pending.lock().expect("control pending poisoned");
-        if pending.len() >= MAX_PENDING_REQUESTS {
-            return ControlResponse::failure(
-                id,
-                "server_busy",
-                "too many pending frontend requests",
-            );
-        }
-        if pending.contains_key(&id) {
-            return ControlResponse::failure(id, "duplicate_id", "request id is already pending");
-        }
-        pending.insert(id.clone(), sender);
-    }
-
     #[derive(Clone, serde::Serialize)]
     struct UiRequest {
         #[serde(flatten)]
@@ -943,17 +923,48 @@ fn forward_in_context(
         context: crate::modules::workspace_state::ControlContext,
     }
 
-    let window = context.window_id.clone();
-    let frontend_request = UiRequest {
-        request: FrontendRequest {
-            id: id.clone(),
-            method: request.method,
-            params: request.params,
-            caller: request.caller,
-        },
-        context,
+    let id = request.id;
+    let pane = request.caller.pane_id;
+    let frontend = FrontendRequest {
+        id: id.clone(),
+        method: request.method,
+        params: request.params,
+        caller: request.caller,
     };
-    if let Err(error) = app.emit_to(window, CONTROL_EVENT, frontend_request) {
+    match page::origin(app, pane, &context) {
+        Ok(None) => {}
+        Ok(Some(client)) => {
+            context.window_id = client.label.clone();
+            let payload = json!(UiRequest { request: frontend, context: context.clone() });
+            let (handle, target) = (app.clone(), client.clone());
+            let call = page::PageCall {
+                client,
+                payload,
+                claimed: false,
+                still: Arc::new(move || page::unchanged(&handle, pane, &context, &target)),
+            };
+            return page::ask(state, id, call, timeout, &|| {
+                app.state::<StateStream>().touch_remote_topic(page::TOPIC);
+            });
+        }
+        Err(code) => {
+            return ControlResponse::failure(id, code, "The page showing this terminal is unavailable")
+        }
+    }
+
+    if !state.0.frontend_ready.load(Ordering::Acquire) {
+        return ControlResponse::failure(
+            id,
+            "frontend_not_ready",
+            "Terax is still restoring its workspace; try again shortly",
+        );
+    }
+    let receiver = match park(state, &id, None) {
+        Ok(receiver) => receiver,
+        Err(response) => return *response,
+    };
+    let window = context.window_id.clone();
+    if let Err(error) = app.emit_to(window, CONTROL_EVENT, UiRequest { request: frontend, context }) {
         state
             .0
             .pending
@@ -966,7 +977,40 @@ fn forward_in_context(
             format!("could not reach Terax UI: {error}"),
         );
     }
+    settle(state, id, receiver, timeout)
+}
 
+fn park(
+    state: &ControlState,
+    id: &str,
+    page: Option<page::PageCall>,
+) -> Result<Receiver<FrontendResponse>, Box<ControlResponse>> {
+    let mut pending = state.0.pending.lock().expect("control pending poisoned");
+    if pending.len() >= MAX_PENDING_REQUESTS {
+        return Err(Box::new(ControlResponse::failure(
+            id,
+            "server_busy",
+            "too many pending frontend requests",
+        )));
+    }
+    if pending.contains_key(id) {
+        return Err(Box::new(ControlResponse::failure(
+            id,
+            "duplicate_id",
+            "request id is already pending",
+        )));
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    pending.insert(id.to_owned(), PendingRequest { sender, page });
+    Ok(receiver)
+}
+
+fn settle(
+    state: &ControlState,
+    id: String,
+    receiver: Receiver<FrontendResponse>,
+    timeout: Duration,
+) -> ControlResponse {
     match receiver.recv_timeout(timeout) {
         Ok(response) if response.ok => {
             ControlResponse::success(id, response.result.unwrap_or(Value::Null))
@@ -1098,13 +1142,13 @@ pub fn control_respond(
     request_id: String,
     response: FrontendResponse,
 ) -> bool {
-    let sender = state
-        .0
-        .pending
-        .lock()
-        .expect("control pending poisoned")
-        .remove(&request_id);
-    sender.is_some_and(|sender| sender.send(response).is_ok())
+    let mut pending = state.0.pending.lock().expect("control pending poisoned");
+    if pending.get(&request_id).is_none_or(|entry| entry.page.is_some()) {
+        return false;
+    }
+    pending
+        .remove(&request_id)
+        .is_some_and(|entry| entry.sender.send(response).is_ok())
 }
 
 fn write_response(stream: &mut TcpStream, response: &ControlResponse) -> std::io::Result<()> {

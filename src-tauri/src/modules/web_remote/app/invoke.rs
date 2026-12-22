@@ -31,8 +31,6 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "agent_hooks_status",
     "asset_grant",
     "asset_revoke",
-    "control_frontend_ready",
-    "control_respond",
     "explorer_clipboard_set",
     "explorer_copy",
     "explorer_create",
@@ -934,6 +932,9 @@ mod tests {
             "fs_clipboard_paths",
             "mcp_config_read", "mcp_config_save", // local client configuration only
             "workspace_pick_folder",
+            // Desktop windows only: a page answers through control_page_turn.
+            "control_frontend_ready",
+            "control_respond",
             // Only the desktop owns the global detached shell inventory.
             "host_detached",
             "host_reattach_detached",
