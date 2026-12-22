@@ -2722,6 +2722,12 @@ pub(super) mod tests {
 
         // (d) Rollover: handler captures gen at lookup, live gen changed
         // before revalidate -> write rejected (404), nothing written.
+        // The stream of (a) reads the generation too: wait until it ended.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while d.viewers.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            assert!(std::time::Instant::now() < deadline, "(a) stream never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         {
             let mut seq = terminal.generation_seq.lock().unwrap();
             *seq = vec![1, 2];

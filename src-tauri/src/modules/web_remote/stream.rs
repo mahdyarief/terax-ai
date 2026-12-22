@@ -63,6 +63,8 @@ use super::tabs::TabRegistry;
 pub const MAX_STREAMS_PER_DEVICE: usize = 16;
 /// Bytes a viewer may fall behind before it is rebuilt from a snapshot.
 pub const LAG_BYTES: usize = 2 * 1024 * 1024;
+/// Most events one pass sends: meta, snapshot, resize, data and exit.
+const PASS_EVENTS: usize = 5;
 /// How often a quiet terminal is re-checked, so an exit is never missed.
 const IDLE_POLL: Duration = Duration::from_secs(1);
 
@@ -246,6 +248,17 @@ pub(crate) async fn run_scoped(
     let mut started = false;
     let mut failed_at: Option<u64> = None;
     loop {
+        // Room first, then read the log: output a slow page has no room for
+        // stays in the log instead of being dropped. The permits only prove
+        // the room; this task is the queue's one sender, so it stays free.
+        match tx.reserve_many(PASS_EVENTS).await {
+            Ok(room) => drop(room),
+            Err(_) => break,
+        }
+        // Waiting may have outlived the device.
+        if !devices.contains(&device_id) {
+            break;
+        }
         // Revalidate immediately before every chunk (removal during replay).
         if let Some(check) = &revalidate {
             if !check() {
@@ -269,8 +282,11 @@ pub(crate) async fn run_scoped(
             }
         }
         let before = cursor.sequence;
-        match drain(&terminal, &tx, &mut cursor) {
-            Ok(()) => failed_at = None,
+        let more = match drain(&terminal, &tx, &mut cursor) {
+            Ok(more) => {
+                failed_at = None;
+                more
+            }
             Err(()) => {
                 // A log that cannot serve even the snapshot's own sequence is
                 // broken: rebuild once, then end instead of spinning.
@@ -281,9 +297,12 @@ pub(crate) async fn run_scoped(
                 send_snapshot(&terminal, &tx, &mut cursor);
                 continue;
             }
-        }
+        };
         if cursor.since_snapshot > LAG_BYTES {
             send_snapshot(&terminal, &tx, &mut cursor);
+            continue;
+        }
+        if more {
             continue;
         }
         if let Some(code) = terminal.exit_code() {
@@ -295,11 +314,7 @@ pub(crate) async fn run_scoped(
             _ = tx.closed() => break,
             _ = ticker.tick() => {}
             _ = notices.changed() => {}
-            _ = device_updates.changed() => {
-                if !devices.contains(&device_id) {
-                    break;
-                }
-            }
+            _ = device_updates.changed() => {}
         }
     }
 }
@@ -329,38 +344,36 @@ fn send_snapshot(terminal: &Arc<dyn Terminal>, tx: &mpsc::Sender<Item>, cursor: 
     cursor.size = Some((snapshot.cols, snapshot.rows));
 }
 
-/// Sends everything the log appended after the cursor. `Err` means the log
-/// no longer reaches back that far: only a snapshot can repair it.
+/// Sends the next event the log holds after the cursor; true while there may
+/// be more. `Err` means the log no longer reaches back that far: only a
+/// snapshot can repair it.
 fn drain(
     terminal: &Arc<dyn Terminal>,
     tx: &mpsc::Sender<Item>,
     cursor: &mut Cursor,
-) -> Result<(), ()> {
-    loop {
-        let events = terminal.replay_after(cursor.sequence).map_err(|_| ())?;
-        if events.is_empty() {
-            return Ok(());
-        }
-        for event in events {
-            cursor.sequence += event.sequence_len();
-            match event {
-                ReplayEvent::Output { bytes } => {
-                    cursor.since_snapshot += bytes.len();
-                    if cursor.since_snapshot > LAG_BYTES {
-                        return Ok(());
-                    }
-                    let data = super::server::base64(&bytes);
-                    sse::send(tx, sse::event(Some(cursor.sequence), "data", &data));
-                }
-                #[cfg(test)]
-                ReplayEvent::Resize { cols, rows } => {
-                    cursor.size = Some((cols, rows));
-                    let data = serde_json::json!({ "cols": cols, "rows": rows }).to_string();
-                    sse::send(tx, sse::event(Some(cursor.sequence), "resize", &data));
-                }
+) -> Result<bool, ()> {
+    let events = terminal.replay_after(cursor.sequence).map_err(|_| ())?;
+    let Some(event) = events.into_iter().next() else {
+        return Ok(false);
+    };
+    cursor.sequence += event.sequence_len();
+    match event {
+        ReplayEvent::Output { bytes } => {
+            cursor.since_snapshot += bytes.len();
+            // The caller sends a snapshot instead.
+            if cursor.since_snapshot <= LAG_BYTES {
+                let data = super::server::base64(&bytes);
+                sse::send(tx, sse::event(Some(cursor.sequence), "data", &data));
             }
         }
+        #[cfg(test)]
+        ReplayEvent::Resize { cols, rows } => {
+            cursor.size = Some((cols, rows));
+            let data = serde_json::json!({ "cols": cols, "rows": rows }).to_string();
+            sse::send(tx, sse::event(Some(cursor.sequence), "resize", &data));
+        }
     }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -658,6 +671,93 @@ mod tests {
         assert!(events.contains("d29ybGQ="), "{events}");
         assert!(!events.contains("aGVsbG8="), "{events}");
         assert!(events.contains("id: 10"), "{events}");
+    }
+
+    fn settle(runtime: &tokio::runtime::Runtime) {
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(20)).await });
+    }
+
+    /// Reads until the stream is quiet, then returns the events as (name, id, bytes).
+    fn read_all(
+        runtime: &tokio::runtime::Runtime,
+        rx: &mut mpsc::Receiver<Item>,
+    ) -> Vec<(String, u64, Vec<u8>)> {
+        use base64::Engine as _;
+        let mut text = String::new();
+        loop {
+            let part = collect(rx);
+            if part.is_empty() {
+                break;
+            }
+            text.push_str(&part);
+            settle(runtime);
+        }
+        text.split_terminator("\n\n")
+            .map(|event| {
+                let field = |name: &str| {
+                    event
+                        .lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .unwrap_or_default()
+                };
+                let bytes = match field("event: ") {
+                    "data" | "snapshot" => base64::engine::general_purpose::STANDARD
+                        .decode(field("data: "))
+                        .unwrap(),
+                    _ => Vec::new(),
+                };
+                (
+                    field("event: ").to_string(),
+                    field("id: ").parse().unwrap_or(0),
+                    bytes,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_page_that_reads_late_still_gets_every_line() {
+        let terminal = FakeTerminal::new(80, 24, b"");
+        let (runtime, mut rx) = start(terminal.clone(), None);
+        settle(&runtime);
+        // One event per line, more than the queue holds, before the page reads.
+        let mut printed = Vec::new();
+        for n in 1..=300 {
+            let line = format!("line {n}\r\n");
+            terminal.push(line.as_bytes());
+            printed.extend_from_slice(line.as_bytes());
+            runtime.block_on(tokio::task::yield_now());
+        }
+        terminal.exit(0);
+        let events = read_all(&runtime, &mut rx);
+        let mut got = Vec::new();
+        for (name, id, bytes) in &events {
+            got.extend_from_slice(bytes);
+            if name == "data" {
+                assert_eq!(*id, got.len() as u64, "a gap before this event");
+            }
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&got),
+            String::from_utf8_lossy(&printed)
+        );
+        assert_eq!(events.last().unwrap().0, "exit", "exit follows the output");
+    }
+
+    #[test]
+    fn a_page_that_falls_past_the_log_gets_a_snapshot_not_a_gap() {
+        let terminal = FakeTerminal::new(80, 24, b"");
+        let (runtime, mut rx) = start(terminal.clone(), None);
+        settle(&runtime);
+        for _ in 0..300 {
+            terminal.push(b"0123456789");
+            runtime.block_on(tokio::task::yield_now());
+        }
+        // The log keeps only its last lines while the page reads nothing.
+        terminal.truncate(2900);
+        let events = read_all(&runtime, &mut rx);
+        let (name, id, bytes) = events.last().unwrap();
+        assert_eq!((name.as_str(), *id, bytes.len()), ("snapshot", 3000, 100));
     }
 
     #[test]
