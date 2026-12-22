@@ -38,7 +38,7 @@ jobs:
         with:
           workspaces: ./src-tauri -> target
       - name: Desktop UI and terminal tests
-        run: pnpm exec vitest run --root web src/ui/resizable/tests src/features/sidebar/tests src/features/web-remote/tests/RemoteAccessPill.test.tsx src/features/terminal/tests/ghostty/webgl
+        run: pnpm exec vitest run --root web src/ui/resizable/tests src/features/sidebar/tests src/features/web-remote/tests/RemoteAccessPill.test.tsx src/features/terminal/tests/ghostty/webgl src/features/agents src/features/orchestration
       - name: Build desktop assets
         run: |
           pnpm build
