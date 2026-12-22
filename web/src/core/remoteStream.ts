@@ -42,7 +42,8 @@ export const remoteStateTransport: StateTransport = {
       await call("state_subscribe", { topic, token });
     } catch (error) {
       if (
-        topic.startsWith("explorer:") &&
+        // One refused panel must not end the stream of the whole page.
+        /^(explorer|workers):/.test(topic) &&
         error instanceof AccessDenied &&
         error.code === "not_found"
       )

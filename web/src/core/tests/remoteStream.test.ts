@@ -217,6 +217,47 @@ describe("remote state transport (POST /api/app/invoke table)", () => {
     good.dispose();
   });
 
+  it("keeps the other topics when a workers topic is refused", async () => {
+    setRemoteContext(context("s1", NONCE_A));
+    const h = harness();
+    const normal = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation((cmd, args) => {
+      if (cmd !== "state_subscribe" || args.topic !== "workers:a")
+        return normal(cmd, args);
+      h.calls.push({ cmd, args });
+      return Promise.reject({ code: "not_found", message: "not granted" });
+    });
+    const page = createRoot((dispose) => ({
+      store: h.useTopic("workspace"),
+      dispose,
+    }));
+    await vi.waitFor(() => expect(h.polls()).toHaveLength(1));
+    h.pending[0]!.resolve({
+      rev: 1,
+      snapshot: true,
+      frames: [
+        { topic: "workspace", rev: 1, kind: "replace", data: { activeId: "a" } },
+      ],
+    });
+    await vi.waitFor(() => expect(h.polls()).toHaveLength(2));
+    const panel = createRoot((dispose) => ({
+      store: h.useTopic("workers:a"),
+      dispose,
+    }));
+    const refused = () =>
+      h.subscribes().filter((c) => c.args.topic === "workers:a");
+    await vi.waitFor(() => expect(refused()).toHaveLength(1));
+    // Longer than the retry delay of the stream.
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    flush();
+    expect(refused()).toHaveLength(1);
+    expect(h.opens()).toHaveLength(1);
+    expect(page.store.value).toEqual({ activeId: "a" });
+    expect(panel.store.value).toBeUndefined();
+    panel.dispose();
+    page.dispose();
+  });
+
   it("clears stores and stops retrying on permanent denial, then resumes on a fresh epoch", async () => {
     setRemoteContext(context("s1", NONCE_A));
     const h = harness();
