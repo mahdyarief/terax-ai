@@ -191,6 +191,44 @@ it.each([
   },
 );
 
+it("keeps focus the user moved while the dialog's first focus is pending", async () => {
+  const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({ matches: true })),
+  );
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  try {
+    await quietSolid(async () => {
+      const view = render(() => (
+        <TeraxDialog title="Edit agent" onDismiss={() => {}}>
+          <input autofocus aria-label="Name" />
+          <input aria-label="Model option" />
+        </TeraxDialog>
+      ));
+      try {
+        const model = (await screen.findByLabelText(
+          "Model option",
+        )) as HTMLInputElement;
+        model.focus();
+        expect(document.activeElement).toBe(model);
+        for (let n = 0; n < 8 && frames.length; n++) frames.shift()?.(n);
+        expect(document.activeElement).toBe(model);
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    scrollTo.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("tears down a dialog immediately when reduced motion is enabled", async () => {
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.stubGlobal(
