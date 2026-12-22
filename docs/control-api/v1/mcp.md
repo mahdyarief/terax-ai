@@ -92,7 +92,8 @@ For `agent_spawn`:
   approval is refused if that command changes after the review.
 - Workers start without a shell. An agent command that uses pipes, `&&`,
   variables, substitutions or aliases returns `unsupported_command` at launch.
-  Quotes and leading `NAME=value` entries work.
+  Quotes and leading `NAME=value` entries work. A leading `PATH=` also decides
+  where the program is looked up; its relative entries are ignored.
 - For an agent set to manual briefs, approval opens the agent and the panel
   shows the brief with a Copy button. The person pastes it; Terax never types
   into the terminal.
@@ -109,7 +110,9 @@ epoch) and return:
 
 - Proposals live for 10 minutes and the queue holds at most 16 entries; a
   reused `requestId` with different arguments returns `request_conflict`, while
-  an identical retry is idempotent (`pending_review` or `claimed`).
+  an identical retry is idempotent (`pending_review` or `claimed`). After 10
+  minutes or a team settings save the host forgets a `requestId`, claimed ones
+  included, so the same call then makes a new proposal, which again needs approval.
 - A human sees the proposal under "Coordinator proposals" in `WorkerPanel`,
   loads one or more into the draft, then reviews and launches them via the
   normal Reserve → Approve flow. The model is shown before approval and is part
@@ -119,7 +122,8 @@ epoch) and return:
   nothing: if one id is expired or already claimed, none is taken.
 - A Space runs at most 3 workers.
 - `agent_assign`/`task_create` target an existing worker, with or without a
-  role, and create a follow-up run named `<name>-next`; they require human review before launch.
+  role, and create a follow-up run named `<name>-next` (a long
+  name is shortened to fit 64 bytes); they require human review before launch.
 - `agent_stop` returns `{ "status": "pending_confirmation", "id": "<id>" }`;
   a human allows or denies it in `StopRequests` (`DecideStop`). Confirmed stops
   affect only the exact PTY generation; the request expires after 60 seconds.
