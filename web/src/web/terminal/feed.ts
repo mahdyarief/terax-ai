@@ -44,6 +44,19 @@ export function decodeBase64(text: string): Uint8Array {
 /** RIS. `clear` alone keeps the prompt line, and the replay prints it again. */
 const FULL_RESET = new TextEncoder().encode("\x1bc");
 
+const MARK = [0x1b, 0x5d, 0x31, 0x33, 0x33, 0x3b]; // ESC ] 133 ;
+
+/** Where the last prompt starts (OSC 133 A), or -1 if a command ran since (C). */
+function idlePrompt(bytes: Uint8Array): number {
+  for (let at = bytes.length - MARK.length - 1; at >= 0; at -= 1) {
+    if (!MARK.every((byte, i) => bytes[at + i] === byte)) continue;
+    const kind = bytes[at + MARK.length];
+    if (kind === 0x41) return at;
+    if (kind === 0x43) return -1;
+  }
+  return -1;
+}
+
 export class RemoteTerminalFeed {
   cols = 80;
   rows = 24;
@@ -112,9 +125,21 @@ export class RemoteTerminalFeed {
         this.terminal.resize(cols, rows);
         this.terminal.write(bytes.subarray(offset, sizes[i + 1]![0]));
       }
+      const last = sizes.at(-1)?.[0] ?? 0;
+      let from = last;
+      if (this.wanted) {
+        // Only an idle prompt is right at another grid. What programs drew
+        // moves the cursor by the rows it had at the shell's own grid.
+        const prompt = idlePrompt(bytes);
+        from = prompt < 0 ? bytes.length : Math.max(last, prompt);
+        if (from > last) {
+          this.terminal.resize(this.cols, this.rows);
+          this.terminal.write(bytes.subarray(last, from));
+        }
+      }
       const { cols, rows } = this.wanted ?? this;
       this.terminal.resize(cols, rows);
-      this.terminal.write(bytes.subarray(sizes.at(-1)?.[0] ?? 0));
+      this.terminal.write(bytes.subarray(from));
       this.sequence = sequenceOf(id, this.sequence);
     } finally {
       this.replaying = false;

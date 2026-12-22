@@ -94,4 +94,26 @@ describe("an idle prompt in the browser (real Ghostty core)", () => {
     feed.unwant();
     expect([model.cols, model.rows, screen()]).toEqual([80, 24, "text"]);
   });
+
+  it("replays what a program drew at the shell's own grid", () => {
+    const frame = (n: number) => `+${"-".repeat(118)}+\r\n| frame ${n}`.padEnd(230, " ") + "|";
+    let log = `${START}\x1b]133;C\x1b\\\r\n${frame(0)}`;
+    for (let n = 1; n < 20; n += 1) log += `\x1b[1A\r\x1b[J${frame(n)}`;
+    for (const end of ["", `\r\n${START}`]) {
+      meta(120, 40);
+      feed.want({ cols: 45, rows: 40 });
+      feed.snapshot("1", btoa(log + end));
+      expect([model.cols, model.rows]).toEqual([45, 40]);
+      expect(model.readText(2000).match(/frame \d+/g)).toEqual(["frame 19"]);
+      if (end) expect(screen().endsWith(TEXT)).toBe(true);
+    }
+  });
+
+  it("shows an idle prompt at once when the shell's size changed before", () => {
+    meta(150, 40, [[0, 80, 24], [START.length, 150, 40]]);
+    feed.want({ cols: 45, rows: 40 });
+    feed.snapshot("1", btoa(START + REDRAW));
+    expect(screen()).toBe(TEXT);
+    expect(model.presentationSuppressed()).toBe(false);
+  });
 });
