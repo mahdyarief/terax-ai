@@ -17,6 +17,7 @@ export type ActivityRow = {
   name: string;
   status: string;
   updatedAt?: number;
+  silent?: string;
 };
 
 export type LeafActivity = {

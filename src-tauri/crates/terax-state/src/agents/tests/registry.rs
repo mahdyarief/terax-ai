@@ -71,6 +71,7 @@ fn tab_activity_selects_only_supplied_ptys_and_retains_acknowledged_agent_identi
         model.tab_activity(&[1]),
         Some((Activity::Idle, Some("codex")))
     );
+    assert!(model.silent(&[1], "codex") && !model.silent(&[1], "claude"));
     assert_eq!(model.tab_activity(&[1, 2]), Some((Activity::Finished, None)));
     assert_eq!(model.tab_activity(&[2]), Some((Activity::Finished, None)));
     assert!(model.tab_activity(&[4]).is_none());

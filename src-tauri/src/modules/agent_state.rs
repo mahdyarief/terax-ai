@@ -85,6 +85,7 @@ impl AgentService {
             }).collect();
             tab.agent = owner.agents.tab_activity(&ids).map(|(activity, name)| {
                 super::web_remote::tabs::RemoteAgent {
+                    silent: name.is_some_and(|name| owner.agents.silent(&ids, name)),
                     kind: name.map(str::to_owned),
                     state: match activity {
                         Activity::Idle => "idle",
@@ -431,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_shown_in_a_browser_keeps_its_agent() {
+    fn a_tab_shown_in_a_browser_keeps_its_agent_and_says_when_it_is_silent() {
         use crate::modules::web_remote::tabs::RemoteTabEntry;
         let service = AgentService::default();
         let mut agents = WindowAgents::default();
@@ -451,6 +452,7 @@ mod tests {
         service.project_tabs(entries.iter_mut());
         let agent = entries[0].tab.agent.as_ref().unwrap();
         assert_eq!((agent.kind.as_deref(), agent.state.as_str()), (Some("codex"), "idle"));
+        assert!(agent.silent);
     }
 
     #[test]

@@ -42,7 +42,7 @@ export type RemoteTab = {
   cwd?: string;
   mode?: "terminal" | "blocks";
   panes?: RemotePane[];
-  agent?: { kind: string | null; state: string } | null;
+  agent?: { kind: string | null; state: string; silent?: boolean } | null;
 };
 
 export type TabSnapshot = { version: number; tabs: RemoteTab[] };

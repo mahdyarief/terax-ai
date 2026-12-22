@@ -36,6 +36,9 @@ pub struct RemotePane {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteAgent {
+    /// No hook reported yet: that it runs is all that is known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
     /// The agent's name when known ("claude", "codex", ...).
     pub kind: Option<String>,
     /// `working`, `attention`, `finished` or `idle`.

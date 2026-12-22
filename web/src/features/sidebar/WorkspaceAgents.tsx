@@ -1,11 +1,16 @@
-import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
-import { displayAgent } from "@/features/agents";
+import {
+  commands,
+  type AgentEntity_Serialize,
+  type Tab_Serialize,
+} from "@/core/commands";
+import { AGENT_LAUNCHERS, displayAgent } from "@/features/agents";
 import {
   foldActivity,
   groupByTab,
   type ActivityState,
 } from "@/features/agents/monitor/activity";
 import { panes, type RemoteTab } from "@/web/tabs";
+import { Button } from "@/ui/button";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 type Row = {
@@ -15,7 +20,11 @@ type Row = {
   name: string;
   status: string;
   updatedAt?: number;
+  /** The agent's id while none of its hooks reported: only that it runs is known. */
+  silent?: string;
 };
+
+type Hooks = "off" | "on" | "enabling" | "enabled" | { error: string };
 
 export function formatElapsed(
   updatedAt: number,
@@ -65,8 +74,9 @@ export function workspaceAgents(
       leafId,
       title,
       name: displayAgent(session?.agent ?? ""),
-      status,
+      status: status === "starting" ? "running" : status,
     };
+    if (session && session.provenance !== "hook") row.silent = session.agent;
     if (typeof updatedAt === "number" && updatedAt > 0) row.updatedAt = updatedAt;
     rows.push(row);
   }
@@ -86,8 +96,12 @@ export function workspaceAgents(
       tabId: tab.id,
       title,
       name: displayAgent(tab.agent.kind ?? ""),
-      status: tab.agent.state,
+      status:
+        tab.agent.silent && tab.agent.state === "idle"
+          ? "running"
+          : tab.agent.state,
     };
+    if (tab.agent.silent && tab.agent.kind) row.silent = tab.agent.kind;
     if (leafId != null) {
       row.leafId = leafId;
       seen.add(`${tab.id}:${leafId}`);
@@ -104,6 +118,9 @@ export default function WorkspaceAgents(props: {
   entities?: Record<string, AgentEntity_Serialize>;
   remoteTabs?: readonly RemoteTab[];
   open(tabId: number, leafId?: number): void;
+  /** The space's shells run on the host, whose agent settings hooks change. */
+  local?: boolean;
+  launch?(): void;
 }) {
   const rows = createMemo(() =>
     workspaceAgents(
@@ -135,6 +152,63 @@ export default function WorkspaceAgents(props: {
       );
     },
   );
+  // Kept here: a row is rebuilt on every status change.
+  const [hooks, setHooks] = createSignal<Record<string, Hooks>>({});
+  const setHook = (agent: string, value: Hooks) =>
+    setHooks((prev) => ({ ...prev, [agent]: value }));
+  createEffect(
+    () =>
+      props.local
+        ? [...new Set(rows().map((row) => row.silent))]
+            .filter((id) =>
+              AGENT_LAUNCHERS.some((a) => a.id === id && a.supportsHooks),
+            )
+            .sort()
+            .join()
+        : "",
+    (key) => {
+      const agents = key ? key.split(",") : [];
+      setHooks((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).filter(([agent]) => agents.includes(agent)),
+        ),
+      );
+      let current = true;
+      for (const agent of agents)
+        void commands
+          .agentHooksStatus(agent)
+          .then((on) => {
+            if (current)
+              setHooks((prev) =>
+                prev[agent] ? prev : { ...prev, [agent]: on ? "on" : "off" },
+              );
+          })
+          .catch(() => undefined);
+      return () => {
+        current = false;
+      };
+    },
+  );
+  const enable = async (agent: string) => {
+    setHook(agent, "enabling");
+    try {
+      await commands.agentEnableHooks(agent);
+      setHook(agent, "enabled");
+    } catch (error) {
+      setHook(agent, { error: String(error) });
+    }
+  };
+  const hookNote = (agent: string, name: string) => {
+    const state = hooks()[agent];
+    const trust =
+      agent === "codex" ? " Codex asks you to trust new hooks: allow them." : "";
+    if (state === "enabled") return `Hooks are on. Restart ${name}.${trust}`;
+    if (state === "on")
+      return `Hooks are on, but ${name} has not reported yet.${trust}`;
+    if (typeof state === "object")
+      return `Could not turn on hooks: ${state.error}`;
+    return "Terax's hooks are off, so its status is unknown.";
+  };
   const groups = createMemo(() => groupByTab(rows(), activity()));
   return (
     <section
@@ -147,7 +221,21 @@ export default function WorkspaceAgents(props: {
       <For
         each={groups()}
         fallback={
-          <p class="p-3 text-koma-dim">No agents detected in this space.</p>
+          <div class="flex flex-col items-start gap-2 p-3 text-koma-dim">
+            <p>
+              No agents here yet: type claude or codex in a terminal, or launch
+              one.
+            </p>
+            <Show when={props.launch}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => props.launch?.()}
+              >
+                Launch agents
+              </Button>
+            </Show>
+          </div>
         }
       >
         {(group) => (
@@ -161,6 +249,7 @@ export default function WorkspaceAgents(props: {
                 // one; fall back to the live row for untracked leaves.
                 const shownStatus = activity?.raw ?? row.status;
                 return (
+                <>
                 <button
                   type="button"
                   class="flex w-full flex-col gap-1 border-b border-koma-border p-2 pl-4 text-left hover:bg-koma-hover"
@@ -195,6 +284,39 @@ export default function WorkspaceAgents(props: {
                     </Show>
                   </span>
                 </button>
+                <Show when={row.silent && hooks()[row.silent] && row.silent}>
+                  {(agent) => (
+                    <div class="flex flex-col items-start gap-1.5 border-b border-koma-border p-2 pl-4 text-[11px] text-koma-dim">
+                      <p
+                        class="break-words"
+                        role={
+                          typeof hooks()[agent()] === "object"
+                            ? "alert"
+                            : "status"
+                        }
+                      >
+                        {hookNote(agent(), row.name)}
+                      </p>
+                      <Show
+                        when={!["on", "enabled"].includes(
+                          hooks()[agent()] as string,
+                        )}
+                      >
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={hooks()[agent()] === "enabling"}
+                          onClick={() => void enable(agent())}
+                        >
+                          {hooks()[agent()] === "enabling"
+                            ? "Turning on"
+                            : "Turn on status"}
+                        </Button>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
+                </>
                 );
               }}
             </For>

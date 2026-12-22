@@ -9,7 +9,14 @@ import WorkspaceAgents, {
 } from "../WorkspaceAgents";
 import { SidebarRail } from "../SidebarRail";
 
+const mocks = vi.hoisted(() => ({
+  agentHooksStatus: vi.fn(),
+  agentEnableHooks: vi.fn(),
+}));
+vi.mock("@/core/commands", () => ({ commands: mocks }));
+
 afterEach(() => {
+  vi.resetAllMocks();
   cleanup();
   localStorage.clear();
 });
@@ -182,7 +189,7 @@ it("drops private, foreign and stale agents", async () => {
   await vi.waitFor(() =>
     expect(ui.queryByRole("button", { name: /Claude Code/ })).toBeNull(),
   );
-  expect(ui.getByText("No agents detected in this space.")).toBeTruthy();
+  expect(ui.getByText(/^No agents here yet/)).toBeTruthy();
 });
 
 it("opens the native agent pane and excludes absent tabs", () => {
@@ -254,4 +261,80 @@ it("restores visible icons in order, dropping duplicate and stale ids", () => {
   expect(
     ui.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
   ).toEqual(["Agents", "Files", "Customize sidebar"]);
+});
+
+const silent = (agent = "codex") => ({
+  a: entity({
+    session: {
+      ...entity().session!,
+      agent,
+      state: "starting",
+      provenance: "process",
+    },
+  }),
+});
+const panel = (props: Partial<Parameters<typeof WorkspaceAgents>[0]> = {}) =>
+  render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={silent()}
+      open={vi.fn()}
+      local
+      {...props}
+    />
+  ));
+
+it("offers one button for missing hooks and says what to do next", async () => {
+  mocks.agentHooksStatus.mockResolvedValue(false);
+  mocks.agentEnableHooks.mockResolvedValue(null);
+  const ui = panel();
+  expect(ui.getByRole("button", { name: /Codex/ }).textContent).toContain(
+    "running",
+  );
+  const button = await ui.findByRole("button", { name: "Turn on status" });
+  expect(mocks.agentEnableHooks).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await ui.findByText(/Restart Codex.*trust new hooks/);
+  expect(mocks.agentEnableHooks).toHaveBeenCalledExactlyOnceWith("codex");
+  expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
+});
+
+it("says installed hooks are silent instead of offering them", async () => {
+  mocks.agentHooksStatus.mockResolvedValue(true);
+  const ui = panel();
+  await ui.findByText(/has not reported yet/);
+  expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
+});
+
+it("keeps the button and shows why turning on failed", async () => {
+  mocks.agentHooksStatus.mockResolvedValue(false);
+  mocks.agentEnableHooks.mockRejectedValue("not allowed");
+  const ui = panel();
+  fireEvent.click(await ui.findByRole("button", { name: "Turn on status" }));
+  expect((await ui.findByRole("alert")).textContent).toContain("not allowed");
+  expect(ui.getByRole("button", { name: "Turn on status" })).toBeTruthy();
+});
+
+it("asks nothing about reporting, hookless or distant agents", async () => {
+  panel({ entities: { a: entity() } });
+  panel({ entities: silent("grok") });
+  panel({ local: false });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(mocks.agentHooksStatus).not.toHaveBeenCalled();
+});
+
+it("shows a silent agent of a browser tab as running", () => {
+  const rows = workspaceAgents("here", tabs, undefined, [
+    remote({ agent: { kind: "codex", state: "idle", silent: true } }),
+  ]);
+  expect(rows[0]).toMatchObject({ status: "running", silent: "codex" });
+});
+
+it("opens the launcher from the empty panel", () => {
+  const launch = vi.fn();
+  const ui = panel({ entities: {}, launch });
+  fireEvent.click(ui.getByRole("button", { name: "Launch agents" }));
+  expect(launch).toHaveBeenCalledOnce();
 });

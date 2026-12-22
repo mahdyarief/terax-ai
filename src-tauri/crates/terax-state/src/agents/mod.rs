@@ -362,6 +362,13 @@ impl WindowAgents {
         update
     }
 
+    /// Whether an agent called `name` runs in `ids` and no hook reported for it.
+    pub fn silent(&self, ids: &[u32], name: &str) -> bool {
+        ids.iter()
+            .filter_map(|id| self.terminals.get(id)?.live())
+            .any(|agent| agent.agent == name && agent.provenance != reducer::Provenance::Hook)
+    }
+
     pub fn tab_activity(&self, ids: &[u32]) -> Option<(Activity, Option<&str>)> {
         let mut best = None;
         for terminal in ids.iter().filter_map(|id| self.terminals.get(id)) {

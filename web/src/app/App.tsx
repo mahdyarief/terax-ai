@@ -1625,6 +1625,11 @@ export function App(props: {
         tabs={space()?.tabs ?? []}
         entities={entities?.value}
         remoteTabs={scopedTabs?.snapshot()?.tabs}
+        local={environment()?.kind === "local"}
+        launch={() => {
+          setDrawer(false);
+          launchAgents();
+        }}
         open={(id, leaf) => {
           setDrawer(false);
           if (remote) remoteTabs?.focusTab(id);
