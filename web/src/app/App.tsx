@@ -230,7 +230,13 @@ export function App(props: {
     openSettings: () => settings("remote"),
   };
   const workspaceAvailable = native || remote;
-  const { workspace, space } = workspaceTopics(workspaceAvailable, props.spaceWindowId);
+  // Set further down, where the page knows its Spaces and what it shows.
+  const [heldSpaces, setHeldSpaces] = createSignal<readonly string[]>([]);
+  const { workspace, space, heldSpace } = workspaceTopics(
+    workspaceAvailable,
+    props.spaceWindowId,
+    heldSpaces,
+  );
   installThemeEditing({ native, workspace, space, reportError });
   const scopedTabs =
     remote && remoteContext && props.tabs
@@ -706,6 +712,43 @@ export function App(props: {
           () => space()?.activeTabId ?? undefined,
         )
       : undefined;
+  // A Space another page hosts is not held: this one cannot show it.
+  const held = remote
+    ? props.tabs?.createHeldSpaces({
+        spaces: () =>
+          (workspace()?.spaces ?? [])
+            .filter((s) => s.view === windowLabel)
+            .map((s) => s.id),
+        active: () => meta()?.id,
+        shown: () =>
+          space() && (active()?.kind === "terminal" ? "terminal" : "other"),
+        answered: (id) => heldSpace(id) !== undefined,
+        menuOpen: overview,
+        limit: () => (narrow() ? 2 : 6),
+      })
+    : undefined;
+  if (held) createEffect(held, (ids) => void setHeldSpaces(ids));
+  // The Space the owner just chose: its terminal opens while the host switches.
+  const [chosenSpace, setChosenSpace] = createSignal<string>();
+  const switchRemoteSpace = (id: string) => {
+    setChosenSpace(id);
+    remoteTabs?.switchSpace(id);
+  };
+  if (remote)
+    createEffect(overview, (open) => {
+      if (!open) return;
+      // The menu sends the switch itself.
+      const press = (event: Event) => {
+        const row = (event.target as Element | null)?.closest?.("[data-space-id]");
+        if (row) setChosenSpace(row.getAttribute("data-space-id") ?? undefined);
+      };
+      document.addEventListener("pointerdown", press, true);
+      return () => document.removeEventListener("pointerdown", press, true);
+    });
+  createEffect(
+    () => meta()?.id,
+    () => void setChosenSpace(undefined),
+  );
   // In /app/ this reaches the scoped workspace_command, which opens editor,
   // Markdown, preview and Git graph tabs inside a granted space.
   function open(tab: OpenTab_Deserialize) {
@@ -929,6 +972,8 @@ export function App(props: {
     spaceId: string;
     tab: Tab_Serialize;
     shown: boolean;
+    /** Not visited: only there to be drawn ahead. */
+    ahead?: boolean;
   };
   // `space()` follows `meta()` one effect later; this changes together with it.
   const [viewedSpace, setViewedSpace] = createSignal<string>();
@@ -947,10 +992,20 @@ export function App(props: {
     const here = new Set(view?.tabs.map((tab) => tab.id));
     const kept = previous.filter(
       (entry) =>
+        !entry.ahead &&
         known.has(entry.spaceId) &&
         !here.has(entry.tab.id) &&
         !(view && entry.spaceId === id),
     );
+    // The terminal each other Space shows first.
+    const ids = new Set([...here, ...kept.map((entry) => entry.tab.id)]);
+    for (const spaceId of heldSpaces()) {
+      if ((spaceId === id && view) || !known.has(spaceId)) continue;
+      const first = heldSpace(spaceId);
+      const tab = first?.tabs.find((tab) => tab.id === first.activeTabId);
+      if (tab?.kind !== "terminal" || ids.has(tab.id)) continue;
+      kept.push({ spaceId, tab, shown: true, ahead: true });
+    }
     if (!view || !id) return kept;
     return [
       ...kept,
@@ -1117,7 +1172,7 @@ export function App(props: {
     const hosted = workspace()?.spaces.filter((s) => s.view === windowLabel) ?? [];
     if (hosted.length < 2) return;
     const index = hosted.findIndex((s) => s.id === meta()?.id);
-    remoteTabs?.switchSpace(hosted[(index + delta + hosted.length) % hosted.length].id);
+    switchRemoteSpace(hosted[(index + delta + hosted.length) % hosted.length].id);
   }
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
@@ -1348,9 +1403,14 @@ export function App(props: {
       ? [...new Set([...view.tabMru, ...view.tabs.map((tab) => tab.id)])]
       : [];
   });
+  // Then the first terminal of each held Space, before a fourth tab here.
   const warmRank = (tabId: number) => {
-    if (!space()?.tabs.some((tab) => tab.id === tabId)) return undefined;
-    return warmOrder().indexOf(tabId);
+    const at = warmOrder().indexOf(tabId);
+    if (at >= 0) return at < 3 ? at : at + heldSpaces().length;
+    const other = heldSpaces().findIndex(
+      (id) => heldSpace(id)?.activeTabId === tabId,
+    );
+    return other < 0 ? undefined : other + 2;
   };
   const RemoteTerminalSurface = (pane: PaneContentData<"terminal">) => (
     <RemoteTerminalView
@@ -1369,6 +1429,10 @@ export function App(props: {
       warmRank={warmRank(pane.tab.id)}
       // A phone's canvas takes about 20 MB at three device pixels per pixel.
       warmLimit={narrow() ? 2 : undefined}
+      warmNow={
+        pane.leaf.id === pane.tab.activeLeafId &&
+        heldSpace(chosenSpace() ?? "")?.activeTabId === pane.tab.id
+      }
       onPending={(tabId) => {
         if (pane.focused) remoteTabs?.focusTab(tabId);
       }}
@@ -2091,7 +2155,7 @@ export function App(props: {
               switchSpace={(spaceId) => {
                 const target = workspace()?.spaces.find((s) => s.id === spaceId);
                 if ((target?.view ?? "main") !== windowLabel) setMoveRequest(spaceId);
-                else if (remote && remoteTabs) remoteTabs.switchSpace(spaceId);
+                else if (remote && remoteTabs) switchRemoteSpace(spaceId);
                 else act({ kind: "switchSpace", spaceId });
               }}
               switchTab={(tabId) =>

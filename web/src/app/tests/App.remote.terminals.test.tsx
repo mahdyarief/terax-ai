@@ -2,9 +2,10 @@
 import { App } from "@/app/App";
 import { setRemoteContext } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createEffect, createSignal, flush, onCleanup, untrack } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { showPane } from "@/web/terminal/hiddenPanes";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -73,6 +74,7 @@ type Pane = {
   spaceId: () => string | null;
   warmRank?: number;
   warmLimit?: number;
+  warmNow?: boolean;
 };
 const mounted = new Map<number, Pane>();
 let mounts: number[] = [];
@@ -234,4 +236,94 @@ it("draws at most two terminals ahead on a narrow screen", async () => {
   }));
   await open();
   expect(mounted.get(2)!.warmLimit).toBe(2);
+});
+
+/** The page with its real `tabs` module: Space "a" is shown, `others` are not. */
+async function openHeld(others: Record<string, View>, window = "remote-1") {
+  const [active, setActive] = createSignal("a");
+  const [ids, setIds] = createSignal(["a", ...Object.keys(others)]);
+  const subscribed: string[] = [];
+  const views: Record<string, View> = { a: view(1, [1, 2, 4, 5]), ...others };
+  vi.mocked(useTopic).mockImplementation(((name: string) => {
+    if (name.startsWith("space:")) {
+      subscribed.push(name.slice(6));
+      onCleanup(() => subscribed.splice(subscribed.indexOf(name.slice(6)), 1));
+    }
+    return {
+      get value() {
+        if (name === "workspace")
+          return {
+            activeId: active(),
+            spaces: ids().map((id) => ({
+              id, name: id, root: "/work", env: { kind: "local" },
+              view: id === "a" ? "remote-1" : window,
+            })),
+          };
+        return views[name.slice(6)];
+      },
+    };
+  }) as never);
+  vi.stubGlobal("EventSource", class { addEventListener() {} close() {} });
+  const tabs = await import("@/web/tabs");
+  render(() => <App tabs={tabs} />);
+  await vi.dynamicImportSettled();
+  await vi.waitFor(() => expect(mounted.get(1)?.visible).toBe(true));
+  // The mocked terminal does not report itself: a drawn one is on screen.
+  const pane = showPane();
+  onTestFinished(() => pane.gone());
+  return { setActive, setIds, subscribed, pane };
+}
+const ranked = () =>
+  [...mounted.values()]
+    .filter((p) => p.warmRank !== undefined)
+    .sort((x, y) => x.warmRank! - y.warmRank!)
+    .map((p) => p.tabId);
+
+it("asks for the other Spaces only when the shown terminal is drawn, then ranks their first terminals before a fourth tab", async () => {
+  const { subscribed, pane } = await openHeld({ b: view(12, [11, 12]), c: view(13, [13]) });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(subscribed).toEqual(["a"]);
+  pane.drawn(true);
+  await vi.waitFor(() => expect(mounted.has(13)).toBe(true), 3000);
+  expect(ranked()).toEqual([1, 2, 4, 12, 13, 5]);
+  expect(mounted.has(11)).toBe(false);
+  expect(visible()).toEqual([1]);
+  expect(mounted.get(12)!.spaceId()).toBe("b");
+});
+
+it("opens a held Space with the terminal drawn ahead, and drops a revoked one", async () => {
+  const { setActive, setIds, subscribed, pane } = await openHeld({ b: view(12, [11, 12]), c: view(13, [13]) });
+  pane.drawn(true);
+  await vi.waitFor(() => expect(mounted.has(13)).toBe(true), 3000);
+  setIds(["a", "b"]);
+  await vi.waitFor(() => expect(mounted.has(13)).toBe(false));
+  expect(subscribed).not.toContain("c");
+  setActive("b");
+  await vi.waitFor(() => expect(visible()).toEqual([12]));
+  expect(mounts.filter((id) => id === 12)).toEqual([12]);
+});
+
+it("does not hold a Space that another page shows", async () => {
+  const { subscribed, pane } = await openHeld({ b: view(12, [12]) }, "remote-2");
+  pane.drawn(true);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  expect(subscribed).toEqual(["a"]);
+  expect(mounted.has(12)).toBe(false);
+});
+
+it("draws the terminal of a Space at once when its row is pressed", async () => {
+  await openHeld({ b: view(12, [11, 12]), c: view(13, [13]) });
+  // Before the shown terminal is drawn: the menu alone asks for the Spaces.
+  fireEvent.click(document.querySelector('button[title^="Spaces"]')!);
+  const row = await vi.waitFor(() => {
+    const found = document.querySelector('[data-space-id="b"]');
+    expect(found).not.toBeNull();
+    expect(mounted.has(12)).toBe(true);
+    return found!;
+  }, 3000);
+  expect(mounted.get(12)!.warmNow).toBe(false);
+  fireEvent.pointerDown(row);
+  flush();
+  expect([...mounted.values()].filter((p) => p.warmNow).map((p) => p.tabId)).toEqual([12]);
+  expect(visible()).toEqual([1]);
 });

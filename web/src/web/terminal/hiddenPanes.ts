@@ -40,6 +40,8 @@ const shownPanes = new Set<{ drawn: boolean }>();
 let current: WarmPane | null = null;
 let timeout: ReturnType<typeof setTimeout> | undefined;
 let cancelIdle: (() => void) | null = null;
+/** See `whenSettled`; each is asked again on every change of the panes. */
+const settling = new Set<() => void>();
 
 function whenIdle(run: () => void): () => void {
   // Safari has no idle callback.
@@ -51,26 +53,67 @@ function whenIdle(run: () => void): () => void {
   return () => cancelIdleCallback(id);
 }
 
+const settled = () =>
+  document.visibilityState !== "hidden" &&
+  [...shownPanes].every((pane) => pane.drawn);
+
+/**
+ * Runs once, when the page is in view and idle and the shown terminals have
+ * their content. `terminal`: one is expected, so wait until it is there.
+ */
+export function whenSettled(run: () => void, terminal: boolean): () => void {
+  let cancel: (() => void) | null = null;
+  const check = () => {
+    cancel?.();
+    cancel = null;
+    if (!settled() || (terminal && !shownPanes.size)) return;
+    cancel = whenIdle(() => {
+      stop();
+      run();
+    });
+  };
+  const stop = () => {
+    cancel?.();
+    settling.delete(check);
+    document.removeEventListener("visibilitychange", check);
+  };
+  settling.add(check);
+  document.addEventListener("visibilitychange", check);
+  check();
+  return stop;
+}
+
 function next(): WarmPane | undefined {
-  if (current || document.visibilityState === "hidden") return;
-  if (!shownPanes.size || [...shownPanes].some((pane) => !pane.drawn)) return;
+  if (current || !shownPanes.size || !settled()) return;
   return [...waiting]
     .filter((pane) => hiddenPanes.length < pane.limit())
     .sort((a, b) => a.rank() - b.rank())[0];
 }
 
 function update() {
+  for (const check of settling) check();
   cancelIdle?.();
   cancelIdle = null;
   if (!next()) return;
   cancelIdle = whenIdle(() => {
     cancelIdle = null;
     const pane = next();
-    if (!pane) return;
-    current = pane;
-    timeout = setTimeout(pane.giveUp, WARM_MS);
-    pane.start();
+    if (pane) begin(pane);
   });
+}
+
+function begin(pane: WarmPane) {
+  current = pane;
+  timeout = setTimeout(pane.giveUp, WARM_MS);
+  pane.start();
+}
+
+/** The owner just chose this queued pane's Space: it does not wait its turn. */
+export function hurryWarm(pane: WarmPane) {
+  if (current === pane || !waiting.has(pane)) return;
+  if (document.visibilityState === "hidden") return;
+  stop();
+  begin(pane);
 }
 
 /** It stays in the queue. */

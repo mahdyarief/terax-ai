@@ -7,13 +7,20 @@ import {
 import type { RemoteContext } from "@/core/remoteWorkspace";
 import { setLeaveToMonitorHandler } from "@/features/web-remote/leaveToMonitor";
 import { toast } from "@/ui/toast";
-import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+} from "solid-js";
 import {
   documentQuery,
   newDocumentNonce,
   RemoteError,
   requestTabAction,
 } from "./api";
+import { whenSettled } from "./terminal/hiddenPanes";
 import { createInputGuard } from "./terminal/inputGuard";
 import { leavePage } from "./remoteApi";
 
@@ -298,6 +305,64 @@ export function panes(tab: RemoteTab): RemotePane[] {
 export function activePane(tab: RemoteTab): RemotePane | null {
   const list = panes(tab);
   return list.find((pane) => pane.active) ?? list[0] ?? null;
+}
+
+/** How long the Spaces stay subscribed after their menu closed on a choice. */
+const MENU_HOLD_MS = 3000;
+
+/**
+ * The Spaces whose tabs /app/ keeps subscribed, so that a switch has them at
+ * once: the shown one, then others, last shown first. They are added one by
+ * one, so a quick switch waits for one request at most. While the Spaces menu
+ * is open, which subscribes to all of them anyway, all are held.
+ */
+export function createHeldSpaces(options: {
+  /** The Spaces this page hosts, in list order. */
+  spaces: () => readonly string[];
+  active: () => string | undefined;
+  /** What the shown Space shows; undefined until the host sent its tabs. */
+  shown: () => "terminal" | "other" | undefined;
+  answered: (id: string) => boolean;
+  menuOpen: () => boolean;
+  /** Most Spaces to hold beside the shown one. */
+  limit: () => number;
+}): Accessor<string[]> {
+  const [recent, setRecent] = createSignal<string[]>([]);
+  createEffect(options.active, (id) => {
+    if (id) setRecent((ids) => [id, ...ids.filter((other) => other !== id)]);
+  });
+  const [menu, setMenu] = createSignal(false);
+  createEffect(options.menuOpen, (open) => {
+    if (open) return void setMenu(true);
+    const timer = setTimeout(() => setMenu(false), MENU_HOLD_MS);
+    return () => clearTimeout(timer);
+  });
+  const [others, setOthers] = createSignal(0);
+  const held = createMemo(() => {
+    const id = options.active();
+    const spaces = options.spaces();
+    const order = [...new Set([...(id ? [id] : []), ...recent(), ...spaces])]
+      .filter((other) => spaces.includes(other));
+    if (menu()) return order;
+    const count = Math.min(others(), options.limit());
+    return count ? order.slice(0, count + 1) : [];
+  });
+  createEffect(
+    () => {
+      const shown = options.shown();
+      const count = others();
+      const more =
+        count < Math.min(options.limit(), options.spaces().length - 1);
+      return shown && more && held().every(options.answered)
+        ? ([shown, count] as const)
+        : null;
+    },
+    (step) => {
+      if (!step) return;
+      return whenSettled(() => setOthers(step[1] + 1), step[0] === "terminal");
+    },
+  );
+  return held;
 }
 
 /** True when the tabs SSE snapshot shows a PTY target for `tabId`. */

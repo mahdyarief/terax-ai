@@ -29,6 +29,7 @@ import { documentQuery, sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
 import {
   finishWarm,
+  hurryWarm,
   keepHidden,
   MAX_HIDDEN,
   offerWarm,
@@ -1062,6 +1063,8 @@ export function RemoteTerminalView(props: {
   warmRank?: number;
   /** Draw ahead only while fewer hidden panes than this are kept. */
   warmLimit?: number;
+  /** Its Space was just chosen: draw it now, while the host switches. */
+  warmNow?: boolean;
   /** A restored pane no window has opened yet: asks the host to open it. */
   onPending?: (tabId: number) => void;
 }) {
@@ -1101,6 +1104,7 @@ export function RemoteTerminalView(props: {
   const [warming, setWarming] = createSignal(false);
   let warmed = false;
   let endWarm: ((drawn: boolean) => void) | null = null;
+  let queued: WarmPane | null = null;
   const unseenPty = createMemo(() => {
     if (props.visible || props.warmRank === undefined) return null;
     const id = ptyOf(findTab());
@@ -1118,7 +1122,8 @@ export function RemoteTerminalView(props: {
       rank: () => untrack(() => props.warmRank ?? 0),
       limit: () => untrack(() => props.warmLimit ?? MAX_HIDDEN),
       start: () => {
-        warmed = true;
+        // One the owner chose counts as visited: it is not the first to go.
+        warmed = !untrack(() => props.warmNow);
         setKept(id);
         setWarming(true);
       },
@@ -1130,12 +1135,20 @@ export function RemoteTerminalView(props: {
       giveUp: () => end(false),
     };
     endWarm = end;
+    queued = pane;
     const withdraw = offerWarm(pane);
     return () => {
       endWarm = null;
+      queued = null;
       withdraw();
     };
   });
+  createEffect(
+    () => props.warmNow === true && unseenPty() !== null,
+    (now) => {
+      if (now && queued) hurryWarm(queued);
+    },
+  );
   let onScreen: ReturnType<typeof showPane> | null = null;
   createEffect(
     () => props.visible && ptyId() !== null,

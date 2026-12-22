@@ -6,9 +6,14 @@ import { useTopic } from "@/core/state";
 import { setRenderedWorkspaceStamp } from "@/core/commands";
 import { keyedTopic } from "@/core/keyedTopic";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
-import { createEffect, createMemo } from "solid-js";
+import { createEffect, createMemo, mapArray } from "solid-js";
 
-export function workspaceTopics(enabled: boolean, own?: string | null) {
+export function workspaceTopics(
+  enabled: boolean,
+  own?: string | null,
+  /** Spaces that stay subscribed whether shown or not (/app/ only). */
+  held: () => readonly string[] = () => [],
+) {
   const workspace: { value?: WorkspaceView_Serialize } = enabled
     ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
     : {};
@@ -35,6 +40,12 @@ export function workspaceTopics(enabled: boolean, own?: string | null) {
     () => (enabled ? activeId() : undefined),
     (id) => useTopic(`space:${id}`) as { value?: SpaceView_Serialize },
   );
+  const heldTopics = createMemo(
+    mapArray(held, (id) => ({
+      id,
+      topic: useTopic(`space:${id}`) as { value?: SpaceView_Serialize | null },
+    })),
+  );
   createEffect(
     () => {
       const stamp = (workspace.value as { stamp?: unknown } | undefined)?.stamp;
@@ -54,6 +65,9 @@ export function workspaceTopics(enabled: boolean, own?: string | null) {
   return {
     workspace: projected,
     space: () => space()?.value,
+    /** What the host last sent for a held Space; undefined before that. */
+    heldSpace: (id: string) =>
+      heldTopics().find((entry) => entry.id === id)?.topic.value,
     stamp,
     projection,
   };

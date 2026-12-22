@@ -432,7 +432,7 @@ describe("RemoteTerminal typing bar", () => {
 });
 
 describe("terminals drawn ahead of their first visit", () => {
-  type Tab = { id: number; pty: number | null; rank?: number };
+  type Tab = { id: number; pty: number | null; rank?: number; now?: boolean };
   const onPending = vi.fn();
   let visibility: DocumentVisibilityState = "visible";
 
@@ -474,6 +474,7 @@ describe("terminals drawn ahead of their first visit", () => {
             grant={{ input: true, tabs: false, app: true }}
             warmRank={tabs().find((tab) => tab.id === id)?.rank}
             warmLimit={limit}
+            warmNow={tabs().find((tab) => tab.id === id)?.now}
             onPending={onPending}
           />
         ))}
@@ -553,6 +554,21 @@ describe("terminals drawn ahead of their first visit", () => {
     await pause();
     expect(open()).toEqual([warming]);
     expect(all()).toHaveLength(4);
+    view.unmount();
+  });
+
+  it("opens a chosen pane at once, over the limit and before the one being drawn", async () => {
+    const { view, show, setTabs, answer, all, open } = space([tab(1), tab(2, 0), tab(3, 1)], 1);
+    await answer(101);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102]));
+    setTabs([tab(1), tab(2, 0), { ...tab(3, 1), now: true }]);
+    const chosen = await answer(103);
+    await vi.waitFor(() => expect(open()).toHaveLength(1));
+    // Drawn: the switch then needs no other answer before it shows.
+    show(3);
+    await vi.waitFor(() => expect(all().filter((pty) => pty === 103)).toHaveLength(2));
+    expect(chosen.closed).toBe(true);
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
     view.unmount();
   });
 
