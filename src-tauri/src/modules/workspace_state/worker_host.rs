@@ -382,7 +382,7 @@ impl Workers {
             if run.space != view.scope.space_id {
                 continue;
             }
-            if state.pane_target(run.pane, Some(run.pty)).is_none() {
+            if run.talk.ended() || state.pane_target(run.pane, Some(run.pty)).is_none() {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
                 gone.push(id.clone());
             } else {

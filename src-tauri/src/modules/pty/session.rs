@@ -138,6 +138,9 @@ pub struct Session {
     native: Option<Arc<NativePane>>,
     // Set only after output drains, so registration cannot reap a live queue.
     pub(super) finished: Arc<AtomicBool>,
+    /// The process was reaped. `finished` can stay unset long after that: it
+    /// also waits for a desktop view to take the last output.
+    pub(super) exited: Arc<AtomicBool>,
     /// One-time agent resume: typed after the shell's first prompt.
     resume: Arc<Mutex<ResumeSlot>>,
 }
@@ -816,6 +819,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
     };
 
     let finished = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new(AtomicBool::new(false));
     let output = Arc::new(OutputQueue::new(Some(hub.wake())));
     let killer = Arc::new(Mutex::new(killer));
     #[cfg(feature = "native-vt")]
@@ -873,6 +877,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         #[cfg(feature = "native-vt")]
         native: native.clone(),
         finished: finished.clone(),
+        exited: exited.clone(),
         resume: resume.clone(),
     });
 
@@ -1025,6 +1030,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                     -1
                 }
             };
+            exited.store(true, Ordering::Release);
             // Arm before ConPTY close and the join: both can depend on credit.
             output_e.begin_exit(EXIT_ACK_TIMEOUT);
             #[cfg(unix)]

@@ -40,6 +40,10 @@ impl Talk {
             || self.id.as_deref().is_some_and(|known| known != id);
         self.id = Some(id.to_owned());
     }
+    /// Also true while no desktop view has taken the terminal's last output.
+    pub(super) fn ended(&self) -> bool {
+        self.ended.now()
+    }
     pub(super) fn lose(&mut self) {
         self.lost = true;
     }

@@ -136,7 +136,7 @@ pub(crate) fn spawn_worker(
             move || Ok(command),
         )
         .map(|session| {
-            let ended = Ended { finished: session.finished.clone(), pid: session.shell_pid };
+            let ended = Ended { exited: session.exited.clone(), pid: session.shell_pid };
             (id, ended)
         })
     })();
@@ -162,13 +162,13 @@ pub(crate) fn stop(state: &PtyState, id: u32) -> Result<(), String> {
 #[derive(Clone, Default)]
 pub(crate) struct Ended {
     /// Set by the waiter thread after the process was reaped.
-    finished: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
     pid: u32,
 }
 
 impl Ended {
-    fn now(&self) -> bool {
-        self.finished.load(Ordering::Acquire) && group_gone(self.pid)
+    pub(crate) fn now(&self) -> bool {
+        self.exited.load(Ordering::Acquire) && group_gone(self.pid)
     }
 
     /// Sleeps in short steps, so never call it with a lock held.
@@ -184,8 +184,8 @@ impl Ended {
     }
 
     #[cfg(test)]
-    pub(crate) fn fake(finished: bool) -> Self {
-        Self { finished: Arc::new(AtomicBool::new(finished)), pid: i32::MAX as u32 }
+    pub(crate) fn fake(exited: bool) -> Self {
+        Self { exited: Arc::new(AtomicBool::new(exited)), pid: i32::MAX as u32 }
     }
 }
 
@@ -242,13 +242,13 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let ended = Ended { finished: Arc::default(), pid: launcher.id() };
+        let ended = Ended { exited: Arc::default(), pid: launcher.id() };
         let mut child = String::new();
         std::io::Read::read_to_string(launcher.stdout.as_mut().unwrap(), &mut child).unwrap();
         launcher.wait().unwrap();
         let short = Duration::from_millis(60);
         assert!(!ended.wait(short), "the waiter has not reaped it");
-        ended.finished.store(true, Ordering::Release);
+        ended.exited.store(true, Ordering::Release);
         assert!(!ended.wait(short), "a child still runs");
         unsafe { libc::kill(child.trim().parse().unwrap(), libc::SIGKILL) };
         assert!(ended.wait(Duration::from_secs(5)));

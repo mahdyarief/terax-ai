@@ -210,6 +210,8 @@ fn output_before_the_receiver_attaches_is_held_not_dropped() {
     thread::sleep(Duration::from_millis(300));
     assert!(frontend.received.is_empty());
     assert!(!session.finished.load(Ordering::Acquire));
+    // A worker's exit is noticed although nobody took its output.
+    assert!(session.exited.load(Ordering::Acquire));
     frontend.run_until_exit(1, &session);
     assert_eq!(String::from_utf8_lossy(&frontend.received), "early");
     assert_eq!(frontend.exit, Some(0));
