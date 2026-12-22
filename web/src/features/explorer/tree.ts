@@ -22,6 +22,9 @@ export type Row =
 
 export const rowKey = (row: Row) => `${row.kind}:${row.path}`;
 
+/** A folder whose files have not arrived yet. */
+export const isLoading = (row: Row) => row.kind === "status" && !row.error;
+
 export type TreeRows = ReturnType<typeof treeRows>;
 
 export function treeRows(

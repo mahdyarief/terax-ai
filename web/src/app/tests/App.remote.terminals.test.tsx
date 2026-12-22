@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { App } from "@/app/App";
 import { setRemoteContext } from "@/core/remoteWorkspace";
+import { places } from "@/features/explorer/lib/places";
 import { useTopic } from "@/core/state";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createEffect, createSignal, flush, onCleanup, untrack } from "solid-js";
@@ -326,4 +327,15 @@ it("draws the terminal of a Space at once when its row is pressed", async () => 
   flush();
   expect([...mounted.values()].filter((p) => p.warmNow).map((p) => p.tabId)).toEqual([12]);
   expect(visible()).toEqual([1]);
+});
+
+it("a Space that leaves the list takes its held explorer folders with it", async () => {
+  const { setIds } = await open();
+  const place = { row: 0, active: null, selected: new Set<string>(), anchor: null };
+  places.clear();
+  places.set("a|local|/work", place);
+  places.set("b|local|/work", place);
+  setIds(["a"]);
+  flush();
+  expect([...places.keys()]).toEqual(["a|local|/work"]);
 });

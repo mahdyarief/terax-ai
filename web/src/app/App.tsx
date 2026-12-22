@@ -38,6 +38,7 @@ import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
 import { explorerViewRoot } from "@/features/explorer/lib/cwdFollow";
+import { keepExplorerSpaces } from "@/features/explorer/lib/places";
 import { Header } from "@/features/header";
 import {
   activeTerminalCwd,
@@ -958,6 +959,10 @@ export function App(props: {
     // Not the path: a new one must not rebuild the explorer.
     return id && viewRoot() ? `${id}|${environmentKey() ?? ""}` : null;
   });
+  createEffect(
+    () => new Set(workspace()?.spaces.map((s) => s.id)),
+    keepExplorerSpaces,
+  );
   const editorSpaces = createMemo(
     () =>
       new Map(

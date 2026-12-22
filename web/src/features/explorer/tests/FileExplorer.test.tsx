@@ -9,6 +9,7 @@ import {
 } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { keepExplorerSpaces, places } from "../lib/places";
 import { FileExplorer, type FileExplorerHandle } from "../FileExplorer";
 
 const ipc = vi.hoisted(() => ({
@@ -38,7 +39,7 @@ vi.mock("@/core/commands", () => ({ commands: ipc }));
 vi.mock("@/core/state", async () => {
   const { onCleanup } = await import("solid-js");
   return {
-    useStateStreamToken: () => () => "session",
+    useStateStreamToken: () => () => session(),
     useTopic(name: string) {
       native.retainTopic(name);
       onCleanup(() => native.releaseTopic(name));
@@ -90,6 +91,7 @@ function node(
 
 const [nodes, setNodes] = createSignal<Record<string, Node_Serialize>>({});
 const [meta, setMeta] = createSignal<Meta>();
+const [session, setSession] = createSignal<string | undefined>("session");
 // Topics of a second folder; null while the host has not answered.
 const [others, setOthers] = createSignal<Record<string, unknown>>({});
 const preferences = { showHidden: false, gitDecorations: true };
@@ -140,6 +142,9 @@ beforeEach(() => {
   native.reveal.mockResolvedValue(undefined);
   native.writeText.mockResolvedValue(undefined);
   ipc.explorerRelativePath.mockResolvedValue("index.ts");
+  places.clear();
+  keepExplorerSpaces(new Set(["space", "other"]));
+  setSession("session");
   setOthers({});
   setMeta({ root, expanded: [], preferences });
   setNodes({
@@ -798,4 +803,196 @@ it("keeps an open search across a cd without taking the focus", async () => {
   expect(view.getByRole("textbox", { name: "Search files" })).toBeTruthy();
   expect(document.activeElement).toBe(outside);
   outside.remove();
+});
+
+const settle = async () => {
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  flush();
+};
+/** Shows the folder, leaves it, and comes back while the host stays silent. */
+async function comeBack(
+  leave: (view: ReturnType<typeof mount>) => void = () => {},
+  extra: Partial<Parameters<typeof FileExplorer>[0]> = {},
+) {
+  const first = mount();
+  await first.findByRole("treeitem", { name: "index.ts" });
+  await settle();
+  leave(first);
+  flush();
+  first.unmount();
+  flush();
+  vi.clearAllMocks();
+  let answer: (id: string) => void = () => {};
+  ipc.explorerOpen.mockReturnValue(
+    new Promise<string>((resolve) => {
+      answer = resolve;
+    }),
+  );
+  const view = mount(extra);
+  return {
+    ...view,
+    async answer(id = "root-id") {
+      answer(id);
+      await waitFor(() =>
+        expect(native.retainTopic).toHaveBeenCalledWith(`explorer:${id}`),
+      );
+      flush();
+    },
+  };
+}
+const list = () => screen.getByRole("tree", { hidden: true });
+
+it("shows the last tree of a folder at once and hands over without a jump", async () => {
+  const paths = Array.from({ length: 100 }, (_, i) => `${root}/file-${i}.txt`);
+  setNodes({
+    ...Object.fromEntries(
+      paths.map((path, i) => [path, node(`file-${i}.txt`, "file")]),
+    ),
+    [root]: { ...empty, children: [...paths, file] },
+    [file]: node("index.ts", "file"),
+  });
+  const first = mount();
+  await first.findByRole("treeitem", { name: "file-0.txt" });
+  await settle();
+  const before = first.getByRole("tree");
+  before.scrollTop = 40 * 24;
+  fireEvent.scroll(before);
+  flush();
+  fireEvent.click(first.getByRole("treeitem", { name: "file-41.txt" }));
+  flush();
+  first.unmount();
+  let answer: (id: string) => void = () => {};
+  ipc.explorerOpen.mockReturnValue(
+    new Promise<string>((resolve) => {
+      answer = resolve;
+    }),
+  );
+  const pending = { "explorer:again": null, "explorer:again:meta": null };
+  setOthers(pending);
+  const view = mount();
+  await settle();
+  const row = view.getByText("file-41.txt").closest("button");
+  expect(row?.getAttribute("aria-selected")).toBe("true");
+  expect(list().scrollTop).toBe(40 * 24);
+  expect(list().hasAttribute("inert")).toBe(true);
+  // Half an answer is not enough.
+  answer("again");
+  await settle();
+  setOthers({ ...pending, "explorer:again:meta": meta() });
+  flush();
+  expect(view.getByText("file-41.txt").closest("button")).toBe(row);
+  expect(list().hasAttribute("inert")).toBe(true);
+  setOthers({ "explorer:again:meta": meta(), "explorer:again": nodes() });
+  await settle();
+  expect(list().hasAttribute("inert")).toBe(false);
+  expect(view.getByText("file-41.txt").closest("button")).toBe(row);
+  expect(row?.getAttribute("aria-selected")).toBe("true");
+  expect(list().scrollTop).toBe(40 * 24);
+  expect(ipc.explorerOpen).toHaveBeenCalledTimes(2);
+});
+
+it("waits for the files of open folders before the live tree takes over", async () => {
+  const nested = `${folder}/readme.md`;
+  setMeta({ root, expanded: [folder], preferences });
+  setNodes({
+    ...nodes(),
+    [folder]: node("src", "dir", { children: [nested] }),
+    [nested]: node("readme.md", "file"),
+  });
+  flush();
+  const full = nodes();
+  const view = await comeBack();
+  expect(view.getByText("readme.md")).toBeTruthy();
+  setNodes({ ...full, [folder]: node("src", "dir") });
+  await view.answer();
+  expect(view.getByText("readme.md")).toBeTruthy();
+  expect(view.queryByText("Loading…")).toBeNull();
+  setNodes(full);
+  flush();
+  expect(view.getByText("readme.md")).toBeTruthy();
+  expect(list().hasAttribute("inert")).toBe(false);
+});
+
+it("takes no action on the held tree", async () => {
+  const view = await comeBack(undefined, { onPathRenamed: vi.fn() });
+  const row = view.getByText("index.ts").closest("button")!;
+  expect(view.handle()).toBeUndefined();
+  fireEvent.click(row);
+  fireEvent.dblClick(row);
+  fireEvent.contextMenu(row);
+  fireEvent.click(view.getByText("src").closest("button")!);
+  for (const key of ["End", "Enter", "F2"])
+    fireEvent.keyDown(list(), { key });
+  fireEvent.keyDown(list(), { key: "v", ctrlKey: true });
+  flush();
+  expect(view.open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("menuitem")).toBeNull();
+  expect(view.queryByRole("textbox")).toBeNull();
+  expect(ipc.explorerSetExpanded).not.toHaveBeenCalled();
+  expect(ipc.explorerPaste).not.toHaveBeenCalled();
+  expect(native.listen).not.toHaveBeenCalled();
+  await view.answer();
+  expect(view.handle()).toBeDefined();
+  fireEvent.click(view.getByText("index.ts").closest("button")!);
+  expect(view.open).toHaveBeenCalledWith(file);
+});
+
+it("never shows the held tree under another Space, session or hidden-files setting", async () => {
+  const other = await comeBack(undefined, { spaceId: "other" });
+  expect(other.queryByText("index.ts")).toBeNull();
+  other.unmount();
+  const later = await comeBack(() => setSession("next"));
+  expect(later.queryByText("index.ts")).toBeNull();
+  later.unmount();
+  setSession("session");
+  flush();
+  ipc.explorerOpen.mockResolvedValue("root-id");
+  const settings = await comeBack(undefined, {
+    preferences: { showHidden: true, gitDecorations: true },
+  });
+  expect(settings.queryByText("index.ts")).toBeNull();
+});
+
+it("forgets the tree when the Space is deleted or its access ended", async () => {
+  // The explorer unmounts after the Space left the list.
+  const gone = await comeBack(() => keepExplorerSpaces(new Set(["other"])));
+  expect(gone.queryByText("index.ts")).toBeNull();
+  gone.unmount();
+  keepExplorerSpaces(new Set(["space", "other"]));
+  ipc.explorerOpen.mockResolvedValue("root-id");
+  const view = await comeBack();
+  expect(view.getByText("index.ts")).toBeTruthy();
+  view.unmount();
+  keepExplorerSpaces(new Set(["other"]));
+  keepExplorerSpaces(new Set(["space", "other"]));
+  const again = mount();
+  expect(again.queryByText("index.ts")).toBeNull();
+});
+
+it("replaces the held tree by the host's refusal, for good", async () => {
+  const first = mount();
+  await first.findByRole("treeitem", { name: "index.ts" });
+  await settle();
+  first.unmount();
+  ipc.explorerOpen.mockRejectedValueOnce(new Error("access ended"));
+  const view = mount();
+  expect(view.getByText("index.ts")).toBeTruthy();
+  await view.findByText("access ended");
+  expect(view.queryByText("index.ts")).toBeNull();
+  view.unmount();
+  ipc.explorerOpen.mockReturnValue(new Promise(() => {}));
+  expect(mount().queryByText("index.ts")).toBeNull();
+});
+
+it("says Loading only after half a second", async () => {
+  vi.useFakeTimers();
+  ipc.explorerOpen.mockReturnValue(new Promise(() => {}));
+  const view = mount();
+  vi.advanceTimersByTime(499);
+  flush();
+  expect(view.queryByText("Loading…")).toBeNull();
+  vi.advanceTimersByTime(1);
+  flush();
+  expect(view.getByText("Loading…")).toBeTruthy();
 });

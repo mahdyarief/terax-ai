@@ -14,6 +14,7 @@ import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
 import { focusedFolder, setExplorerFolder } from "@/features/explorer/lib/explorerFolder";
+import { places, rememberPlace } from "@/features/explorer/lib/places";
 import { downloadMenuItem, isZipPath, showsUploadItems, uploadTargetDir } from "@/features/explorer/lib/transferMenu";
 import { isLiveServerPage } from "@/features/live-server/liveServer";
 import { invoke } from "@tauri-apps/api/core";
@@ -56,6 +57,7 @@ import { FileRowHoverCard } from "./FileRowHoverCard";
 import {
   type Edit,
   equalTreeRows,
+  isLoading,
   type Row,
   rootName,
   rowKey,
@@ -143,17 +145,8 @@ const envKey = (env: WorkspaceEnv | null) =>
       : "local";
 
 const ROW_HEIGHT = 24;
-// The host keeps the expansion of as many folders per window.
-const PLACE_LIMIT = 8;
-/** First row on screen and the active file, per folder shown before. */
-const places = new Map<string, { row: number; active: string | null }>();
-
-function rememberPlace(key: string, row: number, active: string | null) {
-  places.delete(key);
-  places.set(key, { row, active });
-  if (places.size > PLACE_LIMIT)
-    places.delete(places.keys().next().value as string);
-}
+// A shorter wait shows nothing: a text that only flashes looks like a fault.
+const SLOW_MS = 500;
 
 export function FileExplorer(props: Props) {
   const token = useStateStreamToken();
@@ -295,13 +288,43 @@ function Explorer(props: ExplorerProps) {
     },
     reportError,
   );
-  const root = () => explorer.meta()?.root ?? rootPath;
+  const token = useStateStreamToken();
+  const placeKey = `${spaceId}|${envKey(workspace)}|${rootPath}`;
+  let place = places.get(placeKey);
+  let lastTree = place?.tree;
+  // Not reactive in `lastTree`: it only changes while the live tree shows.
+  const heldTree = () =>
+    lastTree &&
+    lastTree.session === token() &&
+    lastTree.meta.preferences.showHidden === props.preferences.showHidden
+      ? lastTree
+      : undefined;
+  /** The open root, once its tree can replace the held one without a jump. */
+  const liveId = createMemo((previous: string | undefined) => {
+    const id = explorer.id();
+    if (!id || id === previous || !heldTree()) return id;
+    const meta = explorer.meta();
+    return meta && !treeRows(meta, explorer.nodes(), null).rows.some(isLoading)
+      ? id
+      : undefined;
+  });
+  /** Shown until then; it can be looked at, not used. */
+  const held = createMemo(() =>
+    liveId() || explorer.openingError() ? undefined : heldTree(),
+  );
+  const shownMeta = () => held()?.meta ?? explorer.meta();
+  const shownNodes = () => held()?.nodes ?? explorer.nodes();
+  const root = () => shownMeta()?.root ?? rootPath;
   const enabled = () =>
-    props.front && props.visible !== false && !!explorer.id();
-  const expanded = createMemo(() => new Set(explorer.meta()?.expanded));
+    props.front && props.visible !== false && !!liveId();
+  const expanded = createMemo(() => new Set(shownMeta()?.expanded));
   const [edit, setEdit] = createSignal<Edit | null>(null);
-  const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
-  const [anchor, setAnchor] = createSignal<string | null>(null);
+  const [selected, setSelected] = createSignal<ReadonlySet<string>>(
+    place?.selected ?? new Set(),
+  );
+  const [anchor, setAnchor] = createSignal<string | null>(
+    place?.anchor ?? null,
+  );
   const [selectWhenListed, setSelectWhenListed] = createSignal<string[]>([]);
   const search = () => props.search;
   const query = () => props.query;
@@ -321,20 +344,20 @@ function Explorer(props: ExplorerProps) {
   const treeId = createUniqueId();
   let pasteBusy = false;
   let moving = false;
-  let lastActivePath: string | null = null;
-  const placeKey = `${spaceId}|${envKey(workspace)}|${rootPath}`;
-  let place = places.get(placeKey);
+  // Back with the same file active: its selection and position are kept.
+  let lastActivePath = place?.active ?? null;
   let topRow = 0;
   let settled = false;
+  let announced = false;
   let revealExpansion: string | undefined;
   let cancelConflict: (() => void) | undefined;
 
   const tree = createMemo((previous: TreeRows | undefined) => {
-    const meta = explorer.meta() ?? { root: rootPath, expanded: [] };
-    const next = treeRows(meta, explorer.nodes(), edit());
+    const meta = shownMeta() ?? { root: rootPath, expanded: [] };
+    const next = treeRows(meta, shownNodes(), edit());
     return previous && equalTreeRows(previous, next) ? previous : next;
   });
-  const node = (path: string) => explorer.nodes()[path];
+  const node = (path: string) => shownNodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
   createEffect(
@@ -410,7 +433,7 @@ function Explorer(props: ExplorerProps) {
   function perform<T>(
     run: (id: string) => Promise<T>,
     message?: string,
-    id = explorer.id(),
+    id = liveId(),
   ) {
     if (!id || !explorer.isCurrent(id)) return;
     void run(id).catch((error) => {
@@ -647,7 +670,32 @@ function Explorer(props: ExplorerProps) {
     },
   );
 
-  const loaded = () => !!explorer.meta() && !!node(root())?.children;
+  const loaded = () => !!shownMeta() && !!node(root())?.children;
+  createEffect(
+    () => {
+      const session = token();
+      const meta = explorer.meta();
+      const nodes = explorer.nodes();
+      return session && liveId() && meta && nodes[meta.root]?.children
+        ? { session, meta, nodes }
+        : undefined;
+    },
+    (tree) => {
+      if (tree) lastTree = tree;
+    },
+  );
+  const [slow, setSlow] = createSignal(false);
+  createEffect(
+    () => props.visible !== false && !loaded(),
+    (waiting) => {
+      if (!waiting) return;
+      const timer = setTimeout(() => setSlow(true), SLOW_MS);
+      return () => {
+        clearTimeout(timer);
+        setSlow(false);
+      };
+    },
+  );
   createEffect(
     () => [tree().rowIndices, loaded(), props.activeFilePath] as const,
     ([indices, ready, active]) => {
@@ -662,16 +710,26 @@ function Explorer(props: ExplorerProps) {
       const activePath = active ? keyPath(active) : null;
       if (
         activePath !== lastActivePath &&
-        (!activePath || indices.has(activePath))
+        // The Space's tabs can arrive after its folder.
+        (activePath ? indices.has(activePath) : announced)
       ) {
         lastActivePath = activePath;
-        // Back in a folder with the same file active: keep its old position.
-        if (activePath) select(activePath, place?.active !== activePath);
+        if (activePath) select(activePath, true);
       }
     },
   );
-  createEffect(loaded, (ready) => {
-    if (!ready || settled) return;
+  function announce() {
+    if (announced || !untrack(liveId)) return;
+    announced = true;
+    if (!untrack(() => props.activeFilePath)) lastActivePath = null;
+    props.onReady();
+  }
+  createEffect(() => [loaded(), liveId()] as const, ([ready]) => {
+    if (!ready) return;
+    if (settled) {
+      announce();
+      return;
+    }
     let settle = 0;
     // The list measures itself first; a few frames at most.
     const attempt = (left: number) => {
@@ -693,7 +751,7 @@ function Explorer(props: ExplorerProps) {
           });
         }
         place = undefined;
-        props.onReady();
+        announce();
       });
     };
     attempt(10);
@@ -702,7 +760,12 @@ function Explorer(props: ExplorerProps) {
   createEffect(
     () => explorer.openingError() || node(root())?.error,
     (error) => {
-      if (error) props.onFail();
+      if (!error) return;
+      // Refused or gone: its old files must not show again.
+      lastTree = undefined;
+      const kept = places.get(placeKey);
+      if (kept) kept.tree = undefined;
+      props.onFail();
     },
   );
   createEffect(
@@ -740,7 +803,7 @@ function Explorer(props: ExplorerProps) {
   const revealStep = createMemo(() => {
     const path = reveal();
     const meta = explorer.meta();
-    const rootId = explorer.id();
+    const rootId = liveId();
     if (!path || !meta || !rootId || props.visible === false) return;
     if (tree().rowIndices.has(path)) return { path, select: true } as const;
     const parents: string[] = [];
@@ -785,7 +848,8 @@ function Explorer(props: ExplorerProps) {
   );
 
   createEffect(
-    () => props.front && props.visible !== false,
+    // Without a handle the app keeps a wish for focus until there is one.
+    () => props.front && props.visible !== false && !held(),
     (visible) => {
       if (!visible) return;
       props.register?.({
@@ -821,7 +885,14 @@ function Explorer(props: ExplorerProps) {
     },
   );
   onCleanup(() => {
-    if (settled) rememberPlace(placeKey, topRow, lastActivePath);
+    if (settled)
+      rememberPlace(spaceId, placeKey, {
+        row: topRow,
+        active: lastActivePath,
+        selected: untrack(selected),
+        anchor: untrack(anchor),
+        tree: lastTree,
+      });
     cancelAnimationFrame(frame);
     cancelAnimationFrame(focusFrame);
     cancelConflict?.();
@@ -1208,14 +1279,19 @@ function Explorer(props: ExplorerProps) {
               : undefined
           }
         >
-          {error || row.message}
+          {error ||
+            (row.path !== root() || slow() || !isLoading(row)
+              ? row.message
+              : "")}
         </div>
       );
     }
     const name = () =>
       row.kind === "entry" ? names(row.path) : row.directory ? "" : "untitled";
-    const directory = () =>
-      row.kind === "entry" ? isDirectory(row.path) : row.directory;
+    // A memo: the same answer from the next tree must not rebuild the row.
+    const directory = createMemo(() =>
+      row.kind === "entry" ? isDirectory(row.path) : row.directory,
+    );
     const open = () => row.kind === "entry" && expanded().has(row.path);
     const editing = () =>
       row.kind === "create" ||
@@ -1223,7 +1299,7 @@ function Explorer(props: ExplorerProps) {
     const chosen = () => selected().has(row.path);
     const decoration = () => {
       const value = node(row.path);
-      return explorer.meta()?.preferences.gitDecorations &&
+      return shownMeta()?.preferences.gitDecorations &&
         row.kind === "entry" &&
         !row.gitignored &&
         value?.gitStatus
@@ -1275,7 +1351,7 @@ function Explorer(props: ExplorerProps) {
             tabindex={-1}
             data-fs-path={row.path}
             onClick={(event) => {
-              if (drag.suppressClick() || edit()) return;
+              if (held() || drag.suppressClick() || edit()) return;
               focusTree();
               selectWithModifiers(row.path, event);
               if (event.shiftKey || isPrimaryModifierPressed(event)) return;
@@ -1283,14 +1359,14 @@ function Explorer(props: ExplorerProps) {
               else props.onOpenFile(row.path);
             }}
             onDblClick={() => {
-              if (!directory() && selected().size === 1)
+              if (!held() && !directory() && selected().size === 1)
                 setEdit({ path: row.path, kind: "rename" });
             }}
             class={[
               "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 px-1.5 text-left text-xs transition-colors hover:bg-koma-hover",
               chosen()
                 ? "bg-koma-active text-foreground"
-                : explorer.meta()?.preferences.gitDecorations &&
+                : shownMeta()?.preferences.gitDecorations &&
                     row.kind === "entry" &&
                     row.gitignored
                   ? "text-muted-foreground/70"
@@ -1509,6 +1585,7 @@ function Explorer(props: ExplorerProps) {
         }}
         overscan={8}
         role="tree"
+        inert={!!held()}
         tabindex={0}
         onKeyDown={keyDown}
         aria-label="Files"
@@ -1533,6 +1610,7 @@ function Explorer(props: ExplorerProps) {
           const transfer = props.transfer;
           if (!transfer) return;
           e.preventDefault();
+          if (held()) return;
           const files = [...(e.dataTransfer?.files ?? [])];
           if (!files.length) return;
           // Drop onto the actual hovered directory (elementFromPoint row).
