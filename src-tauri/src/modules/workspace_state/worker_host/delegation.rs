@@ -32,6 +32,14 @@ pub(super) struct Coordinator {
     pub(super) proposals: HashMap<String, Proposal>,
 }
 impl Coordinator {
+    /// The switch and team settings are still the ones this binding was made under.
+    fn settings_current(&self, meta: &SpaceMeta, team: &Team) -> bool {
+        let pref = meta.orchestration.unwrap_or_default();
+        pref.enabled
+            && team.mcp
+            && team.revision == self.revision
+            && pref.activation_epoch == self.epoch
+    }
     pub(super) fn valid(
         &self,
         app: &AppHandle,
@@ -39,11 +47,7 @@ impl Coordinator {
         meta: &SpaceMeta,
         team: &Team,
     ) -> bool {
-        let pref = meta.orchestration.unwrap_or_default();
-        pref.enabled
-            && team.mcp
-            && team.revision == self.revision
-            && pref.activation_epoch == self.epoch
+        self.settings_current(meta, team)
             && terminal_leaf(model, self.tab, self.pane)
                 .is_some_and(|(t, m)| !t.private && m.id == meta.id && m.env.is_local())
             && app
@@ -475,5 +479,142 @@ mod tests {
             )
         )
         .is_ok());
+    }
+
+    fn saved_team(path: &std::path::Path) -> Team {
+        team_store::save(
+            path,
+            Team {
+                mcp: true,
+                skills: vec![Skill { id: "lint".into(), text: "run lint".into() }],
+                roles: vec![Role {
+                    id: "review".into(),
+                    provider: "codex".into(),
+                    instructions: "review code".into(),
+                    skills: vec!["lint".into()],
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn bound(model: &Workspace, team: &Team) -> Coordinator {
+        let pref = model.spaces()[0].meta.orchestration.unwrap();
+        Coordinator {
+            pane: 1,
+            pty: 2,
+            tab: 3,
+            epoch: pref.activation_epoch,
+            revision: team.revision,
+            proposals: HashMap::new(),
+            stops: HashMap::new(),
+        }
+    }
+
+    fn toggle(model: &mut Workspace, enabled: bool) {
+        let meta = &model.spaces()[0].meta;
+        let (space_id, now) = (meta.id.clone(), meta.orchestration.unwrap_or_default());
+        model
+            .apply(
+                WorkspaceCommand::SetOrchestration {
+                    space_id,
+                    enabled,
+                    expected_revision: now.revision,
+                    activation_epoch: now.activation_epoch,
+                },
+                2.0,
+            )
+            .unwrap();
+    }
+
+    fn model_on() -> Workspace {
+        let mut model = Workspace::new();
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "A".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                1.0,
+            )
+            .unwrap();
+        toggle(&mut model, true);
+        model
+    }
+
+    #[test]
+    fn off_and_on_again_never_revives_a_coordinator_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let team = saved_team(&dir.path().join("team.json"));
+        let mut model = model_on();
+        let old = bound(&model, &team);
+        assert!(old.settings_current(&model.spaces()[0].meta, &team));
+        toggle(&mut model, false);
+        assert!(!old.settings_current(&model.spaces()[0].meta, &team));
+        toggle(&mut model, true);
+        assert!(!old.settings_current(&model.spaces()[0].meta, &team));
+        assert!(bound(&model, &team).settings_current(&model.spaces()[0].meta, &team));
+    }
+
+    #[test]
+    fn role_edit_or_skill_removal_invalidates_older_proposals() {
+        let edits: [fn(&mut Team); 2] = [
+            |team| team.roles[0].instructions = "review tests".into(),
+            |team| {
+                team.roles[0].skills.clear();
+                team.skills.clear();
+            },
+        ];
+        for edit in edits {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("team.json");
+            let team = saved_team(&path);
+            let model = model_on();
+            let meta = &model.spaces()[0].meta;
+            let mut old = bound(&model, &team);
+            let args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
+            old.propose(&args, &team).unwrap();
+            assert!(old.settings_current(meta, &team));
+
+            let mut changed = team.clone();
+            edit(&mut changed);
+            team_store::save(&path, changed).unwrap();
+            let reloaded = team_store::load(&path).unwrap();
+            assert_eq!(reloaded.revision, team.revision + 1);
+            assert!(!old.settings_current(meta, &reloaded));
+        }
+    }
+
+    #[test]
+    fn provider_change_keeps_the_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let team = saved_team(&path);
+        let model = model_on();
+        let args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
+        let proposed = |team: &Team| {
+            let mut c = bound(&model, team);
+            let id = c.propose(&args, team).unwrap()["proposalId"].clone();
+            c.proposals.get_mut(id.as_str().unwrap()).unwrap().member.take().unwrap()
+        };
+        let before = proposed(&team);
+
+        let mut changed = team.clone();
+        changed.roles[0].provider = "claude".into();
+        let changed = team_store::save(&path, changed).unwrap();
+        assert_eq!(
+            changed.roles[0],
+            Role { provider: "claude".into(), ..team.roles[0].clone() }
+        );
+        let after = proposed(&changed);
+        assert_eq!((before.provider.as_str(), after.provider.as_str()), ("codex", "claude"));
+        assert_eq!(before.role, after.role);
+        assert_eq!(skills(&team, &before), skills(&changed, &after));
+        assert_eq!(
+            team_store::compose(&changed, &[before]).err().as_deref(),
+            Some("provider_mismatch")
+        );
     }
 }

@@ -1,6 +1,8 @@
 use super::*;
 use terax_state::workspace::TabKind;
 
+mod orchestration_toggle;
+
 fn session(path: PathBuf) -> Session {
     let mut model = Workspace::new();
     persistence::boot_workspace(

@@ -113,9 +113,9 @@ impl WorkspaceService {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn remote_set_orchestration(
+    pub(crate) fn remote_set_orchestration<R: tauri::Runtime>(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<R>,
         scope: &AccessScope,
         space_id: &str,
         enabled: bool,
