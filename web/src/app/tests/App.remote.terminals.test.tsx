@@ -71,6 +71,8 @@ type Pane = {
   tabId: number;
   visible: boolean;
   spaceId: () => string | null;
+  warmRank?: number;
+  warmLimit?: number;
 };
 const mounted = new Map<number, Pane>();
 let mounts: number[] = [];
@@ -207,4 +209,29 @@ it("a terminal moved to another Space belongs to that one only", async () => {
   expect(mounted.get(1)!.spaceId()).toBe("b");
   setActive("a");
   await vi.waitFor(() => expect(visible()).not.toContain(3));
+});
+
+it("ranks the shown Space's terminals by last use, and those of no other Space", async () => {
+  const { setActive, setA } = await open();
+  setA({ ...view(1, [1, 2, 4, 5]), tabMru: [1, 5, 2] });
+  flush();
+  await vi.waitFor(() => expect(mounted.has(5)).toBe(true));
+  const order = () =>
+    [...mounted.values()]
+      .filter((p) => p.warmRank !== undefined)
+      .sort((x, y) => x.warmRank! - y.warmRank!)
+      .map((p) => p.tabId);
+  expect(order()).toEqual([1, 5, 2, 4]);
+  expect(mounted.get(5)!.warmLimit).toBeUndefined();
+  setActive("b");
+  await vi.waitFor(() => expect(visible()).toEqual([3]));
+  expect(order()).toEqual([3]);
+});
+
+it("draws at most two terminals ahead on a narrow screen", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true, addEventListener() {}, removeEventListener() {},
+  }));
+  await open();
+  expect(mounted.get(2)!.warmLimit).toBe(2);
 });

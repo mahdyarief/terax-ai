@@ -9,7 +9,10 @@ const modelMock = vi.hoisted(() => {
     setColors() {},
     cols: 80,
     rows: 24,
-    deferPresentation: () => true,
+    deferPresentation: vi.fn(() => true),
+    scrollPosition: () => ({ offset: 0, history: 0 }),
+    trackedSelection: () => null,
+    cursor: () => ({ x: 0, y: 0 }),
     consumeDamage: () => 0,
     subscribeDamage: damage,
     setReplySink: () => undefined,
@@ -125,6 +128,7 @@ class FakeEventSource {
 }
 
 afterEach(() => {
+  modelMock.model.deferPresentation.mockReturnValue(true);
   FakeEventSource.instances = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -425,4 +429,189 @@ describe("RemoteTerminal typing bar", () => {
     expect(await findByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
     unmount();
   });
+});
+
+describe("terminals drawn ahead of their first visit", () => {
+  type Tab = { id: number; pty: number | null; rank?: number };
+  const onPending = vi.fn();
+  let visibility: DocumentVisibilityState = "visible";
+
+  /** Views of one Space; `rank` as App.tsx gives it, PTY as the host does. */
+  function space(initial: Tab[], limit?: number) {
+    stubDom();
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => setTimeout(run, 0));
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+    visibility = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
+    modelMock.model.deferPresentation.mockReturnValue(false);
+    apiMock.sendResize.mockClear();
+    apiMock.sendInput.mockClear();
+    onPending.mockClear();
+    const [shown, show] = createSignal(initial[0]!.id);
+    const [tabs, setTabs] = createSignal(initial);
+    const scopedTabs = {
+      snapshot: () => ({
+        version: 1,
+        tabs: tabs().map(({ id, pty }) => ({
+          kind: "terminal" as const, spaceId: "a", id, title: "test", window: "main",
+          panes: [{ leafId: id, ptyId: pty, active: true }],
+        })),
+      }),
+    };
+    const view = render(() => (
+      <>
+        {initial.map(({ id }) => (
+          <RemoteTerminalView
+            tabId={id}
+            leafId={id}
+            visible={shown() === id}
+            focused={shown() === id}
+            spaceId={() => "a"}
+            scopedTabs={scopedTabs}
+            context={null}
+            grant={{ input: true, tabs: false, app: true }}
+            warmRank={tabs().find((tab) => tab.id === id)?.rank}
+            warmLimit={limit}
+            onPending={onPending}
+          />
+        ))}
+      </>
+    ));
+    const all = () =>
+      FakeEventSource.instances.map((s) => Number(/pty\/(\d+)/.exec(s.url)![1]));
+    const open = () => FakeEventSource.instances.filter((s) => !s.closed);
+    /** Waits for the stream of `pty` and lets the host answer it. */
+    const answer = async (pty: number) => {
+      const stream = await vi.waitFor(() => {
+        const last = FakeEventSource.instances.at(-1);
+        expect(last?.url).toContain(`/pty/${pty}/`);
+        return last!;
+      });
+      for (const name of ["open", "meta", "snapshot"]) stream.emit(name, "{}");
+      return stream;
+    };
+    return { view, show, setTabs, all, open, answer };
+  }
+  const tab = (id: number, rank?: number): Tab => ({ id, pty: id + 100, rank });
+  const pause = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms));
+  const setVisibility = (value: DocumentVisibilityState) => {
+    visibility = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  it("starts after the shown one, by rank, with one stream at a time", async () => {
+    const { view, all, open, answer } = space([tab(1, 0), tab(2, 3), tab(3, 1), tab(4, 2)]);
+    await vi.waitFor(() => expect(all()).toEqual([101]));
+    await pause();
+    // The shown terminal has no content yet.
+    expect(all()).toEqual([101]);
+    await answer(101);
+    for (const pty of [103, 104, 102]) {
+      const stream = await answer(pty);
+      expect(open()).toHaveLength(2);
+      await vi.waitFor(() => expect(stream.closed).toBe(true));
+    }
+    await pause();
+    expect(all()).toEqual([101, 103, 104, 102]);
+    expect(open()).toHaveLength(1);
+    // The panes stay drawn, and none of them touched its shell.
+    expect(view.container.querySelectorAll("[data-terminal-drop-leaf]")).toHaveLength(4);
+    expect((apiMock.sendResize.mock.calls as unknown[][]).every(([id]) => id === 101)).toBe(true);
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("takes no focus and opens no pending terminal", async () => {
+    const { view, all, answer } = space([tab(1, 0), { id: 2, pty: null, rank: 1 }, tab(3, 2), tab(4)]);
+    await answer(101);
+    const focused = document.activeElement;
+    const stream = await answer(103);
+    await vi.waitFor(() => expect(stream.closed).toBe(true));
+    await pause();
+    expect(document.activeElement).toBe(focused);
+    expect(onPending).not.toHaveBeenCalled();
+    // Without a rank (another Space) a terminal waits for its visit.
+    expect(all()).toEqual([101, 103]);
+    view.unmount();
+  });
+
+  it("stops at once on a switch and goes on with the visited pane's own stream", async () => {
+    const { view, show, all, open, answer } = space([tab(1, 0), tab(2, 1), tab(3, 2)]);
+    await answer(101);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102]));
+    show(3);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102, 103]));
+    expect(open().map((s) => s.url)).toEqual([expect.stringContaining("/pty/103/")]);
+    // The unfinished one comes again once the new terminal is drawn.
+    await answer(103);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102, 103, 102]));
+    const warming = FakeEventSource.instances.at(-1)!;
+    show(2);
+    await vi.waitFor(() => expect(open()).toEqual([warming]));
+    await pause();
+    expect(open()).toEqual([warming]);
+    expect(all()).toHaveLength(4);
+    view.unmount();
+  });
+
+  it("does nothing in the background", async () => {
+    const { view, all, open, answer } = space([tab(1, 0), tab(2, 1)]);
+    await answer(101);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102]));
+    setVisibility("hidden");
+    await vi.waitFor(() => expect(open()).toHaveLength(0));
+    await pause();
+    expect(all()).toEqual([101, 102]);
+    setVisibility("visible");
+    await answer(101);
+    await answer(102);
+    view.unmount();
+  });
+
+  it("keeps to the limit and never drops a visited pane for one drawn ahead", async () => {
+    const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const { view, show, all, answer } = space(ids.map((id) => tab(id, id)));
+    const drawn = () =>
+      [...view.container.querySelectorAll<HTMLElement>("[data-terminal-drop-leaf]")].map((el) => Number(el.dataset.terminalDropLeaf));
+    await answer(101);
+    for (const id of [2, 3, 4, 5, 6, 7]) await answer(id + 100);
+    await pause();
+    expect(all()).toHaveLength(7);
+    // 1 was visited: the one drawn ahead last makes room.
+    show(9);
+    await answer(109);
+    await vi.waitFor(() => expect(drawn()).toEqual([1, 2, 3, 4, 5, 6, 9]));
+    await pause();
+    expect(all()).toHaveLength(8);
+    view.unmount();
+  });
+
+  it("draws fewer ahead with a lower limit, and again only for a new PTY", async () => {
+    const tabs = [tab(1, 0), tab(2, 1), tab(3, 2), tab(4, 3)];
+    const { view, setTabs, all, answer } = space(tabs, 2);
+    await answer(101);
+    await answer(102);
+    await answer(103);
+    await pause();
+    expect(all()).toEqual([101, 102, 103]);
+    setTabs(tabs.map((entry) => (entry.id === 2 ? { ...entry, pty: 202 } : { ...entry })));
+    await answer(202);
+    await pause();
+    expect(all()).toEqual([101, 102, 103, 202]);
+    view.unmount();
+  });
+
+  it("gives up on a host that refuses or does not answer", async () => {
+    const { view, all, open, answer } = space([tab(1, 0), tab(2, 1), tab(3, 2)]);
+    await answer(101);
+    await vi.waitFor(() => expect(all()).toEqual([101, 102]));
+    FakeEventSource.instances.at(-1)!.emit("error");
+    await vi.waitFor(() => expect(all()).toEqual([101, 102, 103]));
+    await vi.waitFor(() => expect(open()).toHaveLength(1), 6000);
+    await pause(1200);
+    expect(all()).toEqual([101, 102, 103]);
+    view.unmount();
+  }, 10_000);
 });

@@ -1341,6 +1341,17 @@ export function App(props: {
       </Show>
     );
   }
+  // The most recently used terminals of the shown Space are drawn ahead first.
+  const warmOrder = createMemo(() => {
+    const view = space();
+    return view
+      ? [...new Set([...view.tabMru, ...view.tabs.map((tab) => tab.id)])]
+      : [];
+  });
+  const warmRank = (tabId: number) => {
+    if (!space()?.tabs.some((tab) => tab.id === tabId)) return undefined;
+    return warmOrder().indexOf(tabId);
+  };
   const RemoteTerminalSurface = (pane: PaneContentData<"terminal">) => (
     <RemoteTerminalView
       tabId={pane.tab.id}
@@ -1355,6 +1366,9 @@ export function App(props: {
       grant={remoteGrant}
       allowInput={remoteTabs?.allowInput}
       typingBar={remoteGrant.input && narrow()}
+      warmRank={warmRank(pane.tab.id)}
+      // A phone's canvas takes about 20 MB at three device pixels per pixel.
+      warmLimit={narrow() ? 2 : undefined}
       onPending={(tabId) => {
         if (pane.focused) remoteTabs?.focusTab(tabId);
       }}

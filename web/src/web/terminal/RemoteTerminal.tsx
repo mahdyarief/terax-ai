@@ -23,9 +23,18 @@ import {
   createSignal,
   Loading,
   Show,
+  untrack,
 } from "solid-js";
 import { documentQuery, sendInput, sendResize } from "../api";
 import { RemoteTerminalFeed } from "./feed";
+import {
+  finishWarm,
+  keepHidden,
+  MAX_HIDDEN,
+  offerWarm,
+  showPane,
+  type WarmPane,
+} from "./hiddenPanes";
 import { encodeKeydown, encodePaste } from "./input";
 import {
   createRemoteModel,
@@ -140,6 +149,10 @@ export function RemoteTerminal(props: {
   focused?: boolean;
   /** A kept pane that is not shown: it holds its last frame, without a stream. */
   hidden?: boolean;
+  /** Streams although hidden, until its first content is drawn. */
+  warm?: boolean;
+  /** A new stream starts, its first content is drawn, or it broke. */
+  onStream?: (state: "opening" | "drawn" | "lost") => void;
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
@@ -199,6 +212,7 @@ export function RemoteTerminal(props: {
   // Nothing draws or streams any more; showing the pane opens it anew.
   let ended = false;
   let hidden = false;
+  let warm = false;
   const isHidden = createMemo(() => props.hidden === true);
   let cellWidth = 0;
   let cellHeight = 0;
@@ -346,6 +360,14 @@ export function RemoteTerminal(props: {
   );
 
   createEffect(
+    () => props.warm === true,
+    (value) => {
+      warm = value;
+      syncStream?.();
+    },
+  );
+
+  createEffect(
     () => [hostEl(), props.ptyId, restarts()] as const,
     ([hostEl, ptyId]) => {
       if (!hostEl) return;
@@ -356,6 +378,8 @@ export function RemoteTerminal(props: {
   function startFeed(hostEl: HTMLDivElement, ptyId: number): () => void {
     const scrollKey = JSON.stringify([props.session, props.documentNonce, props.leafId, ptyId]);
     let snapshotFeed: RemoteTerminalFeed | undefined;
+    // A snapshot of the present stream is not on the canvas yet.
+    let undrawn = false;
     let disposed = false;
     let source: EventSource | null = null;
     let renderer: WebGlCellRenderer | null = null;
@@ -468,6 +492,10 @@ export function RemoteTerminal(props: {
         selection: null,
         searchMatchAt: () => 0,
       });
+      if (undrawn) {
+        undrawn = false;
+        props.onStream?.("drawn");
+      }
       if (!m) return;
       const back = model.scrollPosition().offset > 0;
       setScrolledBack((prev) => (prev === back ? prev : back));
@@ -522,11 +550,15 @@ export function RemoteTerminal(props: {
         const initial = profile();
         if (!initial) return;
         modelRef = model;
-        if (props.leafId != null) setRemotePtyModel(props.leafId, model);
+        // Showing a hidden pane registers it.
+        if (props.leafId != null && !hidden)
+          setRemotePtyModel(props.leafId, model);
         const feed = new RemoteTerminalFeed(model);
         // No reply sink: replayed output (and live output) sends no replies.
         model.setReplySink(null);
         connect = () => {
+          undrawn = false;
+          props.onStream?.("opening");
           const events = new EventSource(
             `/api/pty/${ptyId}/stream${documentQuery(
               props.documentNonce ?? "",
@@ -582,6 +614,7 @@ export function RemoteTerminal(props: {
             }
             feed.snapshot(msg.lastEventId, msg.data);
             snapshotFeed = feed;
+            undrawn = true;
             if (model) {
               const offset = resumeScroll(scrollKey, model.scrollPosition().history, feed.sequence, feed.truncated);
               if (offset) model.scrollTo(offset);
@@ -620,12 +653,14 @@ export function RemoteTerminal(props: {
           });
           events.addEventListener("access", () => {
             if (disposed) return;
+            props.onStream?.("lost");
             setStatus((prev) => (prev === "closed" ? prev : "error"));
             setMessage("Access to this terminal was revoked.");
             dispose();
           });
           events.addEventListener("error", () => {
             if (disposed) return;
+            props.onStream?.("lost");
             const closed =
               events.readyState === (globalThis.EventSource?.CLOSED ?? 2);
             if (closed) {
@@ -641,7 +676,7 @@ export function RemoteTerminal(props: {
           });
         };
         const paused = () =>
-          hidden || document.visibilityState === "hidden";
+          (hidden && !warm) || document.visibilityState === "hidden";
         onVisibility = () => {
           if (disposed) return;
           if (paused()) {
@@ -861,7 +896,7 @@ export function RemoteTerminal(props: {
               <textarea
                 ref={(el) => {
                   input = el;
-                  if (props.leafId != null)
+                  if (props.leafId != null && !props.hidden)
                     setRemotePtyFocus(props.leafId, () => el.focus());
                 }}
                 readonly={!props.typing}
@@ -1005,11 +1040,6 @@ export function RemoteTerminal(props: {
 type RemoteTabsApi = typeof import("@/web/tabs");
 type ScopedTabs = ReturnType<RemoteTabsApi["createTabsSnapshot"]>;
 
-/** Browsers allow about 16 WebGL contexts; shown panes need some of them. */
-const MAX_HIDDEN = 6;
-/** Closes one kept hidden pane each, longest hidden first. */
-const hiddenPanes: Array<() => void> = [];
-
 /**
  * Remote terminal: matched by `(spaceId, tabId)` against the live scoped tabs
  * snapshot, never by title. No PTY yet renders a pending/disconnected message;
@@ -1028,6 +1058,10 @@ export function RemoteTerminalView(props: {
   typingBar?: boolean;
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
+  /** Place among the hidden panes to draw ahead of a visit; none: not at all. */
+  warmRank?: number;
+  /** Draw ahead only while fewer hidden panes than this are kept. */
+  warmLimit?: number;
   /** A restored pane no window has opened yet: asks the host to open it. */
   onPending?: (tabId: number) => void;
 }) {
@@ -1035,10 +1069,10 @@ export function RemoteTerminalView(props: {
   const [kept, setKept] = createSignal<number | null>(null);
   const ptyOf = (tab: RemoteTab | undefined) =>
     tab?.panes?.find((entry) => entry.leafId === props.leafId)?.ptyId ?? null;
-  const liveTab = createMemo<RemoteTab | undefined>(() => {
+  const findTab = () => {
     const id = props.spaceId();
-    if (!id || (!props.visible && kept() === null)) return undefined;
-    const tab = props.scopedTabs
+    if (!id) return undefined;
+    return props.scopedTabs
       ?.snapshot()
       ?.tabs.find(
         (entry) =>
@@ -1046,6 +1080,10 @@ export function RemoteTerminalView(props: {
           entry.spaceId === id &&
           entry.id === props.tabId,
       );
+  };
+  const liveTab = createMemo<RemoteTab | undefined>(() => {
+    if (!props.visible && kept() === null) return undefined;
+    const tab = findTab();
     return props.visible || ptyOf(tab) === kept() ? tab : undefined;
   });
   // A split can show multiple leaves. Never substitute the active PTY of
@@ -1055,6 +1093,61 @@ export function RemoteTerminalView(props: {
     () => [ptyId(), props.visible] as const,
     ([id, visible]) => {
       if (visible || id === null) setKept(id);
+      if (visible && id !== null) setSeen(id);
+    },
+  );
+  // The PTY this pane was shown or drawn ahead with: not drawn ahead again.
+  const [seen, setSeen] = createSignal<number | null>(null);
+  const [warming, setWarming] = createSignal(false);
+  let warmed = false;
+  let endWarm: ((drawn: boolean) => void) | null = null;
+  const unseenPty = createMemo(() => {
+    if (props.visible || props.warmRank === undefined) return null;
+    const id = ptyOf(findTab());
+    return id === seen() ? null : id;
+  });
+  createEffect(unseenPty, (id) => {
+    if (id === null) return;
+    const end = (drawn: boolean) => {
+      setSeen(id);
+      setWarming(false);
+      if (!drawn) setKept(null);
+      finishWarm(pane);
+    };
+    const pane: WarmPane = {
+      rank: () => untrack(() => props.warmRank ?? 0),
+      limit: () => untrack(() => props.warmLimit ?? MAX_HIDDEN),
+      start: () => {
+        warmed = true;
+        setKept(id);
+        setWarming(true);
+      },
+      stop: () => {
+        setWarming(false);
+        // The owner opened this very pane: its stream goes on.
+        if (!untrack(() => props.visible)) setKept(null);
+      },
+      giveUp: () => end(false),
+    };
+    endWarm = end;
+    const withdraw = offerWarm(pane);
+    return () => {
+      endWarm = null;
+      withdraw();
+    };
+  });
+  let onScreen: ReturnType<typeof showPane> | null = null;
+  createEffect(
+    () => props.visible && ptyId() !== null,
+    (shown) => {
+      if (!shown) return;
+      warmed = false;
+      const pane = showPane();
+      onScreen = pane;
+      return () => {
+        onScreen = null;
+        pane.gone();
+      };
     },
   );
   // A memo, so another pane's switch does not count as hiding this one again.
@@ -1063,13 +1156,7 @@ export function RemoteTerminalView(props: {
     hiddenPty,
     (id) => {
       if (id === null) return;
-      const evict = () => setKept(null);
-      hiddenPanes.push(evict);
-      if (hiddenPanes.length > MAX_HIDDEN) hiddenPanes.shift()?.();
-      return () => {
-        const at = hiddenPanes.indexOf(evict);
-        if (at >= 0) hiddenPanes.splice(at, 1);
-      };
+      return keepHidden(() => setKept(null), warmed);
     },
   );
   createEffect(
@@ -1114,6 +1201,12 @@ export function RemoteTerminalView(props: {
                 allowInput={props.allowInput}
                 focused={props.focused}
                 hidden={!props.visible}
+                warm={warming()}
+                onStream={(state) => {
+                  onScreen?.drawn(state === "drawn");
+                  if (warming() && state !== "opening")
+                    endWarm?.(state === "drawn");
+                }}
                 blocks={liveTab()?.mode === "blocks"}
                 typing={props.grant.input}
                 typingBar={props.typingBar}
