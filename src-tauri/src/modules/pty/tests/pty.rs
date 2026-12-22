@@ -17,6 +17,8 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
             signal: Arc::new(|_| {}),
             agent_exited: Arc::new(|_| {}),
             notify: Arc::new(|_| {}),
+            cwd: Arc::new(|_| false),
+            local_host: None,
             pane_id,
             link: agent_detect::AgentLink::new(),
             close_agent: None,
@@ -234,4 +236,20 @@ fn duplicate_boot_single_flight_and_owner_projection() {
     let proj = state.current_projections();
     assert_eq!(proj.len(), 1);
     assert_eq!(proj[0].status, reconcile::PaneStatus::Disconnected);
+}
+
+#[test]
+fn a_page_may_report_a_folder_only_until_the_host_records_it() {
+    let state = Arc::new(PtyState::default());
+    let session = open_in_pane(&state, 1, "main", Some(7));
+    assert!(!state.records_cwd(7));
+    *session.cwd.lock().unwrap() = Some("/w".into());
+    assert!(state.records_cwd(7));
+    assert!(!state.records_cwd(8));
+    // A new shell in the same pane starts over.
+    let next = open_in_pane(&state, 2, "main", Some(7));
+    assert!(!state.records_cwd(7));
+    for session in [session, next] {
+        let _ = session.killer.lock().unwrap().kill();
+    }
 }

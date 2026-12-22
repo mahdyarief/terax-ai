@@ -997,3 +997,44 @@ fn a_shell_that_started_during_a_tab_switch_still_gets_its_pane() {
     s.model.spaces_mut()[0].tabs.clear();
     assert!(matches!(bind_target(&mut s, &base, &target(1)), Ok(TargetWrite::NotFound)));
 }
+
+#[test]
+fn a_folder_from_the_output_is_one_revision_with_topics_and_autosave() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(session(temp.path().join(WORKSPACE_STORE_NAME)));
+    let stream = StateStream::default();
+    let now = || {
+        service
+            .with_session(|s| {
+                let tab = &s.model.spaces()[0].tabs[0];
+                let TabKind::Terminal(t) = &tab.kind else { panic!("terminal") };
+                Ok((s.stamp.rev.clone(), s.generation, tab.id, t.active_leaf_id, t.cwd.clone(), t.private))
+            })
+            .unwrap()
+    };
+    let (_, generation, tab_id, leaf_id, ..) = now();
+    assert!(service.record_pane_cwd(&stream, leaf_id, "/launch/src"));
+    let first = now();
+    assert_eq!((first.0.as_str(), first.1), ("1", generation + 1));
+    assert_eq!(first.4.as_deref(), Some("/launch/src"));
+    // Again from the output, then from the desktop page: nothing new.
+    assert!(service.record_pane_cwd(&stream, leaf_id, "/launch/src"));
+    let page = PaneAction::SetCwd { leaf_id, cwd: "/launch/src".into() };
+    service.with_session(|s| service.apply_pane(s, &stream, tab_id, page)).unwrap();
+    assert_eq!(now(), first);
+    // A terminal that is gone is not recorded, so its reader may try again.
+    assert!(!service.record_pane_cwd(&stream, leaf_id + 100, "/x"));
+    assert_eq!(now(), first);
+    // A private terminal follows as it does from the desktop page.
+    service
+        .with_session(|s| {
+            let TabKind::Terminal(t) = &mut s.model.spaces_mut()[0].tabs[0].kind else { panic!("terminal") };
+            t.private = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(service.record_pane_cwd(&stream, leaf_id, "/launch/private"));
+    let last = now();
+    assert_eq!((last.0.as_str(), last.4.as_deref(), last.5), ("2", Some("/launch/private"), true));
+}

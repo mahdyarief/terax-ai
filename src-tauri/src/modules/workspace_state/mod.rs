@@ -1453,30 +1453,15 @@ pub(crate) async fn workspace_pane(
 ) -> Result<Option<u32>, String> {
     let app = workspace_app(&webview)?;
     fs::blocking(move || {
+        if let PaneAction::SetCwd { leaf_id, .. } = &action {
+            if app.state::<PtyState>().records_cwd(*leaf_id) {
+                return Ok(None);
+            }
+        }
         let service = app.state::<WorkspaceService>();
         service.with_session(|s| {
             check_base(&s.stamp, &base)?;
-            if let PaneAction::SetCwd { leaf_id, cwd } = &action {
-                if s.model.pane_cwd_matches(tab_id, *leaf_id, cwd) {
-                    return Ok(None);
-                }
-            }
-            let space = s
-                .model
-                .space_for_tab(tab_id)
-                .ok_or("UnknownTab")?
-                .meta
-                .id
-                .clone();
-            let before = view_bytes(&s.model);
-            let result = s
-                .model
-                .apply_pane(tab_id, action)
-                .map_err(|e| format!("{e:?}"))?;
-            if s.commit_publish(&app.state::<StateStream>(), &[space], &before)? {
-                service.changed(s);
-            }
-            Ok(result)
+            service.apply_pane(s, &app.state::<StateStream>(), tab_id, action)
         })
     })
     .await
@@ -1743,6 +1728,47 @@ impl WorkspaceService {
         });
         usage::record_changes(usage_changes);
         changed_flag
+    }
+
+    /// One pane action as one transaction: revision, topics and autosave only
+    /// when it changed something.
+    fn apply_pane(
+        &self,
+        s: &mut Session,
+        stream: &StateStream,
+        tab_id: TabId,
+        action: PaneAction,
+    ) -> Result<Option<u32>, String> {
+        if let PaneAction::SetCwd { leaf_id, cwd } = &action {
+            if s.model.pane_cwd_matches(tab_id, *leaf_id, cwd) {
+                return Ok(None);
+            }
+        }
+        let space = s.model.space_for_tab(tab_id).ok_or("UnknownTab")?.meta.id.clone();
+        let before = view_bytes(&s.model);
+        let result = s.model.apply_pane(tab_id, action).map_err(|e| format!("{e:?}"))?;
+        if s.commit_publish(stream, &[space], &before)? {
+            self.changed(s);
+        }
+        Ok(result)
+    }
+
+    /// The folder a pane's shell reported in its output, whoever shows it.
+    /// True when the pane has that folder now.
+    pub(crate) fn record_pane_cwd(&self, stream: &StateStream, leaf_id: u32, cwd: &str) -> bool {
+        self.with_session(|s| {
+            let tab_id = s
+                .model
+                .spaces()
+                .iter()
+                .flat_map(|space| &space.tabs)
+                .find(|tab| matches!(&tab.kind, TabKind::Terminal(t) if t.tree.has_leaf(leaf_id)))
+                .map(|tab| tab.id)
+                .ok_or("UnknownPane")?;
+            self.apply_pane(s, stream, tab_id, PaneAction::SetCwd { leaf_id, cwd: cwd.to_owned() })
+        })
+        .inspect_err(|error| log::debug!("pane {leaf_id} folder not recorded: {error}"))
+        .is_ok()
     }
 
     pub(crate) fn current_leaf_session(&self, pty_id: u32) -> Option<String> {

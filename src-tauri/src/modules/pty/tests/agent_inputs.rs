@@ -17,6 +17,8 @@ fn pty_reader_supplies_agent_inputs_before_session_close() {
             }),
             agent_exited: Arc::new(|_| {}),
             notify: Arc::new(|_| {}),
+            cwd: Arc::new(|_| false),
+            local_host: None,
             pane_id: Some(7),
             link: AgentLink::new(),
             close_agent: Some(Arc::new(move || {

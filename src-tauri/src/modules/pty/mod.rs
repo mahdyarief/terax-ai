@@ -252,6 +252,13 @@ impl PtyState {
         pid.is_some_and(|pid| pid != 0 && foreground::shell_has_children(pid))
     }
 
+    /// The host already records this pane's folder from its output, so a page
+    /// that parses the same output later has nothing to add.
+    pub(crate) fn records_cwd(&self, pane_id: u32) -> bool {
+        Self::latest_pane(&self.sessions.read().unwrap(), pane_id, None)
+            .is_some_and(|(_, session)| session.cwd.lock().unwrap().is_some())
+    }
+
     /// The window's page navigated away (reload, HMR): its stream token dies
     /// and its views are revoked, but its host processes stay alive,
     /// owned and drained. A fresh page re-attaches through reconcile.

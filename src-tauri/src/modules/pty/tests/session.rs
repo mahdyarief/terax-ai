@@ -115,6 +115,8 @@ fn host(id: u32, hub: &Hub) -> (Host, std_mpsc::Receiver<()>) {
             signal: Arc::new(|_| {}),
             agent_exited: Arc::new(|_| {}),
             notify: Arc::new(|_| {}),
+            cwd: Arc::new(|_| false),
+            local_host: None,
             pane_id: None,
             link: AgentLink::new(),
             close_agent: None,
@@ -467,6 +469,8 @@ fn host_that_reports_exits(
                 }
             }),
             notify: Arc::new(|_| {}),
+            cwd: Arc::new(|_| false),
+            local_host: None,
             pane_id: None,
             link: AgentLink::new(),
             close_agent: None,
@@ -647,4 +651,21 @@ fn a_panic_during_a_close_does_not_poison_later_terminals() {
     close_pseudoconsole(&output, &lifecycle, || ran = true);
     assert!(ran);
     drop(lock_lifecycle(&lifecycle));
+}
+
+#[test]
+fn a_folder_is_recorded_once_per_change_and_never_from_another_host() {
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (mut host, _reaped) = host(3, &hub);
+    let (moved, moves) = std_mpsc::channel();
+    host.local_host = Some("box".into());
+    host.cwd = Arc::new(move |cwd| moved.send(cwd.to_owned()).is_ok());
+    // Each report is read on its own, so none is merged with the next.
+    let script = "for uri in box/a box/a other/b box/a box/c; do \
+        printf '\\033]133;D;0\\033\\\\\\033]7;file://%s\\033\\\\\\033]133;A\\033\\\\' $uri; sleep 0.1; done";
+    let session = spawn_with(host, PtySize::default(), || Ok(sh(script))).unwrap();
+    frontend.run_until_exit(3, &session);
+    assert_eq!(moves.try_iter().collect::<Vec<_>>(), ["/a", "/c"]);
+    assert_eq!(session.cwd.lock().unwrap().as_deref(), Some("/c"));
 }

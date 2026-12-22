@@ -10,7 +10,7 @@ use terax_state::agents::reducer::SignalKind;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::agent_detect::{
-    AgentDetector, AgentLink, Signal, TerminalNotificationEvent, Transition,
+    local_host_name, AgentDetector, AgentLink, Signal, TerminalNotificationEvent, Transition,
 };
 use super::da_filter::DaFilter;
 use super::hub::{Command, Hub};
@@ -141,6 +141,8 @@ pub struct Session {
     /// The process was reaped. `finished` can stay unset long after that: it
     /// also waits for a desktop view to take the last output.
     pub(super) exited: Arc<AtomicBool>,
+    /// The folder the reader last recorded for this pane.
+    pub(super) cwd: Arc<Mutex<Option<String>>>,
     /// One-time agent resume: typed after the shell's first prompt.
     resume: Arc<Mutex<ResumeSlot>>,
 }
@@ -537,6 +539,10 @@ pub(super) struct Host {
     pub agent_exited: Arc<dyn Fn(u32) + Send + Sync>,
     /// Bell and OSC notifications from programs that are not known agents.
     pub notify: Arc<dyn Fn(TerminalNotificationEvent) + Send + Sync>,
+    /// The shell moved to another folder; true when the pane has it now.
+    pub cwd: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// This machine's name for a shell on it; `None` for SSH and WSL.
+    pub local_host: Option<String>,
     pub pane_id: Option<u32>,
     pub link: Arc<AgentLink>,
     pub close_agent: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -579,9 +585,12 @@ pub fn spawn(
     tab_id: Option<u32>,
     native_vt: bool,
 ) -> Result<Arc<Session>, String> {
-    let host = app_host(
+    let mut host = app_host(
         id, app, owner, hub, class, cols, rows, blocks, colors, pane_id, tab_id, native_vt,
     )?;
+    if !workspace.is_local() {
+        host.local_host = None;
+    }
     spawn_with(
         host,
         PtySize {
@@ -639,6 +648,7 @@ pub(super) fn app_host(
     let link = AgentLink::new();
     let signal_link = link.clone();
     let notifier = app.clone();
+    let mover = app.clone();
     let closer = app.clone();
     let closed = AtomicBool::new(false);
     let close_agent = Arc::new(move || {
@@ -666,6 +676,14 @@ pub(super) fn app_host(
         notify: Arc::new(move |notification| {
             let _ = notifier.emit(NOTIFICATION_EVENT, notification);
         }),
+        cwd: Arc::new(move |cwd| {
+            let service = mover.try_state::<crate::modules::workspace_state::WorkspaceService>();
+            match (pane_id, service) {
+                (Some(leaf), Some(service)) => service.record_pane_cwd(&mover.state(), leaf, cwd),
+                _ => false,
+            }
+        }),
+        local_host: Some(local_host_name()),
         pane_id,
         link,
         close_agent: Some(close_agent),
@@ -777,6 +795,8 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         class,
         signal,
         notify,
+        cwd,
+        local_host,
         pane_id,
         link,
         close_agent,
@@ -878,6 +898,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         native: native.clone(),
         finished: finished.clone(),
         exited: exited.clone(),
+        cwd: Arc::default(),
         resume: resume.clone(),
     });
 
@@ -908,6 +929,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
     let output_r = output.clone();
     let input_r = input.clone();
     let resume_r = session.resume.clone();
+    let recorded = session.cwd.clone();
     let agent_exited_r = agent_exited.clone();
     let (start_reader, reader_start) = std::sync::mpsc::channel();
     let reader_thread = thread::Builder::new()
@@ -922,7 +944,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
             // Reused for every filtered read: no per-chunk allocation.
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::with_colors(color_state);
-            let mut agent_detect = AgentDetector::with_link(link);
+            let mut agent_detect = AgentDetector::with_link(link).with_local_host(local_host);
             let mut first_byte = false;
             loop {
                 match reader.read(&mut buf) {
@@ -942,7 +964,9 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                             );
                         }
                         let read = &buf[..n];
+                        let mut moved = None;
                         agent_detect.process(read, |event| match event {
+                            Signal::Cwd(path) => moved = Some(path),
                             Signal::Transition(t) => {
                                 if matches!(t, Transition::Exited) {
                                     agent_exited_r(id);
@@ -961,6 +985,14 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                                 }
                             }
                         });
+                        // The last report of a read wins, and only a new folder
+                        // reaches the workspace.
+                        if let Some(path) = moved {
+                            let same = recorded.lock().unwrap().as_ref() == Some(&path);
+                            if !same && cwd(&path) {
+                                *recorded.lock().unwrap() = Some(path);
+                            }
+                        }
                         #[cfg(feature = "native-vt")]
                         if let Some(native) = &native {
                             let _ = native.run("parse output", |model| {

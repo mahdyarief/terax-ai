@@ -473,8 +473,9 @@ pub(super) fn open_remote(state:&PtyState,id:u32,host:&terax_workspace_core::env
     let (wire,program,events)=ws.pty_open(PtySpec{cwd:request.cwd,cols:request.cols,rows:request.rows,command,env:vec![],blocks:request.blocks}).map_err(|e|e.to_string())?;
     let result=(||{
         if !registry.is_current(&lease){return Err("SSH connection changed".into())}
-        let owner=session::app_host(id,request.app,request.owner,state.hub.clone(),request.class,request.cols,request.rows,request.blocks,request.colors,request.pane_id,request.tab_id,request.native_vt)?;
+        let mut owner=session::app_host(id,request.app,request.owner,state.hub.clone(),request.class,request.cols,request.rows,request.blocks,request.colors,request.pane_id,request.tab_id,request.native_vt)?;
         let size=PtySize{cols:request.cols,rows:request.rows,pixel_width:0,pixel_height:0};
+        owner.local_host=None;
         let mut parts=hosted_session::parts(ws.clone(),wire,events,Vec::new(),size,program);
         parts.hosted=false;
         session::run(owner,parts,None).map(|_|id)

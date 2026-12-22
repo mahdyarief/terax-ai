@@ -140,6 +140,8 @@ pub enum Signal {
     Transition(Transition),
     Notification(TerminalNotification),
     Prompt,
+    /// The shell reported its folder (OSC 7) between commands.
+    Cwd(String),
 }
 
 /// What a structured agent hook means for the legacy state machine.
@@ -303,6 +305,10 @@ pub struct AgentDetector {
     limiter: NotificationLimiter,
     kitty: KittyPending,
     clock: fn() -> Instant,
+    /// A command runs or is being typed: its output may not move the pane.
+    in_command: bool,
+    /// The only host name OSC 7 may carry; `None` accepts any (SSH, WSL).
+    local_host: Option<String>,
 }
 
 impl AgentDetector {
@@ -330,7 +336,14 @@ impl AgentDetector {
             limiter: NotificationLimiter::new(),
             kitty: KittyPending::default(),
             clock,
+            in_command: false,
+            local_host: None,
         }
+    }
+
+    pub fn with_local_host(mut self, host: Option<String>) -> Self {
+        self.local_host = host;
+        self
     }
 
     /// Feed a chunk of raw PTY output. Agent transitions come only from OSC
@@ -437,6 +450,11 @@ impl AgentDetector {
             None => (&body[..], &body[0..0]),
         };
         match ps {
+            b"7" if !self.in_command => {
+                if let Some(cwd) = osc7_cwd(pt, self.local_host.as_deref(), cfg!(windows)) {
+                    emit(Signal::Cwd(cwd));
+                }
+            }
             b"133" => self.handle_osc133(pt, emit),
             // OSC 9;4 is taskbar progress and 9;<n>; are ConEmu commands.
             b"9" if !is_conemu_command(pt) => {
@@ -503,6 +521,11 @@ impl AgentDetector {
     }
 
     fn handle_osc133<F: FnMut(Signal)>(&mut self, pt: &[u8], emit: &mut F) {
+        match pt.first() {
+            Some(b'A' | b'D') => self.in_command = false,
+            Some(b'B' | b'C') => self.in_command = true,
+            _ => {}
+        }
         match pt.first() {
             Some(b'A') => emit(Signal::Prompt),
             Some(b'C') => {
@@ -657,6 +680,59 @@ impl AgentDetector {
         }
         None
     }
+}
+
+/// The folder in an OSC 7 body, by the rules of the desktop page's `parseOsc7`.
+/// The text is untrusted: another machine's folder and control characters are
+/// refused, and nothing here looks at the disk.
+fn osc7_cwd(body: &[u8], local_host: Option<&str>, windows: bool) -> Option<String> {
+    let rest = std::str::from_utf8(body).ok()?.strip_prefix("file://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let foreign = |local: &str| {
+        !host.is_empty()
+            && !host.eq_ignore_ascii_case("localhost")
+            && !host.eq_ignore_ascii_case(local)
+    };
+    if local_host.is_some_and(foreign) {
+        return None;
+    }
+    let has_drive = |path: &str| matches!(path.as_bytes(), [b'/', d, b':', ..] if d.is_ascii_alphabetic());
+    // cmd.exe cannot escape `$P`: its paths arrive literal, with backslashes.
+    let path = if path.starts_with("/\\\\") || (has_drive(path) && path[3..].starts_with('\\')) {
+        path[1..].replace('\\', "/")
+    } else {
+        let path = percent_encoding::percent_decode_str(path)
+            .decode_utf8()
+            .map_or_else(|_| path.to_owned(), |decoded| decoded.into_owned());
+        match path.as_bytes() {
+            _ if has_drive(&path) => path[1..].to_owned(),
+            // git-bash reports /c/Users/me.
+            [b'/', d] if windows && d.is_ascii_alphabetic() => {
+                format!("{}:/", d.to_ascii_uppercase() as char)
+            }
+            [b'/', d, b'/', ..] if windows && d.is_ascii_alphabetic() => {
+                format!("{}:{}", d.to_ascii_uppercase() as char, &path[2..])
+            }
+            _ => path,
+        }
+    };
+    (!path.chars().any(char::is_control)).then_some(path)
+}
+
+/// This machine's name as its shells print it in OSC 7.
+pub fn local_host_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is writable for the length given.
+        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+            return String::new();
+        }
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        String::from_utf8_lossy(&name[..end]).into_owned()
+    }
+    #[cfg(not(unix))]
+    std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 
 fn strip_launcher_extension(name: &str) -> &str {

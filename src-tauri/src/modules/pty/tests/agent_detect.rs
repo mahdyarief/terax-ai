@@ -12,7 +12,7 @@ fn run(d: &mut AgentDetector, input: &[u8]) -> Vec<Transition> {
         .filter_map(|signal| match signal {
             Signal::Transition(transition) => Some(transition),
             Signal::Notification(_) => None,
-            Signal::Prompt => None,
+            Signal::Prompt | Signal::Cwd(_) => None,
         })
         .collect()
 }
@@ -23,7 +23,7 @@ fn notifications(d: &mut AgentDetector, input: &[u8]) -> Vec<TerminalNotificatio
         .filter_map(|signal| match signal {
             Signal::Notification(notification) => Some(notification),
             Signal::Transition(_) => None,
-            Signal::Prompt => None,
+            Signal::Prompt | Signal::Cwd(_) => None,
         })
         .collect()
 }
@@ -693,4 +693,64 @@ fn timed_with(link: Arc<AgentLink>) -> AgentDetector {
         link,
         fake_now,
     )
+}
+
+fn cwds(d: &mut AgentDetector, input: &[u8]) -> Vec<String> {
+    run_all(d, input)
+        .into_iter()
+        .filter_map(|signal| match signal {
+            Signal::Cwd(cwd) => Some(cwd),
+            _ => None,
+        })
+        .collect()
+}
+
+// The same inputs as the desktop page's osc-handlers.test.ts.
+#[test]
+fn osc7_is_read_as_the_desktop_page_reads_it() {
+    for (uri, expected) in [
+        ("file:///c/Users/leo/project", Some("C:/Users/leo/project")),
+        ("file:///C:/Users/me/project", Some("C:/Users/me/project")),
+        ("file://host/home/me/a%20b", Some("/home/me/a b")),
+        ("file://BOX/C:\\Users\\me\\proj", Some("C:/Users/me/proj")),
+        ("file:///D:\\My Docs\\100% real #1", Some("D:/My Docs/100% real #1")),
+        ("file://BOX/C:\\Users\\a%20b\\c%2Fd", Some("C:/Users/a%20b/c%2Fd")),
+        ("file://BOX/C:\\", Some("C:/")),
+        ("file://BOX/\\\\server\\share\\dir", Some("//server/share/dir")),
+        ("file:///C:/Users/a%20b", Some("C:/Users/a b")),
+        ("https://example.com/path", None),
+        ("/bare", None),
+        ("file://host", None),
+        ("", None),
+    ] {
+        assert_eq!(osc7_cwd(uri.as_bytes(), None, true).as_deref(), expected, "{uri}");
+    }
+    assert_eq!(osc7_cwd(b"file:///c/x", None, false).as_deref(), Some("/c/x"));
+    // Not UTF-8 once decoded: kept as sent, as decodeURIComponent failing does.
+    assert_eq!(osc7_cwd(b"file:///a%FF", None, false).as_deref(), Some("/a%FF"));
+}
+
+#[test]
+fn osc7_from_another_machine_or_with_control_characters_is_refused() {
+    let read = |uri: &str| osc7_cwd(uri.as_bytes(), Some("Box"), false);
+    for local in ["file:///w", "file://localhost/w", "file://box/w", "file://Box/w"] {
+        assert_eq!(read(local).as_deref(), Some("/w"), "{local}");
+    }
+    for refused in ["file://server/w", "file://box.example/w", "file:///w%0Ax", "file:///w%1B[2J", "file:///w%00", "file:///w\u{9b}x"] {
+        assert_eq!(read(refused), None, "{refused}");
+    }
+}
+
+#[test]
+fn only_a_prompt_moves_the_folder() {
+    let mut d = AgentDetector::new();
+    assert_eq!(cwds(&mut d, &osc("7;file:///home/me")), ["/home/me"]);
+    assert!(cwds(&mut d, &[osc("133;A"), osc("133;B"), osc("7;file:///typed")].concat()).is_empty());
+    assert!(cwds(&mut d, &[osc("133;C;cat x"), osc("7;file:///printed")].concat()).is_empty());
+    assert_eq!(cwds(&mut d, &[osc("133;D;0"), osc("7;file:///next")].concat()), ["/next"]);
+    // Split over reads, and too long to be a report.
+    let split = osc("7;file:///split");
+    assert!(cwds(&mut d, &split[..9]).is_empty());
+    assert_eq!(cwds(&mut d, &split[9..]), ["/split"]);
+    assert!(cwds(&mut d, &osc(&format!("7;file:///{}", "a".repeat(OSC_MAX)))).is_empty());
 }
