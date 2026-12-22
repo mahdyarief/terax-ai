@@ -8,8 +8,10 @@ fn text(max: usize) -> Value {
 fn provider() -> Value {
     json!({
         "type": "string",
-        "enum": ["claude", "codex"],
-        "description": "Required without a role. With a role it must match the role's provider.",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "description": "Agent id from the Terax agent list, such as claude or codex. Required without a role. With a role it must match the role's provider.",
     })
 }
 
@@ -245,7 +247,8 @@ mod tests {
             vec![],
             vec![("provider", "claude"), ("model", "-opus")],
             vec![("provider", "claude"), ("model", "a b")],
-            vec![("provider", "other")],
+            vec![("provider", "commandcode")],
+            vec![("provider", "Not An Id")],
         ];
         for extra in cases {
             let mut words = ["agent", "spawn"].map(String::from).to_vec();

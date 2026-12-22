@@ -101,8 +101,12 @@ fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
     if field("role").is_none() && field("provider").is_none() {
         return Err(invalid("role or provider is required"));
     }
-    if field("provider").is_some_and(|p| !matches!(p, "claude" | "codex")) {
-        return Err(invalid("provider must be claude or codex"));
+    // Only the shape: the host owns the agent list and answers unknown_agent.
+    let id = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if field("provider")
+        .is_some_and(|p| !p.starts_with(|c: char| c.is_ascii_lowercase()) || !p.chars().all(id))
+    {
+        return Err(invalid("provider must be an agent id"));
     }
     // A leading dash would reach the agent CLI as an option.
     let allowed = |c: char| c.is_ascii_alphanumeric() || "._:/[]-".contains(c);
@@ -212,6 +216,9 @@ mod tests {
             json!({"role": "r", "provider": "claude", "model": "claude-opus-5-6[1m]"}),
             json!({"role": "r", "model": "us.vendor/model_x:1"}),
             json!({"provider": "claude", "model": "m".repeat(64)}),
+            json!({"provider": "commandcode"}),
+            json!({"provider": "my-agent-2"}),
+            json!({"provider": "a".repeat(64)}),
         ] {
             let args = spawn(extra);
             assert_eq!(validate("agent_spawn", args.clone()).unwrap(), args);
@@ -222,7 +229,14 @@ mod tests {
             json!({"role": null, "provider": "claude"}),
             json!({"role": " ", "provider": "claude"}),
             json!({"provider": "Claude"}),
-            json!({"provider": "gemini"}),
+            json!({"provider": "2agent"}),
+            json!({"provider": "-agent"}),
+            json!({"provider": "my_agent"}),
+            json!({"provider": "codex --yolo"}),
+            json!({"provider": "/bin/sh"}),
+            json!({"provider": "a\n"}),
+            json!({"provider": "a".repeat(65)}),
+            json!({"provider": "claude", "command": "sh"}),
             json!({"provider": "claude", "effort": "high"}),
         ] {
             assert_invalid("agent_spawn", spawn(extra));

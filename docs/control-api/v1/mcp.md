@@ -30,8 +30,9 @@ in the desktop and paired web panels. Web access requires explicit per-device, p
    `TERAX_PANE_ID` into each terminal pane's environment. Point the agent's MCP
    client configuration at `terax mcp` so the child process is spawned from
    that pane's terminal and inherits those variables. The SDK refuses
-   non-loopback addresses. Terax does not write MCP client config for
-   Claude/Codex itself.
+   non-loopback addresses. Terax does not write any agent's MCP client config
+   itself. An agent without MCP can coordinate with the `terax` command instead,
+   see [CLI equivalents](#cli-equivalents).
 5. **Role.** A **coordinator** is a terminal pane explicitly bound by a human
    with "Bind current terminal" (`BindCoordinator`). Binding requires `manage`
    permission and `team.mcp`, and the coordinator is invalidated when the pane,
@@ -73,13 +74,28 @@ bytes, and all must be non-empty. Unknown fields are rejected.
 For `agent_spawn`:
 
 - At least one of `role` or `provider` is required, otherwise `invalid_params`.
-- `provider` is `claude` or `codex`. With a role it defaults to the role's
-  provider; a different one returns `provider_mismatch`.
+- `provider` is an agent id: 1 to 64 bytes of `a-z 0-9 -`, starting with a
+  letter, for example `claude`, `codex` or a custom agent. MCP and the CLI check
+  only this shape. The host looks the id up in the agent list from Settings and
+  returns `unknown_agent` when it is missing or disabled.
+- With a role, `provider` defaults to the role's provider; a different one
+  returns `provider_mismatch`.
 - `model` is 1 to 64 bytes of `A-Z a-z 0-9 . _ : / [ ] -` and must not start
   with `-`. Without it the worker uses the CLI default.
 - When the team settings list allowed models, a model outside the list returns
   `model_not_allowed`. An empty list allows any valid model, and leaving
   `model` out is always allowed.
+- Naming a model for an agent that has no model flag in Settings returns
+  `model_unsupported`.
+- Callers name only an agent id and a model, never a command, flag or
+  environment value. The person sees the resolved command before approval, and
+  approval is refused if that command changes after the review.
+- Workers start without a shell. An agent command that uses pipes, `&&`,
+  variables, substitutions or aliases returns `unsupported_command` at launch.
+  Quotes and leading `NAME=value` entries work.
+- For an agent set to manual briefs, approval opens the agent and the panel
+  shows the brief with a Copy button. The person pastes it; Terax never types
+  into the terminal.
 
 ### Proposal flow and human review
 
@@ -126,12 +142,14 @@ them as one group.
 ## CLI equivalents
 
 Run inside the target terminal pane so the `TERAX_CONTROL_*` variables are
-present. Output is one JSON line: `{"ok":true,"result":{...}}`.
+present. A bound coordinator that has no MCP client can use these commands for
+the same operations; the same capabilities and human approvals apply. Output is
+one JSON line: `{"ok":true,"result":{...}}`.
 
 ```sh
 terax agent list
 terax agent status --tab <name>
-terax agent spawn --tab <name> [--role <role-id>] [--provider claude|codex] [--model <model>] --brief "<text>" --request-id <id>
+terax agent spawn --tab <name> [--role <role-id>] [--provider <agent-id>] [--model <model>] --brief "<text>" --request-id <id>
 terax agent assign --tab <name> --brief "<text>" --request-id <id>
 terax task create --tab <name> --brief "<text>" --request-id <id>
 terax agent stop --tab <name> --request-id <id>
