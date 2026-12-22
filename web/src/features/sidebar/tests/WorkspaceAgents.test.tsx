@@ -205,6 +205,38 @@ it("opens the native agent pane and excludes absent tabs", () => {
   expect(open).toHaveBeenCalledWith(1, 7);
 });
 
+it("shows the accepted status, not a stale out-of-order replay", async () => {
+  const done = entity({
+    session: { ...entity().session!, state: "done", updatedAt: 3000 },
+  });
+  const stale = entity({
+    session: { ...entity().session!, state: "working", updatedAt: 2000 },
+  });
+  const [entities, setEntities] = createSignal<
+    Record<string, AgentEntity_Serialize> | undefined
+  >({ a: done });
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities()}
+      open={vi.fn()}
+    />
+  ));
+  await vi.waitFor(() =>
+    expect(ui.getByRole("button", { name: /Claude Code/ }).textContent).toContain(
+      "done",
+    ),
+  );
+  setEntities({ a: stale });
+  // The stale replay is folded away, so the accepted `done` stays displayed.
+  await new Promise((r) => setTimeout(r, 0));
+  const label = ui.getByRole("button", { name: /Claude Code/ }).textContent;
+  expect(label).toContain("done");
+  expect(label).not.toContain("working");
+});
+
 it("formats elapsed time from an existing timestamp without polling", () => {
   expect(formatElapsed(1000, 1000)).toBe("0s ago");
   expect(formatElapsed(1000, 61_000)).toBe("1m ago");

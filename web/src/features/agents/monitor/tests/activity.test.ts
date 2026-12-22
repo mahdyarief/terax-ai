@@ -21,9 +21,12 @@ it("maps each agent status conservatively and leaves weak states unknown", () =>
   expect(activityStatus("spawning")).toBe("running");
   expect(activityStatus("needs-input")).toBe("waiting");
   expect(activityStatus("needs-approval")).toBe("waiting");
+  expect(activityStatus("attention")).toBe("waiting");
   expect(activityStatus("done")).toBe("complete");
+  expect(activityStatus("finished")).toBe("complete");
   expect(activityStatus("error")).toBe("failed");
-  expect(activityStatus("exited")).toBe("failed");
+  // A bare exit carries no evidence of failure, so it stays unknown.
+  expect(activityStatus("exited")).toBe("unknown");
   expect(activityStatus("idle")).toBe("unknown");
   expect(activityStatus("starting")).toBe("unknown");
   expect(activityStatus("made-up")).toBe("unknown");
@@ -59,6 +62,7 @@ it("keeps the previous entry on an out-of-order or duplicate replay", () => {
   ], new Set([1]));
   state = foldActivity(state, "here", [row({ status: "working", updatedAt: 100 })], new Set([1]));
   expect(state.leaves["1:7"].status).toBe("complete");
+  expect(state.leaves["1:7"].raw).toBe("done");
   expect(state.leaves["1:7"].updatedAt).toBe(200);
   state = foldActivity(state, "here", [row({ status: "done", updatedAt: 200 })], new Set([1]));
   expect(state.leaves["1:7"].history).toEqual(["complete"]);

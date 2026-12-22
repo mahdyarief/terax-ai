@@ -156,7 +156,11 @@ export default function WorkspaceAgents(props: {
               {group.title}
             </h3>
             <For each={group.leaves}>
-              {({ row, activity }) => (
+              {({ row, activity }) => {
+                // Prefer the folded, stale-replay-rejected status when we have
+                // one; fall back to the live row for untracked leaves.
+                const shownStatus = activity?.raw ?? row.status;
+                return (
                 <button
                   type="button"
                   class="flex w-full flex-col gap-1 border-b border-koma-border p-2 pl-4 text-left hover:bg-koma-hover"
@@ -164,24 +168,35 @@ export default function WorkspaceAgents(props: {
                 >
                   <span class="w-full truncate">{row.name}</span>
                   <span class="flex w-full items-center gap-2 text-[11px]">
-                    <Show when={row.updatedAt != null}>
-                      <span class="text-koma-dim">
-                        {formatElapsed(row.updatedAt!)}
-                      </span>
-                    </Show>
                     <span
                       class={
-                        /attention|needs-|error/.test(row.status)
+                        /attention|needs-|error/.test(shownStatus)
                           ? "text-amber-600 dark:text-amber-400"
                           : "text-koma-accent"
                       }
-                      title={activity?.history.join(" → ")}
+                      aria-label={
+                        activity && activity.history.length > 1
+                          ? `${shownStatus}, history ${activity.history.join(", ")}`
+                          : undefined
+                      }
                     >
-                      {row.status.replaceAll("-", " ")}
+                      {shownStatus.replaceAll("-", " ")}
                     </span>
+                    <Show when={activity && activity.history.length > 1}>
+                      <span
+                        class="truncate text-koma-dim"
+                        aria-label="Status history"
+                      >
+                        {activity!.history
+                          .slice(0, -1)
+                          .map((s) => s.replaceAll("-", " "))
+                          .join(" → ")}
+                      </span>
+                    </Show>
                   </span>
                 </button>
-              )}
+                );
+              }}
             </For>
           </div>
         )}

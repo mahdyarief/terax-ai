@@ -24,6 +24,8 @@ export type LeafActivity = {
   tabId: number;
   leafId: number;
   status: ActivityStatus;
+  /** Latest accepted raw status string, shown in the UI. */
+  raw: string;
   /** When the current status was first observed. */
   since: number;
   updatedAt?: number;
@@ -51,13 +53,16 @@ export function activityStatus(status: string): ActivityStatus {
     case "needs-approval":
     case "reviewing":
     case "needs-review":
+    case "attention":
       return "waiting";
     case "done":
+    case "finished":
       return "complete";
     case "error":
-    case "exited":
       return "failed";
     default:
+      // `exited` and other bare states carry no evidence of failure, so they
+      // stay unknown rather than claiming a false failure.
       return "unknown";
   }
 }
@@ -92,13 +97,8 @@ export function foldActivity(
     const key = `${row.tabId}:${row.leafId}`;
     const old = base[key] ?? leaves[key];
     const status = activityStatus(row.status);
-    if (old && old.status === status) {
-      leaves[key] = {
-        ...old,
-        updatedAt: latest(old.updatedAt, row.updatedAt),
-      };
-      continue;
-    }
+    // A timestamp no newer than the accepted one is a stale replay: keep the
+    // previous entry so an out-of-order snapshot never reaches the UI.
     if (
       old &&
       row.updatedAt != null &&
@@ -108,11 +108,20 @@ export function foldActivity(
       leaves[key] = old;
       continue;
     }
+    if (old && old.status === status) {
+      leaves[key] = {
+        ...old,
+        raw: row.status,
+        updatedAt: latest(old.updatedAt, row.updatedAt),
+      };
+      continue;
+    }
     leaves[key] = {
       key,
       tabId: row.tabId,
       leafId: row.leafId,
       status,
+      raw: row.status,
       since: row.updatedAt ?? now,
       updatedAt: row.updatedAt ?? old?.updatedAt,
       history: [...(old?.history ?? []), status].slice(-HISTORY_LIMIT),
