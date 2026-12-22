@@ -19,7 +19,7 @@ pub const MAX_SPACES: usize = 8;
 pub const MAX_RECORDS: usize = 128;
 const MAX_IDEMPOTENCY_RECORDS: usize = 128;
 const MAX_ID_BYTES: usize = 128;
-const MAX_TAB_NAME_BYTES: usize = 64;
+pub const MAX_TAB_NAME_BYTES: usize = 64;
 const MAX_PROVIDER_BYTES: usize = 64;
 const MAX_FINGERPRINT_BYTES: usize = 128;
 
@@ -643,6 +643,12 @@ impl Registry {
     pub fn observe_control(&mut self, view: &HostView<'_>) -> Result<(), RegistryError> {
         self.sync_scope(view)?;
         Ok(())
+    }
+
+    pub fn approval_expired(&self, approval_id: &str) -> bool {
+        self.approvals
+            .get(approval_id)
+            .is_some_and(|approval| approval.state == ApprovalStatus::Expired)
     }
 
     pub fn abandon_batch(&mut self, batch_id: &str) {

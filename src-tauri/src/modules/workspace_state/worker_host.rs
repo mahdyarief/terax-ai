@@ -17,6 +17,8 @@ enum TicketState {
 
 struct Ticket {
     space: String,
+    /// The window or device that reviews, also after a page reload.
+    owner: String,
     batch: ReservedBatch,
     key: String,
     digest: String,
@@ -209,17 +211,30 @@ fn visible_leaf(
 }
 
 impl Workers {
-    /// Reservations made under the older settings are void; free their slots.
-    /// An approval that is already starting fails on the digest instead.
-    fn settings_saved(&mut self, space: &str, mcp: bool) {
+    /// Frees the slots of undecided reviews in `space` that match `which`.
+    fn void_reviews(&mut self, space: &str, which: impl Fn(&Ticket) -> bool) {
         let Self { tickets, registry, .. } = self;
         tickets.retain(|_, t| {
-            let void = t.space == space && t.is_pending();
+            let void = t.space == space && t.is_pending() && which(t);
             if void {
                 registry.abandon_batch(&t.batch.batch_id);
             }
             !void
         });
+    }
+
+    fn missing_review(&self, approval_id: &str) -> String {
+        if self.registry.approval_expired(approval_id) {
+            "This review expired after 10 minutes. Choose Edit draft and review it again.".into()
+        } else {
+            "stale_context".into()
+        }
+    }
+
+    /// Reservations made under the older settings are void; free their slots.
+    /// An approval that is already starting fails on the digest instead.
+    fn settings_saved(&mut self, space: &str, mcp: bool) {
+        self.void_reviews(space, |_| true);
         if !mcp {
             self.coordinators.remove(space);
         } else if let Some(c) = self.coordinators.get_mut(space) {
@@ -262,7 +277,10 @@ impl Caller {
                     .devices()
                     .orchestration_grant(&scope.device_id, scope.grant_epoch, &meta.id)
                     .filter(|g| g.view)
-                    .ok_or("view permission required")?;
+                    .ok_or(
+                        "View permission is missing: this device cannot see the workers here. \
+                         Allow it in Settings on the computer running Terax.",
+                    )?;
                 if grant.stop {
                     permissions = permissions.allow(Permission::Stop);
                 }
@@ -730,7 +748,14 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         .collect::<Vec<_>>());
                     let members = &effective;
                     let key = key(request_id)?;
-                    let deadline = view.now_ms + 60000;
+                    let deadline = view.now_ms + delegation::PROPOSAL_TTL_MS;
+                    // One open review per window or device: a new one replaces
+                    // what a reload or a closed panel left behind.
+                    let owner = match caller {
+                        Caller::Desktop(label) => label,
+                        Caller::Browser(scope) => &scope.device_id,
+                    };
+                    host.void_reviews(&req.space_id, |t| t.owner == *owner && t.key != key);
                     if host.tickets.len() >= 128 && !host.tickets.values().any(|t| t.key == key) {
                         return Err("busy".into());
                     }
@@ -762,6 +787,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         .entry(batch.approval_id.clone())
                         .or_insert(Ticket {
                             space: req.space_id.clone(),
+                            owner: owner.clone(),
                             key,
                             digest,
                             batch,
@@ -774,6 +800,9 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     approval_id,
                 } => {
                     let key = key(request_id)?;
+                    if !host.tickets.contains_key(approval_id) {
+                        return Err(host.missing_review(approval_id));
+                    }
                     if !host
                         .tickets
                         .get(approval_id)
@@ -813,7 +842,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     let ticket = host
                         .tickets
                         .get(approval_id)
-                        .ok_or("stale_context")?;
+                        .ok_or_else(|| host.missing_review(approval_id))?;
                     ticket.check_review(&key, &digest)?;
                     let batch = ticket.batch.clone();
                     if i == 0 {
@@ -997,6 +1026,7 @@ mod tests {
     fn ticket() -> Ticket {
         Ticket {
             space: "space".into(),
+            owner: "main".into(),
             batch: ReservedBatch {
                 batch_id: "batch".into(),
                 approval_id: "approval".into(),
@@ -1281,6 +1311,64 @@ mod tests {
         assert!(workers.live.contains_key(&a) && workers.live.contains_key(&b));
         // The slot is free again for a reservation under the new settings.
         hold(&mut workers, "new", &scope.space_id);
+    }
+
+    #[test]
+    fn an_abandoned_review_frees_its_slots() {
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let names = ["a", "b", "c"];
+        let held = || {
+            let mut workers = Workers::default();
+            let batch = reserve(&mut workers, &scope, "old", &names).unwrap();
+            let id = batch.approval_id.clone();
+            workers.tickets.insert(id.clone(), Ticket { batch, ..ticket() });
+            assert!(reserve(&mut workers, &scope, "new", &names).is_err());
+            (workers, id)
+        };
+        let again = |workers: &mut Workers, now_ms, activation_epoch| {
+            let view = HostView { now_ms, activation_epoch, ..host_view(&scope) };
+            workers.registry.observe_control(&view).unwrap();
+            workers.registry.reserve_batch(&view, ReserveRequest {
+                idempotency_key: "new".into(),
+                fingerprint: "digest".into(),
+                deadline_ms: now_ms + delegation::PROPOSAL_TTL_MS,
+                members: names.map(|name| MemberSpec {
+                    tab_name: name.into(),
+                    provider: "codex".into(),
+                    fingerprint: "brief".into(),
+                }).into(),
+            })
+        };
+
+        // Expired: `reserve` sets a deadline of 100.
+        let (mut workers, id) = held();
+        assert!(again(&mut workers, 100, 5).is_err());
+        assert_eq!(workers.missing_review(&id), "stale_context");
+        again(&mut workers, 101, 5).unwrap();
+        assert!(workers.missing_review(&id).contains("expired"));
+
+        // Cancelled.
+        let (mut workers, id) = held();
+        workers.registry.decide_approval(&host_view(&scope), &id, ApprovalDecision::Deny).unwrap();
+        again(&mut workers, 1, 5).unwrap();
+        assert_eq!(workers.missing_review(&id), "stale_context");
+
+        // OFF and ON again.
+        again(&mut held().0, 1, 7).unwrap();
+
+        // Replaced by the same window's next review, never by another's.
+        let (mut workers, id) = held();
+        workers.void_reviews("space", |t| t.owner == "other");
+        workers.void_reviews("elsewhere", |_| true);
+        assert!(workers.tickets.contains_key(&id));
+        workers.void_reviews("space", |t| t.owner == "main");
+        again(&mut workers, 1, 5).unwrap();
+
+        // Never once its approval has started.
+        let (mut workers, id) = held();
+        workers.tickets.get_mut(&id).unwrap().begin_approval().unwrap();
+        workers.void_reviews("space", |_| true);
+        assert!(workers.tickets.contains_key(&id));
     }
 
     fn rename(model: &mut Workspace, tab: u32, title: &str) {

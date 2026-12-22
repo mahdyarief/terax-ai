@@ -4,7 +4,8 @@ use super::*;
 use crate::modules::{agent_adapters::check_model, agent_command};
 use terax_state::settings::Settings;
 
-const PROPOSAL_TTL_MS: u64 = 10 * 60 * 1000;
+/// How long a proposal waits, and then again its review.
+pub(super) const PROPOSAL_TTL_MS: u64 = 10 * 60 * 1000;
 
 pub(super) struct Proposal {
     digest: String,
@@ -249,7 +250,12 @@ fn follow_up(run: &Live, run_id: &Value, op: &str, args: &Value) -> Value {
     request["role"] = json!(run.role);
     request["provider"] = json!(run.provider);
     request["model"] = json!(run.model);
-    request["name"] = json!(format!("{}-next", run.name));
+    const SUFFIX: &str = "-next";
+    let mut end = run.name.len().min(MAX_TAB_NAME_BYTES - SUFFIX.len());
+    while !run.name.is_char_boundary(end) {
+        end -= 1;
+    }
+    request["name"] = json!(format!("{}{SUFFIX}", &run.name[..end]));
     request["operation"] = json!(op);
     request["origin"] = run_id.clone();
     request
@@ -827,6 +833,22 @@ mod tests {
             assert_eq!(p["member"]["model"], "gpt-5");
             assert_eq!(p["member"]["tabName"], "tab-next");
             assert_eq!(p["member"]["role"], Value::Null);
+        }
+    }
+
+    #[test]
+    fn a_follow_up_name_stays_a_valid_tab_name() {
+        let mut run = super::super::tests::live("space");
+        for (name, expected) in [
+            ("a".repeat(59), "a".repeat(59)),
+            ("a".repeat(64), "a".repeat(59)),
+            // The cut would fall inside the last character.
+            (format!("{}é", "a".repeat(58)), "a".repeat(58)),
+        ] {
+            run.name = name;
+            let request = follow_up(&run, &json!("run"), "agent_assign", &json!({}));
+            assert_eq!(request["name"], format!("{expected}-next"));
+            assert!(request["name"].as_str().unwrap().len() <= MAX_TAB_NAME_BYTES);
         }
     }
 
