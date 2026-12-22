@@ -241,6 +241,19 @@ describe("RemoteAccessPill", () => {
     expect(classes).toContain("overflow-y-auto");
   });
 
+  it("opens Settings and closes the panel from Open Settings → Remote", async () => {
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    await view.findByRole("dialog", { name: "Remote access" });
+    fireEvent.click(view.getByRole("button", { name: "Open Settings → Remote" }));
+    expect(bridge.openSettings).toHaveBeenCalledExactlyOnceWith();
+    await vi.waitFor(() =>
+      expect(view.queryByRole("dialog", { name: "Remote access" })).toBeNull(),
+    );
+  });
+
   it("stale_epoch refetches devices and shows the retry notice", async () => {
     tauriInvoke.mockResolvedValueOnce([device()]);
     tauriInvoke.mockRejectedValueOnce(new Error("stale_epoch"));

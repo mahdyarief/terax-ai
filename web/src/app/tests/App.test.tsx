@@ -485,6 +485,40 @@ it("anchors the agent launcher to the plus menu and restores its keyboard flow",
   expect(modal.getAttribute("aria-modal")).toBe("true");
 });
 
+it("closes the agent launcher before opening CLI agents settings from Manage agents", async () => {
+  vi.mocked(useTopic).mockImplementation((topic) =>
+    topic === "workspace"
+      ? {
+          value: {
+            activeId: "a",
+            spaces: [
+              {
+                id: "a",
+                name: "Project",
+                root: "/work",
+                env: { kind: "local" },
+              },
+            ],
+          },
+        }
+      : {},
+  );
+
+  render(() => <App registry={{ explorer: () => null }} />);
+  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
+  await vi.dynamicImportSettled();
+  flush();
+  await screen.findByRole("dialog", { name: "Launch agents" });
+  fireEvent.click(screen.getByRole("button", { name: /Manage agents/ }));
+  await vi.waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Launch agents" })).toBeNull();
+    expect(commands.openSettingsWindow).toHaveBeenCalledExactlyOnceWith(
+      "cli-agents",
+    );
+  });
+});
+
 it("attaches a terminal renderer to the Rust-provisioned managed agent tab", async () => {
   const terminalTab = {
     id: 40,

@@ -386,7 +386,18 @@ export function RemoteAccessPill(props: {
             </Show>
           </div>
 
-          <button type="button" onClick={() => props.bridge.openSettings()} class="mt-3 text-xs text-muted-foreground underline hover:text-foreground">
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              if (openTimer) {
+                clearInterval(openTimer);
+                openTimer = undefined;
+              }
+              props.bridge.openSettings();
+            }}
+            class="mt-3 text-xs text-muted-foreground underline hover:text-foreground"
+          >
             Open Settings → Remote
           </button>
         </div>

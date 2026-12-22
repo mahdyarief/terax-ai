@@ -2255,7 +2255,10 @@ export function App(props: {
                       terminalFeature?.launch(tabId, ownerId, request);
                       closeLauncher();
                     }}
-                    onManageAgents={() => settings("cli-agents")}
+                    onManageAgents={() => {
+                      closeLauncher();
+                      settings("cli-agents");
+                    }}
                   />
                 </Loading>
               )}
