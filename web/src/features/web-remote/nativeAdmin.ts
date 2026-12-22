@@ -20,6 +20,7 @@ export type DeviceInventoryEntry = {
   grant: { input: boolean; tabs: boolean; app: boolean };
   grantEpoch: number;
   spaceIds: string[];
+  /** Effective permissions per Space, automatic ones included; absent means none. */
   orchestration?: Record<string, OrchestrationGrant>;
 };
 

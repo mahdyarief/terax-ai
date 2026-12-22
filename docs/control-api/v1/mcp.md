@@ -12,7 +12,7 @@ or token.
 Human-only actions are deliberately not tools: toggling orchestration, binding
 a coordinator, launching/approving workers, taking over a worker, deciding
 stop requests, editing team settings, and claiming coordinator proposals exist
-in the desktop and paired web panels. Web access requires explicit per-device, per-Space grants. Stop confirmation requires the session that launched the worker.
+in the desktop and paired web panels. A browser with full access has these controls in its assigned Spaces unless the desktop switched them off; any other browser needs explicit per-device, per-Space grants. See the [permission matrix](permission-matrix.md#people). Stop confirmation requires the session that launched the worker.
 
 ## Configure an agent
 

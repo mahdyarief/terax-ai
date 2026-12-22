@@ -174,6 +174,35 @@ describe("RemoteAccessPill", () => {
     );
   });
 
+  it("shows the automatic permissions of full access and saves a change on top of them", async () => {
+    const automatic = { view: true, manage: true, approve: true, cliDecisions: false, takeover: true, assign: true, stop: true, usageRead: false, usageQuota: false };
+    const full = { grant: { input: true, tabs: true, app: true } };
+    tauriInvoke.mockResolvedValue([device({ ...full, orchestration: { a: automatic } })]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => (
+      <RemoteAccessPill bridge={bridge} spaces={[{ id: "a", name: "Alpha" }]} />
+    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
+    const box = (name: string) =>
+      view.getByRole("checkbox", { name: `Phone Alpha ${name}` }) as HTMLInputElement;
+    await view.findByRole("checkbox", { name: "Phone Alpha view" });
+    for (const name of ["view", "manage", "approve", "takeover", "assign", "stop"])
+      expect(box(name).checked, name).toBe(true);
+    for (const name of ["CLI decisions", "Usage read", "Usage quota"])
+      expect(box(name).checked, name).toBe(false);
+
+    const saved = { ...automatic, stop: false };
+    tauriInvoke.mockResolvedValue([device({ ...full, grantEpoch: 5, orchestration: { a: saved } })]);
+    fireEvent.change(box("stop"), { target: { checked: false } });
+    await vi.waitFor(() => expect(box("stop").checked).toBe(false));
+    expect(tauriInvoke).toHaveBeenCalledWith("remote_device_set_orchestration", {
+      id: "dev-1", spaceId: "a", expectedEpoch: 4, grant: saved,
+    });
+    expect(box("view").checked).toBe(true);
+  });
+
   it("assigning a space sends expectedEpoch and the merged space ids", async () => {
     tauriInvoke.mockResolvedValue([device()]);
     const { bridge, invoke } = makeBridge();

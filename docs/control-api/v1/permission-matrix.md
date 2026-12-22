@@ -20,9 +20,18 @@ operations. A coordinator only sees workers launched while it was bound.
 ## People
 
 These actions exist only in the panels, never as a tool or a command. The
-desktop window that shows the Space has all of them. A paired browser needs the
-grant for that device and Space; every grant is off by default, and access to
+desktop window that shows the Space has all of them. A paired browser with full
+access (app, tabs and input) has `view`, `manage`, `assign`, `approve`,
+`takeover` and `stop` in every Space assigned to it, without a separate grant.
+`cliDecisions`, `usageRead` and `usageQuota` always need a grant for that device
+and Space. A browser with less access needs a grant for each action; access to
 the app alone gives none.
+
+A choice saved on the desktop for a device and Space replaces the automatic
+permissions, also when it switches everything off. The automatic permissions end
+at once when the device loses the Space, app, tabs or input. A saved choice
+becomes all off when the device loses the Space or app, and stays off when the
+device gets them back, until the desktop changes it.
 
 | Grant | Allows |
 |---|---|

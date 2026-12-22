@@ -548,7 +548,8 @@ mod tests {
         let state = crate::modules::web_remote::WebRemoteState::default();
         let devices = state.devices();
         let spaces: std::collections::BTreeSet<String> = ["a".into(), "b".into()].into();
-        let (device, _) = devices.add_with_grant_and_spaces("browser", Grant::ALL, spaces.clone());
+        let app_only = Grant { app: true, ..Default::default() };
+        let (device, _) = devices.add_with_grant_and_spaces("browser", app_only, spaces.clone());
         let epoch = || devices.inventory()[0].grant_epoch;
         let scope = || AccessScope {
             device_id: device.id.clone(),
@@ -572,6 +573,15 @@ mod tests {
             .unwrap();
         assert!(!may_view_workers(&devices, &subscribed, "a"));
         assert!(!may_view_workers(&devices, &scope(), "a"));
+
+        // Full access needs no grant, except where the desktop switched it off.
+        assert!(devices.update(&device.id, Grant::ALL));
+        let subscribed = scope();
+        assert!(may_view_workers(&devices, &subscribed, "b"));
+        assert!(!may_view_workers(&devices, &subscribed, "a"), "switched off");
+        assert!(devices.update(&device.id, Grant { input: false, ..Grant::ALL }));
+        assert!(!may_view_workers(&devices, &subscribed, "b"), "revoked while connected");
+        assert!(!may_view_workers(&devices, &scope(), "b"));
     }
 
     #[test]
