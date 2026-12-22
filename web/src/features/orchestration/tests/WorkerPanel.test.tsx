@@ -882,6 +882,46 @@ it("offers the brief to copy only while a run waits for a paste", async () => {
   expect(view.queryByText(/Paste me/)).toBeNull();
 });
 
+it("ends the wait only for a run with a brief, once, and shows a refusal", async () => {
+  const run = (runId: string, brief?: string) => ({
+    runId,
+    tabName: runId,
+    status: "waiting_paste",
+    revision: 4,
+    canTakeover: false,
+    brief,
+  });
+  const { view, send } = setup({
+    initial: { runs: [run("viewer"), run("free", "Paste me")] },
+  });
+  await view.findByRole("button", { name: /free · waiting for you to paste/ });
+  const pasted = view.getAllByRole("button", { name: "I pasted it" });
+  expect(pasted).toHaveLength(1);
+
+  send.mockRejectedValueOnce(new Error("stale_context"));
+  fireEvent.click(pasted[0]);
+  fireEvent.click(pasted[0]);
+  expect((await view.findByRole("alert")).textContent).toContain(
+    "stale_context",
+  );
+  expect(kinds(send)).toEqual(["list", "dismissBrief"]);
+  expect(send).toHaveBeenLastCalledWith({
+    spaceId: "A",
+    activationEpoch: 1,
+    bootId: "boot",
+    kind: "dismissBrief",
+    runId: "free",
+    revision: 4,
+  });
+
+  send.mockResolvedValueOnce({
+    runs: [{ ...run("free"), status: "running" }],
+  });
+  fireEvent.click(view.getByRole("button", { name: "I pasted it" }));
+  await view.findByRole("button", { name: /free · running/ });
+  expect(view.queryByRole("button", { name: "I pasted it" })).toBeNull();
+});
+
 it("lists once per revision of its own epoch and shows proposals and stops without Refresh", async () => {
   const { view, send } = setup({ initial: withProposals(0, 4) });
   await settle();

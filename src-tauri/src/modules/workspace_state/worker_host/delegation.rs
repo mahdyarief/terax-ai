@@ -279,6 +279,10 @@ pub(crate) fn public_agent(
     op: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    // A proposal leads to a review: capture the login PATH before any lock.
+    if matches!(op, "agent_spawn" | "agent_assign" | "task_create") {
+        crate::modules::lsp::login_path();
+    }
     let result = app
         .state::<WorkspaceService>()
         .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args));

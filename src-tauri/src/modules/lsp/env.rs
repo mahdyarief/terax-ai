@@ -30,15 +30,25 @@ pub fn server_env_overlay() -> &'static HashMap<String, String> {
     })
 }
 
+/// The login shell's PATH; `None` on Windows or if capture failed. The first
+/// call can take seconds, so never make it while holding a lock.
+pub fn login_path() -> Option<&'static str> {
+    server_env_overlay().get("PATH").map(String::as_str)
+}
+
 pub fn resolve_binary(command: &str) -> Option<PathBuf> {
+    resolve_binary_in(command, login_path())
+}
+
+/// Searches `login`, or the PATH of this process without one.
+pub fn resolve_binary_in(command: &str, login: Option<&str>) -> Option<PathBuf> {
     let command = command.trim();
     if command.is_empty() {
         return None;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let path = server_env_overlay()
-        .get("PATH")
-        .cloned()
+    let path = login
+        .map(str::to_owned)
         .or_else(|| std::env::var("PATH").ok());
     which::which_in(command, path, cwd).ok()
 }

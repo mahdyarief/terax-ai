@@ -23,7 +23,7 @@ in the desktop and paired web panels. Web access requires explicit per-device, p
    terminals, remote-preserved Spaces, and non-local Space environments. The
    terminal pane must still exist as the authenticated PTY generation for the
    same owner window. Otherwise the host returns `no_context`.
-3. **Team MCP enabled.** In `WorkerPanel` → "Roles, skills & instructions"
+3. **Team MCP enabled.** In `WorkerPanel` → "Models, roles, skills & instructions"
    (`TeamSettings`), the "Enable MCP" toggle sets `team.mcp`. Disabling it removes orchestration operations. The four IDE tools remain independent.
 4. **Agent CLI wired to the server.** The host injects
    `TERAX_CONTROL_ADDR` (loopback address), `TERAX_CONTROL_TOKEN`, and

@@ -1,5 +1,5 @@
 mod env;
-pub(crate) use env::resolve_binary;
+pub(crate) use env::{login_path, resolve_binary, resolve_binary_in};
 mod framing;
 mod session;
 

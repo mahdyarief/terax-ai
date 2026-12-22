@@ -375,6 +375,10 @@ pub(crate) async fn dispatch(
 ) -> Result<Value, String> {
     let req: Request = serde_json::from_value(input).map_err(|_| "invalid_request")?;
     fs::blocking(move || {
+        // The first login capture can take seconds: do it before any lock.
+        if matches!(&req.action, Action::Reserve { .. } | Action::Approve { .. }) {
+            crate::modules::lsp::login_path();
+        }
         let result = execute(&app, &caller, &req);
         // Also after an error: part of a batch may have started.
         panel_topic::sync(&app, Some(&req.space_id));

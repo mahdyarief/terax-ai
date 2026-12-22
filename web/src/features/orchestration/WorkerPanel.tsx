@@ -40,6 +40,7 @@ type Request =
   | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
   | { kind: "stopRun"; runId: string; revision: number }
+  | { kind: "dismissBrief"; runId: string; revision: number }
   | {
       kind: "sendMessage";
       runId: string;
@@ -941,7 +942,23 @@ function Session(props: Props) {
                     <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
                       {brief()}
                     </pre>
-                    <CopyButton text={brief()} label="Copy brief" />
+                    <div class="flex gap-2">
+                      <CopyButton text={brief()} label="Copy brief" />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy()}
+                        onClick={() =>
+                          void act({
+                            kind: "dismissBrief",
+                            runId: run().runId,
+                            revision: run().revision,
+                          })
+                        }
+                      >
+                        I pasted it
+                      </Button>
+                    </div>
                   </div>
                 )}
               </Show>

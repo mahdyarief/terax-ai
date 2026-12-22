@@ -12,6 +12,7 @@ use serde::Serialize;
 use terax_state::settings::AgentBrief;
 
 use crate::modules::agent_command::ResolvedAgent;
+use crate::modules::lsp;
 
 // Windows caps a process command line at 32767 UTF-16 units, so keep the
 // single brief argument well below that on its own.
@@ -109,12 +110,17 @@ pub fn valid_agent_id(id: &str) -> bool {
 
 /// The absolute program to start. A relative path would depend on where Terax
 /// itself runs, and Windows starts `.cmd` and `.bat` files through a shell.
+/// Same lookup as the launcher's "available" hint: the login shell's PATH.
 pub fn executable(program: &str) -> Result<String, AdapterError> {
+    executable_in(program, lsp::login_path())
+}
+
+fn executable_in(program: &str, login: Option<&str>) -> Result<String, AdapterError> {
     let path = Path::new(program);
     if path.components().count() != 1 && !path.is_absolute() {
         return Err(AdapterError::InvalidExecutable);
     }
-    let found = which::which(program).map_err(|_| AdapterError::Unavailable)?;
+    let found = lsp::resolve_binary_in(program, login).ok_or(AdapterError::Unavailable)?;
     let native = !cfg!(windows)
         || found
             .extension()
@@ -230,6 +236,24 @@ mod tests {
         for id in ["", "Claude", "2a", "-a", "a b", "/bin/sh", "a_b", long.as_str()] {
             assert!(!valid_agent_id(id), "{id}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_only_on_the_login_path_is_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("terax-login-only");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(executable_in("terax-login-only", None), Err(AdapterError::Unavailable));
+        let found = executable_in("terax-login-only", dir.path().to_str()).unwrap();
+        assert_eq!(Path::new(&found), program);
+        // A relative path stays refused, also where it would be found.
+        assert_eq!(
+            executable_in("./terax-login-only", dir.path().to_str()),
+            Err(AdapterError::InvalidExecutable)
+        );
     }
 
     #[test]
