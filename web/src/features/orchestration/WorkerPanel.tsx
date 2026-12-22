@@ -10,6 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import StopRequests, { type StopRequest } from "./StopRequests";
+import WorkerHandoff from "./WorkerHandoff";
 import TeamSettings, { type Team } from "./TeamSettings";
 
 const WorkerWorktrees = lazy(() => import("./WorkerWorktrees"));
@@ -32,6 +33,20 @@ type Request =
   | { kind: "cancel"; requestId: string; approvalId: string }
   | { kind: "takeover"; runId: string; revision: number }
   | { kind: "stopRun"; runId: string; revision: number }
+  | {
+      kind: "sendMessage";
+      runId: string;
+      revision: number;
+      requestId: string;
+      message: string;
+      artifact?: string;
+    }
+  | {
+      kind: "resolveArtifact";
+      runId: string;
+      revision: number;
+      artifact: string;
+    }
   | { kind: "settings" }
   | { kind: "discoverSkills" }
   | { kind: "saveSettings"; team: Team }
@@ -44,7 +59,7 @@ export type WorkerRequest = Request & {
   activationEpoch: number;
   bootId: string;
 };
-type Run = {
+export type Run = {
   runId: string;
   tabName: string;
   status: string;
@@ -56,6 +71,13 @@ type Run = {
   complete?: boolean;
   canStop?: boolean;
   role?: string | null;
+  canSend?: boolean;
+  messages?: WorkerMessage[];
+};
+export type WorkerMessage = {
+  sender: string;
+  text: string;
+  artifact?: string;
 };
 export type WorkerResult = {
   approvalId?: string;
@@ -71,6 +93,7 @@ export type WorkerResult = {
   stops?: StopRequest[];
   proposals?: { id: string; member: Member }[];
   member?: Member;
+  path?: string;
 };
 type Props = {
   spaceId: string;
@@ -83,6 +106,7 @@ type Props = {
   activePane?: number;
   worktreeRoot?: string;
   onOpenWorktree?: (path: string) => void;
+  onOpenFile?: (path: string) => void;
 };
 
 const MAX_WORKERS = 3;
@@ -694,6 +718,14 @@ function Session(props: Props) {
                   {run.report}
                 </p>
               </Show>
+              <WorkerHandoff
+                scope={scope}
+                run={run}
+                disabled={busy()}
+                send={props.send}
+                onSnapshot={setRuns}
+                onOpen={props.onOpenFile}
+              />
             </div>
           )}
         </For>

@@ -1757,6 +1757,7 @@ export function App(props: {
                     worktreeRoot={environment()?.kind==="local"?meta()?.root??undefined:undefined}
                     onOpenWorktree={(path)=>act({kind:"createSpace",root:path,name:pathBasename(path,IS_WINDOWS)||"Worktree",env:{kind:"local"}})}
                     activePane={activeTerminal()?.activeLeafId}
+                    onOpenFile={(path) => openFile(path, true)}
                     {...context()}
                     close={() => setWorkerPanelSpace(undefined)}
                     focus={(tabId) => remote && remoteTabs
