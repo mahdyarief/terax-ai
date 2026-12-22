@@ -44,6 +44,8 @@ vi.mock("@/core/state", async () => {
       onCleanup(() => native.releaseTopic(name));
       return {
         get value() {
+          const other = others()[name];
+          if (other !== undefined) return other;
           return name.endsWith(":meta") ? meta() : nodes();
         },
       };
@@ -88,6 +90,8 @@ function node(
 
 const [nodes, setNodes] = createSignal<Record<string, Node_Serialize>>({});
 const [meta, setMeta] = createSignal<Meta>();
+// Topics of a second folder; null while the host has not answered.
+const [others, setOthers] = createSignal<Record<string, unknown>>({});
 const preferences = { showHidden: false, gitDecorations: true };
 
 type NativeDrop = (event: {
@@ -136,6 +140,7 @@ beforeEach(() => {
   native.reveal.mockResolvedValue(undefined);
   native.writeText.mockResolvedValue(undefined);
   ipc.explorerRelativePath.mockResolvedValue("index.ts");
+  setOthers({});
   setMeta({ root, expanded: [], preferences });
   setNodes({
     [root]: { ...empty, children: [folder, file] },
@@ -673,4 +678,124 @@ it("opens the context menu on right-click of a file row", async () => {
   fireEvent.contextMenu(row);
   flush();
   expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+});
+
+const inner = `${folder}/app.ts`;
+const srcTopics = {
+  "explorer:src-id": {
+    [folder]: { ...empty, children: [inner] },
+    [inner]: node("app.ts", "file"),
+  },
+  "explorer:src-id:meta": { root: folder, expanded: [], preferences },
+};
+function follow(extra: Partial<Parameters<typeof FileExplorer>[0]> = {}) {
+  const [path, setPath] = createSignal(root);
+  setOthers({ "explorer:src-id": null, "explorer:src-id:meta": null });
+  ipc.explorerOpen.mockImplementation(async (_space, opened) =>
+    opened === root ? "root-id" : "src-id",
+  );
+  const view = mount({
+    spaceRoot: root,
+    get rootPath() {
+      return path();
+    },
+    ...extra,
+  });
+  return {
+    ...view,
+    cd(next: string) {
+      setPath(next);
+      flush();
+    },
+  };
+}
+const srcOpened = () =>
+  waitFor(() => expect(native.retainTopic).toHaveBeenCalledWith("explorer:src-id"));
+
+it("keeps the old rows on screen until the terminal's folder has its own", async () => {
+  const view = follow();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  await new Promise(requestAnimationFrame);
+  flush();
+  view.cd(folder);
+  await srcOpened();
+  expect(view.getByRole("treeitem", { name: "index.ts" })).toBeTruthy();
+  expect(view.getAllByRole("tree")).toHaveLength(1);
+  setOthers(srcTopics);
+  flush();
+  await view.findByRole("treeitem", { name: "app.ts" });
+  await waitFor(() => expect(view.queryByText("index.ts")).toBeNull());
+  // Only the folder on screen stays subscribed.
+  expect(native.releaseTopic).toHaveBeenCalledWith("explorer:root-id");
+});
+
+it("goes up to the Space folder and back, and follows the next cd", async () => {
+  const view = follow();
+  setOthers(srcTopics);
+  await view.findByRole("treeitem", { name: "index.ts" });
+  expect(view.queryByRole("button", { name: "Go to Space folder" })).toBeNull();
+  view.cd(folder);
+  await view.findByRole("treeitem", { name: "app.ts" });
+  fireEvent.click(view.getByRole("button", { name: "Go to Space folder" }));
+  flush();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.click(view.getByRole("button", { name: "Go to terminal folder" }));
+  flush();
+  await view.findByRole("treeitem", { name: "app.ts" });
+  view.cd(root);
+  await view.findByRole("treeitem", { name: "index.ts" });
+});
+
+it("shows the Space folder when the terminal's folder cannot be opened", async () => {
+  const view = follow();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  await new Promise(requestAnimationFrame);
+  flush();
+  ipc.explorerOpen.mockImplementation(async (_space, opened) => {
+    if (opened !== root) throw new Error("path escapes explorer root");
+    return "root-id";
+  });
+  view.cd(folder);
+  await view.findByRole("button", { name: "Go to terminal folder" });
+  expect(view.getByRole("treeitem", { name: "index.ts" })).toBeTruthy();
+  expect(view.queryByText(/escapes explorer root/)).toBeNull();
+});
+
+it("returns to the scroll position of a folder shown before", async () => {
+  const paths = Array.from({ length: 100 }, (_, i) => `${root}/file-${i}.txt`);
+  setNodes({
+    ...Object.fromEntries(
+      paths.map((path, i) => [path, node(`file-${i}.txt`, "file")]),
+    ),
+    [root]: { ...empty, children: paths },
+  });
+  const view = follow();
+  setOthers(srcTopics);
+  await view.findByRole("treeitem", { name: "file-0.txt" });
+  await new Promise(requestAnimationFrame);
+  flush();
+  const tree = view.getByRole("tree");
+  tree.scrollTop = 40 * 24;
+  fireEvent.scroll(tree);
+  flush();
+  view.cd(folder);
+  await view.findByRole("treeitem", { name: "app.ts" });
+  view.cd(root);
+  await view.findByRole("treeitem", { name: "file-40.txt" });
+  expect(view.getByRole("tree").scrollTop).toBe(40 * 24);
+});
+
+it("keeps an open search across a cd without taking the focus", async () => {
+  const outside = document.body.appendChild(document.createElement("input"));
+  const view = follow();
+  setOthers(srcTopics);
+  await view.findByRole("treeitem", { name: "index.ts" });
+  fireEvent.click(view.getByRole("button", { name: "Search files" }));
+  flush();
+  outside.focus();
+  view.cd(folder);
+  await view.findByRole("treeitem", { name: "app.ts" });
+  expect(view.getByRole("textbox", { name: "Search files" })).toBeTruthy();
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
 });

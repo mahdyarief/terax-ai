@@ -14,6 +14,7 @@ export function ExplorerSearch(props: {
   root: string;
   workspace?: WorkspaceEnv | null;
   enabled: boolean;
+  autofocus: boolean;
   showHidden: boolean;
   query: string;
   setQuery(query: string): void;
@@ -30,7 +31,9 @@ export function ExplorerSearch(props: {
   const [truncated, setTruncated] = createSignal(false);
   const [error, setError] = createSignal("");
 
-  onSettled(() => input.focus({ preventScroll: true }));
+  onSettled(() => {
+    if (props.autofocus) input.focus({ preventScroll: true });
+  });
   createEffect(
     () => [props.query.trim(), props.showHidden, props.enabled] as const,
     ([query, showHidden, enabled]) => {

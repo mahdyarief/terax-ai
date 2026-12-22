@@ -29,6 +29,7 @@ vi.mock("@/app/repositoryViews", async (original) => {
       <button
         type="button"
         data-testid="mock-open-to-side"
+        data-root={p.rootPath}
         onClick={() => p.onOpenFileToSide?.("/work/file.txt")}
       >
         Open to the Side
@@ -288,4 +289,27 @@ it("e: divider pointer release cleans up", async () => {
   // subsequent pointermove has no effect
   fireEvent.pointerMove(window, { clientX: 200 });
   expect(document.body.style.cursor).not.toBe("col-resize");
+});
+
+it("moves the explorer with the terminal while git and authorization keep the Space folder", async () => {
+  const terminal = (id: number, cwd: string) => ({
+    id, kind: "terminal", title: "shell", cwd, blocks: false, private: false,
+    tree: { kind: "leaf", id, cwd }, activeLeafId: id,
+  });
+  tabsSignal[1]([terminal(1, "/work/src"), terminal(2, "/etc")]);
+  const view = render(() => <App />);
+  await vi.dynamicImportSettled();
+  const shown = async () => (await view.findByTestId("mock-open-to-side")).dataset.root;
+  const gitRoots = () =>
+    (ipc.scmPlanContext.mock.calls as unknown as [string, string, { explorerRoot: string }][])
+      .map(([, , input]) => input.explorerRoot);
+  expect(await shown()).toBe("/work/src");
+  const mounted = view.getByTestId("mock-open-to-side");
+  activeSignal[1](2);
+  flush();
+  expect(await shown()).toBe("/work");
+  // The same explorer moved; it was not built again.
+  expect(view.getByTestId("mock-open-to-side")).toBe(mounted);
+  expect(gitRoots().length).toBeGreaterThan(0);
+  expect(new Set(gitRoots())).toEqual(new Set(["/work"]));
 });

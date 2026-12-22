@@ -29,6 +29,7 @@ import {
 } from "@/ui/virtual-list/VirtualList";
 import {
   ArrowRight01Icon,
+  ArrowUp01Icon,
   FileAddIcon,
   Folder01Icon,
   FolderAddIcon,
@@ -42,10 +43,12 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  For,
   onCleanup,
   Show,
   untrack,
 } from "solid-js";
+import { useStateStreamToken } from "@/core/state";
 import { createExplorerDrag, type ExplorerPathDropTarget } from "./drag";
 import { ExplorerSearch } from "./ExplorerSearch";
 import { InlineName } from "./InlineName";
@@ -94,12 +97,9 @@ type Props = {
   pathDropTarget?: ExplorerPathDropTarget;
   register?(handle: FileExplorerHandle | undefined): void;
   onError?(error: unknown): void;
-  /** Rows 89/90: committed root change (future terminals only) + active-pane cwd follow. */
   onPickFolder?(): void;
-  onChangeRoot?(path: string): void;
-  activeTerminalCwd?: string | null;
-  terminalCwdIsActivePane?: boolean;
-  pinnedRoot?: string | null;
+  /** The Space's folder, shown when `rootPath` below it cannot be opened. */
+  spaceRoot?: string | null;
   /** Row 112: I's scoped transfer bridge (browser/SSH). Unset = unavailable. */
   transfer?: {
     upload(files: File[], destDir: string): Promise<{ failed: string[] }>;
@@ -131,29 +131,69 @@ const gitText: Record<GitCode, string> = {
   D: "text-rose-200/80",
 };
 
+const sameScope = (a: Scope, b: Scope) =>
+  a.rootPath === b.rootPath && samePlace(a, b);
+const samePlace = (a: Scope, b: Scope) =>
+  a.spaceId === b.spaceId && envKey(a.workspace) === envKey(b.workspace);
+const envKey = (env: WorkspaceEnv | null) =>
+  env?.kind === "wsl"
+    ? `wsl:${env.distro}`
+    : env?.kind === "ssh"
+      ? `ssh:${env.host}`
+      : "local";
+
+const ROW_HEIGHT = 24;
+// The host keeps the expansion of as many folders per window.
+const PLACE_LIMIT = 8;
+/** First row on screen and the active file, per folder shown before. */
+const places = new Map<string, { row: number; active: string | null }>();
+
+function rememberPlace(key: string, row: number, active: string | null) {
+  places.delete(key);
+  places.set(key, { row, active });
+  if (places.size > PLACE_LIMIT)
+    places.delete(places.keys().next().value as string);
+}
+
 export function FileExplorer(props: Props) {
-  const scope = createMemo(
-    (previous: Scope | null | undefined): Scope | null => {
-      const { rootPath, spaceId, workspace } = props;
-      if (!rootPath || !spaceId) return null;
-      const envMatches =
-        workspace?.kind === "wsl"
-          ? previous?.workspace?.kind === "wsl" &&
-            workspace.distro === previous.workspace.distro
-          : previous?.workspace?.kind !== "wsl";
-      if (
-        previous?.rootPath === rootPath &&
-        previous.spaceId === spaceId &&
-        envMatches
-      )
-        return previous;
-      return { rootPath, spaceId, workspace: workspace ?? null };
+  const token = useStateStreamToken();
+  // The Space's folder instead of the terminal's, until the terminal moves.
+  const [atSpaceRoot, setAtSpaceRoot] = createSignal(false);
+  const [ready, setReady] = createSignal<Scope>();
+  const [search, setSearch] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  let host: HTMLDivElement | undefined;
+  let focusMoves = false;
+  createEffect(
+    () => [props.rootPath, props.spaceId, token()] as const,
+    () => {
+      setAtSpaceRoot(false);
     },
   );
+  const below = () => !!props.spaceRoot && props.rootPath !== props.spaceRoot;
+  const scope = createMemo((): Scope | null => {
+    const { spaceId, workspace } = props;
+    const rootPath =
+      atSpaceRoot() && props.spaceRoot ? props.spaceRoot : props.rootPath;
+    if (!rootPath || !spaceId) return null;
+    return { rootPath, spaceId, workspace: workspace ?? null };
+  });
+  // The folder on screen stays until the next one has its rows.
+  const layers = createMemo((previous: Scope[] | undefined): Scope[] => {
+    const wanted = scope();
+    if (!wanted) return [];
+    const next = previous?.find((item) => sameScope(item, wanted)) ?? wanted;
+    const shown = previous?.find((item) => item === ready());
+    return shown &&
+      shown !== next &&
+      samePlace(shown, next) &&
+      props.visible !== false
+      ? [shown, next]
+      : [next];
+  });
   return (
     <Show
-      when={scope()}
-      keyed
+      when={layers().length}
       fallback={
         <div class="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
           <Icon
@@ -166,12 +206,72 @@ export function FileExplorer(props: Props) {
         </div>
       }
     >
-      {(scope) => <Explorer {...props} scope={scope} />}
+      <div
+        class="relative h-full"
+        ref={(element) => {
+          host = element;
+        }}
+      >
+        <For each={layers()}>
+          {(scope) => (
+            <div
+              class={["absolute inset-0", layers()[0] !== scope && "invisible"]}
+              aria-hidden={layers()[0] !== scope ? "true" : undefined}
+            >
+              <Explorer
+                {...props}
+                scope={scope}
+                front={layers()[0] === scope}
+                search={search()}
+                setSearch={setSearch}
+                query={query()}
+                setQuery={setQuery}
+                onReady={() => {
+                  focusMoves = !!host?.contains(document.activeElement);
+                  setReady(scope);
+                }}
+                onFail={() => {
+                  if (below() && scope.rootPath !== props.spaceRoot)
+                    setAtSpaceRoot(true);
+                  else setReady(scope);
+                }}
+                takeFocus={() => {
+                  const take = focusMoves;
+                  focusMoves = false;
+                  return take;
+                }}
+                spaceRootToggle={
+                  below()
+                    ? {
+                        up: !atSpaceRoot(),
+                        toggle: () => setAtSpaceRoot((value) => !value),
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
+        </For>
+      </div>
     </Show>
   );
 }
 
-function Explorer(props: Props & { scope: Scope }) {
+type ExplorerProps = Props & {
+  scope: Scope;
+  /** On screen; false while its rows load behind the previous folder. */
+  front: boolean;
+  search: boolean;
+  setSearch(open: boolean): void;
+  query: string;
+  setQuery(query: string): void;
+  onReady(): void;
+  onFail(): void;
+  takeFocus(): boolean;
+  spaceRootToggle?: { up: boolean; toggle(): void };
+};
+
+function Explorer(props: ExplorerProps) {
   const { rootPath, spaceId, workspace } = untrack(() => props.scope);
   // Remote `/app/` pages allow browsing/expansion/refresh only; file
   // mutations and desktop actions stay native-only.
@@ -196,14 +296,18 @@ function Explorer(props: Props & { scope: Scope }) {
     reportError,
   );
   const root = () => explorer.meta()?.root ?? rootPath;
-  const enabled = () => props.visible !== false && !!explorer.id();
+  const enabled = () =>
+    props.front && props.visible !== false && !!explorer.id();
   const expanded = createMemo(() => new Set(explorer.meta()?.expanded));
   const [edit, setEdit] = createSignal<Edit | null>(null);
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   const [anchor, setAnchor] = createSignal<string | null>(null);
   const [selectWhenListed, setSelectWhenListed] = createSignal<string[]>([]);
-  const [search, setSearch] = createSignal(false);
-  const [query, setQuery] = createSignal("");
+  const search = () => props.search;
+  const query = () => props.query;
+  const { setSearch, setQuery } = untrack(() => props);
+  // Search that was already open must not take the focus from the terminal.
+  let searchCarried = untrack(search);
   const [context, setContext] = createSignal<Context>();
   const [contextOpen, setContextOpen] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
@@ -218,6 +322,10 @@ function Explorer(props: Props & { scope: Scope }) {
   let pasteBusy = false;
   let moving = false;
   let lastActivePath: string | null = null;
+  const placeKey = `${spaceId}|${envKey(workspace)}|${rootPath}`;
+  let place = places.get(placeKey);
+  let topRow = 0;
+  let settled = false;
   let revealExpansion: string | undefined;
   let cancelConflict: (() => void) | undefined;
 
@@ -230,9 +338,12 @@ function Explorer(props: Props & { scope: Scope }) {
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
   createEffect(
-    () => focusedFolder(root(), selected(), isDirectory),
+    () =>
+      props.front
+        ? focusedFolder(root(), selected(), isDirectory)
+        : undefined,
     (folder) => {
-      setExplorerFolder(folder);
+      if (folder !== undefined) setExplorerFolder(folder);
     },
   );
   const names = (path: string) =>
@@ -248,6 +359,7 @@ function Explorer(props: Props & { scope: Scope }) {
   // root at drop time (after async enumeration in transfer.upload).
 
   function closeSearch() {
+    searchCarried = false;
     setSearch(false);
     setQuery("");
     if (query().trim()) {
@@ -553,8 +665,60 @@ function Explorer(props: Props & { scope: Scope }) {
         (!activePath || indices.has(activePath))
       ) {
         lastActivePath = activePath;
-        if (activePath) select(activePath, true);
+        // Back in a folder with the same file active: keep its old position.
+        if (activePath) select(activePath, place?.active !== activePath);
       }
+    },
+  );
+  createEffect(loaded, (ready) => {
+    if (!ready || settled) return;
+    let settle = 0;
+    // The list measures itself first; a few frames at most.
+    const attempt = (left: number) => {
+      settle = requestAnimationFrame(() => {
+        if (
+          left &&
+          viewport?.clientHeight &&
+          tree().rows.length &&
+          !viewport.querySelector("[data-virtual-row-index]")
+        ) {
+          attempt(left - 1);
+          return;
+        }
+        settled = true;
+        if (place) {
+          topRow = place.row;
+          list?.scrollToIndex(Math.min(topRow, tree().rows.length - 1), {
+            align: "start",
+          });
+        }
+        place = undefined;
+        props.onReady();
+      });
+    };
+    attempt(10);
+    return () => cancelAnimationFrame(settle);
+  });
+  createEffect(
+    () => explorer.openingError() || node(root())?.error,
+    (error) => {
+      if (error) props.onFail();
+    },
+  );
+  createEffect(
+    () => props.front,
+    (front) => {
+      if (!front || !props.takeFocus()) return;
+      cancelAnimationFrame(focusFrame);
+      focusFrame = requestAnimationFrame(() => {
+        const input = search()
+          ? container.querySelector<HTMLInputElement>(
+              'input[aria-label="Search files"]',
+            )
+          : null;
+        if (input) input.focus({ preventScroll: true });
+        else focusTree();
+      });
     },
   );
   createEffect(
@@ -621,7 +785,7 @@ function Explorer(props: Props & { scope: Scope }) {
   );
 
   createEffect(
-    () => props.visible !== false,
+    () => props.front && props.visible !== false,
     (visible) => {
       if (!visible) return;
       props.register?.({
@@ -657,6 +821,7 @@ function Explorer(props: Props & { scope: Scope }) {
     },
   );
   onCleanup(() => {
+    if (settled) rememberPlace(placeKey, topRow, lastActivePath);
     cancelAnimationFrame(frame);
     cancelAnimationFrame(focusFrame);
     cancelConflict?.();
@@ -710,25 +875,6 @@ function Explorer(props: Props & { scope: Scope }) {
     perform(async () => writeText(text), "Could not copy path");
   }
 
-  // Row 90: reveal inside the followed cwd view; pinned root and scroll are
-  // preserved by the virtual list (no remount on cwd-only change because
-  // scope() keys on rootPath/space/workspace, not the followed cwd).
-  createEffect(
-    () => [props.activeTerminalCwd, props.terminalCwdIsActivePane, props.pinnedRoot] as const,
-    ([cwd, activePane]) => {
-      if (!activePane || !cwd || props.pinnedRoot) return;
-      if (isWithinRoot(cwd, untrack(root)) && cwd !== untrack(root)) {
-        // Ask backend to admit/expand the followed dir; failures are silent
-        // (symlink escape / stale cwd must not move the explorer).
-        untrack(() => {
-          perform(
-            (id) => commands.explorerSetExpanded(id, cwd, true),
-            undefined,
-          );
-        });
-      }
-    },
-  );
   let uploadInput: HTMLInputElement | undefined;
   let folderInput: HTMLInputElement | undefined;
   function duplicateSelected(menu: Context) {
@@ -1256,6 +1402,29 @@ function Explorer(props: Props & { scope: Scope }) {
             }
           }}
         />
+        <Show when={props.spaceRootToggle}>
+          {(toggle) => {
+            const label = () =>
+              toggle().up ? "Go to Space folder" : "Go to terminal folder";
+            return (
+              <Button
+                variant="ghost"
+                size="icon"
+                class="size-6 text-muted-foreground hover:text-foreground"
+                title={label()}
+                aria-label={label()}
+                onClick={() => toggle().toggle()}
+              >
+                <Icon
+                  icon={ArrowUp01Icon}
+                  size={13}
+                  strokeWidth={2}
+                  class={[!toggle().up && "rotate-180"]}
+                />
+              </Button>
+            );
+          }}
+        </Show>
         <Show when={props.onPickFolder}>
           <Button
             variant="ghost"
@@ -1314,8 +1483,9 @@ function Explorer(props: Props & { scope: Scope }) {
           <Icon icon={Refresh01Icon} size={12} strokeWidth={2} />
         </Button>
       </div>
-      <Show when={search()}>
+      <Show when={props.front && search()}>
         <ExplorerSearch
+          autofocus={!searchCarried}
           root={root()}
           workspace={workspace}
           query={query()}
@@ -1332,7 +1502,11 @@ function Explorer(props: Props & { scope: Scope }) {
       <VirtualList
         items={tree().rows}
         getKey={rowKey}
-        rowHeight={24}
+        rowHeight={ROW_HEIGHT}
+        onScroll={(event) => {
+          if (settled)
+            topRow = Math.round(event.currentTarget.scrollTop / ROW_HEIGHT);
+        }}
         overscan={8}
         role="tree"
         tabindex={0}

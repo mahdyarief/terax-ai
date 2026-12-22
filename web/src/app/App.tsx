@@ -37,6 +37,7 @@ import { loadBenchBridge } from "@/features/bench";
 import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
+import { explorerViewRoot } from "@/features/explorer/lib/cwdFollow";
 import { Header } from "@/features/header";
 import {
   activeTerminalCwd,
@@ -611,15 +612,24 @@ export function App(props: {
     if (!view) return null;
     for (const id of view.tabMru) {
       const tab = view.tabs.find((tab) => tab.id === id);
-      if (tab?.kind === "terminal" && tab.cwd) return tab.cwd;
+      const path = activeTerminalCwd(tab);
+      if (path) return path;
     }
     return null;
   });
   const root = createMemo(
     () => cwd() ?? lastTerminal() ?? meta()?.root ?? home(),
   );
-  // /app/ sessions may only read inside the space root, so a terminal cwd
-  // outside it (e.g. HOME) would open an empty, unauthorized explorer.
+  // Git, search and authorization stay on the Space's folder; only the file
+  // tree follows the terminal, and never outside that folder. /app/ may read
+  // nothing without a Space folder, so it has no tree then.
+  const explorerRoot = createMemo(() => meta()?.root ?? root());
+  const viewRoot = createMemo(() =>
+    remote && !meta()?.root
+      ? null
+      : explorerViewRoot(cwd() ?? lastTerminal(), meta()?.root) ??
+        explorerRoot(),
+  );
   const explorerActiveFile = createMemo(() => {
     const tab = active();
     return tab?.kind === "editor" || tab?.kind === "markdown" ? tab.path : null;
@@ -632,7 +642,7 @@ export function App(props: {
     remote,
     spaceId: () => meta()?.id,
     env: environment,
-    root,
+    root: explorerRoot,
     cwd,
     tab: active,
     hasGitTab,
@@ -902,8 +912,8 @@ export function App(props: {
   }
   const explorerKey = createMemo(() => {
     const id = meta()?.id;
-    const path = root();
-    return id && path ? `${id}|${environmentKey() ?? ""}|${path}` : null;
+    // Not the path: a new one must not rebuild the explorer.
+    return id && viewRoot() ? `${id}|${environmentKey() ?? ""}` : null;
   });
   const editorSpaces = createMemo(
     () =>
@@ -925,7 +935,7 @@ export function App(props: {
   });
   const openEditor = createEditorOpener({
     spaceId: () => meta()?.id,
-    root,
+    root: explorerRoot,
     env: environment,
     active,
     editor: paneRuntime.editor,
@@ -951,7 +961,7 @@ export function App(props: {
       return;
     }
     if (line !== undefined) return openEditor(path, line, column);
-    const paletteRoot = root();
+    const paletteRoot = explorerRoot();
     const env = environment();
     const tabId = await previews.openFile(path);
     if (tabId != null && paletteRoot && env)
@@ -1180,7 +1190,7 @@ export function App(props: {
       (Object.hasOwn(runtimeHandlers(), id) && !runtimeHandlers()[id]) ||
       shellShortcutDisabled(id, e, { activeTab: active() }),
   });
-  async function openGitHistory(path = repository.graphPath() ?? root()) {
+  async function openGitHistory(path = repository.graphPath() ?? explorerRoot()) {
     const spaceId = meta()?.id,
       env = environment();
     if (!spaceId || !path) return;
@@ -1323,7 +1333,8 @@ export function App(props: {
               const tree = () => (
                 <FileExplorer
                   visible={p.visible}
-                  rootPath={remote ? (meta()?.root ?? null) : (root() ?? null)}
+                  rootPath={viewRoot()}
+                  spaceRoot={meta()?.root}
                   spaceId={meta()?.id ?? null}
                   workspace={environment()}
                   preferences={
@@ -1395,7 +1406,7 @@ export function App(props: {
                   {(host) => (
                     <RemoteGate
                       host={host}
-                      root={(remote ? meta()?.root : root()) ?? null}
+                      root={(remote ? meta()?.root : explorerRoot()) ?? null}
                     >
                       {tree()}
                     </RemoteGate>
@@ -1811,7 +1822,7 @@ export function App(props: {
           compact={drawerMode()}
           spaceName={meta()?.name}
           cwd={cwd()}
-          explorerFolder={remote ? (meta()?.root ?? null) : (root() ?? null)}
+          explorerFolder={viewRoot()}
           filePath={filePath(active())}
           diagnostics={paneRuntime.editor()?.diagnostics?.()}
           onOpenProblems={() => sidebar.openView("problems")}
@@ -2029,7 +2040,7 @@ export function App(props: {
               tabs={space()?.tabs ?? []}
               activeTab={active()}
               searchable={!!paneRuntime.search()}
-              root={root()}
+              root={explorerRoot()}
               env={environment() ?? { kind: "local" }}
               showHidden={!!prefs?.value?.showHidden}
               onOpenFile={(path, line, column, side) =>
@@ -2052,7 +2063,7 @@ export function App(props: {
         {(s) => (
           <Loading>
             <NewFileDialog
-              root={root()}
+              root={explorerRoot()}
               spaceId={s().id}
               env={s().env}
               dismiss={() => setDialog(null)}

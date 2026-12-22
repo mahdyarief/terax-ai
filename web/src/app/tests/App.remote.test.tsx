@@ -173,6 +173,63 @@ it("remote /app/ opens the explorer at the space root, not the terminal cwd", as
   view.unmount();
 });
 
+// [case, tabs' folders, active tab, MRU, Space root, explorer folder]
+it.each([
+  ["a folder below the root", { 1: "/work/src" }, 1, [1], "/work", "/work/src"],
+  ["the active one of two tabs", { 1: "/work/a", 2: "/work/b" }, 2, [2, 1], "/work", "/work/b"],
+  ["the last terminal under an editor", { 1: "/work/a", 2: "/work/b" }, 9, [9, 1, 2], "/work", "/work/a"],
+  ["nothing without a Space root", { 1: "/home" }, 1, [1], null, null],
+] as const)("remote /app/ explorer follows %s", async (_name, cwds, active, mru, root, shown) => {
+  openExplorer.calls.length = 0;
+  vi.mocked(useTopic).mockImplementation(((name: string) => {
+    if (name === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [{ id: "a", name: "Project", root, env: { kind: "local" } }],
+        },
+      };
+    if (name === "space:a")
+      return {
+        value: {
+          activeTabId: active,
+          tabMru: mru,
+          tabs: [
+            ...Object.entries(cwds).map(([id, cwd]) => ({
+              id: Number(id),
+              kind: "terminal",
+              title: "shell",
+              // A split: only the focused pane counts.
+              tree: {
+                kind: "split",
+                id: Number(id) * 10,
+                dir: "row",
+                ratios: [0.5, 0.5],
+                children: [
+                  { kind: "leaf", id: Number(id), cwd },
+                  { kind: "leaf", id: Number(id) + 100, cwd: "/work/other" },
+                ],
+              },
+              activeLeafId: Number(id),
+            })),
+            { id: 9, kind: "editor", title: "x.ts", path: "/work/x.ts" },
+          ],
+        },
+      };
+    return {};
+  }) as never);
+  const view = render(() => <App />);
+  await vi.dynamicImportSettled();
+  if (shown) {
+    await vi.waitFor(() => expect(openExplorer.calls.length).toBeGreaterThan(0));
+    for (const call of openExplorer.calls) expect(call[1]).toBe(shown);
+  } else {
+    expect(await view.findByText("No folder for this space")).toBeTruthy();
+    expect(openExplorer.calls).toEqual([]);
+  }
+  view.unmount();
+});
+
 it("remote /app/ shows the App/Monitor switch", async () => {
   const view = render(() => <App />);
   await vi.dynamicImportSettled();

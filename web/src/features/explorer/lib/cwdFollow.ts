@@ -19,26 +19,16 @@ export function isWithinRoot(path: string | null | undefined, root: string | nul
 }
 
 /**
- * The folder the explorer should show. `cwd` is the ACTIVE pane's terminal
- * cwd only (caller must not pass another pane/tab). Caller additionally
- * requires: same workspace, and (for canonical/symlink checks) that the
- * backend admitted it. A committed root change therefore only affects
- * future terminals / this derivation, never an existing shell's cwd.
- * Pinned roots: when `pinned` is set, the pinned root wins over cwd-follow.
+ * The folder the explorer shows: the active (or last) terminal's folder while
+ * it is inside the Space root, so `cd` moves the explorer; the root otherwise.
+ * Without a Space root, the terminal's folder.
  */
-export function explorerViewRoot(args: {
-  cwd: string | null | undefined;
-  root: string | null | undefined;
-  pinned?: string | null;
-  sameWorkspace?: boolean;
-}): string | null {
-  const { cwd, root, pinned } = args;
-  if (pinned) return pinned;
-  if (!root) return null;
-  if (args.sameWorkspace === false) return root;
-  return cwd && isWithinRoot(cwd, root) ? cwd : root;
-}
-
-export function normalizeForCompare(path: string): string {
-  return normalize(path);
+export function explorerViewRoot(
+  cwd: string | null | undefined,
+  spaceRoot: string | null | undefined,
+): string | null {
+  if (!spaceRoot) return cwd ?? null;
+  if (!cwd || !isWithinRoot(cwd, spaceRoot)) return spaceRoot;
+  // `cd ..` past a folder's own spelling (slash, drive case) is still the root.
+  return isWithinRoot(spaceRoot, cwd) ? spaceRoot : cwd;
 }
