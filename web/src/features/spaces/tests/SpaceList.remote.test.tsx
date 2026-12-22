@@ -412,12 +412,13 @@ it("remote: a tab of an inactive Space opens that Space, then the tab", async ()
   answer({ "space:b": { tabs: [terminal(2, "two"), terminal(3, "three")] } });
   expand("b");
   const tab = dialog.getByText("three").closest("button")!;
-  // A drag is not a press: /app cannot move tabs.
-  fireEvent.pointerDown(tab, { pointerId: 1, button: 0, clientX: 20, clientY: 15 });
-  fireEvent.pointerMove(tab, { pointerId: 1, clientX: 20, clientY: 57 });
-  fireEvent.pointerUp(tab, { pointerId: 1 });
-  expect(commands.workspaceCommand).not.toHaveBeenCalled();
-  fireEvent.pointerDown(tab, { pointerId: 1, button: 0, clientX: 20, clientY: 15 });
+  // A press without a drag opens the tab.
+  fireEvent.pointerDown(tab, {
+    pointerId: 1,
+    button: 0,
+    clientX: 20,
+    clientY: 15,
+  });
   fireEvent.pointerUp(tab, { pointerId: 1 });
   await vi.waitFor(() =>
     expect(commands.workspaceCommand).toHaveBeenCalledTimes(2),
@@ -426,6 +427,85 @@ it("remote: a tab of an inactive Space opens that Space, then the tab", async ()
     [{ kind: "switchSpace", spaceId: "b" }],
     [{ kind: "focusTab", tabId: 3 }],
   ]);
+});
+
+it("remote: dragging a tab into another Space sends moveTab", async () => {
+  const { dialog, row, answer, expand } = await openList();
+  answer({
+    "space:b": { tabs: [terminal(2, "two")] },
+    "space:c": { tabs: [] },
+  });
+  expand("b");
+  const source = dialog.getByText("two").closest("button")!;
+  const target = row("c");
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => target,
+  });
+  try {
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 30, 200, 30),
+    );
+    fireEvent.pointerDown(source, {
+      pointerId: 1,
+      button: 0,
+      clientX: 20,
+      clientY: 15,
+    });
+    fireEvent.pointerMove(source, { pointerId: 1, clientX: 20, clientY: 57 });
+    fireEvent.pointerUp(source, { pointerId: 1 });
+    flush();
+  } finally {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  }
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "moveTab",
+      tabId: 2,
+      targetSpaceId: "c",
+    }),
+  );
+});
+
+it("remote: dragging a tab next to a tab sends placeTab", async () => {
+  const { dialog, answer, expand } = await openList();
+  answer({
+    "space:b": { tabs: [terminal(2, "two"), terminal(3, "three")] },
+    "space:c": { tabs: [] },
+  });
+  expand("b");
+  const source = dialog.getByText("two").closest("button")!;
+  const target = dialog
+    .getByText("three")
+    .closest<HTMLElement>("[data-drop='tab']")!;
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => target,
+  });
+  try {
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 30, 200, 30),
+    );
+    fireEvent.pointerDown(source, {
+      pointerId: 1,
+      button: 0,
+      clientX: 20,
+      clientY: 15,
+    });
+    fireEvent.pointerMove(source, { pointerId: 1, clientX: 20, clientY: 57 });
+    fireEvent.pointerUp(source, { pointerId: 1 });
+    flush();
+  } finally {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  }
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+      kind: "placeTab",
+      tabId: 2,
+      targetTabId: 3,
+      edge: "after",
+    }),
+  );
 });
 
 it("remote: closing a tab of an inactive Space names that tab", async () => {

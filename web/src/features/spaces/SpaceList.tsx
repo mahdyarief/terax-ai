@@ -317,11 +317,6 @@ export default function SpaceList(props: {
     )
       return;
     if (!drag.active) {
-      // Tab moves use server commands /app/ refuses: a press only opens it.
-      if (drag.source.kind === "tab" && remote) {
-        drag = undefined;
-        return;
-      }
       drag.active = true;
       setDragging(drag.source);
     }
@@ -338,7 +333,6 @@ export default function SpaceList(props: {
     setOverlay(undefined);
     if (event.type !== "pointerup") return;
     if (!active) {
-      // Remote tabs cannot drag (no remote moveTab); a press just activates.
       activate?.();
       return;
     }

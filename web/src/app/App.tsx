@@ -694,7 +694,6 @@ export function App(props: {
     void commands.workspaceCommand(command).catch(reportError);
   };
   const pane = (action: PaneAction_Deserialize) => {
-    if (remote) return;
     const tab = active();
     if (tab?.kind === "terminal")
       void commands.workspacePane(tab.id, action).catch(reportError);
@@ -1337,6 +1336,14 @@ export function App(props: {
     if (await repository.setTarget(path)) sidebar.openView("source-control");
   }
   async function canReplace(path: string, env: WorkspaceEnv | null) {
+    if (remote) {
+      const affected = (space()?.tabs ?? []).filter(
+        (tab) =>
+          (tab.kind === "editor" || tab.kind === "markdown") &&
+          (tab.path === path || tab.path.startsWith(`${path}/`)),
+      );
+      return affected.length === 0;
+    }
     const plans = await Promise.all(
       [false, true].map((dirty) =>
         commands.workspaceClosePlan({
@@ -2121,7 +2128,7 @@ export function App(props: {
       <Show when={tool()?.space===meta()?.id && tool()?.kind==="resume" && meta()?.id} keyed>
         {(spaceId)=><Loading><ResumePalette spaceId={spaceId} tabs={space()?.tabs??[]} entities={entities?.value}
           remoteTabs={scopedTabs?.snapshot()?.tabs}
-          showHistory={native && !!prefs?.value?.terminalResumeAgents}
+          showHistory={(native ? prefs : remotePrefs)?.value?.terminalResumeAgents}
           onDismiss={()=>setTool(undefined)}
           onOpenActive={(id,leaf)=>{if(remote)remoteTabs?.focusTab(id);else if(leaf!=null) activateAgent(id,leaf);else act({kind:"focusTab",tabId:id})}}
         /></Loading>}
