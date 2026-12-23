@@ -674,14 +674,14 @@ impl WorkspaceService {
                     .model
                     .space_for_tab(tab_id)
                     .map(|space| space.meta.id.clone())
-                    .ok_or_else(|| AccessError::not_found("No such tab."))?;
+                    .ok_or_else(|| remote_spaces::missing_tab(&session.model, tab_id))?;
                 if let Some(requested) = space_id {
                     if requested != actual_space {
-                        return Err(AccessError::not_found("No such tab."));
+                        return Err(remote_spaces::missing_tab(&session.model, tab_id));
                     }
                 }
                 if !scope.space_ids.contains(&actual_space) {
-                    return Err(AccessError::not_found("No such tab."));
+                    return Err(remote_spaces::missing_tab(&session.model, tab_id));
                 }
                 let plan = session
                     .model
@@ -691,7 +691,7 @@ impl WorkspaceService {
                     .map_err(|e| match e {
                         terax_state::workspace::WorkspaceError::UnknownTab
                         | terax_state::workspace::WorkspaceError::UnknownSpace => {
-                            AccessError::not_found("No such tab.")
+                            AccessError::tab_gone()
                         }
                         terax_state::workspace::WorkspaceError::LastTab => {
                             AccessError::denied("Closing the last tab would close the window.")

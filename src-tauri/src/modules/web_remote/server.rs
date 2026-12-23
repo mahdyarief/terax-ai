@@ -778,6 +778,9 @@ enum TabActionRequest {
         /// Bypass the dirty/busy confirmation requirement.
         #[serde(default)]
         confirmed: bool,
+        /// The host the page saw the tab on. Absent from the monitor.
+        #[serde(default, rename = "bootId")]
+        boot_id: Option<String>,
     },
 }
 
@@ -863,7 +866,7 @@ pub(crate) fn access_error_response(
         "invalid_request" | "invalid_topic" => StatusCode::BAD_REQUEST,
         "unauthenticated" => StatusCode::UNAUTHORIZED,
         "unassigned" | "forbidden" | "grant_changed" => StatusCode::FORBIDDEN,
-        "not_found" => StatusCode::NOT_FOUND,
+        "not_found" | "tab_gone" => StatusCode::NOT_FOUND,
         "stale_revision" | "confirmation_required" | "session_superseded" => {
             StatusCode::CONFLICT
         }
@@ -897,13 +900,28 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
             "This device may not change tabs.",
         ));
     }
-    let scope = scope_from(deps, &caller, request.headers());
+    let headers = request.headers().clone();
+    let body = match read_body(request, 4096).await {
+        Ok(body) => body,
+        Err(response) => return *response,
+    };
+    let Ok(action) = serde_json::from_slice::<TabActionRequest>(&body) else {
+        return secure(text(StatusCode::BAD_REQUEST, "Unknown tab action."));
+    };
+    // Ids and versions start again with the host, and it knows no page from
+    // before: such a page may name a tab it never saw.
+    if let TabActionRequest::Close { boot_id: Some(seen), .. } = &action {
+        if deps.access.boot_id().as_ref() != Some(seen) {
+            return access_error_response(super::access::AccessError::tab_gone(), 0);
+        }
+    }
+    let scope = scope_from(deps, &caller, &headers);
     if let Some(r) = check_document(deps, &caller, &scope) {
         return r;
     }
     // Header must equal BOTH the document-delivered version and the
     // current scoped version (contract). Missing header -> 400.
-    let presented = match version_value(request.headers()) {
+    let presented = match version_value(&headers) {
         Ok(Some(0)) => return secure(json(StatusCode::CONFLICT, &serde_json::json!({"code":"stale_revision","message":"Tab snapshot is stale.","version":0}))),
         Ok(Some(v)) => v,
         Ok(None) => {
@@ -933,13 +951,6 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
         ));
     }
     let expected_version = presented;
-    let body = match read_body(request, 4096).await {
-        Ok(body) => body,
-        Err(response) => return *response,
-    };
-    let Ok(action) = serde_json::from_slice::<TabActionRequest>(&body) else {
-        return secure(text(StatusCode::BAD_REQUEST, "Unknown tab action."));
-    };
     match action {
         TabActionRequest::New {
             space_id,
@@ -1009,7 +1020,7 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
                 Err(error) => access_error_response(error, current.version),
             }
         }
-        TabActionRequest::Close { window, tab_id, confirmed } => {
+        TabActionRequest::Close { window, tab_id, confirmed, .. } => {
             log::debug!("monitor close of tab {tab_id} (reported from {window})");
             let result = deps.access.tab_action(
                 &scope,
@@ -2717,6 +2728,28 @@ pub(super) mod tests {
             "{\"action\":\"close\",\"tabId\":404}",
         );
         assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+
+        // Tab ids and versions start again with the host: a page from before
+        // a restart must not close the tab that has its old id now.
+        let restarted = post(
+            port,
+            &host,
+            "/api/tabs",
+            &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr],
+            "{\"action\":\"close\",\"tabId\":1,\"bootId\":\"before\"}",
+        );
+        assert!(restarted.starts_with("HTTP/1.1 404"), "{restarted}");
+        assert!(restarted.contains("tab_gone"), "{restarted}");
+        // The new host has not bound that page either.
+        deps.documents.expire(&doc);
+        let unbound = post(
+            port,
+            &host,
+            "/api/tabs",
+            &[("Cookie", &cookie), ("x-terax-version", "1"), doc_hdr],
+            "{\"action\":\"close\",\"tabId\":1,\"bootId\":\"before\"}",
+        );
+        assert!(unbound.contains("tab_gone"), "{unbound}");
         let _ = stop.send(true);
     }
 

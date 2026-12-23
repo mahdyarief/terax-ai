@@ -1201,7 +1201,7 @@ impl SolidAccess {
                             .find(|t| t.get("id").and_then(|x| x.as_u64()) == Some(tab_id as u64))
                     })
                     .cloned()
-                    .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                    .ok_or_else(|| self.workspace_service().remote_missing_tab(tab_id))?;
                 // A restored pane in a space no window shows stays new; the
                 // browser looking at it opens it, as React's browser app did.
                 if listed.get("kind").and_then(|v| v.as_str()) == Some("terminal") {
@@ -2941,6 +2941,11 @@ impl AccessProvider for SolidAccess {
             "workspace_unavailable" => error,
             _ => AccessError::unassigned(),
         })
+    }
+
+    fn boot_id(&self) -> Option<String> {
+        let stamp = self.workspace_service().remote_stamp().ok()?;
+        Some(stamp.boot_id.as_str().to_string())
     }
 
     fn snapshot(&self, scope: &AccessScope) -> Result<TabSnapshot, AccessError> {

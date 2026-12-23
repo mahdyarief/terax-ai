@@ -74,6 +74,15 @@ fn apply_error(error: WorkspaceError) -> AccessError {
     }
 }
 
+/// Why a browser may not act on the tab it named. `tab_gone` only when no Space
+/// holds it: the browser drops that action without a word.
+pub(super) fn missing_tab(model: &terax_state::workspace::Workspace, tab_id: u32) -> AccessError {
+    if model.space_for_tab(tab_id).is_none() {
+        return AccessError::tab_gone();
+    }
+    AccessError::not_found("That tab is in another Space, or this device may not use it.")
+}
+
 /// Result of a browser pane action: `leaf` is the new leaf for `Split`.
 #[derive(Debug)]
 pub(crate) struct RemotePaneOutcome {
@@ -667,6 +676,12 @@ impl WorkspaceService {
         })
     }
 
+    /// [`missing_tab`] for a tab the shown Space does not list.
+    pub(crate) fn remote_missing_tab(&self, tab_id: u32) -> AccessError {
+        self.with_session_access(|session| Ok(missing_tab(&session.model, tab_id)))
+            .unwrap_or_else(|error| error)
+    }
+
     /// Moves a tab within its space for `/app/`, whose gap counts only the
     /// tabs it sees.
     pub(crate) fn remote_reorder_tab(
@@ -684,7 +699,7 @@ impl WorkspaceService {
                 .iter()
                 .filter(|space| scope.space_ids.contains(space.meta.id.as_str()))
                 .find(|space| space.tabs.iter().any(|tab| tab.id == tab_id))
-                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                .ok_or_else(|| missing_tab(&session.model, tab_id))?;
             let visible: Vec<usize> = space
                 .tabs
                 .iter()
@@ -743,12 +758,12 @@ impl WorkspaceService {
                         tab.id == tab_id && super::remote_visible(&tab.kind)
                     })
                 })
-                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                .ok_or_else(|| missing_tab(&session.model, tab_id))?;
             let tab = space
                 .tabs
                 .iter()
                 .find(|tab| tab.id == tab_id)
-                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                .ok_or_else(|| missing_tab(&session.model, tab_id))?;
             let super::TabKind::Terminal(terminal) = &tab.kind else {
                 return Err(AccessError::invalid_request("tab is not a terminal"));
             };
@@ -827,7 +842,7 @@ impl WorkspaceService {
                         tab.id == tab_id && super::remote_visible(&tab.kind)
                     })
                 })
-                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                .ok_or_else(|| missing_tab(&session.model, tab_id))?;
             let source_id = source.meta.id.clone();
             let source_env = source.meta.env.clone();
             let target = if let Some(target_space_id) = target_space_id {
@@ -853,7 +868,7 @@ impl WorkspaceService {
                             tab.id == target_tab_id && super::remote_visible(&tab.kind)
                         })
                     })
-                    .ok_or_else(|| AccessError::not_found("tab not in granted space"))?
+                    .ok_or_else(|| missing_tab(&session.model, target_tab_id))?
             };
             let target_id = target.meta.id.clone();
             let target_env = target.meta.env.clone();
@@ -918,7 +933,7 @@ impl WorkspaceService {
                         .any(|tab| tab.id == tab_id && super::remote_visible(&tab.kind))
                 })
                 .map(|space| space.meta.id.to_string())
-                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+                .ok_or_else(|| missing_tab(&session.model, tab_id))?;
             let before = view_bytes(&session.model);
             session.model.apply(command, now()).map_err(apply_error)?;
             if session
@@ -1355,6 +1370,13 @@ mod tests {
             .with_session(|s| Ok(s.model.spaces()[0].tabs.iter().any(|t| t.id == tab_id)))
             .unwrap();
         assert!(gone);
+
+        // a second page closes the same tab: nothing is left to close
+        let stamp = service.remote_stamp().unwrap();
+        let err = service
+            .remote_close_tab(app.handle(), &scope, Some(&space_id), tab_id, &stamp, true)
+            .unwrap_err();
+        assert_eq!(err.code, "tab_gone");
     }
 
     #[test]
@@ -1435,6 +1457,34 @@ mod tests {
             tab_b,
             stamp,
             _dir: dir,
+        }
+    }
+
+    #[test]
+    fn a_closed_tab_is_gone_and_one_out_of_reach_is_not() {
+        let fixture = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        let app = fixture.app.handle();
+        let focus = PaneAction::Cycle { forward: true };
+        let only_b = AccessScope {
+            space_ids: [fixture.space_b.clone()].into(),
+            ..fixture.scope.clone()
+        };
+        for (scope, tab, code) in [
+            (&fixture.scope, 999, "tab_gone"),
+            (&only_b, fixture.tab_a, "not_found"),
+        ] {
+            let (service, stamp) = (&fixture.service, &fixture.stamp);
+            let edge = terax_state::workspace::TabEdge::Before;
+            for error in [
+                service.remote_pane(app, scope, tab, focus.clone(), stamp).unwrap_err(),
+                service.remote_move_tab(app, scope, tab, &fixture.space_b, stamp).unwrap_err(),
+                service.remote_place_tab(app, scope, tab, fixture.tab_b, edge, stamp).unwrap_err(),
+                service.remote_place_tab(app, scope, fixture.tab_b, tab, edge, stamp).unwrap_err(),
+                service.remote_missing_tab(tab),
+            ] {
+                assert_eq!(error.code, code, "{}", error.message);
+                assert!(error.message.ends_with('.'), "{}", error.message);
+            }
         }
     }
 

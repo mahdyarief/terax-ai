@@ -61,6 +61,11 @@ impl AccessError {
         Self::new("not_found", message)
     }
 
+    /// The tab a command named is in no Space: there is nothing left to do.
+    pub fn tab_gone() -> Self {
+        Self::new("tab_gone", "That tab is already closed.")
+    }
+
     pub fn invalid_request(message: &str) -> Self {
         Self::new("invalid_request", message)
     }
@@ -89,6 +94,10 @@ pub trait AccessProvider: Send + Sync {
     /// has not loaded its Spaces yet, `unassigned` when none of them is granted.
     fn refusal(&self, scope: &AccessScope) -> Option<AccessError> {
         (!self.current(scope)).then(AccessError::unassigned)
+    }
+    /// The running host's id; tab ids mean nothing under another one.
+    fn boot_id(&self) -> Option<String> {
+        None
     }
     fn snapshot(&self, scope: &AccessScope) -> Result<TabSnapshot, AccessError>;
     fn authorize_pty(&self, scope: &AccessScope, pty_id: u32) -> Result<(), AccessError>;
