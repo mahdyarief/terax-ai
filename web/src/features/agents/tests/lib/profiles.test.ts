@@ -4,9 +4,11 @@ import {
   AUTO_BRIEF,
   BUILTIN_AGENTS,
   canAddCustomAgent,
+  commandForWorkspace,
   DEFAULT_AGENT_SETTINGS as EMPTY_SETTINGS,
   enabledAgentProfiles,
   MANUAL_BRIEF,
+  namesFreebuff,
   normalizeAgentSettings,
   resolveAgentProfiles,
   updateAgent,
@@ -130,5 +132,51 @@ describe("agent profiles", () => {
     expect(changed.overrides.claude?.label).toBe("Renamed");
     const reset = updateAgent(changed, "claude", { label: "Claude" });
     expect(reset.overrides.claude).toBeUndefined();
+  });
+});
+
+describe("Freebuff", () => {
+  const settings = {
+    ...DEFAULT_AGENT_SETTINGS,
+    builtins: hostBuiltins.map((b) =>
+      b.id === "freebuff"
+        ? { ...b, command: "freebuff-auth run auto", elsewhere: "freebuff" }
+        : b,
+    ),
+  };
+  const freebuff = (from = settings) =>
+    resolveAgentProfiles(from as typeof EMPTY_SETTINGS).find(
+      (a) => a.id === "freebuff",
+    )!;
+
+  it("uses the host's command here and plain freebuff elsewhere", () => {
+    expect(commandForWorkspace(freebuff(), "local")).toBe(
+      "freebuff-auth run auto",
+    );
+    expect(commandForWorkspace(freebuff(), "ssh:box")).toBe("freebuff");
+  });
+
+  it("keeps a command the person set, also plain freebuff", () => {
+    const own = updateAgent(settings as typeof EMPTY_SETTINGS, "freebuff", {
+      command: "freebuff",
+    });
+    expect(own.overrides.freebuff?.command).toBe("freebuff");
+    const agent = resolveAgentProfiles(own).find((a) => a.id === "freebuff")!;
+    expect(commandForWorkspace(agent, "local")).toBe("freebuff");
+    expect(commandForWorkspace(agent, "ssh:box")).toBe("freebuff");
+  });
+
+  it("is recognised behind other commands, like on the host", () => {
+    for (const command of [
+      "freebuff",
+      "freebuff-auth run auto",
+      "env A=1 /opt/FreeBuff-Auth run auto",
+      "npx --package=@me/freebuff-switch x",
+      "npx freebuff@latest",
+      "sh -c 'freebuff'",
+    ])
+      expect(namesFreebuff(command), command).toBe(true);
+    for (const command of ["aider --model x", "npx some-agent", ""])
+      expect(namesFreebuff(command), command).toBe(false);
   });
 });

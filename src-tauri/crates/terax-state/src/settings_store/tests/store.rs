@@ -398,3 +398,20 @@ fn retired_preferences_only_round_trip_on_disk() {
         ("defaultModelId".into(), json!("disabled"))
     ])).is_err());
 }
+
+#[test]
+fn a_found_freebuff_auth_reaches_windows_and_survives_a_reset() {
+    let directory = tempdir().unwrap();
+    let hub = Arc::new(StateHub::default());
+    let store = load_store(directory.path(), &hub);
+    store.set_freebuff_auth(true);
+    store.reset(&["cliAgents".into()]).unwrap();
+    let launch = |store: &SettingsStore| {
+        store.read_settings(|s| s.agent_launch("freebuff", "local").unwrap().command)
+    };
+    assert_eq!(launch(&store), "freebuff-auth run auto");
+    let shown = snapshot(&hub, SETTINGS_TOPIC);
+    assert_eq!(shown["cliAgents"]["builtins"][6]["command"], "freebuff-auth run auto");
+    store.set_freebuff_auth(false);
+    assert_eq!(launch(&store), "freebuff");
+}

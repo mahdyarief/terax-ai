@@ -150,6 +150,16 @@ impl SettingsStore {
             .map(|_| ())
     }
 
+    /// Whether freebuff-auth is on this computer; windows hear of a change.
+    pub fn set_freebuff_auth(&self, found: bool) {
+        let mut state = self.shared.lock();
+        if state.settings.cli_agents.set_freebuff_auth(found) {
+            state.settings_revision += 1;
+            let snapshot = settings_snapshot(&state.settings, state.settings_revision);
+            (self.publish)(SETTINGS_TOPIC, Change::Replace(snapshot));
+        }
+    }
+
     pub fn set_lsp_activation(
         &self,
         id: String,
@@ -181,7 +191,11 @@ impl SettingsStore {
         if state.settings_unavailable {
             return Err(store_field_error("The settings file could not be read"));
         }
-        change(&mut state.settings)?;
+        // Found on this computer, not a setting, so a reset keeps it.
+        let builtins = state.settings.cli_agents.builtins.clone();
+        let changed = change(&mut state.settings);
+        state.settings.cli_agents.builtins = builtins;
+        changed?;
         state.settings_revision += 1;
         let revision = state.settings_revision;
         state.settings_due = Some(Instant::now() + DEBOUNCE);

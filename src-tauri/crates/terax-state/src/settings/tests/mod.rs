@@ -461,3 +461,30 @@ fn custom_agents_without_a_brief_stay_by_hand() {
         AgentBrief::Manual { auto: true }
     );
 }
+
+#[test]
+fn freebuff_starts_through_freebuff_auth_only_here_and_only_without_an_own_command() {
+    let mut settings = Settings::default();
+    let command = |s: &Settings, scope: &str| s.agent_launch("freebuff", scope).unwrap().command;
+    assert!(!settings.cli_agents.set_freebuff_auth(false));
+    assert_eq!(command(&settings, "local"), "freebuff");
+
+    assert!(settings.cli_agents.set_freebuff_auth(true));
+    assert!(!settings.cli_agents.set_freebuff_auth(true), "nothing changed");
+    assert_eq!(command(&settings, "local"), "freebuff-auth run auto");
+    assert_eq!(command(&settings, "ssh:box"), "freebuff");
+    let shown = to_value(&settings).unwrap()["cliAgents"]["builtins"][6].clone();
+    assert_eq!(shown["command"], "freebuff-auth run auto");
+
+    save_agents(&mut settings, json!({"stored": {"overrides": {"freebuff": {"label": "Mine"}}}})).unwrap();
+    assert_eq!(command(&settings, "local"), "freebuff-auth run auto");
+    for own in ["freebuff", "/opt/freebuff --x"] {
+        let stored = json!({"stored": {"overrides": {"freebuff": {"command": own}}}});
+        save_agents(&mut settings, stored).unwrap();
+        assert_eq!(command(&settings, "local"), own);
+        assert_eq!(command(&settings, "ssh:box"), own);
+    }
+    save_agents(&mut settings, json!({"stored": {}})).unwrap();
+    assert!(settings.cli_agents.set_freebuff_auth(false));
+    assert_eq!(command(&settings, "local"), "freebuff");
+}

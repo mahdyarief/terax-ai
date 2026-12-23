@@ -692,6 +692,8 @@ export type BuiltinAgent_Deserialize = {
 	command: string,
 	brief: AgentBrief_Deserialize,
 	modelFlag?: string | null,
+	/**  The command in a WSL or SSH workspace, when this computer has its own. */
+	elsewhere?: string | null,
 };
 
 export type BuiltinAgent_Serialize = {
@@ -699,6 +701,8 @@ export type BuiltinAgent_Serialize = {
 	command: string,
 	brief: AgentBrief_Serialize,
 	modelFlag: string | null,
+	/**  The command in a WSL or SSH workspace, when this computer has its own. */
+	elsewhere?: string,
 };
 
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;

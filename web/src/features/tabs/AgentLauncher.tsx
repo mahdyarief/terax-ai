@@ -281,7 +281,7 @@ export function AgentLauncher(props: {
               type="button"
               disabled={unavailable()}
               aria-pressed={option.id === agent()?.id ? "true" : "false"}
-              title={option.command}
+              title={commandForWorkspace(option, scope())}
               onClick={() => {
                 persist(value());
                 setPicked(option.id);

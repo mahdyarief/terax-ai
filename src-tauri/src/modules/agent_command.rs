@@ -8,7 +8,9 @@
 //! never asked here, so a local answer is never used to claim an SSH agent
 //! exists (the web policy already classifies this command `Read`).
 
-use terax_state::settings::{AgentBrief, Settings};
+use tauri::{AppHandle, Manager};
+use terax_state::settings::{AgentBrief, Settings, FREEBUFF_AUTH};
+use terax_state::settings_store::SettingsStore;
 
 /// An agent ready to start as a process, without a shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +181,16 @@ pub(crate) fn command_program(command: &str) -> Option<String> {
     }
 }
 
+/// Looks for freebuff-auth where a worker's program is looked up, and stores
+/// what a Freebuff without its own command starts. The first look can take
+/// seconds (login shell), so never call it while holding a lock.
+pub(crate) fn find_freebuff_auth(app: &AppHandle) {
+    let found = super::agent_adapters::executable(FREEBUFF_AUTH, None).is_ok();
+    if let Some(store) = app.try_state::<SettingsStore>() {
+        store.set_freebuff_auth(found);
+    }
+}
+
 fn available_here(program: &str) -> Option<bool> {
     // Mirrors `lsp::resolve_binary`: search PATH (including the login
     // shell's PATH, e.g. ~/.local/bin) without spawning anything.
@@ -215,6 +227,7 @@ fn available_in_wsl(_distro: &str, _program: &str) -> Option<bool> {
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_command_available(
+    app: AppHandle,
     command: String,
     distro: Option<String>,
 ) -> Result<Option<bool>, String> {
@@ -222,6 +235,8 @@ pub async fn agent_command_available(
         return Ok(None);
     };
     super::fs::blocking(move || {
+        // The agent menu and settings page ask this when they open.
+        find_freebuff_auth(&app);
         Ok(match distro.as_deref() {
             Some(distro) if !distro.is_empty() => available_in_wsl(distro, &program),
             _ => available_here(&program),

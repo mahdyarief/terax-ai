@@ -47,6 +47,8 @@ export type AgentProfile = {
    * a distro that needs other flags. Any other workspace uses `command`.
    */
   workspaceCommands: Record<string, string>;
+  /** The command outside this computer, when a built-in one differs there. */
+  elsewhere?: string;
   /** How a worker's first task reaches the CLI. */
   brief: AgentBrief;
   /** The option that takes a model name; null when the CLI has none. */
@@ -271,6 +273,9 @@ export function resolveAgentProfiles(settings: AgentSettings): AgentProfile[] {
         icon: look?.icon ?? "agent",
         label: o.label ?? look?.label ?? b.id,
         command: o.command ?? b.command,
+        ...(o.command === undefined && b.elsewhere
+          ? { elsewhere: b.elsewhere }
+          : {}),
         brief: o.brief ?? b.brief,
         modelFlag: o.modelFlag === undefined ? b.modelFlag : o.modelFlag,
         enabled: o.enabled ?? true,
@@ -378,12 +383,23 @@ export function updateAgent(
   };
 }
 
+/** Mirrors the host, which never types into a command that names Freebuff. */
+export function namesFreebuff(command: string): boolean {
+  return command
+    .split(/[\s/\\='",;:]+/)
+    .some((part) => /^[@.]*freebuff/i.test(part));
+}
+
 /** The command an agent starts with in a workspace, by its scope key. */
 export function commandForWorkspace(
   agent: AgentProfile,
   scopeKey: string,
 ): string {
-  return agent.workspaceCommands[scopeKey] ?? agent.command;
+  return (
+    agent.workspaceCommands[scopeKey] ??
+    (scopeKey === "local" ? undefined : agent.elsewhere) ??
+    agent.command
+  );
 }
 
 /**

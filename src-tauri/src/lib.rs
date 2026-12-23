@@ -691,6 +691,8 @@ pub fn run() {
                 .state::<modules::state_stream::StateStream>()
                 .publisher();
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
+            let app_h = _app.handle().clone();
+            std::thread::spawn(move || modules::agent_command::find_freebuff_auth(&app_h));
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             // One install of the remote command/registry surface (its

@@ -9,6 +9,10 @@ use specta::Type;
 
 use super::{from_value, types::normalized_command, Settings};
 
+/// The program that picks a Freebuff account and runs Freebuff.
+pub const FREEBUFF_AUTH: &str = "freebuff-auth";
+const FREEBUFF: &str = "freebuff";
+
 const MAX_CUSTOM: usize = 32;
 const MAX_WORKSPACES: usize = 32;
 const MAX_LABEL: usize = 40;
@@ -40,6 +44,10 @@ pub struct BuiltinAgent {
     pub command: String,
     pub brief: AgentBrief,
     pub model_flag: Option<String>,
+    /// The command in a WSL or SSH workspace, when this computer has its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub elsewhere: Option<String>,
 }
 
 fn builtin(id: &str, command: &str, brief: AgentBrief, model_flag: Option<&str>) -> BuiltinAgent {
@@ -48,6 +56,7 @@ fn builtin(id: &str, command: &str, brief: AgentBrief, model_flag: Option<&str>)
         command: command.into(),
         brief,
         model_flag: model_flag.map(Into::into),
+        elsewhere: None,
     }
 }
 
@@ -64,7 +73,7 @@ pub fn builtin_agents() -> Vec<BuiltinAgent> {
         builtin("pi", "pi", Argument, Some("--model")),
         builtin("opencode", "opencode", flag("--prompt"), None),
         builtin("grok", "grok", Argument, Some("--model")),
-        builtin("freebuff", "freebuff", manual(), None),
+        builtin(FREEBUFF, FREEBUFF, manual(), None),
     ]
 }
 
@@ -182,8 +191,26 @@ impl CliAgents {
         let stored = patch.stored.map(StoredAgents::validate).transpose()?;
         Ok(Self {
             stored,
-            ..Self::default()
+            builtins: previous.builtins.clone(),
         })
+    }
+
+    /// What Freebuff starts on this computer while the owner set no command.
+    /// Hosts and webviews all read it from `builtins`. True when it changed.
+    pub(crate) fn set_freebuff_auth(&mut self, found: bool) -> bool {
+        let Some(agent) = self.builtins.iter_mut().find(|agent| agent.id == FREEBUFF) else {
+            return false;
+        };
+        if agent.elsewhere.is_some() == found {
+            return false;
+        }
+        agent.elsewhere = found.then(|| FREEBUFF.into());
+        agent.command = if found {
+            format!("{FREEBUFF_AUTH} run auto")
+        } else {
+            FREEBUFF.into()
+        };
+        true
     }
 
     /// Reads the file, dropping only the entries that are malformed.
@@ -240,7 +267,7 @@ impl StoredAgents {
         agent.command = agent.command.map(|c| valid_command(&c)).transpose()?;
         valid_options(agent.brief.as_ref(), agent.model_flag.iter().flatten().next())?;
         agent.workspace_commands = valid_workspaces(agent.workspace_commands)?;
-        if id == "freebuff" {
+        if id == FREEBUFF {
             if let Some(AgentBrief::Manual { auto }) = agent.brief.as_mut() {
                 *auto = false;
             }
@@ -288,7 +315,11 @@ impl Settings {
     /// `ssh:<host>`); `None` when it is unknown or turned off.
     pub fn agent_launch(&self, id: &str, scope: &str) -> Option<AgentLaunch> {
         let stored = self.cli_agents.stored.as_ref();
-        if let Some(base) = builtin_agents().into_iter().find(|agent| agent.id == id) {
+        if let Some(base) = self.cli_agents.builtins.iter().find(|agent| agent.id == id) {
+            let mut base = base.clone();
+            if let Some(command) = base.elsewhere.take().filter(|_| scope != "local") {
+                base.command = command;
+            }
             let Some(stored) = stored else {
                 return Some(AgentLaunch {
                     command: self.older_command(id).unwrap_or(base.command),
