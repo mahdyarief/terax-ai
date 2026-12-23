@@ -1,5 +1,6 @@
 //! Trusted-PATH CLI inventory for Claude Code and Codex.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -7,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -18,53 +20,184 @@ const MAX_VERSION_BYTES: usize = 512;
 const MAX_AUTH_BYTES: usize = 2048;
 const MAX_VERSION_CHARS: usize = 120;
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
+const PROXY_ENV_KEYS: [&str; 8] = [
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+];
 
-struct Cached {
-    at: Instant,
-    auth_probed: bool,
-    value: Vec<Value>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunError {
+    Spawn,
+    Timeout,
 }
+
+#[derive(Clone)]
+struct Entry {
+    installed: bool,
+    version: Option<String>,
+    auth: &'static str,
+    last_probe: Option<Instant>,
+    auth_probed: bool,
+    in_flight: bool,
+}
+
+impl Entry {
+    fn fresh(&self, now: Instant) -> bool {
+        self.last_probe
+            .is_some_and(|at| now.saturating_duration_since(at) < REFRESH_COOLDOWN)
+    }
+}
+
+type Cache = HashMap<String, Entry>;
+
+static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
 pub(super) fn clients(refresh: bool) -> Vec<Value> {
-    static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
-    let slot = CACHE.get_or_init(|| Mutex::new(None));
-    let home = home_dir();
-    let dirs = trusted_paths(std::env::var_os("PATH"), home.as_deref());
-    cached_refresh(slot, refresh, Instant::now(), || {
-        detect(&dirs, home.as_deref(), refresh)
-    })
-    .unwrap_or_else(fallback)
+    clients_at(std::env::var_os("PATH"), home_dir(), refresh, Instant::now())
 }
 
-fn cached_refresh(
-    slot: &Mutex<Option<Cached>>,
+fn clients_at(
+    env_path: Option<OsString>,
+    home: Option<PathBuf>,
     refresh: bool,
     now: Instant,
-    compute: impl FnOnce() -> Vec<Value>,
-) -> Option<Vec<Value>> {
-    let mut guard = slot.lock().ok()?;
-    let reuse = match guard.as_ref() {
-        Some(cached) => !refresh || (cached.auth_probed && within_cooldown(cached, now)),
-        None => false,
+) -> Vec<Value> {
+    let dirs = trusted_paths(env_path, home.as_deref());
+    let scope = format!(
+        "{}\0{}",
+        home.as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        dirs.iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\0")
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = cache.lock() else {
+        return fallback();
     };
-    if !reuse {
-        let value = compute();
-        *guard = Some(Cached {
-            at: now,
-            auth_probed: refresh,
-            value: value.clone(),
+    let mut probes = Vec::new();
+    let mut output = Vec::new();
+    for provider in PROVIDERS {
+        let path = find_tool(provider, &dirs, home.as_deref());
+        let key = format!("{scope}\0{provider}");
+        let entry = guard.entry(key.clone()).or_insert(Entry {
+            installed: false,
+            version: None,
+            auth: "Unknown",
+            last_probe: None,
+            auth_probed: false,
+            in_flight: false,
         });
-        return Some(value);
+        let installed = path.is_some();
+        if entry.installed != installed {
+            entry.installed = installed;
+            if !installed {
+                entry.version = None;
+                entry.auth = "Unknown";
+            }
+        }
+        if let Some(path) = path {
+            if !entry.in_flight {
+                let probe = if refresh {
+                    !(entry.auth_probed && entry.fresh(now))
+                } else {
+                    entry.version.is_none() && !entry.fresh(now)
+                };
+                if probe {
+                    entry.in_flight = true;
+                    entry.last_probe = Some(now);
+                    if refresh {
+                        entry.auth_probed = true;
+                    }
+                    probes.push((key, provider.to_string(), path, dirs.clone(), refresh));
+                }
+            }
+        }
+        output.push(client_with_pending(
+            provider,
+            entry.installed,
+            entry.version.as_deref(),
+            entry.auth,
+            entry.in_flight,
+        ));
     }
-    guard.as_ref().map(|cached| cached.value.clone())
+    drop(guard);
+    for (key, provider, path, dirs, probe_auth) in probes {
+        let key_for_error = key.clone();
+        let spawned = thread::Builder::new().spawn(move || {
+            let mut flight = ProbeFlight::new(key);
+            let version = probe_version(&path, &dirs);
+            let auth = if probe_auth {
+                Some(probe_auth_status(&provider, &path, &dirs))
+            } else {
+                None
+            };
+            let mut cache = CACHE
+                .get()
+                .expect("inventory cache")
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get_mut(&flight.key) {
+                if entry.installed {
+                    if version.is_some() {
+                        entry.version = version;
+                    }
+                    if let Some(auth) = auth {
+                        entry.auth = auth;
+                    }
+                }
+                entry.in_flight = false;
+            }
+            flight.done = true;
+        });
+        if spawned.is_err() {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get_mut(&key_for_error) {
+                entry.in_flight = false;
+            }
+        }
+    }
+    output
 }
 
-fn within_cooldown(cached: &Cached, now: Instant) -> bool {
-    now.saturating_duration_since(cached.at) < REFRESH_COOLDOWN
+struct ProbeFlight {
+    key: String,
+    done: bool,
+}
+
+impl ProbeFlight {
+    fn new(key: String) -> Self {
+        Self { key, done: false }
+    }
+}
+
+impl Drop for ProbeFlight {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Some(cache) = CACHE.get() {
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get_mut(&self.key) {
+                entry.in_flight = false;
+            }
+        }
+    }
 }
 
 fn fallback() -> Vec<Value> {
-    PROVIDERS.iter().map(|provider| client(provider, None, None, None)).collect()
+    PROVIDERS
+        .iter()
+        .map(|provider| client(provider, None, None, None))
+        .collect()
 }
 
 fn client(
@@ -73,32 +206,24 @@ fn client(
     installed: Option<bool>,
     auth: Option<&'static str>,
 ) -> Value {
-    let installed = installed.unwrap_or(version.is_some());
+    client_with_pending(provider, installed.unwrap_or(version.is_some()), version.as_deref(), auth.unwrap_or("Unknown"), false)
+}
+
+fn client_with_pending(
+    provider: &str,
+    installed: bool,
+    version: Option<&str>,
+    auth: &str,
+    pending: bool,
+) -> Value {
     json!({
         "provider": provider,
         "installed": installed,
         "version": version,
-        "auth": auth.unwrap_or("Unknown"),
+        "auth": auth,
         "quotas": [],
+        "inventoryPending": pending,
     })
-}
-
-fn detect(dirs: &[PathBuf], home: Option<&Path>, probe_auth: bool) -> Vec<Value> {
-    PROVIDERS
-        .iter()
-        .map(|provider| match find_tool(provider, dirs, home) {
-            Some(path) => {
-                let version = probe_version(&path, dirs);
-                let auth = if probe_auth {
-                    Some(probe_auth_status(provider, &path, dirs))
-                } else {
-                    None
-                };
-                client(provider, version, Some(true), auth)
-            }
-            None => client(provider, None, Some(false), None),
-        })
-        .collect()
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -291,7 +416,10 @@ fn cli_command(path: &Path, dirs: &[PathBuf]) -> Option<Command> {
         .stderr(Stdio::null())
         .env_clear()
         .env("PATH", path_env);
-    for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+    for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
+        .into_iter()
+        .chain(PROXY_ENV_KEYS)
+    {
         if let Some(value) = std::env::var_os(key) {
             if !value.is_empty() {
                 cmd.env(key, value);
@@ -326,8 +454,8 @@ pub(super) fn run_command(
     timeout: Duration,
     max_bytes: usize,
     env: &[(&str, &str)],
-) -> Option<(i32, String, String)> {
-    let mut cmd = cli_command(path, dirs)?;
+) -> Result<(i32, String, String), RunError> {
+    let mut cmd = cli_command(path, dirs).ok_or(RunError::Spawn)?;
     cmd.args(args).stderr(Stdio::piped());
     for (key, value) in env {
         cmd.env(key, value);
@@ -337,7 +465,7 @@ pub(super) fn run_command(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.spawn().map_err(|_| RunError::Spawn)?;
     let pid = child.id();
     let (sender, receiver) = mpsc::channel();
     let mut readers = 0usize;
@@ -390,8 +518,8 @@ pub(super) fn run_command(
             Err(_) => break,
         }
     }
-    let status = status?;
-    Some((
+    let status = status.ok_or(RunError::Timeout)?;
+    Ok((
         status.code().unwrap_or(-1),
         String::from_utf8_lossy(&stdout).into_owned(),
         String::from_utf8_lossy(&stderr).into_owned(),
@@ -405,7 +533,9 @@ fn run_bounded(
     timeout: Duration,
     max_bytes: usize,
 ) -> Option<(String, String)> {
-    run_command(path, dirs, args, timeout, max_bytes, &[]).map(|(_, out, err)| (out, err))
+    run_command(path, dirs, args, timeout, max_bytes, &[])
+        .ok()
+        .map(|(_, out, err)| (out, err))
 }
 
 fn probe_version(path: &Path, dirs: &[PathBuf]) -> Option<String> {
@@ -797,43 +927,126 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn cache_cooldown_limits_explicit_refreshes() {
-        let slot: Mutex<Option<Cached>> = Mutex::new(None);
-        let calls = AtomicU64::new(0);
-        let compute = || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            vec![client("claude", None, Some(false), None)]
-        };
-        let t0 = Instant::now();
-        assert!(cached_refresh(&slot, true, t0, compute).is_some());
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(cached_refresh(&slot, true, t0 + Duration::from_secs(1), compute).is_some());
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(cached_refresh(&slot, true, t0 + REFRESH_COOLDOWN + Duration::from_secs(1), compute).is_some());
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    fn wait_idle(env: Option<OsString>, home: Option<PathBuf>, now: Instant) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let values = clients_at(env.clone(), home.clone(), false, now);
+            if values.iter().all(|value| value["inventoryPending"] != json!(true)) {
+                return values;
+            }
+            assert!(Instant::now() < deadline, "inventory did not settle");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn immediate_refresh_after_passive_read_checks_auth_once() {
-        let slot: Mutex<Option<Cached>> = Mutex::new(None);
-        let calls = AtomicU64::new(0);
-        let compute = || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            vec![client("claude", Some("1.0".to_string()), Some(true), None)]
-        };
+    fn rows_appear_at_once_and_versions_fill_without_blocking_lock() {
+        let dir = temp_dir("async-inventory");
+        let home = dir.join("home");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        write_script(&bin.join("claude"), "sleep 0.6; echo '2.1.3 (Claude Code)'");
+        write_script(&bin.join("codex"), "echo 'codex-cli 0.5.0'");
+        write_script(&bin.join("agy"), "echo 'agy 1.5.22'");
+        let env = std::env::join_paths([bin.clone()]).unwrap();
         let t0 = Instant::now();
-        // Passive read caches the inventory without probing auth.
-        assert!(cached_refresh(&slot, false, t0, compute).is_some());
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(!slot.lock().unwrap().as_ref().unwrap().auth_probed);
-        // First explicit refresh inside the cooldown must still probe auth once.
-        assert!(cached_refresh(&slot, true, t0 + Duration::from_millis(50), compute).is_some());
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert!(slot.lock().unwrap().as_ref().unwrap().auth_probed);
-        // Subsequent explicit refreshes within the cooldown reuse the cache.
-        assert!(cached_refresh(&slot, true, t0 + Duration::from_millis(100), compute).is_some());
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        let started = Instant::now();
+        let initial = clients_at(Some(env.clone()), Some(home.clone()), false, t0);
+        assert!(started.elapsed() < Duration::from_millis(250));
+        let claude = initial.iter().find(|row| row["provider"] == json!("claude")).unwrap();
+        assert_eq!(claude["installed"], json!(true));
+        assert_eq!(claude["version"], Value::Null);
+        assert_eq!(claude["inventoryPending"], json!(true));
+
+        let second_started = Instant::now();
+        let again = clients_at(
+            Some(env.clone()),
+            Some(home.clone()),
+            false,
+            t0 + Duration::from_millis(10),
+        );
+        assert!(second_started.elapsed() < Duration::from_millis(150));
+        let claude_again = again.iter().find(|row| row["provider"] == json!("claude")).unwrap();
+        assert_eq!(claude_again["inventoryPending"], json!(true));
+
+        let settled = wait_idle(Some(env), Some(home), t0);
+        let version_of = |provider: &str| {
+            settled
+                .iter()
+                .find(|row| row["provider"] == json!(provider))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(version_of("claude")["version"], json!("2.1.3"));
+        assert_eq!(version_of("codex")["version"], json!("0.5.0"));
+        assert_eq!(version_of("agy")["version"], json!("1.5.22"));
+        assert_eq!(version_of("claude")["inventoryPending"], json!(false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cooldown_limits_explicit_refresh_and_auth_is_probed_once() {
+        let dir = temp_dir("async-cooldown");
+        let home = dir.join("home");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = home.join("claude.log");
+        write_script(
+            &bin.join("claude"),
+            &"echo \"$*\" >> \"LOGFILE\"\nif [ \"$1\" = \"auth\" ]; then echo '{\"loggedIn\":true}'; else echo '2.1.3 (Claude Code)'; fi"
+                .replace("LOGFILE", &log.to_string_lossy()),
+        );
+        let env = std::env::join_paths([bin]).unwrap();
+        let t0 = Instant::now();
+        clients_at(Some(env.clone()), Some(home.clone()), false, t0);
+        let settled = wait_idle(Some(env.clone()), Some(home.clone()), t0);
+        let claude = settled.iter().find(|row| row["provider"] == json!("claude")).unwrap();
+        assert_eq!(claude["version"], json!("2.1.3"));
+        assert_eq!(claude["auth"], json!("Unknown"));
+        let lines = || fs::read_to_string(&log).unwrap().lines().count();
+        assert_eq!(lines(), 1);
+
+        // First explicit refresh after a passive read checks auth once.
+        let refreshed = clients_at(
+            Some(env.clone()),
+            Some(home.clone()),
+            true,
+            t0 + Duration::from_millis(50),
+        );
+        assert_eq!(
+            refreshed.iter().find(|row| row["provider"] == json!("claude")).unwrap()["inventoryPending"],
+            json!(true)
+        );
+        let settled = wait_idle(Some(env.clone()), Some(home.clone()), t0 + Duration::from_millis(50));
+        let claude = settled.iter().find(|row| row["provider"] == json!("claude")).unwrap();
+        assert_eq!(claude["auth"], json!("Authenticated"));
+        assert_eq!(lines(), 3);
+
+        // Inside the cooldown an explicit refresh reuses the cache.
+        clients_at(
+            Some(env.clone()),
+            Some(home.clone()),
+            true,
+            t0 + Duration::from_millis(100),
+        );
+        assert_eq!(lines(), 3);
+
+        // After the cooldown it probes again.
+        clients_at(
+            Some(env.clone()),
+            Some(home.clone()),
+            true,
+            t0 + REFRESH_COOLDOWN + Duration::from_secs(1),
+        );
+        let _ = wait_idle(
+            Some(env),
+            Some(home),
+            t0 + REFRESH_COOLDOWN + Duration::from_secs(1),
+        );
+        assert_eq!(lines(), 5);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -844,6 +1057,7 @@ mod tests {
         assert_eq!(c["version"], json!("1.0"));
         assert_eq!(c["auth"], json!("Unknown"));
         assert_eq!(c["quotas"], json!([]));
+        assert_eq!(c["inventoryPending"], json!(false));
         let missing = client("codex", None, Some(false), None);
         assert_eq!(missing["installed"], json!(false));
         assert_eq!(missing["version"], Value::Null);

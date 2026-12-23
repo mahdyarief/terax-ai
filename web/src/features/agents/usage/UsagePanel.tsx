@@ -27,6 +27,7 @@ export type UsageSnapshot = {
     }[];
     quotaNote?: string | null;
     quotaPending?: boolean;
+    inventoryPending?: boolean;
   }[];
   rows: {
     at: number;
@@ -95,9 +96,12 @@ function formatWindow(minutes: number) {
   return `${minutes}m`;
 }
 
-function authLabel(auth: string) {
-  const value = auth.trim();
-  return !value || /unknown/i.test(value) ? "Auth: unknown" : `Auth: ${value}`;
+function authLabel(auth: string, hasQuota: boolean) {
+  if (hasQuota) return "Signed in";
+  const value = auth.trim().toLowerCase();
+  if (value === "authenticated") return "Signed in";
+  if (value === "notauthenticated") return "Not signed in";
+  return "";
 }
 
 function providerName(provider: string) {
@@ -218,14 +222,22 @@ export default function UsagePanel(props: UsagePanelProps) {
   }
 
   function hasPending() {
-    return snapshot()?.clients.some((client) => client.quotaPending) ?? false;
+    return (
+      snapshot()?.clients.some(
+        (client) => client.quotaPending || client.inventoryPending,
+      ) ?? false
+    );
+  }
+
+  function pendingIn(known: UsageSnapshot) {
+    return known.clients.some(
+      (client) => client.quotaPending || client.inventoryPending,
+    );
   }
 
   function schedulePoll(known?: UsageSnapshot) {
     clearPoll();
-    const pending = known
-      ? known.clients.some((client) => client.quotaPending)
-      : hasPending();
+    const pending = known ? pendingIn(known) : hasPending();
     if (!mounted || !pageVisible() || !pending) return;
     pollTimer = setTimeout(() => {
       pollTimer = undefined;
@@ -234,25 +246,38 @@ export default function UsagePanel(props: UsagePanelProps) {
   }
 
   async function quietLoad() {
-    if (!mounted || quiet || busy() || denied()) return;
+    if (!mounted || quiet || denied()) return;
+    if (busy()) {
+      schedulePoll();
+      return;
+    }
     const id = generation;
     quiet = true;
+    let nextSnapshot: UsageSnapshot | undefined;
+    let stop = false;
     try {
       const next = await props.request(props.spaceId, "read");
       if (id !== generation || !mounted) return;
+      nextSnapshot = next;
       setSnapshot(next);
       setError("");
-      schedulePoll(next);
     } catch (caught) {
       if (id !== generation || !mounted) return;
       if (isDenied(caught)) {
+        stop = true;
         setSnapshot(undefined);
         setDenied(true);
         setError("");
-        clearPoll();
       }
     } finally {
       quiet = false;
+      if (!mounted) {
+        clearPoll();
+      } else if (stop) {
+        clearPoll();
+      } else if (id === generation) {
+        schedulePoll(nextSnapshot);
+      }
     }
   }
 
@@ -451,6 +476,11 @@ export default function UsagePanel(props: UsagePanelProps) {
     at: number;
   }) => {
     if (quota.resetsAt == null) return "Reset time unavailable";
+    if (
+      !Number.isFinite(quota.resetsAt) ||
+      quota.resetsAt > 8_640_000_000_000_000
+    )
+      return "Reset time unavailable";
     if (quota.resetsAt <= Date.now()) return "Reset time passed";
     return `Resets ${formatDateTime(quota.resetsAt)}`;
   };
@@ -469,6 +499,7 @@ export default function UsagePanel(props: UsagePanelProps) {
           </span>
         </Show>
         <button
+          data-slot="button"
           type="button"
           class={button}
           disabled={!!busy() || denied()}
@@ -477,6 +508,7 @@ export default function UsagePanel(props: UsagePanelProps) {
           Refresh
         </button>
         <button
+          data-slot="button"
           type="button"
           class={button}
           aria-label="Close usage panel"
@@ -553,11 +585,21 @@ export default function UsagePanel(props: UsagePanelProps) {
                           fallback={<span class="shrink-0">Not installed</span>}
                         >
                           <span class="min-w-0 truncate">
-                            {client.version ?? "Version unavailable"}
+                            {client.version ??
+                              (client.inventoryPending
+                                ? "Reading version…"
+                                : "Version unavailable")}
                           </span>
-                          <span class="min-w-0 truncate">
-                            {authLabel(client.auth)}
-                          </span>
+                          <Show
+                            when={authLabel(
+                              client.auth,
+                              client.quotas.length > 0,
+                            )}
+                          >
+                            <span class="min-w-0 truncate">
+                              {authLabel(client.auth, client.quotas.length > 0)}
+                            </span>
+                          </Show>
                         </Show>
                       </div>
                       <Show when={client.installed}>
@@ -601,17 +643,26 @@ export default function UsagePanel(props: UsagePanelProps) {
                             as of {formatDateTime(quotaAsOf(client.quotas))}
                           </span>
                         </Show>
-                        <Show when={client.quotas.length === 0}>
-                          <Show
-                            when={client.quotaPending}
-                            fallback={
-                              <span class="text-koma-dim">
-                                {quotaSentence(client)}
-                              </span>
-                            }
-                          >
-                            <span class="text-koma-dim">Reading quota…</span>
-                          </Show>
+                        <Show when={client.quotaNote?.trim()}>
+                          <span class="text-koma-dim">{client.quotaNote}</span>
+                        </Show>
+                        <Show
+                          when={
+                            client.quotaPending && client.quotas.length === 0
+                          }
+                        >
+                          <span class="text-koma-dim">Reading quota…</span>
+                        </Show>
+                        <Show
+                          when={
+                            !client.quotaPending &&
+                            !client.quotaNote?.trim() &&
+                            client.quotas.length === 0
+                          }
+                        >
+                          <span class="text-koma-dim">
+                            {quotaSentence(client)}
+                          </span>
                         </Show>
                       </Show>
                     </div>
@@ -641,6 +692,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                 >
                   {([value, label]) => (
                     <button
+                      data-slot="button"
                       type="button"
                       class={`${button} ${range() === value ? "bg-koma-active" : ""}`}
                       aria-pressed={range() === value ? "true" : "false"}
@@ -793,6 +845,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                 >
                   <Show when={!confirmClear()}>
                     <button
+                      data-slot="button"
                       type="button"
                       class={button}
                       disabled={!!busy()}
@@ -803,6 +856,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                       {snap.enabled ? "Stop recording" : "Start recording"}
                     </button>
                     <button
+                      data-slot="button"
                       type="button"
                       class={button}
                       disabled={!!busy()}
@@ -825,6 +879,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                   </span>
                   <div class="flex flex-wrap gap-2">
                     <button
+                      data-slot="button"
                       type="button"
                       class={button}
                       disabled={!!busy()}
@@ -833,6 +888,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                       Confirm clear
                     </button>
                     <button
+                      data-slot="button"
                       type="button"
                       class={button}
                       onClick={() => setConfirmClear(false)}

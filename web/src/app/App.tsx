@@ -2462,17 +2462,19 @@ export function App(props: {
           if (!spaceId) return null;
           return (
             <Loading>
-              <UsagePanel
-                spaceId={spaceId}
-                remote={remote}
-                close={closePanel}
-                request={
-                  ((id, action) =>
-                    invoke<UsageSnapshot>("agent_usage_snapshot", {
-                      request: { spaceId: id, action },
-                    })) satisfies UsagePanelProps["request"]
-                }
-              />
+              <div class="agents-ui contents">
+                <UsagePanel
+                  spaceId={spaceId}
+                  remote={remote}
+                  close={closePanel}
+                  request={
+                    ((id, action) =>
+                      invoke<UsageSnapshot>("agent_usage_snapshot", {
+                        request: { spaceId: id, action },
+                      })) satisfies UsagePanelProps["request"]
+                  }
+                />
+              </div>
             </Loading>
           );
         }}

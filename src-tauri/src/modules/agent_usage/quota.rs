@@ -7,11 +7,14 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -25,13 +28,20 @@ const AGY_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const AGY_USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HTTP_BYTES: usize = 512 * 1024;
 const MAX_AGY_OUTPUT: usize = 512 * 1024;
+const MAX_CODEX_BYTES: usize = 1024 * 1024;
 const MAX_WINDOWS: usize = 8;
 const REUSE_MS: u64 = 5 * 60 * 1000;
 const REFRESH_GAP_MS: u64 = 60 * 1000;
 const RATE_HOLD_MS: u64 = 15 * 60 * 1000;
+const MIN_RETRY_HOLD_MS: u64 = 5 * 60 * 1000;
+const MAX_RETRY_HOLD_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_RESET_MS: f64 = 8_640_000_000_000_000.0;
+const MAX_LABEL_CHARS: usize = 40;
 
 pub(super) const CLAUDE_EXPIRED: &str =
     "Claude's login has expired. Open Claude once to renew it.";
+pub(super) const CLAUDE_FORBIDDEN: &str =
+    "Claude's login is not allowed to read its quota.";
 pub(super) const CLAUDE_SIGNED_OUT: &str =
     "Claude is not signed in with a Claude account, so there is no quota to show.";
 pub(super) const CLAUDE_RATE_LIMITED: &str =
@@ -39,14 +49,27 @@ pub(super) const CLAUDE_RATE_LIMITED: &str =
 pub(super) const CLAUDE_TIMEOUT_NOTE: &str = "Claude did not answer in time.";
 pub(super) const CLAUDE_GARBAGE: &str = "Claude's quota reply could not be read.";
 pub(super) const CLAUDE_NETWORK: &str = "Claude's quota could not be reached.";
+pub(super) const CODEX_SIGNED_OUT: &str =
+    "Codex is not signed in. Run codex login once.";
 pub(super) const CODEX_TIMEOUT_NOTE: &str = "Codex did not answer in time.";
 pub(super) const CODEX_FAILED: &str = "Codex did not report its quota.";
 pub(super) const AGY_UPDATE: &str = "Update agy to see its quota.";
+pub(super) const AGY_CANNOT_START: &str = "agy could not start.";
 pub(super) const AGY_TIMEOUT_NOTE: &str = "agy did not answer in time.";
 pub(super) const AGY_FAILED: &str = "agy did not report its quota.";
 
-const AGY_MIN_USAGE_VERSION: &str = "1.1.11";
 const AGY_MIN_SUBCOMMAND_VERSION: &str = "1.5.22";
+const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const PROXY_ENV_KEYS: [&str; 8] = [
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+];
 
 #[derive(Clone)]
 pub(super) struct Deps {
@@ -58,6 +81,9 @@ pub(super) struct Deps {
     pub codex_timeout: Duration,
     pub agy_version_timeout: Duration,
     pub agy_timeout: Duration,
+    pub keychain_program: Option<PathBuf>,
+    pub keychain_timeout: Duration,
+    pub proxy_env: Vec<(String, String)>,
 }
 
 impl Deps {
@@ -65,6 +91,16 @@ impl Deps {
         let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
+        let proxy_env = PROXY_ENV_KEYS
+            .iter()
+            .filter_map(|key| {
+                let value = std::env::var_os(key)?;
+                if value.is_empty() {
+                    return None;
+                }
+                Some((key.to_string(), value.to_string_lossy().into_owned()))
+            })
+            .collect();
         Self {
             home: home.map(Path::to_path_buf),
             path_env: std::env::var_os("PATH"),
@@ -74,6 +110,13 @@ impl Deps {
             codex_timeout: CODEX_TIMEOUT,
             agy_version_timeout: AGY_VERSION_TIMEOUT,
             agy_timeout: AGY_USAGE_TIMEOUT,
+            keychain_program: if cfg!(target_os = "macos") {
+                Some(PathBuf::from("/usr/bin/security"))
+            } else {
+                None
+            },
+            keychain_timeout: KEYCHAIN_TIMEOUT,
+            proxy_env,
         }
     }
 
@@ -144,6 +187,79 @@ pub(super) fn clear_test_deps() {
     *TEST_DEPS.lock().unwrap() = None;
 }
 
+#[cfg(test)]
+static PANIC_FETCH: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(test)]
+static PANIC_CODEX: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static FAIL_SPAWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn panic_fetch_once(provider: &str) {
+    *PANIC_FETCH.lock().unwrap() = Some(provider.to_string());
+}
+
+#[cfg(test)]
+pub(super) fn panic_codex_once() {
+    PANIC_CODEX.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn fail_spawn_once() {
+    FAIL_SPAWN.store(true, Ordering::SeqCst);
+}
+
+fn age_ms(now: u64, at: u64) -> Option<u64> {
+    if now >= at {
+        Some(now - at)
+    } else {
+        None
+    }
+}
+
+struct Flight {
+    key: String,
+    previous: Option<Stored>,
+    done: bool,
+}
+
+impl Flight {
+    fn new(key: String, previous: Option<Stored>) -> Self {
+        Self {
+            key,
+            previous,
+            done: false,
+        }
+    }
+
+    fn finish(mut self, mut reading: Stored, hold: Option<Hold>) {
+        if reading.note.is_some() && reading.quotas.is_empty() {
+            if let Some(previous) = self.previous.as_ref().filter(|p| !p.quotas.is_empty()) {
+                reading.quotas = previous.quotas.clone();
+            }
+        }
+        let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = guard.get_mut(&self.key) {
+            slot.reading = Some(reading);
+            slot.hold = hold;
+            slot.in_flight = false;
+        }
+        self.done = true;
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = guard.get_mut(&self.key) {
+            slot.in_flight = false;
+        }
+    }
+}
+
 /// Production entry point called from the usage snapshot path.
 pub(super) fn reading(provider: &str, force: bool, home: Option<&Path>, now: u64) -> Reading {
     #[cfg(test)]
@@ -189,7 +305,7 @@ pub(super) fn reading_with(deps: &Deps, provider: &str, force: bool, now: u64) -
         return view(slot, false);
     }
     if let Some(reading) = &slot.reading {
-        let fresh = now.saturating_sub(reading.at) < REUSE_MS;
+        let fresh = age_ms(now, reading.at).is_some_and(|age| age < REUSE_MS);
         if !force && fresh {
             return view(slot, false);
         }
@@ -197,28 +313,53 @@ pub(super) fn reading_with(deps: &Deps, provider: &str, force: bool, now: u64) -
     if force
         && slot
             .last_attempt
-            .is_some_and(|attempted| now.saturating_sub(attempted) < REFRESH_GAP_MS)
+            .is_some_and(|attempted| age_ms(now, attempted).is_some_and(|age| age < REFRESH_GAP_MS))
     {
         return view(slot, false);
     }
 
     slot.in_flight = true;
+    let previous_attempt = slot.last_attempt;
     slot.last_attempt = Some(now);
     let previous = slot.reading.clone();
+    let key_for_thread = key.clone();
+    let previous_for_thread = previous.clone();
     drop(guard);
 
     let deps_cloned = deps.clone();
-    let key_cloned = key;
     let provider_cloned = provider;
-    std::thread::spawn(move || {
-        let (reading, hold) = fetch(&provider_cloned, &deps_cloned, now);
+    #[cfg(test)]
+    let fail_spawn = FAIL_SPAWN.swap(false, Ordering::SeqCst);
+    #[cfg(not(test))]
+    let fail_spawn = false;
+    let spawned = if fail_spawn {
+        Err(std::io::Error::other("injected spawn failure"))
+    } else {
+        std::thread::Builder::new().spawn(move || {
+            let flight = Flight::new(key_for_thread, previous_for_thread);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fetch(&provider_cloned, &deps_cloned, now)
+            }));
+            if let Ok((reading, hold)) = outcome {
+                flight.finish(reading, hold);
+            }
+        })
+    };
+    if spawned.is_err() {
         let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = guard.get_mut(&key_cloned) {
-            slot.reading = Some(reading);
-            slot.hold = hold;
+        if let Some(slot) = guard.get_mut(&key) {
             slot.in_flight = false;
+            slot.last_attempt = previous_attempt;
         }
-    });
+        return Reading {
+            quotas: previous
+                .as_ref()
+                .map(|r| r.quotas.clone())
+                .unwrap_or_default(),
+            note: previous.and_then(|r| r.note),
+            pending: false,
+        };
+    }
 
     Reading {
         quotas: previous.as_ref().map(|r| r.quotas.clone()).unwrap_or_default(),
@@ -276,6 +417,22 @@ fn failure(note: &str, at: u64) -> Stored {
 }
 
 fn fetch(provider: &str, deps: &Deps, now: u64) -> (Stored, Option<Hold>) {
+    #[cfg(test)]
+    {
+        let injected = PANIC_FETCH
+            .lock()
+            .ok()
+            .and_then(|mut guard| match guard.as_deref() {
+                Some(name) if name == provider => {
+                    *guard = None;
+                    Some(())
+                }
+                _ => None,
+            });
+        if injected.is_some() {
+            panic!("injected quota fetch panic");
+        }
+    }
     match provider {
         "claude" => fetch_claude(deps, now),
         "codex" => (fetch_codex(deps, now), None),
@@ -308,44 +465,94 @@ fn claude_credentials_path(deps: &Deps) -> Option<PathBuf> {
     Some(claude_config_dir(deps)?.join(".credentials.json"))
 }
 
-#[cfg(target_os = "macos")]
-fn read_claude_keychain() -> Option<String> {
-    let output = Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
+fn keychain_service(config_dir: &Path) -> String {
+    let digest = sha256_hex(config_dir.to_string_lossy().as_bytes());
+    format!("Claude Code-credentials-{}", &digest[..8])
+}
+
+fn read_keychain_item(deps: &Deps, service: &str) -> Option<String> {
+    let program = deps.keychain_program.as_deref()?;
+    let (code, stdout, _) = inventory::run_command(
+        program,
+        &[],
+        &["find-generic-password", "-s", service, "-w"],
+        deps.keychain_timeout,
+        64 * 1024,
+        &[],
+    )
+    .ok()?;
+    if code != 0 {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim();
+    let trimmed = stdout.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-fn claude_raw_credentials(deps: &Deps) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    if let Some(text) = read_claude_keychain() {
-        return Some(text);
-    }
-    let path = claude_credentials_path(deps)?;
-    let Ok(bytes) = std::fs::read(&path) else {
-        return None;
+struct Candidate {
+    raw: String,
+    token: String,
+    expires_at: Option<u64>,
+}
+
+struct Credentials {
+    token: String,
+    expires_at: Option<u64>,
+    stamp: String,
+}
+
+fn push_candidate(out: &mut Vec<Candidate>, raw: Option<String>) {
+    let Some(raw) = raw else {
+        return;
     };
-    if bytes.len() > 1024 * 1024 {
-        return None;
+    if let Some((token, expires_at)) = parse_claude_credentials(&raw) {
+        out.push(Candidate {
+            raw,
+            token,
+            expires_at,
+        });
     }
-    String::from_utf8(bytes).ok()
+}
+
+fn claude_credential(deps: &Deps) -> Option<Credentials> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = claude_config_dir(deps) {
+        let scoped = keychain_service(&dir);
+        push_candidate(&mut candidates, read_keychain_item(deps, &scoped));
+        if deps.config_dir.is_none() && scoped != "Claude Code-credentials" {
+            push_candidate(
+                &mut candidates,
+                read_keychain_item(deps, "Claude Code-credentials"),
+            );
+        }
+    }
+    if let Some(path) = claude_credentials_path(deps) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() <= 1024 * 1024 {
+                if let Ok(raw) = String::from_utf8(bytes) {
+                    push_candidate(&mut candidates, Some(raw));
+                }
+            }
+        }
+    }
+    // The fresher login wins; on a tie the keychain item comes first.
+    let mut best: Option<&Candidate> = None;
+    for candidate in &candidates {
+        let found = candidate.expires_at.unwrap_or(0);
+        let kept = best.and_then(|b| b.expires_at).unwrap_or(0);
+        if best.is_none() || found > kept {
+            best = Some(candidate);
+        }
+    }
+    let best = best?;
+    Some(Credentials {
+        token: best.token.clone(),
+        expires_at: best.expires_at,
+        stamp: sha256_hex(best.raw.as_bytes()),
+    })
 }
 
 fn claude_cred_stamp(deps: &Deps) -> Option<String> {
-    claude_raw_credentials(deps).map(|raw| sha256_hex(raw.as_bytes()))
+    claude_credential(deps).map(|creds| creds.stamp)
 }
 
 fn parse_claude_credentials(raw: &str) -> Option<(String, Option<u64>)> {
@@ -372,6 +579,19 @@ enum Http {
     Network,
 }
 
+fn claude_request(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+) -> Result<reqwest::Request, reqwest::Error> {
+    client
+        .get(endpoint)
+        .bearer_auth(token)
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .build()
+}
+
 fn http_get_claude(deps: &Deps, token: &str) -> Http {
     let endpoint = deps.claude_endpoint.clone();
     let timeout = deps.claude_timeout;
@@ -386,14 +606,11 @@ fn http_get_claude(deps: &Deps, token: &str) -> Http {
             Ok(client) => client,
             Err(_) => return Http::Network,
         };
-        let response = match client
-            .get(&endpoint)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await
-        {
+        let request = match claude_request(&client, &endpoint, &token) {
+            Ok(request) => request,
+            Err(_) => return Http::Network,
+        };
+        let response = match client.execute(request).await {
             Ok(response) => response,
             Err(error) => {
                 return if error.is_timeout() {
@@ -437,32 +654,25 @@ fn http_get_claude(deps: &Deps, token: &str) -> Http {
 }
 
 fn fetch_claude(deps: &Deps, now: u64) -> (Stored, Option<Hold>) {
-    let Some(raw) = claude_raw_credentials(deps) else {
+    let Some(creds) = claude_credential(deps) else {
         return (failure(CLAUDE_SIGNED_OUT, now), None);
     };
-    let stamp = sha256_hex(raw.as_bytes());
-    let Some((token, expires_at)) = parse_claude_credentials(&raw) else {
-        return (failure(CLAUDE_SIGNED_OUT, now), None);
-    };
-    drop(raw);
-    if expires_at.is_some_and(|expires| expires <= now) {
-        return (
-            failure(CLAUDE_EXPIRED, now),
-            Some(Hold::Cred(stamp)),
-        );
+    if creds.expires_at.is_some_and(|expires| expires <= now) {
+        return (failure(CLAUDE_EXPIRED, now), Some(Hold::Cred(creds.stamp)));
     }
-    match http_get_claude(deps, &token) {
+    match http_get_claude(deps, &creds.token) {
         Http::Timeout => (failure(CLAUDE_TIMEOUT_NOTE, now), None),
         Http::Network => (failure(CLAUDE_NETWORK, now), None),
-        Http::Status(status, _retry_after) if status == 401 || status == 403 => (
+        Http::Status(401, _) => (
             failure(CLAUDE_EXPIRED, now),
-            Some(Hold::Cred(stamp)),
+            Some(Hold::Cred(creds.stamp)),
+        ),
+        Http::Status(403, _) => (
+            failure(CLAUDE_FORBIDDEN, now),
+            Some(Hold::Cred(creds.stamp)),
         ),
         Http::Status(429, retry_after) => {
-            let wait_ms = retry_after
-                .as_deref()
-                .and_then(parse_retry_after_ms)
-                .unwrap_or(RATE_HOLD_MS);
+            let wait_ms = retry_hold_ms(retry_after.as_deref());
             let mut result = failure(CLAUDE_RATE_LIMITED, now);
             result.at = now.saturating_sub(REUSE_MS);
             (result, Some(Hold::Until(now.saturating_add(wait_ms))))
@@ -481,6 +691,13 @@ fn fetch_claude(deps: &Deps, now: u64) -> (Stored, Option<Hold>) {
             (stored_windows(windows, now), None)
         }
     }
+}
+
+fn retry_hold_ms(retry_after: Option<&str>) -> u64 {
+    retry_after
+        .and_then(parse_retry_after_ms)
+        .unwrap_or(RATE_HOLD_MS)
+        .clamp(MIN_RETRY_HOLD_MS, MAX_RETRY_HOLD_MS)
 }
 
 fn parse_retry_after_ms(value: &str) -> Option<u64> {
@@ -512,10 +729,15 @@ fn parse_reset_number(number: f64) -> Option<u64> {
     if !number.is_finite() || number <= 0.0 {
         return None;
     }
-    if number > 10_000_000_000.0 {
-        Some(number as u64)
+    let ms = if number > 10_000_000_000.0 {
+        number
     } else {
-        Some((number * 1000.0) as u64)
+        number * 1000.0
+    };
+    if !ms.is_finite() || ms > MAX_RESET_MS {
+        None
+    } else {
+        Some(ms as u64)
     }
 }
 
@@ -602,13 +824,13 @@ fn map_claude_usage(value: &Value, at: u64) -> Option<Vec<Window>> {
 // ---------------------------------------------------------------------------
 // Codex
 
-fn codex_command(path: &Path, dirs: &[PathBuf]) -> Option<Command> {
+fn codex_command(path: &Path, dirs: &[PathBuf], deps: &Deps) -> Option<Command> {
     let path_env = std::env::join_paths(dirs).ok()?;
     let mut command = Command::new(path);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env_clear()
         .env("PATH", path_env)
         .arg("app-server")
@@ -630,6 +852,9 @@ fn codex_command(path: &Path, dirs: &[PathBuf]) -> Option<Command> {
             }
         }
     }
+    for (key, value) in &deps.proxy_env {
+        command.env(key, value);
+    }
     if let Some(parent) = path.parent() {
         command.current_dir(parent);
     }
@@ -645,9 +870,53 @@ fn kill_child(child: &mut Child, pid: u32) {
     let _ = child.wait();
 }
 
+struct ChildGuard {
+    child: Option<Child>,
+    pid: u32,
+}
+
+impl ChildGuard {
+    fn new(child: Child, pid: u32) -> Self {
+        Self {
+            child: Some(child),
+            pid,
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            kill_child(&mut child, self.pid);
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 fn codex_send(stdin: &mut impl Write, message: &Value) {
     let _ = writeln!(stdin, "{message}");
     let _ = stdin.flush();
+}
+
+fn codex_error_is_auth(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "not logged in",
+        "login",
+        "sign in",
+        "signin",
+        "unauthorized",
+        "authentication",
+        "api key",
+        "401",
+        "chatgpt session",
+        "could not be refreshed",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn fetch_codex(deps: &Deps, now: u64) -> Stored {
@@ -655,7 +924,7 @@ fn fetch_codex(deps: &Deps, now: u64) -> Stored {
     let Some(path) = inventory::find_tool("codex", &dirs, deps.home.as_deref()) else {
         return failure(CODEX_FAILED, now);
     };
-    let Some(mut command) = codex_command(&path, &dirs) else {
+    let Some(mut command) = codex_command(&path, &dirs, deps) else {
         return failure(CODEX_FAILED, now);
     };
     #[cfg(unix)]
@@ -663,17 +932,26 @@ fn fetch_codex(deps: &Deps, now: u64) -> Stored {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let Ok(mut child) = command.spawn() else {
+    let Ok(child) = command.spawn() else {
         return failure(CODEX_FAILED, now);
     };
     let pid = child.id();
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        kill_child(&mut child, pid);
+    let mut guard = ChildGuard::new(child, pid);
+    #[cfg(test)]
+    if PANIC_CODEX.swap(false, Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(100));
+        panic!("injected codex child panic");
+    }
+    let child = guard.child.as_mut().expect("codex child present");
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         return failure(CODEX_FAILED, now);
     };
-    let (sender, receiver) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
+    let (sender, receiver) = mpsc::sync_channel::<String>(64);
+    let capped = stdout.take(MAX_CODEX_BYTES as u64);
+    let reader = std::thread::Builder::new().spawn(move || {
+        let reader = BufReader::new(capped);
         for line in reader.lines() {
             match line {
                 Ok(line) => {
@@ -684,6 +962,15 @@ fn fetch_codex(deps: &Deps, now: u64) -> Stored {
                 Err(_) => break,
             }
         }
+    });
+    if reader.is_err() {
+        return failure(CODEX_FAILED, now);
+    }
+    let (stderr_sender, stderr_receiver) = mpsc::sync_channel::<String>(1);
+    let stderr_reader = std::thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.take(64 * 1024).read_to_end(&mut bytes);
+        let _ = stderr_sender.send(String::from_utf8_lossy(&bytes).into_owned());
     });
 
     let deadline = Instant::now() + deps.codex_timeout;
@@ -697,6 +984,7 @@ fn fetch_codex(deps: &Deps, now: u64) -> Stored {
 
     let mut initialized = false;
     let mut result: Option<Value> = None;
+    let mut error_message: Option<String> = None;
     let mut timed_out = false;
     loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -712,6 +1000,10 @@ fn fetch_codex(deps: &Deps, now: u64) -> Stored {
                     continue;
                 };
                 if message.get("error").is_some() {
+                    error_message = message
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     break;
                 }
                 if id == 1 {
@@ -742,12 +1034,26 @@ fn fetch_codex(deps: &Deps, now: u64) -> Stored {
         }
     }
     drop(stdin);
-    kill_child(&mut child, pid);
-
+    drop(receiver);
+    // A grandchild that leaves the process group can keep the reader thread until
+    // it exits; the reader still holds at most MAX_CODEX_BYTES.
+    guard.kill();
+    let stderr_text = stderr_receiver
+        .recv_timeout(Duration::from_millis(200))
+        .unwrap_or_default();
+    drop(stderr_reader);
     if timed_out {
         return failure(CODEX_TIMEOUT_NOTE, now);
     }
     let Some(result) = result else {
+        let combined = format!(
+            "{} {}",
+            error_message.as_deref().unwrap_or(""),
+            stderr_text
+        );
+        if codex_error_is_auth(&combined) {
+            return failure(CODEX_SIGNED_OUT, now);
+        }
         return failure(CODEX_FAILED, now);
     };
     let windows = map_codex_usage(&result, now);
@@ -779,13 +1085,21 @@ fn codex_usable(raw: Option<&Value>) -> Option<&Value> {
         .map(|_| raw)
 }
 
-fn map_codex_window(raw: &Value, window_minutes: u64, at: u64) -> Option<Window> {
+fn codex_window_minutes(raw: &Value, fallback: u64) -> u64 {
+    raw.get("windowDurationMins")
+        .and_then(Value::as_f64)
+        .filter(|minutes| minutes.is_finite() && *minutes > 0.0)
+        .map(|minutes| minutes.round().clamp(1.0, u64::MAX as f64) as u64)
+        .unwrap_or(fallback)
+}
+
+fn map_codex_window(raw: &Value, fallback_minutes: u64, at: u64) -> Option<Window> {
     let percent = raw.get("usedPercent").and_then(Value::as_f64)?;
     if !percent.is_finite() {
         return None;
     }
     Some(Window {
-        window_minutes,
+        window_minutes: codex_window_minutes(raw, fallback_minutes),
         used_percent: percent.clamp(0.0, 100.0),
         resets_at: raw.get("resetsAt").and_then(parse_resets_at),
         at,
@@ -862,21 +1176,21 @@ fn version_at_least(version: &str, minimum: &str) -> bool {
 }
 
 fn agy_usage_args(version: &str) -> Option<&'static [&'static str]> {
-    if !version_at_least(version, AGY_MIN_USAGE_VERSION) {
+    if !version_at_least(version, AGY_MIN_SUBCOMMAND_VERSION) {
         return None;
     }
-    if version_at_least(version, AGY_MIN_SUBCOMMAND_VERSION) {
-        Some(&["usage", "--output-format", "json"])
-    } else {
-        Some(&[
-            "-p",
-            "/usage",
-            "--output-format",
-            "json",
-            "--print-timeout",
-            "20s",
-        ])
+    Some(&["usage", "--output-format", "json"])
+}
+
+fn agy_env(deps: &Deps) -> Vec<(&str, &str)> {
+    let mut env: Vec<(&str, &str)> = vec![
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+        ("NO_UPDATE_NOTIFIER", "1"),
+    ];
+    for (key, value) in &deps.proxy_env {
+        env.push((key.as_str(), value.as_str()));
     }
+    env
 }
 
 fn fetch_agy(deps: &Deps, now: u64) -> Stored {
@@ -884,17 +1198,21 @@ fn fetch_agy(deps: &Deps, now: u64) -> Stored {
     let Some(path) = inventory::find_tool("agy", &dirs, deps.home.as_deref()) else {
         return failure(AGY_FAILED, now);
     };
-    let Some((0, stdout, stderr)) = inventory::run_command(
+    let (code, stdout, stderr) = match inventory::run_command(
         &path,
         &dirs,
         &["--version"],
         deps.agy_version_timeout,
         1024,
         &[],
-    ) else {
-        // Cannot prove the CLI answers without a model turn, so do not ask.
-        return failure(AGY_UPDATE, now);
+    ) {
+        Ok(result) => result,
+        Err(inventory::RunError::Spawn) => return failure(AGY_CANNOT_START, now),
+        Err(inventory::RunError::Timeout) => return failure(AGY_TIMEOUT_NOTE, now),
     };
+    if code != 0 {
+        return failure(AGY_UPDATE, now);
+    }
     let version_text = if stdout.trim().is_empty() {
         stderr
     } else {
@@ -906,14 +1224,20 @@ fn fetch_agy(deps: &Deps, now: u64) -> Stored {
     let Some(args) = agy_usage_args(&version) else {
         return failure(AGY_UPDATE, now);
     };
-    let env = [
-        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-        ("NO_UPDATE_NOTIFIER", "1"),
-    ];
-    let Some((_, stdout, _)) =
-        inventory::run_command(&path, &dirs, args, deps.agy_timeout, MAX_AGY_OUTPUT, &env)
-    else {
-        return failure(AGY_TIMEOUT_NOTE, now);
+    let env = agy_env(deps);
+    // No shutdown hook is available to this module when Terax exits; agy keeps
+    // the same outer limit as before (killed with its group at this deadline).
+    let (_, stdout, _) = match inventory::run_command(
+        &path,
+        &dirs,
+        args,
+        deps.agy_timeout,
+        MAX_AGY_OUTPUT,
+        &env,
+    ) {
+        Ok(result) => result,
+        Err(inventory::RunError::Spawn) => return failure(AGY_CANNOT_START, now),
+        Err(inventory::RunError::Timeout) => return failure(AGY_TIMEOUT_NOTE, now),
     };
     let Some(windows) = parse_agy_stdout(&stdout, now) else {
         return failure(AGY_FAILED, now);
@@ -938,6 +1262,57 @@ fn parse_agy_stdout(stdout: &str, at: u64) -> Option<Vec<Window>> {
         }
     }
     None
+}
+
+const AGY_KNOWN_BUCKETS: [(&str, &str); 4] = [
+    ("gemini-weekly", "Gemini weekly"),
+    ("gemini-5h", "Gemini 5-hour"),
+    ("3p-weekly", "Partner weekly"),
+    ("3p-5h", "Partner 5-hour"),
+];
+
+fn agy_known_label(id: &str, name: &str) -> Option<&'static str> {
+    let id = id.trim().to_ascii_lowercase();
+    let name: String = name
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch == ' ' || ch == '_' { '-' } else { ch })
+        .collect();
+    AGY_KNOWN_BUCKETS
+        .iter()
+        .find(|(key, _)| id == *key || name == *key)
+        .map(|(_, label)| *label)
+}
+
+fn is_direction_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069
+    )
+}
+
+fn clean_label(text: &str) -> String {
+    let mut out = String::new();
+    let mut spaced = false;
+    for ch in text.chars() {
+        if ch.is_control() || is_direction_char(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && !spaced {
+                out.push(' ');
+                spaced = true;
+            }
+            continue;
+        }
+        if out.chars().count() >= MAX_LABEL_CHARS {
+            break;
+        }
+        out.push(ch);
+        spaced = false;
+    }
+    out.trim_end().to_string()
 }
 
 fn map_agy_envelope(value: &Value, at: u64) -> Option<Vec<Window>> {
@@ -987,14 +1362,21 @@ fn map_agy_envelope(value: &Value, at: u64) -> Option<Vec<Window>> {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            let label = if enabled.len() > 1 && !bucket_name.is_empty() && !group_name.is_empty() {
-                format!("{group_name} · {bucket_name}")
-            } else if !group_name.is_empty() {
-                group_name.to_string()
+            let bucket_id = bucket.get("id").and_then(Value::as_str).unwrap_or("");
+            let label = if let Some(known) = agy_known_label(bucket_id, bucket_name) {
+                Some(known.to_string())
             } else {
-                bucket_name.to_string()
+                let raw_label =
+                    if enabled.len() > 1 && !bucket_name.is_empty() && !group_name.is_empty() {
+                        format!("{group_name} · {bucket_name}")
+                    } else if !group_name.is_empty() {
+                        group_name.to_string()
+                    } else {
+                        bucket_name.to_string()
+                    };
+                let cleaned = clean_label(&raw_label);
+                (!cleaned.is_empty()).then_some(cleaned)
             };
-            let label = (!label.is_empty()).then_some(label);
             windows.push(Window {
                 window_minutes: window,
                 used_percent: percent,
@@ -1016,7 +1398,7 @@ mod tests {
     use std::fs;
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::thread;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1065,6 +1447,9 @@ mod tests {
             codex_timeout: Duration::from_millis(500),
             agy_version_timeout: Duration::from_millis(400),
             agy_timeout: Duration::from_millis(500),
+            keychain_program: None,
+            keychain_timeout: Duration::from_millis(300),
+            proxy_env: Vec::new(),
         }
     }
 
@@ -1300,13 +1685,15 @@ mod tests {
         let limited = wait_done(&deps, "claude", now);
         assert_eq!(limited.note.as_deref(), Some(CLAUDE_RATE_LIMITED));
         assert_eq!(server.count(), 1);
-        let during = reading_with(&deps, "claude", false, now + 1_000);
-        assert_eq!(during.note.as_deref(), Some(CLAUDE_RATE_LIMITED));
-        assert!(!during.pending);
+        let after = reading_with(&deps, "claude", false, now + 1_000);
+        assert!(!after.pending);
         assert_eq!(server.count(), 1);
-        let after = reading_with(&deps, "claude", false, now + 2_000);
-        assert!(after.pending);
-        let recovered = wait_done(&deps, "claude", now + 2_001);
+        let before_end = reading_with(&deps, "claude", false, now + MIN_RETRY_HOLD_MS - 1);
+        assert!(!before_end.pending);
+        assert_eq!(server.count(), 1);
+        let at_end = reading_with(&deps, "claude", false, now + MIN_RETRY_HOLD_MS);
+        assert!(at_end.pending);
+        let recovered = wait_done(&deps, "claude", now + MIN_RETRY_HOLD_MS + 1);
         assert_eq!(recovered.quotas[0]["usedPercent"], json!(7.0));
 
         // Timeout maps to a fixed sentence and never raw detail.
@@ -1370,9 +1757,19 @@ mod tests {
         ]);
         let deps = config(&home, &server.url);
         let now = 1_700_000_000_000u64;
-        let first = reading_with(&deps, "claude", false, now);
-        let second = reading_with(&deps, "claude", false, now);
-        assert!(first.pending && second.pending);
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let deps = deps.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                reading_with(&deps, "claude", false, now)
+            }));
+        }
+        for handle in handles {
+            assert!(handle.join().unwrap().pending);
+        }
         let done = wait_done(&deps, "claude", now);
         assert_eq!(done.quotas[0]["usedPercent"], json!(11.0));
         assert_eq!(server.count(), 1);
@@ -1396,16 +1793,19 @@ mod tests {
         let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
         let pid_file = home.join("codex.pid");
+        let child_file = home.join("codex.child");
         write_script(
             &bin.join("codex"),
             &"echo \"$$\" > \"PIDFILE\"\n\
+              (/bin/sleep 30) & echo \"$!\" > \"CHILDFILE\"\n\
               while IFS= read -r line; do\n\
                 case \"$line\" in\n\
                   *initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}' ;;\n\
                   *rateLimits/read*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":25,\"windowDurationMins\":300,\"resetsAt\":1800000000},\"secondary\":{\"usedPercent\":60,\"windowDurationMins\":10080}}}}' ;;\n\
                 esac\n\
               done"
-                .replace("PIDFILE", &pid_file.to_string_lossy()),
+                .replace("PIDFILE", &pid_file.to_string_lossy())
+                .replace("CHILDFILE", &child_file.to_string_lossy()),
         );
         let path_env = std::env::join_paths([bin.clone()]).unwrap();
         let mut cfg = config(&home, "http://127.0.0.1:1/unused");
@@ -1417,9 +1817,10 @@ mod tests {
         assert_eq!(reading.quotas[0]["usedPercent"], json!(25.0));
         assert_eq!(reading.quotas[1]["windowMinutes"], json!(10080));
         assert_eq!(reading.quotas[1]["resetsAt"], json!(Value::Null));
-        let pid: i32 = fs::read_to_string(home.join("codex.pid")).unwrap().trim().parse().unwrap();
-        let gone = wait_pid_gone(pid);
-        assert!(gone, "codex child {pid} is still running");
+        let pid: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let child: i32 = fs::read_to_string(&child_file).unwrap().trim().parse().unwrap();
+        assert!(wait_pid_gone(pid), "codex child {pid} is still running");
+        assert!(wait_pid_gone(child), "codex group child {child} is still running");
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -1429,10 +1830,14 @@ mod tests {
         let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
         let pid_file = home.join("codex.pid");
+        let child_file = home.join("codex.child");
         write_script(
             &bin.join("codex"),
-            &"echo \"$$\" > \"PIDFILE\"\nexec /bin/sleep 30"
-                .replace("PIDFILE", &pid_file.to_string_lossy()),
+            &"echo \"$$\" > \"PIDFILE\"\n\
+              (/bin/sleep 30) & echo \"$!\" > \"CHILDFILE\"\n\
+              exec /bin/sleep 30"
+                .replace("PIDFILE", &pid_file.to_string_lossy())
+                .replace("CHILDFILE", &child_file.to_string_lossy()),
         );
         let path_env = std::env::join_paths([bin.clone()]).unwrap();
         let mut cfg = config(&home, "http://127.0.0.1:1/unused");
@@ -1442,8 +1847,10 @@ mod tests {
         let reading = wait_done(&cfg, "codex", 1_700_000_000_000);
         assert_eq!(reading.note.as_deref(), Some(CODEX_TIMEOUT_NOTE));
         assert!(started.elapsed() < Duration::from_secs(5));
-        let pid: i32 = fs::read_to_string(home.join("codex.pid")).unwrap().trim().parse().unwrap();
+        let pid: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let child: i32 = fs::read_to_string(&child_file).unwrap().trim().parse().unwrap();
         assert!(wait_pid_gone(pid), "timed out codex child {pid} is still running");
+        assert!(wait_pid_gone(child), "timed out codex group child {child} is still running");
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -1481,9 +1888,17 @@ mod tests {
         });
         let windows = map_codex_usage(&value, at);
         assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].window_minutes, 300);
+        assert_eq!(windows[0].window_minutes, 299);
         assert_eq!(windows[0].used_percent, 100.0);
         assert_eq!(windows[0].resets_at, Some(1_700_000_000_000));
+
+        let long_window = json!({
+            "rateLimits": {
+                "primary": { "usedPercent": 10, "windowDurationMins": 43200 }
+            }
+        });
+        let windows = map_codex_usage(&long_window, at);
+        assert_eq!(windows[0].window_minutes, 43200);
 
         // Missing duration keeps legacy primary/secondary mapping.
         let legacy = json!({
@@ -1503,23 +1918,25 @@ mod tests {
 
     #[test]
     fn agy_old_version_is_not_called() {
-        let home = temp_home("agy-old");
-        let bin = home.join(".local").join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let log = home.join("agy.log");
-        write_script(
-            &bin.join("agy"),
-            &"echo \"$*\" >> \"LOGFILE\"\nif [ \"$1\" = \"--version\" ]; then echo 'agy 1.1.10'; exit 0; fi\necho 'usage called'"
-                .replace("LOGFILE", &log.to_string_lossy()),
-        );
-        let path_env = std::env::join_paths([bin.clone()]).unwrap();
-        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
-        cfg.path_env = Some(path_env);
-        let reading = wait_done(&cfg, "agy", 1_700_000_000_000);
-        assert_eq!(reading.note.as_deref(), Some(AGY_UPDATE));
-        let log = fs::read_to_string(home.join("agy.log")).unwrap();
-        assert_eq!(log.trim(), "--version");
-        let _ = fs::remove_dir_all(&home);
+        for version in ["1.1.10", "1.2.0", "1.5.21"] {
+            let home = temp_home(&format!("agy-old-{version}"));
+            let bin = home.join(".local").join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let log = home.join("agy.log");
+            write_script(
+                &bin.join("agy"),
+                &format!("echo \"$*\" >> \"LOGFILE\"\nif [ \"$1\" = \"--version\" ]; then echo 'agy {version}'; exit 0; fi\necho 'usage called'")
+                    .replace("LOGFILE", &log.to_string_lossy()),
+            );
+            let path_env = std::env::join_paths([bin.clone()]).unwrap();
+            let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+            cfg.path_env = Some(path_env);
+            let reading = wait_done(&cfg, "agy", 1_700_000_000_000);
+            assert_eq!(reading.note.as_deref(), Some(AGY_UPDATE), "version {version}");
+            let log = fs::read_to_string(home.join("agy.log")).unwrap();
+            assert_eq!(log.trim(), "--version", "version {version}");
+            let _ = fs::remove_dir_all(&home);
+        }
     }
 
     #[test]
@@ -1541,52 +1958,604 @@ mod tests {
             }
         })
         .to_string();
-        for (version, expected_args) in [
-            ("1.5.22", "usage --output-format json"),
-            ("1.2.0", "-p /usage --output-format json --print-timeout 20s"),
-        ] {
-            let home = temp_home(&format!("agy-{version}"));
-            let bin = home.join(".local").join("bin");
-            fs::create_dir_all(&bin).unwrap();
-            let log = home.join("agy.log");
+        let home = temp_home("agy-1.5.22");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = home.join("agy.log");
+        write_script(
+            &bin.join("agy"),
+            &format!(
+                "echo \"$*\" >> \"LOGFILE\"\nif [ \"$1\" = \"--version\" ]; then echo 'agy 1.5.22'; exit 0; fi\necho '{envelope}'"
+            )
+            .replace("LOGFILE", &log.to_string_lossy()),
+        );
+        let path_env = std::env::join_paths([bin.clone()]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        let reading = wait_done(&cfg, "agy", 1_700_000_000_000);
+        assert_eq!(reading.quotas.len(), 2, "{:?}", reading.note);
+        assert_eq!(reading.quotas[0]["windowMinutes"], json!(10080));
+        assert_eq!(reading.quotas[0]["usedPercent"], json!(25.0));
+        assert_eq!(reading.quotas[0]["resetsAt"], json!(1_800_000_000_000u64));
+        assert_eq!(reading.quotas[0]["label"], json!("Gemini weekly"));
+        assert_eq!(reading.quotas[1]["windowMinutes"], json!(300));
+        assert_eq!(reading.quotas[1]["usedPercent"], json!(60.0));
+        assert_eq!(reading.quotas[1]["resetsAt"], json!(Value::Null));
+        assert_eq!(reading.quotas[1]["label"], json!("Gemini 5-hour"));
+        let log = fs::read_to_string(home.join("agy.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines[0], "--version");
+        assert_eq!(lines[1], "usage --output-format json");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn agy_version_rule_and_missing_envelope() {
+        assert!(version_at_least("1.5.22", "1.5.22"));
+        assert!(!version_at_least("1.5.21", "1.5.22"));
+        assert!(version_at_least("2.0", "1.5.22"));
+        assert!(agy_usage_args("1.1.10").is_none());
+        assert!(agy_usage_args("1.2.0").is_none());
+        assert!(agy_usage_args("1.5.21").is_none());
+        assert_eq!(
+            agy_usage_args("1.5.22"),
+            Some(&["usage", "--output-format", "json"][..])
+        );
+        assert!(parse_agy_stdout("{\"status\":\"ERROR\",\"error\":\"boom\"}", 1).is_none());
+        assert!(parse_agy_stdout("noise\n{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}", 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn agy_labels_are_fixed_or_cleaned_and_bounded() {
+        let huge = "x".repeat(100_000);
+        let value = json!({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Group",
+                            "buckets": [
+                                { "id": "3p-5h", "name": "whatever", "window": "5h", "remaining_fraction": 0.9 }
+                            ]
+                        },
+                        {
+                            "name": format!("bad\u{202e}dir\u{2066}\u{0007}{huge}"),
+                            "buckets": [
+                                { "id": "custom", "name": "evil\u{200f}name", "window": "weekly", "remaining_fraction": 0.5 },
+                                { "id": "custom2", "name": huge, "window": "5h", "remaining_fraction": 0.5 }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let windows = map_agy_envelope(&value, 1).unwrap();
+        assert_eq!(windows[0].label.as_deref(), Some("Partner 5-hour"));
+        for window in &windows[1..] {
+            let label = window.label.as_deref().unwrap_or("");
+            assert!(!label.is_empty());
+            assert!(label.chars().count() <= MAX_LABEL_CHARS, "{label:?}");
+            assert!(!label.chars().any(|ch| ch.is_control() || is_direction_char(ch)));
+        }
+        assert!(!windows[1].label.as_deref().unwrap().contains('\u{202e}'));
+        let too_long = "x".repeat(MAX_LABEL_CHARS + 1);
+        assert!(!windows[2].label.as_deref().unwrap().contains(&too_long));
+    }
+
+    #[test]
+    fn absurd_reset_times_are_dropped() {
+        assert_eq!(parse_reset_number(1e16), None);
+        assert_eq!(parse_resets_at(&json!(1e16)), None);
+        assert_eq!(parse_resets_at(&json!("10000000000000000")), None);
+        assert_eq!(parse_resets_at(&json!(1_800_000_000u64)), Some(1_800_000_000_000));
+        assert_eq!(parse_reset_number(1_800_000_000_000.0), Some(1_800_000_000_000));
+    }
+
+    #[test]
+    fn agy_that_cannot_start_says_so() {
+        let home = temp_home("agy-cannot-start");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let path = bin.join("agy");
+        write_file(&path, "#!/no/such/interpreter\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path_env = std::env::join_paths([bin.clone()]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        let reading = wait_done(&cfg, "agy", 1_700_000_000_000);
+        assert_eq!(reading.note.as_deref(), Some(AGY_CANNOT_START));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn retry_after_is_clamped_to_five_minutes_and_24_hours() {
+        let now = 1_700_000_000_000u64;
+        let home = temp_home("claude-retry-clamp");
+        write_file(
+            &home.join(".claude").join(".credentials.json"),
+            &credential("t", 9_000_000_000_000),
+        );
+        let ok = json!({ "five_hour": { "utilization": 8 } }).to_string();
+        let server = Server::start(vec![
+            (429, vec![("Retry-After".into(), "1".into())], "{}".into(), 0),
+            (
+                429,
+                vec![("Retry-After".into(), "1e300".into())],
+                "{}".into(),
+                0,
+            ),
+            (200, vec![], ok, 0),
+        ]);
+        let deps = config(&home, &server.url);
+        let first = wait_done(&deps, "claude", now);
+        assert_eq!(first.note.as_deref(), Some(CLAUDE_RATE_LIMITED));
+        assert_eq!(server.count(), 1);
+        assert!(!reading_with(&deps, "claude", false, now + MIN_RETRY_HOLD_MS - 1).pending);
+        assert_eq!(server.count(), 1);
+        assert!(reading_with(&deps, "claude", false, now + MIN_RETRY_HOLD_MS).pending);
+        let second = wait_done(&deps, "claude", now + MIN_RETRY_HOLD_MS);
+        assert_eq!(second.note.as_deref(), Some(CLAUDE_RATE_LIMITED));
+        assert_eq!(server.count(), 2);
+        let second_end = now + MIN_RETRY_HOLD_MS + MAX_RETRY_HOLD_MS;
+        let held = reading_with(&deps, "claude", false, second_end - 1);
+        assert!(!held.pending);
+        assert_eq!(server.count(), 2);
+        assert!(reading_with(&deps, "claude", false, second_end).pending);
+        let recovered = wait_done(&deps, "claude", second_end);
+        assert_eq!(recovered.quotas[0]["usedPercent"], json!(8.0));
+        assert_eq!(server.count(), 3);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn forbidden_403_has_its_own_sentence_and_hold() {
+        let home = temp_home("claude-403");
+        write_file(
+            &home.join(".claude").join(".credentials.json"),
+            &credential("tok403", 9_000_000_000_000),
+        );
+        let server = Server::start(vec![
+            (403, vec![], "{}".into(), 0),
+            (
+                200,
+                vec![],
+                json!({ "five_hour": { "utilization": 3 } }).to_string(),
+                0,
+            ),
+        ]);
+        let deps = config(&home, &server.url);
+        let now = 1_700_000_000_000u64;
+        let refused = wait_done(&deps, "claude", now);
+        assert_eq!(refused.note.as_deref(), Some(CLAUDE_FORBIDDEN));
+        assert_ne!(refused.note.as_deref(), Some(CLAUDE_EXPIRED));
+        assert_eq!(server.count(), 1);
+        assert!(!reading_with(&deps, "claude", true, now + 600_000).pending);
+        assert_eq!(server.count(), 1);
+        write_file(
+            &home.join(".claude").join(".credentials.json"),
+            &credential("tok403b", 9_000_000_000_000),
+        );
+        assert!(reading_with(&deps, "claude", false, now + 700_000).pending);
+        let done = wait_done(&deps, "claude", now + 700_000);
+        assert_eq!(done.quotas[0]["usedPercent"], json!(3.0));
+        assert_eq!(server.count(), 2);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn token_header_is_marked_sensitive() {
+        tauri::async_runtime::block_on(async {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let client = reqwest::Client::builder().build().unwrap();
+            let request =
+                claude_request(&client, "https://example.invalid/api/oauth/usage", "tok-sensitive")
+                    .unwrap();
+            let header = request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .unwrap();
+            assert!(header.is_sensitive());
+            assert_eq!(header.to_str().unwrap(), "Bearer tok-sensitive");
+        });
+    }
+
+    #[test]
+    fn failure_keeps_previous_windows_with_their_own_time_and_shows_reason() {
+        let home = temp_home("claude-keep-windows");
+        write_file(
+            &home.join(".claude").join(".credentials.json"),
+            &credential("tkeep", 9_000_000_000_000),
+        );
+        let server = Server::start(vec![
+            (
+                200,
+                vec![],
+                json!({ "five_hour": { "utilization": 42 } }).to_string(),
+                0,
+            ),
+            (500, vec![], "{}".into(), 0),
+        ]);
+        let deps = config(&home, &server.url);
+        let now = 1_700_000_000_000u64;
+        let good = wait_done(&deps, "claude", now);
+        assert_eq!(good.quotas[0]["usedPercent"], json!(42.0));
+        assert_eq!(good.quotas[0]["at"], json!(now));
+
+        assert!(reading_with(&deps, "claude", true, now + 61_000).pending);
+        let failed = wait_done(&deps, "claude", now + 61_000);
+        assert_eq!(failed.quotas.len(), 1);
+        assert_eq!(failed.quotas[0]["usedPercent"], json!(42.0));
+        assert_eq!(failed.quotas[0]["at"], json!(now));
+        assert_eq!(failed.note.as_deref(), Some(CLAUDE_GARBAGE));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn panic_and_spawn_failure_release_in_flight() {
+        let now = 1_700_000_000_000u64;
+        let body = json!({ "five_hour": { "utilization": 9 } }).to_string();
+        let home = temp_home("claude-panic");
+        write_file(
+            &home.join(".claude").join(".credentials.json"),
+            &credential("tpanic", 9_000_000_000_000),
+        );
+        let server = Server::start(vec![(200, vec![], body.clone(), 0)]);
+        let deps = config(&home, &server.url);
+        panic_fetch_once("claude");
+        assert!(reading_with(&deps, "claude", false, now).pending);
+        let recovered = wait_done(&deps, "claude", now);
+        assert_eq!(recovered.quotas[0]["usedPercent"], json!(9.0));
+        assert_eq!(server.count(), 1);
+
+        let home2 = temp_home("claude-spawn-fail");
+        write_file(
+            &home2.join(".claude").join(".credentials.json"),
+            &credential("tspawn", 9_000_000_000_000),
+        );
+        let server2 = Server::start(vec![(200, vec![], body, 0)]);
+        let deps2 = config(&home2, &server2.url);
+        fail_spawn_once();
+        let failed = reading_with(&deps2, "claude", false, now);
+        assert!(!failed.pending);
+        assert_eq!(server2.count(), 0);
+        assert!(reading_with(&deps2, "claude", false, now).pending);
+        let recovered = wait_done(&deps2, "claude", now);
+        assert_eq!(recovered.quotas[0]["usedPercent"], json!(9.0));
+        assert_eq!(server2.count(), 1);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&home2);
+    }
+
+    #[test]
+    fn clock_set_back_treats_future_reading_and_attempt_as_old() {
+        let home = temp_home("claude-clock");
+        write_file(
+            &home.join(".claude").join(".credentials.json"),
+            &credential("tclock", 9_000_000_000_000),
+        );
+        let server = Server::start(vec![
+            (
+                200,
+                vec![],
+                json!({ "five_hour": { "utilization": 1 } }).to_string(),
+                0,
+            ),
+            (
+                200,
+                vec![],
+                json!({ "five_hour": { "utilization": 2 } }).to_string(),
+                0,
+            ),
+        ]);
+        let deps = config(&home, &server.url);
+        let now = 1_700_000_000_000u64;
+        let _ = wait_done(&deps, "claude", now);
+        assert_eq!(server.count(), 1);
+        let earlier = now - 86_400_000;
+        let after_back = reading_with(&deps, "claude", true, earlier);
+        assert!(after_back.pending);
+        let _ = wait_done(&deps, "claude", earlier);
+        assert_eq!(server.count(), 2);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn codex_signed_out_sentence_and_panic_kills_child() {
+        let home = temp_home("codex-signed-out");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        write_script(&bin.join("codex"), "echo 'Not logged in' >&2; exit 1");
+        let path_env = std::env::join_paths([bin.clone()]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        let reading = wait_done(&cfg, "codex", 1_700_000_000_000);
+        assert_eq!(reading.note.as_deref(), Some(CODEX_SIGNED_OUT));
+        let _ = fs::remove_dir_all(&home);
+
+        let home = temp_home("codex-panic");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let pid_file = home.join("codex.pids");
+        write_script(
+            &bin.join("codex"),
+            &"echo \"$$\" >> \"PIDFILE\"\nexec /bin/sleep 30"
+                .replace("PIDFILE", &pid_file.to_string_lossy()),
+        );
+        let path_env = std::env::join_paths([bin]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        cfg.codex_timeout = Duration::from_millis(250);
+        panic_codex_once();
+        let reading = wait_done(&cfg, "codex", 1_700_000_000_000);
+        assert_eq!(reading.note.as_deref(), Some(CODEX_TIMEOUT_NOTE));
+        let pids = fs::read_to_string(&pid_file).unwrap();
+        for line in pids.lines() {
+            let pid: i32 = line.trim().parse().unwrap();
+            assert!(wait_pid_gone(pid), "codex child {pid} survived a panic");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn proxy_env_reaches_codex_and_agy() {
+        let home = temp_home("proxy-codex");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let env_file = home.join("env.txt");
+        write_script(
+            &bin.join("codex"),
+            &"echo \"$HTTPS_PROXY|$https_proxy|$NO_PROXY\" > \"ENVFILE\"\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}' ;;\n\
+                  *rateLimits/read*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":5,\"windowDurationMins\":300}}}}' ;;\n\
+                esac\n\
+              done"
+                .replace("ENVFILE", &env_file.to_string_lossy()),
+        );
+        let path_env = std::env::join_paths([bin.clone()]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        cfg.proxy_env = vec![
+            ("HTTPS_PROXY".into(), "http://proxy:1".into()),
+            ("https_proxy".into(), "http://low:1".into()),
+            ("NO_PROXY".into(), "localhost".into()),
+        ];
+        let reading = wait_done(&cfg, "codex", 1_700_000_000_000);
+        assert_eq!(reading.quotas[0]["usedPercent"], json!(5.0));
+        assert_eq!(
+            fs::read_to_string(&env_file).unwrap().trim(),
+            "http://proxy:1|http://low:1|localhost"
+        );
+        let _ = fs::remove_dir_all(&home);
+
+        let home = temp_home("proxy-agy");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let env_file = home.join("agy-env.txt");
+        write_script(
+            &bin.join("agy"),
+            &"if [ \"$1\" = \"--version\" ]; then echo 'agy 1.5.22'; exit 0; fi\n\
+              echo \"$HTTPS_PROXY|$http_proxy\" > \"ENVFILE\"\n\
+              echo '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}'"
+                .replace("ENVFILE", &env_file.to_string_lossy()),
+        );
+        let path_env = std::env::join_paths([bin]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        cfg.proxy_env = vec![
+            ("HTTPS_PROXY".into(), "http://proxy:2".into()),
+            ("http_proxy".into(), "http://low:2".into()),
+        ];
+        let _ = wait_done(&cfg, "agy", 1_700_000_000_000);
+        assert_eq!(
+            fs::read_to_string(&env_file).unwrap().trim(),
+            "http://proxy:2|http://low:2"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn codex_output_is_capped() {
+        let home = temp_home("codex-output-cap");
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let pid_file = home.join("codex.pid");
+        write_script(
+            &bin.join("codex"),
+            &"echo \"$$\" > \"PIDFILE\"\n\
+              (head -c 1100000 /dev/zero | tr '\\0' ' '; echo)\n\
+              while IFS= read -r line; do\n\
+                case \"$line\" in\n\
+                  *initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}' ;;\n\
+                  *rateLimits/read*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":5,\"windowDurationMins\":300}}}}' ;;\n\
+                esac\n\
+              done"
+                .replace("PIDFILE", &pid_file.to_string_lossy()),
+        );
+        let path_env = std::env::join_paths([bin]).unwrap();
+        let mut cfg = config(&home, "http://127.0.0.1:1/unused");
+        cfg.path_env = Some(path_env);
+        cfg.codex_timeout = Duration::from_millis(400);
+        let started = Instant::now();
+        let reading = wait_done(&cfg, "codex", 1_700_000_000_000);
+        assert!(reading.quotas.is_empty());
+        assert!(reading.note.is_some());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let pid: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(wait_pid_gone(pid), "codex child {pid} survived output cap");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn keychain_is_scoped_and_fresher_login_wins() {
+        let now = 1_000_000u64;
+        let ok = json!({ "five_hour": { "utilization": 6 } }).to_string();
+        // File login is fresher than the scoped keychain item.
+        {
+            let home = temp_home("keychain-file-fresher");
+            let custom = home.join("claude-profile");
+            fs::create_dir_all(&custom).unwrap();
+            let log = home.join("security.log");
+            let service = keychain_service(&custom);
+            let script = home.join("security");
             write_script(
-                &bin.join("agy"),
+                &script,
                 &format!(
-                    "echo \"$*\" >> \"LOGFILE\"\nif [ \"$1\" = \"--version\" ]; then echo 'agy {version}'; exit 0; fi\necho '{envelope}'"
-                )
-                .replace("LOGFILE", &log.to_string_lossy()),
+                    "echo \"$3\" >> \"{}\"\nif [ \"$3\" = \"{}\" ]; then echo '{}'; exit 0; fi\nexit 1",
+                    log.display(),
+                    service,
+                    credential("token-key", 2_000_000)
+                ),
             );
-            let path_env = std::env::join_paths([bin.clone()]).unwrap();
-            let mut cfg = config(&home, "http://127.0.0.1:1/unused");
-            cfg.path_env = Some(path_env);
-            let reading = wait_done(&cfg, "agy", 1_700_000_000_000);
-            assert_eq!(reading.quotas.len(), 2, "version {version}: {:?}", reading.note);
-            assert_eq!(reading.quotas[0]["windowMinutes"], json!(10080));
-            assert_eq!(reading.quotas[0]["usedPercent"], json!(25.0));
-            assert_eq!(reading.quotas[0]["resetsAt"], json!(1_800_000_000_000u64));
-            assert_eq!(reading.quotas[0]["label"], json!("Gemini · Weekly"));
-            assert_eq!(reading.quotas[1]["windowMinutes"], json!(300));
-            assert_eq!(reading.quotas[1]["usedPercent"], json!(60.0));
-            assert_eq!(reading.quotas[1]["resetsAt"], json!(Value::Null));
-            let log = fs::read_to_string(home.join("agy.log")).unwrap();
-            let lines: Vec<&str> = log.lines().collect();
-            assert_eq!(lines[0], "--version");
-            assert_eq!(lines[1], expected_args);
+            write_file(
+                &custom.join(".credentials.json"),
+                &credential("token-file", 9_000_000),
+            );
+            let server = Server::start(vec![(200, vec![], ok.clone(), 0)]);
+            let mut cfg = config(&home, &server.url);
+            cfg.home = Some(home.clone());
+            cfg.config_dir = Some(custom);
+            cfg.keychain_program = Some(script);
+            cfg.keychain_timeout = Duration::from_millis(500);
+            let reading = wait_done(&cfg, "claude", now);
+            assert_eq!(reading.quotas[0]["usedPercent"], json!(6.0));
+            assert!(server.requests()[0].contains("bearer token-file"));
+            assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+            let _ = fs::remove_dir_all(&home);
+        }
+        // Scoped keychain item is fresher than the file.
+        {
+            let home = temp_home("keychain-key-fresher");
+            let custom = home.join("claude-profile");
+            fs::create_dir_all(&custom).unwrap();
+            let log = home.join("security.log");
+            let service = keychain_service(&custom);
+            let script = home.join("security");
+            write_script(
+                &script,
+                &format!(
+                    "echo \"$3\" >> \"{}\"\nif [ \"$3\" = \"{}\" ]; then echo '{}'; exit 0; fi\nexit 1",
+                    log.display(),
+                    service,
+                    credential("token-key", 9_000_000)
+                ),
+            );
+            write_file(
+                &custom.join(".credentials.json"),
+                &credential("token-file", 2_000_000),
+            );
+            let server = Server::start(vec![(200, vec![], ok.clone(), 0)]);
+            let mut cfg = config(&home, &server.url);
+            cfg.home = Some(home.clone());
+            cfg.config_dir = Some(custom.clone());
+            cfg.keychain_program = Some(script);
+            cfg.keychain_timeout = Duration::from_millis(500);
+            let _ = wait_done(&cfg, "claude", now);
+            assert!(server.requests()[0].contains("bearer token-key"));
+            let services = fs::read_to_string(&log).unwrap();
+            assert_eq!(services.trim(), service);
+            assert!(!services.contains("Claude Code-credentials\n"));
+            let _ = fs::remove_dir_all(&home);
+        }
+        // Default login falls back to the unsuffixed item; explicit config dir does not.
+        {
+            let home = temp_home("keychain-fallback");
+            let log = home.join("security.log");
+            let config_dir = home.join(".claude");
+            let scoped = keychain_service(&config_dir);
+            let script = home.join("security");
+            write_script(
+                &script,
+                &format!(
+                    "echo \"$3\" >> \"{}\"\nif [ \"$3\" = \"Claude Code-credentials\" ]; then echo '{}'; exit 0; fi\nexit 1",
+                    log.display(),
+                    credential("token-legacy", 9_000_000)
+                ),
+            );
+            let server = Server::start(vec![(200, vec![], ok, 0)]);
+            let mut cfg = config(&home, &server.url);
+            cfg.home = Some(home.clone());
+            cfg.keychain_program = Some(script.clone());
+            cfg.keychain_timeout = Duration::from_millis(500);
+            let reading = wait_done(&cfg, "claude", now);
+            assert_eq!(reading.quotas.len(), 1);
+            assert!(server.requests()[0].contains("bearer token-legacy"));
+            let lines: Vec<String> = fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(lines, vec![scoped.clone(), "Claude Code-credentials".to_string()]);
+            let _ = fs::remove_dir_all(&home);
+
+            let home = temp_home("keychain-explicit");
+            let custom = home.join("custom");
+            fs::create_dir_all(&custom).unwrap();
+            let log = home.join("security.log");
+            let script = home.join("security");
+            write_script(
+                &script,
+                &format!(
+                    "echo \"$3\" >> \"{}\"\nif [ \"$3\" = \"Claude Code-credentials\" ]; then echo '{}'; exit 0; fi\nexit 1",
+                    log.display(),
+                    credential("token-legacy", 9_000_000)
+                ),
+            );
+            let server = Server::start(vec![(200, vec![], "{}".into(), 0)]);
+            let mut cfg = config(&home, &server.url);
+            cfg.home = Some(home.clone());
+            cfg.config_dir = Some(custom.clone());
+            cfg.keychain_program = Some(script);
+            cfg.keychain_timeout = Duration::from_millis(500);
+            let reading = wait_done(&cfg, "claude", now);
+            assert_eq!(reading.note.as_deref(), Some(CLAUDE_SIGNED_OUT));
+            assert_eq!(server.count(), 0);
+            let services = fs::read_to_string(&log).unwrap();
+            assert_eq!(services.trim(), keychain_service(&custom));
             let _ = fs::remove_dir_all(&home);
         }
     }
 
     #[test]
-    fn agy_version_rule_and_missing_envelope() {
-        assert!(version_at_least("1.1.11", "1.1.11"));
-        assert!(!version_at_least("1.1.10", "1.1.11"));
-        assert!(version_at_least("1.5.22", "1.5.22"));
-        assert!(!version_at_least("1.5.21", "1.5.22"));
-        assert!(version_at_least("2.0", "1.5.22"));
-        assert!(agy_usage_args("1.1.10").is_none());
-        assert_eq!(agy_usage_args("1.1.11"), Some(&["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"][..]));
-        assert_eq!(agy_usage_args("1.5.22"), Some(&["usage", "--output-format", "json"][..]));
-        assert!(parse_agy_stdout("{\"status\":\"ERROR\",\"error\":\"boom\"}", 1).is_none());
-        assert!(parse_agy_stdout("noise\n{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}", 1).unwrap().is_empty());
+    fn keychain_program_times_out_and_is_killed() {
+        let home = temp_home("keychain-timeout");
+        let custom = home.join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        write_file(
+            &custom.join(".credentials.json"),
+            &credential("token-file", 9_000_000_000_000),
+        );
+        let pid_file = home.join("security.pid");
+        let script = home.join("security");
+        write_script(
+            &script,
+            &"echo \"$$\" > \"PIDFILE\"\nexec /bin/sleep 30"
+                .replace("PIDFILE", &pid_file.to_string_lossy()),
+        );
+        let server = Server::start(vec![(
+            200,
+            vec![],
+            json!({ "five_hour": { "utilization": 4 } }).to_string(),
+            0,
+        )]);
+        let mut cfg = config(&home, &server.url);
+        cfg.home = Some(home.clone());
+        cfg.config_dir = Some(custom);
+        cfg.keychain_program = Some(script);
+        cfg.keychain_timeout = Duration::from_millis(150);
+        let started = Instant::now();
+        let reading = wait_done(&cfg, "claude", 1_700_000_000_000);
+        assert_eq!(reading.quotas[0]["usedPercent"], json!(4.0));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let pid: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(wait_pid_gone(pid), "security child {pid} still running");
+        let _ = fs::remove_dir_all(&home);
     }
 }

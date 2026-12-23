@@ -111,7 +111,8 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
   expect(view.getByText(/42\.5% used/)).toBeTruthy();
   expect(view.getByText("7d window · Fable")).toBeTruthy();
   expect(view.getByText(/as of/)).toBeTruthy();
-  expect(view.getAllByText("Auth: unknown")).toHaveLength(1);
+  expect(view.getByText("Signed in")).toBeTruthy();
+  expect(view.queryByText(/Auth:/)).toBeNull();
   expect(view.queryByText("Version unavailable")).toBeNull();
   expect(view.getByText("Not installed")).toBeTruthy();
   expect(view.getByText("Partial data")).toBeTruthy();
@@ -210,7 +211,7 @@ it("keeps client name, version and login state on one line", async () => {
   expect(line.className).toContain("whitespace-nowrap");
   expect(line.className).not.toContain("flex-wrap");
   expect(line.contains(view.getByText("2.1.0"))).toBe(true);
-  expect(line.contains(view.getByText("Auth: Authenticated"))).toBe(true);
+  expect(line.contains(view.getByText("Signed in"))).toBe(true);
   expect(line.textContent).not.toContain("Installed");
   expect(line.textContent).not.toContain("Not installed");
 });
@@ -683,7 +684,8 @@ it("keeps non-denial errors retryable and shows stale quota wording", async () =
   const second = setup(data);
   expect(await second.view.findByText("45m window")).toBeTruthy();
   expect(second.view.getByText(/Reset time passed/)).toBeTruthy();
-  expect(second.view.getByText("Auth: authenticated")).toBeTruthy();
+  expect(second.view.getByText("Signed in")).toBeTruthy();
+  expect(second.view.queryByText(/Auth:/)).toBeNull();
 });
 
 it("ignores a stale response after switching spaces", async () => {
@@ -715,4 +717,171 @@ it("ignores a stale response after switching spaces", async () => {
   flush();
   expect(view.queryByText("Session: stale")).toBeNull();
   expect(view.getByText("Session: fresh")).toBeTruthy();
+});
+
+it("shows Signed in, Not signed in or no login words at all", async () => {
+  const { view } = setup(
+    snapshot({
+      clients: [
+        {
+          provider: "claude",
+          installed: true,
+          version: "2.1.0",
+          auth: "Unknown",
+          quotas: [
+            {
+              windowMinutes: 300,
+              usedPercent: 10,
+              resetsAt: now() + 3_600_000,
+              at: now(),
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  expect(await view.findByText("Signed in")).toBeTruthy();
+  expect(view.queryByText(/Auth:/)).toBeNull();
+  cleanup();
+
+  const second = setup(
+    snapshot({
+      clients: [
+        {
+          provider: "codex",
+          installed: true,
+          version: "0.5.0",
+          auth: "NotAuthenticated",
+          quotas: [],
+          quotaNote: "Codex is not signed in. Run codex login once.",
+        },
+        {
+          provider: "agy",
+          installed: true,
+          version: "1.5.22",
+          auth: "Unknown",
+          quotas: [],
+          quotaNote: "agy reported no quota.",
+        },
+      ],
+    }),
+  );
+  expect(await second.view.findByText("Not signed in")).toBeTruthy();
+  expect(second.view.queryByText("Signed in")).toBeNull();
+  expect(second.view.queryByText(/Auth:/)).toBeNull();
+});
+
+it("shows the reason beside old windows, drops absurd reset times and marks buttons", async () => {
+  const { view } = setup(
+    snapshot({
+      clients: [
+        {
+          provider: "claude",
+          installed: true,
+          version: "2.1.0",
+          auth: "Authenticated",
+          quotaNote: "Claude's quota reply could not be read.",
+          quotas: [
+            {
+              windowMinutes: 300,
+              usedPercent: 25,
+              resetsAt: 1e16,
+              at: now() - 60_000,
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  expect(await view.findByText("5h window")).toBeTruthy();
+  expect(view.getByText("25% used")).toBeTruthy();
+  expect(view.getByText("Reset time unavailable")).toBeTruthy();
+  expect(
+    view.getByText("Claude's quota reply could not be read."),
+  ).toBeTruthy();
+  expect(view.getByText("Signed in")).toBeTruthy();
+  for (const button of view.getAllByRole("button")) {
+    expect(button.getAttribute("data-slot")).toBe("button");
+  }
+});
+
+it("keeps polling after an ordinary quiet-read error", async () => {
+  vi.useFakeTimers();
+  const request = vi
+    .fn<Request>()
+    .mockResolvedValueOnce(snapshot({ clients: [pendingClient()] }))
+    .mockRejectedValueOnce(new Error("host unavailable"))
+    .mockResolvedValueOnce(snapshot({ clients: [readyClient()] }));
+  const view = render(() => (
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
+  ));
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(view.getByText("Reading quota…")).toBeTruthy();
+  vi.advanceTimersByTime(1000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(view.getByText(/25% used/)).toBeTruthy();
+});
+
+it("shows rows at once and fills version and login state on a poll", async () => {
+  vi.useFakeTimers();
+  const loading = snapshot({
+    clients: [
+      {
+        provider: "claude",
+        installed: true,
+        version: null,
+        auth: "Unknown",
+        quotas: [],
+        inventoryPending: true,
+      },
+    ],
+  });
+  const loaded = snapshot({
+    clients: [
+      {
+        provider: "claude",
+        installed: true,
+        version: "2.1.0",
+        auth: "NotAuthenticated",
+        quotas: [],
+        quotaNote:
+          "Claude is not signed in with a Claude account, so there is no quota to show.",
+        inventoryPending: false,
+      },
+    ],
+  });
+  const request = vi
+    .fn<Request>()
+    .mockResolvedValueOnce(loading)
+    .mockResolvedValueOnce(loaded);
+  const view = render(() => (
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
+  ));
+  await flushAll();
+  expect(view.getByText("Claude")).toBeTruthy();
+  expect(view.getByText("Reading version…")).toBeTruthy();
+  vi.advanceTimersByTime(1000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(view.getByText("2.1.0")).toBeTruthy();
+  expect(view.getByText("Not signed in")).toBeTruthy();
+  expect(view.queryByText(/Auth:/)).toBeNull();
+  vi.advanceTimersByTime(3000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(2);
 });

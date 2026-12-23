@@ -269,7 +269,7 @@ fn execute_inner(
     };
 
     // Outside the ledger lock: quota providers may wait on the network or a CLI.
-    let mut clients = clients_fn(refresh_clients);
+    let mut clients = clients_fn(refresh_clients && show_quota);
     attach_quotas(&mut clients, path, show_quota, refresh_clients, home, now);
     snapshot(&ledger, clients, now)
 }
@@ -323,15 +323,10 @@ fn attach_quotas(
                 serde_json::to_value(cached).unwrap_or_else(|_| json!([]))
             }
         };
-        let has_numbers = quotas.as_array().is_some_and(|list| !list.is_empty());
         object.insert("quotas".to_string(), quotas);
         object.insert(
             "quotaNote".to_string(),
-            if has_numbers {
-                Value::Null
-            } else {
-                reading.note.map(Value::String).unwrap_or(Value::Null)
-            },
+            reading.note.map(Value::String).unwrap_or(Value::Null),
         );
         object.insert("quotaPending".to_string(), json!(reading.pending));
     }
@@ -931,7 +926,11 @@ mod tests {
         cfg.claude_endpoint = "http://127.0.0.1:9/unused".to_string();
         cfg.claude_timeout = std::time::Duration::from_millis(100);
         quota::set_test_deps(cfg);
-        let clients = |_: bool| {
+        let probed = AtomicU64::new(0);
+        let refresh_flag = AtomicBool::new(false);
+        let clients = |refresh: bool| {
+            probed.fetch_add(1, Ordering::SeqCst);
+            refresh_flag.store(refresh, Ordering::SeqCst);
             vec![json!({
                 "provider": "claude",
                 "installed": true,
@@ -951,10 +950,29 @@ mod tests {
             &clients,
         )
         .unwrap();
+        assert_eq!(probed.load(Ordering::SeqCst), 1);
+        assert!(!refresh_flag.load(Ordering::SeqCst));
         assert_eq!(denied["clients"][0]["quotas"], json!([]));
         assert_eq!(denied["clients"][0]["auth"], json!("Unknown"));
         assert_eq!(denied["clients"][0]["quotaNote"], Value::Null);
         assert_eq!(denied["clients"][0]["quotaPending"], json!(false));
+
+        // Refresh without the quota right must not start login probes or a quota request.
+        let denied_refresh = execute_inner(
+            &ledger_path,
+            &root,
+            Some(&home),
+            vec![],
+            "refresh",
+            false,
+            ACTIVATION + 1,
+            &clients,
+        )
+        .unwrap();
+        assert!(!refresh_flag.load(Ordering::SeqCst));
+        assert_eq!(denied_refresh["clients"][0]["auth"], json!("Unknown"));
+        assert_eq!(denied_refresh["clients"][0]["quotas"], json!([]));
+        assert_eq!(denied_refresh["clients"][0]["quotaPending"], json!(false));
 
         let allowed = execute_inner(
             &ledger_path,
@@ -1030,7 +1048,7 @@ mod tests {
             Some(&home),
             vec![binding("claude", SESSION, None)],
             "refresh",
-            false,
+            true,
             ACTIVATION,
             &probe,
         )
