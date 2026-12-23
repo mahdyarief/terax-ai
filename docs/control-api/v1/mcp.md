@@ -161,10 +161,16 @@ Unknown fields are rejected.
 For `agent_spawn`:
 
 - At least one of `role` or `provider` is required, otherwise `invalid_params`.
-- `provider` is an agent id: 1 to 64 bytes of `a-z 0-9 -`, starting with a
-  letter, for example `claude`, `codex` or a custom agent. MCP and the CLI check
-  only this shape. The host looks the id up in the agent list from Settings and
-  returns `unknown_agent` when it is missing or disabled.
+- `provider` is an agent's short name: 1 to 64 bytes of `a-z 0-9 -`, starting
+  with a letter. A built-in uses its id, for example `claude` or `codex`. A
+  custom agent uses a name made from its label: "Command Code" is
+  `command-code`. A name that is taken gets `-2`, `-3` and so on. The start text
+  lists the names, and `agent_list`, `agent_status` and `role_list` answer with
+  them. The stored id of a custom agent is accepted too.
+- MCP and the CLI check only this shape. The host finds the agent when the
+  proposal is made, so renaming it afterwards does not change what is started.
+  An agent that is missing or disabled returns `unknown_agent`, with the names
+  that are turned on in the message.
 - With a role, `provider` defaults to the role's provider; a different one
   returns `provider_mismatch`.
 - `model` is 1 to 64 bytes of `A-Z a-z 0-9 . _ : / [ ] -` and must not start
@@ -174,7 +180,7 @@ For `agent_spawn`:
   `model` out is always allowed.
 - Naming a model for an agent that has no model flag in Settings returns
   `model_unsupported`.
-- Callers name only an agent id and a model, never a command, flag or
+- Callers name only an agent and a model, never a command, flag or
   environment value. The person sees the resolved command before approval, and
   approval is refused if that command changes after the review.
 - Workers start without a shell. An agent command that uses pipes, `&&`,
@@ -304,7 +310,7 @@ terax diff <file> [--staged] [--focus]
 terax diagnostics <file> [--offset <n> --revision <n>]
 terax agent list
 terax agent status --tab <name>
-terax agent spawn --tab <name> [--title "<title>"] [--role <role-id>] [--provider <agent-id>] [--model <model>] [--task <n>] --brief "<text>" --request-id <id>
+terax agent spawn --tab <name> [--title "<title>"] [--role <role-id>] [--provider <agent>] [--model <model>] [--task <n>] --brief "<text>" --request-id <id>
 terax agent assign --tab <name> [--title "<title>"] [--task <n>] --brief "<text>" --request-id <id>
 terax task create --title "<title>" [--note "<note>"] --request-id <id>
 terax task create --tab <name> [--title "<title>"] --brief "<text>" --request-id <id>

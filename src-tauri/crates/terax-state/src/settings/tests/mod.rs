@@ -336,6 +336,57 @@ fn custom_agents_and_changes_round_trip_through_the_file() {
 }
 
 #[test]
+fn a_custom_agent_gets_a_short_name_from_its_label() {
+    let named = |agents: &[(&str, &str)]| {
+        let custom: Vec<Value> = agents
+            .iter()
+            .map(|(id, label)| json!({"id": id, "label": label, "command": "a"}))
+            .collect();
+        let mut settings = Settings::default();
+        save_agents(&mut settings, json!({"stored": {"custom": custom}})).unwrap();
+        settings
+    };
+    for (label, name) in [
+        ("Command Code", "command-code"),
+        ("  Open   Claude!! ", "open-claude"),
+        ("Café Ünïcode Straße", "cafe-unicode-strasse"),
+        ("Cafe\u{301}", "cafe"),
+        ("🚀 Rocket 🚀", "rocket"),
+        ("3D Coder", "agent-3d-coder"),
+        ("🚀", "agent"),
+        ("42", "agent"),
+        ("日本", "agent"),
+        ("Claude", "claude-2"),
+        ("custom-a", "custom-a"),
+    ] {
+        let settings = named(&[("custom-a", label)]);
+        assert_eq!(settings.agent_name("custom-a"), name, "{label}");
+        assert_eq!(settings.agent_id(name).as_deref(), Some("custom-a"), "{label}");
+        assert_eq!(settings.agent_id("custom-a").as_deref(), Some("custom-a"), "{label}");
+    }
+    let long = named(&[("custom-a", &"ß".repeat(40)), ("custom-b", &"ß".repeat(40))]);
+    assert_eq!(long.agent_name("custom-b"), format!("{}-2", "s".repeat(40)));
+
+    let many = named(&[
+        ("custom-a", "Same"),
+        ("custom-b", "same"),
+        ("custom-c", "Same 2"),
+        ("custom-d", "!"),
+        ("custom-e", "?"),
+        // Another agent's id is never given away, also not a later one's.
+        ("custom-f", "Late"),
+        ("late", "Other"),
+    ]);
+    let names: Vec<String> = many.agent_names().into_iter().skip(7).map(|(_, name)| name).collect();
+    assert_eq!(names, ["same", "same-2", "same-2-2", "agent", "agent-2", "late-2", "other"]);
+    assert!(names.iter().all(|name| valid_agent_id(name)));
+    assert_eq!(many.agent_id("late").as_deref(), Some("late"));
+    assert_eq!(many.agent_id("missing"), None);
+    assert_eq!(many.agent_name("claude"), "claude");
+    assert_eq!(many.agent_name("custom-gone"), "custom-gone");
+}
+
+#[test]
 fn malformed_agents_are_refused_on_save_and_dropped_from_the_file() {
     let custom = |id: &str| json!({"id": id, "label": "A", "command": "a"});
     let mut bad_flag = custom("a");

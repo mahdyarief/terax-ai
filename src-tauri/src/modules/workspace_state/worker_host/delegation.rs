@@ -6,7 +6,8 @@ use super::super::{
 use super::*;
 use crate::modules::pty::worker::TypeBrief;
 use crate::modules::pty::PaneTarget;
-use crate::modules::{agent_adapters::check_model, agent_command, agent_resume};
+use crate::modules::agent_command::{self, ResolveError};
+use crate::modules::{agent_adapters::check_model, agent_resume};
 use terax_state::settings::Settings;
 
 /// How long a proposal waits, and then again its review.
@@ -479,9 +480,11 @@ impl Coordinator {
             .as_str()
             .or(role.map(|r| r.provider.as_str()))
             .ok_or("invalid_params")?;
+        // From here on only the id counts: a later rename changes nothing.
+        let provider = settings.agent_id(provider).unwrap_or_else(|| provider.to_owned());
         let id = fingerprint((&request["requestId"], self.pty, self.epoch))?;
         let mut member = Member {
-            provider: provider.to_string(),
+            provider,
             title: request["title"].as_str().map(str::to_owned),
             model: request["model"].as_str().map(str::to_owned),
             role: role.map(|r| r.id.clone()),
@@ -507,6 +510,9 @@ impl Coordinator {
         let mut normalized = request.clone();
         if let Some(object) = normalized.as_object_mut() {
             object.insert("title".into(), json!(member.title));
+            if request["provider"].is_string() {
+                object.insert("provider".into(), json!(member.provider));
+            }
         }
         let digest = fingerprint(&normalized)?;
         let now = clock();
@@ -534,9 +540,14 @@ impl Coordinator {
         if self.proposals.len() >= 16 {
             return Err("queue_full".into());
         }
-        team_store::compose(team, std::slice::from_ref(&member))?;
         let agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
-            .map_err(|e| e.code())?;
+            .map_err(|e| match e {
+                ResolveError::UnknownAgent => {
+                    format!("{}:Agents turned on: {}.", e.code(), coordinator::agents_line(settings))
+                }
+                ResolveError::UnsupportedCommand => e.code().to_owned(),
+            })?;
+        team_store::compose(team, std::slice::from_ref(&member))?;
         check_model(&agent, member.model.as_deref()).map_err(|e| e.to_string())?;
         self.proposals.insert(
             id.clone(),
@@ -1014,9 +1025,9 @@ fn follow_up(run: &continuation::Past, op: &str, args: &Value) -> Value {
     request
 }
 
-fn public_run(id: &str, run: &Live) -> Value {
+fn public_run(id: &str, run: &Live, settings: &Settings) -> Value {
     let mut value = json!({"runId":id,"name":run.name,"title":run.title,
-        "provider":run.provider,"revision":run.task_revision,"report":run.report,
+        "provider":settings.agent_name(&run.provider),"revision":run.task_revision,"report":run.report,
         "complete":run.complete,"status":run_status(run),"child":true,
         "startedAt":run.started_at,"updatedAt":run.updated_at,
         "conversation":conversation(run.continued)});
@@ -1277,6 +1288,7 @@ fn dispatch_scoped(
     }
     // Work on an allowance is valid only while the bound coordinator is live.
     let ids = &team.shared;
+    let settings = agent_settings(app);
     let mut runs = Vec::new();
     for (id, run) in live
         .iter_mut()
@@ -1290,7 +1302,7 @@ fn dispatch_scoped(
         {
             run.name.clone_from(&tab.title);
         }
-        let mut row = public_run(id, run);
+        let mut row = public_run(id, run, &settings);
         if let Some(target) = state.pane_target(run.pane, Some(run.pty)) {
             add_output(&mut row, target.link.last_output(), target.link.quiet_since().is_some());
         }
@@ -1391,7 +1403,7 @@ fn dispatch_scoped(
         "role_list" => Ok(json!(team
             .roles
             .iter()
-            .map(|r| json!({"id":r.id,"provider":r.provider}))
+            .map(|r| json!({"id":r.id,"provider":settings.agent_name(&r.provider)}))
             .collect::<Vec<_>>())),
         "skill_list" => Ok(json!(ids)),
         "skill_read" => read_skill(&team, &args["id"], ids),
@@ -1423,7 +1435,6 @@ fn dispatch_scoped(
             Ok(json!({"status":"delivered","runId":key}))
         }
         "agent_spawn" => {
-            let settings = agent_settings(app);
             let epoch = u64::from(pref.activation_epoch);
             let mut request = args.clone();
             let proposal_id = c.proposal_id(args)?;
@@ -1519,7 +1530,6 @@ fn dispatch_scoped(
             if !found.is_empty() {
                 return Err("ambiguous_name".into());
             }
-            let settings = agent_settings(app);
             let root = meta.root.as_deref().unwrap_or_default();
             let epoch = u64::from(pref.activation_epoch);
             let mut args_with_task = args.clone();
@@ -2050,7 +2060,7 @@ pub(super) mod tests {
     #[test]
     fn a_listed_run_tells_when_its_terminal_printed_and_keeps_its_status() {
         let run = super::super::tests::live("space");
-        let plain = public_run("run", &run);
+        let plain = public_run("run", &run, &Settings::default());
         let mut row = plain.clone();
         add_output(&mut row, None, false);
         assert_eq!(row, plain);
@@ -2066,11 +2076,11 @@ pub(super) mod tests {
         let mut run = super::super::tests::live("space");
         run.role = None;
         run.model = Some("gpt-5".into());
-        assert_eq!(public_run("run", &run)["model"], "gpt-5");
-        assert!(public_run("run", &run).get("artifact").is_none());
+        assert_eq!(public_run("run", &run, &Settings::default())["model"], "gpt-5");
+        assert!(public_run("run", &run, &Settings::default()).get("artifact").is_none());
         let path = Some("out/a.md".to_owned());
         run.set_report("done", Some(mailbox::ResultRef { root: "/private/root".into(), path }));
-        let shown = public_run("run", &run);
+        let shown = public_run("run", &run, &Settings::default());
         assert_eq!((&shown["artifact"], &shown["report"]), (&json!("out/a.md"), &json!("done")));
         assert!(!shown.to_string().contains("/private/root"));
         for op in ["agent_assign", "task_create"] {
@@ -2757,11 +2767,11 @@ pub(super) mod tests {
     #[test]
     fn agents_see_the_report_state_and_a_proposal_until_it_starts() {
         let mut run = super::super::tests::live("space");
-        assert!(public_run("r", &run).get("reportState").is_none());
+        assert!(public_run("r", &run, &Settings::default()).get("reportState").is_none());
         run.set_report_state("half way", None, None);
-        assert!(public_run("r", &run).get("reportState").is_none(), "progress is not done");
+        assert!(public_run("r", &run, &Settings::default()).get("reportState").is_none(), "progress is not done");
         run.set_report_state("finished", None, Some("done"));
-        assert_eq!(public_run("r", &run)["reportState"], "done");
+        assert_eq!(public_run("r", &run, &Settings::default())["reportState"], "done");
 
         let team = role_less_team();
         let settings = super::super::super::worker_request::tests::settings("--safe");
@@ -3031,11 +3041,67 @@ pub(super) mod tests {
             ("missing", Value::Null, "unknown_agent"),
             ("freebuff", json!("x"), "model_unsupported"),
         ] {
-            assert_eq!(c.propose(&ask(provider, model), &team, &settings).unwrap_err(), code);
+            let error = c.propose(&ask(provider, model), &team, &settings).unwrap_err();
+            assert_eq!(error.split(':').next(), Some(code));
         }
         c.propose(&ask("claude", Value::Null), &team, &settings).unwrap();
         let member = c.pending(&team, &settings, clock())[0]["member"].clone();
         assert_eq!(member["command"], "claude --mine");
         assert!(member.get("args").is_none() && member.get("env").is_none());
+    }
+
+    fn labelled(label: &str) -> Settings {
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents":{"stored":{"custom":[
+            {"id":"custom-5a3i2f3v2v0p","label":label,"command":"cmd"},
+            {"id":"custom-zzzz","label":"Second","command":"other"}]}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        settings
+    }
+
+    #[test]
+    fn a_custom_agent_is_asked_for_by_its_short_name_or_its_id() {
+        let team = role_less_team();
+        let settings = labelled("Command Code");
+        let ask = |provider: &str| json!({"name":"a","provider":provider,"brief":"b","requestId":"r"});
+        let mut c = bound(&model_on());
+        let first = c.propose(&ask("command-code"), &team, &settings).unwrap();
+        // The id and the short name are the same request.
+        assert_eq!(first, c.propose(&ask("custom-5a3i2f3v2v0p"), &team, &settings).unwrap());
+        let mut run = super::super::tests::live("space");
+        run.provider = "custom-5a3i2f3v2v0p".into();
+        assert_eq!(public_run("r", &run, &settings)["provider"], "command-code");
+    }
+
+    #[test]
+    fn a_rename_after_the_proposal_starts_the_agent_that_was_asked_for() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let ask = json!({"name":"a","provider":"command-code","brief":"b","requestId":"r"});
+        let id = c.propose(&ask, &team, &labelled("Command Code")).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut renamed = labelled("Something else");
+        renamed.cli_agents.stored.as_mut().unwrap().custom[1].label = "Command Code".into();
+        assert_eq!(renamed.agent_id("command-code").as_deref(), Some("custom-zzzz"));
+        assert_eq!(c.pending(&team, &renamed, clock())[0]["member"]["command"], "cmd");
+        assert_eq!(c.propose(&ask, &team, &renamed).unwrap_err(), "request_conflict");
+        assert_eq!(c.claim(&[id], &team, clock()).unwrap()[0].provider, "custom-5a3i2f3v2v0p");
+    }
+
+    #[test]
+    fn an_unknown_agent_is_answered_with_the_names_that_are_turned_on() {
+        let mut settings = labelled("Command Code");
+        settings.cli_agents.stored.as_mut().unwrap().custom[1].enabled = false;
+        let mut c = bound(&model_on());
+        for name in ["commandcode", "second", "custom-gone"] {
+            let ask = json!({"name":"a","provider":name,"brief":"b","requestId":"r"});
+            assert_eq!(
+                c.propose(&ask, &role_less_team(), &settings).unwrap_err(),
+                "unknown_agent:Agents turned on: claude, codex, antigravity, pi, opencode, grok, \
+                 freebuff, command-code."
+            );
+        }
     }
 }

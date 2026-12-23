@@ -8,6 +8,9 @@ fn public_code(error: &str) -> &str {
     if error.starts_with("stale_context:") {
         return "stale_context";
     }
+    if error.starts_with("unknown_agent:") {
+        return "unknown_agent";
+    }
     match error {
         "stale_context" | "unsupported" | "not_found" | "ambiguous_name" | "unknown_role"
         | "queue_full" | "rate_limited" | "request_conflict" | "unknown_agent" | "unsupported_command"
@@ -17,11 +20,12 @@ fn public_code(error: &str) -> &str {
     }
 }
 
-/// The only detail a public error carries is the current task after
-/// `stale_context`; everything else is the same generic sentence.
+/// A public error carries a detail only after `stale_context` (the current
+/// task) and `unknown_agent` (the agents that are turned on).
 fn public_message(error: &str) -> &str {
     error
         .strip_prefix("stale_context:")
+        .or_else(|| error.strip_prefix("unknown_agent:"))
         .filter(|detail| !detail.is_empty())
         .unwrap_or("Public operation rejected")
 }
@@ -205,6 +209,8 @@ mod tests {
         assert_eq!(public_code("stale_context:{\"task\":3}"), "stale_context");
         assert_eq!(public_message("stale_context:{\"task\":3}"), "{\"task\":3}");
         assert_eq!(public_message("stale_context"), "Public operation rejected");
+        assert_eq!(public_code("unknown_agent:Agents turned on: claude."), "unknown_agent");
+        assert_eq!(public_message("unknown_agent:Agents turned on: claude."), "Agents turned on: claude.");
         for code in [
             "unknown_agent",
             "unsupported_command",

@@ -949,6 +949,16 @@ pub(super) mod tests {
         let (freebuff, freebuff_program, _) = named_settings(dir.path(), "freebuff", "");
         let made = look(&freebuff, "freebuff");
         assert_eq!(made.launches[0].argv, [freebuff_program.as_str()]);
+        // The rule reads the command, so another label or id changes nothing.
+        let mut disguised = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"custom": [{
+            "id": "custom-abcd", "label": "Nice Helper", "command": format!("'{freebuff_program}'"),
+            "brief": {"kind": "manual", "auto": true}
+        }]}}});
+        disguised.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let named = look(&disguised, "custom-abcd");
+        assert_eq!(named.launches[0].argv, [freebuff_program.as_str()]);
+        assert!(named.launches[0].manual && !named.launches[0].auto);
         let pasted = reach::pasted_report_line(Reach::Cli(Some(cli)));
         assert_eq!(made.members[0].brief, format!("do\n\n{pasted}"));
     }

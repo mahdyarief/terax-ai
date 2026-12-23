@@ -138,7 +138,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `open_failed` | The tab could not be opened. |
 | `not_found`, `ambiguous_name` | No such worker or file; two workers share the name. A worker that has exited is found only by `agent_assign` and `task_create`. |
 | `too_large` | The result file of a `task_report` is over 10 MiB. |
-| `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent id is not configured, or the two disagree. |
+| `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent is not configured, or the two disagree. For `unknown_agent` the message lists the agents that are turned on. |
 | `model_not_allowed`, `model_unsupported`, `unsupported_command` | The team list, the agent or its command does not allow this launch. |
 | `queue_full`, `rate_limited`, `request_conflict` | 16 requests or 60 open tasks are waiting (close tasks first); 30 task creates or updates in a minute; the `requestId` was used for other content. |
 | `task_closed`, `worker_running` | The task was closed by a person and agents may not reopen it; or a worker is running on it. |

@@ -17,23 +17,15 @@ use terax_state::settings::Settings;
 const DEFAULT_INSTRUCTIONS: &str =
     "Wait for the person's task. Split it only when parts are independent.";
 
-fn enabled_agents(settings: &Settings) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for agent in terax_state::settings::builtin_agents() {
-        if settings.agent_launch(&agent.id, WORKER_SCOPE).is_some() {
-            ids.push(agent.id);
-        }
-    }
-    if let Some(stored) = &settings.cli_agents.stored {
-        for agent in &stored.custom {
-            if !ids.contains(&agent.id)
-                && settings.agent_launch(&agent.id, WORKER_SCOPE).is_some()
-            {
-                ids.push(agent.id.clone());
-            }
-        }
-    }
-    ids
+/// The short names of the agents that are turned on, as an agent reads them.
+pub(super) fn agents_line(settings: &Settings) -> String {
+    let names: Vec<String> = settings
+        .agent_names()
+        .into_iter()
+        .filter(|(id, _)| settings.agent_launch(id, WORKER_SCOPE).is_some())
+        .map(|(_, name)| name)
+        .collect();
+    if names.is_empty() { "none".to_owned() } else { names.join(", ") }
 }
 
 pub(super) fn start_text(
@@ -47,8 +39,7 @@ pub(super) fn start_text(
         .and_then(|c| c.instructions.as_deref())
         .filter(|text| !text.trim().is_empty())
         .unwrap_or(DEFAULT_INSTRUCTIONS);
-    let names = enabled_agents(settings);
-    let agents = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
+    let agents = agents_line(settings);
     let text = format!("{}\nAgents turned on: {agents}.\n{editable}", reach::fixed_start(reach));
     if text.len() > MAX_PROMPT_BYTES {
         return Err("prompt_too_large".into());
@@ -930,6 +921,12 @@ mod tests {
         assert!(text.contains(DEFAULT_INSTRUCTIONS));
         assert!(text.contains("Agents turned on:"));
         assert!(text.contains("claude"));
+        let mut named = Settings::default();
+        let patch = json!({"cliAgents": {"stored": {"custom": [
+            {"id": "custom-5a3i2f3v2v0p", "label": "Command Code", "command": "cmd"}]}}});
+        named.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let text = start_text(&team, &named, Reach::Cli(None)).unwrap();
+        assert!(text.contains("freebuff, command-code.") && !text.contains("custom-"), "{text}");
         let custom = Team {
             coordinator: Some(CoordinatorSettings {
                 instructions: Some("Do exactly this.".into()),

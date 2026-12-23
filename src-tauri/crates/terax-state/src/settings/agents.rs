@@ -311,6 +311,54 @@ impl StoredAgents {
 }
 
 impl Settings {
+    /// Every agent as (id, short name), built-ins first. The id is the key
+    /// everywhere inside; agents read and write the short name.
+    pub fn agent_names(&self) -> Vec<(String, String)> {
+        let custom = self.cli_agents.stored.iter().flat_map(|stored| &stored.custom);
+        let ids: Vec<&String> = self
+            .cli_agents
+            .builtins
+            .iter()
+            .map(|agent| &agent.id)
+            .chain(custom.clone().map(|agent| &agent.id))
+            .collect();
+        let mut names: Vec<(String, String)> = self
+            .cli_agents
+            .builtins
+            .iter()
+            .map(|agent| (agent.id.clone(), agent.id.clone()))
+            .collect();
+        for agent in custom {
+            let slug = slug(&agent.label);
+            let free = |name: &String| {
+                !names.iter().any(|(_, taken)| taken == name)
+                    && !ids.iter().any(|id| *id == name && **id != agent.id)
+            };
+            let name = std::iter::once(slug.clone())
+                .chain((2..).map(|n| format!("{slug}-{n}")))
+                .find(free)
+                .unwrap_or_else(|| agent.id.clone());
+            names.push((agent.id.clone(), name));
+        }
+        names
+    }
+
+    /// The short name of agent `id`; an agent that is gone keeps its id.
+    pub fn agent_name(&self, id: &str) -> String {
+        self.agent_names()
+            .into_iter()
+            .find_map(|(known, name)| (known == id).then_some(name))
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// The id behind an id or a short name. No short name equals another
+    /// agent's id, so the answer is never ambiguous.
+    pub fn agent_id(&self, name: &str) -> Option<String> {
+        self.agent_names()
+            .into_iter()
+            .find_map(|(id, known)| (id == name || known == name).then_some(id))
+    }
+
     /// How to start an agent in a workspace (`local`, `wsl:<distro>`,
     /// `ssh:<host>`); `None` when it is unknown or turned off.
     pub fn agent_launch(&self, id: &str, scope: &str) -> Option<AgentLaunch> {
@@ -372,6 +420,45 @@ pub fn valid_agent_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A label as an agent id: at most 46 characters, so a number still fits.
+fn slug(label: &str) -> String {
+    let mut slug = String::new();
+    for c in label.chars().flat_map(char::to_lowercase) {
+        match c {
+            'a'..='z' | '0'..='9' => slug.push(c),
+            'à'..='å' | 'ā' | 'ă' | 'ą' => slug.push('a'),
+            'ç' | 'ć' | 'č' => slug.push('c'),
+            'ď' | 'đ' => slug.push('d'),
+            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => slug.push('e'),
+            'ğ' => slug.push('g'),
+            'ì'..='ï' | 'ī' | 'ı' => slug.push('i'),
+            'ł' => slug.push('l'),
+            'ñ' | 'ń' | 'ň' => slug.push('n'),
+            'ò'..='ö' | 'ø' | 'ō' | 'ő' => slug.push('o'),
+            'ř' => slug.push('r'),
+            'ś' | 'ş' | 'š' | 'ș' => slug.push('s'),
+            'ß' => slug.push_str("ss"),
+            'ť' | 'ț' => slug.push('t'),
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' => slug.push('u'),
+            'ý' | 'ÿ' => slug.push('y'),
+            'ź' | 'ż' | 'ž' => slug.push('z'),
+            // A combining accent belongs to the letter before it.
+            '\u{300}'..='\u{36f}' => {}
+            _ if slug.is_empty() || slug.ends_with('-') => {}
+            _ => slug.push('-'),
+        }
+    }
+    slug.truncate(MAX_LABEL);
+    let slug = slug.trim_end_matches('-');
+    if !slug.contains(|c: char| c.is_ascii_lowercase()) {
+        return "agent".into();
+    }
+    if slug.starts_with(|c: char| c.is_ascii_digit()) {
+        return format!("agent-{slug}");
+    }
+    slug.to_owned()
 }
 
 fn is_builtin(id: &str) -> bool {

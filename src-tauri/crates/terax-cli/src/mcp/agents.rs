@@ -11,7 +11,7 @@ fn provider() -> Value {
         "minLength": 1,
         "maxLength": 64,
         "pattern": "^[a-z][a-z0-9-]*$",
-        "description": "Agent id from the Terax agent list, such as claude or codex. Required without a role. With a role it must match the role's provider.",
+        "description": "Agent name from the start text or an unknown_agent answer, such as claude or codex. Required without a role. With a role it must match the role's provider.",
     })
 }
 
