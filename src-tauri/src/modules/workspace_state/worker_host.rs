@@ -103,7 +103,7 @@ struct Live {
     coordinator: Option<u32>,
     role: Option<String>,
     report: Option<String>,
-    /// "question" or "failed"; a progress report clears it.
+    /// "question", "failed" or "done"; a progress report clears it.
     report_state: Option<String>,
     /// The result file of the latest report, only ever passed on as a path.
     artifact: Option<mailbox::ResultRef>,
@@ -154,7 +154,7 @@ impl Live {
         self.paste = None;
         self.paste_state = None;
         self.report_state = state
-            .filter(|s| matches!(*s, "question" | "failed"))
+            .filter(|s| matches!(*s, "question" | "failed" | "done"))
             .map(str::to_owned);
         self.updated_at = clock();
     }
@@ -248,6 +248,7 @@ impl Starts {
 pub(crate) struct Workers {
     registry: Registry,
     tasks: tasks::Tasks,
+    tasklists: tasks::TaskLists,
     report_seq: u32,
     coordinators: HashMap<String, delegation::Coordinator>,
     /// request key -> (payload fingerprint, tabId) for idempotent starts.
@@ -577,6 +578,7 @@ impl Workers {
         self.void_reviews(space, |_| true);
         if !mcp {
             self.coordinators.remove(space);
+            self.tasklists.coordinator_ended(space, clock());
         } else if let Some(c) = self.coordinators.get_mut(space) {
             if let Some(allow) = c.allow.take() {
                 allow::log_allow_end(space, allow.id, "settings_changed");
@@ -616,6 +618,127 @@ impl Workers {
             return Err("permission denied".into());
         }
         self.tasks.clear(space);
+        self.tasklists.clear_closed(space);
+        self.prune_finished_reach();
+        Ok(())
+    }
+
+    fn prune_finished_reach(&mut self) {
+        let Workers { tasks, finished_reach, .. } = self;
+        finished_reach.retain(|id, _| tasks.contains_finished(id));
+    }
+
+    fn active_task_run(&self, space: &str, task: u32) -> Option<String> {
+        let task = self.tasklists.task(space, task)?;
+        for id in task.runs.iter().rev() {
+            let Some(run) = self.live.get(id) else {
+                continue;
+            };
+            if run.space != space || run.hidden {
+                continue;
+            }
+            if run.complete || run_status(run) == "failed" {
+                continue;
+            }
+            return Some(id.clone());
+        }
+        None
+    }
+
+    fn close_task_side_effects(&mut self, space: &str, task: u32, now: u64) {
+        if let Some(c) = self.coordinators.get_mut(space) {
+            c.proposals.retain(|_, p| {
+                p.member.as_ref().and_then(|m| m.task) != Some(task)
+            });
+        }
+        let runs: Vec<String> = self
+            .tasklists
+            .task(space, task)
+            .map(|t| t.runs.clone())
+            .unwrap_or_default();
+        for id in runs {
+            if let Some(run) = self.live.get_mut(&id) {
+                if run.space == space && run.report_state.as_deref() == Some("question") {
+                    run.report_state = None;
+                    run.updated_at = now;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_task_status(
+        &mut self,
+        view: &HostView,
+        task: u32,
+        revision: u64,
+        status: task_list::Status,
+        stop_worker: bool,
+        now: u64,
+        mut stop: impl FnMut(&Live) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !view.permissions.allows(Permission::Assign) {
+            return Err("permission denied".into());
+        }
+        let space = view.scope.space_id.as_str();
+        let current = self
+            .tasklists
+            .task(space, task)
+            .cloned()
+            .ok_or("not_found")?;
+        if current.revision != revision {
+            return Err("stale_context".into());
+        }
+        let active = (status == task_list::Status::Canceled)
+            .then(|| self.active_task_run(space, task))
+            .flatten();
+        if let Some(id) = &active {
+            let taken_over = self
+                .live
+                .get(id)
+                .is_some_and(|run| run.taken_over || run.manual);
+            if !stop_worker {
+                if !taken_over {
+                    return Err("worker_running".into());
+                }
+            } else if !view.permissions.allows(Permission::Stop) {
+                return Err("permission denied".into());
+            }
+        }
+        let before = self.tasklists.list_and_dirty(space);
+        let update = self
+            .tasklists
+            .update_person(
+                space,
+                task,
+                revision,
+                task_list::Change {
+                    status: Some(status),
+                    ..Default::default()
+                },
+                now,
+            )
+            .map_err(tasks::error_code)?;
+        if status == task_list::Status::Canceled && stop_worker {
+            if let Some(id) = active {
+                let stopped = match self.live.get(&id) {
+                    Some(run) => stop(run),
+                    None => Ok(()),
+                };
+                if let Err(error) = stopped {
+                    if let Some((list, dirty)) = before {
+                        self.tasklists.restore(space, list, dirty);
+                    }
+                    return Err(error);
+                }
+                let pty = self.live.get(&id).map(|run| run.pty).unwrap_or(0);
+                let _ = self.registry.record_exit(view, &id, &pty.to_string());
+                self.leave(&id, Some("stopped"));
+            }
+        }
+        if update.changed && status.is_closed() {
+            self.close_task_side_effects(space, task, now);
+        }
         Ok(())
     }
 
@@ -639,6 +762,7 @@ impl Workers {
             return Err("MCP disabled".into());
         }
         self.coordinators.remove(space);
+        self.tasklists.coordinator_ended(space, clock());
         Ok(())
     }
 
@@ -824,9 +948,21 @@ impl Workers {
         if let Some(state) = app.try_state::<crate::modules::control::ControlState>() {
             self.contacts = state.contacts();
         }
+        let ended = match self.coordinators.get_mut(&view.scope.space_id) {
+            Some(c) => {
+                let was_live = c.live;
+                c.refresh(app, model, view);
+                was_live && !c.live
+            }
+            None => false,
+        };
         self.refresh_runs(&app.state::<PtyState>(), view, model);
-        if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
-            c.refresh(app, model, view);
+        if ended {
+            if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
+                c.cancel_proposals();
+            }
+            self.tasklists
+                .coordinator_ended(&view.scope.space_id, clock());
         }
         self.forget_exited(&view.scope.space_id, view.activation_epoch);
     }
@@ -871,34 +1007,85 @@ impl Workers {
     /// Decisions that wait in one Space: all of them, or only what the given
     /// session may decide.
     fn waiting(&self, space: &str, viewer: Option<(&str, Permissions)>) -> usize {
-        let Some(c) = self.coordinators.get(space).filter(|c| c.live) else {
-            return 0;
-        };
+        let now = clock();
         let may = |p| viewer.is_none_or(|(_, permissions)| permissions.allows(p));
-        let mut count = 0;
-        if may(Permission::Assign) && may(Permission::Approve) {
-            count += c.open_proposals();
+        let (may_assign, may_approve, may_stop) = (
+            may(Permission::Assign),
+            may(Permission::Approve),
+            may(Permission::Stop),
+        );
+        let c = self.coordinators.get(space).filter(|c| c.live);
+        let mut counted = std::collections::HashSet::new();
+        for task in self
+            .tasklists
+            .tasks(space)
+            .iter()
+            .filter(|task| !task.status.is_closed())
+        {
+            let needs = task.status == task_list::Status::NeedsYou && may_assign
+                || tasks::reasons(task, space, &self.live, c, now)
+                    .iter()
+                    .any(|reason| match reason {
+                        task_list::Reason::Approval => may_assign && may_approve,
+                        task_list::Reason::Question | task_list::Reason::Brief => may_assign,
+                        task_list::Reason::Stop => may_stop,
+                    });
+            if needs {
+                counted.insert(task.id);
+            }
         }
-        if may(Permission::Assign) {
-            count += self
-                .live
-                .values()
-                .filter(|r| {
-                    r.space == space
-                        && !r.hidden
-                        && r.report_state.as_deref() == Some("question")
-                })
-                .count();
+        let mut legacy = 0;
+        if let Some(c) = c {
+            if may_assign && may_approve {
+                for proposal in c
+                    .proposals
+                    .values()
+                    .filter(|p| p.until > now && p.member.is_some())
+                {
+                    let handled = proposal
+                        .member
+                        .as_ref()
+                        .and_then(|m| m.task)
+                        .is_some_and(|id| self.tasklists.task(space, id).is_some());
+                    if !handled {
+                        legacy += 1;
+                    }
+                }
+            }
+            if may_assign {
+                legacy += self
+                    .live
+                    .iter()
+                    .filter(|(id, run)| {
+                        run.space == space
+                            && !run.hidden
+                            && run.report_state.as_deref() == Some("question")
+                            && self
+                                .tasklists
+                                .run_task(space, id)
+                                .and_then(|task| self.tasklists.task(space, task))
+                                .is_none()
+                    })
+                    .count();
+            }
+            if may_stop {
+                let decidable = |stop: &&delegation::Stop| {
+                    let Some(run) = self.live.get(&stop.run) else {
+                        return false;
+                    };
+                    let handled =
+                        self.tasklists.task(space, self.tasklists.run_task(space, &stop.run).unwrap_or(0)).is_some();
+                    !handled
+                        && stop.matches(
+                            run,
+                            viewer.map_or(&run.owner_session, |(session, _)| session),
+                            c.pty,
+                        )
+                };
+                legacy += c.stops.values().filter(decidable).count();
+            }
         }
-        if may(Permission::Stop) {
-            let decidable = |stop: &&delegation::Stop| {
-                self.live.get(&stop.run).is_some_and(|r| {
-                    stop.matches(r, viewer.map_or(&r.owner_session, |(session, _)| session), c.pty)
-                })
-            };
-            count += c.stops.values().filter(decidable).count();
-        }
-        count
+        counted.len() + legacy
     }
 
     /// Only an explicit takeover can be returned, and only to the coordinator
@@ -1005,7 +1192,26 @@ impl Workers {
                 value
             })
             .collect();
-        json!({"runs":runs,"finished":finished,"canClear":view.permissions.allows(Permission::Assign)})
+        let tasks: Vec<Value> = self
+            .tasklists
+            .tasks(&view.scope.space_id)
+            .iter()
+            .map(|task| {
+                let reason = tasks::reasons(
+                    task,
+                    &view.scope.space_id,
+                    &self.live,
+                    self.coordinators.get(&view.scope.space_id),
+                    now,
+                )
+                .into_iter()
+                .next();
+                tasks::task_json(task, reason, false)
+            })
+            .collect();
+        json!({"runs":runs,"finished":finished,"tasks":tasks,
+            "canSetStatus":view.permissions.allows(Permission::Assign),
+            "canClear":view.permissions.allows(Permission::Assign)})
     }
 }
 
@@ -1158,6 +1364,7 @@ fn auto_start_with(
                     ended_at: now,
                 };
                 host.tasks.finish(&start.space_id, task);
+                host.prune_finished_reach();
             }
             if let Some(c) = host.coordinators.get_mut(&start.space_id) {
                 c.proposals.remove(&start.proposal_id);
@@ -1265,6 +1472,37 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
         .filter(|c| (call.valid_coordinator)(c, &team));
     if let Some(start) = call.auto_start {
         delegation::auto_guard(start, &team, valid)?;
+    }
+    let mut new_tasks = 0usize;
+    for member in call.members {
+        match member.task {
+            Some(id) => {
+                let task = call
+                    .host
+                    .tasklists
+                    .task(call.space_id, id)
+                    .ok_or("not_found")?;
+                if task.status.is_closed()
+                    && task.set_by == super::task_list::SetBy::Person
+                    && call.auto_start.is_some()
+                {
+                    return Err("task_closed".into());
+                }
+            }
+            None => new_tasks += 1,
+        }
+    }
+    if new_tasks > 0 {
+        let open = call
+            .host
+            .tasklists
+            .tasks(call.space_id)
+            .iter()
+            .filter(|task| !task.status.is_closed())
+            .count();
+        if open + new_tasks > super::task_list::MAX_OPEN {
+            return Err("queue_full".into());
+        }
     }
     let coordinator = valid.map(|c| c.pty);
     let scope = ReviewScope {
@@ -1397,6 +1635,7 @@ fn execute_inner(
     let mut claimed: Option<(u32, crate::modules::pty::worker::Ended)> = None;
     let mut i = 0;
     while i < count {
+        let mut pending_writes = Vec::new();
         let admission = service.with_session(|s| {
             if s.stamp.boot_id.as_str() != req.boot_id {
                 return Err("stale_context".into());
@@ -1430,6 +1669,10 @@ fn execute_inner(
             let team_path = super::team_store::path(&s.path, &req.space_id, root)?;
             let tasks_path = super::team_store::tasks_path(&s.path, &req.space_id, root)?;
             host.tasks.ensure(&req.space_id, tasks_path);
+            host.ensure_tasklist(
+                &req.space_id,
+                super::task_list::tasklist_path(&s.path, &req.space_id, root)?,
+            );
             host.registry.observe_control(&view).map_err(failure)?;
             host.refresh(app, &view, &s.model);
             let key = |id: &str| fingerprint((&session, &req.space_id, req.activation_epoch, id));
@@ -1607,6 +1850,7 @@ fn execute_inner(
                         pane_present: &pane_present,
                         stop_pty: &stop_pty,
                     })?;
+                    host.tasklists.coordinator_ended(&req.space_id, clock());
                     response = host.snapshot(&view);
                 }
                 Action::ClaimProposals { ids } => {
@@ -1643,6 +1887,32 @@ fn execute_inner(
                 }
                 Action::ClearTasks => {
                     host.clear_tasks(&req.space_id, permissions)?;
+                    response = host.snapshot(&view);
+                }
+                Action::SetTaskStatus {
+                    task,
+                    revision,
+                    status,
+                    stop_worker,
+                } => {
+                    let parsed =
+                        super::task_list::Status::parse(status).ok_or("invalid_params")?;
+                    let stop = |run: &Live| -> Result<(), String> {
+                        let target = app.state::<PtyState>();
+                        if target.pane_target(run.pane, Some(run.pty)).is_none() {
+                            return Err("stale_context".into());
+                        }
+                        crate::modules::pty::worker::stop(app, &target, run.pty)
+                    };
+                    host.set_task_status(
+                        &view,
+                        *task,
+                        *revision,
+                        parsed,
+                        *stop_worker,
+                        clock(),
+                        stop,
+                    )?;
                     response = host.snapshot(&view);
                 }
                 Action::AllowSession { ids, commands, at_once, total } => {
@@ -2053,6 +2323,42 @@ fn execute_inner(
                     }
                     let requested_members = members;
                     let members = &effective;
+                    let first = i == 0 && claimed.is_none();
+                    let person_start = auto.is_none();
+                    let new_tasks = members
+                        .iter()
+                        .skip(i)
+                        .filter(|member| member.task.is_none())
+                        .count();
+                    let task_check = (|| -> Result<(), String> {
+                        for member in members.iter().skip(i) {
+                            host.tasklists.check_start_task(
+                                &req.space_id,
+                                member.task,
+                                person_start,
+                            )?;
+                        }
+                        if new_tasks > 0 {
+                            let open = host
+                                .tasklists
+                                .tasks(&req.space_id)
+                                .iter()
+                                .filter(|task| !task.status.is_closed())
+                                .count();
+                            if open + new_tasks > super::task_list::MAX_OPEN {
+                                return Err("queue_full".into());
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = task_check {
+                        if first {
+                            if let Some(t) = host.tickets.get_mut(approval_id) {
+                                t.abandon_approval();
+                            }
+                        }
+                        return Err(error);
+                    }
                     let ticket = host
                         .tickets
                         .get(approval_id)
@@ -2060,7 +2366,6 @@ fn execute_inner(
                     ticket.check_review(&key, &digest)?;
                     let batch = ticket.batch.clone();
                     // The second pass, after the old process ended, is already begun.
-                    let first = i == 0 && claimed.is_none();
                     if first {
                         let committed = host
                             .tickets
@@ -2141,6 +2446,7 @@ fn execute_inner(
                                 m.fingerprint == member.fingerprint
                             })
                             .map_err(failure)?;
+                        let started = clock();
                         let spawn = crate::modules::pty::worker::spawn_worker(
                             app,
                             meta.terminal_window(),
@@ -2195,17 +2501,17 @@ fn execute_inner(
                         };
                         let before = view_bytes(&s.model);
                         let original = std::mem::replace(&mut s.model, staged.model);
-                        let started = clock();
+                        let run_title = members[i]
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| member.tab_name.clone());
                         host.live.insert(
                             start.run_id.clone(),
                             Live {
                                 inbox: mailbox::Mailbox::default(),
                                 provider: members[i].provider.clone(),
                                 model: members[i].model.clone(),
-                                title: members[i]
-                                    .title
-                                    .clone()
-                                    .unwrap_or_else(|| member.tab_name.clone()),
+                                title: run_title.clone(),
                                 started_at: started,
                                 updated_at: started,
                                 report: None,
@@ -2250,6 +2556,14 @@ fn execute_inner(
                             return Err(error);
                         }
                         host.tasks.touch(&req.space_id);
+                        host.tasklists.start_run(
+                            &req.space_id,
+                            members[i].task,
+                            &start.run_id,
+                            &run_title,
+                            person_start,
+                            clock(),
+                        )?;
                         service.changed(s);
                         if let Some(c) = host.coordinators.get_mut(&req.space_id) {
                             c.claimed_started(&requested_members[i]);
@@ -2275,11 +2589,11 @@ fn execute_inner(
             }
             Ok(response)
             })();
-            let writes = host.take_task_writes();
+            pending_writes = host.take_task_writes();
             drop(host);
-            tasks::flush(writes);
             outcome
         });
+        tasks::flush(pending_writes);
         // Wait without any lock, then admit the same member again.
         let admission = admission.and_then(|value| match &claimed {
             Some((_, ended)) if !ended.wait(continuation::END_TIMEOUT) => {
@@ -4875,6 +5189,955 @@ pub(super) mod tests {
         assert!(!c.eligible(&off, &team, true));
         assert!(c.deactivate().is_some(), "the allowance ends with the binding");
         assert!(c.allow.is_none());
+    }
+
+    #[test]
+    fn the_whole_task_life_runs_through_the_real_host_operations() {
+        use super::super::task_list::{Status, WorkerEvent};
+        let (mut host, scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let team = delegation::tests::role_less_team();
+        let settings = super::super::worker_request::tests::settings("--safe");
+        host.coordinators
+            .insert(space.clone(), delegation::tests::coordinator(1, true, 2));
+
+        let created = host
+            .tasklists
+            .agent_create(&space, 7, 1, "create-1", "Fix CSV import", "Read the parser first", now)
+            .unwrap();
+        assert_eq!((created.id, created.revision, created.status), (1, 1, Status::Planned));
+
+        let args = json!({
+            "name":"backend","provider":"claude","brief":"Write tests","requestId":"spawn-1",
+            "task": created.id
+        });
+        let task_id = delegation::resolve_proposal_task(
+            &mut host.tasklists,
+            &host.coordinators[&space],
+            &space,
+            "agent_spawn",
+            &args,
+            None,
+            now,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(task_id, created.id);
+        let mut request = args.clone();
+        request["task"] = json!(task_id);
+        let proposed = host
+            .coordinators
+            .get_mut(&space)
+            .unwrap()
+            .propose(&request, &team, &settings)
+            .unwrap();
+        assert_eq!(proposed["status"], "pending_review");
+        let proposal_id = proposed["proposalId"].as_str().unwrap().to_owned();
+        host.coordinators
+            .get_mut(&space)
+            .unwrap()
+            .claim(&[proposal_id], &team, now)
+            .unwrap();
+
+        let run_id = "run-1".to_owned();
+        host.tasklists
+            .start_run(&space, Some(task_id), &run_id, "Write tests", false, now + 1)
+            .unwrap();
+        let mut run = live(&space);
+        run.title = "Write tests".into();
+        run.name = "backend".into();
+        run.coordinator = Some(2);
+        host.live.insert(run_id.clone(), run);
+        assert_eq!(
+            host.tasklists.task(&space, task_id).unwrap().status,
+            Status::InProgress
+        );
+
+        host.tasklists.run_event(
+            &space,
+            &run_id,
+            "Write tests",
+            WorkerEvent::Progress { run: run_id.clone() },
+            true,
+            now + 2,
+        );
+        assert_eq!(
+            host.tasklists.task(&space, task_id).unwrap().status,
+            Status::InProgress
+        );
+
+        host.live
+            .get_mut(&run_id)
+            .unwrap()
+            .set_report_state("which format?", None, Some("question"));
+        host.tasklists.link_run(&space, &run_id, "Write tests", now + 3);
+        let shown = host.snapshot(&host_view(&scope));
+        assert_eq!(shown["tasks"][0]["status"], "needs_you");
+        assert_eq!(shown["tasks"][0]["stored"], "in_progress");
+        assert_eq!(shown["tasks"][0]["reason"], "question");
+        let assign = Permissions::none().allow(Permission::Assign);
+        assert_eq!(host.waiting(&space, Some(("s", assign))), 1);
+
+        host.live
+            .get_mut(&run_id)
+            .unwrap()
+            .inbox
+            .send("coordinator", &run_id, "msg-1", "use RFC 4180", None, None)
+            .unwrap();
+        host.live
+            .get_mut(&run_id)
+            .unwrap()
+            .set_report_state("using RFC 4180", None, None);
+        host.tasklists.run_event(
+            &space,
+            &run_id,
+            "Write tests",
+            WorkerEvent::Progress { run: run_id.clone() },
+            true,
+            now + 4,
+        );
+        let resumed = host.snapshot(&host_view(&scope));
+        assert_eq!(resumed["tasks"][0]["status"], "in_progress");
+        assert!(resumed["tasks"][0].get("reason").is_none());
+        assert_eq!(host.waiting(&space, Some(("s", assign))), 0);
+
+        host.live
+            .get_mut(&run_id)
+            .unwrap()
+            .set_report_state("done", None, Some("done"));
+        host.tasklists.run_event(
+            &space,
+            &run_id,
+            "Write tests",
+            WorkerEvent::ReportedDone { run: run_id.clone() },
+            true,
+            now + 5,
+        );
+        let reported = host.tasklists.task(&space, task_id).unwrap();
+        assert_eq!((reported.status, reported.note.as_str()), (Status::Waiting, "Reported, coordinator checks it"));
+        assert!(allow::finished_own(&host.live, 2, &space, 5, "sess"));
+
+        host.live.get_mut(&run_id).unwrap().complete = true;
+        host.tasklists
+            .complete_run(&space, &run_id, &host.live, now + 6);
+        assert_eq!(
+            host.tasklists.task(&space, task_id).unwrap().status,
+            Status::Done
+        );
+    }
+
+    #[test]
+    fn the_person_cancels_a_running_task_with_and_without_stopping() {
+        use super::super::task_list::Status;
+        let (mut host, scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let task = host.tasklists.create(&space, "Build backend", "", now).unwrap();
+        host.tasklists
+            .start_run(&space, Some(task.id), "run-1", "Build backend", false, now)
+            .unwrap();
+        let mut run = live(&space);
+        run.title = "Build backend".into();
+        run.coordinator = Some(2);
+        host.live.insert("run-1".into(), run);
+        let revision = host.tasklists.task(&space, task.id).unwrap().revision;
+        let assign = Permissions::none().allow(Permission::Assign);
+        let with_stop = assign.allow(Permission::Stop);
+        let assign_view = HostView {
+            scope: &scope,
+            enabled: true,
+            activation_epoch: 5,
+            permissions: assign,
+            now_ms: 0,
+        };
+        let stop_view = HostView {
+            scope: &scope,
+            enabled: true,
+            activation_epoch: 5,
+            permissions: with_stop,
+            now_ms: 0,
+        };
+        assert_eq!(
+            host.set_task_status(&assign_view, task.id, revision, Status::Canceled, false, now, |_| Ok(()))
+                .unwrap_err(),
+            "worker_running"
+        );
+        assert_eq!(
+            host.set_task_status(&assign_view, task.id, revision, Status::Canceled, true, now, |_| Ok(()))
+                .unwrap_err(),
+            "permission denied"
+        );
+        assert_eq!(
+            host.set_task_status(
+                &stop_view,
+                task.id,
+                revision + 1,
+                Status::Canceled,
+                true,
+                now,
+                |_| Ok(())
+            )
+            .unwrap_err(),
+            "stale_context"
+        );
+        let mut stopped = false;
+        host.set_task_status(&stop_view, task.id, revision, Status::Canceled, true, now, |_| {
+            stopped = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(stopped);
+        assert_eq!(
+            host.tasklists.task(&space, task.id).unwrap().status,
+            Status::Canceled
+        );
+        assert!(!host.live.contains_key("run-1"));
+
+        let second = host.tasklists.create(&space, "Ours", "", now + 10).unwrap();
+        host.tasklists
+            .start_run(&space, Some(second.id), "run-2", "Ours", false, now + 10)
+            .unwrap();
+        let mut taken = live(&space);
+        taken.title = "Ours".into();
+        taken.coordinator = Some(2);
+        taken.manual = true;
+        taken.taken_over = true;
+        host.live.insert("run-2".into(), taken);
+        let revision = host.tasklists.task(&space, second.id).unwrap().revision;
+        let mut stopped = false;
+        host.set_task_status(&assign_view, second.id, revision, Status::Canceled, false, now + 10, |_| {
+            stopped = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!stopped, "a taken-over worker is not stopped");
+        assert!(host.live.contains_key("run-2"), "its terminal stays open");
+        assert_eq!(
+            host.tasklists.task(&space, second.id).unwrap().status,
+            Status::Canceled
+        );
+    }
+
+    #[test]
+    fn closing_a_task_closes_its_question_and_withdraws_its_open_proposal() {
+        use super::super::task_list::Status;
+        let (mut host, scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let team = delegation::tests::role_less_team();
+        let settings = super::super::worker_request::tests::settings("--safe");
+        let c = delegation::tests::coordinator(1, true, 2);
+        host.coordinators.insert(space.clone(), c);
+        let task = host.tasklists.create(&space, "Check logs", "", now).unwrap();
+        host.tasklists
+            .start_run(&space, Some(task.id), "run-1", "Check logs", false, now)
+            .unwrap();
+        let mut run = live(&space);
+        run.title = "Check logs".into();
+        run.coordinator = Some(2);
+        run.set_report_state("which log?", None, Some("question"));
+        host.live.insert("run-1".into(), run);
+        let args = json!({
+            "name":"reader","provider":"claude","brief":"Read logs","requestId":"p-1","task":task.id
+        });
+        let proposed = host
+            .coordinators
+            .get_mut(&space)
+            .unwrap()
+            .propose(&args, &team, &settings)
+            .unwrap();
+        assert_eq!(proposed["status"], "pending_review");
+        let revision = host.tasklists.task(&space, task.id).unwrap().revision;
+        let view = HostView {
+            scope: &scope,
+            enabled: true,
+            activation_epoch: 5,
+            permissions: Permissions::none().allow(Permission::Assign),
+            now_ms: 0,
+        };
+        host.set_task_status(&view, task.id, revision, Status::Done, false, now, |_| Ok(()))
+            .unwrap();
+        let task = host.tasklists.task(&space, task.id).unwrap();
+        assert_eq!(task.status, Status::Done);
+        assert_eq!(
+            host.coordinators[&space].proposals.len(),
+            0,
+            "the task's open proposal is withdrawn"
+        );
+        assert_eq!(
+            host.live[&"run-1".to_string()].report_state,
+            None,
+            "its question is closed"
+        );
+        assert!(host.live.contains_key("run-1"), "an open worker is not stopped");
+    }
+
+    #[test]
+    fn the_list_reply_carries_one_task_per_status() {
+        use super::super::task_list::{Change, Status};
+        let (mut host, scope, space, _path, _dir) = task_host();
+        let _ = host.tasklists.create(&space, "Planned work", "", 100).unwrap();
+        let running = host.tasklists.create(&space, "Running work", "", 110).unwrap();
+        let waiting = host.tasklists.create(&space, "Waiting work", "", 120).unwrap();
+        let needs = host.tasklists.create(&space, "Needs work", "", 130).unwrap();
+        let done = host.tasklists.create(&space, "Done work", "", 140).unwrap();
+        let canceled = host.tasklists.create(&space, "Canceled work", "", 150).unwrap();
+        host.tasklists
+            .start_run(&space, Some(running.id), "run-2", "Running work", false, 111)
+            .unwrap();
+        host.tasklists
+            .agent_update(
+                &space,
+                7,
+                waiting.id,
+                1,
+                Change {
+                    status: Some(Status::Waiting),
+                    note: Some("Waiting for review".into()),
+                    ..Default::default()
+                },
+                super::super::task_list::WorkerView::default(),
+                121,
+            )
+            .unwrap();
+        host.tasklists
+            .update_person(
+                &space,
+                needs.id,
+                1,
+                Change {
+                    status: Some(Status::NeedsYou),
+                    note: Some("Which file?".into()),
+                    ..Default::default()
+                },
+                131,
+            )
+            .unwrap();
+        host.tasklists
+            .update_person(
+                &space,
+                done.id,
+                1,
+                Change { status: Some(Status::Done), ..Default::default() },
+                141,
+            )
+            .unwrap();
+        host.tasklists
+            .update_person(
+                &space,
+                canceled.id,
+                1,
+                Change { status: Some(Status::Canceled), ..Default::default() },
+                151,
+            )
+            .unwrap();
+        let snapshot = host.snapshot(&host_view(&scope));
+        assert_eq!(snapshot["canSetStatus"], json!(true));
+        assert_eq!(
+            snapshot["tasks"],
+            json!([
+                {"id":1,"title":"Planned work","status":"planned","stored":"planned","note":"","setBy":"agent","revision":1,"runs":[],"createdAt":100,"updatedAt":100},
+                {"id":2,"title":"Running work","status":"in_progress","stored":"in_progress","note":"","setBy":"terax","revision":2,"runs":["run-2"],"createdAt":110,"updatedAt":111},
+                {"id":3,"title":"Waiting work","status":"waiting","stored":"waiting","note":"Waiting for review","setBy":"agent","revision":2,"runs":[],"createdAt":120,"updatedAt":121},
+                {"id":4,"title":"Needs work","status":"needs_you","stored":"needs_you","note":"Which file?","setBy":"person","revision":2,"runs":[],"createdAt":130,"updatedAt":131},
+                {"id":5,"title":"Done work","status":"done","stored":"done","note":"","setBy":"person","revision":2,"runs":[],"createdAt":140,"updatedAt":141},
+                {"id":6,"title":"Canceled work","status":"canceled","stored":"canceled","note":"","setBy":"person","revision":2,"runs":[],"createdAt":150,"updatedAt":151}
+            ])
+        );
+        let denied = HostView {
+            scope: &scope,
+            enabled: true,
+            activation_epoch: 5,
+            permissions: Permissions::none(),
+            now_ms: 0,
+        };
+        assert_eq!(host.snapshot(&denied)["canSetStatus"], json!(false));
+    }
+
+    #[test]
+    fn waiting_counts_a_task_once_without_a_coordinator_and_never_twice() {
+        use super::super::task_list::{Change, Status};
+        let (mut host, scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let team = delegation::tests::role_less_team();
+        let settings = super::super::worker_request::tests::settings("--safe");
+        let stored = host.tasklists.create(&space, "Stored", "", now).unwrap();
+        host.tasklists
+            .update_person(
+                &space,
+                stored.id,
+                1,
+                Change {
+                    status: Some(Status::NeedsYou),
+                    note: Some("Which?".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        let assign = Permissions::none().allow(Permission::Assign);
+        assert_eq!(host.waiting(&space, Some(("s", assign))), 1);
+        assert_eq!(host.waiting(&space, Some(("s", Permissions::none()))), 0);
+        assert_eq!(host.waiting(&space, None), 1);
+        assert_eq!(
+            host.snapshot(&host_view(&scope))["tasks"][0]["status"],
+            "needs_you"
+        );
+
+        host.coordinators
+            .insert(space.clone(), delegation::tests::coordinator(1, true, 2));
+        let shared = host.tasklists.create(&space, "Two reasons", "", now).unwrap();
+        host.tasklists
+            .start_run(&space, Some(shared.id), "run-2", "Two reasons", false, now)
+            .unwrap();
+        let mut run = live(&space);
+        run.title = "Two reasons".into();
+        run.coordinator = Some(2);
+        run.set_report_state("why?", None, Some("question"));
+        host.live.insert("run-2".into(), run);
+        let args = json!({
+            "name":"probe","provider":"claude","brief":"Probe","requestId":"p-2","task":shared.id
+        });
+        host.coordinators
+            .get_mut(&space)
+            .unwrap()
+            .propose(&args, &team, &settings)
+            .unwrap();
+        let assign_approve = assign.allow(Permission::Approve);
+        let stored_count = 1;
+        assert_eq!(host.waiting(&space, Some(("s", assign_approve))), stored_count + 1);
+        assert_eq!(host.waiting(&space, Some(("s", assign))), stored_count + 1);
+        assert_eq!(host.waiting(&space, Some(("s", Permissions::none()))), 0);
+        let snapshot = host.snapshot(&host_view(&scope));
+        let item = snapshot["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["id"] == json!(shared.id))
+            .unwrap();
+        assert_eq!(item["status"], "needs_you");
+        assert_eq!(item["stored"], "in_progress");
+        assert!(item["reason"].as_str().is_some());
+    }
+
+    #[test]
+    fn finished_reach_keeps_only_runs_still_in_the_finished_list() {
+        let mut host = Workers::default();
+        let now = clock();
+        for i in 0..51u32 {
+            let id = format!("r{i}");
+            let mut run = live("space");
+            run.reach_tools = true;
+            run.reach_since = now;
+            run.pty = 100 + i;
+            host.live.insert(id.clone(), run);
+            host.leave(&id, None);
+        }
+        assert_eq!(host.tasks.finished("space").len(), 50);
+        assert!(!host.finished_reach.is_empty());
+        assert!(!host.finished_reach.contains_key("r0"), "a dropped run is removed");
+        assert!(host.finished_reach.contains_key("r50"));
+        host.clear_tasks("space", Permissions::none().allow(Permission::Assign))
+            .unwrap();
+        assert!(host.finished_reach.is_empty());
+    }
+
+    #[test]
+    fn a_done_report_counts_as_finished_for_the_allowance_limit() {
+        let mut run = live("space");
+        run.coordinator = Some(2);
+        run.epoch = 5;
+        run.owner_session = "host-session".into();
+        run.report = Some("done".into());
+        run.report_state = Some("done".into());
+        let mut live = HashMap::from([("r".to_string(), run)]);
+        assert!(allow::finished_own(&live, 2, "space", 5, "host-session"));
+        live.get_mut("r").unwrap().report_state = Some("question".into());
+        assert!(!allow::finished_own(&live, 2, "space", 5, "host-session"));
+    }
+
+    #[test]
+    fn task_list_writes_are_taken_under_lock_and_flushed_after_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasklist-test.json");
+        let mut host = Workers::default();
+        host.ensure_tasklist("space", path.clone());
+        let locked = std::sync::Mutex::new(host);
+        let writes = {
+            let mut guard = locked.lock().unwrap();
+            guard
+                .tasklists
+                .agent_create("space", 1, 1, "req-1", "One", "", 10)
+                .unwrap();
+            assert!(!path.exists(), "no disk write while the workers lock is held");
+            guard.take_task_writes()
+        };
+        tasks::flush(writes);
+        assert!(path.exists(), "the write runs after the lock is released");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["tasks"][0]["title"], json!("One"));
+        assert_eq!(saved["tasks"][0]["id"], json!(1));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn old_task_files_keep_their_format_and_import_runs_into_the_task_list() {
+        use super::super::task_list::Status;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let tasks_path = super::super::team_store::tasks_path(&workspace, "space", "/root").unwrap();
+        let list_path = super::super::task_list::tasklist_path(&workspace, "space", "/root").unwrap();
+        assert_ne!(tasks_path, list_path);
+        let old = json!({"tasks":[
+            {"taskId":"old-done","title":"Old done","tabName":"a","provider":"codex","state":"done","startedAt":10,"endedAt":20},
+            {"taskId":"old-stopped","title":"Old stopped","tabName":"b","provider":"codex","state":"stopped","startedAt":11,"endedAt":21},
+            {"taskId":"old-failed","title":"Old failed","tabName":"c","provider":"codex","state":"failed","startedAt":12,"endedAt":22},
+            {"taskId":"old-ended","title":"Old ended","tabName":"d","provider":"codex","state":"ended","startedAt":13,"endedAt":23},
+            {"taskId":"old-unknown","title":"Old unknown","tabName":"e","provider":"codex","state":"unknown","startedAt":14,"endedAt":24}
+        ]});
+        let bytes = serde_json::to_vec(&old).unwrap();
+        std::fs::write(&tasks_path, &bytes).unwrap();
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        #[allow(dead_code)]
+        struct OldTask {
+            task_id: String,
+            title: String,
+            tab_name: String,
+            provider: String,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            role: Option<String>,
+            state: String,
+            #[serde(default)]
+            report: Option<String>,
+            #[serde(default)]
+            artifact: Option<String>,
+            started_at: u64,
+            ended_at: u64,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OldFile {
+            tasks: Vec<OldTask>,
+        }
+        assert_eq!(serde_json::from_slice::<OldFile>(&bytes).unwrap().tasks.len(), 5);
+        let mut host = Workers::default();
+        host.tasks.ensure("space", tasks_path.clone());
+        host.ensure_tasklist("space", list_path.clone());
+        let tasks = host.tasklists.tasks("space");
+        assert_eq!(tasks.len(), 5);
+        let find = |title: &str| tasks.iter().find(|task| task.title == title).unwrap();
+        assert_eq!(find("Old done").status, Status::Done);
+        assert_eq!(find("Old stopped").status, Status::Canceled);
+        assert_eq!(find("Old stopped").note, "");
+        assert_eq!(find("Old failed").status, Status::Canceled);
+        assert_eq!(find("Old failed").note, "Failed");
+        assert_eq!(find("Old ended").note, "Result unknown");
+        assert_eq!(find("Old unknown").note, "Result unknown");
+        let writes = host.take_task_writes();
+        assert!(writes.iter().any(|(path, _)| path == &list_path));
+        assert!(!writes.iter().any(|(path, _)| path == &tasks_path));
+        tasks::flush(writes);
+        assert_eq!(std::fs::read(&tasks_path).unwrap(), bytes, "the old file is untouched");
+        assert!(path_exists(&list_path));
+        let mut reloaded = Workers::default();
+        reloaded.tasks.ensure("space", tasks_path.clone());
+        reloaded.ensure_tasklist("space", list_path.clone());
+        assert_eq!(reloaded.tasklists.tasks("space").len(), 5, "import is repeatable");
+
+        let mut run = live("space");
+        run.title = "Newest run".into();
+        host.live.insert("r-new".into(), run);
+        host.leave("r-new", None);
+        let writes = host.take_task_writes();
+        tasks::flush(writes);
+        let old_now: OldFile =
+            serde_json::from_slice(&std::fs::read(&tasks_path).unwrap()).unwrap();
+        assert!(old_now.tasks.iter().any(|task| task.task_id == "r-new"));
+        assert_eq!(old_now.tasks.len(), 6);
+
+        let mut final_load = Workers::default();
+        final_load.tasks.ensure("space", tasks_path);
+        final_load.ensure_tasklist("space", list_path);
+        assert_eq!(final_load.tasklists.tasks("space").len(), 6, "import is repeatable");
+    }
+
+    #[test]
+    fn an_in_progress_task_waits_after_a_restart() {
+        use super::super::task_list::Status;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let tasks_path = super::super::team_store::tasks_path(&workspace, "space", "/root").unwrap();
+        let list_path = super::super::task_list::tasklist_path(&workspace, "space", "/root").unwrap();
+        let mut host = Workers::default();
+        host.tasks.ensure("space", tasks_path.clone());
+        host.ensure_tasklist("space", list_path.clone());
+        let task = host.tasklists.create("space", "Long work", "", 10).unwrap();
+        host.tasklists
+            .start_run("space", Some(task.id), "run-1", "Long work", false, 11)
+            .unwrap();
+        let writes = host.take_task_writes();
+        tasks::flush(writes);
+        let mut reloaded = Workers::default();
+        reloaded.tasks.ensure("space", tasks_path);
+        reloaded.ensure_tasklist("space", list_path);
+        let loaded = reloaded.tasklists.tasks("space");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].status, Status::Waiting);
+        assert_eq!(loaded[0].note, "Terax restarted, result unknown");
+    }
+
+    #[test]
+    fn the_agent_task_list_returns_open_and_ten_newest_closed() {
+        use super::super::task_list::{Change, Status};
+        let (mut host, _scope, space, _path, _dir) = task_host();
+        let mut ids = Vec::new();
+        for i in 0..12u32 {
+            ids.push(host.tasklists.create(&space, &format!("Task {i}"), "", 10 + u64::from(i)).unwrap().id);
+        }
+        for (i, id) in ids.iter().enumerate() {
+            let task = host.tasklists.task(&space, *id).unwrap().clone();
+            let status = if i == 0 { Status::Planned } else { Status::Done };
+            host.tasklists
+                .update_person(
+                    &space,
+                    *id,
+                    task.revision,
+                    Change { status: Some(status), ..Default::default() },
+                    100 + i as u64,
+                )
+                .unwrap();
+        }
+        let live = HashMap::new();
+        let reply = tasks::agent_list_json(&space, &host.tasklists, &live, None, 200);
+        let items = reply["tasks"].as_array().unwrap();
+        assert_eq!(items.len(), 11);
+        assert_eq!(items[0]["id"], json!(1));
+        assert_eq!(items[0]["status"], "planned");
+        assert_eq!(items[0]["personRevision"], json!(0));
+        let closed: Vec<u64> = items[1..]
+            .iter()
+            .map(|item| item["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(closed, vec![12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+    }
+
+    #[test]
+    fn a_spawn_without_task_creates_one_and_another_space_cannot_change_it() {
+        use super::super::task_list::{Change, Status};
+        let mut lists = tasks::TaskLists::default();
+        let team = delegation::tests::role_less_team();
+        let settings = super::super::worker_request::tests::settings("--safe");
+        let space = "space";
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        let args = json!({"name":"backend","provider":"claude","brief":"Fix the import","requestId":"old-text-spawn"});
+        let id = delegation::resolve_proposal_task(
+            &mut lists,
+            &c,
+            space,
+            "agent_spawn",
+            &args,
+            None,
+            10,
+        )
+        .unwrap()
+        .unwrap();
+        let task = lists.task(space, id).unwrap();
+        assert_eq!((task.title.as_str(), task.status), ("Fix the import", Status::Planned));
+        let mut request = args.clone();
+        request["task"] = json!(id);
+        let proposed = c.propose(&request, &team, &settings).unwrap();
+        assert_eq!(proposed["status"], "pending_review");
+        let proposal = c.proposals.get(proposed["proposalId"].as_str().unwrap()).unwrap();
+        assert_eq!(proposal.member.as_ref().unwrap().task, Some(id));
+        let again = delegation::resolve_proposal_task(
+            &mut lists,
+            &c,
+            space,
+            "agent_spawn",
+            &args,
+            None,
+            11,
+        )
+        .unwrap();
+        assert_eq!(again, Some(id), "the same request keeps the same task");
+        assert_eq!(
+            lists
+                .agent_update(
+                    "other",
+                    1,
+                    id,
+                    1,
+                    Change { status: Some(Status::Done), ..Default::default() },
+                    super::super::task_list::WorkerView::default(),
+                    12,
+                )
+                .unwrap_err(),
+            "not_found"
+        );
+        assert!(lists.task("other", id).is_none());
+        assert!(!delegation::worker_op_supported("task_update"));
+        assert!(!delegation::worker_op_supported("task_list"));
+        assert!(!delegation::worker_op_supported("task_create"));
+        let closed = lists.update_person(
+            space,
+            id,
+            1,
+            Change { status: Some(Status::Canceled), ..Default::default() },
+            13,
+        );
+        assert!(closed.is_ok());
+        assert_eq!(
+            delegation::resolve_proposal_task(
+                &mut lists,
+                &c,
+                space,
+                "agent_spawn",
+                &json!({"name":"x","provider":"claude","brief":"y","requestId":"r2","task":id}),
+                None,
+                14,
+            )
+            .unwrap_err(),
+            "task_closed"
+        );
+        assert_eq!(lists.tasks("other").len(), 0);
+    }
+
+    #[test]
+    fn spawning_with_a_task_keeps_its_number_in_the_review_digest() {
+        let role = delegation::tests::role_less_team();
+        let settings = super::super::worker_request::tests::settings("--safe");
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(2),
+            cli: None,
+        };
+        let member = |task: u32| Member {
+            provider: "claude".into(),
+            tab_name: "a".into(),
+            brief: "do".into(),
+            task: Some(task),
+            ..Default::default()
+        };
+        let digest = |task: u32| {
+            review(&scope, &role, &settings, &[member(task)], &[])
+                .unwrap()
+                .digest
+        };
+        assert_ne!(digest(1), digest(2));
+        let shown = delegation::with_command(&member(3), &settings);
+        assert_eq!(shown["task"], json!(3));
+    }
+
+    fn task_host() -> (Workers, SpaceScope, String, PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let space = "space".to_owned();
+        let scope = SpaceScope::new("boot", &space, "sess").unwrap();
+        let tasks_path = super::super::team_store::tasks_path(&workspace, &space, "/root").unwrap();
+        let list_path = super::super::task_list::tasklist_path(&workspace, &space, "/root").unwrap();
+        let mut host = Workers::default();
+        host.tasks.ensure(&space, tasks_path);
+        host.ensure_tasklist(&space, list_path.clone());
+        (host, scope, space, list_path, dir)
+    }
+
+    fn path_exists(path: &std::path::Path) -> bool {
+        std::fs::metadata(path).is_ok()
+    }
+
+    #[test]
+    fn agent_task_create_and_update_follow_rate_and_revision_rules() {
+        use super::super::task_list::{Change, Status, WorkerView};
+        let (mut host, _scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let task = host
+            .tasklists
+            .agent_create(&space, 7, 1, "req-a", "Task A", "note", now)
+            .unwrap();
+        let again = host
+            .tasklists
+            .agent_create(&space, 7, 1, "req-a", "Task A", "note", now + 1)
+            .unwrap();
+        assert_eq!(again.id, task.id);
+        assert_eq!(
+            host.tasklists
+                .agent_create(&space, 7, 1, "req-a", "Task A", "other", now)
+                .unwrap_err(),
+            "request_conflict"
+        );
+        assert_eq!(
+            host.tasklists
+                .agent_update(
+                    &space,
+                    7,
+                    task.id,
+                    2,
+                    Change { status: Some(Status::Waiting), ..Default::default() },
+                    WorkerView::default(),
+                    now
+                )
+                .unwrap_err(),
+            "stale_context"
+        );
+        let updated = host
+            .tasklists
+            .agent_update(
+                &space,
+                7,
+                task.id,
+                1,
+                Change {
+                    status: Some(Status::Waiting),
+                    note: Some("Waiting for review".into()),
+                    ..Default::default()
+                },
+                WorkerView::default(),
+                now,
+            )
+            .unwrap();
+        assert_eq!((updated.revision, updated.status), (2, Status::Waiting));
+        let writes = host.take_task_writes();
+        tasks::flush(writes);
+        let same = host
+            .tasklists
+            .agent_update(
+                &space,
+                7,
+                task.id,
+                2,
+                Change {
+                    status: Some(Status::Waiting),
+                    note: Some("Waiting for review".into()),
+                    ..Default::default()
+                },
+                WorkerView::default(),
+                now,
+            )
+            .unwrap();
+        assert_eq!(same.revision, 2);
+        assert!(host.take_task_writes().is_empty(), "an unchanged update writes nothing");
+        let empty = host.tasklists.create(&space, "Empty note", "", now).unwrap();
+        assert_eq!(
+            host.tasklists
+                .agent_update(
+                    &space,
+                    7,
+                    empty.id,
+                    1,
+                    Change { status: Some(Status::NeedsYou), ..Default::default() },
+                    WorkerView::default(),
+                    now
+                )
+                .unwrap_err(),
+            "invalid_params"
+        );
+        for i in 0..30 {
+            host.tasklists
+                .agent_create(&space, 9, 1, &format!("rate-{i}"), &format!("Rate {i}"), "", now)
+                .unwrap();
+        }
+        assert_eq!(
+            host.tasklists
+                .agent_create(&space, 9, 1, "rate-30", "Rate 30", "", now)
+                .unwrap_err(),
+            "rate_limited"
+        );
+        let second = host.tasklists.create(&space, "Running", "", now).unwrap();
+        host.tasklists
+            .start_run(&space, Some(second.id), "run-x", "Running", false, now)
+            .unwrap();
+        let mut run = live(&space);
+        run.title = "Running".into();
+        run.coordinator = Some(2);
+        host.live.insert("run-x".into(), run);
+        let worker = host.tasklists.worker(&space, second.id, &host.live);
+        assert!(worker.running && !worker.reported_done);
+        let revision = host.tasklists.task(&space, second.id).unwrap().revision;
+        assert_eq!(
+            host.tasklists
+                .agent_update(
+                    &space,
+                    7,
+                    second.id,
+                    revision,
+                    Change { status: Some(Status::Planned), ..Default::default() },
+                    worker,
+                    now
+                )
+                .unwrap_err(),
+            "worker_running"
+        );
+    }
+
+    #[test]
+    fn unbind_wakes_agent_tasks_and_clear_tasks_removes_closed_ones() {
+        use super::super::task_list::{Change, Status};
+        let (mut host, _scope, space, _path, _dir) = task_host();
+        host.coordinators
+            .insert(space.clone(), delegation::tests::coordinator(1, true, 2));
+        let now = clock();
+        let task = host
+            .tasklists
+            .agent_create(&space, 7, 1, "req-u", "Agent task", "", now)
+            .unwrap();
+        host.unbind(&space, true, true).unwrap();
+        let ended = host.tasklists.task(&space, task.id).unwrap();
+        assert_eq!((ended.status, ended.note.as_str()), (Status::Waiting, "Coordinator ended"));
+
+        let open = host.tasklists.create(&space, "Open", "", now).unwrap();
+        let closed = host.tasklists.create(&space, "Closed", "", now).unwrap();
+        host.tasklists
+            .update_person(
+                &space,
+                closed.id,
+                1,
+                Change { status: Some(Status::Canceled), ..Default::default() },
+                now,
+            )
+            .unwrap();
+        host.clear_tasks(&space, Permissions::none().allow(Permission::Assign))
+            .unwrap();
+        assert!(host.tasklists.task(&space, closed.id).is_none());
+        assert!(host.tasklists.task(&space, open.id).is_some());
+    }
+
+    #[test]
+    fn continuing_a_closed_task_reopens_it_only_for_a_person() {
+        use super::super::task_list::{Change, Status};
+        let (mut host, _scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let task = host.tasklists.create(&space, "Closed", "", now).unwrap();
+        host.tasklists
+            .update_person(
+                &space,
+                task.id,
+                1,
+                Change { status: Some(Status::Canceled), ..Default::default() },
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            host.tasklists
+                .start_run(&space, Some(task.id), "run-a", "Closed", false, now)
+                .unwrap_err(),
+            "task_closed"
+        );
+        let id = host
+            .tasklists
+            .start_run(&space, Some(task.id), "run-b", "Closed", true, now)
+            .unwrap();
+        assert_eq!(id, task.id);
+        let task = host.tasklists.task(&space, task.id).unwrap();
+        assert_eq!(task.status, Status::InProgress);
+        assert_eq!(task.runs, vec!["run-b".to_owned()]);
     }
 
     #[test]

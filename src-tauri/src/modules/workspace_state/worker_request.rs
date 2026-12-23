@@ -98,6 +98,13 @@ pub(crate) enum Action {
         ids: Vec<String>,
     },
     ClearTasks,
+    SetTaskStatus {
+        task: u32,
+        revision: u64,
+        status: String,
+        #[serde(default)]
+        stop_worker: bool,
+    },
     AllowSession {
         ids: Vec<String>,
         commands: Vec<String>,
@@ -135,6 +142,8 @@ pub(crate) struct Member {
     /// conversation continues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u32>,
 }
 
 pub(super) const MAX_TITLE_CHARS: usize = 80;
@@ -642,6 +651,45 @@ pub(super) mod tests {
                 .unwrap_err()
                 .starts_with("unsupported"));
         }
+    }
+
+    #[test]
+    fn set_task_status_requires_task_revision_and_status_and_allows_stop_worker() {
+        let parse = |action: serde_json::Value| {
+            serde_json::from_value::<Request>(serde_json::json!({
+                "spaceId":"s","activationEpoch":1,"bootId":"b","action":action
+            }))
+        };
+        let request = parse(serde_json::json!({"kind":"setTaskStatus","task":3,"revision":5,"status":"canceled"}))
+            .unwrap();
+        assert!(matches!(
+            request.action,
+            Action::SetTaskStatus { task: 3, revision: 5, ref status, stop_worker: false }
+                if status == "canceled"
+        ));
+        let request = parse(serde_json::json!({
+            "kind":"setTaskStatus","task":3,"revision":5,"status":"canceled","stopWorker":true
+        }))
+        .unwrap();
+        assert!(matches!(
+            request.action,
+            Action::SetTaskStatus { task: 3, revision: 5, stop_worker: true, .. }
+        ));
+        for bad in [
+            serde_json::json!({"kind":"setTaskStatus","task":3,"revision":5,"status":"waiting","stopWorker":true,"extra":1}),
+            serde_json::json!({"kind":"setTaskStatus","task":3,"revision":5}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        let member: Member = serde_json::from_value(
+            serde_json::json!({"provider":"codex","tabName":"a","brief":"b","task":7}),
+        )
+        .unwrap();
+        assert_eq!(member.task, Some(7));
+        assert!(serde_json::from_value::<Member>(serde_json::json!({
+            "provider":"codex","tabName":"a","brief":"b","task":"seven"
+        }))
+        .is_err());
     }
 
     #[test]

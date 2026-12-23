@@ -132,18 +132,26 @@ pub fn fixed_start(reach: Reach<'_>) -> String {
         Reach::Tools(_) => format!(
             "You coordinate CLI workers in this Terax Space. Use the tools of the MCP server \
              {SERVER}: agent_spawn (one call per worker), agent_wait with the cursor of the last \
-             call, agent_list, task_complete, and list_terminals for the Space's other open \
-             terminal tabs. If you do not have them, run the program {program} with agent spawn \
-             --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
-             --request-id <id>, agent wait, agent list, task complete, and terminals."
+             call, agent_list, task_create, task_update, task_complete, and list_terminals for the \
+             Space's other open terminal tabs. First write your plan with task_create (one per part, \
+             a small job needs one); pass its number as task to agent_spawn; keep each status \
+             current with task_update; use needs_you with a note when the person must answer. If \
+             you do not have them, run the program {program} with agent spawn --tab <name> --title \
+             \"<title>\" --provider <agent> --brief \"<text>\" --request-id <id> --task <n>, agent \
+             wait, agent list, task create --title \"<title>\" --request-id <id>, task update --task \
+             <n> --revision <r>, task complete, and terminals."
         ),
         Reach::Cli(_) => format!(
             "You coordinate CLI workers in this Terax Space; propose them with `{program} agent \
              spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
-             --request-id <id>`, one call each; a person approves; then run `{program} agent wait` \
-             with the cursor of the last call until all have reported; read results with \
-             `{program} agent list`; close a task with `{program} task complete`; see the Space's \
-             other open terminal tabs with `{program} terminals`."
+             --request-id <id> --task <n>`, one call each; a person approves; then run `{program} \
+             agent wait` with the cursor of the last call until all have reported; read results \
+             with `{program} agent list`; close a task with `{program} task complete`; see the \
+             Space's other open terminal tabs with `{program} terminals`. First write your plan \
+             with `{program} task create --title <title> --request-id <id>` (one per part, a small \
+             job needs one); pass its number as `--task <n>` to `agent spawn`; keep each status \
+             current with `{program} task update --task <n> --revision <r>`; use `needs_you` with \
+             a note when the person must answer."
         ),
     }
 }
@@ -153,13 +161,14 @@ pub fn report_line(reach: Reach<'_>) -> String {
     match reach {
         Reach::Tools(_) => format!(
             "{REPORT_START} use the tool task_report with message \"<short result>\" (optional \
-             artifact and state question|failed), and task_inbox. If you do not have them, run the \
-             program {program} with task report --message \"<short result>\" [--artifact <file>] \
-             [--state question|failed], and task inbox."
+             artifact and state done|question|failed; only done moves the task on), and task_inbox. \
+             If you do not have them, run the program {program} with task report --message \
+             \"<short result>\" [--artifact <file>] [--state done|question|failed], and task inbox."
         ),
         Reach::Cli(_) => format!(
-            "{REPORT_START} run: {program} task report --message \"<short result>\" \
-             [--artifact <file>] [--state question|failed]. Read messages with: {program} task inbox."
+            "{REPORT_START} run: {program} task report --message \"<short result>\" [--artifact \
+             <file>] [--state done|question|failed]; only done moves the task on. Read messages \
+             with: {program} task inbox."
         ),
     }
 }
@@ -350,6 +359,8 @@ mod tests {
             "agent_spawn",
             "agent_wait",
             "agent_list",
+            "task_create",
+            "task_update",
             "task_complete",
             "list_terminals",
             "task_report",
@@ -384,8 +395,33 @@ mod tests {
         assert!(report_cli.contains(&format!("Read messages with: {quoted} task inbox.")));
         assert_eq!(
             report_line(bare),
-            "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state question|failed]. Read messages with: terax task inbox."
+            "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]; only done moves the task on. Read messages with: terax task inbox."
         );
+        for line in [report_line(tools_reach), report_line(cli_reach)] {
+            assert!(line.contains("state done|question|failed"), "{line}");
+        }
+        for text in [fixed_start(tools_reach), fixed_start(cli_reach)] {
+            assert!(text.contains("task_create") || text.contains("task create"), "{text}");
+            assert!(text.contains("task_update") || text.contains("task update"), "{text}");
+            assert!(text.contains("needs_you"), "{text}");
+            assert!(text.contains("agent_spawn") || text.contains("agent spawn"), "{text}");
+            assert!(text.contains("task") && text.contains("note"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_old_report_line_without_done_is_still_replaced() {
+        let old_cli = "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state question|failed]. Read messages with: terax task inbox.";
+        let old_tools = "When you finish, or need an answer, use the tool task_report with message \"<short result>\" (optional artifact and state question|failed), and task_inbox.";
+        let new = report_line(Reach::Cli(Some("/opt/terax-cli")));
+        for old in [old_cli, old_tools] {
+            let mut brief = format!("do the work\n\n{old}");
+            set_report_line(&mut brief, &new);
+            assert_eq!(brief.matches(REPORT_START).count(), 1, "{brief}");
+            assert!(brief.contains(&new), "{brief}");
+            assert!(!brief.contains(old), "{brief}");
+            assert!(brief.starts_with("do the work\n\n"));
+        }
     }
 
     #[test]

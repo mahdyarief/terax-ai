@@ -80,9 +80,11 @@ impl Workers {
                 )
             })
             .collect();
+        let tasks = self.tasklists.listed(space);
         fingerprint((
             runs,
             finished,
+            tasks,
             self.coordinators
                 .get(space)
                 .map(|c| (c.listed(), c.reach(&self.contacts, now, true))),
@@ -213,6 +215,7 @@ impl Workers {
                     self.panels.remove(&id);
                     self.coordinators.remove(&id);
                     self.exited.retain(|p| p.space != id);
+                    self.tasklists.coordinator_ended(&id, clock());
                 }
                 let value = self.panels.get(&id).and_then(Panel::value);
                 (topic(&id), value)
@@ -257,6 +260,13 @@ pub(super) fn sync_host(
                     space.meta.root.as_deref().unwrap_or_default(),
                 ) {
                     host.tasks.ensure(id, tasks_path);
+                }
+                if let Ok(list_path) = super::super::task_list::tasklist_path(
+                    path,
+                    id,
+                    space.meta.root.as_deref().unwrap_or_default(),
+                ) {
+                    host.ensure_tasklist(id, list_path);
                 }
             }
         }
@@ -802,6 +812,42 @@ mod tests {
         assert_eq!(cleared["revision"], 7, "a cleared list is listed");
         assert!(host.tasks.finished(&a).is_empty());
         assert_eq!(sync(&mut host, &model, &a), Some(cleared), "nothing changed");
+    }
+
+    #[test]
+    fn task_list_changes_move_the_revision_and_waiting_count() {
+        use super::super::super::task_list::{Change, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        toggle(&mut model, &a, true);
+        let mut host = Workers::default();
+        host.ensure_tasklist(
+            &a,
+            super::super::super::task_list::tasklist_path(&path, &a, "").unwrap(),
+        );
+        assert!(sync_path(&mut host, &model, &a, &path).is_none());
+        let task = host.tasklists.create(&a, "First", "", 10).unwrap();
+        let added = sync_path(&mut host, &model, &a, &path).unwrap();
+        assert_eq!(added["revision"], json!(1));
+        assert_eq!(sync_path(&mut host, &model, &a, &path), Some(added.clone()));
+        host.tasklists
+            .update_person(
+                &a,
+                task.id,
+                1,
+                Change {
+                    status: Some(Status::NeedsYou),
+                    note: Some("Which?".into()),
+                    ..Default::default()
+                },
+                20,
+            )
+            .unwrap();
+        let needs = sync_path(&mut host, &model, &a, &path).unwrap();
+        assert!(needs["revision"].as_u64().unwrap() > added["revision"].as_u64().unwrap());
+        assert_eq!(needs["waiting"], json!(1));
     }
 
     #[cfg(unix)]

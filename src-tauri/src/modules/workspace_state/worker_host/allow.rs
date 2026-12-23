@@ -291,7 +291,9 @@ pub(super) fn finished_own(
     live.values().any(|run| {
         own_worker(run, pty, space, epoch, host_session)
             && run.report_state.as_deref() != Some("question")
-            && (run.report.is_some() || run.complete)
+            && (run.report.is_some()
+                || run.complete
+                || run.report_state.as_deref() == Some("done"))
     })
 }
 

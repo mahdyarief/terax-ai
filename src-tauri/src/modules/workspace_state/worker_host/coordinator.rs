@@ -264,6 +264,7 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
     let tab_id = staged.tab;
     let leaf_id = staged.leaf;
     let root_path = staged.root.clone();
+    let started = clock();
     let (pty, ended) =
         (ctx.deps.spawn)(ctx.meta.terminal_window(), tab_id, leaf_id, &root_path, &launch)?;
     let target = match super::super::worker_tabs::bind(&mut staged, ctx.space_id, pty).and_then(
@@ -329,7 +330,7 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             name: title,
             provider: Some(ctx.provider.to_owned()),
             model,
-            started_at: clock(),
+            started_at: started,
             by_hand: false,
             reach_tools,
             ended_at: None,
@@ -378,6 +379,11 @@ pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
     };
     let coordinator =
         delegation::bind(&ctx.state.model, ctx.meta, ctx.pane, ctx.target, ctx.host)?;
+    let was_live = ctx
+        .host
+        .coordinators
+        .get(ctx.space_id)
+        .is_some_and(|old| old.live);
     if ctx.enable && !team.mcp {
         let mut updated = team.clone();
         updated.mcp = true;
@@ -385,6 +391,9 @@ pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
         ctx.host.settings_saved(ctx.space_id, saved.mcp);
     }
     ctx.host.coordinators.insert(ctx.space_id.to_owned(), coordinator);
+    if was_live {
+        ctx.host.tasklists.coordinator_ended(ctx.space_id, clock());
+    }
     Ok(text)
 }
 
@@ -2230,5 +2239,31 @@ mod tests {
         }
         rig.host.contacts.clear();
         assert_eq!(look(&rig.host)["reach"], "stopped_early");
+    }
+
+    #[test]
+    fn a_contact_during_spawn_counts_as_connected() {
+        let mut rig = rig();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let share = seen.clone();
+        let spawn = move |_: &str, _: u32, _: u32, _: &Path, _: &Launch| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let pty = 41;
+            let at = clock();
+            *share.lock().unwrap() = Some((pty, at));
+            Ok((pty, Ended::fake(false)))
+        };
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r-time", "claude", &rig.command.clone(), false, deps).unwrap();
+        let (pty, at) = seen.lock().unwrap().unwrap();
+        rig.host.contacts.insert(pty, at);
+        let c = &rig.host.coordinators[&rig.space];
+        assert_eq!(c.reach(&rig.host.contacts, clock(), true), Some("connected"));
     }
 }

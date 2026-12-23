@@ -568,7 +568,7 @@ pub fn worker_event(
             explicit_note = Some(note);
         }
         WorkerEvent::Stopped { run } => {
-            if !is_newest_run(&task, &run) {
+            if !is_newest_run(&task, &run) || task.reported_run.as_deref() == Some(run.as_str()) {
                 return unchanged(old);
             }
             dropped = record_run(&mut task, &run);
@@ -1574,6 +1574,34 @@ mod tests {
         assert_eq!(ended.task.status, Status::NeedsYou);
         assert_eq!(ended.task.note, "Which file?");
         assert_eq!(ended.task.revision, moved.task.revision);
+    }
+
+    #[test]
+    fn stopped_after_reported_done_stays_reported() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Check backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "A".into() }, true, 20).unwrap();
+        let reported = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "A".into() },
+            true,
+            30,
+        )
+        .unwrap();
+        assert_eq!((reported.task.status, reported.task.note.as_str()), (Status::Waiting, "Reported, coordinator checks it"));
+        let stopped = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Stopped { run: "A".into() },
+            true,
+            40,
+        )
+        .unwrap();
+        assert!(!stopped.changed);
+        assert_eq!(stopped.task.status, Status::Waiting);
+        assert_eq!(stopped.task.note, "Reported, coordinator checks it");
+        assert_eq!(stopped.task.revision, reported.task.revision);
     }
 
     #[test]

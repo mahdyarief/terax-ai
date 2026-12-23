@@ -6,9 +6,9 @@ use terax_control_protocol::public::{validate, OPS};
 fn public_code(error: &str) -> &str {
     match error {
         "stale_context" | "unsupported" | "not_found" | "ambiguous_name" | "unknown_role"
-        | "queue_full" | "request_conflict" | "unknown_agent" | "unsupported_command"
+        | "queue_full" | "rate_limited" | "request_conflict" | "unknown_agent" | "unsupported_command"
         | "model_unsupported" | "model_not_allowed" | "provider_mismatch" | "invalid_params"
-        | "too_large" => error,
+        | "task_closed" | "worker_running" | "too_large" => error,
         _ => "permission_denied",
     }
 }
