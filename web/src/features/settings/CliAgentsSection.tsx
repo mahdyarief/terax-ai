@@ -529,26 +529,15 @@ function AgentDialog(props: {
         <div class="flex flex-col gap-1">
           <FieldLabel>How the task is given</FieldLabel>
           <div class="flex flex-wrap items-center gap-1.5">
-            <select
-              aria-label="How the task is given"
-              aria-describedby={helpId}
+            <Select<BriefChoice>
+              label="How the task is given"
+              describedBy={helpId}
               value={briefChoice()}
-              onChange={(e) =>
-                changeBrief(e.currentTarget.value as BriefChoice)
-              }
-              class="pointer-coarse:min-h-11 h-8 w-48 max-w-full min-w-0 rounded-3xl border border-transparent bg-input/50 px-3 py-2 text-[12px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
-            >
-              <For each={briefChoices()}>
-                {(option) => (
-                  <option
-                    value={option.value}
-                    selected={briefChoice() === option.value}
-                  >
-                    {option.label}
-                  </option>
-                )}
-              </For>
-            </select>
+              options={briefChoices()}
+              onChange={changeBrief}
+              class="pointer-coarse:min-h-11 h-8 w-48 max-w-full text-[12px]"
+              itemClass="text-[12px]"
+            />
             <Show when={briefFlag() !== null}>
               <Input
                 value={briefFlag() ?? ""}

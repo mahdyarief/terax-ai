@@ -53,6 +53,7 @@ vi.mock("@/core/state", () => ({
 // Loaded on first use; a cold import can outlast the query's wait.
 beforeAll(async () => {
   await import("@/ui/dialog-surface");
+  await import("@/ui/select-surface");
 });
 
 // The store outlives a test, so revisions keep rising across them.
@@ -146,37 +147,61 @@ const helpFor = (choice: string) =>
     manual: "Terax shows the task; you paste it and press Enter.",
   })[choice];
 
-const briefSelect = () =>
-  screen.getByRole("combobox", {
-    name: "How the task is given",
-  }) as HTMLSelectElement;
+const briefTrigger = () =>
+  screen.getByRole("button", {
+    name: /How the task is given/,
+  }) as HTMLButtonElement;
 
-it("offers four ways, ties help to the select, and keeps the option field", () => {
+const briefLabel = () =>
+  briefTrigger().querySelector('[data-slot="select-value"]')?.textContent;
+
+const openBrief = async () => {
+  fireEvent.click(briefTrigger());
+  flush();
+  await vi.dynamicImportSettled();
+  flush();
+  return screen.findByRole("listbox", { name: "How the task is given" });
+};
+
+const closeBrief = async () => {
+  const listbox = screen.queryByRole("listbox");
+  if (!listbox) return;
+  fireEvent.keyDown(listbox, { key: "Escape" });
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+};
+
+const chooseBrief = async (label: string) => {
+  await openBrief();
+  const option = await screen.findByRole("option", { name: label });
+  fireEvent.keyDown(option, { key: "Enter" });
+  await vi.waitFor(() => expect(briefLabel()).toBe(label));
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  flush();
+};
+
+it("offers four ways, ties help to the select, and keeps the option field", async () => {
   const view = open();
   fireEvent.click(view.getAllByRole("button", { name: "Edit" })[0]);
   flush();
-  const select = briefSelect();
-  expect([...select.options].map((option) => option.textContent)).toEqual(
-    fourChoices,
-  );
-  expect(select.value).toBe("argument");
-  const helpId = select.getAttribute("aria-describedby")!;
+  expect(briefLabel()).toBe("With the start command");
+  const helpId = briefTrigger().getAttribute("aria-describedby")!;
   expect(document.getElementById(helpId)?.textContent).toBe(
     helpFor("argument"),
   );
-  fireEvent.change(select, { target: { value: "manual" } });
-  flush();
-  expect(briefSelect().value).toBe("manual");
+  await openBrief();
+  expect(
+    screen.getAllByRole("option").map((option) => option.textContent),
+  ).toEqual(fourChoices);
+  await closeBrief();
+  await chooseBrief("By hand");
   expect(document.getElementById(helpId)?.textContent).toBe(helpFor("manual"));
-  fireEvent.change(briefSelect(), { target: { value: "flag" } });
-  flush();
+  await chooseBrief("After an option");
   expect(document.getElementById(helpId)?.textContent).toBe(helpFor("flag"));
   expect(
     (screen.getByRole("textbox", { name: "Task option" }) as HTMLInputElement)
       .value,
   ).toBe("--prompt");
-  fireEvent.change(briefSelect(), { target: { value: "automatic" } });
-  flush();
+  await chooseBrief("Automatic: Terax types it in");
   expect(document.getElementById(helpId)?.textContent).toBe(
     helpFor("automatic"),
   );
@@ -186,17 +211,15 @@ it("starts a new custom agent on Automatic and warns only then", async () => {
   const view = open();
   fireEvent.click(view.getByRole("button", { name: /Add agent/ }));
   flush();
-  expect(briefSelect().value).toBe("automatic");
+  expect(briefLabel()).toBe("Automatic: Terax types it in");
   const warning =
     "Do not use this for Freebuff, also not through another command: your account may be blocked.";
   expect(screen.getByText(warning)).toBeDefined();
   type(dialogField("e.g. Aider"), "Aider");
   type(dialogField("e.g. aider --model sonnet"), "aider");
-  fireEvent.change(briefSelect(), { target: { value: "manual" } });
-  flush();
+  await chooseBrief("By hand");
   expect(screen.queryByText(warning)).toBeNull();
-  fireEvent.change(briefSelect(), { target: { value: "automatic" } });
-  flush();
+  await chooseBrief("Automatic: Terax types it in");
   expect(screen.getByText(warning)).toBeDefined();
   fireEvent.click(
     screen
@@ -219,8 +242,7 @@ it("saves After an option from the same field", async () => {
   flush();
   type(dialogField("e.g. Aider"), "Aider");
   type(dialogField("e.g. aider --model sonnet"), "aider");
-  fireEvent.change(briefSelect(), { target: { value: "flag" } });
-  flush();
+  await chooseBrief("After an option");
   type(screen.getByRole("textbox", { name: "Task option" }), "--task");
   fireEvent.click(
     screen
@@ -235,16 +257,21 @@ it("saves After an option from the same field", async () => {
   });
 });
 
-it("offers no Automatic for Freebuff and explains why", () => {
+it("offers no Automatic for Freebuff and explains why", async () => {
   const view = open();
   const row = view.getByText("Freebuff").closest("li")!;
   fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
   flush();
-  const select = briefSelect();
-  expect([...select.options].map((option) => option.textContent)).not.toContain(
-    "Automatic: Terax types it in",
+  expect(briefLabel()).toBe("By hand");
+  await openBrief();
+  const options = screen
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  expect(options).not.toContain("Automatic: Terax types it in");
+  expect(options).toEqual(
+    fourChoices.filter((choice) => choice !== fourChoices[0]),
   );
-  expect(select.value).toBe("manual");
+  await closeBrief();
   expect(
     screen.getByText(
       "Freebuff does not allow input from other programs and may block your account, so you paste the task yourself.",

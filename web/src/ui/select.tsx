@@ -5,8 +5,8 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  lazy,
   Loading,
+  lazy,
   Show,
 } from "solid-js";
 
@@ -32,6 +32,7 @@ export function Select<T extends string | number>(props: {
   onChange: (value: T) => void;
   class?: string;
   itemClass?: string;
+  describedBy?: string;
 }) {
   const id = createUniqueId();
   let anchor!: HTMLButtonElement;
@@ -59,6 +60,7 @@ export function Select<T extends string | number>(props: {
         ref={anchor}
         type="button"
         aria-label={`${props.label} ${selected().label}`}
+        aria-describedby={props.describedBy}
         aria-haspopup="listbox"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={open() ? id : undefined}

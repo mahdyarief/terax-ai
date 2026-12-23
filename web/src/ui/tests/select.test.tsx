@@ -69,3 +69,42 @@ it("opens, navigates, commits and dismisses a modal select", async () => {
     scrollTo.mockRestore();
   });
 });
+
+it("passes an optional description to the trigger only when given", () => {
+  const options = [
+    { value: "Alpha", label: "Alpha" },
+    { value: "Bravo", label: "Bravo" },
+  ];
+  const withHelp = render(() => (
+    <>
+      <p id="select-help">Choose one</p>
+      <Select
+        label="Choice"
+        value="Alpha"
+        options={options}
+        onChange={() => {}}
+        describedBy="select-help"
+      />
+    </>
+  ));
+  expect(
+    screen
+      .getByRole("button", { name: /Choice/ })
+      .getAttribute("aria-describedby"),
+  ).toBe("select-help");
+  withHelp.unmount();
+  const withoutHelp = render(() => (
+    <Select
+      label="Choice"
+      value="Alpha"
+      options={options}
+      onChange={() => {}}
+    />
+  ));
+  expect(
+    screen
+      .getByRole("button", { name: /Choice/ })
+      .getAttribute("aria-describedby"),
+  ).toBeNull();
+  withoutHelp.unmount();
+});
