@@ -5,8 +5,6 @@ import { classTexts, constantsOf } from "./classTexts";
 
 /** What a file may still do: `file`, the finding, and why. */
 const EXCEPTIONS: [file: string, wrong: string, reason: string][] = [
-  // TEMPORARY: the usage panel has its own change; Dy removes this at the merge.
-  ["features/agents/usage/UsagePanel.tsx", "<select>", "changed elsewhere"],
   ["web/PairingScreen.tsx", "text-base", "the code is read digit by digit"],
 ];
 
