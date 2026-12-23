@@ -13,6 +13,7 @@ import {
 export type UsageSnapshot = {
   enabled: boolean;
   partial: boolean;
+  missing?: string[];
   updatedAt: number;
   clients: {
     provider: string;
@@ -129,6 +130,18 @@ function quotaSentence(client: {
 
 function quotaAsOf(quotas: { at: number }[]) {
   return Math.max(...quotas.map((quota) => quota.at));
+}
+
+const MISSING: Record<string, string> = {
+  pruned: "oldest records removed",
+  skipped: "part of a log could not be read",
+  past: "use before a session was first seen",
+  reading: "still reading logs",
+};
+
+function partialLabel(missing: string[] = []) {
+  const reasons = missing.flatMap((reason) => MISSING[reason] ?? []);
+  return ["Partial data", reasons.join(", ")].filter(Boolean).join(": ");
 }
 
 const POLL_MS = 1000;
@@ -660,7 +673,7 @@ export default function UsagePanel(props: UsagePanelProps) {
               <span>Updated {formatDateTime(snap().updatedAt)}</span>
               <Show when={snap().partial}>
                 <span class="border border-koma-border px-1.5 py-0.5">
-                  Partial data
+                  {partialLabel(snap().missing)}
                 </span>
               </Show>
             </div>

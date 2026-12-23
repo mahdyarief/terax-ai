@@ -89,6 +89,7 @@ async function choose(
 it("reads on mount, renders clients, quotas and explanations, and refreshes or closes", async () => {
   const data = snapshot({
     partial: true,
+    missing: ["pruned", "reading"],
     updatedAt: 1_700_000_000_000,
     clients: [
       {
@@ -131,7 +132,9 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
   expect(view.queryByText(/Auth:/)).toBeNull();
   expect(view.queryByText("Version unavailable")).toBeNull();
   expect(view.getByText("Not installed")).toBeTruthy();
-  expect(view.getByText("Partial data")).toBeTruthy();
+  expect(
+    view.getByText("Partial data: oldest records removed, still reading logs"),
+  ).toBeTruthy();
   expect(
     view.getByText(/recorded spend belongs to this workspace/i),
   ).toBeTruthy();
