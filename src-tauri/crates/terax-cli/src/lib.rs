@@ -894,9 +894,9 @@ fn wait_loop(
             EXIT_USAGE,
         ));
     }
-    let mut baseline = match params.get("since") {
+    let baseline = match params.get("since") {
         None => None,
-        Some(Value::String(since)) => Some(since.clone()),
+        Some(Value::String(since)) => Some(Snapshot::parse(since)),
         Some(_) => {
             return Err(CliError::new(
                 "usage",
@@ -905,34 +905,38 @@ fn wait_loop(
             ))
         }
     };
-    let mut old_form = baseline.as_deref().is_some_and(is_old_cursor);
+    let fresh = baseline.is_none();
+    let mut baseline = baseline;
     let total = seconds * 1000;
     let mut elapsed = 0;
     loop {
         let state = fetch()?;
-        let cursor = cursor_of(&state.agents, &state.tasks);
-        if old_form {
-            let base = baseline.clone().unwrap_or_default();
-            if agents_cursor_of(&state.agents) != base {
-                return Ok(WaitOutcome::Done(json!({
-                    "changed":true,"cursor":cursor,"agents":state.agents,"tasks":state.tasks
-                })));
+        let current = Snapshot::of(&state.agents, &state.tasks);
+        let cursor = current.encode();
+        match &baseline {
+            Some(base) if *base != current => {
+                let answer = if fresh {
+                    json!({
+                        "changed":true,
+                        "cursor":cursor,
+                        "agents":state.agents,
+                        "tasks":state.tasks,
+                    })
+                } else {
+                    json!({
+                        "changed":true,
+                        "cursor":cursor,
+                        "agents":base.changed_agents(&state.agents),
+                        "tasks":base.changed_tasks(&state.tasks),
+                    })
+                };
+                return Ok(WaitOutcome::Done(answer));
             }
-            old_form = false;
-            baseline = Some(cursor.clone());
-        } else if let Some(base) = &baseline {
-            if *base != cursor {
-                return Ok(WaitOutcome::Done(json!({
-                    "changed":true,"cursor":cursor,"agents":state.agents,"tasks":state.tasks
-                })));
-            }
-        } else {
-            baseline = Some(cursor.clone());
+            Some(_) => {}
+            None => baseline = Some(current),
         }
         if elapsed >= total {
-            return Ok(WaitOutcome::Done(json!({
-                "changed":false,"cursor":cursor,"agents":state.agents,"tasks":state.tasks
-            })));
+            return Ok(WaitOutcome::Done(json!({"changed":false,"cursor":cursor})));
         }
         let step = (total - elapsed).min(2000);
         if let Some(stop) = sleep_ms(step) {
@@ -942,16 +946,98 @@ fn wait_loop(
     }
 }
 
-/// A cursor written before tasks joined the wait: only six-field run tuples.
-fn is_old_cursor(base: &str) -> bool {
-    serde_json::from_str::<Value>(base).ok().is_some_and(|value| {
-        value.as_array().is_some_and(|items| {
-            items.iter().all(|item| {
-                item.as_array()
-                    .is_some_and(|tuple| tuple.len() == 6)
-            })
-        })
-    })
+/// What a wait compares: the six fields of every listed run and
+/// `[id, personRevision]` for the tasks a person has touched. A task's
+/// coordinator changes stay out of the cursor, so they never wake the waiter.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Snapshot {
+    agents: Vec<Value>,
+    tasks: Vec<Value>,
+}
+
+impl Snapshot {
+    fn of(agents: &Value, tasks: &Value) -> Self {
+        let mut snapshot = Self {
+            agents: agent_items(agents),
+            tasks: tasks
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|task| task["personRevision"].as_u64().unwrap_or(0) > 0)
+                .map(|task| json!([task["id"], task["personRevision"]]))
+                .collect(),
+        };
+        snapshot.sort();
+        snapshot
+    }
+
+    /// Reads a cursor from this or an earlier version. Task tuples with
+    /// `personRevision` 0 are dropped because they no longer enter a cursor.
+    fn parse(cursor: &str) -> Self {
+        let mut snapshot = Self::default();
+        for item in serde_json::from_str::<Value>(cursor)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default()
+        {
+            let Some(tuple) = item.as_array() else { continue };
+            if tuple.len() == 6 {
+                snapshot.agents.push(item);
+            } else if tuple.len() == 2 && tuple[1].as_u64().unwrap_or(0) > 0 {
+                snapshot.tasks.push(item);
+            }
+        }
+        snapshot.sort();
+        snapshot
+    }
+
+    fn sort(&mut self) {
+        self.agents.sort_by_key(|item| item[0].to_string());
+        self.tasks.sort_by_key(|item| item[0].to_string());
+    }
+
+    fn encode(&self) -> String {
+        let mut items = self.agents.clone();
+        items.extend(self.tasks.iter().cloned());
+        items.sort_by_key(|item| item[0].to_string());
+        Value::Array(items).to_string()
+    }
+
+    fn changed_agents(&self, agents: &Value) -> Value {
+        Value::Array(
+            agents
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|run| !self.agents.contains(&run_tuple(run)))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    fn changed_tasks(&self, tasks: &Value) -> Value {
+        Value::Array(
+            tasks
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|task| task["personRevision"].as_u64().unwrap_or(0) > 0)
+                .filter(|task| !self.tasks.contains(&json!([task["id"], task["personRevision"]])))
+                .cloned()
+                .collect(),
+        )
+    }
+}
+
+fn run_tuple(run: &Value) -> Value {
+    json!([
+        run["runId"],
+        run["name"],
+        run["revision"],
+        run["report"],
+        run["complete"],
+        run["status"]
+    ])
 }
 
 fn agent_items(agents: &Value) -> Vec<Value> {
@@ -959,36 +1045,13 @@ fn agent_items(agents: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|run| {
-            json!([
-                run["runId"],
-                run["name"],
-                run["revision"],
-                run["report"],
-                run["complete"],
-                run["status"]
-            ])
-        })
+        .map(run_tuple)
         .collect()
 }
 
-fn agents_cursor_of(agents: &Value) -> String {
-    let mut items = agent_items(agents);
-    items.sort_by_key(|item| item[0].to_string());
-    Value::Array(items).to_string()
-}
-
+#[cfg(test)]
 fn cursor_of(agents: &Value, tasks: &Value) -> String {
-    let mut items = agent_items(agents);
-    items.extend(
-        tasks
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|task| json!([task["id"], task["personRevision"]])),
-    );
-    items.sort_by_key(|item| item[0].to_string());
-    Value::Array(items).to_string()
+    Snapshot::of(agents, tasks).encode()
 }
 
 fn print_result(method: &str, result: Value, as_json: bool) {
@@ -1056,8 +1119,12 @@ mod wait_tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
+    fn run_named(id: &str, report: &str) -> Value {
+        json!([{"runId":id,"name":"w","revision":1,"report":report,"complete":false,"status":"running"}])
+    }
+
     fn run(report: &str) -> Value {
-        json!([{"runId":"r","name":"w","revision":1,"report":report,"complete":false,"status":"running"}])
+        run_named("r", report)
     }
 
     fn task(status: &str, revision: u64, person_revision: u64) -> Value {
@@ -1139,7 +1206,11 @@ mod wait_tests {
         );
         assert_eq!(result["changed"], false);
         assert_eq!(result["cursor"], json!(since));
-        assert_eq!(result["agents"], run("working"));
+        assert_eq!(
+            result.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["changed", "cursor"],
+            "a wait with nothing changed carries no agents or tasks"
+        );
         assert_eq!((calls.get(), sleeps.get()), (2, 1));
 
         let mut first = true;
@@ -1161,6 +1232,7 @@ mod wait_tests {
     #[test]
     fn wait_wakes_on_a_persons_task_change_and_not_the_coordinators() {
         let since = cursor_of(&json!([]), &task("in_progress", 2, 0));
+        assert_eq!(since, "[]", "a task a person never touched stays out of the cursor");
         // A coordinator update raises revision and changes status, not personRevision.
         let result = done(
             wait_loop(
@@ -1174,10 +1246,11 @@ mod wait_tests {
             .unwrap(),
         );
         assert_eq!(result["changed"], false);
-        assert_eq!(result["tasks"][0]["status"], "done");
+        assert!(result.get("tasks").is_none());
+        assert!(result.get("agents").is_none());
         assert_eq!(result["cursor"], json!(since));
 
-        // A person's change raises personRevision, so it wakes and returns tasks.
+        // A person's change raises personRevision, so it wakes and returns that task.
         let result = done(
             wait_loop(
                 &json!({"since": since, "seconds": 1}),
@@ -1196,31 +1269,138 @@ mod wait_tests {
     }
 
     #[test]
-    fn wait_accepts_a_cursor_without_tasks() {
-        let old = agents_cursor_of(&run("working"));
+    fn wait_ignores_coordinator_changes_to_a_task_a_person_already_touched() {
+        let changed_by_person = task("in_progress", 4, 1);
+        let since = cursor_of(&json!([]), &changed_by_person);
         let result = done(
             wait_loop(
-                &json!({"since": old, "seconds": 1}),
-                || Ok(state(run("working"), task("in_progress", 2, 0))),
+                &json!({"since": since, "seconds": 1}),
+                steps(vec![
+                    state(json!([]), changed_by_person),
+                    state(json!([]), task("done", 9, 1)),
+                ]),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false, "only personRevision wakes the wait");
+        assert_eq!(result["cursor"], json!(since));
+        assert!(result.get("tasks").is_none());
+    }
+
+    #[test]
+    fn wait_accepts_a_cursor_without_tasks_and_ones_holding_untouched_tasks() {
+        let old_agents = r#"[["r","w",1,"working",false,"running"]]"#;
+        let current = state(run("working"), task("in_progress", 2, 0));
+        let result = done(
+            wait_loop(
+                &json!({"since": old_agents, "seconds": 1}),
+                || Ok(current.clone()),
                 |_| None,
             )
             .unwrap(),
         );
         assert_eq!(result["changed"], false, "an old cursor does not wake for existing tasks");
-        assert_eq!(result["tasks"][0]["id"], 3);
-        assert_ne!(result["cursor"], json!(old));
-
-        // The cursor it returned carries the task's person revision.
+        assert!(result.get("tasks").is_none());
         let since = result["cursor"].as_str().unwrap().to_string();
+
+        // An earlier cursor carried every task, untouched ones included.
+        let old_with_zero = r#"[["r","w",1,"working",false,"running"],[3,0]]"#;
         let result = done(
             wait_loop(
-                &json!({"since": since, "seconds": 1}),
-                || Ok(state(run("working"), task("in_progress", 2, 0))),
+                &json!({"since": old_with_zero, "seconds": 1}),
+                || Ok(current.clone()),
                 |_| None,
             )
             .unwrap(),
         );
-        assert_eq!(result["changed"], false);
+        assert_eq!(result["changed"], false, "an old task tuple with personRevision 0 is ignored");
+
+        // A person's change wakes it and the returned cursor carries the task.
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                || Ok(state(run("working"), task("canceled", 5, 1))),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["tasks"][0]["personRevision"], 1);
+        assert!(result["cursor"].as_str().unwrap().contains("[3,1]"));
+    }
+
+    #[test]
+    fn wait_returns_only_the_agents_and_tasks_changed_since_the_cursor() {
+        let agents_before = json!([
+            {"runId":"a","name":"a","revision":1,"report":"working","complete":false,"status":"running"},
+            {"runId":"b","name":"b","revision":1,"report":"working","complete":false,"status":"running"}
+        ]);
+        let tasks_before = json!([
+            {"id":1,"title":"One","status":"in_progress","revision":2,"personRevision":1},
+            {"id":2,"title":"Two","status":"planned","revision":1,"personRevision":0}
+        ]);
+        let since = cursor_of(&agents_before, &tasks_before);
+        assert!(since.contains("[1,1]"));
+        assert!(!since.contains("[2,0]"), "an untouched task stays out of the cursor");
+        let agents_after = json!([
+            {"runId":"a","name":"a","revision":1,"report":"working","complete":false,"status":"running"},
+            {"runId":"b","name":"b","revision":2,"report":"finished","complete":true,"status":"done"},
+            {"runId":"c","name":"c","revision":1,"report":"working","complete":false,"status":"running"}
+        ]);
+        let tasks_after = json!([
+            {"id":1,"title":"One","status":"done","revision":3,"personRevision":1},
+            {"id":2,"title":"Two","status":"needs_you","revision":2,"personRevision":0},
+            {"id":3,"title":"Three","status":"canceled","revision":1,"personRevision":1}
+        ]);
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                || Ok(state(agents_after.clone(), tasks_after.clone())),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], true);
+        let agents = result["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 2, "unchanged run a is left out: {agents:?}");
+        assert!(agents.iter().all(|run| run["runId"] != "a"));
+        assert!(agents.iter().any(|run| run["runId"] == "b" && run["report"] == "finished"));
+        assert!(agents.iter().any(|run| run["runId"] == "c"));
+        let tasks = result["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 1, "only the person-changed task is returned: {tasks:?}");
+        assert_eq!(tasks[0]["id"], 3);
+        assert_eq!(tasks[0]["personRevision"], 1);
+    }
+
+    #[test]
+    fn a_first_wait_without_a_cursor_gives_all_current_items_on_a_change() {
+        let before = state(
+            json!([
+                {"runId":"a","name":"a","revision":1,"report":"working","complete":false,"status":"running"},
+                {"runId":"b","name":"b","revision":1,"report":"working","complete":false,"status":"running"}
+            ]),
+            task("in_progress", 2, 0),
+        );
+        let after_agents = json!([
+            {"runId":"a","name":"a","revision":2,"report":"finished","complete":true,"status":"done"},
+            {"runId":"b","name":"b","revision":1,"report":"working","complete":false,"status":"running"}
+        ]);
+        let after = state(after_agents.clone(), task("in_progress", 2, 0));
+        let result = done(
+            wait_loop(
+                &json!({"seconds": 1}),
+                steps(vec![before, after]),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["agents"], after_agents, "without a cursor every current run is shown");
+        assert_eq!(result["tasks"][0]["id"], 3, "without a cursor every listed task is shown");
+        let cursor = result["cursor"].as_str().unwrap().to_string();
+        assert!(cursor.contains("\"a\""));
+        assert!(!cursor.contains("[3,0]"));
     }
 
     #[test]
@@ -1303,6 +1483,20 @@ mod cli_call_tests {
         assert!(cli_call_in(&words(&["agent", "list"]), temp.path()));
         assert!(cli_call_in(&words(&["task", "report"]), temp.path()));
         assert!(!cli_call_in(&words(&["agent"]), temp.path()));
+    }
+
+    #[test]
+    fn a_stale_task_update_keeps_the_current_task_in_the_cli_error_output() {
+        let message = "task 3 is at revision 6, status in_progress";
+        let error = CliError::new("stale_context", message, EXIT_REQUEST);
+        let line = failure_line(
+            words(&["task", "update", "--task", "3", "--revision", "5", "--status", "waiting"]),
+            &error,
+        );
+        let parsed: Value = serde_json::from_str(&line).expect("agent errors are JSON");
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["error"]["code"], "stale_context");
+        assert_eq!(parsed["error"]["message"], message);
     }
 
     #[test]

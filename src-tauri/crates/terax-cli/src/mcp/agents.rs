@@ -87,7 +87,7 @@ fn annotations(op: &str) -> Option<Value> {
 pub(super) fn wait_tool() -> Value {
     json!({
         "name": "agent_wait",
-        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. Returns {changed, cursor, agents, tasks}; pass a cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
+        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. With changed false the answer is {changed, cursor} only; with changed true it carries only the agents and tasks changed since the cursor, or all current ones when no cursor was given; pass cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -166,7 +166,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["requestId"]),
         ),
         "task_update" => (
-            "Update one task by number at its current revision with at least one of status, note or title. Use status to say where the work is and when it needs the person.",
+            "Update one task by number at its current revision with at least one of status, note or title. Use status to say where the work is and when it needs the person. A stale revision answers stale_context with the current task as {task, revision, status}.",
             json!({
                 "task": task_number(),
                 "revision": revision(),
@@ -432,6 +432,20 @@ mod tests {
                 assert!(error.starts_with("invalid_params:"), "{op}: {error}");
             }
         }
+    }
+
+    #[test]
+    fn wait_and_task_update_descriptions_explain_changes_and_a_stale_revision() {
+        let wait = wait_tool()["description"].as_str().unwrap().to_string();
+        assert!(wait.contains("{changed, cursor}"), "{wait}");
+        assert!(wait.contains("changed since the cursor"), "{wait}");
+        assert!(wait.contains("no cursor"), "{wait}");
+        let update = tool("task_update").unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(update.contains("stale_context"), "{update}");
+        assert!(update.contains("{task, revision, status}"), "{update}");
     }
 
     #[test]

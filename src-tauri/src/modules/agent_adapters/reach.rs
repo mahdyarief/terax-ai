@@ -132,26 +132,25 @@ pub fn fixed_start(reach: Reach<'_>) -> String {
         Reach::Tools(_) => format!(
             "You coordinate CLI workers in this Terax Space. Use the tools of the MCP server \
              {SERVER}: agent_spawn (one call per worker), agent_wait with the cursor of the last \
-             call, agent_list, task_create, task_update, task_complete, and list_terminals for the \
-             Space's other open terminal tabs. First write your plan with task_create (one per part, \
-             a small job needs one); pass its number as task to agent_spawn; keep each status \
-             current with task_update; use needs_you with a note when the person must answer. If \
-             you do not have them, run the program {program} with agent spawn --tab <name> --title \
-             \"<title>\" --provider <agent> --brief \"<text>\" --request-id <id> --task <n>, agent \
-             wait, agent list, task create --title \"<title>\" --request-id <id>, task update --task \
-             <n> --revision <r>, task complete, and terminals."
+             call, agent_list, task_list, task_create, task_update, task_complete, and list_terminals \
+             for the Space's other open terminal tabs. First plan with task_create (one per part; a \
+             small job needs one); pass its number as task to agent_spawn; keep status current with \
+             task_update; use needs_you with a note when the person must answer. If you do not have \
+             them, run the program {program} with agent spawn --tab <name> --title \"<title>\" \
+             --provider <agent> --brief \"<text>\" --request-id <id> --task <n>, agent wait, agent \
+             list, task create --title \"<title>\" --request-id <id>, task update --task <n> \
+             --revision <r>, task complete, and terminals."
         ),
         Reach::Cli(_) => format!(
             "You coordinate CLI workers in this Terax Space; propose them with `{program} agent \
              spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
              --request-id <id> --task <n>`, one call each; a person approves; then run `{program} \
-             agent wait` with the cursor of the last call until all have reported; read results \
-             with `{program} agent list`; close a task with `{program} task complete`; see the \
-             Space's other open terminal tabs with `{program} terminals`. First write your plan \
-             with `{program} task create --title <title> --request-id <id>` (one per part, a small \
-             job needs one); pass its number as `--task <n>` to `agent spawn`; keep each status \
-             current with `{program} task update --task <n> --revision <r>`; use `needs_you` with \
-             a note when the person must answer."
+             agent wait` with the last cursor until all report; read results with `{program} agent \
+             list`; read tasks with `{program} task list`; close with `{program} task complete`; see \
+             other open tabs with `{program} terminals`. First plan with `{program} task create \
+             --title <title> --request-id <id>` (one per part, small jobs need one); pass its number \
+             as `--task <n>` to `agent spawn`; keep status current with `{program} task update --task \
+             <n> --revision <r>`; use `needs_you` with a note when the person must answer."
         ),
     }
 }
@@ -369,6 +368,20 @@ mod tests {
             assert!(text.contains(tool), "{tool}");
             assert!(ALLOWED.contains(&tool), "{tool}");
         }
+    }
+
+    #[test]
+    fn the_start_text_names_task_list_once_and_is_no_longer_than_before() {
+        let tools_text = fixed_start(Reach::Tools("/opt/terax cli"));
+        assert_eq!(tools_text.matches("task_list").count(), 1, "{tools_text}");
+        assert!(tools_text.contains("agent_list, task_list, task_create"), "{tools_text}");
+        assert_eq!(tools_text.chars().count(), 810, "{tools_text}");
+        let cli_text = fixed_start(Reach::Cli(Some("/opt/terax cli")));
+        assert_eq!(cli_text.matches("task list").count(), 1, "{cli_text}");
+        assert!(!cli_text.contains("task_list"), "{cli_text}");
+        assert_eq!(cli_text.chars().count(), 808, "{cli_text}");
+        assert!(cli_text.chars().count() <= 827, "the CLI form is no longer than before");
+        assert!(tools_text.chars().count() <= 815, "the tools form is no longer than before");
     }
 
     #[test]

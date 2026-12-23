@@ -69,14 +69,19 @@ the old form `{name, brief, requestId, title?}` stays a follow-up proposal. A
 mix is `invalid_params`. `task_update` takes `{task, revision, status?, note?,
 title?}` with at least one of `status`, `note` or `title`, and refuses an update
 that changes nothing. The reply of both is `{task, revision, status}`, and the
-same `requestId` returns the same task for `task_create`. `task_list` takes no
+same `requestId` returns the same task for `task_create`. A stale revision
+answers `stale_context` with the current task as `{task, revision, status}` in
+the error text, so the agent needs no extra list call. `task_list` takes no
 fields and answers `{tasks: [{id, title, status, stored, note, setBy,
 revision, personRevision, runs, reason, createdAt, updatedAt}]}`: open tasks and
 the 10 newest closed ones, with `reason` (`approval`, `question`, `stop` or
 `brief`) only while a shown `needs_you` is derived. `agent_wait` polls
-`agent_list` and `task_list` once per round, returns `{changed, cursor, agents,
-tasks}`, and its cursor includes `[id, personRevision]` for each task, so a
-person's change wakes it and the coordinator's own does not. A host without
+`agent_list` and `task_list` once per round; with `changed` false it returns
+`{changed, cursor}` only, and with `changed` true it returns only the agents and
+tasks changed since `since`, or all current ones when called without `since`.
+Its cursor holds the runs and `[id, personRevision]` for tasks with
+`personRevision` above 0, so a person's change wakes it and the coordinator's
+own does not; a cursor from before tasks is still accepted. A host without
 `task_list` answers `unsupported`, which counts as no tasks.
 
 ## Limits
@@ -117,7 +122,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `unsupported` | The operation does not exist, is not offered to this caller, or cannot show this file type. |
 | `invalid_params` | A field is missing, unknown, too long or of the wrong type. |
 | `permission_denied` | Refused by the person, the Space or the current state. Also every internal failure whose text could describe the host. |
-| `stale_context` | The Space, tab, page, device grant, revision or worker changed. Read the state again. |
+| `stale_context` | The Space, tab, page, device grant, revision or worker changed. Read the state again; for `task_update` the message carries the current `{task, revision, status}`. |
 | `path_not_accessible` | The path is not a file inside the Space root. |
 | `not_a_repository`, `repo_unavailable`, `status_unavailable`, `no_changes` | `show_diff` has no repository, cannot read it, or the file has no such change. |
 | `open_failed` | The tab could not be opened. |

@@ -95,12 +95,12 @@ on every call.
 | `show_preview` | Any allowed pane | `path`, optional `mode` (`preview`\|`split`), `beside`, `focus` | Shows Markdown or Mermaid; HTML and PDF only in `preview` mode. |
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
 | `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. |
-| `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` or `task_list` differs from `since` or the time ends, and returns `{changed, cursor, agents, tasks}`. It polls `agent_list` and, when offered, `task_list` once per round every 2 seconds and opens a fresh control connection per poll. A cancelled call or a closed pipe ends it at once without an answer. |
+| `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` or `task_list` differs from `since` or the time ends. With `changed` false the answer is `{changed, cursor}` only; with `changed` true it carries only the agents and tasks that changed since `since`, or all current ones when called without `since`. It polls `agent_list` and, when offered, `task_list` once per round every 2 seconds and opens a fresh control connection per poll. A cancelled call or a closed pipe ends it at once without an answer. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
 | `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `title`, `model`, `task` | Proposes one new worker; requires human approval. `task` names the task it works on; without it Terax makes one from the worker title. |
 | `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title`, `task` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
 | `task_create` | Coordinator | `title`, `requestId`, optional `note`, or the old form `name`, `brief`, `requestId`, optional `title` | The new form creates one task and returns `{task, revision, status}`. With `name` and `brief` it is the same as `agent_assign`; a mix sending `name` or `brief` with `note` is refused. |
-| `task_update` | Coordinator | `task`, `revision`, and at least one of `status`, `note`, `title` | Updates one task at its current revision and returns `{task, revision, status}`. `status` is `planned` (not started), `in_progress` (the coordinator is doing it), `waiting` (the coordinator must act), `needs_you` (the person must answer; a `note` is required), `done` (the coordinator checked the result) or `canceled`. |
+| `task_update` | Coordinator | `task`, `revision`, and at least one of `status`, `note`, `title` | Updates one task at its current revision and returns `{task, revision, status}`. A stale revision answers `stale_context` with the current task as `{task, revision, status}`. `status` is `planned` (not started), `in_progress` (the coordinator is doing it), `waiting` (the coordinator must act), `needs_you` (the person must answer; a `note` is required), `done` (the coordinator checked the result) or `canceled`. |
 | `task_list` | Coordinator | none | Lists the open tasks and the 10 newest closed tasks of this Space, with `id`, `title`, `status`, `stored`, `note`, `setBy`, `revision`, `personRevision`, `runs`, `reason`, `createdAt` and `updatedAt`. |
 | `agent_stop` | Coordinator | `name`, `requestId` | Requests confirmation to stop a worker. |
 | `task_send` | Coordinator | `id`, `requestId`, `message` | Leaves a message for one worker; `id` is its `runId` from `agent_list`. Nothing is typed into its terminal. |
@@ -301,11 +301,12 @@ Flags map to the same camelCase API fields (`--tab` → `name`,
 `terax agent wait` is also the MCP tool `agent_wait` for coordinators. It calls
 `agent_list` and, when the host offers it, `task_list` once per round every 2
 seconds until the cursor (name, revision, report, complete and the set of runs,
-plus each task's id and `personRevision`) differs from `--since`, or the time
-is over, and prints `{ changed, cursor, agents, tasks }`. A host without
-`task_list` answers `unsupported` and counts as no tasks. A cursor from before
-tasks joined the wait is still accepted. A refused `agent_list` ends it with
-that error.
+plus `[id, personRevision]` for tasks a person touched) differs from `--since`,
+or the time is over. It prints `{ changed, cursor }` when nothing changed, and
+otherwise the changed agents and tasks, or all current ones when `--since` is
+omitted. A host without `task_list` answers `unsupported` and counts as no
+tasks. A cursor from before tasks joined the wait, or holding untouched tasks,
+is still accepted. A refused `agent_list` ends it with that error.
 The CLI accepts 1 to 600 seconds (default 100); the MCP tool accepts 1 to 50
 (seconds defaults to 50) and ends at once when cancelled or when its pipe closes.
 When `team.mcp` is on and a coordinator is bound, each worker brief ends with

@@ -853,6 +853,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_task_update_shows_the_current_task_from_the_host_error_text() {
+        let mut backend = Fake::new(&["task_update"]);
+        let message = "task 3 is at revision 6, status in_progress";
+        backend.error = Some(Error {
+            code: "stale_context".to_string(),
+            message: message.to_string(),
+        });
+        let line = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "task_update",
+                "arguments": {"task": 3, "revision": 5, "status": "waiting"}
+            }
+        });
+        let response = backend
+            .handle(State::Ready, &line.to_string())
+            .expect("response");
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(
+            response["result"]["content"][0]["text"],
+            format!("stale_context: {message}"),
+            "the host's current task text reaches the agent unchanged"
+        );
+    }
+
+    #[test]
     fn lines_are_bounded_at_65536_bytes_including_newline_and_eof_exits() {
         let classify = |input: Vec<u8>| match read_frame(&mut Cursor::new(input)).expect("frame") {
             Frame::Eof => "eof",
@@ -1061,6 +1087,11 @@ mod tests {
             serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(result["changed"], false);
         assert_eq!(result["cursor"], "[]");
+        assert_eq!(
+            result.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["changed", "cursor"],
+            "nothing changed, so no agents or tasks are sent"
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(5), "{elapsed:?}");
@@ -1153,7 +1184,8 @@ mod tests {
         let result: Value =
             serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(result["changed"], false);
-        assert_eq!(result["tasks"], json!([]));
+        assert!(result.get("tasks").is_none());
+        assert!(result.get("agents").is_none());
         assert_eq!(
             *calls.lock().unwrap(),
             vec!["agent_list", "task_list", "agent_list"],
@@ -1186,8 +1218,9 @@ mod tests {
         let result: Value =
             serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(result["changed"], false);
-        assert_eq!(result["tasks"], first);
+        assert!(result.get("tasks").is_none(), "an untouched task is not sent when nothing changed");
         let cursor = result["cursor"].as_str().unwrap().to_string();
+        assert_eq!(cursor, "[]", "a task a person never touched stays out of the cursor");
         drop(input);
         handle.join().unwrap().expect("serve exits cleanly");
 
