@@ -59,7 +59,8 @@ export type GhosttyInputControllerOptions = {
   /** CSS pixels the drawn grid is moved up inside the pointer target; zero when absent. */
   readonly gridShiftY?: () => number;
   readonly onData: (bytes: Uint8Array, paste?: boolean) => void;
-  readonly onCopy: () => boolean;
+  /** `clear`: drop the selection once it is on the clipboard. */
+  readonly onCopy: (clear?: boolean) => boolean;
   readonly getSelection?: () => string | null;
   /** Let the prompt capture its target before an asynchronous clipboard read. */
   readonly onPaste?: (text: PasteSnapshot) => boolean;
@@ -90,7 +91,7 @@ export class GhosttyInputController {
   private imeAnchor: ImeAnchor | null = null;
   private mouse: TerminalMouse | null = null;
   private readonly nativeSelection: TerminalNativeSelection | null;
-  readonly copyNativeSelection?: () => boolean;
+  readonly copyNativeSelection?: (clear?: boolean) => boolean;
   private readonly keyContext: KeyContext;
   private readonly pressedKeys = new Map<string, KeyEvent>();
   /** Ctrl+V presses waiting on the clipboard: the key may be released before the read ends. */
@@ -139,7 +140,7 @@ export class GhosttyInputController {
           hasNativeSelection:
             this.copyNativeSelection &&
             (() => !!options.model.trackedSelection?.()),
-          copySelection: options.onCopy,
+          copySelection: () => options.onCopy(),
           mouseTracking: () => options.model.modes().mouseTracking,
           isMac: this.isMac,
         })
@@ -301,7 +302,7 @@ export class GhosttyInputController {
       return;
     }
     if (route.kind === "copy") {
-      if (this.options.onCopy()) {
+      if (this.options.onCopy(route.clear)) {
         consume(event);
         return;
       }

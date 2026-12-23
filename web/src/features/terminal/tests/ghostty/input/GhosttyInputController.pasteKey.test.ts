@@ -29,9 +29,11 @@ function harness(
   target = new FakeElement(),
   onPaste?: () => boolean,
   selection = "selected text",
+  isWindows = true,
 ) {
   const input = new FakeTextArea();
   const onData = vi.fn<(bytes: Uint8Array) => void>();
+  const onCopy = vi.fn((_clear?: boolean) => true);
   const model = {
     cols: 80,
     rows: 24,
@@ -73,9 +75,9 @@ function harness(
     onPaste,
     cellSize: () => ({ width: 10, height: 20 }),
     onData,
-    onCopy: () => true,
+    onCopy,
     isMac: false,
-    isWindows: true,
+    isWindows,
   });
   const key = (
     type: "keydown" | "keyup",
@@ -105,7 +107,7 @@ function harness(
   };
   const sent = () =>
     onData.mock.calls.map(([bytes]) => new TextDecoder().decode(bytes));
-  return { controller, model, input, key, pressPaste, sent, onData };
+  return { controller, model, input, key, pressPaste, sent, onData, onCopy };
 }
 
 // Smart copy consumes Ctrl+C when a selection exists.
@@ -207,6 +209,43 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
       }
     },
   );
+
+  it.each([
+    ["text", ["text"]],
+    ["", [PRESS, "\x1b[118;1:3u"]],
+  ])("handles Ctrl+V on Linux as on Windows (clipboard: %j)", async (text, expected) => {
+    const { controller, key, sent } = harness(3, undefined, undefined, "", false);
+    try {
+      key("keydown");
+      clipboard.resolve(text);
+      await settle();
+      key("keyup", false, false);
+      expect(sent()).toEqual(expected);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("asks to clear the selection only after a plain Ctrl+C", () => {
+    const { controller, input, key, sent, onCopy } = harness(3);
+    try {
+      key("keydown", false, true, "c");
+      expect(onCopy).toHaveBeenLastCalledWith(true);
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "C",
+          code: "KeyC",
+          ctrlKey: true,
+          shiftKey: true,
+          cancelable: true,
+        }),
+      );
+      expect(onCopy).toHaveBeenLastCalledWith(false);
+      expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
 
   it("keeps a pending paste when Ctrl+Shift+C copies a selection", async () => {
     const { controller, input, pressPaste, sent } = harness(3);

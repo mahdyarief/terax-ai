@@ -1,6 +1,11 @@
-import { commands, type WorkspaceEnv } from "@/core/commands";
+import {
+  commands,
+  type Settings_Serialize,
+  type WorkspaceEnv,
+} from "@/core/commands";
 import { runScopeHandlers } from "@codemirror/view";
 import { IS_MAC, IS_WINDOWS } from "@/core/platform";
+import { useTopic } from "@/core/state";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { completeShellPath } from "@/features/terminal/block/lib/completeShellPath";
 import type { BlockMode } from "@/features/terminal/block/lib/modeMachine";
@@ -10,7 +15,10 @@ import {
   shellPlaceholder,
 } from "@/features/terminal/block/lib/shellEditorCore";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
-import { clipboardShortcut } from "@/features/terminal/ghostty/input/keyRouting";
+import {
+  clipboardShortcut,
+  isSmartCopy,
+} from "@/features/terminal/ghostty/input/keyRouting";
 import {
   hasPendingTerminalCopy,
   type PasteSnapshot,
@@ -55,6 +63,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
   const [editor, setEditor] =
     createSignal<ReturnType<typeof createShellEditor>>();
   const { font, themeRevision } = createTerminalVisualSettings(false);
+  const settings = useTopic("settings") as { value?: Settings_Serialize };
   const prompt = () => props.mode === "prompt";
   onSettled(() => {
     const leaf = props.leafId;
@@ -130,13 +139,19 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     });
     handle.setValue(state.draft);
     state.focus = () => handle.focus();
-    const copyText = (text?: string | null) => {
+    const copyText = (text?: string | null, copied?: () => void) => {
       if (!text) return;
-      void writeTerminalClipboard(text).catch(() =>
+      void writeTerminalClipboard(text).then(copied, () =>
         toast.error("Could not copy terminal selection", {
           id: "terminal-copy",
         }),
       );
+    };
+    const clearSelections = () => {
+      const { main } = handle.view.state.selection;
+      handle.view.dispatch({ selection: { anchor: main.head } });
+      state.controller?.clearSelection();
+      state.model?.setSelection?.(null);
     };
     // Let CodeMirror finish cutting and read the exact payload it wrote.
     // Otherwise an earlier native write can overwrite the browser copy.
@@ -146,21 +161,29 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     };
     // CodeMirror can match Ctrl+Shift+C as Ctrl+C when the layout reports
     // a lowercase key. Handle the terminal copy chord before either keymap.
+    // Plain Ctrl+C follows the terminal's smart rule.
     const copyShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return false;
+      const smart = isSmartCopy(event, {
+        isMac: IS_MAC,
+        smartCopyPaste: () => settings.value?.smartCopyPaste ?? true,
+        hasSelection: () =>
+          handle.view.state.selection.ranges.some((range) => !range.empty) ||
+          Boolean(ghosttySelectionForLeaf(leaf)),
+      });
       if (
-        !event.ctrlKey ||
-        !event.shiftKey ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        clipboardShortcut(event, { isMac: IS_MAC, isWindows: IS_WINDOWS }) !==
-          "copy"
+        !smart &&
+        (!event.ctrlKey ||
+          !event.shiftKey ||
+          clipboardShortcut(event, { isMac: IS_MAC }) !== "copy")
       )
         return false;
       event.preventDefault();
+      const copied = smart ? clearSelections : undefined;
       const selected = handle.copySelection();
-      if (selected !== null) copyText(selected);
-      else if (!copyNativeSelectionForLeaf(leaf))
-        copyText(ghosttySelectionForLeaf(leaf));
+      if (selected !== null) copyText(selected, copied);
+      else if (!copyNativeSelectionForLeaf(leaf, smart))
+        copyText(ghosttySelectionForLeaf(leaf), copied);
       return true;
     };
     state.keyDown = (event) => {

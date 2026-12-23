@@ -50,7 +50,8 @@ export type KeyRoute =
   /** Not ours: the webview, the IME or the native menu keeps the event. */
   | { readonly kind: "ignore" }
   | { readonly kind: "paste"; readonly forwardKeyWhenEmpty: boolean }
-  | { readonly kind: "copy" }
+  /** `clear`: the plain Ctrl+C, whose next press must interrupt. */
+  | { readonly kind: "copy"; readonly clear: boolean }
   /** Fixed bytes, already in their final form. */
   | { readonly kind: "bytes"; readonly text: string }
   /** Typed text; `key` is set when the text is also a key for Kitty reporting. */
@@ -63,7 +64,8 @@ export type KeyRoute =
   | { readonly kind: "key"; readonly key: Key; readonly utf8?: string };
 
 const IGNORE: KeyRoute = { kind: "ignore" };
-const COPY: KeyRoute = { kind: "copy" };
+const COPY: KeyRoute = { kind: "copy", clear: false };
+const SMART_COPY: KeyRoute = { kind: "copy", clear: true };
 const PASTE: KeyRoute = { kind: "paste", forwardKeyWhenEmpty: false };
 const PASTE_OR_KEY: KeyRoute = { kind: "paste", forwardKeyWhenEmpty: true };
 const ESC_CR: KeyRoute = { kind: "bytes", text: "\x1b\r" };
@@ -144,34 +146,13 @@ export function routeKeyDown(
 
   const clipboard = clipboardShortcut(event, ctx);
   if (clipboard === "paste")
-    return ctx.isWindows &&
-      event.ctrlKey &&
-      !event.shiftKey &&
-      isLayoutKey(event, "v")
-      ? PASTE_OR_KEY
-      : PASTE;
-  // Smart Ctrl+C (rows 68,99): plain Ctrl+C copies only with a selection;
-  // otherwise the interrupt (SIGINT) reaches the shell. On macOS Cmd+C is
-  // the copy chord, so it always copies. Inside Kitty, a failed copy still
-  // falls through so the encoder can report the chord.
-  const smartCopy =
-    clipboard !== "copy" &&
-    !skipCopy &&
-    !ctx.isMac &&
-    event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey &&
-    !event.metaKey &&
-    key.length === 1 &&
-    isLayoutKey(event, "c") &&
-    (ctx.smartCopyPaste?.() ?? true) &&
-    (ctx.hasSelection?.() ?? false);
+    return event.ctrlKey && !event.shiftKey ? PASTE_OR_KEY : PASTE;
+  // Inside Kitty, a failed copy still falls through so the encoder can report
+  // the chord.
   if (clipboard === "copy") {
-    if (skipCopy) {
-      if (smartCopy) return COPY;
-      if (ctx.kittyFlags() === 0) return IGNORE;
-    } else if (clipboard === "copy" || smartCopy) return COPY;
-  } else if (smartCopy) return COPY;
+    if (!skipCopy) return COPY;
+    if (ctx.kittyFlags() === 0) return IGNORE;
+  } else if (!skipCopy && isSmartCopy(event, ctx)) return SMART_COPY;
 
   const readline = terminalReadlineSequence(event, ctx);
   if (readline) return { kind: "bytes", text: readline };
@@ -366,12 +347,12 @@ type ClipboardKey = Pick<
 
 /**
  * The clipboard chord of the platform: Command+C/V on macOS; Ctrl+Shift+C/V,
- * Ctrl+Insert (copy) and Shift+Insert (paste) elsewhere, and plain Ctrl+V on
- * Windows. Ctrl+C stays an interrupt everywhere.
+ * Ctrl+Insert (copy), Shift+Insert and plain Ctrl+V (paste) elsewhere. Plain
+ * Ctrl+C is not one of them: see {@link isSmartCopy}.
  */
 export function clipboardShortcut(
   event: ClipboardKey,
-  platform: Pick<KeyContext, "isMac" | "isWindows">,
+  platform: Pick<KeyContext, "isMac">,
 ): "copy" | "paste" | null {
   const { ctrlKey, shiftKey, altKey, metaKey } = event;
   if (platform.isMac) {
@@ -386,7 +367,27 @@ export function clipboardShortcut(
   if (isInsert(event))
     return ctrlKey ? (shiftKey ? null : "copy") : shiftKey ? "paste" : null;
   if (!ctrlKey) return null;
-  if (isLayoutKey(event, "v"))
-    return platform.isWindows || shiftKey ? "paste" : null;
+  if (isLayoutKey(event, "v")) return "paste";
   return shiftKey && isLayoutKey(event, "c") ? "copy" : null;
+}
+
+/**
+ * Smart Ctrl+C (rows 68,99): plain Ctrl+C copies only with a selection;
+ * otherwise the interrupt (SIGINT) reaches the shell. On macOS Cmd+C is the
+ * copy chord, so Ctrl+C stays an interrupt there.
+ */
+export function isSmartCopy(
+  event: ClipboardKey,
+  ctx: Pick<KeyContext, "isMac" | "smartCopyPaste" | "hasSelection">,
+): boolean {
+  return (
+    !ctx.isMac &&
+    event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    isLayoutKey(event, "c") &&
+    (ctx.smartCopyPaste?.() ?? true) &&
+    (ctx.hasSelection?.() ?? false)
+  );
 }

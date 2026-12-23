@@ -466,8 +466,11 @@ export function ghosttySelectionForLeaf(leafId: number): string | null {
   return sessions.get(leafId)?.surface?.getSelection() ?? null;
 }
 
-export function copyNativeSelectionForLeaf(leafId: number): boolean {
-  return sessions.get(leafId)?.input?.copyNativeSelection?.() ?? false;
+export function copyNativeSelectionForLeaf(
+  leafId: number,
+  clear = false,
+): boolean {
+  return sessions.get(leafId)?.input?.copyNativeSelection?.(clear) ?? false;
 }
 
 export function ghosttyCwdForLeaf(leafId: number): string | null {
@@ -1042,12 +1045,19 @@ function createGhosttyInput(
       session.pty ? session.services.isAgentActive(session.pty.id) : false,
     onPasteImage: () => session.services.pasteImage(),
     getSelection: () => surface.getSelection(),
-    onCopy: () => {
+    onCopy: (clear) => {
       const text =
         (model.selectionTextAsync && surface.getSelectionAsync()) ??
         surface.getSelection();
       if (!text) return false;
-      void writeTerminalClipboard(text).catch(session.services.showCopyFailure);
+      // A failed copy keeps the selection: the next Ctrl+C must not interrupt.
+      void writeTerminalClipboard(text)
+        .then(() => {
+          if (!clear || session.model !== model) return;
+          ghosttyBlocks(session.leafId)?.controller?.clearSelection();
+          model.setSelection?.(null);
+        })
+        .catch(session.services.showCopyFailure);
       return true;
     },
   });

@@ -391,8 +391,8 @@ export function App(props: {
   const prefs = native
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
-  // /app/ reads the agent start commands for its launcher; nothing else of
-  // the desktop's settings applies to the browser page.
+  // /app/ reads the agent start commands for its launcher and a few terminal
+  // and explorer choices; no other desktop setting applies to the page.
   const remotePrefs = remote
     ? (useTopic("settings") as { value?: Settings_Serialize })
     : undefined;
@@ -1646,6 +1646,7 @@ export function App(props: {
       }}
       cursorStyle={remotePrefs?.value?.terminalCursorStyle}
       cursorBlink={remotePrefs?.value?.terminalCursorBlink}
+      smartCopyPaste={remotePrefs?.value?.smartCopyPaste}
     />
   );
   const views: PaneContentRegistry = {

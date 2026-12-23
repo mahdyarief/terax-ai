@@ -4,6 +4,10 @@ import { subscribeRemoteContext } from "@/core/remoteWorkspace";
 import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
 import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import {
+  clipboardShortcut,
+  isSmartCopy,
+} from "@/features/terminal/ghostty/input/keyRouting";
 import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import {
   measureTerminalFont,
@@ -84,26 +88,6 @@ function isMacPlatform(): boolean {
   const userAgent =
     typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");
   return /Mac|iPhone|iPad/.test(userAgent);
-}
-
-function isCopyShortcut(event: KeyboardEvent, mac: boolean): boolean {
-  const key = event.key.toLowerCase();
-  if (mac)
-    return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
-  if (event.altKey || event.metaKey) return false;
-  if (event.code === "Insert") return event.ctrlKey && !event.shiftKey;
-  return (
-    event.ctrlKey && event.shiftKey && (key === "c" || event.code === "KeyC")
-  );
-}
-
-function isPasteShortcut(event: KeyboardEvent, mac: boolean): boolean {
-  const key = event.key.toLowerCase();
-  if (mac)
-    return event.metaKey && !event.ctrlKey && !event.altKey && key === "v";
-  if (event.altKey || event.metaKey) return false;
-  if (event.code === "Insert") return event.shiftKey && !event.ctrlKey;
-  return event.ctrlKey && (key === "v" || event.code === "KeyV");
 }
 
 /** True once `waiting` has lasted `SLOW_MS`. */
@@ -191,6 +175,8 @@ export function RemoteTerminal(props: {
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
+  /** The desktop's setting: Ctrl+C copies a selection. Defaults true. */
+  smartCopyPaste?: boolean;
 }) {
   const [background, setBackground] = createSignal<string | undefined>();
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
@@ -907,17 +893,35 @@ export function RemoteTerminal(props: {
     ).catch(() => undefined);
   };
 
+  // The Ctrl+V whose paste event is due: the program gets the key when the
+  // clipboard holds no text.
+  let pasteKey: KeyboardEvent | null = null;
+
   const handleKeyDown = (event: KeyboardEvent) => {
+    pasteKey = null;
     if (event.isComposing) return;
-    const mac = isMacPlatform();
-    if (isCopyShortcut(event, mac)) {
+    const isMac = isMacPlatform();
+    const clipboard = clipboardShortcut(event, { isMac });
+    const smart = isSmartCopy(event, {
+      isMac,
+      smartCopyPaste: () => props.smartCopyPaste ?? true,
+      hasSelection: () => Boolean(selectedText()),
+    });
+    if (clipboard === "copy" || smart) {
       event.preventDefault();
       void copySelection().then((copied) => {
         if (copied === null) toast.error("Could not copy to the clipboard");
+        else if (copied && smart) {
+          selectionRef?.clear();
+          modelRef?.setSelection(null);
+        }
       });
       return;
     }
-    if (isPasteShortcut(event, mac)) return;
+    if (clipboard === "paste") {
+      if (event.ctrlKey && !event.shiftKey) pasteKey = event;
+      return;
+    }
     const model = modelRef;
     if (!props.typing || !model) return;
     const bytes = encodeKeydown(model, event, {
@@ -943,7 +947,16 @@ export function RemoteTerminal(props: {
   const handlePaste = (event: ClipboardEvent) => {
     const model = modelRef;
     const text = event.clipboardData?.getData("text") ?? "";
-    if (!props.typing || !model || !text) return;
+    const key = pasteKey;
+    pasteKey = null;
+    if (!props.typing || !model) return;
+    if (!text) {
+      const bytes = key && encodeKeydown(model, key);
+      if (!bytes) return;
+      event.preventDefault();
+      sendBytes(bytes);
+      return;
+    }
     event.preventDefault();
     sendBytes(encodePaste(model, text), true);
   };
@@ -958,13 +971,16 @@ export function RemoteTerminal(props: {
     }
   };
 
-  const copySelection = async () => {
+  const selectedText = () => {
     const model = modelRef;
-    if (!model) return false;
+    if (!model) return null;
     selectionRef?.reconcile();
     const sel = selectionRef ? selectionRef.value : model.trackedSelection();
-    if (!sel) return false;
-    const text = model.selectionText(sel);
+    return sel ? model.selectionText(sel) : null;
+  };
+
+  const copySelection = async () => {
+    const text = selectedText();
     if (!text) return false;
     try {
       await writeClipboardText(text);
@@ -1264,6 +1280,7 @@ export function RemoteTerminalView(props: {
   typingBar?: boolean;
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
+  smartCopyPaste?: boolean;
   /** Place among the hidden panes to draw ahead of a visit; none: not at all. */
   warmRank?: number;
   /** Draw ahead only while fewer hidden panes than this are kept. */
@@ -1441,6 +1458,7 @@ export function RemoteTerminalView(props: {
                 app
                 cursorStyle={props.cursorStyle}
                 cursorBlink={props.cursorBlink}
+                smartCopyPaste={props.smartCopyPaste}
               />
             </Loading>
           )}

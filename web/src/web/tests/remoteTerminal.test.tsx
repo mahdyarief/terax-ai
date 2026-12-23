@@ -192,6 +192,7 @@ vi.mock("@/core/commands", async (original) => {
 });
 
 import { toast } from "@/ui/toast";
+import { Mods } from "@terax/ghostty-core/protocol";
 import { RemoteTerminal, RemoteTerminalView } from "../terminal/RemoteTerminal";
 
 class FakeEventSource {
@@ -954,6 +955,24 @@ describe("RemoteTerminal text selection", () => {
     rectangular: false,
   };
 
+  function press(input: HTMLElement, key: string, shiftKey = false) {
+    const event = new KeyboardEvent("keydown", {
+      key: shiftKey ? key.toUpperCase() : key,
+      code: `Key${key.toUpperCase()}`,
+      ctrlKey: true,
+      shiftKey,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(event);
+    return event;
+  }
+
+  const sent = (call: number) =>
+    new TextDecoder().decode(
+      (apiMock.sendInput.mock.calls as unknown[][])[call]![1] as Uint8Array,
+    );
+
   it("selects on a drag and gives the renderer its bounds", async () => {
     setup();
     const view = render(() => <RemoteTerminal ptyId={1} />);
@@ -1111,29 +1130,90 @@ describe("RemoteTerminal text selection", () => {
       "text/plain",
       "selected text",
     ));
+    expect(modelMock.tracked()).not.toBeNull();
     setData.mockClear();
-    view.unmount();
-
-    setup();
-    const { setData: interruptSetData } = stubCopyCommand();
-    const plain = render(() => <RemoteTerminal ptyId={1} typing />);
-    const plainInput = await ready(plain);
-    drag(plainInput, [16, 8], [48, 8]);
-    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
-    const ctrlC = new KeyboardEvent("keydown", {
-      key: "c",
-      code: "KeyC",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    plainInput.dispatchEvent(ctrlC);
-    expect(ctrlC.defaultPrevented).toBe(true);
+    press(input, "c");
     await vi.waitFor(() => expect(apiMock.sendInput).toHaveBeenCalledTimes(1));
-    const call = (apiMock.sendInput.mock.calls as unknown[][])[0]!;
-    expect(call[1]).toEqual(Uint8Array.of(3));
-    expect(interruptSetData).not.toHaveBeenCalled();
-    plain.unmount();
+    expect(sent(0)).toBe("\x03");
+    expect(setData).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("copies with plain Ctrl+C, clears the selection and interrupts next", async () => {
+    setup();
+    const { setData } = stubCopyCommand();
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
+    expect(press(input, "c").defaultPrevented).toBe(true);
+    expect(setData).toHaveBeenCalledExactlyOnceWith(
+      "text/plain",
+      "selected text",
+    );
+    await vi.waitFor(() => expect(modelMock.tracked()).toBeNull());
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    press(input, "c");
+    await vi.waitFor(() => expect(apiMock.sendInput).toHaveBeenCalledTimes(1));
+    expect(sent(0)).toBe("\x03");
+    view.unmount();
+  });
+
+  it("keeps the selection when the copy fails", async () => {
+    setup();
+    stubCopyCommand(false);
+    const error = vi.spyOn(toast, "error");
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
+    press(input, "c");
+    await vi.waitFor(() =>
+      expect(error).toHaveBeenCalledWith("Could not copy to the clipboard"),
+    );
+    expect(modelMock.tracked()).not.toBeNull();
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("interrupts over a selection when smart copy is off", async () => {
+    setup();
+    const { setData } = stubCopyCommand();
+    const view = render(() => (
+      <RemoteTerminal ptyId={1} typing smartCopyPaste={false} />
+    ));
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
+    press(input, "c");
+    await vi.waitFor(() => expect(apiMock.sendInput).toHaveBeenCalledTimes(1));
+    expect(setData).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("sends the Ctrl+V key when the clipboard has no text", async () => {
+    setup();
+    stubBrowser();
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    const paste = () => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.assign(event, { clipboardData: { getData: () => "" } });
+      input.dispatchEvent(event);
+      return event;
+    };
+    // From the browser's menu there is no key to pass on.
+    expect(paste().defaultPrevented).toBe(false);
+    press(input, "v", true);
+    paste();
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    expect(press(input, "v").defaultPrevented).toBe(false);
+    expect(paste().defaultPrevented).toBe(true);
+    expect(modelMock.model.encodeKey).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ utf8: "v", mods: Mods.CTRL }),
+    );
+    expect(apiMock.sendInput).toHaveBeenCalledOnce();
+    view.unmount();
   });
 
   it("prevents Ctrl+Shift+C without a selection", async () => {
