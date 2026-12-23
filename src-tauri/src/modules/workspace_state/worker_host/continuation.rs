@@ -5,6 +5,7 @@
 //! conversation has at most one live process; after any failure the next
 //! follow-up is a new conversation.
 use super::super::worker_request::{Member, WORKER_SCOPE};
+use super::delegation::Coordinator;
 use super::*;
 use crate::modules::pty::worker::Ended;
 use crate::modules::{agent_command, agent_resume};
@@ -72,6 +73,8 @@ pub(super) struct Past {
     pub(super) provider: String,
     pub(super) model: Option<String>,
     pub(super) role: Option<String>,
+    /// Who approved the worker: host authority or a person.
+    pub(super) owner_session: String,
     /// Still running without a report: its process must not be ended.
     busy: bool,
     talk: Talk,
@@ -90,6 +93,7 @@ impl Past {
             provider: run.provider.clone(),
             model: run.model.clone(),
             role: run.role.clone(),
+            owner_session: run.owner_session.clone(),
             busy: run.report.is_none() && !run.complete,
             talk: run.talk.clone(),
         })
@@ -135,33 +139,71 @@ pub(super) struct Place<'a> {
     pub(super) coordinator: Option<u32>,
 }
 
-impl Workers {
-    /// Every way a run leaves the live list: exit, stop, a follow-up that
-    /// replaces it, and runs a person controls.
-    pub(super) fn leave(&mut self, run_id: &str, state: Option<&'static str>) {
-        let Some(run) = self.live.remove(run_id) else {
-            return;
-        };
-        let now = clock();
-        let state = state.unwrap_or_else(|| {
-            if run.report_state.as_deref() == Some("failed") {
-                "failed"
-            } else if run.report.is_some() {
-                "done"
-            } else {
-                "ended"
-            }
-        });
-        self.tasks
-            .finish(&run.space, super::tasks::Task::finished(run_id, &run, state, now));
-        let Some(past) = Past::of(run_id, &run).filter(|p| p.coordinator.is_some()) else {
-            return;
-        };
-        self.exited.retain(|p| p.space != past.space || p.name != past.name);
-        if self.exited.len() >= MAX_EXITED {
-            self.exited.remove(0);
+/// Every way a run leaves the live list, without the allowed-active count.
+pub(super) fn leave_run_bare(
+    live: &mut HashMap<String, Live>,
+    tasks: &mut super::tasks::Tasks,
+    exited: &mut Vec<Past>,
+    run_id: &str,
+    state: Option<&'static str>,
+) {
+    let Some(run) = live.remove(run_id) else {
+        return;
+    };
+    let now = clock();
+    let state = state.unwrap_or_else(|| {
+        if run.report_state.as_deref() == Some("failed") {
+            "failed"
+        } else if run.report.is_some() {
+            "done"
+        } else {
+            "ended"
         }
-        self.exited.push(Past { busy: false, ..past });
+    });
+    tasks.finish(&run.space, super::tasks::Task::finished(run_id, &run, state, now));
+    let Some(past) = Past::of(run_id, &run).filter(|p| p.coordinator.is_some()) else {
+        return;
+    };
+    exited.retain(|p| p.space != past.space || p.name != past.name);
+    if exited.len() >= MAX_EXITED {
+        exited.remove(0);
+    }
+    exited.push(Past { busy: false, ..past });
+}
+
+/// Every way a run leaves the live list: exit, stop, a follow-up that
+/// replaces it, and runs a person controls.
+pub(super) fn leave_run(
+    live: &mut HashMap<String, Live>,
+    tasks: &mut super::tasks::Tasks,
+    exited: &mut Vec<Past>,
+    coordinators: &mut HashMap<String, Coordinator>,
+    run_id: &str,
+    state: Option<&'static str>,
+) {
+    let started = live.get(run_id).map(|r| (r.allow_id, r.space.clone()));
+    if let Some((Some(id), space)) = started {
+        if let Some(allow) = coordinators
+            .get_mut(&space)
+            .and_then(|c| c.allow.as_mut())
+            .filter(|a| a.id == id)
+        {
+            allow.active = allow.active.saturating_sub(1);
+        }
+    }
+    leave_run_bare(live, tasks, exited, run_id, state);
+}
+
+impl Workers {
+    pub(super) fn leave(&mut self, run_id: &str, state: Option<&'static str>) {
+        leave_run(
+            &mut self.live,
+            &mut self.tasks,
+            &mut self.exited,
+            &mut self.coordinators,
+            run_id,
+            state,
+        );
     }
 
     /// Keep a bounded record of a worker whose process is gone or stopped.

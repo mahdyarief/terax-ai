@@ -1,5 +1,8 @@
 use super::super::worker_request::{shown, Member, WORKER_SCOPE};
-use super::super::{team_store, worker_roles::Team};
+use super::super::{
+    team_store,
+    worker_roles::{Approval, Team},
+};
 use super::*;
 use crate::modules::pty::PaneTarget;
 use crate::modules::{agent_adapters::check_model, agent_command, agent_resume};
@@ -11,9 +14,9 @@ pub(super) const PROPOSAL_TTL_MS: u64 = 10 * 60 * 1000;
 pub(super) struct Proposal {
     digest: String,
     /// Settings revision it was made under; any later save cancels it.
-    revision: u32,
-    until: u64,
-    member: Option<Member>,
+    pub(super) revision: u32,
+    pub(super) until: u64,
+    pub(super) member: Option<Member>,
 }
 impl Proposal {
     fn current(&self, team: &Team, now: u64) -> bool {
@@ -57,6 +60,8 @@ pub(super) struct Coordinator {
     pub(super) talk: continuation::Talk,
     /// Start text for an agent that takes none, until someone pastes it.
     pub(super) paste: Option<String>,
+    /// "Allow for this session": in memory only, never from an agent call.
+    pub(super) allow: Option<allow::Allowance>,
 }
 impl Coordinator {
     /// Orchestration is still the activation this binding was made under. Saving
@@ -97,6 +102,11 @@ impl Coordinator {
         self.live = u64::from(self.epoch) == view.activation_epoch
             && !self.talk.ended()
             && space.is_some_and(|s| self.attached(app, model, &s.meta));
+        if !self.live {
+            if let Some(allow) = self.allow.take() {
+                allow::log_allow_end(&view.scope.space_id, allow.id, "coordinator_ended");
+            }
+        }
         if let Some(tab) = space.and_then(|s| s.tabs.iter().find(|t| t.id == self.tab)) {
             self.name.clone_from(&tab.title);
         }
@@ -139,6 +149,7 @@ impl Coordinator {
             self.started_at,
             self.paste.is_some(),
             self.talk.has_session(),
+            self.allow.as_ref().map(|a| a.listed()),
         )
     }
     pub(super) fn cancel_proposals(&mut self) {
@@ -158,6 +169,7 @@ impl Coordinator {
         }
     }
     /// Oldest first, so "the first three" is the same set on every list.
+    #[cfg(test)]
     pub(super) fn pending(&self, team: &Team, settings: &Settings, now: u64) -> Vec<Value> {
         let mut open: Vec<_> = self
             .proposals
@@ -235,6 +247,9 @@ impl Coordinator {
             self.declined.insert(id, digest);
         }
         Ok(())
+    }
+    pub(super) fn proposal_id(&self, request: &Value) -> Result<String, String> {
+        fingerprint((&request["requestId"], self.pty, self.epoch))
     }
     pub(super) fn propose(
         &mut self,
@@ -314,8 +329,176 @@ impl Coordinator {
 
 /// Without a command the agent is gone or unsupported; the review says which.
 pub(super) fn with_command(member: &Member, settings: &Settings) -> Value {
-    let agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE).ok();
-    shown(member, agent.as_ref().map(|a| a.command.as_str()))
+    let command = super::super::worker_request::display_command(settings, &member.provider);
+    shown(member, command.as_deref())
+}
+
+/// One proposal member as the list and the reserve reply show it, field for field.
+pub(super) fn member_view(
+    host: &Workers,
+    settings: &Settings,
+    member: &Member,
+    resume: Option<&str>,
+    title: Option<&str>,
+) -> Value {
+    let command = super::super::worker_request::display_command(settings, &member.provider);
+    let continues = member.origin.is_some()
+        && super::super::worker_request::continues(settings, &member.provider, resume);
+    let mut value = shown(member, command.as_deref());
+    if let Some(title) = title {
+        value["title"] = json!(title);
+    }
+    if let Some(origin) = &member.origin {
+        value["conversation"] = json!(conversation(continues));
+        if continues {
+            value["previous"] = json!(host.past(origin).map(|p| p.name));
+        }
+    }
+    value
+}
+
+impl Workers {
+    /// Open proposals as the panel lists them, with the same follow-up fields
+    /// the reserve reply will answer.
+    pub(super) fn pending_view(
+        &self,
+        at: &continuation::Place,
+        coordinator: &Coordinator,
+        team: &Team,
+        settings: &Settings,
+        now: u64,
+    ) -> Vec<Value> {
+        let mut open: Vec<_> = coordinator
+            .proposals
+            .iter()
+            .filter(|(_, p)| p.current(team, now) && p.member.is_some())
+            .map(|(id, p)| (id.clone(), p.until, p.member.clone().expect("checked above")))
+            .collect();
+        open.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let members: Vec<Member> = open.iter().map(|(_, _, m)| m.clone()).collect();
+        let resumes = self.resumes(at, &members);
+        open.iter()
+            .enumerate()
+            .map(|(i, (id, _, member))| {
+                let member = member_view(
+                    self,
+                    settings,
+                    member,
+                    resumes[i].as_deref(),
+                    member.title.as_deref(),
+                );
+                json!({"id": id, "member": member})
+            })
+            .collect()
+    }
+}
+
+pub(super) struct PendingStart {
+    pub(super) space_id: String,
+    pub(super) boot_id: String,
+    pub(super) activation_epoch: u64,
+    pub(super) request_id: String,
+    pub(super) proposal_id: String,
+    pub(super) member: Member,
+    pub(super) owner_key: String,
+    pub(super) caller: Caller,
+    pub(super) allow_id: Option<u64>,
+}
+
+pub(super) type VerifyCaller<'a> =
+    &'a dyn Fn(&allow::CallerProof, &SpaceMeta) -> Result<(String, Permissions), String>;
+
+pub(super) struct AdmitCtx<'a> {
+    pub(super) meta: &'a SpaceMeta,
+    pub(super) team: &'a Team,
+    pub(super) settings: &'a Settings,
+    pub(super) root: &'a str,
+    pub(super) space_id: &'a str,
+    pub(super) boot_id: &'a str,
+    pub(super) epoch: u64,
+    pub(super) followup_live_continue: bool,
+    /// A follow-up to a worker this host started itself, not by a person.
+    pub(super) followup_own: bool,
+    pub(super) verify: VerifyCaller<'a>,
+    pub(super) seq: &'a mut u64,
+}
+
+/// Decides whether a fresh proposal starts without a click. It claims the
+/// proposal only when it fits, and admits the allowance slot before the lock
+/// is released so two calls at once cannot pass total or atOnce.
+pub(super) fn admit_auto(
+    c: &mut Coordinator,
+    proposal_id: &str,
+    ctx: AdmitCtx<'_>,
+    now: u64,
+) -> Option<PendingStart> {
+    let proposal = c.proposals.get(proposal_id)?;
+    if !proposal.current(ctx.team, now) {
+        return None;
+    }
+    let member = proposal.member.clone()?;
+    let (caller, allow_id) = match ctx.team.approval_mode() {
+        super::super::worker_roles::Approval::Always => {
+            if member.origin.is_some() && !ctx.followup_own {
+                return None;
+            }
+            (Caller::host(ctx.meta), None)
+        }
+        super::super::worker_roles::Approval::Ask => {
+            let allow = c.allow.as_ref()?;
+            let checked = allow
+                .check(
+                    ctx.meta,
+                    ctx.team,
+                    ctx.settings,
+                    ctx.root,
+                    ctx.verify,
+                )
+                .map(|_| allow.id);
+            let id = match checked {
+                Ok(id) => id,
+                Err(reason) => {
+                    if let Some(allow) = c.allow.take() {
+                        allow::log_allow_end(ctx.space_id, allow.id, &reason);
+                    }
+                    return None;
+                }
+            };
+            if member.role.is_some()
+                || !member.skills.is_empty()
+                || !member.task_skills.is_empty()
+                || ctx.followup_live_continue
+            {
+                return None;
+            }
+            let caller = {
+                let allow = c.allow.as_mut()?;
+                if allow.id != id || allow.admits(&member.provider).is_err() {
+                    return None;
+                }
+                let caller = allow.caller.caller();
+                allow.used = allow.used.saturating_add(1);
+                allow.active = allow.active.saturating_add(1);
+                caller
+            };
+            (caller, Some(id))
+        }
+    };
+    let proposal = c.proposals.get_mut(proposal_id)?;
+    let member = proposal.member.take()?;
+    *ctx.seq = ctx.seq.saturating_add(1);
+    let n = *ctx.seq;
+    Some(PendingStart {
+        space_id: ctx.space_id.to_owned(),
+        boot_id: ctx.boot_id.to_owned(),
+        activation_epoch: ctx.epoch,
+        request_id: format!("auto-{n}"),
+        proposal_id: proposal_id.to_owned(),
+        member: member.clone(),
+        owner_key: format!("auto-session-{n}"),
+        caller,
+        allow_id,
+    })
 }
 
 pub(super) fn bind(
@@ -369,6 +552,7 @@ pub(super) fn bind(
         by_hand: true,
         talk,
         paste: None,
+        allow: None,
     })
 }
 
@@ -440,9 +624,36 @@ pub(crate) fn public_agent(
     if matches!(op, "agent_spawn" | "agent_assign" | "task_create") {
         crate::modules::lsp::login_path();
     }
+    let mut pending: Option<PendingStart> = None;
     let result = app
         .state::<WorkspaceService>()
-        .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args));
+        .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args, &mut pending));
+    let mut result = result?;
+    if let Some(start) = pending {
+        let always = start.allow_id.is_none();
+        match super::auto_start(app, start) {
+            Ok(()) => {
+                result["status"] = json!("starting");
+                if result.get("delivery").is_some() {
+                    result["delivery"] = json!("starting");
+                }
+            }
+            Err(error) if always && error == "limit_reached" => {
+                return Ok(super::allow::limit_reached());
+            }
+            Err(error) if always => {
+                let writes = app
+                    .state::<Mutex<Workers>>()
+                    .lock()
+                    .map(|mut host| host.take_task_writes())
+                    .unwrap_or_default();
+                tasks::flush(writes);
+                panel_topic::sync(app, None);
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    }
     let writes = app
         .state::<Mutex<Workers>>()
         .lock()
@@ -452,7 +663,7 @@ pub(crate) fn public_agent(
     if !op.is_empty() {
         panel_topic::sync(app, None);
     }
-    result
+    Ok(result)
 }
 
 fn dispatch_scoped(
@@ -462,6 +673,7 @@ fn dispatch_scoped(
     pty: u32,
     op: &str,
     args: &Value,
+    pending: &mut Option<PendingStart>,
 ) -> Result<Value, String> {
     let model = &s.model;
     let ctx = resolve_control_context(model, Some(pane))
@@ -498,11 +710,13 @@ fn dispatch_scoped(
     )?;
     host.tasks.ensure(&meta.id, tasks_path);
     let Workers {
+        registry,
         live,
         tasks,
         exited,
         coordinators,
         report_seq,
+        auto_seq,
         ..
     } = &mut *host;
     let current = |r: &Live| {
@@ -568,10 +782,18 @@ fn dispatch_scoped(
             _ => Err("permission_denied".into()),
         };
     }
-    let c = coordinators
-        .get_mut(&meta.id)
-        .filter(|c| c.pane == pane && c.pty == pty && c.valid(app, model, meta, &team))
-        .ok_or("permission_denied")?;
+    let c = coordinators.get_mut(&meta.id).ok_or("permission_denied")?;
+    if c.pane != pane || c.pty != pty {
+        return Err("permission_denied".into());
+    }
+    if !c.valid(app, model, meta, &team) {
+        c.live = false;
+        if let Some(allow) = c.allow.take() {
+            allow::log_allow_end(&meta.id, allow.id, "coordinator_not_live");
+        }
+        return Err("permission_denied".into());
+    }
+    // Work on an allowance is valid only while the bound coordinator is live.
     let ids = &team.shared;
     let mut runs = Vec::new();
     for (id, run) in live
@@ -634,7 +856,44 @@ fn dispatch_scoped(
                 .map_err(|e| e.code())?;
             Ok(json!({"status":"delivered","runId":key}))
         }
-        "agent_spawn" => c.propose(args, &team, &agent_settings(app)),
+        "agent_spawn" => {
+            let settings = agent_settings(app);
+            let epoch = u64::from(pref.activation_epoch);
+            if team.approval_mode() == Approval::Always
+                && allow::at_capacity(live, &meta.id, epoch)
+            {
+                return Ok(allow::limit_reached());
+            }
+            let existed = c
+                .proposal_id(args)
+                .is_ok_and(|id| c.proposals.contains_key(&id));
+            let result = c.propose(args, &team, &settings)?;
+            if !existed && result["status"] == "pending_review" {
+                if let Some(id) = result["proposalId"].as_str() {
+                    let verify =
+                        |proof: &allow::CallerProof, meta: &SpaceMeta| proof.caller().context(app, meta);
+                    *pending = admit_auto(
+                        c,
+                        id,
+                        AdmitCtx {
+                            meta,
+                            team: &team,
+                            settings: &settings,
+                            root: meta.root.as_deref().unwrap_or_default(),
+                            space_id: &meta.id,
+                            boot_id: s.stamp.boot_id.as_str(),
+                            epoch,
+                            followup_live_continue: false,
+                            followup_own: false,
+                            verify: &verify,
+                            seq: auto_seq,
+                        },
+                        clock(),
+                    );
+                }
+            }
+            Ok(result)
+        }
         "task_create" | "agent_assign" => {
             let named = |p: &continuation::Past| {
                 p.space == meta.id
@@ -659,9 +918,49 @@ fn dispatch_scoped(
             }
             let settings = agent_settings(app);
             let root = meta.root.as_deref().unwrap_or_default();
-            let mut result = c.propose(&follow_up(&past, op, args), &team, &settings)?;
+            let epoch = u64::from(pref.activation_epoch);
+            if team.approval_mode() == Approval::Always
+                && allow::at_capacity(live, &meta.id, epoch)
+            {
+                return Ok(allow::limit_reached());
+            }
+            let request = follow_up(&past, op, args);
+            let existed = c
+                .proposal_id(&request)
+                .is_ok_and(|id| c.proposals.contains_key(&id));
+            let mut result = c.propose(&request, &team, &settings)?;
+            let continues = past.continues(&settings, model, root);
             result["delivery"] = json!("new_run_requires_review");
-            result["conversation"] = json!(conversation(past.continues(&settings, model, root)));
+            result["conversation"] = json!(conversation(continues));
+            if !existed && result["status"] == "pending_review" {
+                if let Some(id) = result["proposalId"].as_str() {
+                    let live_process = live
+                        .get(&past.run)
+                        .is_some_and(|r| state.pane_target(r.pane, Some(r.pty)).is_some());
+                    let host_session = Caller::host_session(meta)?;
+                    let followup_own = past.owner_session == host_session;
+                    let verify =
+                        |proof: &allow::CallerProof, meta: &SpaceMeta| proof.caller().context(app, meta);
+                    *pending = admit_auto(
+                        c,
+                        id,
+                        AdmitCtx {
+                            meta,
+                            team: &team,
+                            settings: &settings,
+                            root,
+                            space_id: &meta.id,
+                            boot_id: s.stamp.boot_id.as_str(),
+                            epoch,
+                            followup_live_continue: continues && live_process,
+                            followup_own,
+                            verify: &verify,
+                            seq: auto_seq,
+                        },
+                        clock(),
+                    );
+                }
+            }
             Ok(result)
         }
         "agent_status" | "task_complete" | "agent_stop" => {
@@ -673,16 +972,48 @@ fn dispatch_scoped(
             if op == "agent_status" {
                 return Ok(item.clone());
             }
-            let r = live
-                .get_mut(item["runId"].as_str().ok_or("not_found")?)
-                .ok_or("not_found")?;
+            let run_id = item["runId"].as_str().ok_or("not_found")?.to_owned();
             if op == "agent_stop" {
-                let key =
-                    fingerprint((&args["requestId"], pty, c.epoch, &item["runId"], r.revision))?;
+                let epoch = u64::from(pref.activation_epoch);
+                let host_session = Caller::host_session(meta)?;
+                let own = live.get(&run_id).is_some_and(|r| {
+                    allow::auto_stop(
+                        team.approval_mode(),
+                        r,
+                        pty,
+                        &meta.id,
+                        epoch,
+                        &host_session,
+                    ) && current(r)
+                        && state.pane_target(r.pane, Some(r.pty)).is_some()
+                });
+                if own {
+                    let (pty_id, provider) = {
+                        let r = live.get(&run_id).ok_or("not_found")?;
+                        (r.pty, r.provider.clone())
+                    };
+                    crate::modules::pty::worker::stop(&state, pty_id)?;
+                    let scope =
+                        SpaceScope::new(s.stamp.boot_id.as_str(), &meta.id, "worker")
+                            .map_err(failure)?;
+                    let view = HostView {
+                        scope: &scope,
+                        enabled: true,
+                        activation_epoch: epoch,
+                        permissions: Permissions::none(),
+                        now_ms: clock(),
+                    };
+                    let _ = registry.record_exit(&view, &run_id, &pty_id.to_string());
+                    continuation::leave_run_bare(live, tasks, exited, &run_id, Some("stopped"));
+                    allow::log_auto_stop(&meta.id, &provider);
+                    return Ok(json!({"status":"stopped","runId":run_id}));
+                }
+                let r = live.get_mut(&run_id).ok_or("not_found")?;
+                let key = fingerprint((&args["requestId"], pty, c.epoch, &run_id, r.revision))?;
                 let now = clock();
                 c.stops.retain(|_, v| v.until > now);
                 if let Some(old) = c.stops.get(&key) {
-                    if old.run != item["runId"] || old.name != r.name {
+                    if old.run != run_id || old.name != r.name {
                         return Err("request_conflict".into());
                     }
                 } else {
@@ -692,7 +1023,7 @@ fn dispatch_scoped(
                     c.stops.insert(
                         key.clone(),
                         Stop {
-                            run: item["runId"].as_str().ok_or("not_found")?.into(),
+                            run: run_id.clone(),
                             name: r.name.clone(),
                             revision: r.revision,
                             until: now + 60000,
@@ -701,6 +1032,7 @@ fn dispatch_scoped(
                 }
                 return Ok(json!({"status":"pending_confirmation","id":key}));
             }
+            let r = live.get_mut(&run_id).ok_or("not_found")?;
             if item["revision"] != args["revision"] || r.report.is_none() || r.complete {
                 return Err("stale_context".into());
             }
@@ -859,6 +1191,7 @@ pub(super) mod tests {
             by_hand: false,
             talk: Default::default(),
             paste: None,
+            allow: None,
         }
     }
 
@@ -1091,6 +1424,511 @@ pub(super) mod tests {
             assert_eq!(p["member"]["tabName"], "tab-next");
             assert_eq!(p["member"]["role"], Value::Null);
         }
+    }
+
+    fn full_perms() -> Permissions {
+        Permissions::none()
+            .allow(Permission::Assign)
+            .allow(Permission::Approve)
+            .allow(Permission::Takeover)
+            .allow(Permission::Stop)
+    }
+
+    fn test_allowance(
+        settings: &Settings,
+        team: &Team,
+        provider: &str,
+        at_once: u32,
+        total: u32,
+    ) -> allow::Allowance {
+        allow::Allowance {
+            id: 1,
+            providers: vec![(
+                provider.to_owned(),
+                allow::provider_key(settings, provider).unwrap(),
+            )],
+            team_revision: team.revision,
+            root: String::new(),
+            at_once,
+            total,
+            used: 0,
+            active: 0,
+            caller: allow::CallerProof::Desktop("main".into()),
+            session: "sess".into(),
+            rights: full_perms(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn admit(
+        c: &mut Coordinator,
+        id: &str,
+        team: &Team,
+        settings: &Settings,
+        meta: &SpaceMeta,
+        epoch: u64,
+        followup_live_continue: bool,
+        followup_own: bool,
+        seq: &mut u64,
+    ) -> Option<PendingStart> {
+        let verify = |_: &allow::CallerProof, _: &SpaceMeta| {
+            Ok(("sess".to_owned(), full_perms()))
+        };
+        admit_auto(
+            c,
+            id,
+            AdmitCtx {
+                meta,
+                team,
+                settings,
+                root: meta.root.as_deref().unwrap_or_default(),
+                space_id: &meta.id,
+                boot_id: "boot",
+                epoch,
+                followup_live_continue,
+                followup_own,
+                verify: &verify,
+                seq,
+            },
+            clock(),
+        )
+    }
+
+    #[test]
+    fn session_allowance_admits_with_its_caller_and_stops_at_each_limit() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let team = role_less_team();
+        let model = model_on();
+        let meta = &model.spaces()[0].meta;
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, 2);
+        c.allow = Some(test_allowance(&settings, &team, "codex", 1, 10));
+        let mut seq = 0;
+        let ask = |c: &mut Coordinator, name: &str, req: &str| {
+            c.propose(
+                &json!({"name":name,"provider":"codex","brief":"b","requestId":req}),
+                &team,
+                &settings,
+            )
+            .unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let a = ask(&mut c, "a", "a");
+        let b = ask(&mut c, "b", "b");
+        let started = admit(&mut c, &a, &team, &settings, meta, epoch, false, false, &mut seq)
+            .expect("first fits atOnce 1");
+        assert_eq!(started.allow_id, Some(1));
+        assert!(matches!(&started.caller, Caller::Desktop(label) if label == "main"));
+        assert!(c.proposals[&a].member.is_none(), "claimed");
+        let allow = c.allow.as_ref().unwrap();
+        assert_eq!((allow.used, allow.active), (1, 1));
+        // A second proposal at once cannot pass atOnce.
+        assert!(admit(&mut c, &b, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+        assert!(c.proposals[&b].member.is_some(), "stays an ordinary proposal");
+        assert_eq!(c.allow.as_ref().unwrap().used, 1);
+
+        // The active count goes down when its run leaves, never used.
+        let mut live = HashMap::new();
+        let mut run = super::super::tests::live(&meta.id);
+        run.allow_id = Some(1);
+        live.insert("r".into(), run);
+        let mut tasks = tasks::Tasks::default();
+        let mut exited = Vec::new();
+        let mut coords = HashMap::new();
+        coords.insert(meta.id.clone(), c);
+        continuation::leave_run(
+            &mut live,
+            &mut tasks,
+            &mut exited,
+            &mut coords,
+            "r",
+            Some("stopped"),
+        );
+        let c = coords.get_mut(&meta.id).unwrap();
+        assert_eq!(c.allow.as_ref().unwrap().active, 0);
+        assert_eq!(c.allow.as_ref().unwrap().used, 1);
+        assert!(admit(c, &b, &team, &settings, meta, epoch, false, false, &mut seq).is_some());
+
+        // total reached: the next stays a proposal.
+        let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, 2);
+        c.allow = Some(test_allowance(&settings, &team, "codex", 3, 1));
+        let t1 = ask(&mut c, "t1", "t1");
+        let t2 = ask(&mut c, "t2", "t2");
+        assert!(admit(&mut c, &t1, &team, &settings, meta, epoch, false, false, &mut seq).is_some());
+        assert!(admit(&mut c, &t2, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+        assert!(c.proposals[&t2].member.is_some());
+        assert_eq!(c.allow.as_ref().unwrap().used, 1);
+    }
+
+    #[test]
+    fn allowance_fit_refuses_other_agent_role_skills_and_live_followup() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let mut team = role_less_team();
+        team.roles.push(Role {
+            id: "review".into(),
+            provider: "codex".into(),
+            ..Default::default()
+        });
+        let model = model_on();
+        let meta = &model.spaces()[0].meta;
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        let mut seq = 0;
+        let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, 2);
+        c.allow = Some(test_allowance(&settings, &team, "codex", 3, 10));
+        let propose = |c: &mut Coordinator, args: Value| {
+            c.propose(&args, &team, &settings).unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let other = propose(&mut c, json!({"name":"o","provider":"claude","brief":"b","requestId":"o"}));
+        assert!(admit(&mut c, &other, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+        assert!(c.proposals[&other].member.is_some());
+        let role = propose(&mut c, json!({"name":"r","role":"review","brief":"b","requestId":"r"}));
+        assert!(admit(&mut c, &role, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+        let plain = propose(&mut c, json!({"name":"p","provider":"codex","brief":"b","requestId":"p"}));
+        c.proposals.get_mut(&plain).unwrap().member.as_mut().unwrap().skills = vec!["lint".into()];
+        assert!(admit(&mut c, &plain, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+        c.proposals.get_mut(&plain).unwrap().member.as_mut().unwrap().skills.clear();
+        assert!(admit(&mut c, &plain, &team, &settings, meta, epoch, true, false, &mut seq).is_none());
+        assert!(admit(&mut c, &plain, &team, &settings, meta, epoch, false, false, &mut seq).is_some());
+    }
+
+    #[test]
+    fn allowance_ends_on_team_root_command_mode_caller_and_rights() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let changed = super::super::super::worker_request::tests::settings("--yolo");
+        let team = role_less_team();
+        let model = model_on();
+        let meta = &model.spaces()[0].meta;
+        let allowance = test_allowance(&settings, &team, "codex", 3, 10);
+        let ok = |_: &allow::CallerProof, _: &SpaceMeta| {
+            Ok(("sess".to_owned(), full_perms()))
+        };
+        assert!(allowance.check(meta, &team, &settings, "", &ok).is_ok());
+        let mut team_v = team.clone();
+        team_v.revision = 1;
+        let revision_changed =
+            |_: &allow::CallerProof, _: &SpaceMeta| Ok(("sess".to_owned(), full_perms()));
+        assert_eq!(
+            allowance.check(meta, &team_v, &settings, "", &revision_changed).err().as_deref(),
+            Some("team_revision")
+        );
+        let other_root = |_: &allow::CallerProof, _: &SpaceMeta| {
+            Ok(("sess".to_owned(), full_perms()))
+        };
+        assert_eq!(
+            allowance.check(meta, &team, &settings, "/other", &other_root).err().as_deref(),
+            Some("root")
+        );
+        let changed_command = |_: &allow::CallerProof, _: &SpaceMeta| {
+            Ok(("sess".to_owned(), full_perms()))
+        };
+        assert_eq!(
+            allowance.check(meta, &team, &changed, "", &changed_command).err().as_deref(),
+            Some("provider_command")
+        );
+        let mut always = team.clone();
+        always.approval = Some(Approval::Always);
+        let always_check = |_: &allow::CallerProof, _: &SpaceMeta| {
+            Ok(("sess".to_owned(), full_perms()))
+        };
+        assert_eq!(
+            allowance.check(meta, &always, &settings, "", &always_check).err().as_deref(),
+            Some("approval_mode")
+        );
+        let other_session = |_: &allow::CallerProof, _: &SpaceMeta| {
+            Ok(("other".to_owned(), full_perms()))
+        };
+        assert_eq!(
+            allowance.check(meta, &team, &settings, "", &other_session).err().as_deref(),
+            Some("caller_session")
+        );
+        let lost_rights = |_: &allow::CallerProof, _: &SpaceMeta| {
+            let p = Permissions::none()
+                .allow(Permission::Assign)
+                .allow(Permission::Approve);
+            Ok(("sess".to_owned(), p))
+        };
+        assert_eq!(
+            allowance.check(meta, &team, &settings, "", &lost_rights).err().as_deref(),
+            Some("caller_rights")
+        );
+        let revoked = |_: &allow::CallerProof, _: &SpaceMeta| Err("not granted".to_owned());
+        assert_eq!(
+            allowance.check(meta, &team, &settings, "", &revoked).err().as_deref(),
+            Some("caller")
+        );
+
+        // A failed validation ends the allowance and leaves the proposal open.
+        let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, 2);
+        c.allow = Some(test_allowance(&settings, &team, "codex", 3, 10));
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        let id = c
+            .propose(
+                &json!({"name":"a","provider":"codex","brief":"b","requestId":"a"}),
+                &team,
+                &settings,
+            )
+            .unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let mut seq = 0;
+        let verify = |_: &allow::CallerProof, _: &SpaceMeta| Err("revoked".to_owned());
+        assert!(admit_auto(
+            &mut c,
+            &id,
+            AdmitCtx {
+                meta,
+                team: &team,
+                settings: &settings,
+                root: "",
+                space_id: &meta.id,
+                boot_id: "boot",
+                epoch,
+                followup_live_continue: false,
+                followup_own: false,
+                verify: &verify,
+                seq: &mut seq,
+            },
+            clock(),
+        )
+        .is_none());
+        assert!(c.allow.is_none(), "revoked caller ends the allowance");
+        assert!(c.proposals[&id].member.is_some(), "stays an ordinary proposal");
+    }
+
+    #[test]
+    fn always_admits_its_own_workers_and_follow_ups_and_asks_for_a_person_worker() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let team = Team { mcp: true, approval: Some(Approval::Always), ..Default::default() };
+        let model = model_on();
+        let meta = &model.spaces()[0].meta;
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        let host_session = Caller::host_session(meta).unwrap();
+        let mut seq = 0;
+        let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, 2);
+        let spawn = c
+            .propose(
+                &json!({"name":"a","provider":"codex","brief":"b","requestId":"a"}),
+                &team,
+                &settings,
+            )
+            .unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let started = admit(&mut c, &spawn, &team, &settings, meta, epoch, false, false, &mut seq)
+            .expect("always starts a new worker");
+        assert_eq!(started.allow_id, None);
+        assert!(matches!(&started.caller, Caller::Desktop(label) if label.starts_with("host:")));
+
+        // A follow-up to its own host-started worker starts; a person's does not.
+        let follow = c
+            .propose(
+                &json!({"name":"a-next","provider":"codex","brief":"next","requestId":"next","origin":"run-1"}),
+                &team,
+                &settings,
+            )
+            .unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        assert!(admit(&mut c, &follow, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+        assert!(c.proposals[&follow].member.is_some());
+        assert!(admit(&mut c, &follow, &team, &settings, meta, epoch, true, true, &mut seq).is_some());
+
+        // Stops: always only for a worker this host started itself, never for ask.
+        let mut run = super::super::tests::live(&meta.id);
+        run.coordinator = Some(2);
+        run.epoch = epoch;
+        run.owner_session = host_session.clone();
+        assert!(allow::auto_stop(Approval::Always, &run, 2, &meta.id, epoch, &host_session));
+        assert!(!allow::auto_stop(Approval::Ask, &run, 2, &meta.id, epoch, &host_session));
+        run.owner_session = "person".into();
+        assert!(!allow::auto_stop(Approval::Always, &run, 2, &meta.id, epoch, &host_session));
+        run.owner_session = host_session.clone();
+        run.manual = true;
+        assert!(!allow::auto_stop(Approval::Always, &run, 2, &meta.id, epoch, &host_session));
+    }
+
+    #[test]
+    fn back_to_ask_waits_when_there_is_no_allowance_and_another_space_has_none() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        for approval in [None, Some(Approval::Ask)] {
+            let team = Team { mcp: true, approval, ..Default::default() };
+            let model = model_on();
+            let meta = &model.spaces()[0].meta;
+            let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+            let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, 2);
+            c.allow = None;
+            let id = c
+                .propose(
+                    &json!({"name":"a","provider":"codex","brief":"b","requestId":"a"}),
+                    &team,
+                    &settings,
+                )
+                .unwrap()["proposalId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            let mut seq = 0;
+            assert!(admit(&mut c, &id, &team, &settings, meta, epoch, false, false, &mut seq).is_none());
+            assert!(c.proposals[&id].member.is_some());
+        }
+        // An allowance in one coordinator never covers another Space's coordinator.
+        let team = role_less_team();
+        let model = model_on();
+        let epoch = u64::from(model.spaces()[0].meta.orchestration.unwrap().activation_epoch);
+        let mut a = coordinator(model.spaces()[0].meta.orchestration.unwrap().activation_epoch, true, 2);
+        a.allow = Some(test_allowance(&settings, &team, "codex", 3, 10));
+        let mut b = coordinator(model.spaces()[0].meta.orchestration.unwrap().activation_epoch, true, 9);
+        assert!(b.allow.is_none());
+        let id = b
+            .propose(
+                &json!({"name":"b","provider":"codex","brief":"b","requestId":"b"}),
+                &team,
+                &settings,
+            )
+            .unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let mut seq = 0;
+        assert!(admit(&mut b, &id, &team, &settings, &model.spaces()[0].meta, epoch, false, false, &mut seq).is_none());
+        assert!(a.allow.is_some());
+    }
+
+    #[test]
+    fn a_fourth_worker_is_refused_while_three_run() {
+        let model = model_on();
+        let meta = &model.spaces()[0].meta;
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        let mut live = HashMap::new();
+        for i in 0..3 {
+            let mut run = super::super::tests::live(&meta.id);
+            run.coordinator = Some(2);
+            run.epoch = epoch;
+            run.revision = i;
+            live.insert(format!("r{i}"), run);
+        }
+        assert!(allow::at_capacity(&live, &meta.id, epoch));
+        assert_eq!(allow::limit_reached()["status"], "limit_reached");
+        assert!(allow::limit_reached()["advice"].as_str().unwrap().contains("terax agent wait"));
+        live.get_mut("r0").unwrap().complete = true;
+        assert!(!allow::at_capacity(&live, &meta.id, epoch));
+        live.get_mut("r0").unwrap().complete = false;
+        live.get_mut("r0").unwrap().hidden = true;
+        assert!(!allow::at_capacity(&live, &meta.id, epoch));
+    }
+
+    #[test]
+    fn a_proposed_follow_up_lists_exactly_what_reserve_will_answer() {
+        use crate::modules::pty::worker::Ended;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(if cfg!(windows) { "codex.exe" } else { "codex" });
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents":{"stored":{"overrides":{
+            "codex":{"command":format!("'{}' --search", program.display())}}}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let team = role_less_team();
+        let model = model_on();
+        let meta = &model.spaces()[0].meta;
+        let space = meta.id.clone();
+        let root = meta.root.clone().unwrap_or_default();
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        let pty = 2;
+        let mut host = Workers::default();
+        let mut c = coordinator(meta.orchestration.unwrap().activation_epoch, true, pty);
+        c.talk = continuation::Talk::new(&root, Ended::fake(false));
+        let mut run = super::super::tests::live(&space);
+        run.coordinator = Some(pty);
+        run.owner_session = "sess".into();
+        run.provider = "codex".into();
+        run.name = "alpha".into();
+        run.report = Some("done".into());
+        run.epoch = epoch;
+        run.talk = continuation::Talk::new(&root, Ended::fake(true));
+        run.talk.seen("sess-1");
+        host.live.insert("run-1".into(), run);
+        let id = c
+            .propose(
+                &json!({"name":"alpha-next","provider":"codex","brief":"next","requestId":"req","origin":"run-1"}),
+                &team,
+                &settings,
+            )
+            .unwrap()["proposalId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let place = continuation::Place {
+            model: &model,
+            space: &space,
+            root: &root,
+            epoch,
+            coordinator: Some(pty),
+        };
+        let member = c.proposals[&id].member.clone().unwrap();
+        let reserve_view = |host: &Workers| {
+            let resumes = host.resumes(&place, std::slice::from_ref(&member));
+            let scope = ReviewScope {
+                root: &root,
+                session: "doc",
+                epoch,
+                coordinator: Some(pty),
+            };
+            let reviewed =
+                review(&scope, &team, &settings, std::slice::from_ref(&member), &resumes).unwrap();
+            member_view(
+                host,
+                &settings,
+                &member,
+                resumes[0].as_deref(),
+                reviewed.members[0].title.as_deref(),
+            )
+        };
+        let fields = [
+            "provider",
+            "model",
+            "command",
+            "title",
+            "brief",
+            "role",
+            "skills",
+            "taskSkills",
+            "conversation",
+            "previous",
+        ];
+        let listed = |host: &Workers| {
+            host.pending_view(&place, &c, &team, &settings, clock())[0]["member"].clone()
+        };
+        let list_continued = listed(&host);
+        let reserved_continued = reserve_view(&host);
+        for field in fields {
+            assert_eq!(
+                list_continued.get(field),
+                reserved_continued.get(field),
+                "{field}"
+            );
+        }
+        assert_eq!(list_continued["conversation"], "continues");
+        assert_eq!(list_continued["previous"], "alpha");
+
+        // The old conversation is no longer available: both recompute to "new",
+        // and the earlier list differs from the new reserve reply.
+        host.live.get_mut("run-1").unwrap().talk.lose();
+        let list_new = listed(&host);
+        let reserved_new = reserve_view(&host);
+        for field in fields {
+            assert_eq!(list_new.get(field), reserved_new.get(field), "{field}");
+        }
+        assert_eq!(list_new["conversation"], "new");
+        assert!(list_new.get("previous").is_none());
+        assert_ne!(list_continued["conversation"], reserved_new["conversation"]);
     }
 
     #[test]

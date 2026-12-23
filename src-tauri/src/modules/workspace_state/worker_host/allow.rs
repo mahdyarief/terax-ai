@@ -1,0 +1,249 @@
+//! Session allowance and approval mode for worker starts.
+//!
+//! The allowance lives only in the bound coordinator of one Space. It comes
+//! from allowSession over open proposals and never from an agent operation.
+use super::super::worker_request::{fingerprint, WORKER_SCOPE};
+use super::super::worker_roles::{Approval, Team};
+use super::*;
+use crate::modules::agent_command;
+use crate::modules::web_remote::access::AccessScope;
+use terax_state::settings::Settings;
+
+pub(super) const MAX_AT_ONCE: u32 = 3;
+pub(super) const MAX_TOTAL: u32 = 10;
+
+/// The resolved command of a provider that an allowance remembers. Any saved
+/// CLI agent setting that changes it ends the allowance.
+pub(super) fn provider_key(settings: &Settings, provider: &str) -> Result<String, String> {
+    let agent = agent_command::resolve(settings, provider, WORKER_SCOPE).map_err(|e| e.code())?;
+    fingerprint((
+        "provider",
+        provider,
+        &agent.command,
+        &agent.program,
+        &agent.args,
+        &agent.env,
+        &agent.brief,
+        &agent.model_flag,
+    ))
+}
+
+pub(super) type Verify<'a> =
+    dyn Fn(&CallerProof, &SpaceMeta) -> Result<(String, Permissions), String> + 'a;
+
+#[derive(Clone)]
+pub(super) enum CallerProof {
+    Desktop(String),
+    Browser(AccessScope),
+}
+
+impl CallerProof {
+    pub(super) fn of(caller: &Caller) -> Self {
+        match caller {
+            Caller::Desktop(label) => Self::Desktop(label.clone()),
+            Caller::Browser(scope) => Self::Browser(scope.clone()),
+        }
+    }
+    pub(super) fn caller(&self) -> Caller {
+        match self {
+            Self::Desktop(label) => Caller::Desktop(label.clone()),
+            Self::Browser(scope) => Caller::Browser(scope.clone()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Allowance {
+    pub(super) id: u64,
+    /// Provider and fingerprint of its resolved command, args, env and adapter.
+    pub(super) providers: Vec<(String, String)>,
+    pub(super) team_revision: u32,
+    pub(super) root: String,
+    pub(super) at_once: u32,
+    pub(super) total: u32,
+    pub(super) used: u32,
+    /// Starts admitted by this allowance that have not left yet.
+    pub(super) active: u32,
+    pub(super) caller: CallerProof,
+    pub(super) session: String,
+    pub(super) rights: Permissions,
+}
+
+impl Allowance {
+    pub(super) fn provider_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for (provider, _) in &self.providers {
+            if !names.contains(provider) {
+                names.push(provider.clone());
+            }
+        }
+        names
+    }
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "atOnce": self.at_once,
+            "total": self.total,
+            "used": self.used,
+            "providers": self.provider_names(),
+        })
+    }
+    pub(super) fn listed(&self) -> impl serde::Serialize + '_ {
+        (self.id, self.at_once, self.total, self.used, self.provider_names())
+    }
+    /// Checks that this allowance still fits this Space, settings and caller.
+    pub(super) fn validate(
+        &self,
+        app: &AppHandle,
+        meta: &SpaceMeta,
+        team: &Team,
+        settings: &Settings,
+        root: &str,
+    ) -> Result<(), String> {
+        self.check(meta, team, settings, root, &|proof, meta| {
+            proof.caller().context(app, meta)
+        })
+    }
+
+    pub(super) fn check(
+        &self,
+        meta: &SpaceMeta,
+        team: &Team,
+        settings: &Settings,
+        root: &str,
+        verify: &Verify<'_>,
+    ) -> Result<(), String> {
+        if team.approval_mode() != Approval::Ask {
+            return Err("approval_mode".into());
+        }
+        if self.team_revision != team.revision {
+            return Err("team_revision".into());
+        }
+        if self.root != root {
+            return Err("root".into());
+        }
+        for (provider, known) in &self.providers {
+            match provider_key(settings, provider) {
+                Ok(key) if key == *known => {}
+                _ => return Err("provider_command".into()),
+            }
+        }
+        let (session, rights) = verify(&self.caller, meta).map_err(|_| "caller".to_owned())?;
+        if session != self.session {
+            return Err("caller_session".into());
+        }
+        for permission in [
+            Permission::Assign,
+            Permission::Approve,
+            Permission::Takeover,
+            Permission::Stop,
+        ] {
+            if self.rights.allows(permission) && !rights.allows(permission) {
+                return Err("caller_rights".into());
+            }
+        }
+        if !may_allow(rights) {
+            return Err("caller_rights".into());
+        }
+        Ok(())
+    }
+    pub(super) fn admits(&self, provider: &str) -> Result<(), &'static str> {
+        if !self.providers.iter().any(|(p, _)| p == provider) {
+            return Err("provider");
+        }
+        if self.used >= self.total {
+            return Err("total");
+        }
+        if self.active >= self.at_once {
+            return Err("at_once");
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn may_allow(permissions: Permissions) -> bool {
+    permissions.allows(Permission::Assign) && permissions.allows(Permission::Approve)
+}
+
+pub(super) fn may_end_allow(permissions: Permissions) -> bool {
+    permissions.allows(Permission::Assign) || permissions.allows(Permission::Approve)
+}
+
+pub(super) fn may_set_approval(manage: bool, permissions: Permissions) -> bool {
+    manage && may_allow(permissions)
+}
+
+/// A worker this coordinator started itself (host authority), still healthy
+/// and not taken over. A worker a person started or took over is not ours.
+pub(super) fn own_worker(
+    run: &Live,
+    pty: u32,
+    space: &str,
+    epoch: u64,
+    host_session: &str,
+) -> bool {
+    run.space == space
+        && run.coordinator == Some(pty)
+        && run.epoch == epoch
+        && run.owner_session == host_session
+        && !run.manual
+        && !run.hidden
+}
+
+/// Whether a stop goes without asking in "always" mode.
+pub(super) fn auto_stop(
+    approval: Approval,
+    run: &Live,
+    pty: u32,
+    space: &str,
+    epoch: u64,
+    host_session: &str,
+) -> bool {
+    approval == Approval::Always && own_worker(run, pty, space, epoch, host_session)
+}
+
+/// The 3-worker limit of a Space and activation, counted from live runs.
+pub(super) fn at_capacity(live: &HashMap<String, Live>, space: &str, epoch: u64) -> bool {
+    let running = live
+        .values()
+        .filter(|r| {
+            r.space == space
+                && r.epoch == epoch
+                && !r.hidden
+                && !r.manual
+                && !r.complete
+        })
+        .count();
+    running >= crate::modules::agent_tasks::MAX_ACTIVE_WORKERS_PER_SPACE
+}
+
+pub(super) fn limit_reached() -> Value {
+    json!({
+        "status": "limit_reached",
+        "advice": "Three workers are already running. Run `terax agent wait` and try again.",
+    })
+}
+
+pub(super) fn log_allow_start(space: &str, allow: &Allowance) {
+    log::info!(
+        "workers: session allowance started space={} atOnce={} total={} providers={:?}",
+        space,
+        allow.at_once,
+        allow.total,
+        allow.provider_names()
+    );
+}
+
+pub(super) fn log_allow_end(space: &str, id: u64, reason: &str) {
+    log::info!("workers: session allowance ended space={space} id={id} reason={reason}");
+}
+
+pub(super) fn log_auto_start(space: &str, provider: &str, allow_id: Option<u64>) {
+    log::info!(
+        "workers: started without a click space={space} provider={provider} allow={:?}",
+        allow_id
+    );
+}
+
+pub(super) fn log_auto_stop(space: &str, provider: &str) {
+    log::info!("workers: stopped without a click space={space} provider={provider}");
+}

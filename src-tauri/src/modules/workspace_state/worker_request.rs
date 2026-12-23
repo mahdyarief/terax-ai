@@ -97,6 +97,15 @@ pub(crate) enum Action {
         ids: Vec<String>,
     },
     ClearTasks,
+    AllowSession {
+        ids: Vec<String>,
+        at_once: u32,
+        total: u32,
+    },
+    EndAllow,
+    SetApproval {
+        mode: String,
+    },
     Settings,
     DiscoverSkills,
     SaveSettings {
@@ -190,6 +199,38 @@ pub(super) struct Review {
     pub digest: String,
 }
 
+/// A shell looks the program up on the PATH set in front of it; the last one
+/// counts. Windows variable names ignore case. Returns the display command.
+pub(super) fn with_program(agent: &mut agent_command::ResolvedAgent) -> Result<String, String> {
+    let path = agent.env.iter().rev().find(|(name, _)| {
+        name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
+    });
+    let program = executable(&agent.program, path.map(|(_, value)| value.as_str()))
+        .map_err(|e| e.to_string())?;
+    if path.is_some() && program != agent.program {
+        agent.command = format!("{} (starts {program})", agent.command);
+    }
+    agent.program = program;
+    Ok(agent.command.clone())
+}
+
+/// The command the list and the reserve reply show for one provider.
+pub(super) fn display_command(settings: &Settings, provider: &str) -> Option<String> {
+    let mut agent = agent_command::resolve(settings, provider, WORKER_SCOPE).ok()?;
+    with_program(&mut agent).ok()
+}
+
+/// Whether a follow-up with this resume id continues its conversation.
+pub(super) fn continues(settings: &Settings, provider: &str, resume: Option<&str>) -> bool {
+    let Some(id) = resume else {
+        return false;
+    };
+    agent_command::resolve(settings, provider, WORKER_SCOPE)
+        .ok()
+        .and_then(|agent| continue_args(provider, &agent, id))
+        .is_some()
+}
+
 pub(super) struct ReviewScope<'a> {
     pub root: &'a str,
     pub session: &'a str,
@@ -230,17 +271,7 @@ pub(super) fn review(
             if let Some(args) = args {
                 agent.args = args;
             }
-            // A shell looks the program up on the PATH set in front of it; the
-            // last one counts. Windows variable names ignore case.
-            let path = agent.env.iter().rev().find(|(name, _)| {
-                name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
-            });
-            let program = executable(&agent.program, path.map(|(_, value)| value.as_str()))
-                .map_err(|e| e.to_string())?;
-            if path.is_some() && program != agent.program {
-                agent.command = format!("{} (starts {program})", agent.command);
-            }
-            agent.program = program;
+            with_program(&mut agent)?;
             launch(agent, member.model.as_deref(), &member.brief).map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -492,6 +523,29 @@ pub(super) mod tests {
         assert_eq!(echoed["command"], "codex --x");
         assert!(serde_json::from_value::<Member>(echoed).is_err());
     }
+    #[test]
+    fn approval_and_allowance_actions_are_strict_and_unknown_to_agents() {
+        let parse = |action: serde_json::Value| {
+            serde_json::from_value::<Request>(serde_json::json!({
+                "spaceId":"s","activationEpoch":1,"bootId":"b","action":action
+            }))
+        };
+        assert!(parse(serde_json::json!({"kind":"allowSession","ids":["p1"],"atOnce":3,"total":10})).is_ok());
+        assert!(parse(serde_json::json!({"kind":"endAllow"})).is_ok());
+        assert!(parse(serde_json::json!({"kind":"setApproval","mode":"always"})).is_ok());
+        for bad in [
+            serde_json::json!({"kind":"allowSession","ids":["p1"],"atOnce":3}),
+            serde_json::json!({"kind":"setApproval","mode":"always","widen":true}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        for op in ["setApproval", "allowSession", "endAllow"] {
+            assert!(terax_control_protocol::public::validate(op, serde_json::json!({}))
+                .unwrap_err()
+                .starts_with("unsupported"));
+        }
+    }
+
     #[test]
     fn stop_run_requires_run_and_revision_only() {
         let value = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot",

@@ -30,7 +30,9 @@ impl Workers {
         &self,
         space: &str,
         last_provider: Option<&str>,
+        approval: &str,
         can_start: bool,
+        can_set_approval: bool,
     ) -> Result<String, String> {
         let coordinator_pty = self
             .coordinators
@@ -49,11 +51,18 @@ impl Workers {
             })
             .collect();
         runs.sort();
+        let can_allow = self
+            .coordinators
+            .get(space)
+            .is_some_and(|c| c.live && c.allow.is_some());
         fingerprint((
             runs,
             self.coordinators.get(space).map(|c| c.listed()),
             last_provider,
+            approval,
             can_start,
+            can_set_approval,
+            can_allow,
         ))
     }
 
@@ -62,10 +71,13 @@ impl Workers {
         space: &str,
         epoch: u64,
         last_provider: Option<&str>,
+        approval: &str,
         can_start: bool,
+        can_set_approval: bool,
     ) -> Result<(), String> {
-        let listed = self.listed(space, last_provider, can_start)?;
-        let empty = Workers::default().listed(space, last_provider, can_start)?;
+        let listed = self.listed(space, last_provider, approval, can_start, can_set_approval)?;
+        let empty =
+            Workers::default().listed(space, last_provider, approval, can_start, can_set_approval)?;
         let waiting = self.waiting(space, None);
         let panel = self.panels.entry(space.to_owned()).or_insert(Panel {
             epoch,
@@ -120,16 +132,33 @@ impl Workers {
                         now_ms: clock(),
                     };
                     refresh(self, &view);
-                    let last_provider = workspace_path.and_then(|path| {
+                    let team = workspace_path.and_then(|path| {
                         let root = space
                             .and_then(|s| s.meta.root.clone())
                             .unwrap_or_default();
                         let path = super::super::team_store::path(path, &id, &root).ok()?;
-                        let team = super::super::team_store::load(&path).ok()?;
-                        team.coordinator.and_then(|c| c.provider)
+                        super::super::team_store::load(&path).ok()
                     });
+                    let last_provider = team
+                        .as_ref()
+                        .and_then(|t| t.coordinator.as_ref())
+                        .and_then(|c| c.provider.clone());
+                    let approval = team
+                        .as_ref()
+                        .map(|t| t.approval_mode().as_str())
+                        .unwrap_or("ask")
+                        .to_owned();
                     let can_start = view.permissions.allows(Permission::Approve);
-                    let _ = self.note(&id, epoch, last_provider.as_deref(), can_start);
+                    let can_set_approval = view.permissions.allows(Permission::Assign)
+                        && view.permissions.allows(Permission::Approve);
+                    let _ = self.note(
+                        &id,
+                        epoch,
+                        last_provider.as_deref(),
+                        &approval,
+                        can_start,
+                        can_set_approval,
+                    );
                 } else {
                     self.panels.remove(&id);
                     self.coordinators.remove(&id);
@@ -319,6 +348,70 @@ mod tests {
         assert_eq!(fourth["revision"], 4, "coordinator state and child follow live");
         host.coordinators.get_mut(&a).unwrap().name = "renamed".into();
         assert_eq!(sync_path(&mut host, &model, &a, &workspace).unwrap()["revision"], 5);
+    }
+
+    #[test]
+    fn approval_and_allowance_state_move_the_revision() {
+        use super::super::super::worker_roles::{Approval, CoordinatorSettings, Team};
+        use super::super::super::team_store;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        toggle(&mut model, &a, true);
+        let team_path = team_store::path(&workspace, &a, "").unwrap();
+        let mut host = Workers::default();
+        assert_eq!(sync_path(&mut host, &model, &a, &workspace), None);
+        team_store::save(
+            &team_path,
+            Team {
+                mcp: true,
+                coordinator: Some(CoordinatorSettings {
+                    provider: Some("claude".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(first["revision"], 1);
+        team_store::set_approval(&team_path, Approval::Always).unwrap();
+        let second = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(second["revision"], 2, "approval is listed content");
+        team_store::set_approval(&team_path, Approval::Ask).unwrap();
+        let third = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(third["revision"], 3);
+        host.coordinators.insert(a.clone(), delegation::tests::coordinator(5, true, 2));
+        let fourth = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(fourth["revision"], 4);
+        let allow = |used| allow::Allowance {
+            id: 1,
+            providers: vec![("claude".into(), "fp".into())],
+            team_revision: 1,
+            root: String::new(),
+            at_once: 3,
+            total: 10,
+            used,
+            active: 0,
+            caller: allow::CallerProof::Desktop("main".into()),
+            session: "s".into(),
+            rights: full_permissions(),
+        };
+        host.coordinators.get_mut(&a).unwrap().allow = Some(allow(0));
+        let fifth = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(fifth["revision"], 5, "allowed is listed content");
+        host.coordinators.get_mut(&a).unwrap().allow = Some(allow(1));
+        let sixth = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(sixth["revision"], 6, "used is listed content");
+    }
+
+    fn full_permissions() -> Permissions {
+        Permissions::none()
+            .allow(Permission::Assign)
+            .allow(Permission::Approve)
+            .allow(Permission::Takeover)
+            .allow(Permission::Stop)
     }
 
     #[test]

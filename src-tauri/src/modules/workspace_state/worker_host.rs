@@ -1,5 +1,6 @@
 //! One service for native workspace windows and scoped browser documents.
-use super::worker_request::{fingerprint, review, shown, Action, Request, Review, ReviewScope};
+use super::worker_request::{fingerprint, review, Action, Request, Review, ReviewScope};
+use super::worker_roles::{Approval, Team};
 use super::*;
 use crate::modules::{agent_tasks::*, web_remote::WebRemoteState};
 use serde_json::{json, Value};
@@ -81,6 +82,7 @@ impl Ticket {
         self.state == TicketState::Pending
     }
 }
+mod allow;
 mod continuation;
 mod coordinator;
 mod delegation;
@@ -122,6 +124,8 @@ struct Live {
     manual: bool,
     hidden: bool,
     epoch: u64,
+    /// The session allowance that started this run without a click.
+    allow_id: Option<u64>,
 }
 impl Live {
     /// A report proves the worker has its task, so the paste is over.
@@ -160,6 +164,40 @@ impl Live {
         }
     }
 }
+/// Bounded recent coordinator starts; the oldest answer is dropped first.
+#[derive(Default)]
+pub(crate) struct Starts {
+    order: std::collections::VecDeque<String>,
+    entries: HashMap<String, (String, u32)>,
+}
+
+impl Starts {
+    const MAX: usize = 128;
+    pub(super) fn get(&self, key: &str) -> Option<&(String, u32)> {
+        self.entries.get(key)
+    }
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub(super) fn insert(&mut self, key: String, value: (String, u32)) {
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= Self::MAX {
+                let Some(old) = self.order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&old);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, value);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Workers {
     registry: Registry,
@@ -167,7 +205,7 @@ pub(crate) struct Workers {
     report_seq: u32,
     coordinators: HashMap<String, delegation::Coordinator>,
     /// request key -> (payload fingerprint, tabId) for idempotent starts.
-    coordinator_starts: HashMap<String, (String, u32)>,
+    coordinator_starts: Starts,
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
     /// Oldest first; only for follow-ups to a worker that has exited.
@@ -176,6 +214,8 @@ pub(crate) struct Workers {
     /// When the panel topic wakes up to drop an expired decision.
     wake: Option<u64>,
     watching: bool,
+    allow_seq: u64,
+    auto_seq: u64,
 }
 
 fn run_status(run: &Live) -> &'static str {
@@ -305,7 +345,36 @@ impl Workers {
         if !mcp {
             self.coordinators.remove(space);
         } else if let Some(c) = self.coordinators.get_mut(space) {
+            if let Some(allow) = c.allow.take() {
+                allow::log_allow_end(space, allow.id, "settings_changed");
+            }
             c.cancel_proposals();
+        }
+    }
+
+    /// Drops an allowance that no longer fits this Space, settings or caller.
+    fn prune_allow(
+        &mut self,
+        app: &AppHandle,
+        meta: &SpaceMeta,
+        team: &Team,
+        settings: &terax_state::settings::Settings,
+        root: &str,
+        space: &str,
+    ) {
+        let Some(c) = self.coordinators.get_mut(space) else {
+            return;
+        };
+        let ended = match c.allow.as_ref() {
+            Some(allow) => allow
+                .validate(app, meta, team, settings, root)
+                .err()
+                .map(|reason| (allow.id, reason)),
+            None => None,
+        };
+        if let Some((id, reason)) = ended {
+            c.allow = None;
+            allow::log_allow_end(space, id, &reason);
         }
     }
 
@@ -334,11 +403,20 @@ pub(crate) enum Caller {
     Browser(AccessScope),
 }
 impl Caller {
+    /// The authority of the host, with its own session, not of a stored device.
+    pub(super) fn host(meta: &SpaceMeta) -> Caller {
+        Caller::Desktop(format!("host:{}", meta.window()))
+    }
+    pub(super) fn host_session(meta: &SpaceMeta) -> Result<String, String> {
+        fingerprint(("host", meta.window()))
+    }
     fn context(&self, app: &AppHandle, meta: &SpaceMeta) -> Result<(String, Permissions), String> {
         let mut permissions = Permissions::none();
         let session = match self {
             Caller::Desktop(label) => {
-                if meta.window() != label {
+                let host = label.strip_prefix("host:");
+                let window = host.unwrap_or(label);
+                if meta.window() != window {
                     return Err("wrong workspace window".into());
                 }
                 permissions = permissions
@@ -346,33 +424,18 @@ impl Caller {
                     .allow(Permission::Approve)
                     .allow(Permission::Takeover)
                     .allow(Permission::Stop);
-                fingerprint(("desktop", label))?
+                if host.is_some() {
+                    Self::host_session(meta)?
+                } else {
+                    fingerprint(("desktop", label))?
+                }
             }
             Caller::Browser(scope) => {
-                if !scope.space_ids.contains(&meta.id) {
-                    return Err("not granted".into());
-                }
-                let grant = app
-                    .state::<WebRemoteState>()
-                    .devices()
-                    .orchestration_grant(&scope.device_id, scope.grant_epoch, &meta.id)
-                    .filter(|g| g.view)
-                    .ok_or(
-                        "View permission is missing: this device cannot see the workers here. \
-                         Allow it in Settings on the computer running Terax.",
-                    )?;
-                if grant.stop {
-                    permissions = permissions.allow(Permission::Stop);
-                }
-                if grant.assign {
-                    permissions = permissions.allow(Permission::Assign);
-                }
-                if grant.approve {
-                    permissions = permissions.allow(Permission::Approve);
-                }
-                if grant.takeover {
-                    permissions = permissions.allow(Permission::Takeover);
-                }
+                permissions = browser_rights(
+                    &app.state::<WebRemoteState>().devices(),
+                    scope,
+                    meta,
+                )?;
                 fingerprint((
                     "browser",
                     &scope.device_id,
@@ -385,6 +448,49 @@ impl Caller {
         Ok((session, permissions))
     }
 }
+/// An automatic start gets its own owner key so it never replaces an open
+/// review of a person.
+fn ticket_owner(caller: &Caller, override_key: Option<&str>) -> String {
+    match override_key {
+        Some(owner) => owner.to_owned(),
+        None => match caller {
+            Caller::Desktop(label) => label.clone(),
+            Caller::Browser(scope) => scope.device_id.clone(),
+        },
+    }
+}
+
+pub(super) fn browser_rights(
+    devices: &crate::modules::web_remote::devices::DeviceStore,
+    scope: &AccessScope,
+    meta: &SpaceMeta,
+) -> Result<Permissions, String> {
+    if !scope.space_ids.contains(&meta.id) {
+        return Err("not granted".into());
+    }
+    let grant = devices
+        .orchestration_grant(&scope.device_id, scope.grant_epoch, &meta.id)
+        .filter(|g| g.view)
+        .ok_or(
+            "View permission is missing: this device cannot see the workers here. \
+             Allow it in Settings on the computer running Terax.",
+        )?;
+    let mut permissions = Permissions::none();
+    if grant.stop {
+        permissions = permissions.allow(Permission::Stop);
+    }
+    if grant.assign {
+        permissions = permissions.allow(Permission::Assign);
+    }
+    if grant.approve {
+        permissions = permissions.allow(Permission::Approve);
+    }
+    if grant.takeover {
+        permissions = permissions.allow(Permission::Takeover);
+    }
+    Ok(permissions)
+}
+
 fn failure(e: RegistryError) -> String {
     e.code().into()
 }
@@ -587,6 +693,95 @@ pub(crate) async fn dispatch(
 }
 
 fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, String> {
+    execute_inner(app, caller, req, None, None)
+}
+
+/// Starts one proposal without a click through the existing reserve and approve
+/// path, outside the control request and the workers lock.
+fn auto_start(
+    app: &AppHandle,
+    start: delegation::PendingStart,
+) -> Result<(), String> {
+    let outcome = (|| -> Result<(), String> {
+        let reserve = Request {
+            space_id: start.space_id.clone(),
+            activation_epoch: start.activation_epoch,
+            boot_id: start.boot_id.clone(),
+            action: Action::Reserve {
+                request_id: start.request_id.clone(),
+                members: vec![start.member.clone()],
+            },
+        };
+        let reserved =
+            execute_inner(app, &start.caller, &reserve, Some(&start.owner_key), None)?;
+        let approval_id = reserved["approvalId"]
+            .as_str()
+            .ok_or("stale_context")?
+            .to_owned();
+        let approve = Request {
+            space_id: start.space_id.clone(),
+            activation_epoch: start.activation_epoch,
+            boot_id: start.boot_id.clone(),
+            action: Action::Approve {
+                request_id: start.request_id.clone(),
+                approval_id,
+                members: vec![start.member.clone()],
+            },
+        };
+        execute_inner(
+            app,
+            &start.caller,
+            &approve,
+            Some(&start.owner_key),
+            start.allow_id,
+        )?;
+        allow::log_auto_start(&start.space_id, &start.member.provider, start.allow_id);
+        Ok(())
+    })();
+    let outcome = outcome.map_err(|error| {
+        if error == "slot_limit" {
+            "limit_reached".to_owned()
+        } else {
+            error
+        }
+    });
+    if let Err(error) = &outcome {
+        let state = app.state::<Mutex<Workers>>();
+        let lock = state.lock();
+        if let Ok(mut host) = lock {
+            if let Some(id) = start.allow_id {
+                let ended = host.coordinators.get_mut(&start.space_id).and_then(|c| {
+                    if c.allow.as_ref().is_some_and(|a| a.id == id) {
+                        c.allow.take()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(allow) = ended {
+                    allow::log_allow_end(&start.space_id, allow.id, "start_failed");
+                }
+            }
+            if let Some(c) = host.coordinators.get_mut(&start.space_id) {
+                if start.allow_id.is_none() && error == "limit_reached" {
+                    c.proposals.remove(&start.proposal_id);
+                } else if let Some(p) = c.proposals.get_mut(&start.proposal_id) {
+                    if p.member.is_none() {
+                        p.member = Some(start.member.clone());
+                    }
+                }
+            }
+        }
+    }
+    outcome
+}
+
+fn execute_inner(
+    app: &AppHandle,
+    caller: &Caller,
+    req: &Request,
+    owner_override: Option<&str>,
+    allow_id_override: Option<u64>,
+) -> Result<Value, String> {
     let service = app.state::<WorkspaceService>();
     let state = app.state::<Mutex<Workers>>();
     let members = match &req.action {
@@ -850,6 +1045,100 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     host.clear_tasks(&req.space_id, permissions)?;
                     response = host.snapshot(&view);
                 }
+                Action::AllowSession { ids, at_once, total } => {
+                    if !allow::may_allow(permissions) {
+                        return Err("permission denied".into());
+                    }
+                    let team = super::team_store::load(&team_path)?;
+                    let settings = agent_settings(app);
+                    if team.approval_mode() != Approval::Ask {
+                        return Err("invalid_params".into());
+                    }
+                    if !(1..=allow::MAX_AT_ONCE).contains(at_once)
+                        || !(1..=allow::MAX_TOTAL).contains(total)
+                    {
+                        return Err("invalid_params".into());
+                    }
+                    let distinct: std::collections::HashSet<_> = ids.iter().collect();
+                    if !(1..=MAX_BATCH_MEMBERS).contains(&ids.len())
+                        || distinct.len() != ids.len()
+                    {
+                        return Err("invalid_params".into());
+                    }
+                    let (mut providers, replaced) = {
+                        let c = host
+                            .coordinators
+                            .get_mut(&req.space_id)
+                            .filter(|c| c.valid(app, &s.model, meta, &team))
+                            .ok_or("stale_context")?;
+                        let mut providers: Vec<(String, String)> = Vec::new();
+                        for id in ids {
+                            let member = c
+                                .proposals
+                                .get(id)
+                                .filter(|p| p.until > clock() && p.revision == team.revision)
+                                .and_then(|p| p.member.as_ref())
+                                .ok_or("expired")?;
+                            let key = allow::provider_key(&settings, &member.provider)?;
+                            if !providers.iter().any(|(p, _)| p == &member.provider) {
+                                providers.push((member.provider.clone(), key));
+                            }
+                        }
+                        (providers, c.allow.take())
+                    };
+                    providers.dedup();
+                    if let Some(old) = replaced {
+                        allow::log_allow_end(&req.space_id, old.id, "replaced");
+                    }
+                    host.allow_seq = host.allow_seq.saturating_add(1);
+                    let allowance = allow::Allowance {
+                        id: host.allow_seq,
+                        providers,
+                        team_revision: team.revision,
+                        root: root.to_owned(),
+                        at_once: *at_once,
+                        total: *total,
+                        used: 0,
+                        active: 0,
+                        caller: allow::CallerProof::of(caller),
+                        session: session.clone(),
+                        rights: permissions,
+                    };
+                    if let Some(c) = host.coordinators.get_mut(&req.space_id) {
+                        c.allow = Some(allowance.clone());
+                    }
+                    allow::log_allow_start(&req.space_id, &allowance);
+                    response = host.snapshot(&view);
+                    response["allowed"] = allowance.json();
+                }
+                Action::EndAllow => {
+                    if !allow::may_end_allow(permissions) {
+                        return Err("permission denied".into());
+                    }
+                    if let Some(c) = host.coordinators.get_mut(&req.space_id) {
+                        if let Some(allow) = c.allow.take() {
+                            allow::log_allow_end(&req.space_id, allow.id, "ended");
+                        }
+                    }
+                    response = host.snapshot(&view);
+                }
+                Action::SetApproval { mode } => {
+                    if !allow::may_set_approval(manage, permissions) {
+                        return Err("permission denied".into());
+                    }
+                    let approval = Approval::parse(mode).ok_or("invalid_params")?;
+                    if let Some(c) = host.coordinators.get_mut(&req.space_id) {
+                        if let Some(allow) = c.allow.take() {
+                            allow::log_allow_end(&req.space_id, allow.id, "approval_changed");
+                        }
+                    }
+                    super::team_store::set_approval(&team_path, approval)?;
+                    response = host.snapshot(&view);
+                    response["approval"] = json!(approval.as_str());
+                    if allow::may_set_approval(manage, permissions) {
+                        response["canSetApproval"] = json!(true);
+                    }
+                }
                 Action::Waiting => {
                     let viewer = Some((session.as_str(), permissions));
                     response = json!({"waiting":host.waiting(&req.space_id, viewer)});
@@ -857,6 +1146,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                 Action::List => {
                     let team = super::team_store::load(&team_path)?;
                     let settings = agent_settings(app);
+                    host.prune_allow(app, meta, &team, &settings, root, &req.space_id);
                     let ptys = app.state::<PtyState>();
                     let pane_present = |pane: u32, pty: u32| {
                         ptys.pane_target(pane, Some(pty)).is_some()
@@ -905,7 +1195,20 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                             if permissions.allows(Permission::Assign)
                                 && permissions.allows(Permission::Approve)
                             {
-                                response["proposals"] = json!(c.pending(&team, &settings, clock()));
+                                let place = continuation::Place {
+                                    model: &s.model,
+                                    space: &req.space_id,
+                                    root,
+                                    epoch: req.activation_epoch,
+                                    coordinator: Some(c.pty),
+                                };
+                                response["proposals"] = json!(host.pending_view(
+                                    &place,
+                                    c,
+                                    &team,
+                                    &settings,
+                                    clock()
+                                ));
                             }
                         }
                         response["roles"] = json!(team
@@ -928,7 +1231,8 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         return Err("manage permission required".into());
                     }
                     let team = if let Action::SaveSettings { team } = &req.action {
-                        let saved = super::team_store::save(&team_path, team.clone())?;
+                        // Only setApproval writes the approval mode.
+                        let saved = super::team_store::save_settings(&team_path, team.clone())?;
                         host.settings_saved(&req.space_id, saved.mcp);
                         saved
                     } else {
@@ -1076,34 +1380,26 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         coordinator,
                     };
                     let resumes = host.resumes(&place, members);
-                    let Review { members: effective, launches, continues, digest } =
+                    let Review { members: effective, digest, .. } =
                         review(&scope, &team, &agent_settings(app), members, &resumes)?;
                     response["members"] = json!(members
                         .iter()
                         .enumerate()
-                        .map(|(i, m)| {
-                            let (l, continues) = (&launches[i], &continues[i]);
-                            let mut value = shown(m, Some(&l.command));
-                            value["title"] = json!(effective[i].title);
-                            if let Some(origin) = &m.origin {
-                                value["conversation"] = json!(conversation(*continues));
-                                if *continues {
-                                    value["previous"] = json!(host.past(origin).map(|p| p.name));
-                                }
-                            }
-                            value
-                        })
+                        .map(|(i, m)| delegation::member_view(
+                            &host,
+                            &agent_settings(app),
+                            m,
+                            resumes[i].as_deref(),
+                            effective[i].title.as_deref(),
+                        ))
                         .collect::<Vec<_>>());
                     let members = &effective;
                     let key = key(request_id)?;
                     let deadline = view.now_ms + delegation::PROPOSAL_TTL_MS;
                     // One open review per window or device: a new one replaces
                     // what a reload or a closed panel left behind.
-                    let owner = match caller {
-                        Caller::Desktop(label) => label,
-                        Caller::Browser(scope) => &scope.device_id,
-                    };
-                    host.void_reviews(&req.space_id, |t| t.owner == *owner && t.key != key);
+                    let owner = ticket_owner(caller, owner_override);
+                    host.void_reviews(&req.space_id, |t| t.owner == owner && t.key != key);
                     if host.tickets.len() >= 128 && !host.tickets.values().any(|t| t.key == key) {
                         return Err("busy".into());
                     }
@@ -1370,6 +1666,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                                 manual: false,
                                 hidden: false,
                                 epoch: req.activation_epoch,
+                                allow_id: allow_id_override,
                             },
                         );
                         if let Err(error) = s.commit_publish(
@@ -1840,6 +2137,7 @@ pub(super) mod tests {
             manual: false,
             hidden: false,
             epoch: 5,
+            allow_id: None,
         }
     }
 
@@ -2486,6 +2784,154 @@ pub(super) mod tests {
         // The file belongs to its report: the next report replaces both.
         workers.live.get_mut("r").unwrap().set_report("more", None);
         assert!(workers.snapshot(&host_view(&scope))["runs"][0].get("artifact").is_none());
+    }
+
+    #[test]
+    fn an_auto_start_owner_key_never_replaces_a_persons_open_review() {
+        let person = Caller::Desktop("main".into());
+        let auto = ticket_owner(&person, Some("auto-session-1"));
+        assert_ne!(auto, ticket_owner(&person, None));
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let mut workers = Workers::default();
+        let batch = reserve(&mut workers, &scope, "person", &["a"]).unwrap();
+        let id = batch.approval_id.clone();
+        workers.tickets.insert(
+            id.clone(),
+            Ticket { space: "space".into(), owner: "main".into(), batch, ..ticket() },
+        );
+        workers.void_reviews("space", |t| t.owner == auto && t.key != "auto");
+        assert!(workers.tickets.contains_key(&id));
+        workers.void_reviews("space", |t| t.owner == "main" && t.key != "next");
+        assert!(!workers.tickets.contains_key(&id));
+    }
+
+    #[test]
+    fn browser_rights_refuse_missing_rights_and_a_revocation_ends_the_allowance() {
+        use crate::modules::web_remote::devices::{Grant, OrchestrationGrant};
+        use crate::modules::web_remote::WebRemoteState;
+        let mut model = Workspace::new();
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "A".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                1.,
+            )
+            .unwrap();
+        let meta = model.spaces()[0].meta.clone();
+        let web = WebRemoteState::default();
+        let devices = web.devices();
+        let (device, _) = devices.add_with_grant_and_spaces(
+            "browser",
+            Grant::ALL,
+            [meta.id.clone()].into(),
+        );
+        let epoch = devices.inventory()[0].grant_epoch;
+        devices
+            .set_orchestration_grant(
+                &device.id,
+                epoch,
+                &meta.id,
+                OrchestrationGrant {
+                    view: true,
+                    approve: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let scope = AccessScope {
+            device_id: device.id.clone(),
+            tab: String::new(),
+            session_id: "session".into(),
+            document_id: "document".into(),
+            grant_epoch: devices.inventory()[0].grant_epoch,
+            space_ids: [meta.id.clone()].into(),
+        };
+        let approve_only = browser_rights(&devices, &scope, &meta).unwrap();
+        assert!(approve_only.allows(Permission::Approve));
+        assert!(!approve_only.allows(Permission::Assign));
+        assert!(!allow::may_allow(approve_only), "approve without assign cannot allow");
+        let manage_assign = Permissions::none()
+            .allow(Permission::Assign)
+            .allow(Permission::Approve);
+        assert!(!allow::may_set_approval(false, manage_assign));
+        assert!(!allow::may_set_approval(true, Permissions::none().allow(Permission::Assign)));
+        assert!(!allow::may_set_approval(true, Permissions::none().allow(Permission::Approve)));
+        assert!(allow::may_set_approval(true, manage_assign));
+
+        let epoch = devices.inventory()[0].grant_epoch;
+        devices
+            .set_orchestration_grant(
+                &device.id,
+                epoch,
+                &meta.id,
+                OrchestrationGrant {
+                    view: true,
+                    approve: true,
+                    assign: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let scope = AccessScope {
+            grant_epoch: devices.inventory()[0].grant_epoch,
+            ..scope
+        };
+        let rights = browser_rights(&devices, &scope, &meta).unwrap();
+        assert!(allow::may_allow(rights));
+        let settings = terax_state::settings::Settings::default();
+        let provider = "claude";
+        let allowance = allow::Allowance {
+            id: 7,
+            providers: vec![(
+                provider.to_owned(),
+                allow::provider_key(&settings, provider).unwrap(),
+            )],
+            team_revision: 0,
+            root: String::new(),
+            at_once: 3,
+            total: 10,
+            used: 0,
+            active: 0,
+            caller: allow::CallerProof::Browser(scope.clone()),
+            session: fingerprint((
+                "browser",
+                &scope.device_id,
+                &scope.session_id,
+                &scope.document_id,
+                scope.grant_epoch,
+            ))
+            .unwrap(),
+            rights,
+        };
+        let team = Team::default();
+        let verify = |proof: &allow::CallerProof, meta: &SpaceMeta| match proof {
+            allow::CallerProof::Browser(scope) => {
+                let rights = browser_rights(&devices, scope, meta)?;
+                let session = fingerprint((
+                    "browser",
+                    &scope.device_id,
+                    &scope.session_id,
+                    &scope.document_id,
+                    scope.grant_epoch,
+                ))?;
+                Ok((session, rights))
+            }
+            _ => Err("not a browser".to_owned()),
+        };
+        assert!(allowance
+            .check(&meta, &team, &settings, "", &verify)
+            .is_ok());
+        assert!(devices.revoke(&device.id));
+        assert_eq!(
+            allowance
+                .check(&meta, &team, &settings, "", &verify)
+                .err()
+                .as_deref(),
+            Some("caller")
+        );
     }
 
     #[test]

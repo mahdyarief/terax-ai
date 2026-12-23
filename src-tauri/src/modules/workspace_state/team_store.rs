@@ -46,6 +46,24 @@ pub(super) fn save(path: &Path, mut team: Team) -> Result<Team, String> {
     Ok(team)
 }
 
+/// saveSettings neither changes nor drops the approval mode.
+pub(super) fn save_settings(path: &Path, mut incoming: Team) -> Result<Team, String> {
+    let existing = load(path)?;
+    incoming.approval = existing.approval;
+    save(path, incoming)
+}
+
+/// Writes only the approval mode, beside the other team fields, without
+/// changing the team revision or any proposal in flight.
+pub(super) fn set_approval(path: &Path, approval: super::worker_roles::Approval) -> Result<Team, String> {
+    let mut team = load(path)?;
+    team.approval = Some(approval);
+    let bytes = serde_json::to_vec(&team).map_err(|_| "Invalid team")?;
+    crate::modules::fs::file::write_atomic(path, &bytes)
+        .map_err(|_| "Cannot save team settings")?;
+    Ok(team)
+}
+
 pub(super) fn compose(team: &Team, members: &[Member]) -> Result<Vec<Member>, String> {
     if members.len() > 3 {
         return Err("Too many workers".into());
@@ -77,6 +95,28 @@ pub(super) fn compose(team: &Team, members: &[Member]) -> Result<Vec<Member>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn approval_is_kept_across_save_settings_and_written_without_a_revision_bump() {
+        use super::super::worker_roles::Approval;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let saved = save(&path, Team { mcp: true, ..Team::default() }).unwrap();
+        assert_eq!(saved.revision, 1);
+        let set = set_approval(&path, Approval::Always).unwrap();
+        assert_eq!(set.revision, 1, "setApproval does not invalidate proposals");
+        assert_eq!(load(&path).unwrap().approval, Some(Approval::Always));
+        // saveSettings keeps it even when the client omits or flips it.
+        for incoming_approval in [None, Some(Approval::Ask)] {
+            let mut incoming = load(&path).unwrap();
+            incoming.approval = incoming_approval;
+            incoming.instructions = "changed".into();
+            let saved = save_settings(&path, incoming).unwrap();
+            assert_eq!(saved.approval, Some(Approval::Always));
+            assert_eq!(load(&path).unwrap().approval, Some(Approval::Always));
+        }
+        assert_eq!(load(&path).unwrap().revision, 3);
+    }
+
     #[test]
     fn revision_and_space_boundary() {
         let dir = tempfile::tempdir().unwrap();

@@ -185,9 +185,6 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
         response["tabId"] = json!(tab);
         return Ok(response);
     }
-    if ctx.host.coordinator_starts.len() >= 128 {
-        return Err("busy".into());
-    }
     if ctx
         .host
         .coordinators
@@ -312,6 +309,7 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             by_hand: false,
             talk: continuation::Talk::new(&root_path.to_string_lossy(), ended),
             paste: launch.manual.then(|| text.clone()),
+            allow: None,
         },
     );
     ctx.host
@@ -399,6 +397,9 @@ pub(super) fn stop(ctx: Stops<'_>) -> Result<(), String> {
         .get_mut(ctx.space_id)
         .ok_or("stale_context")?;
     c.live = false;
+    if let Some(allow) = c.allow.take() {
+        super::allow::log_allow_end(ctx.space_id, allow.id, "coordinator_stopped");
+    }
     Ok(())
 }
 
@@ -485,7 +486,9 @@ pub(super) struct ListCtx<'a> {
 
 pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
     let mut value = json!({
-        "canStart": ctx.manage && ctx.permissions.allows(Permission::Approve)
+        "canStart": ctx.manage && ctx.permissions.allows(Permission::Approve),
+        "approval": ctx.team.approval_mode().as_str(),
+        "canSetApproval": super::allow::may_set_approval(ctx.manage, ctx.permissions),
     });
     if let Some(provider) = ctx.team.coordinator.as_ref().and_then(|c| c.provider.as_deref()) {
         value["lastProvider"] = json!(provider);
@@ -501,6 +504,14 @@ pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
             permissions: ctx.permissions,
             pane_present: ctx.pane_present,
         });
+        if let Some(allow) = &coordinator.allow {
+            value["allowed"] = allow.json();
+        }
+        value["canAllow"] = json!(
+            super::allow::may_allow(ctx.permissions)
+                && coordinator.live
+                && ctx.team.approval_mode() == super::super::worker_roles::Approval::Ask
+        );
     }
     value
 }
@@ -753,6 +764,7 @@ mod tests {
             by_hand: false,
             talk: continuation::Talk::new(root, Ended::fake(live)),
             paste: None,
+            allow: None,
         }
     }
 
@@ -1501,6 +1513,33 @@ mod tests {
         let error = rig.run("resume", "claude", "claude", true, deps);
         assert_eq!(error.unwrap_err(), "stale_context");
         assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_129th_coordinator_start_is_not_refused() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = || Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        for i in 0..129 {
+            rig.run(&format!("r{i}"), "claude", &rig.command.clone(), false, deps())
+                .unwrap();
+            rig.host.coordinators.get_mut(&rig.space).unwrap().live = false;
+        }
+        assert_eq!(spawned.load(Ordering::SeqCst), 129);
+        assert_eq!(rig.host.coordinator_starts.len(), 128, "oldest entries dropped");
+        // A recent requestId still answers with its own tab.
+        let recent = rig
+            .run("r128", "claude", &rig.command.clone(), false, deps())
+            .unwrap();
+        assert!(recent["tabId"].as_u64().is_some());
+        assert_eq!(spawned.load(Ordering::SeqCst), 129);
     }
 
     #[test]

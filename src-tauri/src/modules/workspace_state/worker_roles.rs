@@ -27,6 +27,162 @@ pub struct Team {
     /// Last used coordinator agent and its editable start text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinator: Option<CoordinatorSettings>,
+    /// Worker approval mode of this Space; absent means ask.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_approval"
+    )]
+    pub approval: Option<Approval>,
+}
+
+/// Two modes per Space, chosen by a person. An unknown stored value means ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Approval {
+    #[default]
+    Ask,
+    Always,
+}
+
+impl Approval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Always => "always",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ask" => Some(Self::Ask),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Approval {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Reads the optional field leniently: any unknown or damaged JSON value
+/// means ask instead of refusing the whole team file.
+fn deserialize_approval<'de, D>(deserializer: D) -> Result<Option<Approval>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Field;
+    impl<'de> serde::de::Visitor<'de> for Field {
+        type Value = Option<Approval>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an optional approval mode")
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            Approval::deserialize(deserializer).map(Some)
+        }
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(Some(Approval::parse(value).unwrap_or(Approval::Ask)))
+        }
+        fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+            Ok(Some(Approval::parse(&value).unwrap_or(Approval::Ask)))
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(Some(Approval::Ask))
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(Some(Approval::Ask))
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(Some(Approval::Ask))
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(Some(Approval::Ask))
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Some(Approval::Ask))
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(Some(Approval::Ask))
+        }
+    }
+    deserializer.deserialize_any(Field)
+}
+
+impl<'de> Deserialize<'de> for Approval {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Lenient;
+        impl<'de> serde::de::Visitor<'de> for Lenient {
+            type Value = Approval;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an approval mode")
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Approval, E> {
+                Ok(Approval::parse(value).unwrap_or(Approval::Ask))
+            }
+            fn visit_string<E>(self, value: String) -> Result<Approval, E> {
+                Ok(Approval::parse(&value).unwrap_or(Approval::Ask))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Approval, E> {
+                Ok(Approval::Ask)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Approval, E> {
+                Ok(Approval::Ask)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Approval, E> {
+                Ok(Approval::Ask)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Approval, E> {
+                Ok(Approval::Ask)
+            }
+            fn visit_unit<E>(self) -> Result<Approval, E> {
+                Ok(Approval::Ask)
+            }
+            fn visit_none<E>(self) -> Result<Approval, E> {
+                Ok(Approval::Ask)
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Approval, D::Error> {
+                Approval::deserialize(deserializer)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Approval, A::Error> {
+                Ok(Approval::Ask)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> Result<Approval, A::Error> {
+                Ok(Approval::Ask)
+            }
+        }
+        deserializer.deserialize_any(Lenient)
+    }
+}
+
+impl Team {
+    /// The approval mode actually in force; an absent or unknown value means ask.
+    pub fn approval_mode(&self) -> Approval {
+        self.approval.unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -349,7 +505,36 @@ mod tests {
             mcp: true,
             models: vec![],
             coordinator: None,
+            approval: None,
         }
+    }
+
+    #[test]
+    fn old_and_damaged_approval_values_mean_ask() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value.as_object_mut().unwrap().remove("approval");
+        let team: Team = serde_json::from_value(value).unwrap();
+        assert_eq!(team.approval, None);
+        assert_eq!(team.approval_mode(), Approval::Ask);
+        for (raw, expected) in [
+            (serde_json::json!("always"), Approval::Always),
+            (serde_json::json!("ask"), Approval::Ask),
+            (serde_json::json!("sometimes"), Approval::Ask),
+            (serde_json::json!(7), Approval::Ask),
+            (serde_json::json!(null), Approval::Ask),
+            (serde_json::json!(["always"]), Approval::Ask),
+            (serde_json::json!({"mode": "always"}), Approval::Ask),
+        ] {
+            let mut value = serde_json::to_value(sample()).unwrap();
+            value["approval"] = raw.clone();
+            let team: Team = serde_json::from_value(value)
+                .unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(team.approval_mode(), expected, "{raw}");
+        }
+        let always = Team { approval: Some(Approval::Always), ..sample() };
+        assert_eq!(serde_json::to_value(&always).unwrap()["approval"], "always");
+        let ask = Team { approval: Some(Approval::Ask), ..sample() };
+        assert_eq!(serde_json::to_value(&ask).unwrap()["approval"], "ask");
     }
 
     #[test]
