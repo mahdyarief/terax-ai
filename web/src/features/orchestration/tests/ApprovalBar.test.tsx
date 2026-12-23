@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush, onCleanup } from "solid-js";
+import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ApprovalBar, { type ApprovalBarProps } from "../ApprovalBar";
 import WorkerPanel, {
@@ -10,6 +10,7 @@ import WorkerPanel, {
 const topics = vi.hoisted(() => ({
   names: [] as string[],
   value: (() => undefined) as () => unknown,
+  publish: (_value: unknown) => {},
 }));
 vi.mock("@/core/state", () => ({
   useTopic: (name: string) => {
@@ -46,6 +47,12 @@ let boot = "";
 let boots = 0;
 beforeEach(() => {
   boot = `boot-${++boots}`;
+  const [value, setValue] = createSignal<unknown>();
+  topics.value = value;
+  topics.publish = (next) => {
+    setValue(next);
+    flush();
+  };
 });
 afterEach(() => {
   cleanup();
@@ -769,4 +776,262 @@ it("reads the list again and shows the new command after stale_context", async (
   flush();
   expect(view.getByText("claude --new")).toBeTruthy();
   expect(view.queryByText("claude --go")).toBeNull();
+});
+
+it.each(["open", "closed", "never"] as const)(
+  "keeps the first shown conversation when another list arrives (%s) and asks again after reserve",
+  async (details) => {
+    const oldMember = member(1, { conversation: "new", previous: "old" });
+    const newMember = member(1, {
+      conversation: "continues",
+      previous: "old",
+    });
+    let current = oldMember;
+    const initial: WorkerResult = {
+      runs: [],
+      canManage: true,
+      proposals: [{ id: "p1", member: oldMember }],
+    };
+    let approved = 0;
+    const { view, send } = await mountBar({
+      initial,
+      handle: (request) => {
+        if (request.kind === "list")
+          return {
+            ...initial,
+            proposals: [{ id: "p1", member: current }],
+          };
+        if (request.kind === "claimProposals")
+          return { runs: [], members: [oldMember] };
+        if (request.kind === "reserve")
+          return { runs: [], approvalId: "ticket", members: [current] };
+        if (request.kind === "approve") {
+          approved++;
+          return { runs: [] };
+        }
+        return { runs: [] };
+      },
+    });
+    if (details === "open") {
+      fireEvent.click(view.getByRole("button", { name: "Details" }));
+      flush();
+      expect(view.getByText(/Starts a new conversation/)).toBeTruthy();
+    }
+    if (details === "closed") {
+      fireEvent.click(view.getByRole("button", { name: "Details" }));
+      flush();
+      fireEvent.click(view.getByRole("button", { name: "Details" }));
+      flush();
+    }
+    current = newMember;
+    topics.publish({ activationEpoch: 1, revision: 2 });
+    await settle();
+    await settle();
+    if (details === "open") {
+      expect(view.getByText(/Starts a new conversation/)).toBeTruthy();
+      expect(view.queryByText(/Continues the old conversation/)).toBeNull();
+    }
+    if (details === "closed") {
+      fireEvent.click(view.getByRole("button", { name: "Details" }));
+      flush();
+      expect(view.getByText(/Starts a new conversation/)).toBeTruthy();
+      expect(view.queryByText(/Continues the old conversation/)).toBeNull();
+      fireEvent.click(view.getByRole("button", { name: "Details" }));
+      flush();
+    }
+    fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+    await view.findByText(
+      "Changed since you saw it. Review again before approving.",
+    );
+    expect(approved).toBe(0);
+    await view.findByText(/Continues the old conversation of old/);
+    fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+    await waitFor(() => expect(approved).toBe(1));
+    expect(kinds(send).filter((kind) => kind === "approve")).toHaveLength(1);
+    expect(kinds(send).filter((kind) => kind === "reserve")).toHaveLength(1);
+  },
+);
+
+it("sends the first shown commands with Allow for this session after the list changes", async () => {
+  const oldMember = member(1, { command: "claude --go" });
+  const newMember = member(1, { command: "claude --new" });
+  let current = oldMember;
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    proposals: [{ id: "p1", member: oldMember }],
+    canAllow: true,
+    approval: "ask",
+    canSetApproval: true,
+  };
+  let approved = 0;
+  const { view, send } = await mountBar({
+    initial,
+    handle: (request) => {
+      if (request.kind === "list")
+        return { ...initial, proposals: [{ id: "p1", member: current }] };
+      if (request.kind === "allowSession")
+        return {
+          runs: [],
+          allowed: { atOnce: 3, total: 10, used: 0, providers: ["claude"] },
+        };
+      if (request.kind === "claimProposals")
+        return { runs: [], members: [current] };
+      if (request.kind === "reserve")
+        return { runs: [], approvalId: "ticket", members: [current] };
+      if (request.kind === "approve") {
+        approved++;
+        return { runs: [] };
+      }
+      return { runs: [] };
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  fireEvent.click(view.getByRole("checkbox"));
+  flush();
+  current = newMember;
+  topics.publish({ activationEpoch: 1, revision: 2 });
+  await settle();
+  await settle();
+  expect(view.getByText("claude --go")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+  await view.findByText(
+    "Changed since you saw it. Review again before approving.",
+  );
+  expect(approved).toBe(0);
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "allowSession")![0],
+  ).toMatchObject({
+    kind: "allowSession",
+    ids: ["p1"],
+    commands: ["claude --go"],
+  });
+  await view.findByText(/claude --new/);
+  fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+  await waitFor(() => expect(approved).toBe(1));
+});
+
+it.each(["discard", "review"] as const)(
+  "drops a failed group %s in the panel and shows the next proposal with plain words",
+  async (action) => {
+    const first = member(1, {
+      tabName: "deaf-next",
+      title: "Second task",
+      brief: "Second task",
+      conversation: "continues",
+      previous: "deaf",
+      command: "claude",
+    });
+    const next = member(2, {
+      tabName: "fresh",
+      title: "Fresh task",
+      brief: "Do fresh",
+      command: "codex",
+    });
+    const initial: WorkerResult = {
+      runs: [],
+      canManage: true,
+      canStart: true,
+      canAllow: true,
+      approval: "ask",
+      canSetApproval: true,
+      coordinatorState: { state: "running", name: "coordinator" },
+      proposals: [{ id: "p1", member: first }],
+    };
+    let failed = false;
+    const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+      async (request) => {
+        if (request.kind === "list") {
+          if (failed)
+            return { ...initial, proposals: [{ id: "p2", member: next }] };
+          return initial;
+        }
+        if (request.kind === "claimProposals")
+          return { runs: [], members: [first] };
+        if (request.kind === "reserve") {
+          if (failed)
+            return { runs: [], approvalId: "manual-ticket", members: [first] };
+          return { runs: [], approvalId: "bad", members: [first] };
+        }
+        if (request.kind === "approve") {
+          if (request.approvalId === "bad") {
+            failed = true;
+            throw new Error("launch_failed");
+          }
+          return { runs: [] };
+        }
+        return { runs: [] };
+      },
+    );
+    const [panelOpen, setPanelOpen] = createSignal(false);
+    const view = render(() => (
+      <div>
+        <ApprovalBar
+          spaceId="A"
+          activationEpoch={1}
+          bootId={boot}
+          send={send}
+          focus={vi.fn()}
+        />
+        <Show when={panelOpen()}>
+          <WorkerPanel
+            spaceId="A"
+            name="A"
+            activationEpoch={1}
+            bootId={boot}
+            send={send}
+            focus={vi.fn()}
+            close={vi.fn()}
+          />
+        </Show>
+      </div>
+    ));
+    flush();
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+    const alert = await view.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "Open the task in Agents and try again",
+    );
+    expect(alert.textContent).not.toContain("launch_failed");
+    await waitFor(() => expect(view.queryByText("fresh (Codex)")).toBeNull());
+    setPanelOpen(true);
+    flush();
+    await settle();
+    if (action === "review") {
+      fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+      await view.findByText("fresh (Codex)");
+      fireEvent.click(view.getByRole("button", { name: "Approve 1 worker" }));
+      await waitFor(() =>
+        expect(
+          send.mock.calls.some(
+            ([r]) => r.kind === "approve" && r.approvalId === "manual-ticket",
+          ),
+        ).toBe(true),
+      );
+    } else {
+      fireEvent.click(view.getByRole("button", { name: "Discard draft" }));
+      flush();
+      fireEvent.click(view.getByRole("button", { name: "Confirm discard" }));
+      await view.findByText("fresh (Codex)");
+    }
+  },
+);
+
+it("stacks the summary above the buttons below sm and keeps them beside at sm", async () => {
+  const { view } = await mountBar({
+    initial: {
+      runs: [],
+      canManage: true,
+      coordinatorState: { state: "running", name: "coordinator" },
+      proposals: proposals(2),
+    },
+  });
+  const text = view.getByText("coordinator wants 2 workers").parentElement!;
+  const row = text.parentElement!;
+  expect(row.className).toContain("flex-col");
+  expect(row.className).toContain("sm:flex-row");
+  expect(text.className).toContain("w-full");
+  expect(text.className).toContain("sm:flex-1");
 });

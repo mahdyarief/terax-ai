@@ -21,6 +21,7 @@ const DONE_RUN_STATES = new Set([
   "stopped",
   "ended",
   "unknown",
+  "complete",
 ]);
 
 function rowKey(item: TaskRowData) {
@@ -641,7 +642,9 @@ export default function TasksPage(props: { session: WorkerSession }) {
       >
         {(folder) => (
           <details onToggle={(e) => setShowTrees(e.currentTarget.open)}>
-            <summary>Isolated Git worktrees</summary>
+            <summary class="pointer-coarse:min-h-11">
+              Isolated Git worktrees
+            </summary>
             <Show when={showTrees()}>
               <Loading>
                 <WorkerWorktrees

@@ -286,7 +286,7 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
         }}
       >
         <summary
-          class="cursor-pointer text-[11px] font-semibold text-koma-dim"
+          class="cursor-pointer text-[11px] font-semibold text-koma-dim pointer-coarse:min-h-11"
           onClick={() => void session.loadConfig()}
         >
           Advanced

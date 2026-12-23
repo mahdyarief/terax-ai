@@ -1,8 +1,14 @@
 import { errorMessage } from "@/core/errorMessage";
+import { keyedTopic } from "@/core/keyedTopic";
 import { useTopic } from "@/core/state";
 import { Button } from "@/ui/button";
 import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
-import { approveGroup, newRequestId, withoutShown } from "./approveGroup";
+import {
+  approveGroup,
+  errorText,
+  newRequestId,
+  withoutShown,
+} from "./approveGroup";
 import CoordinatorPage from "./CoordinatorPage";
 import StartCoordinator, { ApprovalMode } from "./StartCoordinator";
 import type { StopRequest } from "./StopRequests";
@@ -198,6 +204,7 @@ export type WorkerSessionProps = {
   key?: string;
   activationEpoch: number;
   bootId: string;
+  enabled?: boolean;
   send: (request: WorkerRequest) => Promise<WorkerResult>;
   focus?: (tabId: number) => void;
   close?: () => void;
@@ -225,6 +232,7 @@ export type GroupReview = {
   requestId?: string;
   approvalId?: string;
   changed?: boolean;
+  failed?: boolean;
 };
 
 const MAX_WORKERS = 3;
@@ -242,6 +250,12 @@ export const sessionKey = draftKey;
 const drafts = new Map<string, Member[]>();
 /** Requests that still change a draft after their panel has closed. */
 const flights = new Map<string, Promise<void>>();
+/** Shared review state; the bar and the panel see the same held group. */
+const groupStore = new Map<string, GroupReview>();
+const [groupVersion, setGroupVersion] = createSignal(0);
+/** What each group was first shown as, so a later list cannot change it silently. */
+const seenGroups = new Map<string, Member[]>();
+const staleSeen = new Set<string>();
 
 function defined(result: WorkerResult): Partial<WorkerResult> {
   const kept: Record<string, unknown> = {};
@@ -437,7 +451,7 @@ function Panel(props: WorkerPanelProps) {
         </Show>
         <Show when={session.error()}>
           <p role="alert" class="select-text break-words text-destructive">
-            {session.error()}
+            {errorText(session.error())}
           </p>
         </Show>
       </Show>
@@ -477,11 +491,48 @@ export function createSession(props: WorkerSessionProps) {
   const [touched, setTouched] = createSignal(!!kept);
   const [confirmDiscard, setConfirmDiscard] = createSignal(false);
   const [formOpen, setFormOpen] = createSignal(!!kept);
-  const [group, setGroup] = createSignal<GroupReview>();
+  const group = () => {
+    groupVersion();
+    return groupStore.get(key);
+  };
+  const setGroup = (
+    next:
+      | GroupReview
+      | undefined
+      | ((previous: GroupReview | undefined) => GroupReview | undefined),
+  ) => {
+    const previous = groupStore.get(key);
+    const value = typeof next === "function" ? next(previous) : next;
+    if (value) groupStore.set(key, value);
+    else groupStore.delete(key);
+    setGroupVersion((n) => n + 1);
+  };
+  const seenKey = (ids: string[]) => `${key}\u0001${ids.join("\u0000")}`;
+  function shownFor(ids: string[], members: Member[]) {
+    const k = seenKey(ids);
+    const keptShown = seenGroups.get(k);
+    if (keptShown) return keptShown;
+    const copy = members.map((member) => ({ ...member }));
+    seenGroups.set(k, copy);
+    return copy;
+  }
+  function setShown(ids: string[], members: Member[]) {
+    seenGroups.set(
+      seenKey(ids),
+      members.map((member) => ({ ...member })),
+    );
+  }
+  function refreshShown(ids: string[]) {
+    staleSeen.add(seenKey(ids));
+  }
+  function forgetShown(ids: string[]) {
+    seenGroups.delete(seenKey(ids));
+  }
   let manualRequestId = "";
   let startKey = "";
   let startRequestId = "";
   let generation = 0;
+  let groupOwned = false;
   // Solid may batch two clicks before the disabled state is committed.
   let pending: string | undefined;
   let alive = true;
@@ -530,6 +581,10 @@ export function createSession(props: WorkerSessionProps) {
   }
   function showList(result: WorkerResult) {
     listed++;
+    if (staleSeen.size) {
+      for (const stale of staleSeen) seenGroups.delete(stale);
+      staleSeen.clear();
+    }
     setRuns(result.runs ?? []);
     setCatalog(result);
     if (result.team) setConfig(result.team);
@@ -541,18 +596,44 @@ export function createSession(props: WorkerSessionProps) {
         ? stop
         : undefined,
     );
+    syncHeldDraft(result);
   }
-  const topic = useTopic(`workers:${scope.spaceId}`) as {
-    value?: { activationEpoch: number; revision: number };
+  const workspaceTopic = useTopic("workspace") as {
+    value?: {
+      spaces?: {
+        id?: string;
+        orchestration?: { enabled?: boolean };
+      }[];
+    };
   };
-  const revision = () =>
-    topic.value?.activationEpoch === scope.activationEpoch
-      ? topic.value.revision
+  const spaceOn = () => {
+    if (props.enabled !== undefined) return props.enabled;
+    const space = workspaceTopic.value?.spaces?.find(
+      (item) => item.id === scope.spaceId,
+    );
+    return space?.orchestration?.enabled ?? true;
+  };
+  const topic = keyedTopic(
+    () => (spaceOn() ? `workers:${scope.spaceId}` : null),
+    (name) =>
+      useTopic(name) as {
+        value?: { activationEpoch: number; revision: number };
+      },
+  );
+  const revision = () => {
+    const value = topic()?.value;
+    return value?.activationEpoch === scope.activationEpoch
+      ? value.revision
       : undefined;
+  };
   // The first list covers a revision that is already known here.
   let seenRevision = untrack(revision);
   createEffect(revision, (next) => {
-    if (next === undefined || next === seenRevision) return;
+    if (next === undefined) {
+      seenRevision = undefined;
+      return;
+    }
+    if (next === seenRevision) return;
     seenRevision = next;
     listNeeded = true;
     void relist();
@@ -585,9 +666,12 @@ export function createSession(props: WorkerSessionProps) {
         pending !== "cancel" &&
         pending !== "approveGroup"
       ) {
-        if (held?.approvalId && held.requestId)
-          void withdraw(held.requestId, held.approvalId);
-        else void withdraw(manualRequestId, untrack(approval));
+        if (groupOwned) {
+          if (held?.approvalId && held.requestId)
+            void withdraw(held.requestId, held.approvalId);
+        } else if (untrack(approval)) {
+          void withdraw(manualRequestId, untrack(approval));
+        }
       }
     };
   });
@@ -598,12 +682,54 @@ export function createSession(props: WorkerSessionProps) {
       await send({ ...scope, kind: "cancel", requestId, approvalId });
     } catch {}
   }
+  function releaseGroup() {
+    const held = untrack(group);
+    if (!held) return;
+    forgetShown(held.ids);
+    setGroup(undefined);
+  }
+  function dropGroup() {
+    const held = untrack(group);
+    if (!held) return;
+    if (held.approvalId && held.requestId && !held.failed)
+      void withdraw(held.requestId, held.approvalId);
+    releaseGroup();
+  }
+  /** Drops a held group once its claimed draft is gone or decided elsewhere. */
+  function syncHeldDraft(result?: WorkerResult) {
+    const held = untrack(group);
+    if (!held) return;
+    if (held.claimed && drafts.get(key) !== held.claimed) {
+      dropGroup();
+      return;
+    }
+    if (result) {
+      const ids = new Set(held.ids);
+      if ((result.proposals ?? []).some((item) => ids.has(item.id)))
+        dropGroup();
+    }
+  }
+  /** Space switch: leave nothing behind for the old key. */
+  function clearGroup() {
+    const held = groupStore.get(key);
+    if (held) {
+      forgetShown(held.ids);
+      groupStore.delete(key);
+      setGroupVersion((n) => n + 1);
+    }
+    const prefix = `${key}\u0001`;
+    for (const seen of [...seenGroups.keys()])
+      if (seen.startsWith(prefix)) seenGroups.delete(seen);
+    for (const stale of [...staleSeen])
+      if (stale.startsWith(prefix)) staleSeen.delete(stale);
+  }
   function edit(members: Member[]) {
     manualRequestId = "";
     setTouched(true);
     setDraft(members);
     setFormOpen(true);
     drafts.set(key, members);
+    syncHeldDraft();
   }
   function updateDraft(transform: (members: Member[]) => Member[]) {
     manualRequestId = "";
@@ -614,6 +740,7 @@ export function createSession(props: WorkerSessionProps) {
       drafts.set(key, next);
       return next;
     });
+    syncHeldDraft();
   }
   function startDraft(members: Member[]) {
     edit(members);
@@ -621,6 +748,7 @@ export function createSession(props: WorkerSessionProps) {
   function discard() {
     manualRequestId = "";
     drafts.delete(key);
+    if (group()?.claimed) dropGroup();
     setConfirmDiscard(false);
     setTouched(false);
     setDraft(defaultMembers());
@@ -657,6 +785,7 @@ export function createSession(props: WorkerSessionProps) {
           : undefined;
       if (claimed?.length) drafts.set(key, claimed);
       if (request.kind === "approve") drafts.delete(key);
+      if (claimed?.length || request.kind === "approve") syncHeldDraft();
       if (current !== generation) {
         if (request.kind === "reserve")
           void withdraw(request.requestId, result.approvalId);
@@ -672,11 +801,13 @@ export function createSession(props: WorkerSessionProps) {
         setReviewed(result.members ?? []);
         setApproval(result.approvalId);
         setBriefs(result.briefs ?? []);
+        if (group()?.claimed) dropGroup();
       }
       if (request.kind === "claimProposals") {
         if (!claimed?.length) throw new Error("No proposals returned");
         edit(claimed);
         manualRequestId = newRequestId();
+        forgetShown(request.ids);
         setCatalog(
           (c) =>
             c && {
@@ -739,6 +870,7 @@ export function createSession(props: WorkerSessionProps) {
               proposals: c.proposals?.filter((p) => !ids.includes(p.id)),
             },
         );
+        forgetShown(ids);
         setGroup((g) =>
           g && g.ids.every((id) => ids.includes(id)) ? undefined : g,
         );
@@ -766,13 +898,20 @@ export function createSession(props: WorkerSessionProps) {
               origin: undefined,
             })),
           );
-        } else setFormOpen(true);
+          if (group()?.claimed) releaseGroup();
+        } else {
+          setFormOpen(true);
+          if (group()?.claimed) releaseGroup();
+        }
       }
     } catch (e) {
       if (current !== generation) return;
-      setError(errorMessage(e));
+      setError(errorText(e));
       // A partial launch may have escaped; read current runs once, never retry the launch.
-      if (request.kind === "approve") listNeeded = true;
+      if (request.kind === "approve") {
+        syncHeldDraft();
+        listNeeded = true;
+      }
       if (request.kind === "declineProposals") {
         const held = untrack(group);
         if (!held?.claimed && !held?.approvalId) {
@@ -817,6 +956,7 @@ export function createSession(props: WorkerSessionProps) {
   function editDraftReview() {
     const id = approval();
     if (id) void withdraw(manualRequestId, id);
+    if (group()?.claimed) releaseGroup();
     setApproval(undefined);
     manualRequestId = "";
     setError("");
@@ -906,7 +1046,7 @@ export function createSession(props: WorkerSessionProps) {
       if (started.tabId !== undefined) props.focus?.(started.tabId);
       listNeeded = true;
     } catch (e) {
-      if (current === generation) setError(errorMessage(e));
+      if (current === generation) setError(errorText(e));
     } finally {
       pending = undefined;
       setBusy(false);
@@ -957,6 +1097,7 @@ export function createSession(props: WorkerSessionProps) {
     const current = ++generation;
     setBusy(true);
     setError("");
+    groupOwned = true;
     const existing = group();
     const same =
       !!existing &&
@@ -984,8 +1125,8 @@ export function createSession(props: WorkerSessionProps) {
             if (current === generation) {
               setDraft(members);
               setTouched(true);
+              setGroup(state);
             }
-            setGroup(state);
           },
           onAllow: (result) => {
             if (current === generation) applyResult(result);
@@ -995,10 +1136,11 @@ export function createSession(props: WorkerSessionProps) {
               ...state,
               requestId: reqId,
               approvalId: appId,
+              failed: false,
               claimed: state.claimed ?? result.members?.map(withoutShown),
             };
-            setGroup(state);
             if (current === generation) {
+              setGroup(state);
               if (result.runs) setRuns(result.runs);
               setReviewed(result.members ?? drafts.get(key) ?? []);
               setApproval(appId);
@@ -1010,6 +1152,7 @@ export function createSession(props: WorkerSessionProps) {
         if (outcome.outcome === "approved") {
           drafts.delete(key);
           if (current !== generation) return;
+          forgetShown(ids);
           setGroup(undefined);
           setApproval(undefined);
           manualRequestId = "";
@@ -1038,12 +1181,14 @@ export function createSession(props: WorkerSessionProps) {
         if (outcome.outcome === "stale") {
           if (outcome.claimed) {
             drafts.set(key, outcome.claimed);
+            if (current !== generation) return;
             state = { ...state, claimed: outcome.claimed };
             setGroup(state);
           }
           return;
         }
         if (outcome.outcome === "stale_context") {
+          refreshShown(ids);
           setGroup(undefined);
           listNeeded = true;
           return;
@@ -1052,16 +1197,18 @@ export function createSession(props: WorkerSessionProps) {
           ...state,
           shown: outcome.members,
           changed: true,
+          failed: false,
           requestId: outcome.requestId,
           approvalId: outcome.approvalId,
         };
         if (current !== generation) return;
+        setShown(ids, outcome.members);
         setGroup(state);
         setReviewed(outcome.members);
         if (outcome.result.runs) setRuns(outcome.result.runs);
       } catch (e) {
         if (current !== generation) return;
-        setError(errorMessage(e));
+        setError(errorText(e));
         if (state.claimed && !state.approvalId) {
           // Reserve failed after the claim: keep the draft and open its form.
           setFormOpen(true);
@@ -1069,9 +1216,12 @@ export function createSession(props: WorkerSessionProps) {
           setTouched(true);
         } else if (state.approvalId) {
           // A partial launch may have escaped; read runs once, never retry it.
+          state = { ...state, failed: true };
+          setGroup(state);
           listNeeded = true;
         } else {
           // Nothing was claimed here, so the group may be gone.
+          forgetShown(ids);
           setGroup(undefined);
           listNeeded = true;
         }
@@ -1102,7 +1252,7 @@ export function createSession(props: WorkerSessionProps) {
       const result = await send({ ...scope, kind: "settings" });
       if (result.team) setConfig(result.team);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(errorText(e));
     }
   }
   async function saveConfigTeam(next: Team) {
@@ -1116,7 +1266,7 @@ export function createSession(props: WorkerSessionProps) {
       if (alive) void relist();
       return saved;
     } catch (e) {
-      setError(errorMessage(e));
+      setError(errorText(e));
       throw e;
     }
   }
@@ -1152,6 +1302,8 @@ export function createSession(props: WorkerSessionProps) {
     formOpen,
     setFormOpen,
     group,
+    shownFor,
+    clearGroup,
     edit,
     startDraft,
     discard,

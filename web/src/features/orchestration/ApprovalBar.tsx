@@ -1,8 +1,14 @@
-import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import { agentName } from "./AgentSelect";
-import { ALLOW_AT_ONCE, ALLOW_TOTAL } from "./approveGroup";
+import { ALLOW_AT_ONCE, ALLOW_TOTAL, errorText } from "./approveGroup";
 import StopRequests from "./StopRequests";
 import {
   createSession,
@@ -11,7 +17,10 @@ import {
   type WorkerSessionProps,
 } from "./WorkerPanel";
 
-export type ApprovalBarProps = WorkerSessionProps;
+export type ApprovalBarProps = WorkerSessionProps & {
+  /** Whether this bar holds a decision that must keep it mounted. */
+  onHold?: (key: string, held: boolean) => void;
+};
 
 function allowNames(members: Member[]) {
   const names = [
@@ -35,13 +44,19 @@ function Bar(props: ApprovalBarProps) {
   const [allow, setAllow] = createSignal(false);
   const catalog = () => session.catalog();
   const proposals = () => catalog()?.proposals ?? [];
-  const activeGroup = () => {
-    const held = session.group();
-    if (held) return held;
+  const proposed = () => {
     const list = proposals().slice(0, 3);
     if (!list.length) return undefined;
-    return { ids: list.map((p) => p.id), shown: list.map((p) => p.member) };
+    const ids = list.map((p) => p.id);
+    return {
+      ids,
+      shown: session.shownFor(
+        ids,
+        list.map((p) => p.member),
+      ),
+    };
   };
+  const activeGroup = () => session.group() ?? proposed();
   const shown = () => activeGroup()?.shown ?? [];
   const more = () => {
     const held = session.group();
@@ -56,9 +71,12 @@ function Bar(props: ApprovalBarProps) {
       .map((p) => p.id)
       .join(",")}`;
   };
+  let lastGroupKey = untrack(groupKey);
   createEffect(
     () => groupKey(),
-    () => {
+    (key) => {
+      if (key === lastGroupKey) return;
+      lastGroupKey = key;
       setAllow(false);
       setDetailsOpen(false);
     },
@@ -87,6 +105,17 @@ function Bar(props: ApprovalBarProps) {
     !session.group()?.approvalId;
   const hasDecision = () =>
     !!activeGroup() || !!stop() || !!question() || !!session.error();
+  const barKey = () => props.key ?? session.key;
+  createEffect(
+    () => `${barKey()}\u0000${hasDecision() ? "1" : "0"}`,
+    () => {
+      props.onHold?.(barKey(), hasDecision());
+    },
+  );
+  onCleanup(() => {
+    props.onHold?.(barKey(), false);
+    session.clearGroup();
+  });
 
   function approve() {
     const group = activeGroup();
@@ -177,8 +206,8 @@ function Bar(props: ApprovalBarProps) {
         </Show>
 
         <Show when={activeGroup()}>
-          <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div class="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+            <div class="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto sm:flex-1">
               <strong class="break-words">{summary()}</strong>
               <span class="truncate text-koma-dim" title={agentsLine()}>
                 {agentsLine()}
@@ -260,7 +289,7 @@ function Bar(props: ApprovalBarProps) {
 
         <Show when={session.error()}>
           <p role="alert" class="select-text break-words text-destructive">
-            {errorMessage(session.error())}
+            {errorText(session.error())}
           </p>
         </Show>
       </section>

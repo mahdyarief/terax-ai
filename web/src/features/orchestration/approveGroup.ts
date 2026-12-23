@@ -35,6 +35,18 @@ export type ApproveOutcome =
 export const ALLOW_AT_ONCE = 3;
 export const ALLOW_TOTAL = 10;
 
+/** Plain words for a failed decision, never an internal code. */
+export function errorText(error: unknown): string {
+  const message = errorMessage(error);
+  const code =
+    typeof error === "object" && error !== null
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (message === "launch_failed" || code === "launch_failed")
+    return "The task did not start. Open the task in Agents and try again.";
+  return message;
+}
+
 function isStaleContext(error: unknown) {
   if (errorMessage(error) === "stale_context") return true;
   return (

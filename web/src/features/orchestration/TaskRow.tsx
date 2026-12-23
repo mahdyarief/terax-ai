@@ -174,7 +174,14 @@ export function AllowedNotice(props: {
   );
 }
 
-const DONE_STATES = new Set(["done", "failed", "stopped", "ended", "unknown"]);
+const DONE_STATES = new Set([
+  "done",
+  "failed",
+  "stopped",
+  "ended",
+  "unknown",
+  "complete",
+]);
 
 export default function TaskRow(props: {
   item: TaskRowData;
@@ -245,7 +252,7 @@ export default function TaskRow(props: {
       <div class="flex min-w-0 items-start gap-2">
         <button
           type="button"
-          class="flex min-w-0 flex-1 flex-col items-start gap-1 text-left"
+          class="flex min-w-0 flex-1 flex-col items-start gap-1 text-left pointer-coarse:min-h-11"
           aria-expanded={open() ? "true" : "false"}
           onClick={() => setOpen(!open())}
         >
@@ -471,7 +478,13 @@ export default function TaskRow(props: {
             View result
           </Button>
         </Show>
-        <Show when={item().kind === "finished" && props.onContinue}>
+        <Show
+          when={
+            (item().kind === "finished" ||
+              (item().kind === "run" && item().state === "complete")) &&
+            props.onContinue
+          }
+        >
           <Button
             size="sm"
             variant="outline"

@@ -456,6 +456,7 @@ it("keeps Advanced closed, then holds model, start text, bind, commands and Team
           : { runs: [] },
   });
   const summary = view.getByText("Advanced");
+  expect(summary.className).toContain("pointer-coarse:min-h-11");
   const details = summary.closest("details")!;
   expect(details.open).toBe(false);
   fireEvent.click(summary);
@@ -492,6 +493,14 @@ it("keeps Advanced closed, then holds model, start text, bind, commands and Team
       coordinator: { provider: "claude", model: "opus", instructions: "Wait" },
     },
   });
+});
+
+it("gives the agent select a touch height", async () => {
+  const { view } = await mount({
+    initial: { runs: [], canStart: true, lastProvider: "claude" },
+  });
+  const select = view.getByRole("combobox", { name: "Coordinator agent" });
+  expect(select.className).toContain("pointer-coarse:min-h-11");
 });
 
 it("shows no approval mode on an old host", async () => {

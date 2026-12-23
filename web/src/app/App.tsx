@@ -1903,6 +1903,18 @@ export function App(props: {
       (value?.waiting ?? 0) > 0
     );
   });
+  const [heldDecision, setHeldDecision] = createSignal<{ key: string }>();
+  function noteApprovalHold(key: string, held: boolean) {
+    setHeldDecision((current) =>
+      held ? { key } : current?.key === key ? undefined : current,
+    );
+  }
+  const approvalShown = createMemo(() => {
+    const context = panelContext();
+    if (!context?.enabled) return false;
+    if (approvalWaiting()) return true;
+    return heldDecision()?.key === context.key;
+  });
   const sidebarBoard = () => {
     const board = sidebarWorkers();
     const context = panelContext();
@@ -2353,7 +2365,7 @@ export function App(props: {
             />
           </Show>
         </div>
-        <Show when={approvalWaiting()}>
+        <Show when={approvalShown()}>
           <Show keyed when={panelContext()?.key}>
             {(_key: string) => {
               const context = panelContext();
@@ -2364,11 +2376,13 @@ export function App(props: {
                     spaceId={context.spaceId}
                     name={context.name}
                     key={context.key}
+                    enabled={context.enabled}
                     activationEpoch={context.activationEpoch}
                     bootId={context.bootId}
                     send={panelSend}
                     focus={focusTab}
                     insert={(tabId, text) => void insert(tabId, text)}
+                    onHold={noteApprovalHold}
                   />
                 </Loading>
               );

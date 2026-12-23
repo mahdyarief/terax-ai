@@ -640,3 +640,61 @@ it("shows no restart or worker buttons without rights", async () => {
   expect(oldHost.view.getByText("Coordinator · lead")).toBeTruthy();
   expect(oldHost.view.getByText("one")).toBeTruthy();
 });
+
+it("moves a complete run to Done and keeps open tab, stop and follow up", async () => {
+  const run = {
+    runId: "r1",
+    tabName: "done-next",
+    title: "Finished task",
+    status: "complete",
+    complete: true,
+    revision: 2,
+    canTakeover: false,
+    canStop: true,
+    tabId: 8,
+    provider: "claude",
+  };
+  const { view, focus } = await mount({ initial: { ...base, runs: [run] } });
+  expect(view.queryByRole("region", { name: "Running" })).toBeNull();
+  const done = view.getByRole("region", { name: "Done and failed" });
+  expect(within(done).getByText("Finished task")).toBeTruthy();
+  fireEvent.click(within(done).getByRole("button", { name: "Open tab" }));
+  expect(focus).toHaveBeenCalledWith(8);
+  expect(
+    within(done).getByRole("button", { name: "Stop done-next" }),
+  ).toBeTruthy();
+  fireEvent.click(within(done).getByRole("button", { name: "Continue" }));
+  flush();
+  expect(view.getByText("Continues Finished task")).toBeTruthy();
+});
+
+it("gives the agent select, task title and worktrees row touch heights", async () => {
+  const initial: WorkerResult = {
+    ...base,
+    finished: [
+      {
+        taskId: "t1",
+        title: "Done task",
+        tabName: "one",
+        provider: "claude",
+        state: "done",
+      },
+    ],
+  };
+  const { view } = await mount({
+    initial,
+    props: { worktreeRoot: "/work", onOpenWorktree: vi.fn() },
+  });
+  const title = view.getByText("Done task");
+  expect(title.closest("button")?.className).toContain(
+    "pointer-coarse:min-h-11",
+  );
+  const trees = view.getByText("Isolated Git worktrees");
+  expect(trees.className).toContain("pointer-coarse:min-h-11");
+  fireEvent.click(view.getByRole("button", { name: "New task" }));
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Start a worker myself" }));
+  flush();
+  const agent = view.getByRole("combobox", { name: "Worker 1 agent" });
+  expect(agent.className).toContain("pointer-coarse:min-h-11");
+});

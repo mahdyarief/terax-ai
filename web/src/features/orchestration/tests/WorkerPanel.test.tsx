@@ -492,6 +492,23 @@ it("ignores a stale list reply after the Space changes", async () => {
   expect(view.getByText("bee")).toBeTruthy();
 });
 
+it("releases the workers topic when the Space is off and takes it again when on", async () => {
+  await mount();
+  expect(topics.names).toContain("workers:A");
+  topics.publish({
+    spaces: [{ id: "A", orchestration: { enabled: false } }],
+  });
+  flush();
+  await settle();
+  expect(topics.names).not.toContain("workers:A");
+  topics.publish({
+    spaces: [{ id: "A", orchestration: { enabled: true } }],
+  });
+  flush();
+  await settle();
+  expect(topics.names).toContain("workers:A");
+});
+
 it("shows runs and legacy coordinator fields from an old host", async () => {
   const { view } = await mount({
     initial: {

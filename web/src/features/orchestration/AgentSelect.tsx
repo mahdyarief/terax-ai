@@ -17,7 +17,7 @@ export default function AgentSelect(props: {
   return (
     <select
       aria-label={props.label}
-      class="min-w-0 max-w-40 border border-koma-border bg-koma-bg p-2 text-xs"
+      class="min-w-0 max-w-40 border border-koma-border bg-koma-bg p-2 text-xs pointer-coarse:min-h-11"
       value={props.value}
       disabled={props.disabled}
       onChange={(e) => props.onChange(e.currentTarget.value)}

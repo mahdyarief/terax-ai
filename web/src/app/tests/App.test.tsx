@@ -828,3 +828,159 @@ it("starts one coordinator from the launcher's Can start workers choice", async 
     expect.objectContaining({ kind: "openTab" }),
   );
 });
+
+const approvalWorld = (
+  waiting: () => number,
+  active: () => string = () => "a",
+) => {
+  const workspace = () => ({
+    activeId: active(),
+    stamp: { bootId: "boot", rev: "1" },
+    spaces: ["a", "b"].map((id) => ({
+      id,
+      name: id === "a" ? "Project" : "Beta",
+      root: "/work",
+      env: { kind: "local" },
+      orchestration: { enabled: true, revision: 2, activationEpoch: 1 },
+    })),
+  });
+  return vi.mocked(useTopic).mockImplementation((name: string) => {
+    if (name === "workspace")
+      return {
+        get value() {
+          return workspace();
+        },
+      };
+    if (name === "space:a" || name === "space:b")
+      return { value: { activeTabId: null, tabMru: [], tabs: [] } };
+    if (name === "workers:a" || name === "workers:b")
+      return {
+        get value() {
+          return {
+            activationEpoch: 1,
+            revision: waiting(),
+            waiting: name === "workers:a" ? waiting() : 0,
+          };
+        },
+      };
+    return {};
+  });
+};
+
+const approvalShown = [
+  {
+    provider: "claude",
+    tabName: "backend",
+    title: "Fix CSV",
+    brief: "Only src",
+    command: "claude",
+  },
+];
+
+it("keeps the approval bar while waiting falls to 0 on claim on the desktop", async () => {
+  saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
+  const [waiting, setWaiting] = createSignal(1);
+  approvalWorld(waiting);
+  const kinds: string[] = [];
+  invokeMock.mockImplementation(async (cmd: string, args: any) => {
+    if (cmd !== "orchestration_workers") return null;
+    const action = args?.request?.action;
+    kinds.push(action.kind);
+    if (action.kind === "list")
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        coordinatorState: { state: "running", name: "coordinator" },
+        proposals: [{ id: "p1", member: approvalShown[0] }],
+      };
+    if (action.kind === "claimProposals") {
+      setWaiting(0);
+      return { runs: [], members: approvalShown };
+    }
+    if (action.kind === "reserve")
+      return { runs: [], approvalId: "ticket", members: approvalShown };
+    return { runs: [] };
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  await vi.dynamicImportSettled();
+  const approve = await screen.findByRole("button", { name: "Approve 1" });
+  fireEvent.click(approve);
+  await vi.waitFor(() => expect(kinds).toContain("approve"));
+  expect(kinds.filter((kind) => kind !== "list" && kind !== "waiting")).toEqual(
+    ["claimProposals", "reserve", "approve"],
+  );
+  expect(kinds).not.toContain("cancel");
+  await vi.waitFor(() =>
+    expect(screen.queryByText("coordinator wants 1 worker")).toBeNull(),
+  );
+});
+
+it("keeps an approval error readable when waiting is 0 on the desktop", async () => {
+  saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
+  const [waiting, setWaiting] = createSignal(1);
+  approvalWorld(waiting);
+  invokeMock.mockImplementation(async (cmd: string, args: any) => {
+    if (cmd !== "orchestration_workers") return null;
+    const action = args?.request?.action;
+    if (action.kind === "list")
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        coordinatorState: { state: "running", name: "coordinator" },
+        proposals: [{ id: "p1", member: approvalShown[0] }],
+      };
+    if (action.kind === "claimProposals") {
+      setWaiting(0);
+      return { runs: [], members: approvalShown };
+    }
+    if (action.kind === "reserve") throw new Error("worker limit");
+    return { runs: [] };
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  await vi.dynamicImportSettled();
+  fireEvent.click(await screen.findByRole("button", { name: "Approve 1" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("worker limit");
+  expect(waiting()).toBe(0);
+  expect(screen.getByText("coordinator wants 1 worker")).toBeTruthy();
+});
+
+it("removes the bar on a Space switch during a claim and leaves no old hold behind", async () => {
+  saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
+  const [waiting, setWaiting] = createSignal(1);
+  const [active, setActive] = createSignal("a");
+  approvalWorld(waiting, active);
+  let finishClaim!: (result: any) => void;
+  invokeMock.mockImplementation(async (cmd: string, args: any) => {
+    if (cmd !== "orchestration_workers") return null;
+    const action = args?.request?.action;
+    if (action.kind === "list")
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        coordinatorState: { state: "running", name: "coordinator" },
+        proposals: [{ id: "p1", member: approvalShown[0] }],
+      };
+    if (action.kind === "claimProposals")
+      return await new Promise((resolve) => (finishClaim = resolve));
+    return { runs: [] };
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  await vi.dynamicImportSettled();
+  fireEvent.click(await screen.findByRole("button", { name: "Approve 1" }));
+  setActive("b");
+  flush();
+  expect(screen.queryByText("coordinator wants 1 worker")).toBeNull();
+  setWaiting(0);
+  setActive("a");
+  flush();
+  await vi.dynamicImportSettled();
+  finishClaim({ runs: [], members: approvalShown });
+  await Promise.resolve();
+  flush();
+  expect(screen.queryByText("coordinator wants 1 worker")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Approve 1" })).toBeNull();
+});

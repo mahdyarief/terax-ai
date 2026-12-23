@@ -951,3 +951,97 @@ it("shows the panel full width in drawer mode below 1100 px", async () => {
   });
   expect(frame.className).toContain("w-full");
 });
+
+const barMember = {
+  provider: "claude",
+  tabName: "backend",
+  title: "Fix CSV",
+  brief: "Only src",
+  command: "claude",
+};
+
+function barWorld(waiting: number) {
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: true,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: 1, tabMru: [1], tabs: [tab(1, 11)] },
+    "workers:a": { activationEpoch: 1, revision: 1, waiting },
+  });
+}
+
+it("keeps the approval bar while waiting falls to 0 on claim in /app", async () => {
+  barWorld(1);
+  const kinds: string[] = [];
+  helpers.worker = (request) => {
+    const action = request.action;
+    kinds.push(action.kind);
+    if (action.kind === "list")
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        coordinatorState: { state: "running", name: "coordinator" },
+        proposals: [{ id: "p1", member: barMember }],
+      };
+    if (action.kind === "claimProposals") {
+      publish({
+        ...store(),
+        "workers:a": { activationEpoch: 1, revision: 2, waiting: 0 },
+      });
+      return { runs: [], members: [barMember] };
+    }
+    if (action.kind === "reserve")
+      return { runs: [], approvalId: "ticket", members: [barMember] };
+    return { runs: [] };
+  };
+  const view = await mount();
+  await vi.dynamicImportSettled();
+  fireEvent.click(await view.findByRole("button", { name: "Approve 1" }));
+  await vi.waitFor(() => expect(kinds).toContain("approve"));
+  expect(kinds.filter((kind) => kind !== "list" && kind !== "waiting")).toEqual(
+    ["claimProposals", "reserve", "approve"],
+  );
+  expect(kinds).not.toContain("cancel");
+  await vi.waitFor(() =>
+    expect(view.queryByText("coordinator wants 1 worker")).toBeNull(),
+  );
+});
+
+it("keeps an approval error readable when waiting is 0 in /app", async () => {
+  barWorld(1);
+  helpers.worker = (request) => {
+    const action = request.action;
+    if (action.kind === "list")
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        coordinatorState: { state: "running", name: "coordinator" },
+        proposals: [{ id: "p1", member: barMember }],
+      };
+    if (action.kind === "claimProposals") {
+      publish({
+        ...store(),
+        "workers:a": { activationEpoch: 1, revision: 2, waiting: 0 },
+      });
+      return { runs: [], members: [barMember] };
+    }
+    if (action.kind === "reserve") throw new Error("worker limit");
+    return { runs: [] };
+  };
+  const view = await mount();
+  await vi.dynamicImportSettled();
+  fireEvent.click(await view.findByRole("button", { name: "Approve 1" }));
+  const alert = await view.findByRole("alert");
+  expect(alert.textContent).toContain("worker limit");
+  expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
+});
