@@ -1,0 +1,1300 @@
+//! The task list one Space holds: pure rules, no lock, no app and no clock.
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const MAX_OPEN: usize = 60;
+pub const MAX_CLOSED: usize = 50;
+pub const MAX_TITLE: usize = 80;
+pub const MAX_NOTE: usize = 240;
+pub const MAX_RUNS: usize = 8;
+pub const MAX_PER_MINUTE: usize = 30;
+pub const RATE_WINDOW_MS: u64 = 60_000;
+const MAX_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Planned,
+    InProgress,
+    Waiting,
+    NeedsYou,
+    Done,
+    Canceled,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::InProgress => "in_progress",
+            Self::Waiting => "waiting",
+            Self::NeedsYou => "needs_you",
+            Self::Done => "done",
+            Self::Canceled => "canceled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "planned" => Some(Self::Planned),
+            "in_progress" => Some(Self::InProgress),
+            "waiting" => Some(Self::Waiting),
+            "needs_you" => Some(Self::NeedsYou),
+            "done" => Some(Self::Done),
+            "canceled" => Some(Self::Canceled),
+            _ => None,
+        }
+    }
+
+    pub fn is_closed(self) -> bool {
+        matches!(self, Self::Done | Self::Canceled)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetBy {
+    Agent,
+    Terax,
+    Person,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Approval,
+    Question,
+    Stop,
+    Brief,
+}
+
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Question => "question",
+            Self::Stop => "stop",
+            Self::Brief => "brief",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: u32,
+    pub title: String,
+    pub status: Status,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub runs: Vec<String>,
+    pub set_by: SetBy,
+    pub revision: u64,
+    pub person_revision: u64,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskList {
+    pub next_id: u32,
+    pub tasks: Vec<Task>,
+}
+
+impl Default for TaskList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TaskList {
+    pub fn new() -> Self {
+        Self { next_id: 1, tasks: Vec::new() }
+    }
+
+    pub fn task(&self, id: u32) -> Option<&Task> {
+        self.tasks.iter().find(|task| task.id == id)
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.tasks.iter().filter(|task| !task.status.is_closed()).count()
+    }
+
+    pub fn closed_count(&self) -> usize {
+        self.tasks.iter().filter(|task| task.status.is_closed()).count()
+    }
+
+    pub fn run_task(&self, run_id: &str) -> Option<u32> {
+        self.tasks
+            .iter()
+            .find(|task| task.runs.iter().any(|run| run == run_id))
+            .map(|task| task.id)
+    }
+}
+
+/// What a person sees for a task: an open approval, question, stop request
+/// or brief shows Needs you while the stored status stays as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub status: Status,
+    pub reason: Option<Reason>,
+}
+
+pub fn shown_status(task: &Task, needs: Option<Reason>) -> Shown {
+    match needs {
+        Some(reason) if !task.status.is_closed() => Shown {
+            status: Status::NeedsYou,
+            reason: Some(reason),
+        },
+        _ => Shown { status: task.status, reason: None },
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskError {
+    pub code: &'static str,
+    pub message: String,
+    pub task: Option<Box<Task>>,
+}
+
+impl TaskError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into(), task: None }
+    }
+
+    fn current(mut self, task: &Task) -> Self {
+        self.task = Some(Box::new(task.clone()));
+        self
+    }
+}
+
+impl std::fmt::Display for TaskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub task: Task,
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Change {
+    pub title: Option<String>,
+    pub note: Option<String>,
+    pub status: Option<Status>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkerView {
+    pub running: bool,
+    pub reported_done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkerEvent {
+    Started { run: String },
+    Progress { run: String },
+    ReportedDone { run: String },
+    Failed { run: String, reason: Option<String> },
+    Ended { run: String, reason: Option<String> },
+    Stopped { run: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRecord {
+    pub run_id: String,
+    pub title: String,
+    pub state: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Rate {
+    stamps: Vec<u64>,
+}
+
+impl Rate {
+    /// 30 creates and updates a minute per pane. `now` is passed in.
+    pub fn allow(&mut self, now: u64) -> bool {
+        self.stamps.retain(|&t| now.saturating_sub(t) < RATE_WINDOW_MS);
+        if self.stamps.len() >= MAX_PER_MINUTE {
+            return false;
+        }
+        self.stamps.push(now);
+        true
+    }
+}
+
+fn forbidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c as u32,
+            0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069
+        )
+}
+
+pub fn validate_title(title: &str) -> Result<(), TaskError> {
+    let count = title.chars().count();
+    if count == 0 {
+        return Err(TaskError::new("invalid_input", "title is empty"));
+    }
+    if count > MAX_TITLE {
+        return Err(TaskError::new("invalid_input", "title is too long"));
+    }
+    if title.chars().any(forbidden) {
+        return Err(TaskError::new("invalid_input", "title has forbidden characters"));
+    }
+    Ok(())
+}
+
+pub fn validate_note(note: &str) -> Result<(), TaskError> {
+    if note.chars().count() > MAX_NOTE {
+        return Err(TaskError::new("invalid_input", "note is too long"));
+    }
+    if note.chars().any(forbidden) {
+        return Err(TaskError::new("invalid_input", "note has forbidden characters"));
+    }
+    Ok(())
+}
+
+/// Plain text only, one line, within the limits.
+fn clean_text(text: &str, max: usize) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if forbidden(c) { ' ' } else { c })
+        .collect();
+    line.trim().chars().take(max).collect()
+}
+
+fn clean_title(title: &str) -> Option<String> {
+    let cleaned = clean_text(title, MAX_TITLE);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn clean_note_or(note: Option<&str>, fallback: &str) -> String {
+    let cleaned = note.map(|text| clean_text(text, MAX_NOTE)).unwrap_or_default();
+    if cleaned.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn next_id(list: &mut TaskList) -> u32 {
+    let highest = list.tasks.iter().map(|task| task.id).max().unwrap_or(0);
+    let id = list.next_id.max(highest.saturating_add(1)).max(1);
+    list.next_id = id.saturating_add(1);
+    id
+}
+
+fn record_run(task: &mut Task, run: &str) {
+    if run.is_empty() || task.runs.iter().any(|existing| existing == run) {
+        return;
+    }
+    task.runs.push(run.to_owned());
+    if task.runs.len() > MAX_RUNS {
+        let drop = task.runs.len() - MAX_RUNS;
+        task.runs.drain(..drop);
+    }
+}
+
+fn trim_closed(tasks: &mut Vec<Task>) {
+    let closed: Vec<(u64, u32)> = tasks
+        .iter()
+        .filter(|task| task.status.is_closed())
+        .map(|task| (task.updated_at, task.id))
+        .collect();
+    if closed.len() <= MAX_CLOSED {
+        return;
+    }
+    let mut order = closed;
+    order.sort_unstable();
+    let drop: Vec<u32> = order
+        .into_iter()
+        .take(tasks.iter().filter(|task| task.status.is_closed()).count() - MAX_CLOSED)
+        .map(|(_, id)| id)
+        .collect();
+    tasks.retain(|task| !task.status.is_closed() || !drop.contains(&task.id));
+}
+
+fn lookup(list: &TaskList, id: u32) -> Result<usize, TaskError> {
+    list.tasks
+        .iter()
+        .position(|task| task.id == id)
+        .ok_or_else(|| TaskError::new("not_found", "task not found"))
+}
+
+pub fn create(
+    list: &mut TaskList,
+    title: &str,
+    note: &str,
+    now: u64,
+) -> Result<Task, TaskError> {
+    validate_title(title)?;
+    validate_note(note)?;
+    if list.open_count() >= MAX_OPEN {
+        return Err(TaskError::new("queue_full", "close tasks first"));
+    }
+    let id = next_id(list);
+    let task = Task {
+        id,
+        title: title.to_owned(),
+        status: Status::Planned,
+        note: note.to_owned(),
+        runs: Vec::new(),
+        set_by: SetBy::Agent,
+        revision: 1,
+        person_revision: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    list.tasks.push(task.clone());
+    Ok(task)
+}
+
+fn apply_change(
+    old: &Task,
+    change: &Change,
+    set_by: SetBy,
+    now: u64,
+    person: bool,
+) -> Result<Option<Task>, TaskError> {
+    if let Some(title) = &change.title {
+        validate_title(title)?;
+    }
+    if let Some(note) = &change.note {
+        validate_note(note)?;
+    }
+    let title = change.title.clone().unwrap_or_else(|| old.title.clone());
+    let note = change.note.clone().unwrap_or_else(|| old.note.clone());
+    let status = change.status.unwrap_or(old.status);
+    if status == Status::NeedsYou && note.trim().is_empty() {
+        return Err(TaskError::new("note_required", "needs you requires a note"));
+    }
+    if title == old.title && note == old.note && status == old.status {
+        return Ok(None);
+    }
+    Ok(Some(Task {
+        title,
+        note,
+        status,
+        set_by,
+        revision: old.revision.saturating_add(1),
+        person_revision: if person {
+            old.person_revision.saturating_add(1)
+        } else {
+            old.person_revision
+        },
+        updated_at: now,
+        ..old.clone()
+    }))
+}
+
+/// A person may do anything, including reopening a closed task. Their change
+/// raises `revision` and `person_revision`.
+pub fn person_update(
+    list: &mut TaskList,
+    id: u32,
+    revision: u64,
+    change: Change,
+    now: u64,
+) -> Result<Update, TaskError> {
+    let index = lookup(list, id)?;
+    let old = list.tasks[index].clone();
+    if old.revision != revision {
+        return Err(TaskError::new("stale_context", "task changed").current(&old));
+    }
+    let Some(task) = apply_change(&old, &change, SetBy::Person, now, true)? else {
+        return Ok(Update { task: old, changed: false });
+    };
+    list.tasks[index] = task.clone();
+    trim_closed(&mut list.tasks);
+    Ok(Update { task, changed: true })
+}
+
+/// An agent writes within the facts: a closed-by-person task is final, a
+/// running worker limits Done, Canceled and Planned, and Needs you needs a
+/// note. An update that changes nothing writes nothing.
+pub fn agent_update(
+    list: &mut TaskList,
+    id: u32,
+    revision: u64,
+    change: Change,
+    worker: WorkerView,
+    now: u64,
+) -> Result<Update, TaskError> {
+    let index = lookup(list, id)?;
+    let old = list.tasks[index].clone();
+    if old.revision != revision {
+        return Err(TaskError::new("stale_context", "task changed").current(&old));
+    }
+    if old.set_by == SetBy::Person && old.status.is_closed() {
+        return Err(TaskError::new("task_closed", "task was closed by a person").current(&old));
+    }
+    if let Some(status) = change.status {
+        if matches!(status, Status::Done | Status::Canceled)
+            && worker.running
+            && !worker.reported_done
+        {
+            return Err(TaskError::new("worker_running", "a worker still runs").current(&old));
+        }
+        if status == Status::Planned && worker.running {
+            return Err(TaskError::new("worker_running", "a worker still runs").current(&old));
+        }
+    }
+    let Some(task) = apply_change(&old, &change, SetBy::Agent, now, false)? else {
+        return Ok(Update { task: old, changed: false });
+    };
+    list.tasks[index] = task.clone();
+    trim_closed(&mut list.tasks);
+    Ok(Update { task, changed: true })
+}
+
+/// Table C: what Terax writes when a worker reports or ends. Terax never
+/// reopens a closed task.
+pub fn worker_event(
+    list: &mut TaskList,
+    id: u32,
+    event: WorkerEvent,
+    coordinator_live: bool,
+    now: u64,
+) -> Result<Update, TaskError> {
+    let index = lookup(list, id)?;
+    let old = list.tasks[index].clone();
+    if old.status.is_closed() {
+        return Ok(Update { task: old, changed: false });
+    }
+    let mut task = old.clone();
+    let mut explicit_note: Option<String> = None;
+    match event {
+        WorkerEvent::Started { run } | WorkerEvent::Progress { run } => {
+            record_run(&mut task, &run);
+            task.status = Status::InProgress;
+        }
+        WorkerEvent::ReportedDone { run } => {
+            record_run(&mut task, &run);
+            if coordinator_live {
+                task.status = Status::Waiting;
+                explicit_note = Some("Reported, coordinator checks it".to_owned());
+            } else {
+                task.status = Status::Done;
+            }
+        }
+        WorkerEvent::Failed { run, reason } => {
+            record_run(&mut task, &run);
+            let note = clean_note_or(reason.as_deref(), "Failed");
+            task.status = if coordinator_live { Status::Waiting } else { Status::NeedsYou };
+            explicit_note = Some(note);
+        }
+        WorkerEvent::Ended { run, reason } => {
+            record_run(&mut task, &run);
+            let note = clean_note_or(reason.as_deref(), "Result unknown");
+            task.status = if coordinator_live { Status::Waiting } else { Status::NeedsYou };
+            explicit_note = Some(note);
+        }
+        WorkerEvent::Stopped { run } => {
+            record_run(&mut task, &run);
+            task.status = Status::Waiting;
+            explicit_note = Some("Stopped".to_owned());
+        }
+    }
+    if let Some(note) = explicit_note {
+        task.note = note;
+    }
+    if task == old {
+        return Ok(Update { task: old, changed: false });
+    }
+    task.set_by = SetBy::Terax;
+    task.revision = old.revision.saturating_add(1);
+    task.updated_at = now;
+    list.tasks[index] = task.clone();
+    trim_closed(&mut list.tasks);
+    Ok(Update { task, changed: true })
+}
+
+/// The coordinator ended: its own tasks without a worker wait for the person.
+pub fn coordinator_ended(list: &mut TaskList, now: u64) -> usize {
+    let mut changed = 0;
+    for task in &mut list.tasks {
+        if task.set_by == SetBy::Agent
+            && task.runs.is_empty()
+            && !task.status.is_closed()
+            && !(task.status == Status::Waiting && task.note == "Coordinator ended")
+        {
+            task.status = Status::Waiting;
+            task.note = "Coordinator ended".to_owned();
+            task.set_by = SetBy::Terax;
+            task.revision = task.revision.saturating_add(1);
+            task.updated_at = now;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// After a restart no worker is attached, so In progress becomes Waiting.
+pub fn after_restart(list: &mut TaskList, now: u64) -> usize {
+    let mut changed = 0;
+    for task in &mut list.tasks {
+        if task.status == Status::InProgress {
+            task.status = Status::Waiting;
+            task.note = "Terax restarted, result unknown".to_owned();
+            task.set_by = SetBy::Terax;
+            task.revision = task.revision.saturating_add(1);
+            task.updated_at = now;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Each run without a task gets one. Running twice adds nothing.
+pub fn import_runs(list: &mut TaskList, records: &[RunRecord], now: u64) -> usize {
+    let mut known: std::collections::HashSet<String> = list
+        .tasks
+        .iter()
+        .flat_map(|task| task.runs.iter().cloned())
+        .collect();
+    let mut added = 0;
+    for record in records {
+        if record.run_id.is_empty() || !known.insert(record.run_id.clone()) {
+            continue;
+        }
+        let id = next_id(list);
+        let title = clean_title(&record.title).unwrap_or_else(|| "Worker run".to_owned());
+        let (status, note) = match record.state.as_str() {
+            "done" => (Status::Done, ""),
+            "stopped" => (Status::Canceled, ""),
+            "failed" => (Status::Canceled, "Failed"),
+            "running" => (Status::InProgress, ""),
+            _ => (Status::Canceled, "Result unknown"),
+        };
+        let at = if record.at == 0 { now } else { record.at };
+        list.tasks.push(Task {
+            id,
+            title,
+            status,
+            note: note.to_owned(),
+            runs: vec![record.run_id.clone()],
+            set_by: SetBy::Terax,
+            revision: 1,
+            person_revision: 0,
+            created_at: at,
+            updated_at: at,
+        });
+        added += 1;
+    }
+    if added > 0 {
+        trim_closed(&mut list.tasks);
+    }
+    added
+}
+
+pub fn tasklist_path(workspace: &Path, space: &str, root: &str) -> Result<PathBuf, String> {
+    let key = super::worker_request::fingerprint((space, root))?;
+    Ok(workspace.with_file_name(format!("tasklist-{key}.json")))
+}
+
+/// Unknown fields are accepted. A damaged file is kept as `.bad` before a
+/// new one is written.
+pub fn load(path: &Path) -> TaskList {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return TaskList::new();
+    };
+    let mut bytes = Vec::new();
+    let read_ok = file
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_ok();
+    let parsed = if read_ok && bytes.len() <= MAX_BYTES {
+        serde_json::from_slice::<TaskList>(&bytes).ok()
+    } else {
+        None
+    };
+    let Some(mut list) = parsed else {
+        quarantine(path);
+        return TaskList::new();
+    };
+    let highest = list.tasks.iter().map(|task| task.id).max().unwrap_or(0);
+    list.next_id = list.next_id.max(highest.saturating_add(1)).max(1);
+    list
+}
+
+fn quarantine(path: &Path) {
+    let mut bad = path.as_os_str().to_os_string();
+    bad.push(".bad");
+    let _ = std::fs::rename(path, PathBuf::from(bad));
+}
+
+pub fn save(path: &Path, list: &TaskList) -> Result<(), String> {
+    let bytes = serde_json::to_vec(list).map_err(|_| "Invalid task list".to_owned())?;
+    if bytes.len() > MAX_BYTES {
+        return Err("Task list is too large".into());
+    }
+    crate::modules::fs::file::write_atomic(path, &bytes)
+        .map_err(|_| "Cannot save task list".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_task(list: &mut TaskList, title: &str, at: u64) -> Task {
+        create(list, title, "", at).unwrap()
+    }
+
+    #[test]
+    fn create_starts_planned_and_the_61st_open_is_refused() {
+        let mut list = TaskList::new();
+        for i in 1..=MAX_OPEN {
+            let task = create(&mut list, &format!("Task {i}"), "", 100 + i as u64).unwrap();
+            assert_eq!(task.id as usize, i);
+            assert_eq!(task.status, Status::Planned);
+            assert_eq!(task.set_by, SetBy::Agent);
+        }
+        assert_eq!(list.open_count(), 60);
+        let err = create(&mut list, "Task 61", "", 200).unwrap_err();
+        assert_eq!(err.code, "queue_full");
+        assert_eq!(err.message, "close tasks first");
+        assert_eq!(list.tasks.len(), 60);
+    }
+
+    #[test]
+    fn closed_tasks_are_capped_and_ids_are_never_reused() {
+        let mut list = TaskList::new();
+        for i in 0..55u64 {
+            let task = with_task(&mut list, &format!("T{i}"), 1000 + i);
+            person_update(
+                &mut list,
+                task.id,
+                task.revision,
+                Change { status: Some(Status::Done), ..Change::default() },
+                2000 + i,
+            )
+            .unwrap();
+        }
+        assert_eq!(list.closed_count(), MAX_CLOSED);
+        assert_eq!(list.open_count(), 0);
+        assert!(list.task(1).is_none());
+        assert!(list.task(5).is_none());
+        assert!(list.task(6).is_some());
+        assert!(list.task(55).is_some());
+        let next = create(&mut list, "Next", "", 3000).unwrap();
+        assert_eq!(next.id, 56);
+    }
+
+    #[test]
+    fn title_and_note_limits_and_bad_characters() {
+        let mut list = TaskList::new();
+        assert!(validate_title("").is_err());
+        assert!(validate_title(&"x".repeat(80)).is_ok());
+        assert!(validate_title(&"x".repeat(81)).is_err());
+        assert!(validate_note(&"x".repeat(240)).is_ok());
+        assert!(validate_note(&"x".repeat(241)).is_err());
+        for bad in ["a\nb", "a\rb", "a\u{0000}b", "a\u{200e}b", "a\u{202e}b", "a\u{2066}b"] {
+            let err = create(&mut list, bad, "", 1).unwrap_err();
+            assert_eq!(err.code, "invalid_input", "{bad:?}");
+            assert!(validate_note(bad).is_err());
+        }
+        assert!(list.tasks.is_empty());
+    }
+
+    #[test]
+    fn stale_revision_returns_the_current_task() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        let stale = Change { status: Some(Status::Done), ..Change::default() };
+        let err = agent_update(
+            &mut list,
+            task.id,
+            task.revision + 1,
+            stale.clone(),
+            WorkerView::default(),
+            20,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "stale_context");
+        assert_eq!(err.task.as_deref().unwrap().revision, task.revision);
+        let err = person_update(&mut list, task.id, 0, stale, 20).unwrap_err();
+        assert_eq!(err.code, "stale_context");
+    }
+
+    #[test]
+    fn person_change_raises_both_revisions_and_reopens() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        let done = person_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { status: Some(Status::Done), ..Change::default() },
+            20,
+        )
+        .unwrap();
+        assert!(done.changed);
+        assert_eq!(done.task.set_by, SetBy::Person);
+        assert_eq!(done.task.revision, task.revision + 1);
+        assert_eq!(done.task.person_revision, 1);
+        let same = person_update(
+            &mut list,
+            task.id,
+            done.task.revision,
+            Change { status: Some(Status::Done), ..Change::default() },
+            30,
+        )
+        .unwrap();
+        assert!(!same.changed);
+        assert_eq!(same.task.revision, done.task.revision);
+        assert_eq!(same.task.updated_at, done.task.updated_at);
+        let reopened = person_update(
+            &mut list,
+            task.id,
+            done.task.revision,
+            Change { status: Some(Status::Planned), ..Change::default() },
+            40,
+        )
+        .unwrap();
+        assert_eq!(reopened.task.status, Status::Planned);
+        assert_eq!(reopened.task.person_revision, 2);
+    }
+
+    #[test]
+    fn a_person_closed_task_is_final_for_agents() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        let closed = person_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { status: Some(Status::Canceled), ..Change::default() },
+            20,
+        )
+        .unwrap();
+        for next in [Status::Planned, Status::InProgress, Status::Waiting, Status::Done, Status::Canceled] {
+            let err = agent_update(
+                &mut list,
+                task.id,
+                closed.task.revision,
+                Change { status: Some(next), ..Change::default() },
+                WorkerView::default(),
+                30,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "task_closed", "{next:?}");
+            assert_eq!(err.task.unwrap().status, Status::Canceled);
+        }
+    }
+
+    #[test]
+    fn agent_update_respects_a_running_worker_and_requires_a_note() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        let running = WorkerView { running: true, reported_done: false };
+        for status in [Status::Done, Status::Canceled, Status::Planned] {
+            let err = agent_update(
+                &mut list,
+                task.id,
+                task.revision,
+                Change { status: Some(status), ..Change::default() },
+                running,
+                20,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "worker_running", "{status:?}");
+        }
+        let reported = WorkerView { running: true, reported_done: true };
+        let ok = agent_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { status: Some(Status::Done), ..Change::default() },
+            reported,
+            30,
+        )
+        .unwrap();
+        assert_eq!(ok.task.status, Status::Done);
+
+        let task = create(&mut list, "Second", "", 40).unwrap();
+        let err = agent_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { status: Some(Status::NeedsYou), ..Change::default() },
+            WorkerView::default(),
+            50,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "note_required");
+        let ok = agent_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change {
+                status: Some(Status::NeedsYou),
+                note: Some("Which CSV?".into()),
+                ..Change::default()
+            },
+            WorkerView::default(),
+            60,
+        )
+        .unwrap();
+        assert_eq!(ok.task.status, Status::NeedsYou);
+        assert_eq!(ok.task.note, "Which CSV?");
+    }
+
+    #[test]
+    fn agent_update_that_changes_nothing_writes_nothing() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        let same = agent_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { title: Some("Fix CSV import".into()), ..Change::default() },
+            WorkerView::default(),
+            20,
+        )
+        .unwrap();
+        assert!(!same.changed);
+        assert_eq!(same.task.revision, task.revision);
+        assert_eq!(same.task.updated_at, 10);
+    }
+
+    #[test]
+    fn table_c_worker_started_and_progress_make_in_progress() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        let first = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "run-1".into() },
+            true,
+            20,
+        )
+        .unwrap();
+        assert!(first.changed);
+        assert_eq!(first.task.status, Status::InProgress);
+        assert_eq!(first.task.set_by, SetBy::Terax);
+        assert_eq!(first.task.runs, vec!["run-1"]);
+        let second = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Progress { run: "run-1".into() },
+            true,
+            30,
+        )
+        .unwrap();
+        assert!(!second.changed);
+    }
+
+    #[test]
+    fn table_c_worker_done_waits_for_a_live_coordinator() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        let update = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "run-1".into() },
+            true,
+            20,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::Waiting);
+        assert_eq!(update.task.note, "Reported, coordinator checks it");
+
+        let other = create(&mut list, "Second", "", 30).unwrap();
+        let update = worker_event(
+            &mut list,
+            other.id,
+            WorkerEvent::ReportedDone { run: "run-2".into() },
+            false,
+            40,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::Done);
+    }
+
+    #[test]
+    fn table_c_worker_failed_or_ended_with_and_without_a_coordinator() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        let update = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Failed { run: "run-1".into(), reason: Some("Tests failed".into()) },
+            true,
+            20,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::Waiting);
+        assert_eq!(update.task.note, "Tests failed");
+
+        let second = create(&mut list, "Second", "", 30).unwrap();
+        let update = worker_event(
+            &mut list,
+            second.id,
+            WorkerEvent::Ended { run: "run-2".into(), reason: None },
+            true,
+            40,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::Waiting);
+        assert_eq!(update.task.note, "Result unknown");
+
+        let third = create(&mut list, "Third", "", 50).unwrap();
+        let update = worker_event(
+            &mut list,
+            third.id,
+            WorkerEvent::Failed { run: "run-3".into(), reason: None },
+            false,
+            60,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::NeedsYou);
+        assert_eq!(update.task.note, "Failed");
+
+        let fourth = create(&mut list, "Fourth", "", 70).unwrap();
+        let update = worker_event(
+            &mut list,
+            fourth.id,
+            WorkerEvent::Ended { run: "run-4".into(), reason: Some("Exit 1".into()) },
+            false,
+            80,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::NeedsYou);
+        assert_eq!(update.task.note, "Exit 1");
+    }
+
+    #[test]
+    fn table_c_worker_stopped_leaves_a_canceled_task_alone() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        let update = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Stopped { run: "run-1".into() },
+            true,
+            20,
+        )
+        .unwrap();
+        assert_eq!(update.task.status, Status::Waiting);
+        assert_eq!(update.task.note, "Stopped");
+
+        let task = create(&mut list, "Second", "", 30).unwrap();
+        let canceled = person_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { status: Some(Status::Canceled), ..Change::default() },
+            40,
+        )
+        .unwrap();
+        let update = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Stopped { run: "run-2".into() },
+            true,
+            50,
+        )
+        .unwrap();
+        assert!(!update.changed);
+        assert_eq!(update.task.status, Status::Canceled);
+        assert_eq!(update.task.revision, canceled.task.revision);
+    }
+
+    #[test]
+    fn table_c_coordinator_ended_and_agent_done() {
+        let mut list = TaskList::new();
+        let own = create(&mut list, "Own work", "", 10).unwrap();
+        let with_worker = create(&mut list, "With worker", "", 10).unwrap();
+        worker_event(
+            &mut list,
+            with_worker.id,
+            WorkerEvent::Started { run: "run-1".into() },
+            true,
+            11,
+        )
+        .unwrap();
+        let person_task = create(&mut list, "Person task", "", 10).unwrap();
+        person_update(
+            &mut list,
+            person_task.id,
+            person_task.revision,
+            Change { title: Some("Person titled".into()), ..Change::default() },
+            12,
+        )
+        .unwrap();
+        let done = create(&mut list, "Done work", "", 10).unwrap();
+        agent_update(
+            &mut list,
+            done.id,
+            done.revision,
+            Change { status: Some(Status::Done), ..Change::default() },
+            WorkerView::default(),
+            13,
+        )
+        .unwrap();
+        let ended = coordinator_ended(&mut list, 20);
+        assert_eq!(ended, 1);
+        let own = list.task(own.id).unwrap();
+        assert_eq!(own.status, Status::Waiting);
+        assert_eq!(own.note, "Coordinator ended");
+        assert_eq!(own.set_by, SetBy::Terax);
+        assert_eq!(list.task(with_worker.id).unwrap().status, Status::InProgress);
+        assert_eq!(list.task(person_task.id).unwrap().status, Status::Planned);
+        assert_eq!(list.task(done.id).unwrap().status, Status::Done);
+        assert_eq!(coordinator_ended(&mut list, 21), 0);
+    }
+
+    #[test]
+    fn restart_makes_in_progress_wait_and_shown_status_follows_open_needs() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "run-1".into() },
+            true,
+            20,
+        )
+        .unwrap();
+        assert_eq!(after_restart(&mut list, 30), 1);
+        let task = list.task(task.id).cloned().unwrap();
+        assert_eq!(task.status, Status::Waiting);
+        assert_eq!(task.note, "Terax restarted, result unknown");
+        assert_eq!(after_restart(&mut list, 31), 0);
+        for (reason, expected) in [
+            (Reason::Approval, "approval"),
+            (Reason::Question, "question"),
+            (Reason::Stop, "stop"),
+            (Reason::Brief, "brief"),
+        ] {
+            let shown = shown_status(&task, Some(reason));
+            assert_eq!(shown.status, Status::NeedsYou);
+            assert_eq!(shown.reason.map(Reason::as_str), Some(expected));
+        }
+        assert_eq!(shown_status(&task, None).status, Status::Waiting);
+
+        let done = Task {
+            status: Status::Done,
+            ..task.clone()
+        };
+        let shown = shown_status(&done, Some(Reason::Approval));
+        assert_eq!(shown.status, Status::Done);
+        assert_eq!(shown.reason, None);
+    }
+
+    #[test]
+    fn import_is_repeatable_and_maps_the_old_states() {
+        let mut list = TaskList::new();
+        let records = vec![
+            RunRecord { run_id: "r1".into(), title: "One".into(), state: "done".into(), at: 100 },
+            RunRecord { run_id: "r2".into(), title: "Two".into(), state: "stopped".into(), at: 110 },
+            RunRecord { run_id: "r3".into(), title: "Three".into(), state: "failed".into(), at: 120 },
+            RunRecord { run_id: "r4".into(), title: "Four".into(), state: "ended".into(), at: 130 },
+            RunRecord { run_id: "r5".into(), title: "Five".into(), state: "unknown".into(), at: 140 },
+            RunRecord { run_id: "r6".into(), title: "Six".into(), state: "running".into(), at: 150 },
+            RunRecord { run_id: String::new(), title: "Ignored".into(), state: "done".into(), at: 160 },
+        ];
+        assert_eq!(import_runs(&mut list, &records, 999), 6);
+        assert_eq!(import_runs(&mut list, &records, 1000), 0);
+        assert_eq!(list.tasks.len(), 6);
+        let state = |id| {
+            let task = list.task(id).unwrap();
+            (id, task.status, task.note.as_str(), task.runs[0].as_str())
+        };
+        assert_eq!(state(1), (1, Status::Done, "", "r1"));
+        assert_eq!(state(2), (2, Status::Canceled, "", "r2"));
+        assert_eq!(state(3), (3, Status::Canceled, "Failed", "r3"));
+        assert_eq!(state(4), (4, Status::Canceled, "Result unknown", "r4"));
+        assert_eq!(state(5), (5, Status::Canceled, "Result unknown", "r5"));
+        assert_eq!(state(6), (6, Status::InProgress, "", "r6"));
+        assert_eq!(list.run_task("r3"), Some(3));
+        assert_eq!(list.task(1).unwrap().updated_at, 100);
+        // A run already named by a task is not imported again.
+        let task = create(&mut list, "Existing", "", 200).unwrap();
+        worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "r7".into() },
+            true,
+            201,
+        )
+        .unwrap();
+        let more = vec![
+            RunRecord { run_id: "r7".into(), title: "Seven".into(), state: "done".into(), at: 300 },
+        ];
+        assert_eq!(import_runs(&mut list, &more, 400), 0);
+    }
+
+    #[test]
+    fn import_cleans_titles_and_truncates_to_eight_runs() {
+        let mut list = TaskList::new();
+        let records = vec![RunRecord {
+            run_id: "r1".into(),
+            title: format!("  bad\u{202e}title\n{}  ", "x".repeat(100)),
+            state: "done".into(),
+            at: 1,
+        }];
+        assert_eq!(import_runs(&mut list, &records, 1), 1);
+        let task = list.task(1).unwrap();
+        assert!(!task.title.chars().any(forbidden));
+        assert_eq!(task.title.chars().count(), MAX_TITLE);
+        let empty = vec![RunRecord { run_id: "r2".into(), title: "   ".into(), state: "done".into(), at: 2 }];
+        import_runs(&mut list, &empty, 2);
+        assert_eq!(list.task(2).unwrap().title, "Worker run");
+
+        let task = create(&mut list, "Many runs", "", 10).unwrap();
+        for i in 0..12 {
+            let update = worker_event(
+                &mut list,
+                task.id,
+                WorkerEvent::Started { run: format!("run-{i}") },
+                true,
+                20 + i as u64,
+            )
+            .unwrap();
+            if i == 0 {
+                assert_eq!(update.task.revision, task.revision + 1);
+            }
+        }
+        let task = list.task(task.id).unwrap();
+        assert_eq!(task.runs.len(), MAX_RUNS);
+        assert_eq!(task.runs.first().map(String::as_str), Some("run-4"));
+        assert_eq!(task.runs.last().map(String::as_str), Some("run-11"));
+    }
+
+    #[test]
+    fn unknown_fields_load_and_a_damaged_file_is_kept_as_bad() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasklist-test.json");
+        let json = r#"{
+            "nextId": 3,
+            "future": {"anything": true},
+            "tasks": [{
+                "id": 2,
+                "title": "Kept",
+                "status": "in_progress",
+                "note": "",
+                "runs": ["r1"],
+                "setBy": "turbo",
+                "revision": 4,
+                "personRevision": 1,
+                "createdAt": 10,
+                "updatedAt": 20,
+                "extra": 1
+            }]
+        }"#;
+        // setBy "turbo" is unknown: the file is damaged, not silently guessed.
+        let mut list = load(&path);
+        assert!(list.tasks.is_empty());
+
+        std::fs::write(&path, json).unwrap();
+        list = load(&path);
+        assert!(list.tasks.is_empty(), "unknown enum value is not guessed");
+        let bad = PathBuf::from(format!("{}.bad", path.display()));
+        assert!(bad.exists());
+        assert!(!path.exists());
+        let _ = std::fs::remove_file(&bad);
+
+        let valid = r#"{
+            "nextId": 3,
+            "future": {"anything": true},
+            "tasks": [{
+                "id": 2,
+                "title": "Kept",
+                "status": "in_progress",
+                "note": "",
+                "runs": ["r1"],
+                "setBy": "agent",
+                "revision": 4,
+                "personRevision": 1,
+                "createdAt": 10,
+                "updatedAt": 20,
+                "extra": 1
+            }]
+        }"#;
+        std::fs::write(&path, valid).unwrap();
+        list = load(&path);
+        assert_eq!(list.next_id, 3);
+        assert_eq!(list.tasks.len(), 1);
+        assert_eq!(list.tasks[0].title, "Kept");
+        assert_eq!(list.tasks[0].status, Status::InProgress);
+    }
+
+    #[test]
+    fn damaged_json_is_kept_as_bad() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasklist-test.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let list = load(&path);
+        assert!(list.tasks.is_empty());
+        let bad = dir.path().join("tasklist-test.json.bad");
+        assert_eq!(std::fs::read(&bad).unwrap(), b"{not json");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn save_and_load_round_trip_with_0600_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let path = tasklist_path(&workspace, "space", "/root").unwrap();
+        assert!(path.to_string_lossy().contains("tasklist-"));
+        assert_ne!(path, tasklist_path(&workspace, "other", "/root").unwrap());
+        assert_ne!(path, tasklist_path(&workspace, "space", "/other").unwrap());
+
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "check rows", 10).unwrap();
+        worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "run-1".into() },
+            true,
+            20,
+        )
+        .unwrap();
+        save(&path, &list).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let loaded = load(&path);
+        assert_eq!(loaded, list);
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["tasks"][0]["setBy"], "terax");
+        assert_eq!(raw["tasks"][0]["status"], "in_progress");
+        assert_eq!(raw["nextId"], 2);
+    }
+
+    #[test]
+    fn rate_allows_thirty_a_minute_per_pane() {
+        let mut rate = Rate::default();
+        for i in 0..30 {
+            assert!(rate.allow(1000), "{i}");
+        }
+        assert!(!rate.allow(1000));
+        assert!(!rate.allow(60_999), "the window is one minute");
+        assert!(rate.allow(61_000), "the stamps left the window");
+        // The panes keep their own tally.
+        let mut other = Rate::default();
+        assert!(other.allow(1000));
+    }
+}

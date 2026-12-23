@@ -2585,6 +2585,8 @@ mod worker_roles;
 mod skill_import;
 mod team_store;
 mod worker_request;
+#[allow(dead_code)] // S4 wires the task list.
+mod task_list;
 pub(crate) mod worker_host;
 pub(crate) mod usage;
 pub(crate) mod cli_decision;
