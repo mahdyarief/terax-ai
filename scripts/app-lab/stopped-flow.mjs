@@ -52,9 +52,9 @@ export async function stoppedFlow(run, check) {
   };
 
   const panel = await run.openPanel(wide);
-  await panel.getByLabel("Coordinator agent").selectOption("codex");
+  await run.choose(wide, "Coordinator agent", "Codex");
   await panel.getByRole("button", { name: "Start", exact: true }).click();
-  await panel.getByLabel("Worker approval").selectOption("always");
+  await run.choose(wide, "Worker approval", "Always allow");
   await panel.getByText("Workers start without asking").waitFor();
 
   await ready("coordinator");

@@ -7,6 +7,7 @@ import {
 } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { choose } from "@/ui/tests/choose";
 import WorkerPanel, {
   type WorkerPanelProps,
   type WorkerRequest,
@@ -42,6 +43,7 @@ vi.mock("@/features/agents", () => ({
       id: label.toLowerCase(),
       label,
       command,
+      icon: label.toLowerCase(),
       enabled: true,
       workspaceCommands: {},
     })),
@@ -189,10 +191,10 @@ it("starts a coordinator in one click with the shown command and last agent", as
           ? initial
           : { runs: [] },
   });
-  const agent = view.getByRole("combobox", {
-    name: "Coordinator agent",
-  }) as HTMLSelectElement;
-  expect(agent.value).toBe("codex");
+  const agent = view.getByRole<HTMLButtonElement>("button", {
+    name: /^Coordinator agent/,
+  });
+  expect(agent.textContent).toBe("Codex");
   expect(view.getByText(/Runs:/).parentElement?.textContent).toContain(
     "codex --safe",
   );
@@ -225,10 +227,10 @@ it("uses the first available agent and adopts an open agent", async () => {
       adopt,
     },
   });
-  const agent = view.getByRole("combobox", {
-    name: "Coordinator agent",
-  }) as HTMLSelectElement;
-  expect(agent.value).toBe("claude");
+  const agent = view.getByRole<HTMLButtonElement>("button", {
+    name: /^Coordinator agent/,
+  });
+  expect(agent.textContent).toBe("Claude");
   expect(view.getByText(/docs · Claude idle/)).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Let it use workers" }));
   expect(adopt).toHaveBeenCalledWith(7, 3);
@@ -288,16 +290,16 @@ it("shows the approval mode as ask by default and sends setApproval once", async
           ? initial
           : { runs: [] },
   });
-  const mode = view.getByRole("combobox", {
-    name: "Worker approval",
-  }) as HTMLSelectElement;
-  expect(mode.value).toBe("ask");
+  const mode = view.getByRole<HTMLButtonElement>("button", {
+    name: /^Worker approval/,
+  });
+  expect(mode.textContent).toBe("Ask permission");
   expect(
     view.queryByText(
       "Workers start without asking, at most 3 at once, at your cost.",
     ),
   ).toBeNull();
-  fireEvent.change(mode, { target: { value: "always" } });
+  await choose(mode, "Always allow");
   flush();
   expect(kinds(send).filter((kind) => kind === "setApproval")).toHaveLength(1);
   expect(
@@ -305,12 +307,12 @@ it("shows the approval mode as ask by default and sends setApproval once", async
       "Workers start without asking, at most 3 at once, at your cost.",
     ),
   ).toBeTruthy();
-  fireEvent.change(mode, { target: { value: "always" } });
+  expect(mode.disabled).toBe(true);
   flush();
   expect(kinds(send).filter((kind) => kind === "setApproval")).toHaveLength(1);
   finish({ runs: [], approval: "always" });
   await settle();
-  expect(mode.value).toBe("always");
+  expect(mode.textContent).toBe("Always allow");
   expect(
     view.getByText(
       "Workers start without asking, at most 3 at once, at your cost.",
@@ -340,14 +342,14 @@ it("returns the approval mode to the old value on an error", async () => {
           ? initial
           : { runs: [] },
   });
-  const mode = view.getByRole("combobox", {
-    name: "Worker approval",
-  }) as HTMLSelectElement;
-  fireEvent.change(mode, { target: { value: "always" } });
+  const mode = view.getByRole<HTMLButtonElement>("button", {
+    name: /^Worker approval/,
+  });
+  await choose(mode, "Always allow");
   expect((await view.findByRole("alert")).textContent).toContain(
     "The team settings could not be saved.",
   );
-  expect(mode.value).toBe("ask");
+  expect(mode.textContent).toBe("Ask permission");
   expect(kinds(send).filter((kind) => kind === "setApproval")).toHaveLength(1);
 });
 
@@ -361,16 +363,14 @@ it("shows the approval mode read-only without the right and absent on an old hos
     },
   });
   expect(
-    (
-      readOnly.view.getByRole("combobox", {
-        name: "Worker approval",
-      }) as HTMLSelectElement
-    ).disabled,
+    readOnly.view.getByRole<HTMLButtonElement>("button", {
+      name: /^Worker approval/,
+    }).disabled,
   ).toBe(true);
   cleanup();
   const old = await mount({ initial: { runs: [], canStart: true } });
   expect(
-    old.view.queryByRole("combobox", { name: "Worker approval" }),
+    old.view.queryByRole("button", { name: /^Worker approval/ }),
   ).toBeNull();
 });
 

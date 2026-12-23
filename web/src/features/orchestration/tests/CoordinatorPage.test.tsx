@@ -37,6 +37,7 @@ vi.mock("@/features/agents", () => ({
       id: "claude",
       label: "Claude",
       command: "claude --full",
+      icon: "claude",
       enabled: true,
       workspaceCommands: {},
     },
@@ -44,6 +45,7 @@ vi.mock("@/features/agents", () => ({
       id: "codex",
       label: "Codex",
       command: "codex --safe",
+      icon: "codex",
       enabled: true,
       workspaceCommands: {},
     },
@@ -451,10 +453,8 @@ it("puts the approval mode at the top and shows the allowed line with End once",
     coordinatorState: runningState,
   };
   const { view, send } = await mount({ initial });
-  const mode = view.getByRole("combobox", {
-    name: "Worker approval",
-  }) as HTMLSelectElement;
-  expect(mode.value).toBe("always");
+  const mode = view.getByRole("button", { name: /^Worker approval/ });
+  expect(mode.textContent).toBe("Always allow");
   expect(
     view.getByText(
       "Workers start without asking, at most 3 at once, at your cost.",
@@ -605,12 +605,15 @@ it("offers to turn agent commands on only when a stored team has them off", asyn
     ).toBe(true);
 });
 
-it("leaves the size of the agent select to panelControls.css", async () => {
+it("shows the coordinator agent with its icon", async () => {
   const { view } = await mount({
     initial: { runs: [], canStart: true, lastProvider: "claude" },
   });
-  const select = view.getByRole("combobox", { name: "Coordinator agent" });
-  expect(select.className).not.toMatch(/pointer-coarse|text-xs|p-2/);
+  const agent = view.getByRole("button", {
+    name: "Coordinator agent Claude",
+  });
+  // The agent's icon and the chevron.
+  expect(agent.querySelectorAll("svg")).toHaveLength(2);
 });
 
 it("shows no approval mode on an old host", async () => {
@@ -622,7 +625,7 @@ it("shows no approval mode on an old host", async () => {
       coordinatorName: "lead",
     },
   });
-  expect(view.queryByRole("combobox", { name: "Worker approval" })).toBeNull();
+  expect(view.queryByRole("button", { name: /^Worker approval/ })).toBeNull();
 });
 
 it("shows one reach notice for the coordinator in its state and none while waiting", async () => {

@@ -2,6 +2,7 @@ import { createSignal, createEffect, Switch, Match } from "solid-js";
 import { commands, type WorkspaceEnv } from "@/core/commands";
 import { validateOfficeArchive, MAX_OFFICE_PREVIEW_BYTES } from "@/features/editor/lib/officeArchive";
 import { buildPreviewSheets, type PreviewSheet } from "@/features/editor/lib/spreadsheetPreview";
+import { Select } from "@/ui/select";
 
 function PreviewMessage(props: { children: any }) {
   return (
@@ -100,16 +101,13 @@ export function SpreadsheetPreview(props: { path: string; size: number; workspac
                   {limited() ? " · preview limited" : ""}
                 </span>
                 {sheets() && sheets()!.length > 1 && (
-                  <select
-                    aria-label="Worksheet"
-                    class="max-w-56 rounded border border-border bg-background px-2 py-1 text-foreground"
+                  <Select
+                    label="Worksheet"
+                    class="max-w-56 text-foreground"
                     value={activeSheet()}
-                    onChange={(e) => setActiveSheet(Number((e.currentTarget as HTMLSelectElement).value))}
-                  >
-                    {sheets()!.map((sheet, index) => (
-                      <option value={index}>{sheet.name}</option>
-                    ))}
-                  </select>
+                    options={sheets()!.map((sheet, index) => ({ value: index, label: sheet.name }))}
+                    onChange={setActiveSheet}
+                  />
                 )}
               </div>
               <div class="min-h-0 flex-1 overflow-auto">

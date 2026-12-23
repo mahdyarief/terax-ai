@@ -1,5 +1,7 @@
 import { agentSettings, enabledAgentProfiles } from "@/features/agents";
-import { createMemo, For, Show } from "solid-js";
+import { AgentGlyph } from "@/features/tabs/tabPresentation";
+import { Select, type SelectOption } from "@/ui/select";
+import { createMemo } from "solid-js";
 
 /** Only the shape: the host decides whether the agent exists. */
 export const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
@@ -17,28 +19,28 @@ export default function AgentSelect(props: {
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
-  const agents = createMemo(() => enabledAgentProfiles(agentSettings()));
+  const options = createMemo(() => {
+    const agents = enabledAgentProfiles(agentSettings());
+    const list: SelectOption<string>[] = agents.map((agent) => ({
+      value: agent.id,
+      label: agent.label,
+      icon: () => <AgentGlyph agent={agent.icon} size={14} />,
+    }));
+    if (!agents.some((agent) => agent.id === props.value))
+      list.unshift({
+        value: props.value,
+        label: `${agentName(props.value)}${agents.length > 0 ? " (unavailable)" : ""}`,
+      });
+    return list;
+  });
   return (
-    <select
-      aria-label={props.label}
-      class="min-w-0 max-w-40 border border-koma-border bg-koma-bg"
+    <Select
+      label={props.label}
+      class="min-w-0 max-w-40"
       value={props.value}
+      options={options()}
       disabled={props.disabled}
-      onChange={(e) => props.onChange(e.currentTarget.value)}
-    >
-      <Show when={!agents().some((a) => a.id === props.value)}>
-        <option value={props.value} selected>
-          {agentName(props.value)}
-          {agents().length > 0 && " (unavailable)"}
-        </option>
-      </Show>
-      <For each={agents()}>
-        {(agent) => (
-          <option value={agent.id} selected={agent.id === props.value}>
-            {agent.label}
-          </option>
-        )}
-      </For>
-    </select>
+      onChange={props.onChange}
+    />
   );
 }

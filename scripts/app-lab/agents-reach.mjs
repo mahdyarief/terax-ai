@@ -510,9 +510,10 @@ class Case {
     await panel.waitFor({ timeout: 8000 });
     return panel;
   }
-  async startCoordinator(provider = "codex") {
+  async startCoordinator(agent = "Codex") {
     const panel = await this.openAgentsPanel();
-    await panel.getByLabel("Coordinator agent").selectOption(provider);
+    await panel.getByLabel("Coordinator agent").click();
+    await this.page.getByRole("option", { name: agent, exact: true }).click();
     await panel.getByRole("button", { name: "Start", exact: true }).click();
   }
   async bodyText() {
@@ -570,7 +571,7 @@ async function mainFlow(options, newHost, run) {
   await run.startVite();
   await run.startApp();
   await run.openBrowser();
-  await run.startCoordinator("codex");
+  await run.startCoordinator("Codex");
 
   await waitForApproval("main", run, 2);
 
@@ -609,7 +610,7 @@ async function agyFlow(options, newHost, run) {
   await run.startVite();
   await run.startApp();
   await run.openBrowser();
-  await run.startCoordinator("codex");
+  await run.startCoordinator("Codex");
 
   await waitForApproval("agy", run, 1);
 
@@ -633,7 +634,7 @@ async function exitFlow(newHost, run) {
   await run.startVite();
   await run.startApp();
   await run.openBrowser();
-  await run.startCoordinator("codex");
+  await run.startCoordinator("Codex");
   let sentence = null;
   const end = Date.now() + 25_000;
   for (;;) {
@@ -656,7 +657,7 @@ async function refusedFlow(newHost, run) {
   await run.startVite();
   await run.startApp();
   await run.openBrowser();
-  await run.startCoordinator("codex");
+  await run.startCoordinator("Codex");
   let sentence = null;
   const end = Date.now() + 80_000;
   const wanted = "This agent has not connected to Terax.";

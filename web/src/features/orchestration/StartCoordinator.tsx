@@ -1,5 +1,6 @@
 import { agentSettings, enabledAgentProfiles } from "@/features/agents";
 import { Button } from "@/ui/button";
+import { Select } from "@/ui/select";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { errorText } from "./approveGroup";
@@ -22,6 +23,11 @@ export function agentCommandFor(
     agent.id
   );
 }
+
+const APPROVALS = [
+  { value: "ask", label: "Ask permission" },
+  { value: "always", label: "Always allow" },
+] as const;
 
 export function ApprovalMode(props: {
   approval?: string;
@@ -60,25 +66,17 @@ export function ApprovalMode(props: {
   return (
     <Show when={props.approval !== undefined}>
       <div class="flex min-w-0 flex-col gap-1">
-        <label class="flex min-w-0 items-center gap-2">
+        <div class="flex min-w-0 items-center gap-2">
           <span class="min-w-0 flex-1">Worker approval</span>
-          <select
-            aria-label="Worker approval"
-            class="min-w-0 max-w-full border border-koma-border bg-koma-bg"
+          <Select
+            label="Worker approval"
+            class="min-w-0 max-w-full"
             value={value()}
+            options={APPROVALS}
             disabled={readOnly() || pending()}
-            onChange={(e) =>
-              change(e.currentTarget.value === "always" ? "always" : "ask")
-            }
-          >
-            <option value="ask" selected={value() === "ask"}>
-              Ask permission
-            </option>
-            <option value="always" selected={value() === "always"}>
-              Always allow
-            </option>
-          </select>
-        </label>
+            onChange={change}
+          />
+        </div>
         <Show when={value() === "always"}>
           <p class="break-words text-koma-dim">
             Workers start without asking, at most 3 at once, at your cost.

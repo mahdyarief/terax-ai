@@ -72,7 +72,9 @@ it("shows a custom agent's label, also when it is off, and never its id", () => 
       onChange={vi.fn()}
     />
   ));
-  expect(select.getByRole("combobox").textContent).toBe("Command Code");
+  expect(select.getByRole("button", { name: /^Agent/ }).textContent).toBe(
+    "Command Code",
+  );
 });
 
 it("decides confirm and deny per request", () => {

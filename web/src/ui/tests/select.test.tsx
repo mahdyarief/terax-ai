@@ -108,3 +108,28 @@ it("passes an optional description to the trigger only when given", () => {
   ).toBeNull();
   withoutHelp.unmount();
 });
+
+it("shows icons and stays closed while disabled", async () => {
+  const [disabled, setDisabled] = createSignal(true);
+  render(() => (
+    <Select
+      label="Agent"
+      value="a"
+      options={[{ value: "a", label: "A", icon: () => <svg data-icon="a" /> }]}
+      disabled={disabled()}
+      onChange={() => {}}
+    />
+  ));
+  const trigger = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Agent A",
+  });
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.querySelector('[data-icon="a"]')).not.toBeNull();
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  setDisabled(false);
+  flush();
+  fireEvent.click(trigger);
+  const option = await screen.findByRole("option", { name: "A" });
+  expect(option.querySelector('[data-icon="a"]')).not.toBeNull();
+});

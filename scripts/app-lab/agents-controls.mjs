@@ -225,7 +225,7 @@ const plugin = {
 async function measure(page) {
   return page.evaluate(() => {
     const CONTROL =
-      '.agents-ui button[data-slot="button"], .agents-ui [role="tab"], .agents-ui select, .agents-ui input:not([type="checkbox"]):not([type="radio"]), .agents-ui summary, .agents-ui label:has(> input[type="checkbox"])';
+      '.agents-ui button[data-slot="button"], .agents-ui [role="tab"], .agents-ui button[data-slot="select-trigger"], .agents-ui input:not([type="checkbox"]):not([type="radio"]), .agents-ui summary, .agents-ui label:has(> input[type="checkbox"])';
     const panel = document.querySelector(".agents-ui");
     const ref = document.querySelector("[data-style-reference]");
     const children = [...panel.querySelectorAll(CONTROL)].filter((el) => {
@@ -262,8 +262,7 @@ async function measure(page) {
       const cs = getComputedStyle(el);
       const tag = el.tagName.toLowerCase();
       const isField =
-        tag === "select" ||
-        (tag === "input" && !["checkbox", "radio"].includes(el.type));
+        tag === "input" && !["checkbox", "radio"].includes(el.type);
       const visibleHeight = isField
         ? r.height - parseFloat(cs.borderTopWidth) - parseFloat(cs.borderBottomWidth)
         : r.height;
@@ -302,10 +301,8 @@ async function measure(page) {
       if (Math.abs(c.visibleHeight - 28) > 0.5) {
         issues.push(`${c.name}: visible height ${round(c.visibleHeight)} px, expected 28`);
       }
-      // Below 16 px iOS zooms in when a field gets the focus.
-      const font = c.isField && matchMedia("(pointer: coarse)").matches ? 16 : 12;
-      if (Math.abs(c.fontSize - font) > 0.1) {
-        issues.push(`${c.name}: font size ${round(c.fontSize)} px, expected ${font}`);
+      if (Math.abs(c.fontSize - 12) > 0.1) {
+        issues.push(`${c.name}: font size ${round(c.fontSize)} px, expected 12`);
       }
       if (c.isField) {
         if (!(c.borderTop >= 8 && c.borderBottom >= 8)) {
@@ -321,7 +318,7 @@ async function measure(page) {
           issues.push(`${c.name}: no inset line shadow`);
         }
         if (c.pseudo) {
-          issues.push(`${c.name}: select/input must not have a ::after`);
+          issues.push(`${c.name}: input must not have a ::after`);
         }
       } else if (c.isControl) {
         if (c.isIcon) {

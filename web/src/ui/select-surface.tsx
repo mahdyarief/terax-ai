@@ -17,6 +17,8 @@ export function SelectSurface(props: {
   return (
     <SelectPrimitive.Root<SelectOption<string>>
       data-slot="select"
+      // No box: it would add a gap beside the button in a row.
+      class="contents"
       open
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -50,7 +52,8 @@ export function SelectSurface(props: {
           <SelectPrimitive.ItemIndicator class="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
             <Icon icon={Tick02Icon} size={14} strokeWidth={2} />
           </SelectPrimitive.ItemIndicator>
-          <SelectPrimitive.ItemLabel>
+          {item.item.rawValue.icon?.()}
+          <SelectPrimitive.ItemLabel class="min-w-0 break-words">
             {item.item.rawValue.label}
           </SelectPrimitive.ItemLabel>
         </SelectPrimitive.Item>
@@ -63,7 +66,7 @@ export function SelectSurface(props: {
             event.preventDefault();
             props.anchor.focus({ preventScroll: true });
           }}
-          class="relative z-50 min-w-36 origin-(--kb-select-content-transform-origin) overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          class="relative z-50 min-w-36 max-w-(--kb-popper-content-available-width) origin-(--kb-select-content-transform-origin) overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
         >
           <SelectPrimitive.Listbox
             id={props.id}

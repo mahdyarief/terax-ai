@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { choose } from "@/ui/tests/choose";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentOrchestrationSection } from "../AgentOrchestrationSection";
@@ -87,7 +88,10 @@ it("pins the selected Space across remote focus changes and fails closed on revo
   update({ ...initial, activeId: "b", spaces: [beta] });
   flush();
   expect(view.queryByRole("switch")).toBeNull();
-  fireEvent.change(view.getByRole("combobox"), { target: { value: "b" } });
+  expect(
+    view.getByRole("button", { name: "Workspace Select a workspace" }),
+  ).toBeTruthy();
+  await choose(view.getByRole("button", { name: /^Workspace/ }), "Beta");
   expect(await view.findByText(/needs permission to manage/)).toBeTruthy();
   expect(view.getByText("Off")).toBeTruthy();
   expect(view.queryByRole("switch")).toBeNull();
@@ -145,7 +149,7 @@ it("shows the MCP manager for a local Space with full access and not for SSH", a
   expect((await view.findByTestId("mcp-manager")).textContent).toBe(
     "/work/local",
   );
-  fireEvent.change(view.getByRole("combobox"), { target: { value: "s" } });
+  await choose(view.getByRole("button", { name: /^Workspace/ }), "Server");
   flush();
   await vi.waitFor(() => expect(view.queryByTestId("mcp-manager")).toBeNull());
 });

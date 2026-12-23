@@ -1,6 +1,7 @@
 import { cn } from "@/core/utils";
 import { Icon } from "@/ui/Icon";
 import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
+import type { JSX } from "@solidjs/web";
 import {
   createMemo,
   createSignal,
@@ -19,6 +20,8 @@ export type SelectOption<T> = {
   label: string;
   disabled?: boolean;
   separatorBefore?: boolean;
+  /** Shown before the label, in the button and in the list. */
+  icon?: () => JSX.Element;
 };
 
 function keyFor(value: string | number) {
@@ -33,11 +36,12 @@ export function Select<T extends string | number>(props: {
   class?: string;
   itemClass?: string;
   describedBy?: string;
+  disabled?: boolean;
 }) {
   const id = createUniqueId();
   let anchor!: HTMLButtonElement;
   const [open, setOpen] = createSignal(false);
-  const selected = () =>
+  const selected = (): SelectOption<T> =>
     props.options.find(({ value }) => value === props.value) ?? {
       value: props.value,
       label: String(props.value),
@@ -59,6 +63,7 @@ export function Select<T extends string | number>(props: {
       <button
         ref={anchor}
         type="button"
+        disabled={props.disabled}
         aria-label={`${props.label} ${selected().label}`}
         aria-describedby={props.describedBy}
         aria-haspopup="listbox"
@@ -82,8 +87,11 @@ export function Select<T extends string | number>(props: {
           }
         }}
       >
-        <span data-slot="select-value" class="min-w-0 truncate">
-          {selected().label}
+        <span class="flex min-w-0 items-center gap-1.5">
+          {selected().icon?.()}
+          <span data-slot="select-value" class="min-w-0 truncate">
+            {selected().label}
+          </span>
         </span>
         <Icon
           icon={UnfoldMoreIcon}
@@ -92,7 +100,7 @@ export function Select<T extends string | number>(props: {
           class="pointer-events-none shrink-0 text-muted-foreground"
         />
       </button>
-      <Show when={open()}>
+      <Show when={open() && !props.disabled}>
         <Loading>
           <SelectSurface
             id={id}

@@ -44,7 +44,7 @@ type Choice<T extends string | number> = readonly [T, string];
 export function PreferenceSelect<T extends string | number>(props: {
   label: string;
   value: T;
-  choices: readonly Choice<T>[] | readonly SelectOption<T>[];
+  choices: readonly Choice<T>[] | readonly Omit<SelectOption<T>, "icon">[];
   onChange: (value: T) => void | Promise<void>;
   class?: string;
   itemClass?: string;

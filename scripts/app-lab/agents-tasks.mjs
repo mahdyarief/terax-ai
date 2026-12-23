@@ -508,6 +508,12 @@ class Run {
     return panel;
   }
 
+  /** Chooses in a dropdown of the panel; its list opens outside the panel. */
+  async choose(page, label, option) {
+    await this.panel(page).getByLabel(label).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  }
+
   async status(page, id) {
     const row = this.panel(page).locator(`article[data-task-id="${id}"]`);
     if (!(await row.count())) return null;
@@ -633,7 +639,7 @@ async function flow(run) {
   const narrowPanel = await run.openPanel(narrow);
 
   // Step 1: the coordinator starts by the button and writes two tasks.
-  await widePanel.getByLabel("Coordinator agent").selectOption("codex");
+  await run.choose(wide, "Coordinator agent", "Codex");
   await widePanel.getByRole("button", { name: "Start", exact: true }).click();
   await run.wait("step 1: two task_create calls", 30_000, async () => {
     const all = run.events().filter((e) => e.event === "created");
@@ -961,7 +967,8 @@ async function freebuffFlow(run) {
   const freebuff = (name) => run.events().filter((e) => e.agent === "freebuff" && e.event === name);
 
   await run.openPanel(narrow);
-  await (await run.openPanel(wide)).getByLabel("Coordinator agent").selectOption("codex");
+  await run.openPanel(wide);
+  await run.choose(wide, "Coordinator agent", "Codex");
   await run.panel(wide).getByRole("button", { name: "Start", exact: true }).click();
 
   // The first task by the wide window, the follow-up by the narrow one.
@@ -1081,7 +1088,8 @@ async function monitorFlow(run) {
   await wide.keyboard.press("Enter");
   await run.wait("the hand-opened stand-in started", 15_000, async () => freebuff("started").length === 1);
 
-  await (await run.openPanel(wide)).getByLabel("Coordinator agent").selectOption("codex");
+  await run.openPanel(wide);
+  await run.choose(wide, "Coordinator agent", "Codex");
   await run.panel(wide).getByRole("button", { name: "Start", exact: true }).click();
   await run.waitEvent("the worker was proposed", (e) => e.event === "proposed" && e.label === "monitor", 40_000);
   const bar = wide.getByRole("region", { name: "Approval", exact: true });
@@ -1173,9 +1181,11 @@ async function namesFlow(run) {
     }
   };
   const panel = await run.openPanel(wide);
-  const agents = await panel.getByLabel("Coordinator agent").locator("option").allInnerTexts();
+  await panel.getByLabel("Coordinator agent").click();
+  await wide.getByRole("option", { name: "Codex", exact: true }).waitFor();
+  const agents = (await wide.getByRole("option").allInnerTexts()).map((text) => text.trim());
   check("the coordinator list has the label", agents.includes("Command Code"), agents.join(", "));
-  await panel.getByLabel("Coordinator agent").selectOption("codex");
+  await wide.getByRole("option", { name: "Codex", exact: true }).click();
   await noId("before the start");
   await run.shot("names-1-start");
   await panel.getByRole("button", { name: "Start", exact: true }).click();

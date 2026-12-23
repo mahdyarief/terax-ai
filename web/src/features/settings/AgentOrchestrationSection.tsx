@@ -2,12 +2,12 @@ import { commands, type Stamp, type WorkspaceEnv } from "@/core/commands";
 import { errorMessage } from "@/core/errorMessage";
 import { hasFullAccess, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
+import { Select } from "@/ui/select";
 import { Switch } from "@/ui/switch";
 import { invoke } from "@tauri-apps/api/core";
 import {
   createEffect,
   createSignal,
-  For,
   Loading,
   lazy,
   onSettled,
@@ -122,23 +122,23 @@ export function AgentOrchestrationSection() {
       />
       <SettingGroup title="Workspace" note={note()}>
         <SettingRow label="Workspace">
-          <select
-            aria-label="Workspace"
-            class="h-7 max-w-full min-w-44 rounded-md max-md:w-44 border border-transparent bg-input/50 px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:text-base"
-            value={selected() ?? ""}
+          <Select
+            label="Workspace"
+            class="w-44 max-w-full"
+            value={target()?.id ?? ""}
+            options={[
+              { value: "", label: "Select a workspace", disabled: true },
+              ...(snapshot()?.spaces ?? []).map((space) => ({
+                value: space.id,
+                label: space.name,
+              })),
+            ]}
             disabled={saving() || !snapshot()?.spaces.length}
-            onChange={(event) => {
-              select(event.currentTarget.value);
+            onChange={(id) => {
+              select(id);
               setError("");
             }}
-          >
-            <option value="" disabled>
-              Select a workspace
-            </option>
-            <For each={snapshot()?.spaces ?? []}>
-              {(space) => <option value={space.id}>{space.name}</option>}
-            </For>
-          </select>
+          />
         </SettingRow>
         <Show
           when={target()}

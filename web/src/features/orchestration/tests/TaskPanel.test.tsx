@@ -38,6 +38,7 @@ vi.mock("@/features/agents", () => ({
   enabledAgentProfiles: () => [
     {
       id: "claude",
+      icon: "claude",
       label: "Claude",
       command: "claude --full",
       enabled: true,
@@ -45,6 +46,7 @@ vi.mock("@/features/agents", () => ({
     },
     {
       id: "codex",
+      icon: "codex",
       label: "Codex",
       command: "codex --safe",
       enabled: true,

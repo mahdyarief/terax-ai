@@ -36,14 +36,14 @@ vi.mock("@/features/agents", () => ({
   agentSettings: () => undefined,
   enabledAgentProfiles: () => [
     {
-      id: "claude",
+      id: "claude", icon: "claude",
       label: "Claude",
       command: "claude --full",
       enabled: true,
       workspaceCommands: {},
     },
     {
-      id: "codex",
+      id: "codex", icon: "codex",
       label: "Codex",
       command: "codex --safe",
       enabled: true,
