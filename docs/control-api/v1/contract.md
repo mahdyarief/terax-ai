@@ -50,14 +50,34 @@ Private terminals, remote Spaces and Spaces without a root get no operations.
 | Group | Operations | Offered to |
 |---|---|---|
 | Workspace | `get_context`, `get_selection`, `notify`, `list_terminals`, `manage_layout`, `show_diff`, `open_file`, `show_preview`, `get_diagnostics` | Any allowed terminal, also with orchestration OFF |
-| Coordinator | `agent_list`, `agent_status`, `agent_spawn`, `agent_assign`, `agent_stop`, `task_create`, `task_send`, `task_artifact`, `task_complete`, `role_list`, `skill_list`, `skill_read` | The terminal a person bound as coordinator |
+| Coordinator | `agent_list`, `agent_status`, `agent_spawn`, `agent_assign`, `agent_stop`, `task_create`, `task_update`, `task_list`, `task_send`, `task_artifact`, `task_complete`, `role_list`, `skill_list`, `skill_read` | The terminal a person bound as coordinator |
 | Worker | `task_report`, `task_inbox`, `skill_list`, `skill_read` | A running worker Terax started |
 
 Coordinator and worker calls may pass `title` on `agent_spawn`,
-`agent_assign` and `task_create`, and `state` on `task_report`. The last two groups need orchestration ON for the Space and MCP enabled in the
-team settings. While a person has taken a worker over, it gets no worker
+`agent_assign` and `task_create`, `task` on `agent_spawn` and `agent_assign`,
+`note` on the new `task_create` form and `task_update`, and `state` on
+`task_report`. The last two groups need orchestration ON for the Space and MCP
+enabled in the team settings. While a person has taken a worker over, it gets no worker
 operations; messages sent to it before that are no longer delivered. No operation runs a shell command, types into a terminal, writes
 a file or approves anything.
+
+## Tasks
+
+Tasks belong to the caller's Space only. `task_create` has two forms: the new
+form `{title, note?, requestId}` (without `name` or `brief`) creates a task, and
+the old form `{name, brief, requestId, title?}` stays a follow-up proposal. A
+mix is `invalid_params`. `task_update` takes `{task, revision, status?, note?,
+title?}` with at least one of `status`, `note` or `title`, and refuses an update
+that changes nothing. The reply of both is `{task, revision, status}`, and the
+same `requestId` returns the same task for `task_create`. `task_list` takes no
+fields and answers `{tasks: [{id, title, status, stored, note, setBy,
+revision, personRevision, runs, reason, createdAt, updatedAt}]}`: open tasks and
+the 10 newest closed ones, with `reason` (`approval`, `question`, `stop` or
+`brief`) only while a shown `needs_you` is derived. `agent_wait` polls
+`agent_list` and `task_list` once per round, returns `{changed, cursor, agents,
+tasks}`, and its cursor includes `[id, personRevision]` for each task, so a
+person's change wakes it and the coordinator's own does not. A host without
+`task_list` answers `unsupported`, which counts as no tasks.
 
 ## Limits
 
@@ -74,6 +94,9 @@ a file or approves anything.
 | `get_selection` | 8192 bytes of text; the person has about 4 seconds to answer |
 | `get_diagnostics` page | 24 KiB; continue with `nextOffset` and `revision` |
 | `task_inbox` | the newest 32 messages, at most about 24000 bytes per answer |
+| `title`, `note` | 80 and 240 characters, one line, no control or direction characters |
+| `task` | unsigned 32-bit task number, at least 1 |
+| Tasks | 60 open and 50 closed per Space; 30 creates and updates a minute per pane |
 | Proposals and stop requests | 16 of each waiting; 10 minutes and 60 seconds |
 | Workers per Space | 3 |
 | Connections and waiting interface requests | 32 of each |
@@ -102,7 +125,8 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `too_large` | The result file of a `task_report` is over 10 MiB. |
 | `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent id is not configured, or the two disagree. |
 | `model_not_allowed`, `model_unsupported`, `unsupported_command` | The team list, the agent or its command does not allow this launch. |
-| `queue_full`, `request_conflict` | 16 requests are waiting; the `requestId` was used for other content. |
+| `queue_full`, `rate_limited`, `request_conflict` | 16 requests or 60 open tasks are waiting (close tasks first); 30 task creates or updates in a minute; the `requestId` was used for other content. |
+| `task_closed`, `worker_running` | The task was closed by a person and agents may not reopen it; or a worker is running on it. |
 | `frontend_not_ready`, `frontend_unavailable`, `frontend_error` | The interface is still loading, gone (also a closed `/app` page), or failed. |
 | `frontend_timeout`, `timeout`, `unknown` | No answer in time. The action may have happened. |
 | `server_busy`, `busy`, `server_unavailable` | Too many requests, or the app is starting. |

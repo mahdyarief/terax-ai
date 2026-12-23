@@ -14,6 +14,9 @@ const FLAGS: &[(&str, &str)] = &[
     ("--message", "message"),
     ("--title", "title"),
     ("--state", "state"),
+    ("--task", "task"),
+    ("--note", "note"),
+    ("--status", "status"),
 ];
 
 pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
@@ -43,6 +46,11 @@ pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
                 .parse::<u32>()
                 .map_err(|_| "invalid_params: revision must be a u32".to_string())?;
             params.insert(key.to_string(), Value::from(revision));
+        } else if key == "task" {
+            let task = value
+                .parse::<u32>()
+                .map_err(|_| "invalid_params: task must be a u32".to_string())?;
+            params.insert(key.to_string(), Value::from(task));
         } else {
             params.insert(key.to_string(), Value::String(value.clone()));
         }
@@ -64,6 +72,8 @@ fn op(group: &str, sub: &str) -> Result<&'static str, String> {
         ("agent", "stop") => Ok("agent_stop"),
         ("agent", "wait") => Ok("agent_wait"),
         ("task", "create") => Ok("task_create"),
+        ("task", "update") => Ok("task_update"),
+        ("task", "list") => Ok("task_list"),
         ("task", "send") => Ok("task_send"),
         ("task", "artifact") => Ok("task_artifact"),
         ("task", "inbox") => Ok("task_inbox"),
@@ -183,6 +193,60 @@ mod tests {
                 json!({"name": "w", "brief": "b", "requestId": "q"}),
             ),
             (
+                &[
+                    "task",
+                    "create",
+                    "--title",
+                    "Fix CSV import",
+                    "--note",
+                    "Check the parser",
+                    "--request-id",
+                    "q",
+                ],
+                "task_create",
+                json!({"title": "Fix CSV import", "note": "Check the parser", "requestId": "q"}),
+            ),
+            (
+                &[
+                    "task",
+                    "update",
+                    "--task",
+                    "3",
+                    "--revision",
+                    "5",
+                    "--status",
+                    "waiting",
+                    "--note",
+                    "Waiting for review",
+                ],
+                "task_update",
+                json!({"task": 3, "revision": 5, "status": "waiting", "note": "Waiting for review"}),
+            ),
+            (&["task", "list"], "task_list", json!({})),
+            (
+                &[
+                    "agent",
+                    "spawn",
+                    "--tab",
+                    "w",
+                    "--provider",
+                    "claude",
+                    "--brief",
+                    "b",
+                    "--task",
+                    "3",
+                    "--request-id",
+                    "q",
+                ],
+                "agent_spawn",
+                json!({"name": "w", "provider": "claude", "brief": "b", "task": 3, "requestId": "q"}),
+            ),
+            (
+                &["task", "report", "--message", "ok", "--state", "done"],
+                "task_report",
+                json!({"message": "ok", "state": "done"}),
+            ),
+            (
                 &["task", "report", "--message", "ok"],
                 "task_report",
                 json!({"message": "ok"}),
@@ -289,7 +353,17 @@ mod tests {
             &["task", "complete", "--tab", "w", "--revision", "4294967296"],
             &["skill", "read", "--id", "   "],
             &["task", "report", "--message", "bad\rline"],
-            &["task", "report", "--message", "x", "--state", "done"],
+            &["task", "report", "--message", "x", "--state", "finished"],
+            &["task", "create", "--title", "t", "--request-id", "q", "--tab", "w"],
+            &["task", "create", "--title", "t", "--note", "n", "--brief", "b", "--request-id", "q"],
+            &["task", "create", "--note", "n", "--request-id", "q"],
+            &["task", "update", "--task", "3", "--revision", "5"],
+            &["task", "update", "--task", "3", "--status", "waiting"],
+            &["task", "update", "--task", "0", "--revision", "5", "--status", "waiting"],
+            &["task", "update", "--task", "x", "--revision", "5", "--status", "waiting"],
+            &["task", "update", "--task", "3", "--revision", "5", "--status", "Done"],
+            &["task", "update", "--task", "3", "--revision", "5", "--note", "a\nb"],
+            &["task", "list", "--tab", "w"],
             &["agent", "spawn", "--tab", "w", "--title", "", "--provider", "claude", "--brief", "b", "--request-id", "q"],
             &["agent", "spawn", "--tab", "w", "--provider", "claude", "--brief", "b", "--request-id", "q", "--title", "a\nb"],
             &["agent", "wait", "--seconds", "0"],

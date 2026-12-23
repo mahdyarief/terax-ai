@@ -364,6 +364,7 @@ fn agent_wait_call<B: Backend>(
         return Err((-32602, "unsupported: agent_wait".to_string()));
     }
     let params = wait_params(args).map_err(|message| (-32602, message))?;
+    let mut tasks_offered = offered(&ops, "task_list");
     let Server {
         backend,
         incoming,
@@ -373,7 +374,22 @@ fn agent_wait_call<B: Backend>(
     } = server;
     let outcome = crate::wait_loop(
         &params,
-        || backend.call("agent_list", json!({})).map_err(crate::wait_error),
+        || {
+            let agents = backend.call("agent_list", json!({})).map_err(crate::wait_error)?;
+            let tasks = if tasks_offered {
+                match backend.call("task_list", json!({})) {
+                    Ok(response) => crate::task_items(&response),
+                    Err(error) if error.code == "unsupported" => {
+                        tasks_offered = false;
+                        json!([])
+                    }
+                    Err(error) => return Err(crate::wait_error(error)),
+                }
+            } else {
+                json!([])
+            };
+            Ok(crate::WaitState { agents, tasks })
+        },
         |millis| {
             let stop = wait_for(incoming, deferred, millis, id);
             if stop == Some(crate::WaitStop::Closed) {
@@ -1083,6 +1099,156 @@ mod tests {
         drop(input);
         handle.join().unwrap().expect("serve exits cleanly");
         assert!(output.try_recv().is_err(), "no response was sent for the cancelled wait");
+    }
+
+    struct TaskBackend {
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tasks: Value,
+        unsupported_tasks: bool,
+    }
+
+    impl Backend for TaskBackend {
+        fn operations(&mut self) -> Result<Vec<String>, Error> {
+            Ok(["agent_list", "agent_spawn", "task_list"]
+                .iter()
+                .map(|op| op.to_string())
+                .collect())
+        }
+
+        fn call(&mut self, op: &str, _args: Value) -> Result<Value, Error> {
+            self.calls.lock().unwrap().push(op.to_string());
+            match op {
+                "agent_list" => Ok(json!([])),
+                "task_list" if self.unsupported_tasks => Err(Error {
+                    code: "unsupported".to_string(),
+                    message: "task_list is not available".to_string(),
+                }),
+                "task_list" => Ok(json!({"tasks": self.tasks})),
+                _ => panic!("unexpected call: {op}"),
+            }
+        }
+    }
+
+    #[test]
+    fn agent_wait_reads_tasks_once_per_round_and_unsupported_counts_as_none() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend = TaskBackend {
+            calls: calls.clone(),
+            tasks: json!([]),
+            unsupported_tasks: true,
+        };
+        let (input, output, handle) = live(backend);
+        send(&input, &init());
+        assert_eq!(response(&output, Duration::from_secs(5))["id"], 1);
+        send(
+            &input,
+            &request(
+                2,
+                "tools/call",
+                json!({"name": "agent_wait", "arguments": {"since": "[]", "seconds": 1}}),
+            ),
+        );
+        let reply = response(&output, Duration::from_secs(5));
+        assert_eq!(reply["result"]["isError"], false);
+        let result: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["tasks"], json!([]));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["agent_list", "task_list", "agent_list"],
+            "task_list is not retried after unsupported"
+        );
+        drop(input);
+        handle.join().unwrap().expect("serve exits cleanly");
+    }
+
+    #[test]
+    fn agent_wait_reports_tasks_and_wakes_on_a_persons_change() {
+        let first = json!([{"id": 3, "status": "in_progress", "revision": 2, "personRevision": 0}]);
+        let initial = TaskBackend {
+            calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            tasks: first.clone(),
+            unsupported_tasks: false,
+        };
+        let (input, output, handle) = live(initial);
+        send(&input, &init());
+        assert_eq!(response(&output, Duration::from_secs(5))["id"], 1);
+        send(
+            &input,
+            &request(
+                2,
+                "tools/call",
+                json!({"name": "agent_wait", "arguments": {"seconds": 1}}),
+            ),
+        );
+        let reply = response(&output, Duration::from_secs(5));
+        let result: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["tasks"], first);
+        let cursor = result["cursor"].as_str().unwrap().to_string();
+        drop(input);
+        handle.join().unwrap().expect("serve exits cleanly");
+
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let changed = TaskBackend {
+            calls: calls.clone(),
+            tasks: json!([{"id": 3, "status": "canceled", "revision": 4, "personRevision": 1}]),
+            unsupported_tasks: false,
+        };
+        let (input, output, handle) = live(changed);
+        send(&input, &init());
+        assert_eq!(response(&output, Duration::from_secs(5))["id"], 1);
+        send(
+            &input,
+            &request(
+                2,
+                "tools/call",
+                json!({"name": "agent_wait", "arguments": {"since": cursor, "seconds": 1}}),
+            ),
+        );
+        let reply = response(&output, Duration::from_secs(5));
+        let result: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["tasks"][0]["personRevision"], 1);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["agent_list", "task_list"],
+            "one agent_list and one task_list per round"
+        );
+        drop(input);
+        handle.join().unwrap().expect("serve exits cleanly");
+    }
+
+    #[test]
+    fn task_tools_are_listed_only_when_the_host_offers_them() {
+        let input = format!("{}{}", init(), request(2, "tools/list", json!({})));
+        let ops = ["agent_list", "agent_spawn", "task_create", "task_update", "task_list"];
+        let (responses, _) = exchange(Fake::new(&ops), &input);
+        let tools = responses[1]["result"]["tools"].as_array().expect("tools");
+        let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            vec!["agent_list", "agent_spawn", "task_create", "task_update", "task_list", "agent_wait"]
+        );
+        let find = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(find("task_list")["annotations"], json!({"readOnlyHint": true}));
+        assert_eq!(
+            find("task_update")["annotations"],
+            json!({"destructiveHint": false, "openWorldHint": false})
+        );
+        let status = &find("task_update")["inputSchema"]["properties"]["status"];
+        assert_eq!(status["enum"].as_array().unwrap().len(), 6);
+        assert!(status["description"].as_str().unwrap().contains("needs_you"));
+
+        let (responses, _) = exchange(Fake::new(&["agent_list", "agent_spawn"]), &input);
+        let tools = responses[1]["result"]["tools"].as_array().expect("tools");
+        assert!(tools.iter().all(|tool| !matches!(
+            tool["name"].as_str(),
+            Some("task_update" | "task_list")
+        )));
     }
 
     #[test]

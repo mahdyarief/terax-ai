@@ -820,11 +820,44 @@ enum WaitOutcome {
     Stopped(WaitStop),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct WaitState {
+    pub(crate) agents: Value,
+    pub(crate) tasks: Value,
+}
+
+/// Reads the task array from a task_list answer when the host offers it.
+pub(crate) fn task_items(response: &Value) -> Value {
+    if let Some(tasks) = response.get("tasks") {
+        tasks.clone()
+    } else if response.is_array() {
+        response.clone()
+    } else {
+        json!([])
+    }
+}
+
 fn wait_command(params: Value) -> Result<(), CliError> {
     let client = terax_sdk::Client::connect().map_err(wait_error)?;
+    let mut tasks_offered = client.operations().iter().any(|op| op == "task_list");
     let outcome = wait_loop(
         &params,
-        || client.call("agent_list", json!({})).map_err(wait_error),
+        || {
+            let agents = client.call("agent_list", json!({})).map_err(wait_error)?;
+            let tasks = if tasks_offered {
+                match client.call("task_list", json!({})) {
+                    Ok(response) => task_items(&response),
+                    Err(error) if error.code == "unsupported" => {
+                        tasks_offered = false;
+                        json!([])
+                    }
+                    Err(error) => return Err(wait_error(error)),
+                }
+            } else {
+                json!([])
+            };
+            Ok(WaitState { agents, tasks })
+        },
         |millis| {
             std::thread::sleep(Duration::from_millis(millis));
             None
@@ -850,7 +883,7 @@ fn wait_command(params: Value) -> Result<(), CliError> {
 
 fn wait_loop(
     params: &Value,
-    mut fetch: impl FnMut() -> Result<Value, CliError>,
+    mut fetch: impl FnMut() -> Result<WaitState, CliError>,
     mut sleep_ms: impl FnMut(u64) -> Option<WaitStop>,
 ) -> Result<WaitOutcome, CliError> {
     let seconds = params.get("seconds").and_then(Value::as_u64).unwrap_or(100);
@@ -872,24 +905,34 @@ fn wait_loop(
             ))
         }
     };
+    let mut old_form = baseline.as_deref().is_some_and(is_old_cursor);
     let total = seconds * 1000;
     let mut elapsed = 0;
     loop {
-        let agents = fetch()?;
-        let cursor = cursor_of(&agents);
-        if let Some(base) = &baseline {
+        let state = fetch()?;
+        let cursor = cursor_of(&state.agents, &state.tasks);
+        if old_form {
+            let base = baseline.clone().unwrap_or_default();
+            if agents_cursor_of(&state.agents) != base {
+                return Ok(WaitOutcome::Done(json!({
+                    "changed":true,"cursor":cursor,"agents":state.agents,"tasks":state.tasks
+                })));
+            }
+            old_form = false;
+            baseline = Some(cursor.clone());
+        } else if let Some(base) = &baseline {
             if *base != cursor {
-                return Ok(WaitOutcome::Done(
-                    json!({"changed":true,"cursor":cursor,"agents":agents}),
-                ));
+                return Ok(WaitOutcome::Done(json!({
+                    "changed":true,"cursor":cursor,"agents":state.agents,"tasks":state.tasks
+                })));
             }
         } else {
             baseline = Some(cursor.clone());
         }
         if elapsed >= total {
-            return Ok(WaitOutcome::Done(
-                json!({"changed":false,"cursor":cursor,"agents":agents}),
-            ));
+            return Ok(WaitOutcome::Done(json!({
+                "changed":false,"cursor":cursor,"agents":state.agents,"tasks":state.tasks
+            })));
         }
         let step = (total - elapsed).min(2000);
         if let Some(stop) = sleep_ms(step) {
@@ -899,8 +942,20 @@ fn wait_loop(
     }
 }
 
-fn cursor_of(agents: &Value) -> String {
-    let mut items: Vec<Value> = agents
+/// A cursor written before tasks joined the wait: only six-field run tuples.
+fn is_old_cursor(base: &str) -> bool {
+    serde_json::from_str::<Value>(base).ok().is_some_and(|value| {
+        value.as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item.as_array()
+                    .is_some_and(|tuple| tuple.len() == 6)
+            })
+        })
+    })
+}
+
+fn agent_items(agents: &Value) -> Vec<Value> {
+    agents
         .as_array()
         .into_iter()
         .flatten()
@@ -914,7 +969,24 @@ fn cursor_of(agents: &Value) -> String {
                 run["status"]
             ])
         })
-        .collect();
+        .collect()
+}
+
+fn agents_cursor_of(agents: &Value) -> String {
+    let mut items = agent_items(agents);
+    items.sort_by_key(|item| item[0].to_string());
+    Value::Array(items).to_string()
+}
+
+fn cursor_of(agents: &Value, tasks: &Value) -> String {
+    let mut items = agent_items(agents);
+    items.extend(
+        tasks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|task| json!([task["id"], task["personRevision"]])),
+    );
     items.sort_by_key(|item| item[0].to_string());
     Value::Array(items).to_string()
 }
@@ -970,7 +1042,7 @@ fn print_result(method: &str, result: Value, as_json: bool) {
 fn print_help() {
     println!(
         "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--role ID] [--provider AGENT_ID] [--model MODEL] [--brief TEXT] [--request-id ID]\n  terax task create|report|complete [--tab NAME] [--message TEXT] [--artifact FILE] [--revision N]\n  terax skill list|read [--id ID]\n  terax role list\n  terax context [--json]\n  terax terminals | selection | notify TEXT\n  terax layout split TAB | focus TAB | resize PERCENT | restore\n  terax task inbox | send --id RUN --message TEXT --request-id ID | artifact --id RUN --message TEXT --request-id ID --artifact FILE\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax diff <file> [--staged] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
+Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--role ID] [--provider AGENT_ID] [--model MODEL] [--task N] [--brief TEXT] [--request-id ID]\n  terax task create (--title T [--note N] | --tab NAME [--brief TEXT]) --request-id ID\n  terax task update --task N --revision N [--status STATUS] [--note TEXT] [--title T]\n  terax task list | task report|complete [--tab NAME] [--message TEXT] [--artifact FILE] [--revision N]\n  terax skill list|read [--id ID]\n  terax role list\n  terax context [--json]\n  terax terminals | selection | notify TEXT\n  terax layout split TAB | focus TAB | resize PERCENT | restore\n  terax task inbox | send --id RUN --message TEXT --request-id ID | artifact --id RUN --message TEXT --request-id ID --artifact FILE\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax diff <file> [--staged] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
 The app must be running. Commands launched in a Terax pane target that pane's space."
     );
 }
@@ -988,7 +1060,15 @@ mod wait_tests {
         json!([{"runId":"r","name":"w","revision":1,"report":report,"complete":false,"status":"running"}])
     }
 
-    fn steps(values: Vec<Value>) -> impl FnMut() -> Result<Value, CliError> {
+    fn task(status: &str, revision: u64, person_revision: u64) -> Value {
+        json!([{"id":3,"title":"Fix","status":status,"revision":revision,"personRevision":person_revision}])
+    }
+
+    fn state(agents: Value, tasks: Value) -> WaitState {
+        WaitState { agents, tasks }
+    }
+
+    fn steps(values: Vec<WaitState>) -> impl FnMut() -> Result<WaitState, CliError> {
         let index = RefCell::new(0usize);
         move || {
             let i = *index.borrow();
@@ -1006,11 +1086,14 @@ mod wait_tests {
 
     #[test]
     fn wait_returns_on_a_report_on_an_exit_and_at_the_end_of_time() {
-        let since = cursor_of(&run("working"));
+        let since = cursor_of(&run("working"), &json!([]));
         let result = done(
             wait_loop(
                 &json!({"since": since, "seconds": 1}),
-                steps(vec![run("working"), run("finished")]),
+                steps(vec![
+                    state(run("working"), json!([])),
+                    state(run("finished"), json!([])),
+                ]),
                 |_| None,
             )
             .unwrap(),
@@ -1018,12 +1101,16 @@ mod wait_tests {
         assert_eq!(result["changed"], true);
         assert_eq!(result["agents"][0]["report"], "finished");
         assert_ne!(result["cursor"], json!(since));
+        assert_eq!(result["tasks"], json!([]));
 
-        let since = cursor_of(&run("working"));
+        let since = cursor_of(&run("working"), &json!([]));
         let result = done(
             wait_loop(
                 &json!({"since": since, "seconds": 1}),
-                steps(vec![run("working"), json!([])]),
+                steps(vec![
+                    state(run("working"), json!([])),
+                    state(json!([]), json!([])),
+                ]),
                 |_| None,
             )
             .unwrap(),
@@ -1034,13 +1121,13 @@ mod wait_tests {
 
         let calls = Cell::new(0);
         let sleeps = Cell::new(0);
-        let since = cursor_of(&run("working"));
+        let since = cursor_of(&run("working"), &json!([]));
         let result = done(
             wait_loop(
                 &json!({"since": since, "seconds": 1}),
                 || {
                     calls.set(calls.get() + 1);
-                    Ok(run("working"))
+                    Ok(state(run("working"), json!([])))
                 },
                 |millis| {
                     assert_eq!(millis, 1000);
@@ -1061,7 +1148,7 @@ mod wait_tests {
                 &json!({"seconds": 1}),
                 || {
                     let value = if std::mem::replace(&mut first, false) { run("a") } else { run("b") };
-                    Ok(value)
+                    Ok(state(value, json!([])))
                 },
                 |_| None,
             )
@@ -1069,6 +1156,71 @@ mod wait_tests {
         );
         assert_eq!(result["changed"], true);
         assert_eq!(result["agents"][0]["report"], "b");
+    }
+
+    #[test]
+    fn wait_wakes_on_a_persons_task_change_and_not_the_coordinators() {
+        let since = cursor_of(&json!([]), &task("in_progress", 2, 0));
+        // A coordinator update raises revision and changes status, not personRevision.
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                steps(vec![
+                    state(json!([]), task("done", 3, 0)),
+                    state(json!([]), task("done", 4, 0)),
+                ]),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["tasks"][0]["status"], "done");
+        assert_eq!(result["cursor"], json!(since));
+
+        // A person's change raises personRevision, so it wakes and returns tasks.
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                steps(vec![
+                    state(json!([]), task("done", 3, 0)),
+                    state(json!([]), task("canceled", 5, 1)),
+                ]),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["tasks"][0]["status"], "canceled");
+        assert_eq!(result["tasks"][0]["personRevision"], 1);
+        assert_ne!(result["cursor"], json!(since));
+    }
+
+    #[test]
+    fn wait_accepts_a_cursor_without_tasks() {
+        let old = agents_cursor_of(&run("working"));
+        let result = done(
+            wait_loop(
+                &json!({"since": old, "seconds": 1}),
+                || Ok(state(run("working"), task("in_progress", 2, 0))),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false, "an old cursor does not wake for existing tasks");
+        assert_eq!(result["tasks"][0]["id"], 3);
+        assert_ne!(result["cursor"], json!(old));
+
+        // The cursor it returned carries the task's person revision.
+        let since = result["cursor"].as_str().unwrap().to_string();
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                || Ok(state(run("working"), task("in_progress", 2, 0))),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false);
     }
 
     #[test]
@@ -1081,20 +1233,25 @@ mod wait_tests {
         .unwrap_err();
         assert_eq!(error.code, "stale_context");
         for seconds in [0, 601] {
-            assert!(wait_loop(&json!({"seconds": seconds}), || Ok(json!([])), |_| None).is_err());
+            assert!(wait_loop(
+                &json!({"seconds": seconds}),
+                || Ok(state(json!([]), json!([]))),
+                |_| None
+            )
+            .is_err());
         }
     }
 
     #[test]
     fn wait_stops_at_once_when_the_caller_cancels_or_closes() {
         let calls = Cell::new(0);
-        let since = cursor_of(&run("working"));
+        let since = cursor_of(&run("working"), &json!([]));
         for stop in [WaitStop::Cancelled, WaitStop::Closed] {
             let outcome = wait_loop(
                 &json!({"since": since, "seconds": 50}),
                 || {
                     calls.set(calls.get() + 1);
-                    Ok(run("working"))
+                    Ok(state(run("working"), json!([])))
                 },
                 |_| Some(stop),
             )

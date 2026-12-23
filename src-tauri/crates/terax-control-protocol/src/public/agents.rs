@@ -8,6 +8,8 @@ pub const AGENT_OPS: &[&str] = &[
     "agent_assign",
     "agent_stop",
     "task_create",
+    "task_update",
+    "task_list",
     "task_send",
     "task_artifact",
     "task_inbox",
@@ -30,7 +32,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         .as_object()
         .ok_or_else(|| invalid("args must be an object"))?;
     let fields: &[(&str, usize, bool)] = match op {
-        "agent_list" | "skill_list" | "role_list" => &[],
+        "agent_list" | "task_list" | "skill_list" | "role_list" => &[],
         "agent_status" => &[("name", 64, false)],
         "agent_spawn" => &[
             ("name", 64, false),
@@ -39,13 +41,29 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("provider", 64, false),
             ("model", 64, false),
             ("brief", 8192, true),
+            ("task", 0, false),
             ("requestId", 128, false),
         ],
-        "agent_assign" | "task_create" => &[
+        "agent_assign" => &[
             ("name", 64, false),
             ("title", 0, false),
             ("brief", 8192, true),
+            ("task", 0, false),
             ("requestId", 128, false),
+        ],
+        "task_create" => &[
+            ("name", 64, false),
+            ("title", 0, false),
+            ("brief", 8192, true),
+            ("note", 0, false),
+            ("requestId", 128, false),
+        ],
+        "task_update" => &[
+            ("task", 0, false),
+            ("revision", 0, false),
+            ("status", 0, false),
+            ("note", 0, false),
+            ("title", 0, false),
         ],
         "agent_stop" => &[("name", 64, false), ("requestId", 128, false)],
         "task_inbox" => &[],
@@ -75,33 +93,60 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
     {
         return Err(invalid(format!("unexpected field: {extra}")));
     }
+    let old_task_form =
+        op == "task_create" && (obj.contains_key("name") || obj.contains_key("brief"));
+    if old_task_form && obj.contains_key("note") {
+        return Err(invalid("note is not allowed with name or brief"));
+    }
     let mut out = Map::new();
     for &(key, max, multiline) in fields {
+        let optional = match (op, key) {
+            ("agent_spawn", "title" | "role" | "provider" | "model" | "task")
+            | ("agent_assign", "title" | "task")
+            | ("task_create", "note")
+            | ("task_update", "status" | "note" | "title")
+            | ("task_report", "artifact" | "state") => true,
+            ("task_create", "name" | "brief") => !old_task_form,
+            ("task_create", "title") => old_task_form,
+            _ => false,
+        };
         let Some(value) = obj.get(key) else {
-            if matches!(
-                (op, key),
-                ("agent_spawn", "role" | "provider" | "model")
-                    | ("task_report", "artifact" | "state")
-                    | ("agent_spawn" | "agent_assign" | "task_create", "title")
-            ) {
+            if optional {
                 continue;
             }
             return Err(invalid(format!("{key} is required")));
         };
         if key == "title" {
             out.insert(key.to_string(), Value::String(title(value)?));
+        } else if key == "note" {
+            out.insert(key.to_string(), Value::String(note(value)?));
         } else if key == "state" {
             let state = value
                 .as_str()
-                .filter(|s| matches!(*s, "progress" | "question" | "failed"))
-                .ok_or_else(|| invalid("state must be progress, question or failed"))?;
+                .filter(|s| matches!(*s, "progress" | "question" | "done" | "failed"))
+                .ok_or_else(|| invalid("state must be progress, question, done or failed"))?;
             out.insert(key.to_string(), Value::String(state.to_string()));
+        } else if key == "status" {
+            let status = value
+                .as_str()
+                .filter(|s| TASK_STATUSES.contains(s))
+                .ok_or_else(|| {
+                    invalid("status must be planned, in_progress, waiting, needs_you, done or canceled")
+                })?;
+            out.insert(key.to_string(), Value::String(status.to_string()));
         } else if key == "revision" {
             let revision = value
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| invalid("revision must be a u32"))?;
             out.insert(key.to_string(), Value::from(revision));
+        } else if key == "task" {
+            let task = value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("task must be a positive u32"))?;
+            out.insert(key.to_string(), Value::from(task));
         } else {
             out.insert(
                 key.to_string(),
@@ -109,11 +154,27 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             );
         }
     }
+    if op == "task_update"
+        && !["status", "note", "title"]
+            .iter()
+            .any(|key| obj.contains_key(*key))
+    {
+        return Err(invalid("at least one of status, note or title is required"));
+    }
     if op == "agent_spawn" {
         check_spawn(&out)?;
     }
     Ok(Value::Object(out))
 }
+
+const TASK_STATUSES: [&str; 6] = [
+    "planned",
+    "in_progress",
+    "waiting",
+    "needs_you",
+    "done",
+    "canceled",
+];
 
 fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
     let field = |key: &str| args.get(key).and_then(Value::as_str);
@@ -135,6 +196,14 @@ fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+fn forbidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c as u32,
+            0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069
+        )
+}
+
 fn title(value: &Value) -> Result<String, String> {
     let s = value
         .as_str()
@@ -145,8 +214,21 @@ fn title(value: &Value) -> Result<String, String> {
     if s.chars().count() > 80 {
         return Err(invalid("title exceeds 80 characters"));
     }
-    if s.chars().any(char::is_control) {
-        return Err(invalid("title contains control characters"));
+    if s.chars().any(forbidden) {
+        return Err(invalid("title contains forbidden characters"));
+    }
+    Ok(s.to_string())
+}
+
+fn note(value: &Value) -> Result<String, String> {
+    let s = value
+        .as_str()
+        .ok_or_else(|| invalid("note must be a string"))?;
+    if s.chars().count() > 240 {
+        return Err(invalid("note exceeds 240 characters"));
+    }
+    if s.chars().any(forbidden) {
+        return Err(invalid("note contains forbidden characters"));
     }
     Ok(s.to_string())
 }
@@ -184,7 +266,7 @@ mod tests {
                 AGENT_OPS[0],
                 AGENT_OPS[AGENT_OPS.len() - 1]
             ),
-            (14, "agent_list", "role_list")
+            (16, "agent_list", "role_list")
         );
         assert!(validate("run_command", json!({}))
             .unwrap_err()
@@ -215,18 +297,85 @@ mod tests {
             if op == "agent_spawn" { args["provider"] = json!("claude"); }
             assert!(validate(op, args).is_ok(), "title is optional");
         }
-        for state in ["progress", "question", "failed"] {
+        for state in ["progress", "question", "done", "failed"] {
             let args = json!({"message":"m","state":state});
             assert_eq!(validate("task_report", args.clone()).unwrap(), args);
         }
-        for bad in [json!(""), json!("done"), json!("Question"), json!(1)] {
+        for bad in [json!(""), json!("Done"), json!("in_progress"), json!(1)] {
             assert_invalid("task_report", json!({"message":"m","state":bad}));
+        }
+        for direction in ["a\u{200E}b", "a\u{202E}b", "a\u{2066}b"] {
+            assert_invalid("task_create", json!({"title": direction, "requestId": "q"}));
+            assert_invalid("task_create", json!({"title": "t", "note": direction, "requestId": "q"}));
+        }
+        for note in [json!("a\nb"), json!("a".repeat(241)), json!(1)] {
+            assert_invalid("task_create", json!({"title": "t", "note": note, "requestId": "q"}));
+        }
+        let note = json!({"title": "t", "note": "n".repeat(240), "requestId": "q"});
+        assert_eq!(validate("task_create", note.clone()).unwrap(), note);
+        let empty_note = json!({"title": "t", "note": "", "requestId": "q"});
+        assert_eq!(validate("task_create", empty_note.clone()).unwrap(), empty_note);
+    }
+
+    #[test]
+    fn task_create_accepts_each_form_and_refuses_a_mix() {
+        let new_form = json!({"title": "Fix CSV import", "note": "Check the parser", "requestId": "q"});
+        assert_eq!(validate("task_create", new_form.clone()).unwrap(), new_form);
+        let old_form = json!({"name": "a", "title": "Fix", "brief": "b", "requestId": "q"});
+        assert_eq!(validate("task_create", old_form.clone()).unwrap(), old_form);
+        let old_without_title = json!({"name": "a", "brief": "b", "requestId": "q"});
+        assert_eq!(validate("task_create", old_without_title.clone()).unwrap(), old_without_title);
+        for mixed in [
+            json!({"name": "a", "brief": "b", "note": "n", "requestId": "q"}),
+            json!({"name": "a", "title": "t", "requestId": "q"}),
+            json!({"brief": "b", "title": "t", "requestId": "q"}),
+            json!({"title": "t", "note": "n"}),
+            json!({"requestId": "q"}),
+        ] {
+            assert_invalid("task_create", mixed);
+        }
+    }
+
+    #[test]
+    fn task_update_needs_a_change_and_a_known_status() {
+        let full = json!({"task": 3, "revision": 5, "status": "waiting", "note": "Waiting", "title": "Fix"});
+        assert_eq!(validate("task_update", full.clone()).unwrap(), full);
+        for status in ["planned", "in_progress", "waiting", "needs_you", "done", "canceled"] {
+            let args = json!({"task": 1, "revision": 0, "status": status});
+            assert_eq!(validate("task_update", args.clone()).unwrap(), args);
+        }
+        for bad in [
+            json!({"task": 3, "revision": 5}),
+            json!({"task": 3, "revision": 5, "status": "Done"}),
+            json!({"task": 0, "revision": 5, "status": "done"}),
+            json!({"task": 3, "status": "done"}),
+            json!({"task": 3, "revision": 5, "note": "a".repeat(241)}),
+            json!({"task": 3, "revision": 5, "title": ""}),
+            json!({"task": 3, "revision": 5, "status": "done", "extra": 1}),
+        ] {
+            assert_invalid("task_update", bad);
+        }
+    }
+
+    #[test]
+    fn task_links_are_optional_and_positive() {
+        for op in ["agent_spawn", "agent_assign"] {
+            let mut args = json!({"name": "a", "brief": "b", "requestId": "q"});
+            if op == "agent_spawn" { args["provider"] = json!("claude"); }
+            let with = json!({"task": 3});
+            args.as_object_mut().unwrap().extend(with.as_object().unwrap().clone());
+            assert_eq!(validate(op, args.clone()).unwrap(), args);
+            for task in [json!(0), json!(-1), json!("3"), json!(1.5), json!(4294967296u64)] {
+                let mut bad = args.clone();
+                bad["task"] = task;
+                assert_invalid(op, bad);
+            }
         }
     }
 
     #[test]
     fn empty_ops_accept_only_an_empty_object() {
-        for op in ["agent_list", "skill_list", "role_list"] {
+        for op in ["agent_list", "task_list", "skill_list", "role_list"] {
             assert_eq!(validate(op, json!({})).unwrap(), json!({}));
             let extras = [
                 json!({"origin": 1}),
@@ -256,8 +405,16 @@ mod tests {
                 "task_create",
                 json!({"name": "a", "brief": "b", "requestId": "q"}),
             ),
+            (
+                "task_create",
+                json!({"title": "Fix", "note": "Note", "requestId": "q"}),
+            ),
+            ("task_update", json!({"task": 3, "revision": 5, "status": "waiting"})),
+            ("task_list", json!({})),
+            ("agent_spawn", json!({"name": "a", "provider": "claude", "brief": "b", "task": 3, "requestId": "q"})),
             ("task_report", json!({"message": "ok\n\t"})),
             ("task_report", json!({"message": "ok", "artifact": "out/a.md"})),
+            ("task_report", json!({"message": "ok", "state": "done"})),
             ("task_complete", json!({"name": "a", "revision": 3})),
             ("skill_read", json!({"id": "s"})),
         ];

@@ -37,8 +37,8 @@ fn title() -> Value {
 fn report_state() -> Value {
     json!({
         "type": "string",
-        "enum": ["progress", "question", "failed"],
-        "description": "progress (default), question or failed.",
+        "enum": ["progress", "question", "done", "failed"],
+        "description": "progress (default), question when you need an answer, done when you finished, or failed when you cannot go on.",
     })
 }
 
@@ -46,13 +46,37 @@ fn revision() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": 4294967295u32 })
 }
 
+fn task_number() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4294967295u32,
+        "description": "Task number from task_create or task_list.",
+    })
+}
+
+fn task_status() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["planned", "in_progress", "waiting", "needs_you", "done", "canceled"],
+        "description": "planned (not started), in_progress (you are doing it), waiting (the coordinator must act), needs_you (the person must answer; add a note), done (you checked the result), canceled (dropped).",
+    })
+}
+
+fn note() -> Value {
+    json!({
+        "type": "string",
+        "maxLength": 240,
+        "description": "One line of text, up to 240 characters, without control or direction characters.",
+    })
+}
+
 fn annotations(op: &str) -> Option<Value> {
     match op {
-        "agent_list" | "agent_status" | "agent_wait" | "skill_list" | "skill_read" | "role_list" => {
-            Some(json!({ "readOnlyHint": true }))
-        }
-        "agent_spawn" | "agent_assign" | "task_create" | "task_send" | "task_artifact"
-        | "task_inbox" | "task_report" | "task_complete" => {
+        "agent_list" | "agent_status" | "agent_wait" | "task_list" | "skill_list" | "skill_read"
+        | "role_list" => Some(json!({ "readOnlyHint": true })),
+        "agent_spawn" | "agent_assign" | "task_create" | "task_update" | "task_send"
+        | "task_artifact" | "task_inbox" | "task_report" | "task_complete" => {
             Some(json!({ "destructiveHint": false, "openWorldHint": false }))
         }
         "agent_stop" => Some(json!({ "destructiveHint": true })),
@@ -63,7 +87,7 @@ fn annotations(op: &str) -> Option<Value> {
 pub(super) fn wait_tool() -> Value {
     json!({
         "name": "agent_wait",
-        "description": "Wait until a worker's status, report or completion changes, or up to 50 seconds. Polls agent_list. Returns {changed, cursor, agents}; pass a cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
+        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. Returns {changed, cursor, agents, tasks}; pass a cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -101,7 +125,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["name"]),
         ),
         "agent_spawn" => (
-            "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Call once per worker to propose several; a person approves them before anything starts.",
+            "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts.",
             json!({
                 "name": text(64),
                 "title": title(),
@@ -109,16 +133,18 @@ pub(super) fn tool(op: &str) -> Option<Value> {
                 "provider": provider(),
                 "model": model(),
                 "brief": text(8192),
+                "task": task_number(),
                 "requestId": text(128),
             }),
             json!(["name", "brief", "requestId"]),
         ),
         "agent_assign" => (
-            "Assign a new brief to an existing named worker.",
+            "Assign a new brief to an existing named worker. Pass task to add the run to that task.",
             json!({
                 "name": text(64),
                 "title": title(),
                 "brief": text(8192),
+                "task": task_number(),
                 "requestId": text(128),
             }),
             json!(["name", "brief", "requestId"]),
@@ -129,14 +155,31 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["name", "requestId"]),
         ),
         "task_create" => (
-            "Create a task for a named worker.",
+            "Create a task for your plan with title, optional note and requestId. With name and brief instead, it proposes a follow-up run for that worker; title is optional there and note is not accepted.",
             json!({
                 "name": text(64),
                 "title": title(),
                 "brief": text(8192),
+                "note": note(),
                 "requestId": text(128),
             }),
-            json!(["name", "brief", "requestId"]),
+            json!(["requestId"]),
+        ),
+        "task_update" => (
+            "Update one task by number at its current revision with at least one of status, note or title. Use status to say where the work is and when it needs the person.",
+            json!({
+                "task": task_number(),
+                "revision": revision(),
+                "status": task_status(),
+                "note": note(),
+                "title": title(),
+            }),
+            json!(["task", "revision"]),
+        ),
+        "task_list" => (
+            "List the open tasks and the 10 newest closed tasks in this Space with their status and revision.",
+            json!({}),
+            json!([]),
         ),
         "task_inbox" => (
             "Read messages addressed to your own run.",
@@ -154,7 +197,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["id", "requestId", "message", "artifact"]),
         ),
         "task_report" => (
-            "Record a progress report, optionally with a workspace-relative result file and state.",
+            "Report progress, a question, done when you finished, or failed when you cannot go on, optionally with a workspace-relative result file. Use done when the work is complete; the coordinator checks it.",
             json!({ "message": text(2048), "artifact": text(1024), "state": report_state() }),
             json!(["message"]),
         ),
@@ -201,13 +244,15 @@ mod tests {
     use super::*;
     use terax_control_protocol::public::agents::validate;
 
-    const FIELDS: [(&str, &[&str]); 14] = [
+    const FIELDS: [(&str, &[&str]); 16] = [
         ("agent_list", &[]),
         ("agent_status", &["name"]),
         ("agent_spawn", &["name", "brief", "requestId"]),
         ("agent_assign", &["name", "brief", "requestId"]),
         ("agent_stop", &["name", "requestId"]),
-        ("task_create", &["name", "brief", "requestId"]),
+        ("task_create", &["requestId"]),
+        ("task_update", &["task", "revision"]),
+        ("task_list", &[]),
         ("task_inbox", &[]),
         ("task_send", &["id", "requestId", "message"]),
         ("task_artifact", &["id", "requestId", "message", "artifact"]),
@@ -232,9 +277,16 @@ mod tests {
     fn optional(op: &str) -> Value {
         match op {
             "agent_spawn" => json!({
-                "title": title(), "role": text(128), "provider": provider(), "model": model()
+                "title": title(), "role": text(128), "provider": provider(),
+                "model": model(), "task": task_number()
             }),
-            "agent_assign" | "task_create" => json!({ "title": title() }),
+            "agent_assign" => json!({ "title": title(), "task": task_number() }),
+            "task_create" => json!({
+                "name": text(64), "title": title(), "brief": text(8192), "note": note()
+            }),
+            "task_update" => json!({
+                "status": task_status(), "note": note(), "title": title()
+            }),
             "task_report" => json!({ "artifact": text(1024), "state": report_state() }),
             _ => json!({}),
         }
@@ -247,12 +299,22 @@ mod tests {
             object.insert("provider".into(), json!("claude"));
         }
         for field in fields {
-            let value = if *field == "revision" {
-                json!(0)
-            } else {
-                json!("x")
+            let value = match *field {
+                "revision" => json!(0),
+                "task" => json!(1),
+                _ => json!("x"),
             };
             object.insert((*field).to_string(), value);
+        }
+        let extra = match op {
+            // The new task_create form needs a title beside requestId.
+            "task_create" => Some(("title", json!("title"))),
+            // task_update needs one of status, note or title beside task and revision.
+            "task_update" => Some(("status", json!("planned"))),
+            _ => None,
+        };
+        if let Some((key, value)) = extra {
+            object.insert(key.to_string(), value);
         }
         Value::Object(object)
     }
@@ -294,6 +356,8 @@ mod tests {
                     .unwrap_or_else(|| panic!("{op}: {field}"));
                 if *field == "revision" {
                     assert_eq!(property, &revision(), "{op}");
+                } else if *field == "task" {
+                    assert_eq!(property, &task_number(), "{op}");
                 } else {
                     let max = max_len(field).unwrap_or_else(|| panic!("{op}: unknown {field}"));
                     assert_eq!(property, &text(max), "{op}: {field}");
@@ -315,6 +379,7 @@ mod tests {
             vec![("provider", "commandcode")],
             vec![("provider", "Not An Id")],
             vec![("provider", "claude"), ("title", "Short title")],
+            vec![("provider", "claude"), ("task", "3")],
         ];
         for extra in cases {
             let mut words = ["agent", "spawn"].map(String::from).to_vec();
@@ -330,7 +395,8 @@ mod tests {
                     _ => format!("--{key}"),
                 };
                 words.extend([flag, value.to_string()]);
-                args.insert(key.to_string(), json!(value));
+                let json = if key == "task" { json!(value.parse::<u32>().unwrap()) } else { json!(value) };
+                args.insert(key.to_string(), json);
             }
             let mcp = validate("agent_spawn", Value::Object(args));
             let cli = crate::agent_cli::parse(&words).map(|(_, params)| params);
@@ -370,7 +436,15 @@ mod tests {
 
     #[test]
     fn tools_carry_honest_annotations() {
-        for op in ["agent_list", "agent_status", "agent_wait", "skill_list", "skill_read", "role_list"] {
+        for op in [
+            "agent_list",
+            "agent_status",
+            "agent_wait",
+            "task_list",
+            "skill_list",
+            "skill_read",
+            "role_list",
+        ] {
             let annotations = annotations(op).unwrap_or_else(|| panic!("{op}: missing annotations"));
             assert_eq!(annotations, json!({ "readOnlyHint": true }), "{op}");
         }
@@ -378,6 +452,7 @@ mod tests {
             "agent_spawn",
             "agent_assign",
             "task_create",
+            "task_update",
             "task_send",
             "task_artifact",
             "task_inbox",
