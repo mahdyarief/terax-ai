@@ -353,6 +353,13 @@ pub(crate) fn contact_changed(app: &AppHandle, pty: u32) {
     }
 }
 
+/// The exit of a worker's terminal closes no tab in a window: the host closes
+/// it, or it stays and says what happened.
+pub(crate) fn keeps_exited_tab(app: &AppHandle, model: &Workspace, pane: u32) -> bool {
+    app.try_state::<Mutex<Workers>>()
+        .is_some_and(|state| state.lock().is_ok_and(|host| host.keeps_exited(model, pane)))
+}
+
 fn run_status(run: &Live) -> &'static str {
     if run.complete {
         "complete"
@@ -807,7 +814,7 @@ impl Workers {
                 }
                 let pty = self.live.get(&id).map(|run| run.pty).unwrap_or(0);
                 let _ = self.registry.record_exit(view, &id, &pty.to_string());
-                self.leave(&id, Some("stopped"));
+                self.leave(&id, Some(tasks::STOPPED_BY_PERSON));
             }
         }
         if update.changed && status.is_closed() {
@@ -1058,6 +1065,15 @@ impl Workers {
                 .any(|r| r.pty == pty && changed(r.reach_since))
     }
 
+    fn keeps_exited(&self, model: &Workspace, pane: u32) -> bool {
+        let shown = |tab, pty| {
+            terminal_leaf(model, tab, pane)
+                .is_some_and(|(t, _)| continuation::shows(&t.tree, pane, pty))
+        };
+        self.live.values().any(|r| r.pane == pane && shown(r.tab, r.pty))
+            || self.tasks.ended_tabs().iter().any(|e| e.pane == pane && shown(e.tab, e.pty))
+    }
+
     fn refresh_runs(&mut self, state: &PtyState, view: &HostView, model: &Workspace) {
         let mut gone = Vec::new();
         for (id, run) in &mut self.live {
@@ -1214,6 +1230,9 @@ impl Workers {
                 if let Some(reach) = self.finished_reach.get(&task.task_id) {
                     value["reach"] = json!(reach);
                 }
+                if self.tasks.stopped_by_coordinator(&task.task_id) {
+                    value["stoppedBy"] = json!("coordinator");
+                }
                 value
             })
             .collect();
@@ -1235,7 +1254,14 @@ impl Workers {
                 tasks::task_json(task, reason, false)
             })
             .collect();
-        json!({"runs":runs,"finished":finished,"tasks":tasks,
+        let ended: Vec<_> = self
+            .tasks
+            .ended_tabs()
+            .iter()
+            .filter(|e| e.space == view.scope.space_id)
+            .map(tasks::EndedTab::json)
+            .collect();
+        json!({"runs":runs,"finished":finished,"tasks":tasks,"ended":ended,
             "canSetStatus":view.permissions.allows(Permission::Assign),
             "canClear":view.permissions.allows(Permission::Assign)})
     }
@@ -2173,7 +2199,7 @@ fn execute_inner(
                     }
                     crate::modules::pty::worker::stop(app, &target, pty)?;
                     let _ = host.registry.record_exit(&view, run_id, &pty.to_string());
-                    host.leave(run_id, Some("stopped"));
+                    host.leave(run_id, Some(tasks::STOPPED_BY_PERSON));
                     response = host.snapshot(&view);
                 }
                 Action::DismissBrief { run_id, revision } => {
@@ -3110,7 +3136,7 @@ pub(super) mod tests {
         };
         assert_eq!(note("/bin/mine -x", 0, None), "Ended right after its start. It ran: /bin/mine -x");
         assert_eq!(note("/bin/mine -x", REACH_EARLY_MS + 5_000, None), "Result unknown");
-        assert_eq!(note("/bin/mine -x", 0, Some("stopped")), "Stopped");
+        assert_eq!(note("/bin/mine -x", 0, Some(tasks::STOPPED_BY_PERSON)), "Stopped");
         let person = "Freebuff ended without a report. Check what it changed, or start it again.";
         let ran = "/bin/freebuff-auth run auto";
         assert_eq!(
@@ -3118,7 +3144,7 @@ pub(super) mod tests {
             format!("{person} Ended right after its start. It ran: {ran}"),
         );
         assert_eq!(note(ran, REACH_EARLY_MS + 5_000, None), person);
-        assert_eq!(note(ran, 0, Some("stopped")), "Stopped");
+        assert_eq!(note(ran, 0, Some("stopped")), "Stopped by the coordinator");
     }
 
     #[test]

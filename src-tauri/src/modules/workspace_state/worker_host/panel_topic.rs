@@ -279,6 +279,35 @@ pub(super) fn sync_host(
     Synced { updates, active, wake }
 }
 
+/// Closes the tabs of workers that were stopped after their report. A tab that
+/// is the last of its Space stays.
+fn close_ended(app: &AppHandle, s: &mut Session, tabs: Vec<u32>) -> Result<(), String> {
+    if tabs.is_empty() {
+        return Ok(());
+    }
+    let before = view_bytes(&s.model);
+    let spaces = close_tabs(&mut s.model, tabs);
+    if s.commit_publish(&app.state::<StateStream>(), &spaces, &before)? {
+        app.state::<WorkspaceService>().changed(s);
+    }
+    Ok(())
+}
+
+fn close_tabs(model: &mut Workspace, tabs: Vec<u32>) -> Vec<String> {
+    // The processes are gone already: nothing is left to confirm.
+    let policy = ClosePolicy { confirm_running_terminal: false };
+    let mut spaces = Vec::new();
+    for tab_id in tabs {
+        let closed = model
+            .close_plan(CloseTarget::Tab { tab_id }, policy, |_| false)
+            .and_then(|plan| model.apply_close(plan, policy, |_| false));
+        if let Ok(closed) = closed {
+            spaces.extend(closed.affected_space_ids);
+        }
+    }
+    spaces
+}
+
 /// Returns whether any Space still needs watching. Only the watcher itself
 /// may clear `watching`, so there is never a second one.
 fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
@@ -299,6 +328,9 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
         if active || watcher {
             host.watching = active;
         }
+        let closing = host.tasks.sweep_ended(&s.model);
+        drop(host);
+        close_ended(app, s, closing)?;
         Ok((synced.updates, active, start, synced.wake))
     });
     tasks::flush_tasks(state.inner());
@@ -360,6 +392,8 @@ fn watch(app: AppHandle) {
 mod tests {
     use super::super::tests::live;
     use super::*;
+    use terax_state::workspace::pane::{PaneAction, SplitDir};
+    use terax_state::workspace::PaneNode;
 
     fn space(model: &mut Workspace, name: &str) -> String {
         let (name, root) = (name.into(), None);
@@ -394,6 +428,142 @@ mod tests {
         let updates =
             host.sync_panels(model, "boot", Some(opened), Some(path), |_, _| {});
         updates.into_iter().find(|(t, _)| *t == topic(opened)).unwrap().1
+    }
+
+    fn rebind(model: &mut Workspace, tab: u32, pty: u32) {
+        let tabs = model.spaces_mut().iter_mut().flat_map(|s| &mut s.tabs);
+        for tab in tabs.filter(|t| t.id == tab) {
+            if let TabKind::Terminal(terminal) = &mut tab.kind {
+                if let PaneNode::Leaf { pty_id, .. } = &mut terminal.tree {
+                    *pty_id = Some(pty);
+                }
+            }
+        }
+    }
+
+    fn bound_workers() -> (Workers, Workspace, SpaceScope, [String; 2]) {
+        let (host, mut model, scope, ids) = super::super::tests::two_live_workers();
+        for run in host.live.values() {
+            rebind(&mut model, run.tab, run.pty);
+        }
+        (host, model, scope, ids)
+    }
+
+    /// One worker leaves; says whether its tab is open after the sweep and what
+    /// the web is told about it.
+    fn leave(
+        state: Option<&'static str>,
+        change: impl FnOnce(&mut Live),
+        edit: impl FnOnce(&mut Workspace, u32, u32),
+    ) -> (bool, Option<Value>, Workers) {
+        let (mut host, mut model, scope, [a, _]) = bound_workers();
+        let view = super::super::tests::host_view(&scope);
+        let run = host.live.get_mut(&a).unwrap();
+        change(run);
+        let (tab, pane) = (run.tab, run.pane);
+        edit(&mut model, tab, pane);
+        assert!(host.keeps_exited(&model, pane) || terminal_leaf(&model, tab, pane).is_none());
+        host.leave(&a, state);
+        let closing = host.tasks.sweep_ended(&model);
+        close_tabs(&mut model, closing);
+        host.tasks.sweep_ended(&model);
+        let told = host.snapshot(&view)["ended"].as_array().unwrap().first().cloned();
+        let open = model.space_for_tab(tab).is_some();
+        assert_eq!(host.keeps_exited(&model, pane), told.is_some());
+        (open, told, host)
+    }
+
+    fn done(run: &mut Live) {
+        run.set_report_state("finished", None, Some("done"));
+    }
+
+    #[test]
+    fn a_worker_stopped_after_its_report_closes_its_tab_and_keeps_its_result() {
+        for state in ["stopped", tasks::STOPPED_BY_PERSON, "done"] {
+            let (open, told, host) = leave(Some(state), done, |_, _, _| {});
+            assert!(!open && told.is_none(), "{state}");
+            let space = host.live.values().next().unwrap().space.clone();
+            let finished = &host.tasks.finished(&space)[0];
+            assert_eq!(finished.report.as_deref(), Some("finished"));
+        }
+    }
+
+    #[test]
+    fn a_worker_without_a_result_or_that_ended_itself_keeps_its_tab_and_says_why() {
+        let half = |run: &mut Live| run.set_report_state("half", None, None);
+        type Change = fn(&mut Live);
+        let cases: [(Option<&'static str>, Change, &str, bool); 6] = [
+            (Some("stopped"), |_| {}, "coordinator", false),
+            (Some("stopped"), half, "coordinator", false),
+            (Some(tasks::STOPPED_BY_PERSON), |_| {}, "person", false),
+            (Some("done"), |_| {}, "followup", false),
+            (None, |_| {}, "itself", false),
+            (None, done, "itself", true),
+        ];
+        for (state, change, by, reported) in cases {
+            let (open, told, _) = leave(state, change, |_, _, _| {});
+            let told = told.expect(by);
+            assert!(open, "{by}");
+            assert_eq!((&told["by"], &told["reported"]), (&json!(by), &json!(reported)));
+        }
+    }
+
+    #[test]
+    fn a_tab_the_person_uses_is_never_closed() {
+        let taken = |run: &mut Live| {
+            done(run);
+            run.taken_over = true;
+        };
+        let freebuff = |run: &mut Live| {
+            done(run);
+            run.provider = "freebuff".into();
+        };
+        assert!(leave(Some("stopped"), taken, |_, _, _| {}).0);
+        assert!(leave(Some("stopped"), freebuff, |_, _, _| {}).0);
+        // Another pane beside the worker's.
+        let (open, told, _) = leave(Some("stopped"), done, |model, tab, pane| {
+            let leaf = PaneAction::Focus { leaf_id: pane };
+            model.apply_pane(tab, leaf).unwrap();
+            model.apply_pane(tab, PaneAction::Split { direction: SplitDir::Row }).unwrap();
+        });
+        assert!(open && told.is_some());
+        // Another terminal in the worker's pane: nothing of the worker is said.
+        let (mut host, mut model, _, [a, _]) = bound_workers();
+        let (tab, pane) = (host.live[&a].tab, host.live[&a].pane);
+        done(host.live.get_mut(&a).unwrap());
+        host.leave(&a, Some("stopped"));
+        rebind(&mut model, tab, 77);
+        assert!(host.tasks.sweep_ended(&model).is_empty());
+        assert!(!host.keeps_exited(&model, pane));
+    }
+
+    #[test]
+    fn a_closed_active_tab_hands_over_to_its_neighbour_and_the_last_tab_stays() {
+        let (mut host, mut model, _, [a, b]) = bound_workers();
+        let tabs = [host.live[&a].tab, host.live[&b].tab];
+        let first = model.spaces()[0].tabs[0].id;
+        model.apply(WorkspaceCommand::FocusTab { tab_id: tabs[0] }, 3.).unwrap();
+        for id in [&a, &b] {
+            done(host.live.get_mut(id).unwrap());
+            host.leave(id, Some("stopped"));
+        }
+        let closing = host.tasks.sweep_ended(&model);
+        assert_eq!(closing, tabs);
+        close_tabs(&mut model, closing);
+        assert_eq!(model.spaces()[0].active_tab_id, Some(first));
+        close_tabs(&mut model, vec![first]);
+        assert_eq!(model.spaces()[0].tabs.len(), 1);
+    }
+
+    #[test]
+    fn only_a_stop_by_the_coordinator_is_marked_in_tasks() {
+        use super::super::tests::{host_view, two_live_workers};
+        for (state, by) in [("stopped", json!("coordinator")), (tasks::STOPPED_BY_PERSON, Value::Null)] {
+            let (mut host, _, scope, [a, _]) = two_live_workers();
+            host.leave(&a, Some(state));
+            let row = host.snapshot(&host_view(&scope))["finished"][0].clone();
+            assert_eq!((&row["state"], &row["stoppedBy"]), (&json!("stopped"), &by));
+        }
     }
 
     #[test]

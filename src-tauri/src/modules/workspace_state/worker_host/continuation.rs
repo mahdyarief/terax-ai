@@ -159,6 +159,14 @@ impl Past {
     }
 }
 
+/// This pane still holds that terminal, alive or not.
+pub(super) fn shows(node: &PaneNode, pane: u32, pty: u32) -> bool {
+    match node {
+        PaneNode::Leaf { id, pty_id, .. } => *id == pane && *pty_id == Some(pty),
+        PaneNode::Split { children, .. } => children.iter().any(|c| shows(c, pane, pty)),
+    }
+}
+
 /// Another pane holds the session, or will resume it when it is opened again.
 pub(super) fn open_elsewhere(model: &Workspace, id: &str, own_pty: u32) -> bool {
     fn holds(node: &PaneNode, id: &str, own_pty: u32) -> bool {
@@ -199,6 +207,7 @@ pub(super) fn leave_run_bare(
     };
     let now = clock();
     let requested = state;
+    let state = state.map(|s| if s == super::tasks::STOPPED_BY_PERSON { "stopped" } else { s });
     let state = state.unwrap_or_else(|| {
         if run.report_state.as_deref() == Some("failed") {
             "failed"
@@ -209,6 +218,7 @@ pub(super) fn leave_run_bare(
         }
     });
     tasks.finish(&run.space, super::tasks::Task::finished(run_id, &run, state, now));
+    tasks.ended_run(run_id, &run, requested, now);
     // Only the person can look at what Freebuff left: it has no session a
     // coordinator could continue or read.
     let needs_person = requested.is_none() && run.is_freebuff();

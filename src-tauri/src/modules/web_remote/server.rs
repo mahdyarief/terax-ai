@@ -1910,6 +1910,7 @@ pub(super) mod tests {
                 panes: vec![crate::modules::web_remote::tabs::RemotePane {
                     leaf_id: 1,
                     pty_id: Some(pty_id),
+                    ended: false,
                     active: true,
                 }],
                 agent: None,

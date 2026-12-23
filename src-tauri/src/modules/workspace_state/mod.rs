@@ -497,6 +497,7 @@ impl WorkspaceService {
                                 .map(|(active, _, pane)| RemotePane {
                                     leaf_id: pane.leaf_id,
                                     pty_id: pane.pty_id,
+                                    ended: false,
                                     active,
                                 })
                                 .collect();
@@ -1478,6 +1479,12 @@ pub(crate) async fn workspace_close_plan(
         let policy = close_policy(&app);
         let ptys = app.state::<PtyState>();
         app.state::<WorkspaceService>().with_session(|s| {
+            if let CloseTarget::ExitedLeaf { leaf_id } = &target {
+                if worker_host::keeps_exited_tab(&app, &s.model, *leaf_id) {
+                    // The page takes this for an exit with nothing to close.
+                    return Err("InvalidValue".into());
+                }
+            }
             let mut plan = match (webview.label().strip_prefix("space-"), &target) {
                 (Some(id), CloseTarget::Window) => s.model.focus_window_plan(id),
                 _ => s.model.close_plan(target, policy, |leaf| ptys.pane_has_process("main", leaf))
@@ -1853,6 +1860,7 @@ fn collect_remote_panes(
             let pane = RemotePane {
                 leaf_id: *id,
                 pty_id: live_pty,
+                ended: false,
                 active: *id == active_leaf,
             };
             out.push((*id == active_leaf, leaf_cwd, pane));

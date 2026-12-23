@@ -1900,6 +1900,7 @@ impl SolidAccess {
                             && session.pane_id == Some(pane.leaf_id)
                     });
                     if !verified {
+                        pane.ended = true;
                         pane.pty_id = None;
                     }
                 }

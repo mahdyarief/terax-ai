@@ -206,7 +206,7 @@ pub enum WorkerEvent {
     ReportedDone { run: String },
     Failed { run: String, reason: Option<String> },
     Ended { run: String, reason: Option<String> },
-    Stopped { run: String },
+    Stopped { run: String, by_coordinator: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -577,7 +577,7 @@ pub fn worker_event(
             task.status = if coordinator_live { Status::Waiting } else { Status::NeedsYou };
             explicit_note = Some(note);
         }
-        WorkerEvent::Stopped { run } => {
+        WorkerEvent::Stopped { run, by_coordinator } => {
             if !is_newest_run(&task, &run)
                 || (task.reported_run.as_deref() == Some(run.as_str())
                     && task.status != Status::InProgress)
@@ -586,7 +586,8 @@ pub fn worker_event(
             }
             dropped = record_run(&mut task, &run);
             task.status = Status::Waiting;
-            explicit_note = Some("Stopped".to_owned());
+            let note = if by_coordinator { "Stopped by the coordinator" } else { "Stopped" };
+            explicit_note = Some(note.to_owned());
         }
     }
     if let Some(note) = explicit_note {
@@ -1153,7 +1154,7 @@ mod tests {
         let update = worker_event(
             &mut list,
             task.id,
-            WorkerEvent::Stopped { run: "run-1".into() },
+            WorkerEvent::Stopped { run: "run-1".into(), by_coordinator: false },
             true,
             20,
         )
@@ -1175,7 +1176,7 @@ mod tests {
         let update = worker_event(
             &mut list,
             task.id,
-            WorkerEvent::Stopped { run: "run-2".into() },
+            WorkerEvent::Stopped { run: "run-2".into(), by_coordinator: false },
             true,
             50,
         )
@@ -1491,7 +1492,7 @@ mod tests {
             WorkerEvent::ReportedDone { run: "A".into() },
             WorkerEvent::Failed { run: "A".into(), reason: Some("old failed".into()) },
             WorkerEvent::Ended { run: "A".into(), reason: None },
-            WorkerEvent::Stopped { run: "A".into() },
+            WorkerEvent::Stopped { run: "A".into(), by_coordinator: false },
             WorkerEvent::Progress { run: "A".into() },
         ];
         for (i, event) in events.into_iter().enumerate() {
@@ -1666,7 +1667,7 @@ mod tests {
         let stopped = worker_event(
             &mut list,
             task.id,
-            WorkerEvent::Stopped { run: "A".into() },
+            WorkerEvent::Stopped { run: "A".into(), by_coordinator: false },
             true,
             40,
         )
@@ -1847,7 +1848,7 @@ mod tests {
         let stopped = worker_event(
             &mut list,
             moved.id,
-            WorkerEvent::Stopped { run: "B".into() },
+            WorkerEvent::Stopped { run: "B".into(), by_coordinator: false },
             true,
             64,
         )

@@ -76,8 +76,37 @@ struct File {
     tasks: Vec<Task>,
 }
 
+/// `leave` state of a stop that a person asked for; plain "stopped" is the
+/// coordinator's.
+pub(super) const STOPPED_BY_PERSON: &str = "stopped_by_person";
+
+/// Why the terminal of a worker's tab is gone. Never written to disk.
+pub(super) struct EndedTab {
+    pub space: String,
+    pub run: String,
+    pub tab: u32,
+    pub pane: u32,
+    pub pty: u32,
+    /// "coordinator", "person", "followup" or "itself".
+    pub by: &'static str,
+    pub reported: bool,
+    pub at: u64,
+    /// The host may close this tab; looked at once.
+    pub close: bool,
+}
+
+impl EndedTab {
+    pub(super) fn json(&self) -> Value {
+        json!({"tabId":self.tab,"pane":self.pane,"runId":self.run,"by":self.by,
+            "reported":self.reported,"at":self.at})
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tasks {
+    ended: Vec<EndedTab>,
+    /// Finished runs the coordinator stopped.
+    by_coordinator: HashSet<String>,
     finished: HashMap<String, Vec<Task>>,
     paths: HashMap<String, PathBuf>,
     loaded: HashSet<String>,
@@ -121,6 +150,68 @@ impl Tasks {
             .get(space)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// Keeps why a run's terminal is gone, after its record is in the list.
+    pub(super) fn ended_run(&mut self, id: &str, run: &Live, requested: Option<&str>, now: u64) {
+        let by = match requested {
+            Some("stopped") => "coordinator",
+            Some(STOPPED_BY_PERSON) => "person",
+            Some("done") => "followup",
+            _ => "itself",
+        };
+        if by == "coordinator" {
+            self.by_coordinator.insert(id.to_owned());
+        }
+        let mut kept = std::mem::take(&mut self.by_coordinator);
+        kept.retain(|id| self.contains_finished(id));
+        self.by_coordinator = kept;
+        let reported = run.complete
+            || matches!(run.report_state.as_deref(), Some("done" | "failed"));
+        self.ended.retain(|e| e.pane != run.pane);
+        self.ended.push(EndedTab {
+            space: run.space.clone(),
+            run: id.to_owned(),
+            tab: run.tab,
+            pane: run.pane,
+            pty: run.pty,
+            by,
+            reported,
+            at: now,
+            close: by != "itself"
+                && reported
+                && !run.manual
+                && !run.taken_over
+                && !run.is_freebuff(),
+        });
+    }
+
+    pub(super) fn stopped_by_coordinator(&self, id: &str) -> bool {
+        self.by_coordinator.contains(id)
+    }
+
+    pub(super) fn ended_tabs(&self) -> &[EndedTab] {
+        &self.ended
+    }
+
+    /// Drops the records whose pane is gone or holds another terminal, and
+    /// names the tabs to close: only that worker's pane, still in its Space.
+    pub(super) fn sweep_ended(&mut self, model: &Workspace) -> Vec<u32> {
+        let mut close = Vec::new();
+        self.ended.retain_mut(|e| {
+            let Some((terminal, meta)) = terminal_leaf(model, e.tab, e.pane) else {
+                return false;
+            };
+            if !super::continuation::shows(&terminal.tree, e.pane, e.pty) {
+                return false;
+            }
+            let alone = matches!(terminal.tree, terax_state::workspace::PaneNode::Leaf { .. });
+            if std::mem::take(&mut e.close) && alone && !terminal.private && meta.id == e.space {
+                close.push(e.tab);
+            }
+            true
+        });
+        close
     }
 
     pub(super) fn contains_finished(&self, id: &str) -> bool {
@@ -659,9 +750,10 @@ impl TaskLists {
         if !self.spaces.contains_key(space) {
             return;
         }
-        let event = if state_arg == Some("stopped") {
+        let event = if matches!(state_arg, Some("stopped" | STOPPED_BY_PERSON)) {
             WorkerEvent::Stopped {
                 run: run_id.to_owned(),
+                by_coordinator: state_arg == Some("stopped"),
             }
         } else if report_state == Some("failed") {
             return;

@@ -175,6 +175,7 @@ fn tab_of(
             // pane a monitor shows is the PTY.
             leaf_id: index as u32 + 1,
             pty_id,
+            ended: false,
             active: leaf.get("active").and_then(Value::as_bool).unwrap_or(false),
         });
     }

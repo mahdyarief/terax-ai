@@ -30,6 +30,9 @@ pub struct RemotePane {
     pub leaf_id: u32,
     /// Absent until the pane has a live PTY.
     pub pty_id: Option<u32>,
+    /// It had a terminal that is gone, unlike one that is still to open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     pub active: bool,
 }
 
@@ -311,6 +314,7 @@ mod tests {
             panes: vec![RemotePane {
                 leaf_id: id * 10,
                 pty_id: pty,
+                ended: false,
                 active: true,
             }],
             agent: None,
