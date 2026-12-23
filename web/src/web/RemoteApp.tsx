@@ -745,7 +745,7 @@ export default function RemoteApp(props: {
                 when={notificationsSupported()}
                 fallback={<p class="border-b border-border/60 px-3 py-2 text-[10px] text-muted-foreground">Turn on HTTPS in Settings → Remote for notifications.</p>}
               >
-                <button type="button" onClick={() => void toggleNotifications()} aria-pressed={notifyOn() ? "true" : "false"} class="w-full border-b border-border/60 px-3 py-1.5 text-left text-[11px] text-muted-foreground hover:bg-accent">
+                <button type="button" onClick={() => void toggleNotifications()} aria-pressed={notifyOn() ? "true" : "false"} class="w-full border-b border-border/60 px-3 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent">
                   Notify me when an agent waits: {notifyOn() ? "On" : "Off"}
                 </button>
               </Show>
