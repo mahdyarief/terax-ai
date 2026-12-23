@@ -253,6 +253,8 @@ export type WorkerSessionProps = {
   start?: (provider: string, command: string) => void | Promise<void>;
   adopt?: (tabId: number, pane: number) => void | Promise<void>;
   setApprovalMode?: (mode: "ask" | "always") => void | Promise<void>;
+  /** The approval bar is at the foot of this panel, not below the terminal. */
+  barInPanel?: boolean;
 };
 
 export type WorkerPanelProps = WorkerSessionProps & {

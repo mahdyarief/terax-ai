@@ -796,6 +796,63 @@ it("approving from /app at 390 px sends the group once", async () => {
   expect(kinds.filter((kind) => kind === "approve")).toHaveLength(1);
 });
 
+it.each([
+  ["390 px", (query: string) => query.includes("max-width"), true],
+  ["1000 px", () => false, true],
+  ["1440 px", (query: string) => query.includes("1100"), false],
+] as const)(
+  "keeps one approval bar in reach with the panel open at %s",
+  async (_name, matches, inPanel) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: matches(query),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    barWorld(1);
+    helpers.worker = (request) =>
+      request.action.kind === "list"
+        ? {
+            runs: [],
+            canStart: true,
+            canManage: true,
+            coordinatorState: { state: "running", name: "coordinator" },
+            tasks: [
+              {
+                id: 1,
+                title: "Fix CSV",
+                status: "needs_you",
+                reason: "approval",
+                revision: 1,
+              },
+            ],
+            proposals: [{ id: "p1", member: { ...barMember, task: 1 } }],
+          }
+        : { runs: [] };
+    const view = await mount();
+    const bar = await view.findByRole("region", { name: "Approval" });
+    fireEvent.click(headerAgents(view));
+    const frame = await vi.waitFor(() => {
+      const found = view.container.querySelector("[data-panel-frame]");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    await view.findByText(
+      inPanel
+        ? "Approve the worker backend in the bar below."
+        : "Approve the worker backend in the bar below the terminal.",
+    );
+    expect(view.getAllByRole("region", { name: "Approval" })).toEqual([bar]);
+    expect(frame.contains(bar)).toBe(inPanel);
+    fireEvent.click(headerAgents(view));
+    await vi.waitFor(() =>
+      expect(view.container.querySelector("[data-panel-frame]")).toBeNull(),
+    );
+    expect(view.getAllByRole("region", { name: "Approval" })).toEqual([bar]);
+    expect(view.container.contains(bar)).toBe(true);
+  },
+);
+
 it("a device without manage sees the reason and cannot start", async () => {
   publish({
     workspace: {

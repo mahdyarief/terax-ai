@@ -533,11 +533,25 @@ class Run {
     return match ? Number(match[1]) : 0;
   }
 
-  async approveIn(page, panel) {
-    if (await panel.isVisible().catch(() => false)) {
-      await panel.getByRole("button", { name: "Close", exact: true }).click();
-      await panel.waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
-    }
+  /** Fails when something covers the bar's button: a person must reach it. */
+  async reachable(page, name, step) {
+    const button = page.getByRole("region", { name: "Approval", exact: true })
+      .getByRole("button", { name, exact: true });
+    const what = `${step}: ${name} is not covered`;
+    await this.wait(what, 5_000, async () => {
+      const hit = await button.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return { ok: !!top && el.contains(top), top: top?.closest("[aria-label]")?.getAttribute("aria-label") ?? top?.tagName };
+      }, undefined, { timeout: 1000 });
+      if (!hit.ok) throw new Error(`covered by ${hit.top}`);
+      return true;
+    });
+    check(what, true);
+  }
+
+  /** A real click, with the panel left open. */
+  async approveIn(page) {
     const bar = page.getByRole("region", { name: "Approval", exact: true });
     await bar.getByRole("button", { name: "Approve 1", exact: true }).click();
     const outcome = await this.wait("approving the worker", 10_000, async () => {
@@ -550,7 +564,6 @@ class Run {
       if (!/wants \d+ (worker|workers)/.test(text)) return { ok: true };
       return null;
     });
-    await this.openPanel(page);
     return outcome;
   }
 
@@ -636,6 +649,7 @@ async function flow(run) {
     // The bar reads its own list, so it may follow the row by a moment.
     await run.wait(`step 2: ${name} approval bar asks`, 5_000, () => bar.isVisible());
     check(`step 2: ${name} approval bar asks`, true);
+    await run.reachable(page, "Approve 1", `step 2: ${name}`);
     const text = (await bar.innerText().catch(() => "")).replace(/\s+/g, " ");
     check(`step 2: ${name} bar names the one worker`, text.includes("wants 1 worker"), text.slice(0, 120));
     const note = await run.noteText(page, 1);
@@ -643,8 +657,7 @@ async function flow(run) {
   }
   await run.shot("step2");
 
-  const narrowBar = narrow.getByRole("region", { name: "Approval", exact: true });
-  const approval = await run.approveIn(narrow, narrowPanel);
+  const approval = await run.approveIn(narrow);
   if (approval.error) {
     const wire = (run.wireErrors ?? []).at(-1);
     fail(`step 2: the approval was refused: ${approval.error}${wire ? ` (host reply ${wire.code}: ${wire.message})` : ""}`);
@@ -671,7 +684,14 @@ async function flow(run) {
     const text = (await run.panel(page).innerText()).replace(/\s+/g, " ");
     check(`step 3: ${name} shows the question text`, text.includes("Which delimiter should the CSV import use?"));
   }
+  // The question's bar must be in reach too, with the panel open.
+  for (const [name, page] of [["wide", wide], ["narrow", narrow]]) await run.reachable(page, "Open tab", `step 3: ${name}`);
   await run.shot("step3");
+  await narrow.getByRole("region", { name: "Approval", exact: true }).getByRole("button", { name: "Open tab", exact: true }).click();
+  await narrowPanel.waitFor({ state: "hidden", timeout: 5000 });
+  await run.reachable(narrow, "Open tab", "step 3: narrow, panel closed");
+  check("step 3: narrow Open tab uncovers the worker's terminal", true);
+  await run.openPanel(narrow);
   run.open("answer");
   await run.waitEvent("step 3: the answer reached the worker inbox", (e) => e.event === "answered" && e.role === "worker", 20_000);
   await run.waitEvent("step 3: the worker reported done", (e) => e.event === "reported" && e.state === "done", 30_000);
@@ -717,14 +737,8 @@ async function flow(run) {
   const proposed2 = await run.waitEvent("step 5: the coordinator proposed the second worker", (e) =>
     e.event === "proposed" && e.name === "frontend", 40_000);
   note(`step 5: proposed ${proposed2.name}`);
-  await run.wait("step 5: the bar asks for the second worker", 10_000, async () => {
-    if (await narrowPanel.isVisible().catch(() => false)) {
-      await narrowPanel.getByRole("button", { name: "Close", exact: true }).click();
-      await narrowPanel.waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
-    }
-    return await narrowBar.getByRole("button", { name: "Approve 1", exact: true }).isVisible().catch(() => false);
-  });
-  const approval2 = await run.approveIn(narrow, narrowPanel);
+  await run.reachable(narrow, "Approve 1", "step 5: narrow");
+  const approval2 = await run.approveIn(narrow);
   if (approval2.error) fail(`step 5: the approval of the second worker was refused: ${approval2.error}`);
   for (const [name, page] of [["wide", wide], ["narrow", narrow]]) {
     await run.wait(`step 5: ${name} shows task 3 In progress`, 10_000, async () =>

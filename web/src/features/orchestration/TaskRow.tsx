@@ -708,9 +708,10 @@ export function TaskItemRow(props: TaskItemRowProps) {
       }
       if (reason === "approval") {
         const name = proposalForTask()?.member?.tabName;
-        return name
-          ? `Approve the worker ${name} in the bar below the terminal.`
-          : "Approve the worker in the bar below the terminal.";
+        const bar = props.session.props.barInPanel
+          ? "in the bar below."
+          : "in the bar below the terminal.";
+        return `Approve the worker ${name ? `${name} ` : ""}${bar}`;
       }
       if (reason === "stop") return task().note || "Stop requested";
       if (reason === "brief") {

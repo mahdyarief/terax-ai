@@ -140,6 +140,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { Portal } from "@solidjs/web";
 
 const LspStatusPill = lazy(loadLspStatusPill, {
   export: "LspStatusPill",
@@ -1904,6 +1905,8 @@ export function App(props: {
       (value?.waiting ?? 0) > 0
     );
   });
+  const [barSlot, setBarSlot] = createSignal<HTMLElement>();
+  const [panelBarSlot, setPanelBarSlot] = createSignal<HTMLElement>();
   const [heldDecision, setHeldDecision] = createSignal<{ key: string }>();
   function noteApprovalHold(key: string, held: boolean) {
     setHeldDecision((current) =>
@@ -2366,32 +2369,7 @@ export function App(props: {
             />
           </Show>
         </div>
-        <Show when={approvalShown()}>
-          <Show keyed when={panelContext()?.key}>
-            {(_key: string) => {
-              const context = panelContext();
-              if (!context) return null;
-              return (
-                <div class="agents-ui contents">
-                  <Loading>
-                    <ApprovalBar
-                      spaceId={context.spaceId}
-                      name={context.name}
-                      key={context.key}
-                      enabled={context.enabled}
-                      activationEpoch={context.activationEpoch}
-                      bootId={context.bootId}
-                      send={panelSend}
-                      focus={focusTab}
-                      insert={(tabId, text) => void insert(tabId, text)}
-                      onHold={noteApprovalHold}
-                    />
-                  </Loading>
-                </div>
-              );
-            }}
-          </Show>
-        </Show>
+        <div ref={setBarSlot} class="contents" />
         <WorkspaceInputBar
           native={native}
           block={blockTab()}
@@ -2416,6 +2394,44 @@ export function App(props: {
   const panelColumn = usePanelColumn();
   const panelOpen = () =>
     panelKind() !== undefined && panelContext() !== undefined;
+  /** The open panel lies over the terminal and what is below it. */
+  const panelCovers = () => panelOpen() && (drawerMode() || !panelColumn());
+  // One bar that moves with its state: below the terminal, or at the foot of
+  // a panel that would cover it there.
+  const barPlace = () => (panelCovers() ? panelBarSlot() : undefined) ?? barSlot();
+  const approvalBar = () => (
+    <Show when={approvalShown() && barPlace()}>
+      <Portal mount={barPlace()}>
+        <Show keyed when={panelContext()?.key}>
+          {(_key: string) => {
+            const context = panelContext();
+            if (!context) return null;
+            return (
+              <div class="agents-ui contents">
+                <Loading>
+                  <ApprovalBar
+                    spaceId={context.spaceId}
+                    name={context.name}
+                    key={context.key}
+                    enabled={context.enabled}
+                    activationEpoch={context.activationEpoch}
+                    bootId={context.bootId}
+                    send={panelSend}
+                    focus={(tabId) => {
+                      if (panelCovers()) closePanel(); // it would hide the tab
+                      focusTab(tabId);
+                    }}
+                    insert={(tabId, text) => void insert(tabId, text)}
+                    onHold={noteApprovalHold}
+                  />
+                </Loading>
+              </div>
+            );
+          }}
+        </Show>
+      </Portal>
+    </Show>
+  );
   const panelView = () => {
     const kind = panelKind();
     const context = panelContext();
@@ -2454,6 +2470,7 @@ export function App(props: {
                     adopt={adopt}
                     setApprovalMode={setApprovalMode}
                     close={closePanel}
+                    barInPanel={panelCovers()}
                   />
                 </Loading>
               </div>
@@ -2640,7 +2657,7 @@ export function App(props: {
             {panelView()}
           </div>
         </Show>
-        <Show when={panelOpen() && (drawerMode() || !panelColumn())}>
+        <Show when={panelCovers()}>
           <div
             data-panel-frame={drawerMode() ? "full" : "overlay"}
             class={[
@@ -2651,8 +2668,13 @@ export function App(props: {
             ]}
           >
             {panelView()}
+            <div
+              ref={setPanelBarSlot}
+              class="max-h-[60%] shrink-0 overflow-y-auto"
+            />
           </div>
         </Show>
+        {approvalBar()}
       </main>
       <Show when={!zen()}>
         <StatusBar
