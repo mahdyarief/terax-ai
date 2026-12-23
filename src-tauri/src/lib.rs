@@ -566,6 +566,11 @@ pub fn run() {
         }
     }
 
+    let cli_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if terax_cli::cli_call(&cli_args) {
+        std::process::exit(i32::from(terax_cli::cli_code(cli_args)));
+    }
+
     modules::runtime::install();
     let serve_opts = terax_cli::serve::parse_serve_args(std::env::args_os().skip(1)).ok().flatten();
     let serve_port = serve_opts.as_ref().map(|o| o.port).unwrap_or(modules::web_remote::DEFAULT_PORT);
@@ -983,5 +988,24 @@ mod launch_target_tests {
         assert_eq!(super::space_window_label("abc"), "space-abc");
         assert_eq!(super::space_id_from_label("space-abc"), Some("abc".to_string()));
         assert_eq!(super::space_id_from_label("main"), None);
+    }
+
+    #[test]
+    fn desktop_cli_verbs_run_in_process_while_an_agent_folder_still_opens() {
+        let words = |values: &[&str]| values.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert!(terax_cli::cli_call(&words(&["agent", "list"])));
+        assert!(terax_cli::cli_call(&words(&["task", "report"])));
+        assert!(terax_cli::cli_call(&words(&["role", "list"])));
+        assert!(terax_cli::cli_call(&words(&["skill", "list"])));
+        assert!(terax_cli::cli_call(&words(&["hook", "codex", "turn"])));
+        assert!(terax_cli::cli_call(&words(&["mcp"])));
+        assert!(!terax_cli::cli_call(&words(&["mcp", "extra"])));
+        assert!(!terax_cli::cli_call(&words(&["agent"])));
+        assert!(!terax_cli::cli_call(&words(&["."])));
+        assert!(!terax_cli::cli_call(&words(&["file"])));
+
+        let out = resolve_launch_target(vec![LaunchEntry::Dir(PathBuf::from("/home/u/agent"))]);
+        assert_eq!(out.dir.as_deref(), Some("/home/u/agent"));
+        assert!(out.files.is_empty());
     }
 }

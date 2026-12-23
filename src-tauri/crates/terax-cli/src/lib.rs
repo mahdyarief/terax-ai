@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -156,22 +156,56 @@ fn connect_control(address: &str, timeouts: &Timeouts) -> Result<ControlConnecti
     }
 }
 
+const CLI_GROUPS: [&str; 4] = ["agent", "task", "role", "skill"];
+
+/// Whether these program arguments are a command-line verb this binary answers
+/// in its own process, before installing the runtime or opening a window.
+pub fn cli_call(args: &[OsString]) -> bool {
+    cli_call_in(args, Path::new(""))
+}
+
+fn cli_call_in(args: &[OsString], base: &Path) -> bool {
+    let Some(first) = args.first().and_then(|arg| arg.to_str()) else {
+        return false;
+    };
+    if first == "hook" {
+        return true;
+    }
+    if first == "mcp" {
+        return args.len() == 1;
+    }
+    if !CLI_GROUPS.contains(&first) {
+        return false;
+    }
+    let Some(second) = args.get(1).and_then(|arg| arg.to_str()) else {
+        return false;
+    };
+    !(base.join(first).exists() && !agent_cli::known(first, second))
+}
+
+/// Answers a command-line verb in this process and returns its exit code as a
+/// number. Call it only when [`cli_call`] is true.
+pub fn cli_code(args: Vec<OsString>) -> u8 {
+    if args.first().is_some_and(|arg| arg == "hook") {
+        let _ = hook::main(&args[1..]);
+        return 0;
+    }
+    match run(args.clone()) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{}", failure_line(args, &error));
+            error.exit
+        }
+    }
+}
+
 pub fn main_entry() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     // OpenSSH starts this binary as SSH_ASKPASS with a one-attempt token.
     if env::var_os(terax_control_protocol::askpass::ENV_ASKPASS).is_some_and(|value| value == "1") {
         return askpass::main(&args);
     }
-    if args.first().is_some_and(|arg| arg == "hook") {
-        return hook::main(&args[1..]);
-    }
-    match run(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{}", failure_line(env::args_os().skip(1).collect(), &error));
-            ExitCode::from(error.exit)
-        }
-    }
+    ExitCode::from(cli_code(args))
 }
 
 fn run(args: Vec<OsString>) -> Result<(), CliError> {
@@ -774,22 +808,51 @@ fn wait_error(error: terax_sdk::Error) -> CliError {
     CliError::new(error.code, error.message, EXIT_REQUEST)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WaitStop {
+    Cancelled,
+    Closed,
+}
+
+#[derive(Debug)]
+enum WaitOutcome {
+    Done(Value),
+    Stopped(WaitStop),
+}
+
 fn wait_command(params: Value) -> Result<(), CliError> {
     let client = terax_sdk::Client::connect().map_err(wait_error)?;
-    let result = wait_loop(
+    let outcome = wait_loop(
         &params,
         || client.call("agent_list", json!({})).map_err(wait_error),
-        |millis| std::thread::sleep(Duration::from_millis(millis)),
+        |millis| {
+            std::thread::sleep(Duration::from_millis(millis));
+            None
+        },
     )?;
-    print_result("agent_wait", result, true);
-    Ok(())
+    match outcome {
+        WaitOutcome::Done(result) => {
+            print_result("agent_wait", result, true);
+            Ok(())
+        }
+        WaitOutcome::Stopped(WaitStop::Cancelled) => Err(CliError::new(
+            "cancelled",
+            "agent wait was cancelled",
+            EXIT_REQUEST,
+        )),
+        WaitOutcome::Stopped(WaitStop::Closed) => Err(CliError::new(
+            "closed",
+            "agent wait lost its connection",
+            EXIT_REQUEST,
+        )),
+    }
 }
 
 fn wait_loop(
     params: &Value,
     mut fetch: impl FnMut() -> Result<Value, CliError>,
-    mut sleep_ms: impl FnMut(u64),
-) -> Result<Value, CliError> {
+    mut sleep_ms: impl FnMut(u64) -> Option<WaitStop>,
+) -> Result<WaitOutcome, CliError> {
     let seconds = params.get("seconds").and_then(Value::as_u64).unwrap_or(100);
     if !(1..=600).contains(&seconds) {
         return Err(CliError::new(
@@ -816,16 +879,22 @@ fn wait_loop(
         let cursor = cursor_of(&agents);
         if let Some(base) = &baseline {
             if *base != cursor {
-                return Ok(json!({"changed":true,"cursor":cursor,"agents":agents}));
+                return Ok(WaitOutcome::Done(
+                    json!({"changed":true,"cursor":cursor,"agents":agents}),
+                ));
             }
         } else {
             baseline = Some(cursor.clone());
         }
         if elapsed >= total {
-            return Ok(json!({"changed":false,"cursor":cursor,"agents":agents}));
+            return Ok(WaitOutcome::Done(
+                json!({"changed":false,"cursor":cursor,"agents":agents}),
+            ));
         }
         let step = (total - elapsed).min(2000);
-        sleep_ms(step);
+        if let Some(stop) = sleep_ms(step) {
+            return Ok(WaitOutcome::Stopped(stop));
+        }
         elapsed += step;
     }
 }
@@ -928,26 +997,37 @@ mod wait_tests {
         }
     }
 
+    fn done(outcome: WaitOutcome) -> Value {
+        match outcome {
+            WaitOutcome::Done(value) => value,
+            WaitOutcome::Stopped(stop) => panic!("wait stopped: {stop:?}"),
+        }
+    }
+
     #[test]
     fn wait_returns_on_a_report_on_an_exit_and_at_the_end_of_time() {
         let since = cursor_of(&run("working"));
-        let result = wait_loop(
-            &json!({"since": since, "seconds": 1}),
-            steps(vec![run("working"), run("finished")]),
-            |_| {},
-        )
-        .unwrap();
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                steps(vec![run("working"), run("finished")]),
+                |_| None,
+            )
+            .unwrap(),
+        );
         assert_eq!(result["changed"], true);
         assert_eq!(result["agents"][0]["report"], "finished");
         assert_ne!(result["cursor"], json!(since));
 
         let since = cursor_of(&run("working"));
-        let result = wait_loop(
-            &json!({"since": since, "seconds": 1}),
-            steps(vec![run("working"), json!([])]),
-            |_| {},
-        )
-        .unwrap();
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                steps(vec![run("working"), json!([])]),
+                |_| None,
+            )
+            .unwrap(),
+        );
         assert_eq!(result["changed"], true);
         assert_eq!(result["agents"], json!([]));
         assert_ne!(result["cursor"], json!(since));
@@ -955,33 +1035,38 @@ mod wait_tests {
         let calls = Cell::new(0);
         let sleeps = Cell::new(0);
         let since = cursor_of(&run("working"));
-        let result = wait_loop(
-            &json!({"since": since, "seconds": 1}),
-            || {
-                calls.set(calls.get() + 1);
-                Ok(run("working"))
-            },
-            |millis| {
-                assert_eq!(millis, 1000);
-                sleeps.set(sleeps.get() + 1);
-            },
-        )
-        .unwrap();
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(run("working"))
+                },
+                |millis| {
+                    assert_eq!(millis, 1000);
+                    sleeps.set(sleeps.get() + 1);
+                    None
+                },
+            )
+            .unwrap(),
+        );
         assert_eq!(result["changed"], false);
         assert_eq!(result["cursor"], json!(since));
         assert_eq!(result["agents"], run("working"));
         assert_eq!((calls.get(), sleeps.get()), (2, 1));
 
         let mut first = true;
-        let result = wait_loop(
-            &json!({"seconds": 1}),
-            || {
-                let value = if std::mem::replace(&mut first, false) { run("a") } else { run("b") };
-                Ok(value)
-            },
-            |_| {},
-        )
-        .unwrap();
+        let result = done(
+            wait_loop(
+                &json!({"seconds": 1}),
+                || {
+                    let value = if std::mem::replace(&mut first, false) { run("a") } else { run("b") };
+                    Ok(value)
+                },
+                |_| None,
+            )
+            .unwrap(),
+        );
         assert_eq!(result["changed"], true);
         assert_eq!(result["agents"][0]["report"], "b");
     }
@@ -991,12 +1076,82 @@ mod wait_tests {
         let error = wait_loop(
             &json!({"since": "c", "seconds": 5}),
             || Err(CliError::new("stale_context", "not a worker", EXIT_REQUEST)),
-            |_| {},
+            |_| None,
         )
         .unwrap_err();
         assert_eq!(error.code, "stale_context");
         for seconds in [0, 601] {
-            assert!(wait_loop(&json!({"seconds": seconds}), || Ok(json!([])), |_| {}).is_err());
+            assert!(wait_loop(&json!({"seconds": seconds}), || Ok(json!([])), |_| None).is_err());
         }
+    }
+
+    #[test]
+    fn wait_stops_at_once_when_the_caller_cancels_or_closes() {
+        let calls = Cell::new(0);
+        let since = cursor_of(&run("working"));
+        for stop in [WaitStop::Cancelled, WaitStop::Closed] {
+            let outcome = wait_loop(
+                &json!({"since": since, "seconds": 50}),
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(run("working"))
+                },
+                |_| Some(stop),
+            )
+            .unwrap();
+            assert!(matches!(outcome, WaitOutcome::Stopped(value) if value == stop));
+        }
+        assert_eq!(calls.get(), 2);
+    }
+}
+
+#[cfg(test)]
+mod cli_call_tests {
+    use super::*;
+
+    fn words(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn cli_verbs_are_recognised_but_a_folder_named_agent_still_opens() {
+        for verb in [
+            vec!["agent", "list"],
+            vec!["task", "report"],
+            vec!["role", "list"],
+            vec!["skill", "read"],
+            vec!["hook", "codex", "turn"],
+            vec!["mcp"],
+        ] {
+            assert!(cli_call(&words(&verb)), "{verb:?}");
+        }
+        for values in [
+            vec!["mcp", "extra"],
+            vec!["agent"],
+            vec!["task"],
+            vec!["role"],
+            vec!["skill"],
+            vec!["."],
+            vec!["file"],
+            vec!["work", "list"],
+        ] {
+            assert!(!cli_call(&words(&values)), "{values:?}");
+        }
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(temp.path().join("agent")).expect("agent folder");
+        std::fs::create_dir(temp.path().join("task")).expect("task folder");
+        assert!(!cli_call_in(&words(&["agent", "bogus"]), temp.path()));
+        assert!(!cli_call_in(&words(&["task", "bogus"]), temp.path()));
+        assert!(cli_call_in(&words(&["agent", "list"]), temp.path()));
+        assert!(cli_call_in(&words(&["task", "report"]), temp.path()));
+        assert!(!cli_call_in(&words(&["agent"]), temp.path()));
+    }
+
+    #[test]
+    fn cli_code_is_the_exit_code_as_a_number() {
+        assert_eq!(cli_code(words(&["--version"])), 0);
+        assert_eq!(cli_code(words(&["agent", "bogus"])), EXIT_USAGE);
+        assert_eq!(cli_code(words(&["ping", "--wat"])), EXIT_USAGE);
     }
 }

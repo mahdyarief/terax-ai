@@ -51,6 +51,10 @@ pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
     Ok((op.to_string(), validated))
 }
 
+pub(crate) fn known(group: &str, sub: &str) -> bool {
+    op(group, sub).is_ok()
+}
+
 fn op(group: &str, sub: &str) -> Result<&'static str, String> {
     match (group, sub) {
         ("agent", "list") => Ok("agent_list"),

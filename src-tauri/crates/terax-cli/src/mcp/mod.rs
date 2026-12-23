@@ -1,19 +1,37 @@
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 mod agents;
 use terax_control_protocol::public::{agents::AGENT_OPS, validate, OPS};
 use terax_sdk::{Client, Error};
 
 const MAX_LINE: usize = 65536;
 const PROTOCOL_VERSION: &str = "2025-06-18";
+const MAX_WAIT_SECONDS: u64 = 50;
 
 pub(super) fn run() -> io::Result<()> {
-    let stdin = io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut writer = io::stdout().lock();
-    serve(&mut Live::default(), &mut reader, &mut writer)
+    let (sender, receiver) = mpsc::channel();
+    let _reader = std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut reader = BufReader::new(stdin.lock());
+        loop {
+            match read_frame(&mut reader) {
+                Ok(Frame::Eof) | Err(_) => break,
+                Ok(frame) => {
+                    if sender.send(frame).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let stdout = io::stdout();
+    let mut writer = stdout.lock();
+    serve(&mut Live::default(), receiver, &mut writer)
 }
 
 trait Backend {
@@ -65,19 +83,32 @@ enum State {
 struct Server<B> {
     backend: B,
     state: State,
+    incoming: Receiver<Frame>,
+    deferred: VecDeque<Frame>,
+    closed: bool,
 }
 
 fn serve<B: Backend>(
     backend: &mut B,
-    reader: &mut impl BufRead,
+    incoming: Receiver<Frame>,
     writer: &mut impl Write,
 ) -> io::Result<()> {
     let mut server = Server {
         backend,
         state: State::New,
+        incoming,
+        deferred: VecDeque::new(),
+        closed: false,
     };
     loop {
-        let line = match read_frame(reader)? {
+        let frame = match server.deferred.pop_front() {
+            Some(frame) => frame,
+            None => match server.incoming.recv() {
+                Ok(frame) => frame,
+                Err(_) => return Ok(()),
+            },
+        };
+        let line = match frame {
             Frame::Eof => return Ok(()),
             Frame::Oversized => {
                 write_message(
@@ -90,6 +121,9 @@ fn serve<B: Backend>(
         };
         if let Some(response) = handle_line(&mut server, &line) {
             write_message(writer, &response)?;
+        }
+        if std::mem::take(&mut server.closed) {
+            return Ok(());
         }
     }
 }
@@ -176,8 +210,9 @@ fn handle_line<B: Backend>(server: &mut Server<B>, line: &[u8]) -> Option<Value>
         }
         return None;
     };
-    Some(match request(server, method, params) {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+    Some(match request(server, method, params, &id) {
+        Ok(Some(result)) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Ok(None) => return None,
         Err((code, message)) => error_response(&id, code, message),
     })
 }
@@ -186,7 +221,8 @@ fn request<B: Backend>(
     server: &mut Server<B>,
     method: &str,
     params: Value,
-) -> Result<Value, (i64, String)> {
+    id: &Value,
+) -> Result<Option<Value>, (i64, String)> {
     match method {
         "initialize" => {
             if server.state != State::New {
@@ -196,44 +232,63 @@ fn request<B: Backend>(
                 return Err((-32602, "initialize requires an object".to_string()));
             }
             server.state = State::Initializing;
-            Ok(json!({
+            Ok(Some(json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "terax", "version": env!("CARGO_PKG_VERSION") },
-            }))
+            })))
         }
         _ if server.state != State::Ready => Err((-32002, "Server not initialized".to_string())),
-        "ping" => Ok(json!({})),
+        "ping" => Ok(Some(json!({}))),
         "tools/list" => {
             let ops = server
                 .backend
                 .operations()
                 .map_err(|error| (-32603, format!("{}: {}", error.code, error.message)))?;
-            let tools: Vec<Value> = OPS
+            let mut tools: Vec<Value> = OPS
                 .iter()
-                .filter(|op| ops.iter().any(|available| available.as_str() == **op))
+                .filter(|op| offered(&ops, op))
                 .map(|op| {
-                    json!({
+                    let mut tool = json!({
                         "name": op,
                         "description": description(op),
                         "inputSchema": schema(op),
-                    })
+                    });
+                    if let Some(annotations) = annotations(op) {
+                        tool["annotations"] = annotations;
+                    }
+                    tool
                 })
-                .chain(
-                    AGENT_OPS
-                        .iter()
-                        .filter(|op| ops.iter().any(|v| v == **op))
-                        .filter_map(|op| agents::tool(op)),
-                )
                 .collect();
-            Ok(json!({ "tools": tools }))
+            tools.extend(
+                AGENT_OPS
+                    .iter()
+                    .filter(|op| offered(&ops, op))
+                    .filter_map(|op| agents::tool(op)),
+            );
+            if coordinates(&ops) {
+                tools.push(agents::wait_tool());
+            }
+            Ok(Some(json!({ "tools": tools })))
         }
-        "tools/call" => tools_call(server, params),
+        "tools/call" => tools_call(server, params, id),
         _ => Err((-32601, format!("Method not found: {method}"))),
     }
 }
 
-fn tools_call<B: Backend>(server: &mut Server<B>, params: Value) -> Result<Value, (i64, String)> {
+fn offered(ops: &[String], op: &str) -> bool {
+    ops.iter().any(|candidate| candidate == op)
+}
+
+fn coordinates(ops: &[String]) -> bool {
+    offered(ops, "agent_list") && offered(ops, "agent_spawn")
+}
+
+fn tools_call<B: Backend>(
+    server: &mut Server<B>,
+    params: Value,
+    id: &Value,
+) -> Result<Option<Value>, (i64, String)> {
     let Some(object) = params.as_object() else {
         return Err((
             -32602,
@@ -253,6 +308,9 @@ fn tools_call<B: Backend>(server: &mut Server<B>, params: Value) -> Result<Value
             ))
         }
     };
+    if name == "agent_wait" {
+        return agent_wait_call(server, args, id);
+    }
     if !OPS.contains(&name) && !AGENT_OPS.contains(&name) {
         return Err((-32602, format!("unsupported: {name}")));
     }
@@ -281,7 +339,7 @@ fn tools_call<B: Backend>(server: &mut Server<B>, params: Value) -> Result<Value
             args["path"] = json!(text);
         }
     }
-    Ok(match server.backend.call(name, args) {
+    Ok(Some(match server.backend.call(name, args) {
         Ok(result) => json!({
             "content": [{ "type": "text", "text": result.to_string() }],
             "isError": false,
@@ -290,7 +348,119 @@ fn tools_call<B: Backend>(server: &mut Server<B>, params: Value) -> Result<Value
             "content": [{ "type": "text", "text": format!("{}: {}", error.code, error.message) }],
             "isError": true,
         }),
-    })
+    }))
+}
+
+fn agent_wait_call<B: Backend>(
+    server: &mut Server<B>,
+    args: Value,
+    id: &Value,
+) -> Result<Option<Value>, (i64, String)> {
+    let ops = server
+        .backend
+        .operations()
+        .map_err(|error| (-32603, format!("{}: {}", error.code, error.message)))?;
+    if !coordinates(&ops) {
+        return Err((-32602, "unsupported: agent_wait".to_string()));
+    }
+    let params = wait_params(args).map_err(|message| (-32602, message))?;
+    let Server {
+        backend,
+        incoming,
+        deferred,
+        closed,
+        ..
+    } = server;
+    let outcome = crate::wait_loop(
+        &params,
+        || backend.call("agent_list", json!({})).map_err(crate::wait_error),
+        |millis| {
+            let stop = wait_for(incoming, deferred, millis, id);
+            if stop == Some(crate::WaitStop::Closed) {
+                *closed = true;
+            }
+            stop
+        },
+    );
+    match outcome {
+        Ok(crate::WaitOutcome::Done(result)) => Ok(Some(json!({
+            "content": [{ "type": "text", "text": result.to_string() }],
+            "isError": false,
+        }))),
+        Ok(crate::WaitOutcome::Stopped(_)) => Ok(None),
+        Err(error) => Ok(Some(json!({
+            "content": [{ "type": "text", "text": format!("{}: {}", error.code, error.message) }],
+            "isError": true,
+        }))),
+    }
+}
+
+fn wait_params(args: Value) -> Result<Value, String> {
+    let object = args
+        .as_object()
+        .ok_or_else(|| "invalid_params: args must be an object".to_string())?;
+    if let Some(extra) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "since" | "seconds"))
+    {
+        return Err(format!("invalid_params: unexpected field: {extra}"));
+    }
+    let mut params = Map::new();
+    if let Some(since) = object.get("since") {
+        let since = since
+            .as_str()
+            .ok_or_else(|| "invalid_params: since must be a string".to_string())?;
+        params.insert("since".to_string(), Value::String(since.to_string()));
+    }
+    let seconds = match object.get("seconds") {
+        None => MAX_WAIT_SECONDS,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| (1..=MAX_WAIT_SECONDS).contains(seconds))
+            .ok_or_else(|| {
+                format!("invalid_params: seconds must be from 1 to {MAX_WAIT_SECONDS}")
+            })?,
+    };
+    params.insert("seconds".to_string(), Value::from(seconds));
+    Ok(Value::Object(params))
+}
+
+fn wait_for(
+    incoming: &Receiver<Frame>,
+    deferred: &mut VecDeque<Frame>,
+    millis: u64,
+    id: &Value,
+) -> Option<crate::WaitStop> {
+    let deadline = Instant::now() + Duration::from_millis(millis);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match incoming.recv_timeout(remaining) {
+            Ok(Frame::Eof) => return Some(crate::WaitStop::Closed),
+            Ok(Frame::Oversized) => deferred.push_back(Frame::Oversized),
+            Ok(Frame::Line(line)) => {
+                if cancelled(&line, id) {
+                    return Some(crate::WaitStop::Cancelled);
+                }
+                deferred.push_back(Frame::Line(line));
+            }
+            Err(RecvTimeoutError::Timeout) => return None,
+            Err(RecvTimeoutError::Disconnected) => return Some(crate::WaitStop::Closed),
+        }
+    }
+}
+
+fn cancelled(line: &[u8], id: &Value) -> bool {
+    let Ok(message) = serde_json::from_slice::<Value>(line) else {
+        return false;
+    };
+    message.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+        && message
+            .get("params")
+            .and_then(|params| params.get("requestId"))
+            == Some(id)
 }
 
 fn error_response(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -301,11 +471,20 @@ fn error_response(id: &Value, code: i64, message: impl Into<String>) -> Value {
     })
 }
 
+fn annotations(op: &str) -> Option<Value> {
+    match op {
+        "get_context" | "list_terminals" | "get_diagnostics" => {
+            Some(json!({ "readOnlyHint": true }))
+        }
+        _ => None,
+    }
+}
+
 fn description(op: &str) -> &'static str {
     match op {
         "get_context" => "Inspect the active Terax tab and workspace context.",
         "get_selection" => "Ask the user to share the active editor selection once.",
-        "list_terminals" => "List non-private terminal tabs in this workspace without screen contents.",
+        "list_terminals" => "List the open terminal tabs of this Space, including agents a person opened, without screen contents. agent_list lists only the workers that Terax manages.",
         "notify" => "Show a brief status in the current workspace.",
         "manage_layout" => "Split existing tabs, resize, focus or restore the terminal layout without closing sessions.",
         "show_diff" => "Show a working-tree or staged Git diff without editing the repository.",
@@ -383,9 +562,14 @@ mod tests {
         }
 
         fn handle(&mut self, state: State, line: &str) -> Option<Value> {
+            let (sender, incoming) = mpsc::channel();
+            drop(sender);
             let mut server = Server {
                 backend: &mut *self,
                 state,
+                incoming,
+                deferred: VecDeque::new(),
+                closed: false,
             };
             handle_line(&mut server, line.as_bytes())
         }
@@ -405,10 +589,28 @@ mod tests {
         }
     }
 
+    fn frames(bytes: Vec<u8>) -> Receiver<Frame> {
+        let (sender, incoming) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = Cursor::new(bytes);
+            loop {
+                match read_frame(&mut reader) {
+                    Ok(Frame::Eof) | Err(_) => break,
+                    Ok(frame) => {
+                        if sender.send(frame).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        incoming
+    }
+
     fn exchange(mut backend: Fake, input: impl AsRef<[u8]>) -> (Vec<Value>, Fake) {
-        let mut reader = Cursor::new(input.as_ref().to_vec());
+        let incoming = frames(input.as_ref().to_vec());
         let mut output = Vec::new();
-        serve(&mut backend, &mut reader, &mut output).expect("serve");
+        serve(&mut backend, incoming, &mut output).expect("serve");
         let text = String::from_utf8(output).expect("utf8 output");
         assert!(text.is_empty() || text.ends_with('\n'));
         let responses = text
@@ -416,6 +618,48 @@ mod tests {
             .map(|line| serde_json::from_str(line).expect("response is JSON"))
             .collect();
         (responses, backend)
+    }
+
+    struct Lines(mpsc::Sender<Vec<u8>>, Vec<u8>);
+
+    impl Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.1.extend_from_slice(buf);
+            while let Some(index) = self.1.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = self.1.drain(..=index).collect();
+                let _ = self.0.send(line);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn live<B: Backend + Send + 'static>(
+        mut backend: B,
+    ) -> (mpsc::Sender<Frame>, Receiver<Vec<u8>>, std::thread::JoinHandle<io::Result<()>>) {
+        let (input, incoming) = mpsc::channel();
+        let (lines, output) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut writer = Lines(lines, Vec::new());
+            serve(&mut backend, incoming, &mut writer)
+        });
+        (input, output, handle)
+    }
+
+    fn send(input: &mpsc::Sender<Frame>, text: &str) {
+        for line in text.lines() {
+            input
+                .send(Frame::Line(line.as_bytes().to_vec()))
+                .expect("frame delivered");
+        }
+    }
+
+    fn response(output: &Receiver<Vec<u8>>, timeout: Duration) -> Value {
+        let line = output.recv_timeout(timeout).expect("response line");
+        serde_json::from_slice(&line).expect("response is JSON")
     }
 
     fn request(id: u64, method: &str, params: Value) -> String {
@@ -672,5 +916,195 @@ mod tests {
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0]["id"], 8);
         assert_eq!(responses[0]["error"]["code"], -32002);
+    }
+
+    const COORDINATOR: [&str; 9] = [
+        "agent_list",
+        "agent_status",
+        "agent_spawn",
+        "agent_stop",
+        "task_report",
+        "task_complete",
+        "list_terminals",
+        "get_context",
+        "get_diagnostics",
+    ];
+
+    #[test]
+    fn tools_are_listed_with_honest_annotations_and_wait_only_for_coordinators() {
+        let input = format!("{}{}", init(), request(2, "tools/list", json!({})));
+        let (responses, _) = exchange(Fake::new(&COORDINATOR), &input);
+        let tools = responses[1]["result"]["tools"].as_array().expect("tools");
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("{name} was not listed"))
+        };
+        let wait = find("agent_wait");
+        assert_eq!(wait["annotations"], json!({"readOnlyHint": true}));
+        assert_eq!(wait["inputSchema"]["properties"]["seconds"]["maximum"], 50);
+        assert_eq!(wait["inputSchema"]["properties"]["seconds"]["minimum"], 1);
+        assert_eq!(find("agent_list")["annotations"], json!({"readOnlyHint": true}));
+        assert_eq!(find("agent_status")["annotations"], json!({"readOnlyHint": true}));
+        assert_eq!(find("agent_stop")["annotations"], json!({"destructiveHint": true}));
+        assert_eq!(
+            find("task_report")["annotations"],
+            json!({"destructiveHint": false, "openWorldHint": false})
+        );
+        for op in ["list_terminals", "get_context", "get_diagnostics"] {
+            assert_eq!(find(op)["annotations"], json!({"readOnlyHint": true}), "{op}");
+            assert!(find(op).get("annotations").is_some(), "{op}");
+        }
+        let description = find("list_terminals")["description"].as_str().unwrap();
+        assert!(description.contains("agent_list"), "{description}");
+        assert!(description.contains("open terminal tabs"), "{description}");
+
+        let worker = ["list_terminals", "get_context", "get_diagnostics", "agent_list", "task_report", "task_inbox"];
+        let (responses, mut backend) = exchange(Fake::new(&worker), &input);
+        let tools = responses[1]["result"]["tools"].as_array().expect("tools");
+        assert!(
+            tools.iter().all(|tool| tool["name"] != "agent_wait"),
+            "a worker must not see agent_wait"
+        );
+        let line = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "agent_wait", "arguments": {}}
+        });
+        let refused = backend
+            .handle(State::Ready, &line.to_string())
+            .expect("response");
+        assert_eq!(refused["error"]["code"], -32602);
+        assert_eq!(refused["error"]["message"], "unsupported: agent_wait");
+    }
+
+    #[test]
+    fn agent_wait_validates_its_arguments_and_accepts_no_other_fields() {
+        let mut backend = Fake::new(&COORDINATOR);
+        for (args, message) in [
+            (json!({"seconds": 0}), "invalid_params: seconds must be from 1 to 50"),
+            (json!({"seconds": 51}), "invalid_params: seconds must be from 1 to 50"),
+            (json!({"seconds": "5"}), "invalid_params: seconds must be from 1 to 50"),
+            (json!({"since": 1}), "invalid_params: since must be a string"),
+            (json!({"token": "x"}), "invalid_params: unexpected field: token"),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "agent_wait", "arguments": args}
+            });
+            let response = backend
+                .handle(State::Ready, &line.to_string())
+                .expect("response");
+            assert_eq!(response["error"]["code"], -32602, "{args}");
+            assert_eq!(response["error"]["message"], message, "{args}");
+        }
+        assert!(backend.calls.is_empty());
+    }
+
+    struct Counting {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        agents: Value,
+    }
+
+    impl Backend for Counting {
+        fn operations(&mut self) -> Result<Vec<String>, Error> {
+            Ok(COORDINATOR.iter().map(|op| op.to_string()).collect())
+        }
+
+        fn call(&mut self, op: &str, _args: Value) -> Result<Value, Error> {
+            assert_eq!(op, "agent_list");
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.agents.clone())
+        }
+    }
+
+    #[test]
+    fn agent_wait_polls_until_the_time_ends_or_the_status_changes() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let backend = Counting {
+            calls: calls.clone(),
+            agents: json!([]),
+        };
+        let (input, output, handle) = live(backend);
+        send(&input, &init());
+        assert_eq!(response(&output, Duration::from_secs(5))["id"], 1);
+
+        let started = Instant::now();
+        send(
+            &input,
+            &request(
+                2,
+                "tools/call",
+                json!({"name": "agent_wait", "arguments": {"since": "[]", "seconds": 1}}),
+            ),
+        );
+        let reply = response(&output, Duration::from_secs(5));
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["isError"], false);
+        let result: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["cursor"], "[]");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(5), "{elapsed:?}");
+
+        drop(input);
+        handle.join().unwrap().expect("serve exits cleanly");
+    }
+
+    #[test]
+    fn agent_wait_ends_at_once_on_cancel_without_an_answer() {
+        let (input, output, handle) = live(Fake::new(&COORDINATOR));
+        send(&input, &init());
+        assert_eq!(response(&output, Duration::from_secs(5))["id"], 1);
+
+        let started = Instant::now();
+        send(
+            &input,
+            &request(
+                2,
+                "tools/call",
+                json!({"name": "agent_wait", "arguments": {"seconds": 50}}),
+            ),
+        );
+        std::thread::sleep(Duration::from_millis(150));
+        send(
+            &input,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n",
+        );
+        send(&input, &request(3, "ping", json!({})));
+        let reply = response(&output, Duration::from_secs(3));
+        assert_eq!(reply["id"], 3, "the cancelled wait is not answered");
+        assert_eq!(reply["result"], json!({}));
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+
+        drop(input);
+        handle.join().unwrap().expect("serve exits cleanly");
+        assert!(output.try_recv().is_err(), "no response was sent for the cancelled wait");
+    }
+
+    #[test]
+    fn agent_wait_ends_at_once_when_the_client_closes_the_pipe() {
+        let (input, output, handle) = live(Fake::new(&COORDINATOR));
+        send(&input, &init());
+        assert_eq!(response(&output, Duration::from_secs(5))["id"], 1);
+
+        let started = Instant::now();
+        send(
+            &input,
+            &request(
+                2,
+                "tools/call",
+                json!({"name": "agent_wait", "arguments": {"seconds": 50}}),
+            ),
+        );
+        std::thread::sleep(Duration::from_millis(150));
+        drop(input);
+        handle.join().unwrap().expect("serve exits cleanly");
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        assert!(output.try_recv().is_err(), "a closed pipe gets no answer");
     }
 }

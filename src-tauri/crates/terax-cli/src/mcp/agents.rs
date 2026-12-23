@@ -46,6 +46,45 @@ fn revision() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": 4294967295u32 })
 }
 
+fn annotations(op: &str) -> Option<Value> {
+    match op {
+        "agent_list" | "agent_status" | "agent_wait" | "skill_list" | "skill_read" | "role_list" => {
+            Some(json!({ "readOnlyHint": true }))
+        }
+        "agent_spawn" | "agent_assign" | "task_create" | "task_send" | "task_artifact"
+        | "task_inbox" | "task_report" | "task_complete" => {
+            Some(json!({ "destructiveHint": false, "openWorldHint": false }))
+        }
+        "agent_stop" => Some(json!({ "destructiveHint": true })),
+        _ => None,
+    }
+}
+
+pub(super) fn wait_tool() -> Value {
+    json!({
+        "name": "agent_wait",
+        "description": "Wait until a worker's status, report or completion changes, or up to 50 seconds. Polls agent_list. Returns {changed, cursor, agents}; pass a cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "since": {
+                    "type": "string",
+                    "description": "Cursor returned by an earlier agent_wait. Omit to report the first change after the wait starts.",
+                },
+                "seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "Seconds to wait, from 1 to 50. Defaults to 50.",
+                },
+            },
+            "required": [],
+            "additionalProperties": false,
+        },
+        "annotations": annotations("agent_wait").unwrap_or_else(|| json!({})),
+    })
+}
+
 pub(super) fn tool(op: &str) -> Option<Value> {
     if !AGENT_OPS.contains(&op) {
         return None;
@@ -141,7 +180,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
         ),
         _ => unreachable!("AGENT_OPS covers every handled operation"),
     };
-    Some(json!({
+    let mut tool = json!({
         "name": op,
         "description": description,
         "inputSchema": {
@@ -150,7 +189,11 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             "required": required,
             "additionalProperties": false,
         },
-    }))
+    });
+    if let Some(annotations) = annotations(op) {
+        tool["annotations"] = annotations;
+    }
+    Some(tool)
 }
 
 #[cfg(test)]
@@ -323,5 +366,45 @@ mod tests {
                 assert!(error.starts_with("invalid_params:"), "{op}: {error}");
             }
         }
+    }
+
+    #[test]
+    fn tools_carry_honest_annotations() {
+        for op in ["agent_list", "agent_status", "agent_wait", "skill_list", "skill_read", "role_list"] {
+            let annotations = annotations(op).unwrap_or_else(|| panic!("{op}: missing annotations"));
+            assert_eq!(annotations, json!({ "readOnlyHint": true }), "{op}");
+        }
+        for op in [
+            "agent_spawn",
+            "agent_assign",
+            "task_create",
+            "task_send",
+            "task_artifact",
+            "task_inbox",
+            "task_report",
+            "task_complete",
+        ] {
+            let annotations = annotations(op).unwrap_or_else(|| panic!("{op}: missing annotations"));
+            assert_eq!(
+                annotations,
+                json!({ "destructiveHint": false, "openWorldHint": false }),
+                "{op}"
+            );
+        }
+        let stop = annotations("agent_stop").unwrap();
+        assert_eq!(stop, json!({ "destructiveHint": true }));
+        for op in AGENT_OPS {
+            let tool = tool(op).unwrap();
+            assert!(tool.get("annotations").is_some(), "{op}");
+            assert!(annotations(op).is_some(), "{op}");
+        }
+        assert!(annotations("get_context").is_none());
+        let wait = wait_tool();
+        assert_eq!(wait["name"], "agent_wait");
+        assert_eq!(wait["annotations"], json!({ "readOnlyHint": true }));
+        assert_eq!(wait["inputSchema"]["additionalProperties"], false);
+        assert_eq!(wait["inputSchema"]["required"], json!([]));
+        assert_eq!(wait["inputSchema"]["properties"]["seconds"]["maximum"], 50);
+        assert_eq!(wait["inputSchema"]["properties"]["seconds"]["minimum"], 1);
     }
 }

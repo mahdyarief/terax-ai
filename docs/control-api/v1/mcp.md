@@ -14,6 +14,11 @@ a coordinator, launching/approving workers, taking over a worker, deciding
 stop requests, editing team settings, and claiming coordinator proposals exist
 in the desktop and paired web panels. A browser with full access has these controls in its assigned Spaces unless the desktop switched them off; any other browser needs explicit per-device, per-Space grants. See the [permission matrix](permission-matrix.md#people). Stop confirmation requires the session that launched the worker.
 
+The desktop app binary answers `agent`, `task`, `role` and `skill` commands (with
+a subcommand), `hook`, and `mcp` itself before it starts its runtime or opens a
+window. A first word that is an existing folder is still opened as a path when
+the second word is not a known subcommand.
+
 ## Configure an agent
 
 Start the agent in a Terax terminal: the server finds the app through the
@@ -74,7 +79,8 @@ agent, task, skill and role tools need all of these.
 ## Supported tools
 
 Only operations present in the caller's capability list are listed by
-`tools/list` and accepted by `tools/call`. The capability list is re-queried
+`tools/list` and accepted by `tools/call`; `agent_wait` is listed when both
+`agent_list` and `agent_spawn` are available. The capability list is re-queried
 on every call.
 
 | Tool | Caller | Arguments | Notes |
@@ -82,13 +88,14 @@ on every call.
 | `get_context` | Any allowed pane | none | Returns the caller's own `spaceId`, `tabId`, `paneId` and `host`. |
 | `get_selection` | Any allowed pane | none | Asks the person to share the selected editor text once. Returns `text`, or `permission_denied` when they refuse, do not answer in about 4 seconds, or the window is not focused. |
 | `notify` | Any allowed pane | `message` | Shows a short status. Within 1.5 seconds of the last one it is dropped and `coalesced` is true. |
-| `list_terminals` | Any allowed pane | none | Lists the Space's non-private terminal tabs (`tabId`, `title`, `paneId`, `status`, `position`), never their contents. |
+| `list_terminals` | Any allowed pane | none | Lists the open terminal tabs of this Space, including agent tabs a person opened (`tabId`, `title`, `paneId`, `status`, `position`), never their contents. `agent_list` lists only the workers Terax manages. |
 | `manage_layout` | Any allowed pane | `action`; `tabId` for `focus` and `split`; `percent` for `resize`; nothing more for `restore` | Arranges existing terminal tabs. Works only while the caller's tab is the active one, and never closes a tab. |
 | `show_diff` | Any allowed pane | `path`, optional `staged`, `focus` | Opens the working-tree diff of a file, or the staged one. The repository is not changed. |
 | `open_file` | Any allowed pane | `path`, optional `line`, `column`, `focus` | Opens a file in the editor. |
 | `show_preview` | Any allowed pane | `path`, optional `mode` (`preview`\|`split`), `beside`, `focus` | Shows Markdown or Mermaid; HTML and PDF only in `preview` mode. |
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
 | `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. |
+| `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` differs from `since` or the time ends, and returns `{changed, cursor, agents}`. It polls `agent_list` every 2 seconds and opens a fresh control connection per poll. A cancelled call or a closed pipe ends it at once without an answer. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
 | `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `title`, `model` | Proposes one new worker; requires human approval. |
 | `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
@@ -107,6 +114,12 @@ on every call.
 on the screen that holds the terminal's Space, a desktop window or an `/app`
 page, and `get_diagnostics` reads only that screen's editor. When the page is
 gone they fail; see [Identity](contract.md#identity).
+
+Tools carry MCP annotations. `get_context`, `list_terminals`, `get_diagnostics`,
+`agent_list`, `agent_status`, `agent_wait`, `skill_list`, `skill_read` and
+`role_list` are read-only; `agent_spawn`, `agent_assign` and `task_*` are not
+destructive and stay inside the workspace; `agent_stop` is destructive. An MCP
+client may use these hints to decide whether to ask the person before a call.
 
 String bounds enforced both by MCP schema/CLI validation and the host:
 `name` ≤ 64, `role`/`id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
@@ -257,10 +270,12 @@ terax role list
 
 Flags map to the same camelCase API fields (`--tab` → `name`,
 `--request-id` → `requestId`, `--title` → `title`, `--state` → `state`, etc.).
-`terax agent wait` is CLI only: it calls `agent_list` every 2 seconds until the
-cursor (name, revision, report, complete and the set of runs) differs from
-`--since`, or the time (default 100 seconds) is over, and prints
+`terax agent wait` is also the MCP tool `agent_wait` for coordinators. It calls
+`agent_list` every 2 seconds until the cursor (name, revision, report, complete
+and the set of runs) differs from `--since`, or the time is over, and prints
 `{ changed, cursor, agents }`. A refused `agent_list` ends it with that error.
+The CLI accepts 1 to 600 seconds (default 100); the MCP tool accepts 1 to 50
+(seconds defaults to 50) and ends at once when cancelled or when its pipe closes.
 When `team.mcp` is on and a coordinator is bound, each worker brief ends with
 the fixed line that names `terax task report` and `terax task inbox`. `agent spawn` needs `--role` or
 `--provider`, with the same errors as MCP. Unknown or duplicate flags are usage
@@ -286,9 +301,11 @@ binding commands.
   `"<code>: <message>"` (for example `permission_denied: ...` or
   `no_context: ...`), not JSON-RPC errors. Param validation errors and
   unsupported/out-of-scope tools are JSON-RPC `-32602` errors.
-- Calls run one at a time and `notifications/cancelled` has no effect: a
-  started call is finished and answered, and the next request waits for it. A
-  host that does not answer ends it with `timeout` after 7 seconds.
+- Calls run one at a time and the next request waits for a started call to
+  finish. `notifications/cancelled` ends a running `agent_wait` at once, with
+  no response for that id; a closed stdin ends it at once as well. Other calls
+  finish and answer before a cancellation is read. A host that does not answer
+  ends a call with `timeout` after 7 seconds.
 - Relative file paths in `open_file`, `show_preview`, `show_diff`, and
   `get_diagnostics` are resolved to absolute paths before forwarding; other tools reject extra
   fields.
