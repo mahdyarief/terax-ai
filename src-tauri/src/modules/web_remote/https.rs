@@ -5,10 +5,16 @@
 //! configures serve when nothing else has: a serve config it did not create is
 //! left untouched, and stopping takes only its own mount away.
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use crate::modules::proc::capture::{self, Limits};
 
 /// The HTTPS port `tailscale serve` listens on.
 pub const HTTPS_PORT: u16 = 443;
+
+/// A stuck tailscaled never answers; a caller must be able to ask again.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Runs the CLI off the async runtime: it is a short, blocking call.
 async fn tailscale(args: &[&str]) -> Result<Output, String> {
@@ -123,11 +129,44 @@ pub fn parse_magic_dns(status_json: &str) -> Option<String> {
 
 /// This machine's MagicDNS name, which is what the browser opens.
 pub async fn magic_dns() -> Result<String, String> {
-    let output = tailscale(&["status", "--json"]).await?;
-    if !output.status.success() {
-        return Err(failure(&output));
+    magic_dns_from("tailscale", STATUS_TIMEOUT).await
+}
+
+async fn magic_dns_from(
+    program: impl Into<std::ffi::OsString>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let program = program.into();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        capture::run(
+            Command::new(program)
+                .args(["status", "--json"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            timeout,
+            Limits {
+                stdout: 16 * 1024 * 1024,
+                stderr: 64 * 1024,
+                stop_on_stdout_cap: false,
+            },
+        )
+        .map_err(|error| format!("Could not run tailscale: {error}"))
+    })
+    .await
+    .map_err(|error| format!("tailscale task failed: {error}"))??;
+    if status.timed_out {
+        return Err("Tailscale did not answer in time.".to_string());
     }
-    parse_magic_dns(&String::from_utf8_lossy(&output.stdout))
+    if status.exit_code != Some(0) {
+        let text = String::from_utf8_lossy(&status.stderr).trim().to_string();
+        return Err(if text.is_empty() {
+            "tailscale status failed.".to_string()
+        } else {
+            text
+        });
+    }
+    parse_magic_dns(&String::from_utf8_lossy(&status.stdout))
         .ok_or_else(|| "Tailscale did not report a DNS name for this machine.".to_string())
 }
 
@@ -273,5 +312,44 @@ mod tests {
         assert_eq!(parse_magic_dns(status).as_deref(), Some("box.tail1.ts.net"));
         assert_eq!(parse_magic_dns(r#"{"Self":{}}"#), None);
         assert_eq!(parse_magic_dns("garbage"), None);
+    }
+
+    /// A stand-in for the tailscale command; the real one is never asked.
+    #[cfg(unix)]
+    fn stand_in(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("tailscale");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_the_status_command_and_gives_up_on_a_stuck_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |script: &str, timeout| {
+            let program = stand_in(dir.path(), script);
+            tauri::async_runtime::block_on(magic_dns_from(program, timeout))
+        };
+        let long = Duration::from_secs(20);
+        assert_eq!(
+            ask(
+                r#"[ "$*" = "status --json" ] && echo '{"Self":{"DNSName":"box.tail1.ts.net."}}'"#,
+                long
+            )
+            .as_deref(),
+            Ok("box.tail1.ts.net")
+        );
+        assert_eq!(
+            ask("echo 'not logged in' >&2; exit 1", long),
+            Err("not logged in".to_string())
+        );
+        assert_eq!(
+            ask("exec sleep 30", Duration::from_millis(200)),
+            Err("Tailscale did not answer in time.".to_string())
+        );
+        let missing = dir.path().join("none");
+        assert!(tauri::async_runtime::block_on(magic_dns_from(missing, long)).is_err());
     }
 }
