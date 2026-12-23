@@ -124,7 +124,7 @@ export function AgentOrchestrationSection() {
         <SettingRow label="Workspace">
           <select
             aria-label="Workspace"
-            class="h-7 max-w-full min-w-44 rounded-md border border-transparent bg-input/50 px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:text-base"
+            class="h-7 max-w-full min-w-44 rounded-md max-md:w-44 border border-transparent bg-input/50 px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:text-base"
             value={selected() ?? ""}
             disabled={saving() || !snapshot()?.spaces.length}
             onChange={(event) => {

@@ -4,7 +4,10 @@ import { Input } from "@/ui/input";
 import { Textarea } from "@/ui/textarea";
 import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createSignal, For, Show } from "solid-js";
+import { useNarrowViewport } from "@/core/useNarrowViewport";
+import { Delete02Icon, Edit02Icon } from "@hugeicons/core-free-icons";
 import { Field, SettingsError } from "../form";
+import { RowActions } from "../RowActions";
 
 type ServerEntry = Record<string, unknown>;
 type Servers = Record<string, ServerEntry>;
@@ -144,6 +147,9 @@ export function McpManager(props: { root: string }) {
   const [newName, setNewName] = createSignal("");
   // Few people need this part: it opens by itself only with something to show.
   const [open, setOpen] = createSignal(false);
+  // At phone width a server is one row; its fields open from the row's menu.
+  const narrow = useNarrowViewport();
+  const [editing, setEditing] = createSignal<string>();
   let generation = 0;
 
   async function load(root: string) {
@@ -223,6 +229,7 @@ export function McpManager(props: { root: string }) {
     if (!name || servers()[name]) return;
     update({ ...servers(), [name]: { command: "" } });
     setNewName("");
+    setEditing(name);
   }
 
   function removeServer(name: string) {
@@ -332,11 +339,8 @@ export function McpManager(props: { root: string }) {
             <For each={serverNames()}>
               {(name) => {
                 const entry = () => servers()[name] ?? {};
-                return (
-                  <fieldset class="flex min-w-0 flex-col gap-2 rounded-md border border-border/60 px-3 pt-1 pb-3">
-                    <legend class="max-w-full px-1 font-medium break-all">
-                      {name}
-                    </legend>
+                const fields = () => (
+                  <>
                     <Field label="Command">
                       <Input
                         class="font-mono"
@@ -402,16 +406,63 @@ export function McpManager(props: { root: string }) {
                         }}
                       />
                     </Field>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      class="self-end"
-                      aria-label={`Remove ${name}`}
-                      onClick={() => removeServer(name)}
-                    >
-                      Remove
-                    </Button>
-                  </fieldset>
+                  </>
+                );
+                const summary = () =>
+                  [entry().command, entry().url].find(
+                    (value) => typeof value === "string" && value,
+                  ) as string | undefined;
+                const open = () => editing() === name;
+                return (
+                  <Show
+                    when={narrow()}
+                    fallback={
+                      <fieldset class="flex min-w-0 flex-col gap-2 rounded-md border border-border/60 px-3 pt-1 pb-3">
+                        <legend class="max-w-full px-1 font-medium break-all">
+                          {name}
+                        </legend>
+                        {fields()}
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          class="self-end"
+                          aria-label={`Remove ${name}`}
+                          onClick={() => removeServer(name)}
+                        >
+                          Remove
+                        </Button>
+                      </fieldset>
+                    }
+                  >
+                    <div class="flex flex-col gap-2 rounded-md border border-border/60 px-3 py-2">
+                      <div class="flex items-center gap-2">
+                        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span class="font-medium break-all">{name}</span>
+                          <code class="truncate font-mono text-[11px] text-muted-foreground">
+                            {summary() ?? "No command yet"}
+                          </code>
+                        </div>
+                        <RowActions
+                          label={name}
+                          actions={[
+                            {
+                              label: open() ? "Close" : "Edit",
+                              icon: Edit02Icon,
+                              select: () =>
+                                setEditing(open() ? undefined : name),
+                            },
+                            {
+                              label: "Remove",
+                              icon: Delete02Icon,
+                              destructive: true,
+                              select: () => removeServer(name),
+                            },
+                          ]}
+                        />
+                      </div>
+                      <Show when={open()}>{fields()}</Show>
+                    </div>
+                  </Show>
                 );
               }}
             </For>

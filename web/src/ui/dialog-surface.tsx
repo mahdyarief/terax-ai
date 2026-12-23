@@ -126,7 +126,7 @@ export function DialogSurface(
           data-shortcut-scope={props.shortcutScope}
           data-size={props.alert ? "default" : undefined}
           class={cn(
-            "fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-6 rounded-lg bg-popover p-6 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/5 duration-100 outline-none dark:ring-foreground/10 motion-safe:data-expanded:animate-in motion-safe:data-expanded:fade-in-0 motion-safe:data-expanded:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95",
+            "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full -translate-x-1/2 -translate-y-1/2 gap-6 overflow-y-auto rounded-lg bg-popover p-6 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/5 duration-100 outline-none dark:ring-foreground/10 motion-safe:data-expanded:animate-in motion-safe:data-expanded:fade-in-0 motion-safe:data-expanded:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95",
             props.alert
               ? "group/alert-dialog-content max-w-xs sm:max-w-md"
               : "max-w-[calc(100%-2rem)] sm:max-w-md",

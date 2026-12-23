@@ -1,12 +1,16 @@
 import { SettingsWindow } from "@/features/settings/SettingsWindow";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { narrowPage } from "./narrow";
 
 const bridge = vi.hoisted(() => ({
   listener: undefined as undefined | ((event: { payload: string }) => void),
   stop: vi.fn(),
 }));
-vi.mock("@/core/state", () => ({ useTopic: () => ({ value: { revision: 1 } }) }));
+vi.mock("@/core/state", () => ({
+  useTopic: () => ({ value: { revision: 1 } }),
+}));
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
   isTauri: () => true,
@@ -28,6 +32,7 @@ vi.mock("../GeneralSection", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
 
@@ -66,7 +71,9 @@ it("sends legacy assistant tabs to General and keeps native navigation and keybo
 });
 
 it("takes the focus from the page as an overlay and gives it back", () => {
-  const terminal = document.body.appendChild(document.createElement("textarea"));
+  const terminal = document.body.appendChild(
+    document.createElement("textarea"),
+  );
   terminal.focus();
   const view = render(() => (
     <SettingsWindow initialTab="about" onClose={() => {}} />
@@ -75,4 +82,25 @@ it("takes the focus from the page as an overlay and gives it back", () => {
   view.unmount();
   expect(document.activeElement).toBe(terminal);
   terminal.remove();
+});
+
+it("shows the section as one menu button at phone width", async () => {
+  narrowPage();
+  const onClose = vi.fn();
+  const view = render(() => (
+    <SettingsWindow initialTab="general" onClose={onClose} />
+  ));
+  expect(view.queryByRole("tablist")).toBeNull();
+  const button = await view.findByRole("button", { name: "General" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(button));
+  fireEvent.click(button);
+  flush();
+  const about = await screen.findByRole("menuitemradio", { name: "About" });
+  expect(screen.getAllByRole("menuitemradio")).toHaveLength(8);
+  fireEvent.click(about);
+  flush();
+  expect(await view.findByRole("heading", { name: "About" })).toBeTruthy();
+  expect(view.getByRole("button", { name: "About" })).toBeTruthy();
+  view.getByRole("button", { name: "Close" }).click();
+  expect(onClose).toHaveBeenCalledOnce();
 });

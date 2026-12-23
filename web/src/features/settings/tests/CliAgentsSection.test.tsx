@@ -9,6 +9,7 @@ import {
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { CliAgentsSection } from "../CliAgentsSection";
+import { narrowPage } from "./narrow";
 
 const bridge = vi.hoisted(() => ({
   remote: false,
@@ -54,6 +55,7 @@ vi.mock("@/core/state", () => ({
 beforeAll(async () => {
   await import("@/ui/dialog-surface");
   await import("@/ui/select-surface");
+  await import("@/ui/menu-surface");
 });
 
 // The store outlives a test, so revisions keep rising across them.
@@ -77,6 +79,7 @@ afterEach(() => {
   cleanup();
   bridge.remote = false;
   bridge.grant = null;
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -406,4 +409,24 @@ it("lets a full-access /app/ device add, edit, toggle and reset agents", async (
   expect(
     bridge.update.mock.calls[3][0].cliAgents.stored.overrides.claude,
   ).toBeUndefined();
+});
+
+it("keeps the switch in the row and the rest in one menu at phone width", async () => {
+  narrowPage();
+  const view = open();
+  expect(view.queryByRole("button", { name: "Move up" })).toBeNull();
+  expect(
+    view.getByRole("switch", { name: "Show Codex in the launcher" }),
+  ).toBeDefined();
+  fireEvent.click(view.getByRole("button", { name: "More for Codex" }));
+  flush();
+  await screen.findByRole("menuitem", { name: "Move up" });
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Move up", "Move down", "Edit", "Reset to codex"]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+  flush();
+  expect(
+    await screen.findByRole("dialog", { name: "Edit Codex" }),
+  ).toBeDefined();
 });

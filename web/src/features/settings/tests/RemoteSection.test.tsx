@@ -1,6 +1,7 @@
 import type { RemoteContext } from "@/core/remoteWorkspace";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { narrowPage } from "./narrow";
 
 const harness = vi.hoisted(() => ({
   remote: true,
@@ -184,6 +185,20 @@ describe("RemoteSection in a browser", () => {
         id: "def456",
       }),
     );
+  });
+
+  it("puts Access and Revoke in one menu at phone width", async () => {
+    narrowPage();
+    inventory = [device()];
+    const view = render(() => <RemoteSection />);
+    fireEvent.click(
+      await view.findByRole("button", { name: "More for Laptop" }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Access" }));
+    expect(
+      await view.findByRole("checkbox", { name: "Laptop Type" }),
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Revoke Laptop" })).toBeNull();
   });
 
   it("shows its own row as This device with no controls", async () => {

@@ -1,5 +1,6 @@
 import { WindowControls } from "@/app/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
+import { useNarrowViewport } from "@/core/useNarrowViewport";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
@@ -22,6 +23,7 @@ import {
   Loading,
   lazy,
   onSettled,
+  Show,
 } from "solid-js";
 import { SettingsProvider } from "./form";
 import { GeneralSection } from "./GeneralSection";
@@ -96,6 +98,11 @@ const tabs = [
     ),
   },
 ] as const;
+export type SettingsTab = (typeof tabs)[number];
+// Only a phone shows it: it stays out of the window's first load.
+const SectionMenu = lazy(() =>
+  import("./SectionMenu").then((m) => ({ default: m.SectionMenu })),
+);
 const LEGACY_TABS = new Set(["agents", "models", "ai", "connections"]);
 function findTab(input: string | null) {
   const id = input && LEGACY_TABS.has(input) ? "general" : input;
@@ -118,12 +125,7 @@ export function SettingsWindow(
       if (found) setActive(found);
     },
   );
-  // On a narrow page the strip scrolls; keep the chosen tab in it.
-  createEffect(active, (tab) => {
-    document
-      .getElementById(`tab-${tab.id}`)
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  });
+  const narrow = useNarrowViewport();
   const Section = dynamicComponent(() => active().section);
   onSettled(() => {
     if (!isTauri() || props.onClose) return;
@@ -174,7 +176,7 @@ export function SettingsWindow(
     document.getElementById(`tab-${tab.id}`)?.focus();
   }
   return (
-    <div class="flex h-screen flex-col overflow-hidden bg-background text-foreground select-none">
+    <div class="flex h-dvh flex-col overflow-hidden bg-background text-foreground select-none">
       <header
         data-tauri-drag-region
         class={[
@@ -186,30 +188,44 @@ export function SettingsWindow(
           data-tauri-drag-region
           class="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          <div
-            role="tablist"
-            aria-label="Settings"
-            class="hit-dense mx-auto flex items-center gap-0.5 [--hit-height:36px]"
+          <Show
+            when={!narrow()}
+            fallback={
+              <Loading>
+                <SectionMenu
+                  tabs={tabs}
+                  active={active()}
+                  onSelect={setActive}
+                  focus={!!props.onClose}
+                />
+              </Loading>
+            }
           >
-            <For each={tabs}>
-              {(tab) => (
-                <button
-                  type="button"
-                  role="tab"
-                  id={`tab-${tab.id}`}
-                  aria-controls="settings-panel"
-                  aria-selected={active() === tab ? "true" : "false"}
-                  tabindex={active() === tab ? 0 : -1}
-                  onKeyDown={navigate}
-                  onClick={() => setActive(tab)}
-                  class="hit-area relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset aria-selected:bg-muted aria-selected:text-foreground"
-                >
-                  <Icon icon={tab.icon} size={14} strokeWidth={1.75} />
-                  <span>{tab.label}</span>
-                </button>
-              )}
-            </For>
-          </div>
+            <div
+              role="tablist"
+              aria-label="Settings"
+              class="hit-dense mx-auto flex items-center gap-0.5 [--hit-height:36px]"
+            >
+              <For each={tabs}>
+                {(tab) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-controls="settings-panel"
+                    aria-selected={active() === tab ? "true" : "false"}
+                    tabindex={active() === tab ? 0 : -1}
+                    onKeyDown={navigate}
+                    onClick={() => setActive(tab)}
+                    class="hit-area relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset aria-selected:bg-muted aria-selected:text-foreground"
+                  >
+                    <Icon icon={tab.icon} size={14} strokeWidth={1.75} />
+                    <span>{tab.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
         {props.onClose ? (
           <Button
@@ -224,9 +240,10 @@ export function SettingsWindow(
           USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />
         )}
       </header>
-      <main class="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-7 sm:px-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <main class="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-[calc(1.75rem+env(safe-area-inset-bottom))] sm:px-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: Both roles take a label. */}
         <div
-          role="tabpanel"
+          role={narrow() ? "region" : "tabpanel"}
           id="settings-panel"
           aria-labelledby={`tab-${active().id}`}
           class="mx-auto w-full max-w-160"

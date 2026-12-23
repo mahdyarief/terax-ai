@@ -2,6 +2,7 @@ import { OtherHostsInBrowser } from "@/features/settings/RemoteSection";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { narrowPage } from "./narrow";
 
 vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
 
@@ -30,6 +31,27 @@ it("lists, opens and removes a saved host", async () => {
   fireEvent.click(ui.getByRole("button", { name: "Remove" }));
   flush();
   expect(screen.queryByText("A")).toBeNull();
+  vi.unstubAllGlobals();
+});
+
+it("opens, copies and removes a host from one menu at phone width", async () => {
+  narrowPage();
+  localStorage.setItem(
+    "terax.otherHosts",
+    JSON.stringify([{ origin: "https://a.tailnet.ts.net", label: "A" }]),
+  );
+  const ui = render(() => <OtherHostsInBrowser />);
+  flush();
+  expect(ui.queryByRole("button", { name: "Remove" })).toBeNull();
+  fireEvent.click(ui.getByRole("button", { name: "More for A" }));
+  flush();
+  const remove = await screen.findByRole("menuitem", { name: "Remove" });
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Open", "Copy address", "Remove"]);
+  fireEvent.click(remove);
+  flush();
+  expect(ui.queryByText("A")).toBeNull();
   vi.unstubAllGlobals();
 });
 

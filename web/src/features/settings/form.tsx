@@ -104,14 +104,17 @@ export function SettingsProvider(props: { children: Element }) {
 export const CARD =
   "divide-y divide-border/60 rounded-lg border border-border/60 bg-card/60";
 
-/** One line of a card: name and help on the left, control on the right. A wide
- * control moves under the name on a narrow page. */
+/** One line of a card: name and help on the left, control on the right. */
 export const ROW =
-  "flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2";
+  "flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 max-md:gap-x-2";
 
 /** A row of sliders, which bring their own label and value. */
 export const SLIDERS =
   "flex flex-col gap-3 px-3 py-2.5 [&_input]:-my-1 [&_span]:text-xs [&_span:first-child]:font-medium [&_span:first-child]:text-foreground";
+
+/** The buttons under a dialog's form stay in view while a long form scrolls. */
+export const DIALOG_ACTIONS =
+  "sticky -bottom-6 -mx-6 -mb-6 flex flex-wrap justify-end gap-2 bg-popover px-6 pt-2 pb-6";
 
 export function SettingsError(props: { message: string }) {
   return (
@@ -172,22 +175,32 @@ export function SettingGroup(props: {
   );
 }
 
+/** At phone width the help goes under both, over the full width. `below` puts
+ * a long value or a wide field there too. */
 export function SettingRow(props: {
   label: Element;
   description?: Element;
+  below?: boolean;
   children?: Element;
 }) {
   return (
-    <div class={ROW}>
-      <div class="flex min-w-0 flex-1 basis-40 flex-col gap-0.5">
+    <div
+      class={`${ROW} max-md:grid max-md:grid-cols-[minmax(4rem,1fr)_auto] max-md:content-center max-md:gap-y-1`}
+    >
+      <div class="flex min-w-0 flex-1 basis-40 flex-col gap-0.5 max-md:contents">
         <span class="text-xs font-medium break-words">{props.label}</span>
         <Show when={props.description}>
-          <span class="text-[11px] break-words text-muted-foreground">
+          <span class="text-[11px] break-words text-muted-foreground max-md:order-1 max-md:col-span-2">
             {props.description}
           </span>
         </Show>
       </div>
-      <div class="flex max-w-full min-w-0 items-center text-xs">
+      <div
+        class={[
+          "flex max-w-full min-w-0 items-center text-xs",
+          props.below && "max-md:order-2 max-md:col-span-2",
+        ]}
+      >
         {props.children}
       </div>
     </div>

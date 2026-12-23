@@ -2,9 +2,11 @@ import {
   cleanup,
   fireEvent as rawEvent,
   render,
+  screen,
 } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { narrowPage } from "../../tests/narrow";
 import { McpManager, maskServers } from "../McpManager";
 
 const flushHandler = <T extends (...args: never[]) => unknown>(fn: T) =>
@@ -37,6 +39,7 @@ const masked = {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -270,4 +273,21 @@ it("replaces baseline with the saved config and requires a new review", async ()
     (view.getByRole("button", { name: "Review changes" }) as HTMLButtonElement)
       .disabled,
   ).toBe(true);
+});
+
+it("shows a server as one row with a menu at phone width", async () => {
+  narrowPage();
+  bridge.invoke.mockResolvedValue({ revision: "r1", servers: masked });
+  const view = render(() => <McpManager root="/work/repo" />);
+  await view.findByText("alpha");
+  expect(view.queryByLabelText("Command")).toBeNull();
+  const more = view.getByRole("button", { name: "More for alpha" });
+  fireEvent.click(more);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  expect((view.getByLabelText("Command") as HTMLInputElement).value).toBe(
+    "node",
+  );
+  fireEvent.click(more);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  expect(view.queryByRole("button", { name: "More for alpha" })).toBeNull();
 });

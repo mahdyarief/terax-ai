@@ -1,7 +1,9 @@
 import type { Grant_Deserialize } from "@/core/bindings";
 import { errorMessage } from "@/core/errorMessage";
 import { ROW, SettingGroup } from "@/features/settings/form";
+import { RowActions } from "@/features/settings/RowActions";
 import { Button } from "@/ui/button";
+import { Delete02Icon, Shield01Icon } from "@hugeicons/core-free-icons";
 import {
   createEffect,
   createSignal,
@@ -264,25 +266,43 @@ export function DeviceList(props: {
                     </div>
                     <Show when={!props.readOnly && !ownDevice(device())}>
                       <div class="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          aria-label={`Access for ${name()}`}
-                          aria-expanded={open() ? "true" : "false"}
-                          onClick={() =>
-                            setOpenDevice(open() ? null : device().id)
-                          }
+                        <RowActions
+                          label={name()}
+                          actions={[
+                            {
+                              label: open() ? "Close access" : "Access",
+                              icon: Shield01Icon,
+                              select: () =>
+                                setOpenDevice(open() ? null : device().id),
+                            },
+                            {
+                              label: "Revoke",
+                              icon: Delete02Icon,
+                              destructive: true,
+                              select: () => void revoke(device()),
+                            },
+                          ]}
                         >
-                          Access
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          aria-label={`Revoke ${name()}`}
-                          onClick={() => void revoke(device())}
-                        >
-                          Revoke
-                        </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            aria-label={`Access for ${name()}`}
+                            aria-expanded={open() ? "true" : "false"}
+                            onClick={() =>
+                              setOpenDevice(open() ? null : device().id)
+                            }
+                          >
+                            Access
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            aria-label={`Revoke ${name()}`}
+                            onClick={() => void revoke(device())}
+                          >
+                            Revoke
+                          </Button>
+                        </RowActions>
                       </div>
                     </Show>
                   </div>

@@ -158,7 +158,7 @@ export function ShortcutsSection() {
                         settings.prefs.shortcuts[item.id] !== undefined;
                       return (
                         <div class={`group ${ROW}`}>
-                          <span class="min-w-0 flex-1 basis-32 text-xs font-medium">
+                          <span class="min-w-0 flex-1 basis-32 text-xs max-md:basis-24 font-medium">
                             {item.label}
                             <Show when={notes()[item.id]}>
                               {(note) => (

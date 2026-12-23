@@ -32,6 +32,11 @@ import { Switch } from "@/ui/switch";
 import { toast } from "@/ui/toast";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import {
+  Copy01Icon,
+  Delete02Icon,
+  LinkSquare02Icon,
+} from "@hugeicons/core-free-icons";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import {
   describeError,
@@ -41,6 +46,7 @@ import {
   SettingRow,
   SettingsError,
 } from "./form";
+import { RowActions } from "./RowActions";
 import { NUMBER_INPUT } from "./preferences/controls";
 
 type AuditEntry = {
@@ -237,11 +243,12 @@ export function RemoteSection() {
           <SettingRow
             label="Address"
             description="Open it on another device in the same network."
+            below
           >
-            <div class="flex min-w-0 flex-col items-end gap-1.5">
+            <div class="flex min-w-0 flex-col items-end gap-1.5 max-md:flex-1 max-md:items-stretch">
               <For each={info()?.urls} fallback="—">
                 {(url) => (
-                  <div class="flex min-w-0 items-center gap-2">
+                  <div class="flex min-w-0 items-center justify-between gap-2">
                     <span class="min-w-0 break-all select-text">{url}</span>
                     <CopyButton text={url} label="Copy" of={url} />
                   </div>
@@ -359,6 +366,7 @@ export function RemoteSection() {
                 </>
               }
               description={`Works once, for ${Math.round(p().expiresInSec / 60)} minutes. Open the link on the new device and name it.`}
+              below
             >
               <div class="flex min-w-0 items-center gap-2">
                 <span class="min-w-0 text-[11px] break-all text-muted-foreground select-text">
@@ -435,18 +443,43 @@ export function OtherHostsInBrowser() {
             description={host.label ? host.origin : undefined}
           >
             <div class="flex items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => openOtherHost(host.origin)}
+              <RowActions
+                label={host.label ?? host.origin}
+                actions={[
+                  {
+                    label: "Open",
+                    icon: LinkSquare02Icon,
+                    select: () => openOtherHost(host.origin),
+                  },
+                  {
+                    label: "Copy address",
+                    icon: Copy01Icon,
+                    select: () =>
+                      void navigator.clipboard
+                        .writeText(host.origin)
+                        .catch(() => toast.error("Could not copy")),
+                  },
+                  {
+                    label: "Remove",
+                    icon: Delete02Icon,
+                    destructive: true,
+                    select: () => save(removeOtherHost(hosts(), host.origin)),
+                  },
+                ]}
               >
-                Open
-              </Button>
-              <Button
-                variant="destructive"
-                onClick={() => save(removeOtherHost(hosts(), host.origin))}
-              >
-                Remove
-              </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => openOtherHost(host.origin)}
+                >
+                  Open
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => save(removeOtherHost(hosts(), host.origin))}
+                >
+                  Remove
+                </Button>
+              </RowActions>
             </div>
           </SettingRow>
         )}

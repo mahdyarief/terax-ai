@@ -48,7 +48,7 @@ export function Switch(props: Props) {
         type="checkbox"
         role="switch"
         aria-checked={control.checked() === true ? "true" : "false"}
-        class="absolute -inset-x-3 -inset-y-2 m-0 h-[calc(100%+1rem)] w-[calc(100%+1.5rem)] cursor-inherit opacity-0"
+        class="absolute -inset-x-3 -inset-y-2 m-0 h-[calc(100%+1rem)] w-[calc(100%+1.5rem)] cursor-inherit opacity-0 pointer-coarse:-inset-y-3 pointer-coarse:h-[calc(100%+1.5rem)]"
         ref={[props.ref, (element) => control.setInput(element)]}
         onChange={control.change}
       />

@@ -26,6 +26,7 @@ import {
   Show,
 } from "solid-js";
 import {
+  DIALOG_ACTIONS,
   describeError,
   Field,
   SettingGroup,
@@ -33,6 +34,7 @@ import {
   SettingsError,
   useSettings,
 } from "../form";
+import { RowActions } from "../RowActions";
 
 const [detected, setDetected] = createSignal<
   ReadonlyMap<string, string | null>
@@ -129,29 +131,54 @@ export function LspServersGroup() {
                 description={`${server.command} (${Object.keys(server.languages).join(", ")}) - ${status()}`}
               >
                 <div class="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    class="text-muted-foreground"
-                    aria-label={`Detect ${server.name} again`}
-                    title="Detect again"
-                    onClick={() => void detect(server.command, true)}
+                  <RowActions
+                    label={server.name}
+                    actions={[
+                      {
+                        label: "Detect again",
+                        icon: Refresh01Icon,
+                        select: () => void detect(server.command, true),
+                      },
+                      ...(custom().some((item) => item.id === id)
+                        ? [
+                            {
+                              label: "Remove server",
+                              icon: Delete02Icon,
+                              destructive: true,
+                              select: () => settings.submit(() => remove(id)),
+                            },
+                          ]
+                        : []),
+                    ]}
                   >
-                    <Icon icon={Refresh01Icon} size={14} strokeWidth={1.75} />
-                  </Button>
-                  <Show when={custom().some((item) => item.id === id)}>
                     <Button
                       type="button"
-                      variant="destructive"
+                      variant="ghost"
                       size="icon"
-                      aria-label={`Remove ${server.name} server`}
-                      title="Remove server"
-                      onClick={() => settings.submit(() => remove(id))}
+                      class="text-muted-foreground"
+                      aria-label={`Detect ${server.name} again`}
+                      title="Detect again"
+                      onClick={() => void detect(server.command, true)}
                     >
-                      <Icon icon={Delete02Icon} size={14} strokeWidth={1.75} />
+                      <Icon icon={Refresh01Icon} size={14} strokeWidth={1.75} />
                     </Button>
-                  </Show>
+                    <Show when={custom().some((item) => item.id === id)}>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="icon"
+                        aria-label={`Remove ${server.name} server`}
+                        title="Remove server"
+                        onClick={() => settings.submit(() => remove(id))}
+                      >
+                        <Icon
+                          icon={Delete02Icon}
+                          size={14}
+                          strokeWidth={1.75}
+                        />
+                      </Button>
+                    </Show>
+                  </RowActions>
                   <Switch
                     checked={state().checked}
                     disabled={state().checking}
@@ -261,7 +288,6 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
   return (
     <Show when={props.open}>
       <Dialog
-        class="max-w-sm"
         titleClass="text-sm"
         title="Custom language server"
         onDismiss={props.onClose}
@@ -291,7 +317,7 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
             </For>
           </div>
           <SettingsError message={error()} />
-          <div class="flex justify-end">
+          <div class={DIALOG_ACTIONS}>
             <Button type="submit" size="sm" disabled={!valid() || saving()}>
               Add server
             </Button>
@@ -353,7 +379,6 @@ function InstallDialog(props: {
 
   return (
     <Dialog
-      class="max-w-md"
       titleClass="text-sm"
       title={`Install ${props.server.name} language server`}
       onDismiss={props.onClose}

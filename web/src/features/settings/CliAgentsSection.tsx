@@ -53,12 +53,14 @@ import {
 } from "solid-js";
 import {
   CARD,
+  DIALOG_ACTIONS,
   Field,
   FieldLabel,
   OnOff,
   SectionHeader,
   SettingGroup,
 } from "./form";
+import { RowActions } from "./RowActions";
 
 const NO_INTEGRATION = "none";
 const FREEBUFF_NOTE =
@@ -265,12 +267,10 @@ function AgentRow(props: {
     );
   });
   const workspaces = () => Object.keys(props.agent.workspaceCommands);
+  const resetLabel = () =>
+    `Reset to ${builtinAgent(agentSettings(), props.agent.id)?.command ?? "default"}`;
   return (
-    <li
-      class={[
-        "flex min-h-11 items-center gap-2 px-3 py-2 max-sm:flex-wrap max-sm:justify-end",
-      ]}
-    >
+    <li class="flex min-h-11 items-center gap-2 px-3 py-2">
       <div
         class={[
           "flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/40",
@@ -281,21 +281,21 @@ function AgentRow(props: {
       </div>
       <div
         class={[
-          "flex min-w-0 flex-1 flex-col gap-0.5 max-sm:basis-[calc(100%-3.5rem)]",
+          "flex min-w-0 flex-1 flex-col gap-0.5",
           !props.agent.enabled && "opacity-60",
         ]}
       >
-        <span class="flex items-center gap-1.5 text-xs font-medium">
+        <span class="flex items-center gap-1.5 text-xs font-medium max-md:gap-1">
           <span class="truncate">{props.agent.label}</span>
           <Show when={props.agent.builtin}>
-            <span class="rounded border border-border/60 px-1 text-[10px] text-muted-foreground">
+            <span class="shrink-0 rounded border border-border/60 px-1 text-[10px] whitespace-nowrap text-muted-foreground max-[374px]:hidden">
               Built-in
             </span>
           </Show>
           <Show when={integration()}>
             {(i) => (
               <span
-                class="rounded border border-border/60 px-1 text-[10px] text-muted-foreground"
+                class="shrink-0 rounded border border-border/60 px-1 text-[10px] whitespace-nowrap text-muted-foreground"
                 title={`${i().label} hooks: notifications and tab state`}
               >
                 Hooks on
@@ -328,37 +328,69 @@ function AgentRow(props: {
         when={!props.readOnly}
         fallback={<OnOff on={props.agent.enabled} />}
       >
-        <IconButton
-          label="Move up"
-          icon={ArrowUp01Icon}
-          onClick={() => props.onMove(-1)}
-          disabled={props.first}
-        />
-        <IconButton
-          label="Move down"
-          icon={ArrowDown01Icon}
-          onClick={() => props.onMove(1)}
-          disabled={props.last}
-        />
-        <IconButton label="Edit" icon={Edit02Icon} onClick={props.onEdit} />
-        <Show
-          when={props.agent.builtin}
-          fallback={
-            <IconButton
-              label="Delete"
-              icon={Delete02Icon}
-              onClick={props.onDelete}
-              danger
-            />
-          }
+        <RowActions
+          label={props.agent.label}
+          actions={[
+            {
+              label: "Move up",
+              icon: ArrowUp01Icon,
+              disabled: props.first,
+              select: () => props.onMove(-1),
+            },
+            {
+              label: "Move down",
+              icon: ArrowDown01Icon,
+              disabled: props.last,
+              select: () => props.onMove(1),
+            },
+            { label: "Edit", icon: Edit02Icon, select: props.onEdit },
+            props.agent.builtin
+              ? {
+                  label: resetLabel(),
+                  icon: Refresh01Icon,
+                  disabled: !props.changed,
+                  select: props.onReset,
+                }
+              : {
+                  label: "Delete",
+                  icon: Delete02Icon,
+                  destructive: true,
+                  select: props.onDelete,
+                },
+          ]}
         >
           <IconButton
-            label={`Reset to ${builtinAgent(agentSettings(), props.agent.id)?.command ?? "default"}`}
-            icon={Refresh01Icon}
-            onClick={props.onReset}
-            disabled={!props.changed}
+            label="Move up"
+            icon={ArrowUp01Icon}
+            onClick={() => props.onMove(-1)}
+            disabled={props.first}
           />
-        </Show>
+          <IconButton
+            label="Move down"
+            icon={ArrowDown01Icon}
+            onClick={() => props.onMove(1)}
+            disabled={props.last}
+          />
+          <IconButton label="Edit" icon={Edit02Icon} onClick={props.onEdit} />
+          <Show
+            when={props.agent.builtin}
+            fallback={
+              <IconButton
+                label="Delete"
+                icon={Delete02Icon}
+                onClick={props.onDelete}
+                danger
+              />
+            }
+          >
+            <IconButton
+              label={resetLabel()}
+              icon={Refresh01Icon}
+              onClick={props.onReset}
+              disabled={!props.changed}
+            />
+          </Show>
+        </RowActions>
         <Switch
           checked={props.agent.enabled}
           onCheckedChange={props.onToggle}
@@ -425,7 +457,6 @@ function AgentDialog(props: {
   };
   return (
     <Dialog
-      class="max-w-lg"
       titleClass="text-sm"
       title={props.isNew ? "Add agent" : `Edit ${props.agent.label || "agent"}`}
       onDismiss={props.onClose}
@@ -458,7 +489,7 @@ function AgentDialog(props: {
         <Show when={!fixed()}>
           <div class="flex flex-col gap-1">
             <FieldLabel>Icon</FieldLabel>
-            <div class="flex flex-wrap gap-1">
+            <div class="flex flex-wrap gap-1 pointer-coarse:gap-3 pointer-coarse:[--hit-width:40px]">
               <For each={AGENT_ICON_KEYS}>
                 {(key) => (
                   <button
@@ -467,7 +498,7 @@ function AgentDialog(props: {
                     aria-pressed={draft().icon === key ? "true" : "false"}
                     onClick={() => setDraft({ ...draft(), icon: key })}
                     class={[
-                      "flex size-7 items-center justify-center rounded-md border transition-colors",
+                      "hit-area relative flex size-7 items-center justify-center rounded-md border transition-colors",
                       draft().icon === key
                         ? "border-foreground/40 bg-accent"
                         : "border-border/60 hover:bg-accent/40",
@@ -651,7 +682,7 @@ function AgentDialog(props: {
             </span>
           </div>
         </Show>
-        <div class="flex flex-wrap justify-end gap-2">
+        <div class={DIALOG_ACTIONS}>
           <Button
             type="button"
             variant="ghost"

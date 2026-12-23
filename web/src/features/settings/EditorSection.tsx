@@ -126,10 +126,11 @@ export function EditorSection() {
             <SettingRow
               label="Custom command"
               description="Runs on the saved file. {file} becomes its path, or the path is added at the end."
+              below
             >
               <PreferenceInput
                 label="Custom command"
-                class="w-64 font-mono"
+                class="w-64 font-mono max-md:w-full"
                 value={prefs().editorCustomFormatCommand}
                 placeholder="mytool --fix {file}"
                 onCommit={(editorCustomFormatCommand) =>
