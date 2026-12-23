@@ -137,6 +137,12 @@ impl PtyState {
         self.invalidation.send_modify(|version| *version += 1);
     }
 
+    /// A `'static` waker for code that outlives this state borrow.
+    pub(crate) fn wake_handle(&self) -> impl Fn() + Send + Sync + 'static {
+        let invalidation = self.invalidation.clone();
+        move || invalidation.send_modify(|version| *version += 1)
+    }
+
     /// Removes a session from the registry and from the hub's delivery set.
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
         let session = self.sessions.write().unwrap().remove(&id);

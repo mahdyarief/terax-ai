@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize};
@@ -80,6 +80,74 @@ fn command_for(
     Ok(command)
 }
 
+/// Wakes the topic when a worker's process ends. A hidden terminal may have no
+/// viewer to acknowledge its exit frame, so the waiter's reap can wait for
+/// ever; the exit must be told here, on the waiter thread that already runs
+/// after the process ends. Only a process group left behind needs a
+/// short-lived waiter for the rest of the group.
+struct ExitWake {
+    ended: OnceLock<Ended>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    fired: AtomicBool,
+    waiting: AtomicBool,
+}
+
+impl ExitWake {
+    fn fire(&self) {
+        if self.fired.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        (self.wake)();
+        if let Some(ended) = self.ended.get() {
+            self.wait_group(ended);
+        }
+    }
+
+    fn wait_group(&self, ended: &Ended) {
+        if ended.now() || self.waiting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let ended = ended.clone();
+        let wake = self.wake.clone();
+        let _ = std::thread::Builder::new()
+            .name("terax-worker-wait".into())
+            .spawn(move || {
+                let _ = ended.wait(STOP_END_LIMIT);
+                wake();
+            });
+    }
+
+    fn armed(&self, ended: Ended) {
+        let _ = self.ended.set(ended);
+        if self.fired.load(Ordering::Acquire) {
+            if let Some(ended) = self.ended.get() {
+                self.wait_group(ended);
+            }
+        }
+    }
+}
+
+fn with_exit_wake(
+    mut host: session::Host,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> (session::Host, Arc<ExitWake>) {
+    let exit = Arc::new(ExitWake {
+        ended: OnceLock::new(),
+        wake: Arc::new(wake),
+        fired: AtomicBool::new(false),
+        waiting: AtomicBool::new(false),
+    });
+    let previous = host.close_agent.take();
+    let held = exit.clone();
+    host.close_agent = Some(Arc::new(move || {
+        if let Some(close) = &previous {
+            close();
+        }
+        held.fire();
+    }));
+    (host, exit)
+}
+
 /// Runs on a blocking thread. The tab stays unpublished until the caller
 /// commits the staged model; a failed spawn leaves no session registered.
 pub(crate) fn spawn_worker(
@@ -128,6 +196,7 @@ pub(crate) fn spawn_worker(
             Some(tab_id),
             cfg!(feature = "native-vt"),
         )?;
+        let (host, exit) = with_exit_wake(host, state.wake_handle());
         session::spawn_with(
             host,
             PtySize {
@@ -140,6 +209,7 @@ pub(crate) fn spawn_worker(
         )
         .map(|session| {
             let ended = Ended { exited: session.exited.clone(), pid: session.shell_pid };
+            exit.armed(ended.clone());
             (id, ended)
         })
     })();
@@ -258,6 +328,47 @@ fn group_gone(pid: u32) -> bool {
 #[cfg(not(unix))]
 fn group_gone(_pid: u32) -> bool {
     true
+}
+
+/// Spawns a hidden worker-like session into `state`, wired exactly as
+/// `spawn_worker` wires it, for real-PTY tests without the app.
+#[cfg(test)]
+pub(crate) fn spawn_probe(
+    state: &PtyState,
+    id: u32,
+    pane: u32,
+    command: CommandBuilder,
+) -> Ended {
+    use crate::modules::pty::agent_detect::AgentLink;
+    use crate::modules::pty::hub::Hub;
+    use crate::modules::pty::session::{spawn_with, Host};
+    use crate::modules::pty::PresentationClass;
+
+    let host = Host {
+        id,
+        owner: Arc::from("main"),
+        hub: Hub::new(),
+        class: PresentationClass::Hidden,
+        signal: Arc::new(|_| {}),
+        agent_exited: Arc::new(|_| {}),
+        notify: Arc::new(|_| {}),
+        cwd: Arc::new(|_| false),
+        local_host: None,
+        pane_id: Some(pane),
+        link: AgentLink::new(),
+        close_agent: None,
+        commit_open: None,
+        reap: Box::new(|| {}),
+        colors: None,
+        #[cfg(feature = "native-vt")]
+        native: None,
+    };
+    let (host, exit) = with_exit_wake(host, state.wake_handle());
+    let session = spawn_with(host, PtySize::default(), || Ok(command)).unwrap();
+    let ended = Ended { exited: session.exited.clone(), pid: session.shell_pid };
+    exit.armed(ended.clone());
+    state.sessions.write().unwrap().insert(id, session);
+    ended
 }
 
 /// Reap only the unpublished process created by this admission. A leaf
@@ -503,6 +614,23 @@ mod tests {
         assert!(
             *invalidation.borrow_and_update() != base,
             "stop wakes the topic when the process ends late"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_running_worker_makes_no_wake_and_no_thread() {
+        let state = PtyState::default();
+        let invalidation = state.subscribe_invalidation();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "sleep 0.4; exit 0"]);
+        let before = wait_threads();
+        let _ended = spawn_probe(&state, 21, 7, command);
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(wait_threads(), before, "a running worker starts no exit watcher");
+        assert!(
+            !invalidation.has_changed().unwrap(),
+            "a running worker makes no wake"
         );
     }
 

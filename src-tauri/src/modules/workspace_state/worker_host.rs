@@ -736,7 +736,14 @@ fn clock() -> u64 {
 
 impl Workers {
     fn refresh(&mut self, app: &AppHandle, view: &HostView, model: &Workspace) {
-        let state = app.state::<PtyState>();
+        self.refresh_runs(&app.state::<PtyState>(), view, model);
+        if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
+            c.refresh(app, model, view);
+        }
+        self.forget_exited(&view.scope.space_id, view.activation_epoch);
+    }
+
+    fn refresh_runs(&mut self, state: &PtyState, view: &HostView, model: &Workspace) {
         let mut gone = Vec::new();
         for (id, run) in &mut self.live {
             if run.space != view.scope.space_id {
@@ -753,10 +760,6 @@ impl Workers {
             self.retire(&id);
         }
         self.tickets.retain(|_, v| v.deadline >= view.now_ms);
-        if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
-            c.refresh(app, model, view);
-        }
-        self.forget_exited(&view.scope.space_id, view.activation_epoch);
     }
 
     /// Decisions that wait in one Space: all of them, or only what the given
@@ -4119,6 +4122,41 @@ pub(super) mod tests {
             .propose(&args, &team, &rig.settings)
             .unwrap();
         assert_eq!(again["status"], "pending_review");
+    }
+
+    #[test]
+    fn a_failed_automatic_start_moves_the_topic_revision() {
+        let rig = AutoRig::new(Approval::Always);
+        let pty = PtyState::default();
+        let revision = || {
+            let mut host = rig.workers.lock().unwrap();
+            panel_topic::sync_host(
+                &mut host,
+                &rig.model,
+                "boot",
+                Some(&rig.space),
+                None,
+                |host, view| host.refresh_runs(&pty, view, &rig.model),
+            )
+            .updates
+            .into_iter()
+            .find(|(topic, _)| topic == &format!("workers:{}", rig.space))
+            .and_then(|(_, value)| value)
+            .and_then(|value| value["revision"].as_u64())
+        };
+        assert_eq!(revision(), Some(1));
+        let start = rig.admit(&spawn_args("w", "failed"), false, false).expect("decides");
+        rig.write_team(|team| team.instructions = "changed".into());
+        let result = auto_start_with(
+            &rig.workers,
+            &start,
+            |start| rig.reserve_real(start),
+            |_, _| panic!("no approval after a failed reserve"),
+        );
+        assert!(matches!(result, AutoResult::Failed(_)));
+        assert_eq!(rig.workers.lock().unwrap().tasks.finished(&rig.space).len(), 1);
+        assert_eq!(revision(), Some(2), "the failed task is listed");
+        assert_eq!(revision(), Some(2), "nothing changed");
     }
 
     #[test]

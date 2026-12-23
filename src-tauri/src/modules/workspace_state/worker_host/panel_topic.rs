@@ -65,8 +65,15 @@ impl Workers {
             .coordinators
             .get(space)
             .is_some_and(|c| c.live && c.allow.is_some());
+        let finished: Vec<_> = self
+            .tasks
+            .finished(space)
+            .iter()
+            .map(|t| (t.task_id.as_str(), t.state.as_str(), t.ended_at))
+            .collect();
         fingerprint((
             runs,
+            finished,
             self.coordinators.get(space).map(|c| c.listed()),
             last_provider,
             approval,
@@ -196,6 +203,45 @@ pub(super) fn sync(app: &AppHandle, opened: Option<&str>) {
     publish(app, opened, false);
 }
 
+/// The state part of one publication: tasks, live runs, panels and revisions.
+pub(super) struct Synced {
+    pub updates: Vec<(String, Option<Value>)>,
+    pub active: bool,
+    pub wake: Option<u64>,
+}
+
+/// Updates every known Space from the current state; used by `publish` and by
+/// tests that run the real list and revision path without an app.
+pub(super) fn sync_host(
+    host: &mut Workers,
+    model: &Workspace,
+    boot: &str,
+    opened: Option<&str>,
+    workspace_path: Option<&std::path::Path>,
+    mut refresh: impl FnMut(&mut Workers, &HostView<'_>),
+) -> Synced {
+    if let Some(path) = workspace_path {
+        for space in model.spaces() {
+            let id = space.meta.id.as_str();
+            if host.panels.contains_key(id) || opened == Some(id) {
+                if let Ok(tasks_path) = super::super::team_store::tasks_path(
+                    path,
+                    id,
+                    space.meta.root.as_deref().unwrap_or_default(),
+                ) {
+                    host.tasks.ensure(id, tasks_path);
+                }
+            }
+        }
+    }
+    let updates = host.sync_panels(model, boot, opened, workspace_path, |host, view| {
+        refresh(host, view);
+    });
+    let active = !host.panels.is_empty();
+    let wake = host.plan_wake();
+    Synced { updates, active, wake }
+}
+
 /// Returns whether any Space still needs watching. Only the watcher itself
 /// may clear `watching`, so there is never a second one.
 fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
@@ -203,28 +249,20 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
     let state = app.state::<Mutex<Workers>>();
     let synced = app.state::<WorkspaceService>().with_session(|s| {
         let mut host = state.lock().map_err(|_| "worker registry unavailable")?;
-        let model = &s.model;
-        for space in model.spaces() {
-            let id = space.meta.id.as_str();
-            if host.panels.contains_key(id) || opened == Some(id) {
-                if let Ok(path) = super::super::team_store::tasks_path(
-                    &s.path,
-                    id,
-                    space.meta.root.as_deref().unwrap_or_default(),
-                ) {
-                    host.tasks.ensure(id, path);
-                }
-            }
-        }
-        let updates = host.sync_panels(model, s.stamp.boot_id.as_str(), opened, Some(&s.path), |host, view| {
-            host.refresh(app, view, model)
-        });
-        let active = !host.panels.is_empty();
+        let synced = sync_host(
+            &mut host,
+            &s.model,
+            s.stamp.boot_id.as_str(),
+            opened,
+            Some(&s.path),
+            |host, view| host.refresh(app, view, &s.model),
+        );
+        let active = synced.active;
         let start = active && !host.watching;
         if active || watcher {
             host.watching = active;
         }
-        Ok((updates, active, start, host.plan_wake()))
+        Ok((synced.updates, active, start, synced.wake))
     });
     let writes = state
         .lock()
@@ -635,5 +673,192 @@ mod tests {
         toggle(&mut model, &a, true);
         // Off and on each start a new epoch.
         assert_eq!(sync(&mut host, &model, &a).unwrap()["activationEpoch"], 3);
+    }
+
+    fn sync_pty(
+        host: &mut Workers,
+        model: &Workspace,
+        pty: &PtyState,
+        opened: &str,
+    ) -> Option<Value> {
+        sync_host(host, model, "boot", Some(opened), None, |host, view| {
+            host.refresh_runs(pty, view, model)
+        })
+        .updates
+        .into_iter()
+        .find(|(t, _)| *t == topic(opened))
+        .and_then(|(_, value)| value)
+    }
+
+    #[test]
+    fn finished_task_changes_move_the_revision_and_nothing_else_does() {
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        toggle(&mut model, &a, true);
+        let mut host = Workers::default();
+        host.live.insert("run".into(), live(&a));
+        let first = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(first["revision"], 1);
+        assert_eq!(sync(&mut host, &model, &a), Some(first), "nothing changed");
+
+        let run = live(&a);
+        let task = |id: &str, state: &str, ended_at| tasks::Task::finished(id, &run, state, ended_at);
+        host.tasks.finish(&a, task("one", "failed", 10));
+        let added = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(added["revision"], 2, "a finished task added is listed");
+        assert_eq!(sync(&mut host, &model, &a), Some(added.clone()));
+
+        host.tasks.finish(&a, task("one", "done", 10));
+        let changed = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(changed["revision"], 3, "a finished task changed is listed");
+        assert_eq!(sync(&mut host, &model, &a), Some(changed));
+
+        for i in 0..48u64 {
+            host.tasks.finish(&a, task(&format!("t{i:02}"), "done", 100 + i));
+        }
+        let filled = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(filled["revision"], 4);
+        assert_eq!(host.tasks.finished(&a).len(), 49);
+        host.tasks.finish(&a, task("t48", "done", 200));
+        let at_limit = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(at_limit["revision"], 5);
+        assert_eq!(host.tasks.finished(&a).len(), 50);
+        host.tasks.finish(&a, task("t49", "done", 300));
+        let dropped = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(dropped["revision"], 6, "a task dropped by the limit is listed");
+        let finished = host.tasks.finished(&a);
+        assert_eq!(finished.len(), 50);
+        assert!(finished.iter().all(|t| t.task_id != "one"), "the oldest task was dropped");
+
+        assert!(host.tasks.clear(&a));
+        let cleared = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(cleared["revision"], 7, "a cleared list is listed");
+        assert!(host.tasks.finished(&a).is_empty());
+        assert_eq!(sync(&mut host, &model, &a), Some(cleared), "nothing changed");
+    }
+
+    #[cfg(unix)]
+    fn staged_space(
+        model: &mut Workspace,
+        name: &str,
+    ) -> (String, u32, u32, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: name.into(),
+                    root: Some(root.to_string_lossy().into_owned()),
+                    env: WorkspaceEnv::default(),
+                },
+                1.,
+            )
+            .unwrap();
+        let id = model.active_id().unwrap().to_owned();
+        toggle(model, &id, true);
+        let staged = super::super::worker_tabs::stage(model, &id, "one").unwrap();
+        let (tab, pane) = (staged.tab, staged.leaf);
+        *model = staged.model;
+        (id, tab, pane, dir)
+    }
+
+    #[cfg(unix)]
+    fn worker_with(space: &str, tab: u32, pane: u32, pty: u32, report: &str) -> Live {
+        let mut run = live(space);
+        run.epoch = 1;
+        run.tab = tab;
+        run.pane = pane;
+        run.pty = pty;
+        run.report = Some(report.into());
+        run
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_worker_that_ends_by_itself_moves_the_revision_through_the_wake() {
+        use crate::modules::pty::worker::spawn_probe;
+        use portable_pty::CommandBuilder;
+        let mut model = Workspace::new();
+        let (a, tab, pane, _dir) = staged_space(&mut model, "A");
+        let pty = PtyState::default();
+        let mut invalidation = pty.subscribe_invalidation();
+        let _ = *invalidation.borrow_and_update();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "sleep 0.4; exit 0"]);
+        let pty_id = 41;
+        let ended = spawn_probe(&pty, pty_id, pane, command);
+        let mut host = Workers::default();
+        let mut run = worker_with(&a, tab, pane, pty_id, "parser done");
+        run.talk = continuation::Talk::new("", ended);
+        host.live.insert("run".into(), run);
+        let baseline = sync_pty(&mut host, &model, &pty, &a).unwrap();
+        assert_eq!(baseline["revision"], 1);
+        assert!(host.live.contains_key("run"));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let changed = loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "no wake when the process ended");
+            tokio::time::timeout(remaining, invalidation.changed())
+                .await
+                .expect("the ended process must wake the topic")
+                .expect("invalidation stays open");
+            let value = sync_pty(&mut host, &model, &pty, &a).unwrap();
+            if !host.live.contains_key("run") {
+                break value;
+            }
+        };
+        assert_eq!(changed["revision"], 2);
+        assert_eq!(changed["waiting"], 0);
+        assert_eq!(changed.as_object().unwrap().len(), 3, "nothing of the task is in the value");
+        let finished = host.tasks.finished(&a);
+        assert_eq!(finished.len(), 1);
+        assert_eq!(
+            (finished[0].task_id.as_str(), finished[0].state.as_str()),
+            ("run", "done")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_worker_with_a_helper_moves_the_revision_when_its_group_ends() {
+        use crate::modules::pty::worker::spawn_probe;
+        use portable_pty::CommandBuilder;
+        let mut model = Workspace::new();
+        let (a, tab, pane, _dir) = staged_space(&mut model, "A");
+        let pty = PtyState::default();
+        let mut invalidation = pty.subscribe_invalidation();
+        let _ = *invalidation.borrow_and_update();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "sleep 0.5 </dev/null >/dev/null 2>&1 & exit 0"]);
+        let pty_id = 42;
+        let ended = spawn_probe(&pty, pty_id, pane, command);
+        let mut host = Workers::default();
+        let mut run = worker_with(&a, tab, pane, pty_id, "parser done");
+        run.talk = continuation::Talk::new("", ended);
+        host.live.insert("run".into(), run);
+        assert_eq!(sync_pty(&mut host, &model, &pty, &a).unwrap()["revision"], 1);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let changed = loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "the helper's end must wake the topic");
+            tokio::time::timeout(remaining, invalidation.changed())
+                .await
+                .expect("the group end must wake the topic")
+                .expect("invalidation stays open");
+            let value = sync_pty(&mut host, &model, &pty, &a).unwrap();
+            if !host.live.contains_key("run") {
+                break value;
+            }
+        };
+        assert_eq!(changed["revision"], 2);
+        assert_eq!(
+            host.tasks.finished(&a)[0].state,
+            "done",
+            "the ended task is listed once the group is gone"
+        );
     }
 }
