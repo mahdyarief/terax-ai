@@ -1,5 +1,11 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush, onCleanup, Show } from "solid-js";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
+import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ApprovalBar, { type ApprovalBarProps } from "../ApprovalBar";
 import { SENT_KEYS } from "../approveGroup";
@@ -504,7 +510,7 @@ it("does not take focus and is announced politely", async () => {
   ).toBe("polite");
 });
 
-it("leaves the claimed draft when reserve fails", async () => {
+it("holds claimed workers when reserve fails, also after the bar closed", async () => {
   const initial: WorkerResult = {
     runs: [],
     canManage: true,
@@ -512,26 +518,48 @@ it("leaves the claimed draft when reserve fails", async () => {
     proposals: [{ id: "p1", member: member(1) }],
   };
   const shown = [member(1)];
+  let claimed = false;
+  let full = true;
+  const onHold = vi.fn();
   const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
     async (request) => {
-      if (request.kind === "list") return initial;
-      if (request.kind === "claimProposals")
+      if (request.kind === "list")
+        return claimed ? { ...initial, proposals: [] } : initial;
+      if (request.kind === "claimProposals") {
+        claimed = true;
         return { runs: [], members: shown };
-      if (request.kind === "reserve") throw new Error("conflict");
+      }
+      if (request.kind === "reserve") {
+        if (full) throw new Error("conflict");
+        return { runs: [], approvalId: "ticket", members: shown };
+      }
       return { runs: [] };
     },
   );
-  const bar = render(() => (
-    <ApprovalBar spaceId="A" activationEpoch={1} bootId={boot} send={send} />
-  ));
-  flush();
-  await settle();
+  const open = async () => {
+    const view = render(() => (
+      <ApprovalBar
+        spaceId="A"
+        activationEpoch={1}
+        bootId={boot}
+        send={send}
+        onHold={onHold}
+      />
+    ));
+    flush();
+    await settle();
+    return view;
+  };
+  const bar = await open();
   fireEvent.click(bar.getByRole("button", { name: "Approve 1" }));
   expect((await bar.findByRole("alert")).textContent).toContain(
     "Too many workers are running",
   );
   expect(kinds(send)).not.toContain("approve");
   bar.unmount();
+  // The app drops the bar, so the panel shows the held workers itself.
+  expect(onHold).toHaveBeenLastCalledWith(expect.anything(), false);
+  full = false;
   const panel = render(() => (
     <WorkerPanel
       spaceId="A"
@@ -545,11 +573,19 @@ it("leaves the claimed draft when reserve fails", async () => {
   ));
   flush();
   await settle();
-  fireEvent.click(panel.getByRole("tab", { name: "Coordinator" }));
+  // With the app's own bar there is only that one.
+  const second = await open();
+  expect(screen.getAllByRole("button", { name: "Approve 1" })).toHaveLength(1);
+  second.unmount();
   flush();
-  expect(
-    (panel.getByLabelText("Worker 1 brief") as HTMLTextAreaElement).value,
-  ).toContain("Do part 1");
+  await settle();
+  fireEvent.click(panel.getByRole("button", { name: "Approve 1" }));
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
+  expect(kinds(send).filter((kind) => kind === "claimProposals")).toHaveLength(
+    1,
+  );
+  await settle();
+  expect(panel.queryByRole("button", { name: "Approve 1" })).toBeNull();
 });
 
 it("drops a group someone else took and reads the list again, keeping the error", async () => {
@@ -940,8 +976,8 @@ it("sends the first shown commands with Allow for this session after the list ch
   await waitFor(() => expect(approved).toBe(1));
 });
 
-it.each(["discard", "review"] as const)(
-  "drops a failed group %s in the panel and shows the next proposal with plain words",
+it.each(["decline", "approve"] as const)(
+  "takes %s again for a failed group and shows the next proposal with plain words",
   async (action) => {
     const first = member(1, {
       tabName: "deaf-next",
@@ -991,28 +1027,14 @@ it.each(["discard", "review"] as const)(
         return { runs: [] };
       },
     );
-    const [panelOpen, setPanelOpen] = createSignal(false);
     const view = render(() => (
-      <div>
-        <ApprovalBar
-          spaceId="A"
-          activationEpoch={1}
-          bootId={boot}
-          send={send}
-          focus={vi.fn()}
-        />
-        <Show when={panelOpen()}>
-          <WorkerPanel
-            spaceId="A"
-            name="A"
-            activationEpoch={1}
-            bootId={boot}
-            send={send}
-            focus={vi.fn()}
-            close={vi.fn()}
-          />
-        </Show>
-      </div>
+      <ApprovalBar
+        spaceId="A"
+        activationEpoch={1}
+        bootId={boot}
+        send={send}
+        focus={vi.fn()}
+      />
     ));
     flush();
     await settle();
@@ -1023,15 +1045,8 @@ it.each(["discard", "review"] as const)(
     );
     expect(alert.textContent).not.toContain("launch_failed");
     await waitFor(() => expect(view.queryByText("fresh (Codex)")).toBeNull());
-    setPanelOpen(true);
-    flush();
-    await settle();
-    fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
-    flush();
-    if (action === "review") {
-      fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
-      await view.findByText("fresh (Codex)");
-      fireEvent.click(view.getByRole("button", { name: "Approve 1 worker" }));
+    if (action === "approve") {
+      fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
       await waitFor(() =>
         expect(
           send.mock.calls.some(
@@ -1040,11 +1055,12 @@ it.each(["discard", "review"] as const)(
         ).toBe(true),
       );
     } else {
-      fireEvent.click(view.getByRole("button", { name: "Discard draft" }));
-      flush();
-      fireEvent.click(view.getByRole("button", { name: "Confirm discard" }));
-      await view.findByText("fresh (Codex)");
+      fireEvent.click(view.getByRole("button", { name: "Decline" }));
+      // The host has no proposal left for claimed workers.
+      expect(kinds(send)).not.toContain("declineProposals");
     }
+    await view.findByText("fresh (Codex)");
+    expect(view.queryByRole("alert")).toBeNull();
   },
 );
 

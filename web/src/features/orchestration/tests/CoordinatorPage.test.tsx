@@ -97,9 +97,6 @@ async function mount(options: {
   ));
   flush();
   await settle();
-  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
-  flush();
-  await settle();
   return { view, send, focus };
 }
 
@@ -276,7 +273,7 @@ it("resumes an ended coordinator", async () => {
   });
 });
 
-it("says on Resume that workers from before stay in Tasks only while some run", async () => {
+it("says on Resume that workers from before are not picked up only while some run", async () => {
   const ended = {
     state: "ended" as const,
     name: "lead",
@@ -306,7 +303,7 @@ it("says on Resume that workers from before stay in Tasks only while some run", 
   });
   expect(
     running.view.getByText(
-      "Workers still running from before are not picked up again and stay in Tasks.",
+      "Workers still running from before are not picked up again.",
     ),
   ).toBeTruthy();
   cleanup();
@@ -437,7 +434,7 @@ it("shows the same paste state lines for the coordinator start text", async () =
   }
 });
 
-it("puts the approval mode at the top and shows the allowed line with End in both pages", async () => {
+it("puts the approval mode at the top and shows the allowed line with End once", async () => {
   const initial: WorkerResult = {
     runs: [],
     canStart: true,
@@ -470,27 +467,42 @@ it("puts the approval mode at the top and shows the allowed line with End in bot
     ),
   ).toBeTruthy();
   expect(view.getByRole("button", { name: "End" })).toBeTruthy();
-  fireEvent.click(view.getByRole("tab", { name: "Tasks" }));
-  flush();
-  expect(
-    view.getByText(
-      "Allowed for this session: Claude and Codex, 3 at once, 2 of 10 used.",
-    ),
-  ).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "End" }));
   await waitFor(() => expect(kinds(send)).toContain("endAllow"));
 });
 
-it("keeps Advanced closed, then holds model, start text, bind, commands and Team settings", async () => {
-  const team = {
-    revision: 7,
-    instructions: "",
-    skills: [],
-    shared: [],
-    roles: [],
-    mcp: true,
-    coordinator: { provider: "claude", model: "opus", instructions: "Wait" },
-  };
+const storedTeam = {
+  revision: 7,
+  instructions: "Be brief",
+  skills: [{ id: "repo", text: "Read the repo" }],
+  shared: ["repo"],
+  roles: [
+    {
+      id: "backend",
+      provider: "claude",
+      instructions: "API",
+      skills: ["repo"],
+    },
+  ],
+  models: [{ provider: "claude", model: "opus" }],
+  mcp: true,
+  coordinator: { provider: "claude", model: "opus", instructions: "Wait" },
+  approval: "ask" as const,
+  // A field of a newer host must come back too.
+  later: 1,
+};
+const withTeam =
+  (initial: WorkerResult, team: typeof storedTeam): Handle =>
+  (request) =>
+    request.kind === "settings"
+      ? { runs: [], team }
+      : request.kind === "saveSettings"
+        ? { runs: [], team: { ...request.team, revision: 8 } }
+        : request.kind === "list"
+          ? initial
+          : { runs: [] };
+
+it("folds Coordinator settings into the menu and saves them with the rest of the team unchanged", async () => {
   const initial: WorkerResult = {
     runs: [],
     canStart: true,
@@ -501,50 +513,97 @@ it("keeps Advanced closed, then holds model, start text, bind, commands and Team
   const { view, send } = await mount({
     initial,
     props: { activePane: 4 },
-    handle: (request) =>
-      request.kind === "list"
-        ? initial
-        : request.kind === "settings" || request.kind === "saveSettings"
-          ? { runs: [], canManage: true, mcp: true, team }
-          : { runs: [] },
+    handle: withTeam(initial, storedTeam),
   });
-  const summary = view.getByText("Advanced");
-  const details = summary.closest("details")!;
-  expect(details.open).toBe(false);
-  fireEvent.click(summary);
-  if (!details.open) {
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
-  }
-  flush();
+  expect(view.queryByLabelText("Coordinator model")).toBeNull();
+  expect(view.queryByText("Advanced")).toBeNull();
+  expect(view.queryByText("Agent commands are off")).toBeNull();
+  await openMore(view);
+  await pickMore("Coordinator settings");
   await settle();
-  expect(view.getByText("Agent commands (CLI and MCP)")).toBeTruthy();
-  expect(view.getByText("On")).toBeTruthy();
-  expect(
-    (view.getByLabelText("Coordinator model") as HTMLInputElement).value,
-  ).toBe("opus");
-  expect((view.getByLabelText("Start text") as HTMLTextAreaElement).value).toBe(
-    "Wait",
-  );
-  fireEvent.click(view.getByRole("button", { name: "Use current terminal" }));
-  await waitFor(() => expect(kinds(send)).toContain("bindCoordinator"));
-  expect(
-    send.mock.calls.find(([r]) => r.kind === "bindCoordinator")![0],
-  ).toMatchObject({ kind: "bindCoordinator", pane: 4 });
-  await settle();
-  fireEvent.click(view.getByRole("button", { name: "Edit" }));
-  await settle();
-  expect(view.getByText("Team settings")).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  const model = view.getByLabelText("Coordinator model") as HTMLInputElement;
+  expect(model.value).toBe("opus");
+  const text = view.getByLabelText("Start text") as HTMLTextAreaElement;
+  expect(text.value).toBe("Wait");
+  fireEvent.change(text, { target: { value: "Go" } });
   await waitFor(() => expect(kinds(send)).toContain("saveSettings"));
   expect(
     send.mock.calls.find(([r]) => r.kind === "saveSettings")![0],
   ).toMatchObject({
-    kind: "saveSettings",
     team: {
-      coordinator: { provider: "claude", model: "opus", instructions: "Wait" },
+      ...storedTeam,
+      coordinator: { ...storedTeam.coordinator, instructions: "Go" },
     },
   });
+  await settle();
+  await openMore(view);
+  await pickMore("Use current terminal");
+  await waitFor(() => expect(kinds(send)).toContain("bindCoordinator"));
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "bindCoordinator")![0],
+  ).toMatchObject({ kind: "bindCoordinator", pane: 4 });
+});
+
+it("opens Coordinator settings from the start row", async () => {
+  const initial: WorkerResult = { runs: [], canStart: true, canManage: true };
+  const { view } = await mount({
+    initial,
+    handle: withTeam(initial, storedTeam),
+  });
+  const button = view.getByRole("button", { name: "Coordinator settings" });
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(button);
+  await settle();
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    (view.getByLabelText("Coordinator model") as HTMLInputElement).value,
+  ).toBe("opus");
+});
+
+it("offers to turn agent commands on only when a stored team has them off", async () => {
+  const off = { ...storedTeam, mcp: false };
+  const initial: WorkerResult = {
+    runs: [],
+    canStart: true,
+    canManage: true,
+    mcp: false,
+  };
+  const fresh = await mount({
+    initial,
+    handle: withTeam(initial, { ...off, revision: 0 }),
+  });
+  await settle();
+  expect(fresh.view.queryByText("Agent commands are off")).toBeNull();
+  cleanup();
+  const { view, send } = await mount({
+    initial,
+    handle: withTeam(initial, off),
+  });
+  await view.findByText("Agent commands are off");
+  fireEvent.click(view.getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(kinds(send)).toContain("saveSettings"));
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "saveSettings")![0],
+  ).toMatchObject({ team: { ...off, mcp: true } });
+  cleanup();
+  const readOnly = await mount({
+    initial: {
+      ...initial,
+      canStart: false,
+      canManage: false,
+      coordinatorState: { ...runningState, canStop: false },
+    },
+    props: { activePane: 4 },
+  });
+  expect(readOnly.view.getByText("Agent commands are off")).toBeTruthy();
+  expect(readOnly.view.queryByRole("button", { name: "Turn on" })).toBeNull();
+  await openMore(readOnly.view);
+  for (const name of ["Stop...", "Replace...", "Unbind"])
+    expect(
+      (await screen.findByRole("menuitem", { name })).matches(
+        ":disabled, [aria-disabled=true], [data-disabled]",
+      ),
+    ).toBe(true);
 });
 
 it("leaves the size of the agent select to panelControls.css", async () => {

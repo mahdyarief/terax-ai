@@ -7,7 +7,7 @@ import {
 } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MISSING_NOTICE, TAKEN_OVER_NOTICE, TOOLS_NOTICE } from "../TaskRow";
+import { MISSING_NOTICE, TAKEN_OVER_NOTICE } from "../TaskRow";
 import WorkerPanel, {
   type CoordinatorState,
   type Reach,
@@ -349,7 +349,7 @@ it("opens a tab, takes over, returns, confirms a stop once, and shows messages i
   });
 });
 
-it("continues a finished task into the draft form with agent, model, role, title and origin", async () => {
+it("continues a finished task in its row with agent, model, role, title and origin", async () => {
   const initial: WorkerResult = {
     ...base,
     canClear: true,
@@ -381,31 +381,17 @@ it("continues a finished task into the draft form with agent, model, role, title
   expect(view.getByText("out/report.md")).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Continue" }));
   flush();
+  const box = view.getByRole("group", { name: "Continue" });
+  expect(box.closest("article")!.textContent).toContain("Fix CSV");
   expect(
-    (
-      view.getByRole("combobox", {
-        name: "Worker 1 agent",
-      }) as HTMLSelectElement
-    ).value,
-  ).toBe("claude");
-  expect(
-    (view.getByRole("textbox", { name: "Worker 1 model" }) as HTMLInputElement)
-      .value,
-  ).toBe("opus");
-  expect(
-    (view.getByRole("combobox", { name: "Worker 1 role" }) as HTMLSelectElement)
-      .value,
-  ).toBe("reviewer");
-  expect(
-    (view.getByRole("textbox", { name: "Worker 1 title" }) as HTMLInputElement)
-      .value,
-  ).toBe("Fix CSV");
-  expect(view.getByText("Continues Fix CSV")).toBeTruthy();
-  fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+    within(box).getByText("Fix CSV · backend · Claude · opus · reviewer"),
+  ).toBeTruthy();
+  expect(within(box).queryByRole("combobox")).toBeNull();
+  fireEvent.input(within(box).getByRole("textbox"), {
     target: { value: "Do it again" },
   });
   flush();
-  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  fireEvent.click(within(box).getByRole("button", { name: "Start" }));
   await waitFor(() => expect(kinds(send)).toContain("reserve"));
   expect(send.mock.calls.find(([r]) => r.kind === "reserve")![0]).toMatchObject(
     {
@@ -422,27 +408,6 @@ it("continues a finished task into the draft form with agent, model, role, title
       ],
     },
   );
-});
-
-it("has no New task button and opens the worker form from Advanced on the Coordinator page", async () => {
-  const initial: WorkerResult = { ...base };
-  const { view } = await mount({ initial });
-  expect(view.queryByRole("button", { name: "New task" })).toBeNull();
-  expect(view.queryByLabelText("New task text")).toBeNull();
-  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
-  flush();
-  const summary = view.getByText("Advanced");
-  const details = summary.closest("details")!;
-  fireEvent.click(summary);
-  if (!details.open) {
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
-  }
-  flush();
-  expect(view.getByText("Start a worker without the coordinator")).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: "Start..." }));
-  flush();
-  expect(view.getByLabelText("Worker 1 brief")).toBeTruthy();
 });
 
 it("updates the elapsed time once a minute and only while open", async () => {
@@ -534,7 +499,9 @@ it("shows each paste state line in the right group with the right buttons", asyn
   expect(
     within(running).getByText(lines.typing).getAttribute("aria-live"),
   ).toBe("polite");
-  expect(within(running).queryByRole("button", { name: "Copy & open tab" })).toBeNull();
+  expect(
+    within(running).queryByRole("button", { name: "Copy & open tab" }),
+  ).toBeNull();
   expect(
     within(running).queryByRole("button", { name: "I pasted it" }),
   ).toBeNull();
@@ -544,7 +511,9 @@ it("shows each paste state line in the right group with the right buttons", asyn
     mounted = await mountPaste(state);
     const needs = mounted.view.getByRole("region", { name: "Needs you" });
     expect(within(needs).getByText(lines[state])).toBeTruthy();
-    expect(within(needs).getByRole("button", { name: "Copy & open tab" })).toBeTruthy();
+    expect(
+      within(needs).getByRole("button", { name: "Copy & open tab" }),
+    ).toBeTruthy();
     expect(
       within(needs).getByRole("button", { name: "I pasted it" }),
     ).toBeTruthy();
@@ -554,7 +523,9 @@ it("shows each paste state line in the right group with the right buttons", asyn
   mounted = await mountPaste("pasted");
   const pasted = mounted.view.getByRole("region", { name: "Needs you" });
   expect(within(pasted).getByText(lines.pasted)).toBeTruthy();
-  expect(within(pasted).getByRole("button", { name: "Copy & open tab" })).toBeTruthy();
+  expect(
+    within(pasted).getByRole("button", { name: "Copy & open tab" }),
+  ).toBeTruthy();
   expect(
     within(pasted).queryByRole("button", { name: "I pasted it" }),
   ).toBeNull();
@@ -570,7 +541,9 @@ it("shows each paste state line in the right group with the right buttons", asyn
         /^Copy the task, then .* and Enter in "waiting"\.$/,
       ),
     ).toBeTruthy();
-    expect(within(needs).getByRole("button", { name: "Copy & open tab" })).toBeTruthy();
+    expect(
+      within(needs).getByRole("button", { name: "Copy & open tab" }),
+    ).toBeTruthy();
     expect(
       within(needs).getByRole("button", { name: "I pasted it" }),
     ).toBeTruthy();
@@ -669,7 +642,10 @@ it("moves a complete run to Done and keeps open tab, stop and follow up", async 
   ).toBeTruthy();
   fireEvent.click(within(done).getByRole("button", { name: "Continue" }));
   flush();
-  expect(view.getByText("Continues Finished task")).toBeTruthy();
+  expect(view.getByText("Finished task · done-next · Claude")).toBeTruthy();
+  expect(
+    view.getByText("If done-next is still running, approving ends it first."),
+  ).toBeTruthy();
 });
 
 it("leaves control size to panelControls.css instead of old per-control classes", async () => {
@@ -817,84 +793,6 @@ it("shows one coordinator reach notice at a time and removes it on connected", a
   await settle();
   expect(view.queryByText(TAKEN_OVER_NOTICE)).toBeNull();
   expect(view.queryByText(/stopped right after it started/)).toBeNull();
-});
-
-it("adds the tools line to the review only when the reserve reply says so", async () => {
-  const preview = async (tools?: boolean) => {
-    const send = vi.fn<(request: WorkerRequest) => Promise<WorkerResult>>(
-      async (request) => {
-        if (request.kind === "list") return { ...base, runs: [] };
-        if (request.kind === "reserve")
-          return {
-            runs: [],
-            approvalId: "ticket",
-            briefs: ["Do one", "Do two"],
-            members: [
-              {
-                provider: "claude",
-                tabName: "implement",
-                brief: "Do one",
-                ...(tools === undefined ? {} : { tools }),
-              },
-              {
-                provider: "codex",
-                tabName: "review",
-                brief: "Do two",
-                ...(tools === undefined ? {} : { tools }),
-              },
-            ],
-          };
-        return { runs: [] };
-      },
-    );
-    const bootId = `preview-${++boots}`;
-    const view = render(() => (
-      <WorkerPanel
-        spaceId="A"
-        name="A"
-        activationEpoch={1}
-        bootId={bootId}
-        send={send}
-        focus={vi.fn()}
-        close={vi.fn()}
-      />
-    ));
-    flush();
-    await settle();
-    fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
-    flush();
-    const summary = view.getByText("Advanced");
-    const details = summary.closest("details")!;
-    fireEvent.click(summary);
-    if (!details.open) {
-      details.open = true;
-      details.dispatchEvent(new Event("toggle"));
-    }
-    flush();
-    fireEvent.click(view.getByRole("button", { name: "Start..." }));
-    flush();
-    fireEvent.input(view.getByLabelText("Worker 1 brief"), {
-      target: { value: "Do one" },
-    });
-    fireEvent.input(view.getByLabelText("Worker 2 brief"), {
-      target: { value: "Do two" },
-    });
-    flush();
-    fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
-    await waitFor(() =>
-      expect(kinds(send).filter((kind) => kind === "reserve")).toHaveLength(1),
-    );
-    await settle();
-    return view;
-  };
-  const shown = await preview(true);
-  expect(shown.getAllByText(TOOLS_NOTICE)).toHaveLength(2);
-  cleanup();
-  for (const tools of [false, undefined] as const) {
-    const hidden = await preview(tools);
-    expect(hidden.queryByText(TOOLS_NOTICE)).toBeNull();
-    cleanup();
-  }
 });
 
 it("opens the file of a finished worker through the host on an older list", async () => {

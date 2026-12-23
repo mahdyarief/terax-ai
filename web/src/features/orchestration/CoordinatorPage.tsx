@@ -1,12 +1,17 @@
 import { agentSettings, enabledAgentProfiles } from "@/features/agents";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
+import { Input } from "@/ui/input";
 import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
+import { Textarea } from "@/ui/textarea";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { PasteText, pasteHint } from "./PasteText";
-import { ApprovalMode, agentCommandFor } from "./StartCoordinator";
+import StartCoordinator, {
+  ApprovalMode,
+  agentCommandFor,
+} from "./StartCoordinator";
 import {
   AllowedNotice,
   coordinatorReachNotice,
@@ -14,7 +19,6 @@ import {
   formatTaskTime,
   pasteStateLine,
 } from "./TaskRow";
-import { cloneTeam } from "./TeamSettings";
 import type { WorkerSession } from "./WorkerPanel";
 
 const DONE_RUNS = new Set([
@@ -26,26 +30,11 @@ const DONE_RUNS = new Set([
   "complete",
 ]);
 
-export function StartWorkerRow(props: { session: WorkerSession }) {
-  return (
-    <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <span class="min-w-0 flex-1">Start a worker without the coordinator</span>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={props.session.busy()}
-        onClick={() => props.session.setFormOpen(true)}
-      >
-        Start...
-      </Button>
-    </div>
-  );
-}
-
 export function CoordinatorRow(props: {
   session: WorkerSession;
   /** The start text beside this row has its own button that opens the tab. */
   pasting?: boolean;
+  onSettings: () => void;
 }) {
   const session = props.session;
   const now = createMinuteClock();
@@ -79,6 +68,7 @@ export function CoordinatorRow(props: {
   const canResume = () =>
     state()?.state === "ended" && state()?.canResume === true;
   const tabId = () => state()?.tabId;
+  const canManage = () => session.catalog()?.canManage === true;
 
   return (
     <div class="flex min-w-0 flex-col gap-2">
@@ -112,29 +102,48 @@ export function CoordinatorRow(props: {
             Resume
           </Button>
         </Show>
-        <Show when={live()}>
-          <DropdownMenu
-            label="More: coordinator"
-            align="end"
-            trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
-              <Button
-                id={triggerId}
-                variant="ghost"
-                size="icon-sm"
-                aria-haspopup="menu"
-                aria-expanded={open() ? "true" : "false"}
-                aria-controls={open() ? id : undefined}
-                aria-label="More: coordinator"
-                disabled={session.busy()}
-                onClick={toggle}
-                onKeyDown={onKeyDown}
+        <DropdownMenu
+          label="More: coordinator"
+          align="end"
+          trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
+            <Button
+              id={triggerId}
+              variant="ghost"
+              size="icon-sm"
+              aria-haspopup="menu"
+              aria-expanded={open() ? "true" : "false"}
+              aria-controls={open() ? id : undefined}
+              aria-label="More: coordinator"
+              disabled={session.busy()}
+              onClick={toggle}
+              onKeyDown={onKeyDown}
+            >
+              <Icon icon={MoreHorizontalIcon} size={16} strokeWidth={1.5} />
+            </Button>
+          )}
+        >
+          {() => (
+            <>
+              <MenuItem
+                class="min-h-7 py-0 text-xs"
+                onSelect={props.onSettings}
               >
-                <Icon icon={MoreHorizontalIcon} size={16} strokeWidth={1.5} />
-              </Button>
-            )}
-          >
-            {() => (
-              <>
+                Coordinator settings
+              </MenuItem>
+              <Show when={session.catalog()?.mcp !== false}>
+                <MenuItem
+                  class="min-h-7 py-0 text-xs"
+                  disabled={!canManage() || session.activePane() === undefined}
+                  onSelect={() => {
+                    const pane = session.activePane();
+                    if (pane !== undefined)
+                      void session.act({ kind: "bindCoordinator", pane });
+                  }}
+                >
+                  Use current terminal
+                </MenuItem>
+              </Show>
+              <Show when={live()}>
                 <MenuItem
                   class="min-h-7 py-0 text-xs"
                   disabled={!canStop()}
@@ -151,16 +160,17 @@ export function CoordinatorRow(props: {
                 </MenuItem>
                 <MenuItem
                   class="min-h-7 py-0 text-xs"
+                  disabled={session.catalog()?.canManage === false}
                   onSelect={() =>
                     void session.act({ kind: "bindCoordinator", pane: null })
                   }
                 >
                   Unbind
                 </MenuItem>
-              </>
-            )}
-          </DropdownMenu>
-        </Show>
+              </Show>
+            </>
+          )}
+        </DropdownMenu>
       </div>
       <Show when={confirm() === "stop"}>
         <div
@@ -233,48 +243,88 @@ export function CoordinatorRow(props: {
   );
 }
 
-export default function CoordinatorPage(props: { session: WorkerSession }) {
+/** The model and start text of the next coordinator, saved on change. */
+function CoordinatorSettings(props: { session: WorkerSession }) {
   const session = props.session;
+  onSettled(() => void session.loadConfig());
+  const stored = () => session.config()?.coordinator;
+  const disabled = () =>
+    session.busy() || !session.config() || !session.catalog()?.canManage;
+  const save = (patch: { model?: string; instructions?: string }) =>
+    void session.saveTeam((team) => ({
+      ...team,
+      coordinator: { ...team.coordinator, ...patch },
+    }));
+  return (
+    <div
+      role="group"
+      aria-label="Coordinator settings"
+      class="flex min-w-0 flex-col gap-2 border-l-2 border-koma-border pl-2"
+    >
+      <label class="flex min-w-0 items-center gap-2">
+        <span class="shrink-0">Model</span>
+        <Input
+          aria-label="Coordinator model"
+          class="min-w-0 flex-1"
+          value={stored()?.model ?? ""}
+          disabled={disabled()}
+          onChange={(e) => save({ model: e.currentTarget.value || undefined })}
+        />
+      </label>
+      <label class="flex min-w-0 flex-col gap-1">
+        Start text
+        <Textarea
+          aria-label="Start text"
+          class="max-h-40"
+          value={stored()?.instructions ?? ""}
+          disabled={disabled()}
+          onChange={(e) => save({ instructions: e.currentTarget.value })}
+        />
+      </label>
+    </div>
+  );
+}
+
+export default function CoordinatorPage(props: {
+  session: WorkerSession;
+  start: (provider: string, command: string) => void | Promise<void>;
+  adopt: (tabId: number, pane: number) => void | Promise<void>;
+}) {
+  const session = props.session;
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const toggleSettings = () => setSettingsOpen((open) => !open);
   const state = () => session.catalog()?.coordinatorState;
+  const present = () =>
+    !!state() || session.catalog()?.coordinator !== undefined;
+  const live = () => (state() ? state()?.state === "running" : present());
+  const canStart = () => {
+    const result = session.catalog();
+    return !!result && (result.canStart ?? result.canManage ?? true);
+  };
   const pasteLine = () => pasteStateLine(state()?.pasteState);
   const typing = () => state()?.pasteState === "typing";
   const pasteTab = () =>
     state()?.state === "running" ? state()?.tabId : undefined;
   const reachText = () => coordinatorReachNotice(state());
-  const configTeam = () => session.config() ?? session.catalog()?.team;
-  const mcpOn = () => configTeam()?.mcp ?? session.catalog()?.mcp === true;
   const stillRunning = () =>
     session.runs().some((run) => !DONE_RUNS.has(run.status));
-
-  async function saveCoordinator(
-    patch: { provider?: string; model?: string; instructions?: string },
-    mcp?: boolean,
-  ) {
-    const base = configTeam();
-    if (!base) {
-      void session.loadConfig();
-      return;
-    }
-    const next = cloneTeam(base);
-    next.coordinator = { ...(next.coordinator ?? {}), ...patch };
-    if (patch.model === "") next.coordinator.model = undefined;
-    if (mcp !== undefined) next.mcp = mcp;
-    try {
-      await session.saveConfigTeam(next);
-    } catch {}
-  }
+  const mcpOff = () => session.catalog()?.mcp === false;
+  createEffect(mcpOff, (off) => {
+    if (off) void session.loadConfig();
+  });
+  // A Space without a stored team is off too, but its first Start turns it on.
+  const showOff = () =>
+    mcpOff() && (present() || (session.config()?.revision ?? 0) > 0);
 
   return (
     <section aria-label="Coordinator" class="flex min-w-0 flex-col gap-2">
-      <ApprovalMode
-        approval={session.catalog()?.approval}
-        canSetApproval={session.catalog()?.canSetApproval}
-        onChange={session.changeApproval}
-      />
-      <CoordinatorRow
-        session={session}
-        pasting={!!state()?.paste && !typing() && pasteTab() !== undefined}
-      />
+      <Show when={present()}>
+        <CoordinatorRow
+          session={session}
+          pasting={!!state()?.paste && !typing() && pasteTab() !== undefined}
+          onSettings={toggleSettings}
+        />
+      </Show>
       <Show when={reachText()}>
         {(line) => (
           <p
@@ -294,8 +344,7 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
         }
       >
         <p class="break-words text-koma-dim">
-          Workers still running from before are not picked up again and stay in
-          Tasks.
+          Workers still running from before are not picked up again.
         </p>
       </Show>
       <Show when={pasteLine() || state()?.paste}>
@@ -330,93 +379,52 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
           </Show>
         </div>
       </Show>
+      <Show when={!live()}>
+        <StartCoordinator
+          agents={session.props.agents ?? []}
+          canStart={canStart()}
+          lastProvider={
+            session.catalog()?.lastProvider ??
+            session.config()?.coordinator?.provider
+          }
+          busy={session.busy()}
+          start={props.start}
+          adopt={props.adopt}
+          settingsOpen={settingsOpen()}
+          onSettings={present() ? undefined : toggleSettings}
+        />
+      </Show>
+      <Show when={settingsOpen()}>
+        <CoordinatorSettings session={session} />
+      </Show>
+      <Show when={showOff()}>
+        <div class="flex min-w-0 items-center gap-2">
+          <span class="min-w-0 flex-1">Agent commands are off</span>
+          <Show when={session.catalog()?.canManage}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={session.busy()}
+              onClick={() =>
+                void session.saveTeam((team) => ({ ...team, mcp: true }))
+              }
+            >
+              Turn on
+            </Button>
+          </Show>
+        </div>
+      </Show>
+      <ApprovalMode
+        approval={session.catalog()?.approval}
+        canSetApproval={session.catalog()?.canSetApproval}
+        onChange={session.changeApproval}
+      />
       <AllowedNotice
         allowed={session.catalog()?.allowed}
         canAllow={session.catalog()?.canAllow}
         disabled={session.busy()}
         onEnd={() => void session.endAllow()}
       />
-      <details
-        class="min-w-0"
-        onToggle={(e) => {
-          if (e.currentTarget.open) void session.loadConfig();
-        }}
-      >
-        <summary
-          class="cursor-pointer text-[11px] font-semibold text-koma-dim"
-          onClick={() => void session.loadConfig()}
-        >
-          Advanced
-        </summary>
-        <div class="flex min-w-0 flex-col gap-2 pt-2">
-          <label class="flex min-w-0 flex-col gap-1">
-            Model
-            <input
-              aria-label="Coordinator model"
-              class="min-w-0 border border-koma-border bg-koma-bg text-xs"
-              value={configTeam()?.coordinator?.model ?? ""}
-              disabled={session.busy() || session.catalog()?.canManage !== true}
-              onChange={(e) =>
-                void saveCoordinator({
-                  model: e.currentTarget.value || undefined,
-                })
-              }
-            />
-          </label>
-          <label class="flex min-w-0 flex-col gap-1">
-            Start text
-            <textarea
-              aria-label="Start text"
-              class="min-h-20 min-w-0 resize-y border border-koma-border bg-koma-bg text-xs"
-              value={configTeam()?.coordinator?.instructions ?? ""}
-              disabled={session.busy() || session.catalog()?.canManage !== true}
-              onChange={(e) =>
-                void saveCoordinator({ instructions: e.currentTarget.value })
-              }
-            />
-          </label>
-          <Show
-            when={
-              session.catalog()?.canManage && session.catalog()?.mcp !== false
-            }
-          >
-            <div class="flex min-w-0 flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={session.busy() || session.activePane() === undefined}
-                onClick={() => {
-                  const pane = session.activePane();
-                  if (pane !== undefined)
-                    void session.act({ kind: "bindCoordinator", pane });
-                }}
-              >
-                Use current terminal
-              </Button>
-            </div>
-          </Show>
-          <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <span class="min-w-0 flex-1">
-              Roles, skills, models and shared text
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={session.busy() || session.catalog()?.canManage !== true}
-              onClick={() => void session.act({ kind: "settings" })}
-            >
-              Edit
-            </Button>
-          </div>
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="min-w-0 flex-1">Agent commands (CLI and MCP)</span>
-            <span class={mcpOn() ? "text-koma-accent" : "text-koma-dim"}>
-              {mcpOn() ? "On" : "Off"}
-            </span>
-          </div>
-          <StartWorkerRow session={session} />
-        </div>
-      </details>
     </section>
   );
 }

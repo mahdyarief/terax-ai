@@ -20,11 +20,10 @@ describe("Agents panel controls", () => {
   });
 
   it("keeps controls 28 px high with panel-sized text on every pointer", () => {
-    expect(css).toMatch(/height:\s*28px/);
     expect(css).toMatch(/min-height:\s*28px/);
     expect(css).toMatch(/padding:\s*0 10px/);
     expect(css).toMatch(/font-size:\s*12px/);
-    expect(css).toMatch(/border-radius:\s*var\(--radius-md\)/);
+    expect(css).toMatch(/border-radius:\s*calc\(var\(--radius-md\)/);
   });
 
   it("hides coarse touch areas in ::after and keeps fields out of them", () => {

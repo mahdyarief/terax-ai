@@ -1,18 +1,3 @@
-.agents-ui [role="tab"] {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  min-height: 28px;
-  min-width: 44px;
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  font-size: 12px;
-  line-height: 16px;
-  white-space: nowrap;
-}
-
 .agents-ui summary {
   box-sizing: border-box;
   min-height: 28px;
@@ -112,13 +97,11 @@
     padding-top: 16px;
   }
 
-  .agents-ui [role="tab"],
   .agents-ui summary,
   .agents-ui label:has(> input[type="checkbox"]) {
     position: relative;
   }
 
-  .agents-ui [role="tab"]::after,
   .agents-ui summary::after,
   .agents-ui label:has(> input[type="checkbox"])::after {
     content: "";

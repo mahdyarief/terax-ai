@@ -5,6 +5,7 @@ import { DropdownMenu } from "@/ui/menu-popup";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { agentName } from "./AgentSelect";
+import ContinueBox from "./ContinueBox";
 import { PasteText, pasteHint } from "./PasteText";
 import StatusMenu, { MenuOpenWatcher, StatusText } from "./TaskStatus";
 import WorkerHandoff, { OpenFileButton } from "./WorkerHandoff";
@@ -49,6 +50,10 @@ export type TaskRowData = {
   reach?: Reach;
   task?: number;
 };
+
+/** Names the row that holds the continue box; a list refresh keeps it. */
+export const continueRow = (item: { id: string; task?: number }) =>
+  item.task === undefined ? `run:${item.id}` : `task:${item.task}`;
 
 export function runTask(run: Run): TaskRowData {
   return {
@@ -530,6 +535,7 @@ export default function TaskRow(props: {
           <Button
             size="sm"
             variant="outline"
+            data-continue=""
             disabled={disabled()}
             onClick={() => props.onContinue?.(item())}
           >
@@ -537,6 +543,9 @@ export default function TaskRow(props: {
           </Button>
         </Show>
       </div>
+      <Show when={session.continuing()?.row === continueRow(item())}>
+        <ContinueBox session={session} canStart={!!props.onContinue} />
+      </Show>
       <Show when={open()}>
         <div class="flex min-w-0 flex-col gap-2 border-l-2 border-koma-border pl-2">
           <Show when={item().kind === "finished" && item().artifact}>
@@ -930,6 +939,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
                     aria-expanded={open() ? "true" : "false"}
                     aria-controls={open() ? id : undefined}
                     aria-label={`More: ${title()}`}
+                    data-continue=""
                     disabled={session.busy()}
                     onClick={toggle}
                     onKeyDown={onKeyDown}
@@ -1016,6 +1026,11 @@ export function TaskItemRow(props: TaskItemRowProps) {
           )}
         </Show>
       </div>
+      <Show when={session.continuing()?.row === `task:${task().id}`}>
+        <div class="ml-9 min-w-0">
+          <ContinueBox session={session} canStart={canContinue()} />
+        </div>
+      </Show>
       <Show when={ask()}>
         {(pending) => (
           <div

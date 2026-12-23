@@ -4,6 +4,7 @@ import {
   createSignal,
   For,
   onCleanup,
+  onSettled,
   Show,
   untrack,
 } from "solid-js";
@@ -15,12 +16,15 @@ import {
   createSession,
   type Member,
   sessionKey,
+  setBars,
   type WorkerSessionProps,
 } from "./WorkerPanel";
 
 export type ApprovalBarProps = WorkerSessionProps & {
   /** Whether this bar holds a decision that must keep it mounted. */
   onHold?: (key: string, held: boolean) => void;
+  /** The panel shows this one itself while the app shows no bar. */
+  standIn?: boolean;
 };
 
 function allowNames(members: Member[]) {
@@ -41,6 +45,12 @@ export default function ApprovalBar(props: ApprovalBarProps) {
 
 function Bar(props: ApprovalBarProps) {
   const session = createSession(props);
+  onSettled(() => {
+    if (untrack(() => props.standIn)) return;
+    setBars((keys) => [...keys, session.key]);
+    return () =>
+      setBars((keys) => keys.filter((_, i) => i !== keys.indexOf(session.key)));
+  });
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [allow, setAllow] = createSignal(false);
   const catalog = () => session.catalog();

@@ -339,7 +339,7 @@ describe("the task list", () => {
     expect(running.view.queryByRole("button", { name: "New task" })).toBeNull();
     expect(
       running.view.getByText(
-        "No tasks yet. Tell Codex what you want in its tab. It writes the tasks here.",
+        "Tell the coordinator what to do; it starts the workers.",
       ),
     ).toBeTruthy();
     fireEvent.click(running.view.getByRole("button", { name: "Open tab" }));
@@ -355,7 +355,9 @@ describe("the task list", () => {
       },
     });
     expect(
-      idle.view.getByText("Tasks the agents write appear here."),
+      idle.view.getByText(
+        "Tell the coordinator what to do; it starts the workers.",
+      ),
     ).toBeTruthy();
     expect(idle.view.queryByRole("button", { name: "New task" })).toBeNull();
   });
@@ -1294,17 +1296,21 @@ describe("rows, menus and text", () => {
       }),
     );
     flush();
+    const box = view.getByRole("group", { name: "Continue" });
+    expect(box.closest("article")!.dataset.taskId).toBe("4");
     expect(
-      view
-        .getByRole("tab", { name: "Coordinator" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(view.getByText("Continues Fix CSV")).toBeTruthy();
-    fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+      within(box).getByText("Fix CSV · backend · Claude · opus · reviewer"),
+    ).toBeTruthy();
+    fireEvent.input(view.getByLabelText("What should it do next?"), {
       target: { value: "Do it again" },
     });
     flush();
-    fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+    fireEvent.click(
+      within(view.getByRole("group", { name: "Continue" })).getByRole(
+        "button",
+        { name: "Start" },
+      ),
+    );
     await waitFor(() => expect(kinds(send)).toContain("reserve"));
     expect(
       send.mock.calls.find(([r]) => r.kind === "reserve")![0],
@@ -1322,9 +1328,6 @@ describe("rows, menus and text", () => {
         },
       ],
     });
-    fireEvent.click(
-      await view.findByRole("button", { name: "Approve 1 worker" }),
-    );
     await waitFor(() => expect(kinds(send)).toContain("approve"));
     for (const kind of ["reserve", "approve"]) {
       const request = send.mock.calls.find(([r]) => r.kind === kind)![0];
@@ -1333,6 +1336,46 @@ describe("rows, menus and text", () => {
           Object.keys(member).filter((key) => !HOST_KEYS.includes(key)),
         ).toEqual([]);
     }
+  });
+
+  it("keeps the box and its text when the task closes or a worker starts on it", async () => {
+    let tasks = [task(1, "waiting", { title: "Fix CSV", runs: ["r1"] })];
+    let runs: WorkerResult["runs"] = [];
+    const { view } = await mount({
+      initial: base,
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks, runs } : undefined,
+    });
+    await openMore(view, "More: Fix CSV");
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Continue with a new worker" }),
+    );
+    flush();
+    const field = view.getByLabelText(
+      "What should it do next?",
+    ) as HTMLTextAreaElement;
+    fireEvent.input(field, { target: { value: "Half" } });
+    tasks = [task(1, "done", { title: "Fix CSV", runs: ["r1"] })];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settle();
+    expect(field.isConnected).toBe(true);
+    expect(field.value).toBe("Half");
+    runs = [
+      {
+        runId: "r1",
+        tabName: "backend",
+        status: "running",
+        revision: 1,
+        canTakeover: false,
+      },
+    ];
+    topics.publish({ activationEpoch: 1, revision: 2 });
+    await settle();
+    const box = within(view.getByRole("group", { name: "Continue" }));
+    expect(
+      (box.getByRole("button", { name: "Start" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 
   it("clears closed tasks and finished runs from the Closed header", async () => {
@@ -1449,11 +1492,16 @@ describe("rows, menus and text", () => {
       screen.getByRole("menuitem", { name: "Continue with a new worker" }),
     );
     flush();
-    fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+    fireEvent.input(view.getByLabelText("What should it do next?"), {
       target: { value: "Again" },
     });
     flush();
-    fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+    fireEvent.click(
+      within(view.getByRole("group", { name: "Continue" })).getByRole(
+        "button",
+        { name: "Start" },
+      ),
+    );
     await waitFor(() => expect(kinds(send)).toContain("reserve"));
     expect(
       send.mock.calls.find(([r]) => r.kind === "reserve")![0],

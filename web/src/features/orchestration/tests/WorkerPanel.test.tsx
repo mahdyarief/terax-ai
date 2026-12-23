@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkerPanel, {
@@ -108,41 +114,61 @@ async function mount(
 
 type Mounted = Awaited<ReturnType<typeof mount>>;
 
-function openDraft(view: Mounted["view"]) {
-  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
+const finishedJob: WorkerResult = {
+  runs: [],
+  canStart: true,
+  canManage: true,
+  finished: [
+    {
+      taskId: "t1",
+      title: "Fix CSV",
+      tabName: "backend",
+      provider: "claude",
+      model: "opus",
+      role: "reviewer",
+      state: "done",
+    },
+  ],
+};
+const nextText = (view: Mounted["view"]) =>
+  view.getByLabelText("What should it do next?") as HTMLTextAreaElement;
+function continueWith(view: Mounted["view"], text: string) {
+  fireEvent.click(view.getAllByRole("button", { name: "Continue" })[0]);
   flush();
-  const summary = view.getByText("Advanced");
-  const details = summary.closest("details");
-  fireEvent.click(summary);
-  if (details && !details.open) {
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
-  }
-  flush();
-  fireEvent.click(view.getByRole("button", { name: "Start..." }));
+  fireEvent.input(nextText(view), { target: { value: text } });
   flush();
 }
+const startNext = (view: Mounted["view"]) =>
+  within(view.getByRole("group", { name: "Continue" })).getByRole("button", {
+    name: "Start",
+  }) as HTMLButtonElement;
 
 const kinds = (send: Mounted["send"]) =>
   send.mock.calls.map(([request]) => request.kind);
 
-it("heads with the Space and uses the ARIA tab pattern without Refresh", async () => {
+it("heads with the Space and shows one page without tabs or a worker form", async () => {
   const { view } = await mount();
   expect(view.getByText("Agents · A")).toBeTruthy();
-  expect(view.queryByRole("button", { name: "Refresh" })).toBeNull();
-  const tasks = view.getByRole("tab", { name: "Tasks" });
-  const coordinator = view.getByRole("tab", { name: "Coordinator" });
-  expect(tasks.getAttribute("aria-selected")).toBe("true");
-  expect(coordinator.getAttribute("aria-selected")).toBe("false");
-  fireEvent.click(coordinator);
-  flush();
-  expect(coordinator.getAttribute("aria-selected")).toBe("true");
-  expect(view.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
-    coordinator.id,
-  );
-  fireEvent.keyDown(coordinator, { key: "ArrowLeft" });
-  flush();
-  expect(tasks.getAttribute("aria-selected")).toBe("true");
+  expect(view.queryByRole("tab")).toBeNull();
+  for (const name of ["Refresh", "Start...", "Add worker", "Review tasks"])
+    expect(view.queryByRole("button", { name })).toBeNull();
+  const [coordinator, tasks] = [
+    view.getByRole("region", { name: "Coordinator" }),
+    view.getByRole("region", { name: "Tasks" }),
+  ];
+  expect(
+    coordinator.compareDocumentPosition(tasks) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("says how work starts only while no worker has run", async () => {
+  const line = "Tell the coordinator what to do; it starts the workers.";
+  const fresh = await mount();
+  expect(fresh.view.getAllByText(line)).toHaveLength(1);
+  cleanup();
+  const { view } = await mount({ initial: finishedJob });
+  expect(view.queryByText(line)).toBeNull();
 });
 
 it("starts a coordinator in one click with the shown command and last agent", async () => {
@@ -348,12 +374,12 @@ it("shows the approval mode read-only without the right and absent on an old hos
   ).toBeNull();
 });
 
-it("keeps the draft through closing and withdraws a late review", async () => {
+it("keeps the typed text through closing and withdraws a late review", async () => {
   const [open, setOpen] = createSignal(true);
   let finishReserve!: (result: WorkerResult) => void;
   const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
     async (request) => {
-      if (request.kind === "list") return { runs: [], canStart: true };
+      if (request.kind === "list") return finishedJob;
       if (request.kind === "reserve")
         return await new Promise<WorkerResult>(
           (resolve) => (finishReserve = resolve),
@@ -376,15 +402,8 @@ it("keeps the draft through closing and withdraws a late review", async () => {
   ));
   flush();
   await settle();
-  openDraft(view);
-  fireEvent.input(view.getByLabelText("Worker 1 brief"), {
-    target: { value: "Do the part" },
-  });
-  fireEvent.input(view.getByLabelText("Worker 2 brief"), {
-    target: { value: "Check the part" },
-  });
-  flush();
-  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  continueWith(view, "Do the part");
+  fireEvent.click(startNext(view));
   flush();
   const reserved = send.mock.calls.find(([r]) => r.kind === "reserve")![0] as {
     requestId: string;
@@ -393,66 +412,110 @@ it("keeps the draft through closing and withdraws a late review", async () => {
   flush();
   finishReserve({ runs: [], approvalId: "late" });
   await settle();
-  await waitFor(() =>
-    expect(
-      send.mock.calls.some(
-        ([r]) => r.kind === "cancel" && r.approvalId === "late",
-      ),
-    ).toBe(true),
-  );
   expect(send.mock.calls.find(([r]) => r.kind === "cancel")![0]).toMatchObject({
-    kind: "cancel",
     requestId: reserved.requestId,
     approvalId: "late",
   });
+  expect(kinds(send)).not.toContain("approve");
   setOpen(true);
   flush();
   await settle();
-  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
-  flush();
-  expect(
-    (view.getByLabelText("Worker 1 brief") as HTMLTextAreaElement).value,
-  ).toBe("Do the part");
-  expect(view.queryByText("Approve 2 workers")).toBeNull();
+  expect(nextText(view).value).toBe("Do the part");
 });
 
-it("keeps one review per group and approves two fast clicks once", async () => {
-  const initial: WorkerResult = { runs: [], canStart: true };
-  let finishApprove!: (result: WorkerResult) => void;
+it("starts one worker on two fast clicks and closes the box", async () => {
   const { view, send } = await mount({
-    initial,
+    initial: finishedJob,
     handle: (request) =>
-      request.kind === "list"
-        ? initial
-        : request.kind === "reserve"
-          ? { runs: [], approvalId: "ticket" }
-          : request.kind === "approve"
-            ? new Promise<WorkerResult>((resolve) => (finishApprove = resolve))
-            : { runs: [] },
+      request.kind === "reserve"
+        ? { runs: [], approvalId: "ticket" }
+        : undefined,
   });
-  openDraft(view);
-  fireEvent.input(view.getByLabelText("Worker 1 brief"), {
-    target: { value: "One" },
-  });
-  fireEvent.input(view.getByLabelText("Worker 2 brief"), {
-    target: { value: "Two" },
-  });
-  flush();
-  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
-  const approve = await view.findByRole("button", {
-    name: "Approve 2 workers",
-  });
-  fireEvent.click(approve);
-  fireEvent.click(approve);
-  expect(kinds(send).filter((kind) => kind === "approve")).toHaveLength(1);
-  const request = send.mock.calls.find(([r]) => r.kind === "approve")![0];
-  expect(request).toMatchObject({
-    kind: "approve",
-    approvalId: "ticket",
-    members: [{ brief: "One" }, { brief: "Two" }],
-  });
-  finishApprove({ runs: [] });
+  continueWith(view, "Now the errors");
+  const start = startNext(view);
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
   await settle();
+  for (const kind of ["reserve", "approve"])
+    expect(kinds(send).filter((k) => k === kind)).toHaveLength(1);
+  expect(send.mock.calls.find(([r]) => r.kind === "approve")![0]).toMatchObject(
+    { approvalId: "ticket", members: [{ brief: "Now the errors" }] },
+  );
+  expect(view.queryByRole("group", { name: "Continue" })).toBeNull();
+});
+
+it.each(["reserve", "approve"] as const)(
+  "shows why the host refused the %s and keeps the text for another try",
+  async (step) => {
+    let refuse = true;
+    const { view, send } = await mount({
+      initial: finishedJob,
+      handle: (request) => {
+        if (request.kind === step && refuse)
+          return Promise.reject(new Error("conflict"));
+        return request.kind === "reserve"
+          ? { runs: [], approvalId: "ticket" }
+          : undefined;
+      },
+    });
+    continueWith(view, "Now the errors");
+    fireEvent.click(startNext(view));
+    expect((await view.findByRole("alert")).textContent).toContain(
+      "Too many workers are running",
+    );
+    await settle();
+    expect(nextText(view).value).toBe("Now the errors");
+    if (step === "reserve") expect(kinds(send)).not.toContain("approve");
+    else expect(kinds(send)).toContain("cancel");
+    refuse = false;
+    fireEvent.click(startNext(view));
+    await waitFor(() =>
+      expect(view.queryByRole("group", { name: "Continue" })).toBeNull(),
+    );
+    const ids = send.mock.calls.flatMap(([r]) =>
+      r.kind === "reserve" ? [r.requestId] : [],
+    );
+    expect(new Set(ids).size).toBe(2);
+  },
+);
+
+it("keeps the text over a list refresh, opens one box, and closes on Escape and Cancel", async () => {
+  const initial: WorkerResult = {
+    ...finishedJob,
+    finished: [
+      ...finishedJob.finished!,
+      { taskId: "t2", title: "Add tests", tabName: "tests", state: "done" },
+    ],
+  };
+  const { view, send } = await mount({ initial });
+  continueWith(view, "Half a sent");
+  const lists = kinds(send).filter((kind) => kind === "list").length;
+  topics.publish({ activationEpoch: 1, revision: 9 });
+  await settle();
+  expect(kinds(send).filter((kind) => kind === "list")).toHaveLength(lists + 1);
+  expect(nextText(view).value).toBe("Half a sent");
+  expect(document.activeElement).toBe(nextText(view));
+  const [first, second] = view.getAllByRole("button", { name: "Continue" });
+  fireEvent.click(second);
+  flush();
+  expect(view.getAllByRole("group", { name: "Continue" })).toHaveLength(1);
+  expect(nextText(view).closest("article")!.textContent).toContain("Add tests");
+  expect(startNext(view).disabled).toBe(true);
+  fireEvent.keyDown(nextText(view), { key: "Escape" });
+  flush();
+  expect(view.queryByRole("group", { name: "Continue" })).toBeNull();
+  expect(document.activeElement).toBe(second);
+  fireEvent.click(first);
+  flush();
+  fireEvent.click(
+    within(view.getByRole("group", { name: "Continue" })).getByRole("button", {
+      name: "Cancel",
+    }),
+  );
+  flush();
+  expect(view.queryByRole("group", { name: "Continue" })).toBeNull();
+  expect(kinds(send)).not.toContain("reserve");
 });
 
 it("ignores a stale list reply after the Space changes", async () => {
@@ -552,8 +615,9 @@ it("shows runs and legacy coordinator fields from an old host", async () => {
   expect(view.getByText("job")).toBeTruthy();
 });
 
-it("reviews and approves a draft without the host's display fields", async () => {
+it("continues without sending the host's display fields", async () => {
   const { view, send } = await mount({
+    initial: finishedJob,
     handle: (request) =>
       request.kind === "reserve"
         ? {
@@ -563,16 +627,8 @@ it("reviews and approves a draft without the host's display fields", async () =>
           }
         : undefined,
   });
-  openDraft(view);
-  for (const n of [1, 2])
-    fireEvent.input(view.getByLabelText(`Worker ${n} brief`), {
-      target: { value: `Part ${n}` },
-    });
-  flush();
-  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
-  fireEvent.click(
-    await view.findByRole("button", { name: "Approve 2 workers" }),
-  );
+  continueWith(view, "Part 2");
+  fireEvent.click(startNext(view));
   await waitFor(() => expect(kinds(send)).toContain("approve"));
   for (const kind of ["reserve", "approve"]) {
     const request = send.mock.calls.find(([r]) => r.kind === kind)![0];

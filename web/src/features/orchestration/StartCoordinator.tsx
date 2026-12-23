@@ -60,8 +60,8 @@ export function ApprovalMode(props: {
   return (
     <Show when={props.approval !== undefined}>
       <div class="flex min-w-0 flex-col gap-1">
-        <label class="flex min-w-0 flex-col gap-1">
-          Worker approval
+        <label class="flex min-w-0 items-center gap-2">
+          <span class="min-w-0 flex-1">Worker approval</span>
           <select
             aria-label="Worker approval"
             class="min-w-0 max-w-full border border-koma-border bg-koma-bg"
@@ -102,7 +102,9 @@ export type StartCoordinatorProps = {
   busy?: boolean;
   start: (provider: string, command: string) => void | Promise<void>;
   adopt: (tabId: number, pane: number) => void | Promise<void>;
-  approvalMode?: () => JSX.Element;
+  /** Folds the coordinator settings out and in. */
+  settingsOpen?: boolean;
+  onSettings?: () => void;
 };
 
 export default function StartCoordinator(props: StartCoordinatorProps) {
@@ -179,6 +181,16 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
           >
             Start
           </Button>
+          <Show when={props.onSettings}>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={props.settingsOpen ? "true" : "false"}
+              onClick={() => props.onSettings?.()}
+            >
+              Coordinator settings
+            </Button>
+          </Show>
         </div>
         <p class="break-words text-koma-dim">
           Turns on workers for this Space, opens {label()} in a new tab and
@@ -186,7 +198,6 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
           <code class="break-all">{command()}</code>
         </p>
       </Show>
-      {props.approvalMode?.()}
       <Show when={allowed() && (props.agents ?? []).length > 0}>
         <div class="border-b border-koma-border pb-1 text-[11px] font-semibold text-koma-dim">
           OR USE AN AGENT THAT IS OPEN
