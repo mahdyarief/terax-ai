@@ -13,6 +13,8 @@ pub enum NotificationKind {
     Attention,
     Finished,
     Error,
+    /// The program ended; what became of its work is not known.
+    Ended,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
@@ -80,6 +82,7 @@ impl NotificationIntent {
             NotificationKind::Attention => format!("{name} needs your input"),
             NotificationKind::Finished => format!("{name} finished"),
             NotificationKind::Error => format!("{name} run failed"),
+            NotificationKind::Ended => format!("{name} ended"),
         };
         Self {
             target: NotificationTarget {

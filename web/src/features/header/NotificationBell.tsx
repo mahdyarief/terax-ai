@@ -7,6 +7,7 @@ import {
   commands,
 } from "@/core/commands";
 import { AgentPermission } from "@/features/agents";
+import { sessionStatus } from "@/features/agents/monitor/activity";
 import { AgentAlerts } from "@/features/header/AgentAlerts";
 import { AgentMark } from "@/features/header/AgentMark";
 import { Popover } from "@/ui/Popover";
@@ -26,6 +27,7 @@ const notificationLabels = {
   attention: "needs input",
   finished: "finished",
   error: "failed",
+  ended: "ended",
 };
 
 const statusLabels: Record<AgentState, string> = {
@@ -153,6 +155,7 @@ export function NotificationBell(props: {
                         <StatusRow
                           agent={session().agent}
                           state={session().state}
+                          quiet={sessionStatus(session()) === "quiet"}
                           disabled={
                             entity().tabId == null || entity().leafId == null
                           }
@@ -272,17 +275,19 @@ export function NotificationBell(props: {
 function StatusRow(props: {
   agent: string;
   state: AgentState;
+  quiet?: boolean;
   disabled?: boolean;
   onClick: () => void;
 }) {
   const waiting = () =>
     props.state === "needs-input" || props.state === "needs-approval";
+  const text = () => (props.quiet ? "quiet" : statusLabels[props.state]);
   return (
     <button
       type="button"
       class={rowClass}
       disabled={props.disabled}
-      aria-label={`${displayAgent(props.agent)} ${statusLabels[props.state]}`}
+      aria-label={`${displayAgent(props.agent)} ${text()}`}
       onClick={() => props.onClick()}
     >
       <AgentMark agent={props.agent} size={16} />
@@ -295,7 +300,7 @@ function StatusRow(props: {
         <Show when={waiting()}>
           <span class="size-1.5 rounded-full bg-primary" />
         </Show>
-        {statusLabels[props.state]}
+        {text()}
       </span>
     </button>
   );

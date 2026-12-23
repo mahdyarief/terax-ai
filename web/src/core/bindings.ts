@@ -503,6 +503,11 @@ export type Agent_Deserialize = {
 	updatedAt: number,
 	stateSince: number,
 	attentionSince?: number | null,
+	/**
+	 *  Only for an agent without hooks: no output since this time. It says
+	 *  nothing about whether the agent is done or waits.
+	 */
+	quietSince?: number | null,
 };
 
 export type Agent_Serialize = {
@@ -526,6 +531,11 @@ export type Agent_Serialize = {
 	updatedAt: number,
 	stateSince: number,
 	attentionSince: number | null,
+	/**
+	 *  Only for an agent without hooks: no output since this time. It says
+	 *  nothing about whether the agent is done or waits.
+	 */
+	quietSince: number | null,
 };
 
 export type AgentsSummary = AgentsSummary_Serialize | AgentsSummary_Deserialize;
@@ -2026,7 +2036,9 @@ export type NotificationEffect_Serialize = {
 	sound: boolean,
 };
 
-export type NotificationKind = "attention" | "finished" | "error";
+export type NotificationKind = "attention" | "finished" | "error" |
+/**  The program ended; what became of its work is not known. */
+"ended";
 
 export type NotificationTarget = NotificationTarget_Serialize | NotificationTarget_Deserialize;
 

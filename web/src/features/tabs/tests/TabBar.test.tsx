@@ -246,6 +246,42 @@ it("displays attention and completion projected by the agent topic", () => {
   expect(ui.getByLabelText("Agent finished")).toBeDefined();
 });
 
+it("says in the tab when an agent without hooks is quiet", () => {
+  const [quietSince, setQuiet] = createSignal<number | null>(null);
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "Shell")]}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+      agents={
+        {
+          a: {
+            tabId: 1,
+            ptyId: 2,
+            leafId: 3,
+            activity: "idle",
+            session: {
+              agent: "freebuff",
+              state: "starting",
+              quietSince: quietSince(),
+            },
+            managed: null,
+          },
+        } as never
+      }
+    />
+  ));
+  expect(ui.queryByLabelText("Freebuff is quiet")).toBeNull();
+  setQuiet(5);
+  flush();
+  expect(ui.getByLabelText("Freebuff is quiet")).toBeDefined();
+  setQuiet(null);
+  flush();
+  expect(ui.queryByLabelText("Freebuff is quiet")).toBeNull();
+});
+
 it("matches the context close menu for terminals and editors", async () => {
   const onClose = vi.fn();
   const ui = render(() => (

@@ -68,6 +68,18 @@ export function activityStatus(status: string): ActivityStatus {
   }
 }
 
+/**
+ * What to call a session. An agent without hooks stays `starting`: all that is
+ * known is that it runs, and for Freebuff whether it still prints.
+ */
+export function sessionStatus(session: {
+  state: string;
+  quietSince?: number | null;
+}): string {
+  if (session.state !== "starting") return session.state;
+  return session.quietSince != null ? "quiet" : "running";
+}
+
 function latest(a: number | undefined, b: number | undefined) {
   if (a == null) return b;
   if (b == null) return a;

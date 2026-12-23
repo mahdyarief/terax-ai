@@ -21,7 +21,9 @@ import {
   IncognitoIcon,
   Message02Icon,
 } from "@hugeicons/core-free-icons";
-import { createMemo, Match, Switch } from "solid-js";
+import { displayAgent } from "@/features/agents/lib/format";
+import { sessionStatus } from "@/features/agents/monitor/activity";
+import { createMemo, Match, Show, Switch } from "solid-js";
 
 export type TabAgents = Readonly<
   Record<string, AgentEntity_Serialize | undefined>
@@ -46,6 +48,7 @@ function tabActivity(
 ) {
   let state: Activity | null = null;
   let agent: string | null = null;
+  let quiet = false;
   for (const entry of Object.values(agents ?? {})) {
     if (!entry?.activity) continue;
     const belongs =
@@ -59,11 +62,12 @@ function tabActivity(
     if (!state || priority[entry.activity] > priority[state]) {
       state = entry.activity;
       agent = name;
+      quiet = !!entry.session && sessionStatus(entry.session) === "quiet";
     } else if (entry.activity === state) {
       agent ??= name;
     }
   }
-  return { state, agent };
+  return { state, agent, quiet };
 }
 
 export function tabLabel(tab: Tab_Serialize) {
@@ -92,7 +96,12 @@ export function TabIcon(props: { tab: Tab_Serialize; agents?: TabAgents }) {
       props.tab.kind === "terminal" && !props.tab.private
         ? tabActivity(props.agents, props.tab)
         : undefined,
-    { equals: (a, b) => a?.state === b?.state && a?.agent === b?.agent },
+    {
+      equals: (a, b) =>
+        a?.state === b?.state &&
+        a?.agent === b?.agent &&
+        a?.quiet === b?.quiet,
+    },
   );
   const icon = () => {
     switch (props.tab.kind) {
@@ -145,7 +154,19 @@ export function TabIcon(props: { tab: Tab_Serialize; agents?: TabAgents }) {
           (status()?.state === "working" || status()?.state === "idle")
         }
       >
-        <AgentGlyph agent={status()?.agent ?? ""} size={14} />
+        <Show
+          when={status()?.quiet}
+          fallback={<AgentGlyph agent={status()?.agent ?? ""} size={14} />}
+        >
+          <span
+            class="inline-flex shrink-0 opacity-50"
+            role="img"
+            aria-label={`${displayAgent(status()?.agent ?? "")} is quiet`}
+            title={`${displayAgent(status()?.agent ?? "")} is quiet`}
+          >
+            <AgentGlyph agent={status()?.agent ?? ""} size={14} />
+          </span>
+        </Show>
       </Match>
     </Switch>
   );

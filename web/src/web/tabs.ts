@@ -46,6 +46,7 @@ export type RemoteTab = {
     kind: string | null;
     state: string;
     silent?: boolean;
+    quietSince?: number;
     pane?: number;
   } | null;
 };
@@ -583,6 +584,7 @@ export function createRemoteTabActions(
     });
   }
   function workspaceAction(command: WorkspaceCommand_Deserialize): Promise<boolean> {
+    const bootId = stamp()?.bootId;
     const result = last.then(async (): Promise<boolean> => {
       let base = stamp();
       if (!base) {
@@ -594,6 +596,8 @@ export function createRemoteTabActions(
       // still races. Retry up to MAX_STALE_RETRIES times (4 attempts max),
       // each waiting for a strictly newer rendered stamp.
       for (let attempt = 0; attempt <= MAX_STALE_RETRIES; attempt += 1) {
+        // Tab ids start again with the host: the id may name another tab now.
+        if ("tabId" in command && bootId && base.bootId !== bootId) return false;
         try {
           // The rendered stamp is a live Solid store. Keep the revision we
           // sent even when a new snapshot mutates that store during the RPC.
@@ -676,6 +680,7 @@ export function createRemoteTabActions(
           spaceId: spaceId() ?? "",
           tabId,
           confirmed,
+          bootId: stamp()?.bootId,
         },
         false,
         true,

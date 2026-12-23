@@ -257,6 +257,10 @@ impl WindowAgents {
             ModelEvent::Acknowledge { .. } => (None, true),
             _ => return update,
         };
+        // An agent with hooks tells how it finished. Freebuff has none, so its
+        // end is the only thing the person can be told.
+        let ended = matches!(event, ModelEvent::Signal { kind: SignalKind::Exited, .. })
+            && terminal.live().is_some_and(|agent| agent.agent == "freebuff");
         let admitted_hook = matches!(event, ModelEvent::Hook(_));
         let before = terminal.live().map(|a| (a.state, a.attention_since));
         if !reduce_agent(&mut terminal.agent, event)
@@ -297,6 +301,15 @@ impl WindowAgents {
             update.notification = Some(NotificationIntent::terminal(
                 &agent.agent,
                 kind,
+                terminal.tab_id,
+                leaf,
+                None,
+            ));
+        }
+        if let (true, Some(leaf)) = (ended, leaf_id) {
+            update.notification = Some(NotificationIntent::terminal(
+                "freebuff",
+                NotificationKind::Ended,
                 terminal.tab_id,
                 leaf,
                 None,
@@ -367,6 +380,30 @@ impl WindowAgents {
         ids.iter()
             .filter_map(|id| self.terminals.get(id)?.live())
             .any(|agent| agent.agent == name && agent.provenance != reducer::Provenance::Hook)
+    }
+
+    /// Since when the agent called `name` in `ids` prints nothing.
+    pub fn quiet(&self, ids: &[u32], name: &str) -> Option<u64> {
+        ids.iter()
+            .filter_map(|id| self.terminals.get(id)?.live())
+            .find(|agent| agent.agent == name && agent.is_quiet())?
+            .quiet_since
+    }
+
+    /// The agent in one terminal and what is known about it, in one word.
+    pub fn describe(&self, pty: u32) -> Option<(&str, &'static str)> {
+        let agent = self.terminals.get(&pty)?.live()?;
+        let state = match agent.state {
+            AgentState::Starting if agent.is_quiet() => "quiet",
+            AgentState::Starting => "running",
+            AgentState::Working => "working",
+            AgentState::NeedsInput | AgentState::NeedsApproval => "waiting",
+            AgentState::Done => "finished",
+            AgentState::Error => "failed",
+            AgentState::Idle => "idle",
+            AgentState::Exited => return None,
+        };
+        Some((&agent.agent, state))
     }
 
     pub fn tab_activity(&self, ids: &[u32]) -> Option<(Activity, Option<&str>)> {
@@ -477,6 +514,11 @@ impl WindowAgents {
                 .terminals
                 .get(&pty)
                 .is_some_and(|terminal| terminal.tab_id == Some(tab))
+    }
+
+    /// The live terminal shown in this pane of this tab.
+    pub fn pty_in(&self, leaf: u32, tab: u32) -> Option<u32> {
+        self.pty_for_leaf(leaf).filter(|&pty| self.owns_pane(pty, leaf, tab))
     }
 
     pub fn accepts_claude_prompt(&self, pty: u32, leaf: u32, tab: u32) -> bool {

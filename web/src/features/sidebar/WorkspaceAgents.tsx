@@ -9,6 +9,7 @@ import {
   type ActivityState,
   foldActivity,
   groupByTab,
+  sessionStatus,
 } from "@/features/agents/monitor/activity";
 import { Button } from "@/ui/button";
 import type { RemoteTab } from "@/web/tabs";
@@ -20,6 +21,8 @@ type Row = {
   title: string;
   name: string;
   status: string;
+  /** When its last output came, while it is quiet. */
+  quietSince?: number;
   updatedAt?: number;
   /** The agent's id while none of its hooks reported: only that it runs is known. */
   silent?: string;
@@ -105,6 +108,9 @@ export function formatElapsed(
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+const clockTime = (at: number) =>
+  new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
 export function workspaceAgents(
   spaceId: string,
   tabs: readonly Tab_Serialize[],
@@ -129,7 +135,7 @@ export function workspaceAgents(
     if (title === undefined) continue;
     const status = managed?.pendingReview
       ? "needs-review"
-      : (managed?.phase ?? session?.state ?? activity);
+      : (managed?.phase ?? (session ? sessionStatus(session) : activity));
     if (!status) continue;
     const key = `${tabId}:${leafId}`;
     if (seen.has(key)) continue;
@@ -140,8 +146,10 @@ export function workspaceAgents(
       leafId,
       title,
       name: displayAgent(session?.agent ?? ""),
-      status: status === "starting" ? "running" : status,
+      status,
     };
+    if (session && status === "quiet" && session.quietSince)
+      row.quietSince = session.quietSince;
     if (session && session.provenance !== "hook") row.silent = session.agent;
     if (typeof updatedAt === "number" && updatedAt > 0)
       row.updatedAt = updatedAt;
@@ -169,6 +177,7 @@ export function workspaceAgents(
           : tab.agent.state,
     };
     if (tab.agent.silent && tab.agent.kind) row.silent = tab.agent.kind;
+    if (tab.agent.quietSince) row.quietSince = tab.agent.quietSince;
     if (leafId != null) {
       row.leafId = leafId;
       seen.add(`${tab.id}:${leafId}`);
@@ -357,7 +366,9 @@ export default function WorkspaceAgents(props: {
                           class={
                             /attention|needs-|error/.test(shownStatus)
                               ? "text-amber-600 dark:text-amber-400"
-                              : "text-koma-accent"
+                              : shownStatus === "quiet"
+                                ? "text-koma-dim"
+                                : "text-koma-accent"
                           }
                           aria-label={
                             activity && activity.history.length > 1
@@ -366,6 +377,9 @@ export default function WorkspaceAgents(props: {
                           }
                         >
                           {shownStatus.replaceAll("-", " ")}
+                          {shownStatus === "quiet" && row.quietSince
+                            ? ` since ${clockTime(row.quietSince)}`
+                            : ""}
                         </span>
                         <Show when={activity && activity.history.length > 1}>
                           <span

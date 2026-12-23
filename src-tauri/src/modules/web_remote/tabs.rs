@@ -41,8 +41,11 @@ pub struct RemoteAgent {
     pub silent: bool,
     /// The agent's name when known ("claude", "codex", ...).
     pub kind: Option<String>,
-    /// `working`, `attention`, `finished` or `idle`.
+    /// `working`, `attention`, `finished`, `idle` or `quiet`.
     pub state: String,
+    /// Since when it prints nothing, while it is `quiet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<u64>,
     /// The leaf this agent's terminal runs in, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<u32>,

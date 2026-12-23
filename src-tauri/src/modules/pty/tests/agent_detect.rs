@@ -785,3 +785,62 @@ fn a_command_without_a_name_is_handed_on_and_armed_only_while_it_runs() {
     assert!(!link.arm_command(second), "armed once");
     assert_eq!(run(&mut d, &osc("133;D;0")), vec![Transition::Exited]);
 }
+
+#[test]
+fn freebuff_is_quiet_only_after_a_long_silence_and_a_redraw_does_not_end_it() {
+    let link = AgentLink::default();
+    assert_eq!(link.watch_freebuff(1_000), None, "nothing runs yet");
+    assert!(link.arm());
+    let run = link.watch_freebuff(1_000).unwrap();
+    assert_eq!(link.last_output(), None);
+    assert_eq!(link.look_for_quiet(run, 1_000), Silence::Wait(QUIET_AFTER_MS));
+
+    // A spinner keeps it running, whatever it draws.
+    for at in (2_000..90_000).step_by(100) {
+        assert!(!link.note_output(at));
+    }
+    assert_eq!(link.look_for_quiet(run, 90_000), Silence::Wait(QUIET_AFTER_MS - 100));
+    assert_eq!(link.quiet_since(), None);
+    assert_eq!(link.look_for_quiet(run, 149_900), Silence::Quiet(89_900));
+    assert_eq!(link.quiet_since(), Some(89_900));
+
+    // One redraw, or one every minute, is no work.
+    for at in [200_000, 200_050, 260_000, 320_000] {
+        assert!(!link.note_output(at), "{at}");
+    }
+    assert_eq!((link.last_output(), link.quiet_since()), (Some(320_000), Some(89_900)));
+
+    // Output that keeps coming is told once.
+    let told = (400_000..410_000).step_by(500).filter(|at| link.note_output(*at)).count();
+    assert_eq!((told, link.quiet_since()), (1, None));
+}
+
+#[test]
+fn a_quiet_freebuff_that_ended_is_not_looked_at_again() {
+    let link = AgentLink::default();
+    link.arm();
+    let run = link.watch_freebuff(1).unwrap();
+    assert!(matches!(link.look_for_quiet(run, 100_000), Silence::Quiet(1)));
+    assert!(link.is_freebuff());
+    link.disarm();
+    assert!(!link.is_freebuff());
+    assert_eq!(link.quiet_since(), None);
+    assert_eq!(link.look_for_quiet(run, 200_000), Silence::Ended);
+    link.arm();
+    assert_eq!(link.look_for_quiet(run, 200_000), Silence::Ended, "another run");
+    // Other agents are never called quiet: nothing looks at them.
+    assert!(!link.is_freebuff());
+}
+
+#[test]
+fn a_freebuff_command_is_named_and_its_account_commands_are_not() {
+    let mut d = AgentDetector::new();
+    assert_eq!(
+        run(&mut d, b"\x1b]133;C;freebuff-auth run auto\x07"),
+        [Transition::Started { agent: "freebuff".into() }]
+    );
+    assert_eq!(run(&mut d, b"spinner \x1b[2K spinner \x07"), []);
+    assert_eq!(run(&mut d, b"\x1b]9;look here\x07"), [Transition::Attention]);
+    assert_eq!(run(&mut d, b"\x1b]133;D;0\x07"), [Transition::Exited]);
+    assert_eq!(run(&mut d, b"\x1b]133;C;freebuff-auth list\x07"), []);
+}

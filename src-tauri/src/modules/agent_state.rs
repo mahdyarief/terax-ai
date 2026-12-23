@@ -53,7 +53,7 @@ struct Registry {
 #[derive(Default)]
 pub struct AgentService(Mutex<Registry>);
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -96,10 +96,15 @@ impl AgentService {
                         })
                     })
                     .map(|(_, leaf)| *leaf);
+                let quiet_since = name
+                    .filter(|_| activity == Activity::Idle)
+                    .and_then(|name| owner.agents.quiet(&ids, name));
                 super::web_remote::tabs::RemoteAgent {
+                    quiet_since,
                     silent: name.is_some_and(|name| owner.agents.silent(&ids, name)),
                     kind: name.map(str::to_owned),
                     state: match activity {
+                        Activity::Idle if quiet_since.is_some() => "quiet",
                         Activity::Idle => "idle",
                         Activity::Finished => "finished",
                         Activity::Working => "working",
@@ -108,6 +113,35 @@ impl AgentService {
                     pane,
                 }
             });
+        }
+    }
+
+    /// Adds to each listed terminal the agent in it, what is known about that
+    /// agent, and when the terminal last printed. Never what it printed.
+    pub(super) fn describe_terminals(
+        &self,
+        rows: &mut serde_json::Value,
+        last_output: impl Fn(u32) -> Option<u64>,
+    ) {
+        let number = |value: &serde_json::Value| u32::try_from(value.as_u64()?).ok();
+        let registry = self.lock();
+        for row in rows.as_array_mut().into_iter().flatten() {
+            let (Some(tab), Some(leaf)) = (number(&row["tabId"]), number(&row["paneId"])) else {
+                continue;
+            };
+            let Some((agents, pty)) = registry
+                .windows
+                .values()
+                .find_map(|owner| Some((&owner.agents, owner.agents.pty_in(leaf, tab)?)))
+            else {
+                continue;
+            };
+            if let Some((name, state)) = agents.describe(pty) {
+                row["agent"] = serde_json::json!({ "name": name, "state": state });
+            }
+            if let Some(at) = last_output(pty) {
+                row["lastOutputAt"] = at.into();
+            }
         }
     }
 
@@ -465,6 +499,44 @@ mod tests {
         service.project_tabs(entries.iter_mut());
         let agent = entries[0].tab.agent.as_ref().unwrap();
         assert_eq!((agent.kind.as_deref(), agent.state.as_str()), (Some("codex"), "idle"));
+        assert!(agent.silent);
+    }
+
+    #[test]
+    fn a_listed_terminal_names_its_agent_its_state_and_its_last_output() {
+        use crate::modules::web_remote::tabs::RemoteTabEntry;
+        let service = AgentService::default();
+        let mut agents = WindowAgents::default();
+        let _ = agents.open(7, Some(3), Some(5));
+        let _ = agents.open(8, Some(4), Some(6));
+        let mut signal = |kind, agent, at| {
+            let _ = agents.apply(7, ModelEvent::Signal { id: 7, kind, agent, at }, at);
+        };
+        signal(SignalKind::Started, Some("freebuff"), 1);
+        signal(SignalKind::Quiet(9), None, 70);
+        service.lock().windows.insert("main".into(), Owner { agents, focus: None });
+
+        let mut rows = serde_json::json!([
+            { "tabId": 5, "paneId": 3 }, { "tabId": 6, "paneId": 4 }, { "tabId": 5, "paneId": 4 },
+        ]);
+        service.describe_terminals(&mut rows, |pty| Some(u64::from(pty) * 100));
+        assert_eq!(rows, serde_json::json!([
+            { "tabId": 5, "paneId": 3, "agent": { "name": "freebuff", "state": "quiet" },
+              "lastOutputAt": 700 },
+            { "tabId": 6, "paneId": 4, "lastOutputAt": 800 },
+            { "tabId": 5, "paneId": 4 },
+        ]));
+
+        let tab = serde_json::from_value(serde_json::json!({
+            "id": 5, "title": "t", "kind": "terminal",
+            "panes": [{ "leafId": 3, "ptyId": 7, "active": true }],
+        }))
+        .unwrap();
+        let mut entries = [RemoteTabEntry { window: "main".into(), tab }];
+        service.project_tabs(entries.iter_mut());
+        let agent = entries[0].tab.agent.as_ref().unwrap();
+        assert_eq!((agent.kind.as_deref(), agent.state.as_str()), (Some("freebuff"), "quiet"));
+        assert_eq!(agent.quiet_since, Some(9));
         assert!(agent.silent);
     }
 

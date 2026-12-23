@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { isTabGone } from "@/core/errorMessage";
 import {
   fetchDevice,
   normalizeDevice,
@@ -25,6 +26,7 @@ const STATE_LABEL: Record<string, string> = {
   attention: "waiting",
   finished: "done",
   idle: "idle",
+  quiet: "quiet",
 };
 
 const STATE_COLOR: Record<string, string> = {
@@ -207,7 +209,10 @@ function AgentChip(props: { tab: RemoteTab }) {
             <path d="M8 1l1.7 4.3L14 7l-4.3 1.7L8 13 6.3 8.7 2 7l4.3-1.7z" fill="currentColor" opacity="0.7" />
           </svg>
           <span class={`size-1.5 rounded-full ${STATE_COLOR[s()] ?? STATE_COLOR.idle}`} />
-          {props.tab.agent?.kind ?? "agent"} {STATE_LABEL[s()] ?? ""}
+          {props.tab.agent?.kind ?? "agent"}{" "}
+          {props.tab.agent?.silent && s() === "idle"
+            ? "running"
+            : (STATE_LABEL[s()] ?? "")}
         </span>
       )}
     </Show>
@@ -512,6 +517,7 @@ export default function RemoteApp(props: {
             }
           }
         }
+        if (isTabGone(error)) return;
         setActionError(error instanceof Error ? error.message : String(error));
       });
   };

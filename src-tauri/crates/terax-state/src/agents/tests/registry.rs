@@ -334,3 +334,52 @@ fn native_registration_binds_the_session_to_the_current_tab_and_pty() {
     model.close(5);
     assert!(model.managed_status(5, 10, "supervisor").is_none());
 }
+
+fn freebuff_signal(model: &mut WindowAgents, kind: SignalKind, at: u64) -> Update {
+    let agent = (kind == SignalKind::Started).then_some("freebuff");
+    model.apply(7, ModelEvent::Signal { id: 7, kind, agent, at }, at)
+}
+
+#[test]
+fn an_agent_without_hooks_is_running_or_quiet_and_never_done_from_silence() {
+    let mut model = WindowAgents::default();
+    let _ = model.open(7, Some(3), Some(5));
+    let _ = freebuff_signal(&mut model, SignalKind::Started, 1);
+    assert_eq!(model.describe(7), Some(("freebuff", "running")));
+    let quiet = freebuff_signal(&mut model, SignalKind::Quiet(9), 70);
+    assert_eq!(model.describe(7), Some(("freebuff", "quiet")));
+    assert_eq!(model.quiet(&[7], "freebuff"), Some(9));
+    let shown = &quiet.entities.upsert["7"];
+    assert_eq!(shown["session"]["quietSince"], 9);
+    assert_eq!(shown["session"]["state"], "starting");
+    assert_eq!(shown["activity"], "idle");
+    assert!(quiet.notification.is_none(), "silence tells nobody");
+    assert!(freebuff_signal(&mut model, SignalKind::Quiet(9), 71).entities.upsert.is_empty());
+    let _ = freebuff_signal(&mut model, SignalKind::Output, 80);
+    assert_eq!(model.describe(7), Some(("freebuff", "running")));
+    // What the program itself signals wins over its silence.
+    let _ = freebuff_signal(&mut model, SignalKind::Attention, 90);
+    let _ = freebuff_signal(&mut model, SignalKind::Quiet(91), 160);
+    assert_eq!(model.describe(7), Some(("freebuff", "waiting")));
+}
+
+#[test]
+fn the_end_of_freebuff_is_told_once_and_a_closed_tab_tells_nothing() {
+    let mut model = WindowAgents::default();
+    let _ = model.open(7, Some(3), Some(5));
+    let _ = freebuff_signal(&mut model, SignalKind::Started, 1);
+    let ended = freebuff_signal(&mut model, SignalKind::Exited, 2).notification.unwrap();
+    assert_eq!(ended.target.kind, NotificationKind::Ended);
+    assert_eq!((ended.target.tab_id, ended.target.leaf_id), (Some(5), 3));
+    assert_eq!(ended.title, "Freebuff ended");
+    assert_eq!(model.describe(7), None);
+    assert!(freebuff_signal(&mut model, SignalKind::Exited, 3).notification.is_none());
+    let _ = freebuff_signal(&mut model, SignalKind::Started, 4);
+    assert!(model.close(7).notification.is_none());
+    assert!(freebuff_signal(&mut model, SignalKind::Exited, 5).notification.is_none());
+
+    let _ = model.open(8, Some(4), Some(6));
+    let signal = |kind, agent, at| ModelEvent::Signal { id: 8, kind, agent, at };
+    let _ = model.apply(8, signal(SignalKind::Started, Some("claude"), 1), 1);
+    assert!(model.apply(8, signal(SignalKind::Exited, None, 2), 2).notification.is_none());
+}

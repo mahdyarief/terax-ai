@@ -148,6 +148,11 @@ fn with_exit_wake(
     (host, exit)
 }
 
+fn is_freebuff(argv: &[String]) -> bool {
+    use terax_pty_core::agent_detect::program_agent;
+    program_agent(argv.iter().map(String::as_str), &["freebuff".to_owned()]).is_some()
+}
+
 /// Runs on a blocking thread. The tab stays unpublished until the caller
 /// commits the staged model; a failed spawn leaves no session registered.
 pub(crate) fn spawn_worker(
@@ -197,6 +202,8 @@ pub(crate) fn spawn_worker(
             cfg!(feature = "native-vt"),
         )?;
         let (host, exit) = with_exit_wake(host, state.wake_handle());
+        let freebuff = is_freebuff(&launch.argv) && host.link.arm();
+        let signal = host.signal.clone();
         session::spawn_with(
             host,
             PtySize {
@@ -208,6 +215,7 @@ pub(crate) fn spawn_worker(
             move || Ok(command),
         )
         .map(|session| {
+            session::name_worker(&session, freebuff, &signal);
             let ended = Ended { exited: session.exited.clone(), pid: session.shell_pid };
             exit.armed(ended.clone());
             (id, ended)

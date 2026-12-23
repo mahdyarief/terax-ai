@@ -26,6 +26,14 @@ const NOTIFY_DUPLICATE: Duration = Duration::from_secs(1);
 const MAX_NOTIFY_TITLE: usize = 256;
 const MAX_NOTIFY_BODY: usize = 1024;
 
+/// An agent without hooks says nothing about its work, so all that is known is
+/// whether it prints. This long without output it is called quiet.
+pub(super) const QUIET_AFTER_MS: u64 = 60_000;
+/// Out of quiet only after output that keeps coming this long, with no gap
+/// above `OUTPUT_GAP_MS`: a single redraw does not flip the state back.
+const OUTPUT_STEADY_MS: u64 = 3_000;
+const OUTPUT_GAP_MS: u64 = 2_000;
+
 // OSC 777 marker older agent hooks emit. Legacy 3-field `notify;Terax;<event>`
 // (Claude) or 4-field `notify;Terax;<agent>;<event>` (Codex/Gemini/Pi).
 const TERAX_MARKER: &[u8] = b"notify;Terax;";
@@ -51,6 +59,10 @@ pub enum Transition {
     Attention,
     Finished,
     Exited,
+    /// Freebuff printed nothing since this time.
+    Quiet(u64),
+    /// Freebuff prints steadily again.
+    Output,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -86,6 +98,16 @@ impl Transition {
             Transition::Exited => AgentSignal {
                 id,
                 kind: "exited",
+                agent: None,
+            },
+            Transition::Quiet(_) => AgentSignal {
+                id,
+                kind: "quiet",
+                agent: None,
+            },
+            Transition::Output => AgentSignal {
+                id,
+                kind: "output",
                 agent: None,
             },
         }
@@ -166,6 +188,27 @@ pub struct AgentLink {
     armed: AtomicBool,
     hooked: AtomicBool,
     waiting: AtomicBool,
+    output: OutputTimes,
+}
+
+/// Unix milliseconds, 0 when it did not happen.
+#[derive(Default)]
+struct OutputTimes {
+    last: AtomicU64,
+    /// Start of the output that has had no long gap since.
+    steady_from: AtomicU64,
+    /// Freebuff runs since then. Only then is silence looked at.
+    freebuff_from: AtomicU64,
+    quiet_since: AtomicU64,
+}
+
+/// What [`AgentLink::look_for_quiet`] found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Silence {
+    /// Look again after this many milliseconds.
+    Wait(u64),
+    Quiet(u64),
+    Ended,
 }
 
 impl AgentLink {
@@ -183,7 +226,8 @@ impl AgentLink {
         self.hooked.load(Ordering::Acquire)
     }
 
-    fn arm(&self) -> bool {
+    /// Arms for an agent Terax itself started without a shell.
+    pub(super) fn arm(&self) -> bool {
         self.arm_run(&mut self.run.lock().unwrap())
     }
 
@@ -198,8 +242,62 @@ impl AgentLink {
         true
     }
 
+    /// Freebuff started in this terminal; the run is what its silence is
+    /// looked at for.
+    pub(super) fn watch_freebuff(&self, now: u64) -> Option<u64> {
+        let run = self.run.lock().unwrap();
+        self.is_armed().then(|| {
+            self.output.freebuff_from.store(now, Ordering::Release);
+            *run
+        })
+    }
+
+    /// Freebuff was recognised here and still runs.
+    pub(crate) fn is_freebuff(&self) -> bool {
+        self.output.freebuff_from.load(Ordering::Acquire) != 0
+    }
+
+    /// When the terminal last printed anything.
+    pub(crate) fn last_output(&self) -> Option<u64> {
+        Some(self.output.last.load(Ordering::Acquire)).filter(|at| *at != 0)
+    }
+
+    /// Since when Freebuff prints nothing, once that is long.
+    pub(crate) fn quiet_since(&self) -> Option<u64> {
+        Some(self.output.quiet_since.load(Ordering::Acquire)).filter(|at| *at != 0)
+    }
+
+    /// Records output; true when it ends a quiet period.
+    pub(super) fn note_output(&self, now: u64) -> bool {
+        let previous = self.output.last.swap(now, Ordering::AcqRel);
+        if now.saturating_sub(previous) > OUTPUT_GAP_MS {
+            self.output.steady_from.store(now, Ordering::Release);
+        }
+        self.quiet_since().is_some()
+            && now.saturating_sub(self.output.steady_from.load(Ordering::Acquire))
+                >= OUTPUT_STEADY_MS
+            && self.output.quiet_since.swap(0, Ordering::AcqRel) != 0
+    }
+
+    pub(super) fn look_for_quiet(&self, run: u64, now: u64) -> Silence {
+        let current = self.run.lock().unwrap();
+        if *current != run || !self.is_armed() {
+            return Silence::Ended;
+        }
+        let last = self.output.last.load(Ordering::Acquire);
+        let since = last.max(self.output.freebuff_from.load(Ordering::Acquire));
+        let silent = now.saturating_sub(since);
+        if silent < QUIET_AFTER_MS {
+            return Silence::Wait(QUIET_AFTER_MS - silent);
+        }
+        self.output.quiet_since.store(since, Ordering::Release);
+        Silence::Quiet(since)
+    }
+
     fn disarm(&self) -> bool {
         let _run = self.run.lock().unwrap();
+        self.output.freebuff_from.store(0, Ordering::Release);
+        self.output.quiet_since.store(0, Ordering::Release);
         let was_armed = self.armed.swap(false, Ordering::AcqRel);
         self.hooked.store(false, Ordering::Release);
         self.waiting.store(false, Ordering::Release);

@@ -563,3 +563,47 @@ it("opens the launcher from the empty panel", () => {
   fireEvent.click(ui.getByRole("button", { name: "Launch agents" }));
   expect(launch).toHaveBeenCalledOnce();
 });
+
+it("shows Freebuff as running or quiet, never as done, and offers no hooks", () => {
+  const since = new Date(2026, 0, 2, 14, 3).getTime();
+  const freebuff = (quietSince: number | null, updatedAt: number) => {
+    const base = entity();
+    return entity({
+      activity: "idle",
+      session: {
+        ...base.session!,
+        agent: "freebuff",
+        state: "starting",
+        provenance: "process",
+        quietSince,
+        updatedAt,
+      },
+    });
+  };
+  const [entities, setEntities] = createSignal({ a: freebuff(null, 1) });
+  const ui = render(() => (
+    <WorkspaceAgents
+      spaceId="here"
+      name="Here"
+      tabs={tabs}
+      entities={entities()}
+      open={vi.fn()}
+      local
+    />
+  ));
+  const row = () => ui.getByRole("button", { name: /Freebuff/ });
+  expect(row().textContent).toBe("Freebuffrunning");
+  setEntities({ a: freebuff(since, 2) });
+  flush();
+  expect(row().textContent).toMatch(/^Freebuffquiet since \D*0?(14|2):03/);
+  setEntities({ a: freebuff(null, 3) });
+  flush();
+  // No trail of states that only say whether it prints.
+  expect(row().textContent).toBe("Freebuffrunning");
+  expect(mocks.agentHooksStatus).not.toHaveBeenCalled();
+
+  const remoteRow = workspaceAgents("here", tabs, undefined, [
+    remote({ agent: { kind: "freebuff", state: "quiet", silent: true, pane: 7, quietSince: since } }),
+  ])[0];
+  expect(remoteRow).toMatchObject({ status: "quiet", quietSince: since });
+});

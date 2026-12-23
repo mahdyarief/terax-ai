@@ -73,6 +73,10 @@ pub enum SignalKind {
     Attention,
     Finished,
     Exited,
+    /// Nothing was printed since this time, for an agent without hooks.
+    Quiet(u64),
+    /// Output arrives steadily again.
+    Output,
 }
 
 pub enum ModelEvent<'a> {
@@ -159,6 +163,9 @@ pub struct Agent {
     pub updated_at: u64,
     pub state_since: u64,
     pub attention_since: Option<u64>,
+    /// Only for an agent without hooks: no output since this time. It says
+    /// nothing about whether the agent is done or waits.
+    pub quiet_since: Option<u64>,
     #[serde(skip)]
     event_order: u64,
 }
@@ -193,8 +200,14 @@ impl Agent {
             updated_at: at,
             state_since: at,
             attention_since: None,
+            quiet_since: None,
             event_order: 0,
         }
+    }
+
+    /// A signal from the agent itself says more than its silence.
+    pub fn is_quiet(&self) -> bool {
+        self.state == AgentState::Starting && self.quiet_since.is_some()
     }
 
     fn set_state(&mut self, state: AgentState, reason: Option<WaitingReason>, at: u64) {
@@ -467,6 +480,16 @@ fn apply_signal(
     if agent.provenance == Provenance::Hook {
         return false;
     }
+    if let SignalKind::Quiet(_) | SignalKind::Output = kind {
+        let since = match kind {
+            SignalKind::Quiet(since) => Some(since),
+            _ => None,
+        };
+        let changed = agent.quiet_since != since;
+        agent.quiet_since = since;
+        agent.updated_at = at;
+        return changed;
+    }
     agent.provenance = Provenance::Osc;
     match kind {
         SignalKind::Working => agent.set_state(State::Working, None, at),
@@ -477,7 +500,10 @@ fn apply_signal(
             agent.quiet();
             agent.set_state(State::Done, None, at);
         }
-        SignalKind::Started | SignalKind::Exited => unreachable!(),
+        SignalKind::Started
+        | SignalKind::Exited
+        | SignalKind::Quiet(_)
+        | SignalKind::Output => unreachable!(),
     }
     true
 }

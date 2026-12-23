@@ -10,7 +10,7 @@ use terax_state::agents::reducer::SignalKind;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::agent_detect::{
-    local_host_name, AgentDetector, AgentLink, Signal, TerminalNotificationEvent, Transition,
+    local_host_name, AgentDetector, AgentLink, Signal, TerminalNotificationEvent, Silence, Transition,
 };
 use super::da_filter::DaFilter;
 use super::hub::{Command, Hub};
@@ -261,7 +261,8 @@ impl Session {
     }
     /// Freebuff runs in this terminal, so Terax writes nothing into it.
     pub(super) fn runs_freebuff(&self) -> bool {
-        self.shell_pid != 0 && super::foreground::runs_freebuff(self.shell_pid)
+        self.link.is_freebuff()
+            || self.shell_pid != 0 && super::foreground::runs_freebuff(self.shell_pid)
     }
     /// A job owns the terminal (its foreground group is not the shell's).
     pub(super) fn has_foreground_job(&self) -> bool {
@@ -746,7 +747,28 @@ fn model_signal(transition: &Transition) -> (SignalKind, Option<&str>) {
         Transition::Attention => (SignalKind::Attention, None),
         Transition::Finished => (SignalKind::Finished, None),
         Transition::Exited => (SignalKind::Exited, None),
+        Transition::Quiet(since) => (SignalKind::Quiet(*since), None),
+        Transition::Output => (SignalKind::Output, None),
     }
+}
+
+/// Tells once when Freebuff has printed nothing for long. It sleeps until that
+/// can be true and ends with the first quiet period or with Freebuff; steady
+/// output starts it again.
+fn watch_silence(
+    link: Arc<AgentLink>,
+    run: u64,
+    signal: impl Fn(Transition) + Send + Sync + 'static,
+) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match link.look_for_quiet(run, agent_state::now_ms()) {
+                Silence::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                Silence::Quiet(since) => return signal(Transition::Quiet(since)),
+                Silence::Ended => return,
+            }
+        }
+    });
 }
 
 /// Looks twice, never more, at what a command the shell did not name runs in
@@ -758,6 +780,7 @@ fn look_for_agent(
     link: &Arc<AgentLink>,
     command: u64,
     signal: &Arc<dyn Fn(Transition) + Send + Sync>,
+    wanted: fn(&str) -> bool,
 ) {
     let group = |master: &Mutex<Option<Box<dyn MasterPty + Send>>>| {
         master.lock().unwrap().as_ref()?.process_group_leader()
@@ -777,7 +800,10 @@ fn look_for_agent(
                     return;
                 }
                 let Some(master) = master.upgrade() else { return };
-                let Some(agent) = group(&master).and_then(super::foreground::group_agent) else {
+                let Some(agent) = group(&master)
+                    .and_then(super::foreground::group_agent)
+                    .filter(|agent| wanted(agent))
+                else {
                     continue;
                 };
                 if link.arm_command(command) {
@@ -826,6 +852,30 @@ pub fn spawn(
         },
         move || shell_init::build_command(cwd, workspace, blocks, shell, control),
     )
+}
+
+/// A worker starts without a shell, so no command line names it. An agent with
+/// hooks reports itself; Freebuff has none and is named here. `armed` was
+/// decided before the start, so an end in between is not missed.
+pub(super) fn name_worker(
+    session: &Session,
+    armed: bool,
+    signal: &Arc<dyn Fn(Transition) + Send + Sync>,
+) {
+    if armed {
+        signal(Transition::Started { agent: "freebuff".into() });
+        return;
+    }
+    // A script with another name can start it.
+    #[cfg(unix)]
+    look_for_agent(&session.master, &session.link, 0, signal, |agent| agent == "freebuff");
+    #[cfg(not(unix))]
+    let _ = session;
+}
+
+fn tell(app: &AppHandle, id: u32, link: &AgentLink, transition: &Transition) {
+    let (kind, agent) = model_signal(transition);
+    agent_state::signal(app, id, kind, agent, link);
 }
 
 /// Everything a terminal of this app needs besides its shell: agent and
@@ -890,8 +940,18 @@ pub(super) fn app_host(
         hub,
         class,
         signal: Arc::new(move |transition| {
-            let (kind, agent) = model_signal(&transition);
-            agent_state::signal(&emitter, id, kind, agent, &signal_link);
+            tell(&emitter, id, &signal_link, &transition);
+            let freebuff = match &transition {
+                Transition::Started { agent } => agent == "freebuff",
+                Transition::Output => true,
+                _ => false,
+            };
+            if let Some(run) =
+                freebuff.then(|| signal_link.watch_freebuff(agent_state::now_ms())).flatten()
+            {
+                let (app, link) = (emitter.clone(), signal_link.clone());
+                watch_silence(signal_link.clone(), run, move |quiet| tell(&app, id, &link, &quiet));
+            }
             let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
         }),
         agent_exited: Arc::new(move |pty_id| {
@@ -1176,7 +1236,6 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
             // Reused for every filtered read: no per-chunk allocation.
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::with_colors(color_state);
-            #[cfg(unix)]
             let link_r = link.clone();
             let mut agent_detect = AgentDetector::with_link(link).with_local_host(local_host);
             let mut first_byte = false;
@@ -1197,6 +1256,9 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                                 spawn_at.elapsed().as_millis()
                             );
                         }
+                        if link_r.note_output(agent_state::now_ms()) {
+                            signal(Transition::Output);
+                        }
                         let read = &buf[..n];
                         let mut moved = None;
                         agent_detect.process(read, |event| match event {
@@ -1210,7 +1272,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                             Signal::Notification(n) => notify(n.into_event(id)),
                             Signal::UnnamedCommand(command) => {
                                 #[cfg(unix)]
-                                look_for_agent(&master_r, &link_r, command, &signal);
+                                look_for_agent(&master_r, &link_r, command, &signal, |_| true);
                                 #[cfg(not(unix))]
                                 let _ = command;
                             }

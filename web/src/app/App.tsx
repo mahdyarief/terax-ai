@@ -37,6 +37,7 @@ import { errorMessage } from "@/core/errorMessage";
 import { workspaceTopics } from "@/core/workspace";
 import { keyedTopic } from "@/core/keyedTopic";
 import { createAgentDecisionReadiness, displayAgent } from "@/features/agents";
+import { sessionStatus } from "@/features/agents/monitor/activity";
 import { loadBenchBridge } from "@/features/bench";
 import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
@@ -1865,7 +1866,8 @@ export function App(props: {
         if (!session && !managed && !activity) continue;
         const status = managed?.pendingReview
           ? "needs-review"
-          : (managed?.phase ?? session?.state ?? activity);
+          : (managed?.phase ??
+            (session ? sessionStatus(session) : activity));
         if (!status) continue;
         const provider = session?.agent;
         const tab = spaceTabs.get(tabId);
@@ -1888,7 +1890,7 @@ export function App(props: {
           pane,
           title,
           name: provider ? displayAgent(provider) : "Agent",
-          status: status === "starting" ? "running" : String(status),
+          status: String(status),
           provider,
         });
       }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::modules::agent_state::AgentService;
 use crate::modules::workspace_state::{public_context, worker_host::public_agent, ControlContext};
 use terax_control_protocol::public::{validate, OPS};
 
@@ -144,8 +145,16 @@ pub(super) fn dispatch(
     {
         return fail("stale_context");
     }
+    let listing = op == "list_terminals";
     request.method = op;
-    forward_in_context(request, app, state, FRONTEND_TIMEOUT, context)
+    let mut response = forward_in_context(request, app, state, FRONTEND_TIMEOUT, context);
+    if let Some(rows) = response.result.as_mut().filter(|_| listing) {
+        let ptys = app.state::<crate::modules::pty::PtyState>();
+        app.state::<AgentService>().describe_terminals(rows, |pty| {
+            ptys.session_handle(pty)?.link.last_output()
+        });
+    }
+    response
 }
 
 fn diff_target(

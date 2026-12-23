@@ -211,6 +211,7 @@ fn tab_of(
         panes,
         agent: agent.map(|view| RemoteAgent {
             silent: false,
+            quiet_since: None,
             kind: agent_kind.or(view.0),
             state: view.1.unwrap_or_else(|| "idle".into()),
             pane: None,
