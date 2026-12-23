@@ -144,7 +144,7 @@ fn split_command(command: &str, windows: bool) -> Option<SplitCommand> {
     (!SHELL_ONLY.contains(&program.as_str())).then_some((env, words))
 }
 
-fn is_env_name(name: &str) -> bool {
+pub(crate) fn is_env_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -270,6 +270,71 @@ mod tests {
         assert_eq!(agent.model_flag.as_deref(), Some("--model"));
         let agent = resolve(&Settings::default(), "freebuff", "local").unwrap();
         assert_eq!((agent.brief, agent.model_flag), (AgentBrief::Manual { auto: false }, None));
+    }
+
+    #[test]
+    fn a_stored_brief_never_reaches_the_arguments_of_freebuff() {
+        use crate::modules::agent_adapters::{check_model, launch, reach};
+        for brief in [json!({"kind": "argument"}), json!({"kind": "flag", "flag": "--prompt"})] {
+            let auth = "freebuff-auth run auto";
+            let settings = settings(json!({
+                "overrides": {
+                    "freebuff": {"brief": brief, "modelFlag": "--model"},
+                    "claude": {"brief": brief, "workspaceCommands": {"local": auth}}
+                },
+                "custom": [{"id": "mine", "label": "Mine", "command": auth, "brief": brief}]
+            }));
+            for (id, argv) in [
+                ("freebuff", vec!["freebuff"]),
+                ("claude", vec!["freebuff-auth", "run", "auto"]),
+                ("mine", vec!["freebuff-auth", "run", "auto"]),
+            ] {
+                let agent = resolve(&settings, id, "local").unwrap();
+                assert!(check_model(&agent, Some("m")).is_err(), "{id} takes no model");
+                assert_eq!(reach::tools(id, &agent, Some("/opt/terax-cli")), None);
+                let made = launch(agent, None, "do it", &[]).unwrap();
+                assert_eq!(made.argv, argv, "{id} {brief}");
+                assert!(made.manual && !made.auto);
+            }
+        }
+    }
+
+    /// Under systemd the host's own PATH is only the system folders; the login
+    /// shell adds `~/.local/bin`. A child process, because PATH is read once.
+    #[cfg(unix)]
+    #[test]
+    fn freebuff_auth_in_local_bin_is_found_with_the_path_of_a_service() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(FREEBUFF_AUTH), "#!/bin/sh\n").unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join(FREEBUFF_AUTH), mode).unwrap();
+        let profile = "PATH=\"$HOME/.local/bin:$PATH\"\n";
+        std::fs::write(home.path().join(".profile"), profile).unwrap();
+        for shell in ["/bin/sh", "/bin/bash", ""] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--ignored", "--exact", "modules::agent_command::tests::service_child"])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("EXPECTED", bin.join(FREEBUFF_AUTH));
+            if !shell.is_empty() {
+                child.env("SHELL", shell);
+            }
+            let out = child.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{shell}: {text}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run by freebuff_auth_in_local_bin_is_found_with_the_path_of_a_service"]
+    fn service_child() {
+        let found = crate::modules::agent_adapters::executable(FREEBUFF_AUTH, None);
+        assert_eq!(found.ok(), std::env::var("EXPECTED").ok());
     }
 
     #[test]

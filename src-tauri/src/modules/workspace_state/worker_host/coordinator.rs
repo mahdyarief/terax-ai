@@ -17,6 +17,19 @@ use terax_state::settings::Settings;
 const DEFAULT_INSTRUCTIONS: &str =
     "Wait for the person's task. Split it only when parts are independent.";
 
+/// The agents a coordinator may use, with what it must know about Freebuff.
+fn agent_names(settings: &Settings) -> Vec<String> {
+    let label = |id: String| {
+        let launch = settings.agent_launch(&id, WORKER_SCOPE);
+        if launch.is_some_and(|l| terax_state::settings::starts_freebuff(&id, &l.command)) {
+            format!("{id} (the person pastes its task, no setting changes that)")
+        } else {
+            id
+        }
+    };
+    enabled_agents(settings).into_iter().map(label).collect()
+}
+
 fn enabled_agents(settings: &Settings) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for agent in terax_state::settings::builtin_agents() {
@@ -47,7 +60,7 @@ pub(super) fn start_text(
         .and_then(|c| c.instructions.as_deref())
         .filter(|text| !text.trim().is_empty())
         .unwrap_or(DEFAULT_INSTRUCTIONS);
-    let names = enabled_agents(settings);
+    let names = agent_names(settings);
     let agents = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
     let text = format!("{}\nAgents turned on: {agents}.\n{editable}", reach::fixed_start(reach));
     if text.len() > MAX_PROMPT_BYTES {
@@ -929,7 +942,8 @@ mod tests {
         assert!(text.contains("terax task complete"));
         assert!(text.contains(DEFAULT_INSTRUCTIONS));
         assert!(text.contains("Agents turned on:"));
-        assert!(text.contains("claude"));
+        assert!(text.contains("claude, codex"));
+        assert!(text.contains("freebuff (the person pastes its task, no setting changes that)"));
         let custom = Team {
             coordinator: Some(CoordinatorSettings {
                 instructions: Some("Do exactly this.".into()),

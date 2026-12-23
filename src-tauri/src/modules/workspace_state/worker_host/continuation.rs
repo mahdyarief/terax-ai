@@ -174,6 +174,8 @@ pub(super) fn leave_run_bare(
         }
     });
     tasks.finish(&run.space, super::tasks::Task::finished(run_id, &run, state, now));
+    let early = run.report.is_none() && now.saturating_sub(run.started_at) <= super::REACH_EARLY_MS;
+    let ended = early.then(|| format!("Ended right after its start. It ran: {}", run.ran));
     tasklists.run_exit(
         &run.space,
         run_id,
@@ -181,6 +183,7 @@ pub(super) fn leave_run_bare(
         run.report_state.as_deref(),
         run.report.as_deref(),
         requested,
+        ended,
         coordinator_live,
         now,
     );

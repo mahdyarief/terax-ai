@@ -314,6 +314,17 @@ impl Settings {
     /// How to start an agent in a workspace (`local`, `wsl:<distro>`,
     /// `ssh:<host>`); `None` when it is unknown or turned off.
     pub fn agent_launch(&self, id: &str, scope: &str) -> Option<AgentLaunch> {
+        let mut launch = self.stored_launch(id, scope)?;
+        // Freebuff ends at once on an unknown argument and may block an account
+        // for typed input, so a stored `brief` or `modelFlag` does not count.
+        if starts_freebuff(id, &launch.command) {
+            launch.brief = manual();
+            launch.model_flag = None;
+        }
+        Some(launch)
+    }
+
+    fn stored_launch(&self, id: &str, scope: &str) -> Option<AgentLaunch> {
         let stored = self.cli_agents.stored.as_ref();
         if let Some(base) = self.cli_agents.builtins.iter().find(|agent| agent.id == id) {
             let mut base = base.clone();
@@ -364,6 +375,24 @@ impl Settings {
             _ => return None,
         })
     }
+}
+
+/// Freebuff, or a program that starts it (freebuff-auth, freebuff-switch),
+/// named anywhere in `text`: behind another command, in a path or package
+/// name, or with a version. A longer name that only starts the same is
+/// refused too: then the person pastes, which is always safe.
+pub fn names_freebuff(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || "/\\='\",;:".contains(c))
+        .any(|part| {
+            part.trim_start_matches(['@', '.'])
+                .to_ascii_lowercase()
+                .starts_with("freebuff")
+        })
+}
+
+/// The person pastes the task of such an agent, whatever is stored.
+pub fn starts_freebuff(id: &str, command: &str) -> bool {
+    id == FREEBUFF || names_freebuff(command)
 }
 
 pub fn valid_agent_id(id: &str) -> bool {

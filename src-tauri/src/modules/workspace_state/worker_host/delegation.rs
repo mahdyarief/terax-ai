@@ -1026,6 +1026,12 @@ fn public_run(id: &str, run: &Live) -> Value {
     if let Some(state) = run.paste_state {
         value["pasteState"] = json!(state);
     }
+    if run.paste.is_some()
+        && run.paste_state != Some("typing")
+        && terax_state::settings::starts_freebuff(&run.provider, &run.ran)
+    {
+        value["note"] = json!("The person pastes the task into this Freebuff tab. No setting changes that.");
+    }
     if let Some(model) = &run.model {
         value["model"] = json!(model);
     }
@@ -2040,6 +2046,19 @@ pub(super) mod tests {
         run.role = None;
         run.model = Some("gpt-5".into());
         assert_eq!(public_run("run", &run)["model"], "gpt-5");
+        for (provider, ran, told) in [
+            ("freebuff", "agent", true),
+            ("mine", "/bin/freebuff-auth run auto", true),
+            ("codex", "codex", false),
+        ] {
+            let waiting = Live {
+                provider: provider.into(),
+                ran: ran.into(),
+                paste: Some("do it".into()),
+                ..super::super::tests::live("space")
+            };
+            assert_eq!(public_run("r", &waiting)["note"].is_string(), told, "{ran}");
+        }
         assert!(public_run("run", &run).get("artifact").is_none());
         let path = Some("out/a.md".to_owned());
         run.set_report("done", Some(mailbox::ResultRef { root: "/private/root".into(), path }));
