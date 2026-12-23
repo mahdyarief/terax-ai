@@ -566,12 +566,17 @@ mod tests {
             document_id: "document".into(),
             tab: "tab".into(),
         };
-        assert!(!may_view_workers(&devices, &scope(), "a"), "no grant");
+        // App is full access: every assigned Space shows workers until switched off.
+        assert!(may_view_workers(&devices, &scope(), "a"));
+        assert!(may_view_workers(&devices, &scope(), "b"));
         let view = OrchestrationGrant { view: true, ..Default::default() };
+        devices
+            .set_orchestration_grant(&device.id, epoch(), "b", OrchestrationGrant::default())
+            .unwrap();
         devices.set_orchestration_grant(&device.id, epoch(), "a", view).unwrap();
         let subscribed = scope();
         assert!(may_view_workers(&devices, &subscribed, "a"));
-        assert!(!may_view_workers(&devices, &subscribed, "b"), "grant for another Space");
+        assert!(!may_view_workers(&devices, &subscribed, "b"), "switched off");
         let elsewhere = AccessScope { space_ids: ["b".into()].into(), ..scope() };
         assert!(!may_view_workers(&devices, &elsewhere, "a"), "Space not granted");
         // Revoked while subscribed: the same check runs again for every frame.
@@ -582,13 +587,30 @@ mod tests {
         assert!(!may_view_workers(&devices, &scope(), "a"));
 
         // Full access needs no grant, except where the desktop switched it off.
-        assert!(devices.update(&device.id, Grant::ALL));
-        let subscribed = scope();
-        assert!(may_view_workers(&devices, &subscribed, "b"));
-        assert!(!may_view_workers(&devices, &subscribed, "a"), "switched off");
-        assert!(devices.update(&device.id, Grant { input: false, ..Grant::ALL }));
-        assert!(!may_view_workers(&devices, &subscribed, "b"), "revoked while connected");
-        assert!(!may_view_workers(&devices, &scope(), "b"));
+        let (watcher, _) = devices.add_with_grant_and_spaces("watch", Grant::default(), spaces.clone());
+        assert!(devices.update(&watcher.id, Grant::ALL));
+        let watcher_scope = || AccessScope {
+            device_id: watcher.id.clone(),
+            grant_epoch: devices
+                .inventory()
+                .into_iter()
+                .find(|entry| entry.id == watcher.id)
+                .unwrap()
+                .grant_epoch,
+            space_ids: spaces.clone(),
+            session_id: "session".into(),
+            document_id: "document".into(),
+            tab: "tab".into(),
+        };
+        let current = watcher_scope();
+        devices
+            .set_orchestration_grant(&watcher.id, current.grant_epoch, "a", OrchestrationGrant::default())
+            .unwrap();
+        let after = watcher_scope();
+        assert!(may_view_workers(&devices, &after, "b"));
+        assert!(!may_view_workers(&devices, &after, "a"), "switched off");
+        assert!(devices.update(&watcher.id, Grant { app: false, ..Grant::ALL }));
+        assert!(!may_view_workers(&devices, &watcher_scope(), "b"), "revoked while connected");
     }
 
     #[test]

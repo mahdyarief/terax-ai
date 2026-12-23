@@ -93,7 +93,16 @@ fn browser_decision_requires_current_space_grant_until_consumed() {
     };
     let (first, rx) = broker.register(7, "main").unwrap();
     let allow = HookDecision::Allow { remember: None };
+    // Full access decides in its own Space; another Space can be switched off.
+    store
+        .set_orchestration_grant(id, epoch, "b", OrchestrationGrant::default())
+        .unwrap();
+    let epoch = epoch + 1;
+    assert!(!act(epoch, "b", &first, allow.clone()));
+    assert!(act(epoch, "a", &first, allow.clone()));
+    assert_eq!(rx.try_recv().unwrap(), allow);
     assert!(!act(epoch, "a", &first, allow.clone()));
+    let (second, _rx) = broker.register(7, "main").unwrap();
     store
         .set_orchestration_grant(
             id,
@@ -107,23 +116,55 @@ fn browser_decision_requires_current_space_grant_until_consumed() {
         .unwrap();
     let epoch = epoch + 1;
     assert!(!act(epoch, "b", &first, allow.clone()));
-    assert!(act(epoch, "a", &first, allow.clone()));
-    assert_eq!(rx.try_recv().unwrap(), allow);
-    assert!(!act(epoch, "a", &first, allow.clone()));
-    let (second, rx) = broker.register(7, "main").unwrap();
+    assert!(act(epoch, "a", &second, allow.clone()));
+    let (third, rx) = broker.register(7, "main").unwrap();
     let deny = HookDecision::Deny {
         message: None,
         interrupt: false,
     };
-    assert!(act(epoch, "a", &second, deny.clone()));
+    assert!(act(epoch, "a", &third, deny.clone()));
     assert_eq!(rx.try_recv().unwrap(), deny);
-    let (third, _rx) = broker.register(7, "main").unwrap();
+    let (fourth, _rx) = broker.register(7, "main").unwrap();
     store
         .set_orchestration_grant(id, epoch, "a", Default::default())
         .unwrap();
-    assert!(!act(epoch, "a", &third, allow.clone()));
-    assert!(!act(epoch + 1, "a", &third, allow));
-    assert_eq!(broker.pending_pty(&third), Some(7));
+    assert!(!act(epoch, "a", &fourth, allow.clone()));
+    assert!(!act(epoch + 1, "a", &fourth, allow));
+    assert_eq!(broker.pending_pty(&fourth), Some(7));
+}
+
+#[test]
+fn full_access_device_decides_cli_in_its_space_not_another() {
+    use crate::modules::{
+        agent_events::DecisionBroker,
+        web_remote::devices::{DeviceStore, Grant, OrchestrationGrant},
+    };
+    let store = DeviceStore::load(None);
+    let (device, _) = store.add_with_grant("test", Grant::ALL);
+    let id = &device.id;
+    let epoch = store
+        .assign_checked(id, 1, ["a".to_owned(), "b".to_owned()].into())
+        .unwrap()
+        .grant_epoch;
+    let broker = DecisionBroker::default();
+    broker.set_window_ready("main", true);
+    let act = |epoch, space, request: &str, decision| {
+        store
+            .with_orchestration_grant(id, epoch, space, |grant| {
+                grant.cli_decisions && broker.respond_for_pty(request, 7, decision)
+            })
+            .unwrap_or(false)
+    };
+    let (first, rx) = broker.register(7, "main").unwrap();
+    let allow = HookDecision::Allow { remember: None };
+    assert!(act(epoch, "a", &first, allow.clone()));
+    assert_eq!(rx.try_recv().unwrap(), allow);
+    let (second, _rx) = broker.register(7, "main").unwrap();
+    assert!(!act(epoch, "c", &second, allow.clone()));
+    store
+        .set_orchestration_grant(id, epoch, "a", OrchestrationGrant::default())
+        .unwrap();
+    assert!(!act(epoch + 1, "a", &second, allow));
 }
 
 fn visit_allowed(

@@ -31,11 +31,22 @@ impl Grant {
         tabs: true,
         app: true,
     };
+
+    /// App means full control of this computer: App on also carries Type and
+    /// Tabs, so any grant with app is [`Self::ALL`].
+    pub fn normalized(self) -> Self {
+        if self.app {
+            Self::ALL
+        } else {
+            self
+        }
+    }
 }
 
 /// Orchestration permissions for one device in one admitted Space. Without an
-/// explicit desktop choice, full access gives [`Self::FULL_ACCESS`] and any
-/// lesser access gives none.
+/// explicit desktop choice, full access gives [`Self::FULL_ACCESS`] in the
+/// Spaces the device has; any lesser access gives none. A stored explicit
+/// choice for a Space, including all off, still wins.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct OrchestrationGrant {
@@ -51,7 +62,8 @@ pub struct OrchestrationGrant {
 }
 
 impl OrchestrationGrant {
-    /// CLI decisions and usage always need an explicit desktop choice.
+    /// Full access includes CLI decisions and usage read/quota in every Space
+    /// the device has; an explicit choice still wins.
     const FULL_ACCESS: Self = Self {
         view: true,
         manage: true,
@@ -59,9 +71,9 @@ impl OrchestrationGrant {
         takeover: true,
         assign: true,
         stop: true,
-        cli_decisions: false,
-        usage_read: false,
-        usage_quota: false,
+        cli_decisions: true,
+        usage_read: true,
+        usage_quota: true,
     };
 
     fn union(self, other: Self) -> Self {
@@ -274,7 +286,15 @@ impl DeviceStore {
             .as_deref()
             .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok())
-            .map(|file| file.devices)
+            .map(|file| {
+                file.devices
+                    .into_iter()
+                    .map(|mut device| {
+                        device.grant = device.grant.normalized();
+                        device
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let (revision, keepalive) = watch::channel(0u64);
         Self {
@@ -337,7 +357,7 @@ impl DeviceStore {
             id: random_hex(8),
             name: name.trim().chars().take(64).collect(),
             token_sha256: hash_token(&token),
-            grant,
+            grant: grant.normalized(),
             grant_epoch: 1,
             space_ids,
             self_removed: std::collections::BTreeSet::new(),
@@ -497,6 +517,7 @@ impl DeviceStore {
             .unwrap_or_else(|error| error.into_inner());
         let caller = full_caller(&devices, caller_id, caller_epoch)?.clone();
         refuse_self(caller_id, target_id)?;
+        let grant = grant.normalized();
         let Some(index) = devices.iter().position(|device| device.id == target_id) else {
             return Ok(false);
         };
@@ -938,6 +959,7 @@ impl DeviceStore {
         let Some(index) = devices.iter().position(|device| device.id == id) else {
             return Ok(false);
         };
+        let grant = grant.normalized();
         if devices[index].grant == grant {
             return Ok(true);
         }
@@ -2066,7 +2088,7 @@ mod owner_tests {
     }
 
     #[test]
-    fn legacy_app_grant_alone_grants_no_orchestration() {
+    fn app_only_grant_is_full_access_on_every_entry_path() {
         let store = DeviceStore::memory();
         for (input, tabs) in [(false, false), (true, false), (false, true)] {
             let (info, _token) = store.add_with_grant_and_spaces(
@@ -2074,24 +2096,81 @@ mod owner_tests {
                 Grant { input, tabs, app: true },
                 ["sp-a".to_string()].into(),
             );
+            assert_eq!(store.inventory()[0].grant, Grant::ALL);
             let grant = store
                 .orchestration_grant(&info.id, 1, "sp-a")
                 .expect("eligible device");
-            assert_eq!(grant, OrchestrationGrant::default());
-            assert!(!grant.view && !grant.manage && !grant.approve);
-            assert!(!grant.takeover && !grant.assign && !grant.stop);
+            assert_eq!(grant, OrchestrationGrant::FULL_ACCESS);
         }
-        assert!(store.inventory().iter().all(|entry| entry.orchestration.is_empty()));
     }
 
     #[test]
-    fn full_access_grants_the_six_actions_in_assigned_spaces_only() {
+    fn stored_app_only_grant_loads_as_full_without_rewriting_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let original = r#"{
+            "version": 1,
+            "devices": [{
+                "id": "dev1",
+                "name": "old-phone",
+                "tokenSha256": "deadbeef",
+                "grant": { "input": false, "tabs": false, "app": true },
+                "grantEpoch": 4,
+                "spaceIds": ["sp-a"],
+                "createdAt": 1,
+                "lastSeen": 2
+            }]
+        }"#;
+        fs::write(&path, original).unwrap();
+        let store = DeviceStore::load(Some(path.clone()));
+        let entry = store.inventory().into_iter().next().unwrap();
+        assert_eq!(entry.grant, Grant::ALL);
+        assert_eq!(
+            store.orchestration_grant("dev1", 4, "sp-a"),
+            Some(OrchestrationGrant::FULL_ACCESS)
+        );
+        assert_eq!(store.orchestration_grant("dev1", 4, "sp-b"), None);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn update_with_app_only_gives_full_control_and_bumps_the_epoch() {
+        let store = DeviceStore::memory();
+        let (info, _token) = store.add_with_grant("phone", Grant::default());
+        let revisions = store.subscribe();
+        assert!(store.update(
+            &info.id,
+            Grant { input: false, tabs: false, app: true }
+        ));
+        let device = snapshot(&store, &info.id);
+        assert_eq!(device.grant, Grant::ALL);
+        assert_eq!(device.grant_epoch, 2);
+        assert!(revisions.has_changed().unwrap());
+
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let (target_id, target_epoch) =
+            device_with_spaces(&store, "tablet", Grant::default(), &["s1"]);
+        assert!(store
+            .browser_update_checked(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                Grant { input: false, tabs: true, app: true },
+            )
+            .unwrap());
+        let target = snapshot(&store, &target_id);
+        assert_eq!(target.grant, Grant::ALL);
+        assert_eq!(target.grant_epoch, target_epoch + 1);
+    }
+
+    #[test]
+    fn full_access_grants_all_nine_actions_in_assigned_spaces_only() {
         let store = DeviceStore::memory();
         let (id, epoch) = granted_with_space(&store, "sp-a");
         let grant = store.orchestration_grant(&id, epoch, "sp-a").unwrap();
         assert!(grant.view && grant.manage && grant.approve);
         assert!(grant.assign && grant.takeover && grant.stop);
-        assert!(!grant.cli_decisions && !grant.usage_read && !grant.usage_quota);
+        assert!(grant.cli_decisions && grant.usage_read && grant.usage_quota);
         assert_eq!(store.orchestration_grant(&id, epoch, "sp-b"), None);
         assert_eq!(
             store.inventory()[0].orchestration,
@@ -2107,23 +2186,57 @@ mod owner_tests {
     }
 
     #[test]
-    fn losing_any_grant_or_the_space_ends_the_automatic_permission_at_once() {
-        for lost in [
-            Grant { input: false, ..Grant::ALL },
-            Grant { tabs: false, ..Grant::ALL },
-            Grant { app: false, ..Grant::ALL },
+    fn full_access_on_a_windowless_host_stays_within_assigned_spaces() {
+        let store = DeviceStore::memory();
+        let (info, token) = store.add_with_grant_and_spaces(
+            "full",
+            Grant::ALL,
+            ["sp-a".to_string()].into(),
+        );
+        let epoch = store.authenticate(&token).unwrap().grant_epoch;
+        let entry = store.inventory().into_iter().next().unwrap();
+        assert_eq!(
+            store.orchestration_grant(&info.id, epoch, "sp-a"),
+            Some(OrchestrationGrant::FULL_ACCESS)
+        );
+        assert_eq!(store.orchestration_grant(&info.id, epoch, "sp-b"), None);
+        assert_eq!(
+            entry.space_ids,
+            std::collections::BTreeSet::from(["sp-a".to_string()])
+        );
+        assert!(!entry.orchestration.contains_key("sp-b"));
+    }
+
+    #[test]
+    fn losing_app_or_the_space_ends_the_automatic_permission_at_once() {
+        let store = DeviceStore::memory();
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let revisions = store.subscribe();
+        // Turning Type or Tabs off keeps App's full control, so nothing changes.
+        for grant in [
+            Grant { input: false, tabs: true, app: true },
+            Grant { input: true, tabs: false, app: true },
         ] {
-            let store = DeviceStore::memory();
-            let (id, epoch) = granted_with_space(&store, "sp-a");
-            let revisions = store.subscribe();
-            assert!(store.update(&id, lost));
-            assert!(revisions.has_changed().unwrap());
-            // A connected page still holds the old epoch.
-            assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
-            let now = store.orchestration_grant(&id, epoch + 1, "sp-a");
-            assert_eq!(now, lost.app.then(OrchestrationGrant::default));
-            assert!(store.inventory()[0].orchestration.is_empty());
+            assert!(store.update(&id, grant));
+            let device = snapshot(&store, &id);
+            assert_eq!(device.grant, Grant::ALL);
+            assert_eq!(device.grant_epoch, epoch);
+            assert_eq!(
+                store.orchestration_grant(&id, epoch, "sp-a"),
+                Some(OrchestrationGrant::FULL_ACCESS)
+            );
         }
+        assert!(!revisions.has_changed().unwrap());
+        assert!(store.update(
+            &id,
+            Grant { input: true, tabs: true, app: false }
+        ));
+        assert!(revisions.has_changed().unwrap());
+        // A connected page still holds the old epoch.
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
+        assert_eq!(store.orchestration_grant(&id, epoch + 1, "sp-a"), None);
+        assert!(store.inventory()[0].orchestration.is_empty());
+
         let store = DeviceStore::memory();
         let (id, epoch) = granted_with_space(&store, "sp-a");
         store.remove_space(&id, "sp-a", epoch).unwrap();
@@ -2132,6 +2245,22 @@ mod owner_tests {
         assert!(store.set_space_ids(&id, Default::default()));
         assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
         assert_eq!(store.orchestration_grant(&id, epoch + 1, "sp-a"), None);
+    }
+
+    #[test]
+    fn lowering_full_to_input_and_tabs_removes_the_new_rights_at_the_next_request() {
+        let store = DeviceStore::memory();
+        let (id, epoch) = granted_with_space(&store, "sp-a");
+        let before = store.orchestration_grant(&id, epoch, "sp-a").unwrap();
+        assert!(before.cli_decisions && before.usage_read && before.usage_quota);
+        assert!(store.update(
+            &id,
+            Grant { input: true, tabs: true, app: false }
+        ));
+        assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
+        let now = store.orchestration_grant(&id, epoch + 1, "sp-a");
+        assert_eq!(now, None);
+        assert!(store.inventory()[0].orchestration.is_empty());
     }
 
     #[test]
@@ -2627,7 +2756,7 @@ mod owner_tests {
             Grant {
                 input: false,
                 tabs: true,
-                app: true,
+                app: false,
             },
             &["s1"],
         );
@@ -2642,9 +2771,9 @@ mod owner_tests {
         let (target_id, target_epoch) =
             device_with_spaces(&store, "tablet", Grant::default(), &["s1"]);
         for grant in [
-            Grant { input: false, ..Grant::ALL },
-            Grant { tabs: false, ..Grant::ALL },
-            Grant { app: false, ..Grant::ALL },
+            Grant { input: false, tabs: true, app: false },
+            Grant { input: true, tabs: false, app: false },
+            Grant { input: false, tabs: false, app: false },
         ] {
             let (weak, weak_epoch) = device_with_spaces(&store, "weak", grant, &["s1"]);
             assert!(store

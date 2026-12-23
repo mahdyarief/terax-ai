@@ -285,6 +285,65 @@ describe("RemoteSection in a browser", () => {
     ).toBe(true);
   });
 
+  it("a desktop App switch turns on Type and Tabs and Type off turns App off", async () => {
+    harness.remote = false;
+    harness.context = null;
+    const target = device({
+      grant: { input: false, tabs: false, app: false },
+    });
+    harness.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "remote_access_status") {
+        return {
+          running,
+          viewers: 0,
+          https: true,
+          bind: "tailscale",
+          port: 8443,
+          urls: ["http://192.168.1.2:8443"],
+        };
+      }
+      if (cmd === "remote_devices_list") return [target];
+      if (cmd === "remote_audit_log") return [];
+      if (cmd === "remote_device_update") return null;
+      return null;
+    });
+    const view = render(() => <RemoteSection />);
+    const app = await view.findByRole("switch", { name: "Laptop App" });
+    expect(
+      view.getByText(
+        "App gives full control of this computer: it turns on Type and Tabs too.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(app, { target: { checked: true } });
+    await vi.waitFor(() =>
+      expect(harness.invoke).toHaveBeenCalledWith(
+        "remote_device_update",
+        {
+          id: "def456",
+          grant: { input: true, tabs: true, app: true },
+        },
+        undefined,
+      ),
+    );
+
+    harness.invoke.mockClear();
+    cleanup();
+    target.grant = { input: true, tabs: true, app: true };
+    const typed = render(() => <RemoteSection />);
+    const type = await typed.findByRole("switch", { name: "Laptop Type" });
+    fireEvent.change(type, { target: { checked: false } });
+    await vi.waitFor(() =>
+      expect(harness.invoke).toHaveBeenCalledWith(
+        "remote_device_update",
+        {
+          id: "def456",
+          grant: { input: false, tabs: true, app: false },
+        },
+        undefined,
+      ),
+    );
+  });
+
   it("shows the host's error and reloads the list when a change is refused", async () => {
     inventory = [device()];
     refuseUpdate = new Error("device changed elsewhere");

@@ -191,6 +191,22 @@ export function RemoteSection() {
   const fullAccess = hasFullAccess();
   const running = () => info()?.running === true;
   const locked = () => browser || running() || busy();
+  const APP_CONTROL_HINT =
+    "App gives full control of this computer: it turns on Type and Tabs too.";
+  const nextGrant = (
+    device: DeviceInfo_Serialize,
+    key: keyof Grant_Serialize,
+    next: boolean,
+  ): Grant_Serialize => {
+    const grant: Grant_Serialize = { ...device.grant, [key]: next };
+    if (key === "app" && next) {
+      grant.input = true;
+      grant.tabs = true;
+    } else if (key !== "app" && !next && device.grant.app) {
+      grant.app = false;
+    }
+    return grant;
+  };
   const grantSwitch = (
     device: DeviceInfo_Serialize,
     key: keyof Grant_Serialize,
@@ -203,7 +219,7 @@ export function RemoteSection() {
         checked={device.grant[key]}
         disabled={browser}
         onCheckedChange={(next) =>
-          void update(device, { ...device.grant, [key]: next })
+          void update(device, nextGrant(device, key, next))
         }
       />
     </span>
@@ -386,6 +402,9 @@ export function RemoteSection() {
                       {grantSwitch(device, "input", "Type")}
                       {grantSwitch(device, "tabs", "Tabs")}
                       {grantSwitch(device, "app", "App")}
+                      <span class="text-[11px] text-muted-foreground">
+                        {APP_CONTROL_HINT}
+                      </span>
                       <Button
                         size="sm"
                         variant="ghost"

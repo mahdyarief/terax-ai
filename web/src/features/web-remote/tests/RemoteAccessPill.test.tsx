@@ -102,6 +102,47 @@ describe("RemoteAccessPill", () => {
     );
   });
 
+  it("turning App on sends all three rights and explains it", async () => {
+    tauriInvoke.mockResolvedValue([
+      device({ grant: { input: false, tabs: true, app: false } }),
+    ]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const appGrant = await view.findByRole("checkbox", { name: "Phone app" });
+    expect(
+      view.getByText(
+        "App gives full control of this computer: it turns on Type and Tabs too.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(appGrant, { target: { checked: true } });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("remote_device_update", {
+        id: "dev-1",
+        grant: { input: true, tabs: true, app: true },
+      }),
+    );
+  });
+
+  it("turning Type off while App is on sends app false as well", async () => {
+    tauriInvoke.mockResolvedValue([
+      device({ grant: { input: true, tabs: true, app: true } }),
+    ]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const inputGrant = await view.findByRole("checkbox", { name: "Phone input" });
+    fireEvent.change(inputGrant, { target: { checked: false } });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("remote_device_update", {
+        id: "dev-1",
+        grant: { input: false, tabs: true, app: false },
+      }),
+    );
+  });
+
   it("grants one orchestration action only on an assigned Space with the current epoch", async () => {
     tauriInvoke.mockResolvedValue([device({ grant: { input: true, tabs: true, app: true } })]);
     const { bridge, invoke } = makeBridge();

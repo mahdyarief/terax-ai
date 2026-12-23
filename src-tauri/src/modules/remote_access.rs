@@ -4047,34 +4047,38 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "forbidden");
 
-        // Full access requires all three grants.
-        for grant in [
-            Grant { input: false, ..Grant::ALL },
-            Grant { tabs: false, ..Grant::ALL },
-            Grant { app: false, ..Grant::ALL },
-        ] {
-            let refused = scoped_host_fixture(grant);
-            for cmd in ["read", "save"] {
-                let args = if cmd == "read" {
-                    serde_json::json!({"root": refused.root})
-                } else {
-                    serde_json::json!({
-                        "root": refused.root,
-                        "revision": view["revision"],
-                        "servers": view["servers"],
-                    })
-                };
-                let err = if cmd == "read" {
-                    browser_mcp_config_read(refused.app.handle(), &refused.scope, &args)
-                        .await
-                        .unwrap_err()
-                } else {
-                    browser_mcp_config_save(refused.app.handle(), &refused.scope, &args)
-                        .await
-                        .unwrap_err()
-                };
-                assert_eq!(err.code, "forbidden", "{grant:?} {cmd}");
-            }
+        // Full access needs App; App carries Type and Tabs, so an old page's
+        // {app:true, input:false} is full while {app:false} is refused.
+        let old_page = scoped_host_fixture(Grant { input: false, tabs: false, app: true });
+        let read = browser_mcp_config_read(
+            old_page.app.handle(),
+            &old_page.scope,
+            &serde_json::json!({"root": old_page.root}),
+        )
+        .await
+        .unwrap();
+        assert!(read.is_object(), "{read}");
+        let refused = scoped_host_fixture(Grant { app: false, ..Grant::ALL });
+        for cmd in ["read", "save"] {
+            let args = if cmd == "read" {
+                serde_json::json!({"root": refused.root})
+            } else {
+                serde_json::json!({
+                    "root": refused.root,
+                    "revision": view["revision"],
+                    "servers": view["servers"],
+                })
+            };
+            let err = if cmd == "read" {
+                browser_mcp_config_read(refused.app.handle(), &refused.scope, &args)
+                    .await
+                    .unwrap_err()
+            } else {
+                browser_mcp_config_save(refused.app.handle(), &refused.scope, &args)
+                    .await
+                    .unwrap_err()
+            };
+            assert_eq!(err.code, "forbidden", "{cmd}");
         }
     }
 
@@ -4125,53 +4129,50 @@ mod tests {
         .unwrap_err();
         assert_eq!(missing.code, "invalid_request");
 
-        for grant in [
-            Grant { input: false, ..Grant::ALL },
-            Grant { tabs: false, ..Grant::ALL },
-            Grant { app: false, ..Grant::ALL },
-        ] {
-            let refused = scoped_host_fixture(grant);
-            assert_eq!(
-                browser_host_detached(refused.app.handle(), &refused.scope)
-                    .unwrap_err()
-                    .code,
-                "forbidden"
-            );
-            assert_eq!(
-                browser_host_stop_detached(
-                    refused.app.handle(),
-                    &refused.scope,
-                    &serde_json::json!({"id": 1, "startedMs": 1, "instance": "host"}),
-                )
+        let old_page = scoped_host_fixture(Grant { input: false, tabs: false, app: true });
+        let detached = browser_host_detached(old_page.app.handle(), &old_page.scope).unwrap();
+        assert!(detached.is_array(), "{detached}");
+        let refused = scoped_host_fixture(Grant { app: false, ..Grant::ALL });
+        assert_eq!(
+            browser_host_detached(refused.app.handle(), &refused.scope)
                 .unwrap_err()
                 .code,
-                "forbidden"
-            );
-            assert_eq!(
-                browser_host_stop_all_detached(
-                    refused.app.handle(),
-                    &refused.scope,
-                    &serde_json::json!({"selected": []}),
-                )
-                .unwrap_err()
-                .code,
-                "forbidden"
-            );
-            assert_eq!(
-                browser_reattach_args(
-                    refused.app.handle(),
-                    &refused.scope,
-                    &serde_json::json!({
-                        "spaceId": refused.space_a,
-                        "id": 1,
-                        "startedMs": 1,
-                        "instance": "host",
-                    }),
-                )
-                .unwrap_err()
-                .code,
-                "forbidden"
-            );
-        }
+            "forbidden"
+        );
+        assert_eq!(
+            browser_host_stop_detached(
+                refused.app.handle(),
+                &refused.scope,
+                &serde_json::json!({"id": 1, "startedMs": 1, "instance": "host"}),
+            )
+            .unwrap_err()
+            .code,
+            "forbidden"
+        );
+        assert_eq!(
+            browser_host_stop_all_detached(
+                refused.app.handle(),
+                &refused.scope,
+                &serde_json::json!({"selected": []}),
+            )
+            .unwrap_err()
+            .code,
+            "forbidden"
+        );
+        assert_eq!(
+            browser_reattach_args(
+                refused.app.handle(),
+                &refused.scope,
+                &serde_json::json!({
+                    "spaceId": refused.space_a,
+                    "id": 1,
+                    "startedMs": 1,
+                    "instance": "host",
+                }),
+            )
+            .unwrap_err()
+            .code,
+            "forbidden"
+        );
     }
 }

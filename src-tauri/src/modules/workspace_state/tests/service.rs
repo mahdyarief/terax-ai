@@ -790,6 +790,9 @@ fn browser_workspace_only_projects_orchestration_with_a_live_space_grant() {
     let project = |scope: &AccessScope| {
         service.remote_workspace_view(scope, &devices, None, None).unwrap()["spaces"][0].clone()
     };
+    devices.set_orchestration_grant(&scope.device_id, scope.grant_epoch, &id,
+        OrchestrationGrant::default()).unwrap();
+    scope.grant_epoch += 1;
     assert!(project(&scope).get("orchestration").is_none());
     devices.set_orchestration_grant(&scope.device_id, scope.grant_epoch, &id,
         OrchestrationGrant {view: true, ..Default::default()}).unwrap();
@@ -802,11 +805,11 @@ fn browser_workspace_only_projects_orchestration_with_a_live_space_grant() {
     scope.grant_epoch += 1;
     assert_eq!(project(&scope)["orchestrationManage"], true);
 
-    // Full access without a desktop choice projects it too, until input goes.
+    // Full access without a desktop choice projects it too, until app goes.
     let (full, _) = devices.add_with_grant_and_spaces("full", Grant::ALL, [id.clone()].into());
     let mut scope = AccessScope {device_id: full.id.clone(), grant_epoch: 1, ..scope};
     assert_eq!(project(&scope)["orchestrationManage"], true);
-    assert!(devices.update(&full.id, Grant {input: false, ..Grant::ALL}));
+    assert!(devices.update(&full.id, Grant {input: true, tabs: true, app: false}));
     assert!(project(&scope).get("orchestration").is_none());
     scope.grant_epoch += 1;
     assert!(project(&scope).get("orchestration").is_none());

@@ -1244,7 +1244,7 @@ mod tests {
         let refused = pane_fixture(crate::modules::web_remote::Grant {
             input: true,
             tabs: false,
-            app: true,
+            app: false,
         });
         let err = refused
             .service

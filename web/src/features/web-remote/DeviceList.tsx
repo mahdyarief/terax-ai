@@ -12,6 +12,8 @@ import {
 
 const cliDecisionsHint =
   "Allows approving or denying CLI tool requests in this Space";
+const appControlHint =
+  "App gives full control of this computer: it turns on Type and Tabs too.";
 const actionLabel = (action: keyof OrchestrationGrant) =>
   action === "cliDecisions"
     ? "CLI decisions"
@@ -88,6 +90,12 @@ export function DeviceList(props: {
     setDeviceError(null);
     try {
       const grant: Grant_Deserialize = { ...device.grant, [key]: value };
+      if (key === "app" && value) {
+        grant.input = true;
+        grant.tabs = true;
+      } else if (key !== "app" && !value && device.grant.app) {
+        grant.app = false;
+      }
       await props.bridge.invoke("remote_device_update", {
         id: device.id,
         grant,
@@ -218,6 +226,7 @@ export function DeviceList(props: {
                         </label>
                       )}
                     </For>
+                    <span class="text-muted-foreground">{appControlHint}</span>
                   </div>
                   <Show when={(props.spaces ?? []).length > 0}>
                     <div class="mt-2">

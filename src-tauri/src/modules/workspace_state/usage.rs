@@ -1159,9 +1159,11 @@ mod tests {
 
     #[test]
     fn browser_usage_writes_need_full_access_and_usage_read() {
-        use crate::modules::web_remote::Grant;
+        use crate::modules::web_remote::devices::OrchestrationGrant;
+        use crate::modules::web_remote::{Grant, WebRemoteState};
         let space = meta("sp-a");
-        let (app, scope) = authorize_fixture(Grant::ALL, true, true);
+        // Full access alone includes usage read and quota without a choice.
+        let (app, scope) = authorize_fixture(Grant::ALL, false, false);
         for action in [Action::Read, Action::Refresh, Action::Enable, Action::Disable, Action::Clear] {
             let auth = authorize(
                 app.handle(),
@@ -1172,35 +1174,49 @@ mod tests {
             .unwrap();
             assert!(auth.show_quota, "{action:?} keeps quota visibility");
         }
-        // No usage_read grant (full access alone is not enough).
-        let (app, scope) = authorize_fixture(Grant::ALL, false, true);
+        // An explicit all-off still refuses.
+        let devices = app.state::<WebRemoteState>().devices();
+        let entry = devices.inventory().into_iter().next().unwrap();
+        devices
+            .set_orchestration_grant(
+                &entry.id,
+                entry.grant_epoch,
+                "sp-a",
+                OrchestrationGrant::default(),
+            )
+            .unwrap();
+        let mut scope = scope;
+        scope.grant_epoch += 1;
         for action in [Action::Read, Action::Enable] {
-            assert!(authorize(app.handle(), &Caller::Browser(scope.clone()), &space, action).is_err());
+            assert_eq!(
+                authorize(app.handle(), &Caller::Browser(scope.clone()), &space, action)
+                    .unwrap_err(),
+                "usage permission required",
+                "{action:?}"
+            );
         }
-        // Writes need full access; reads may still work with app + usage_read.
-        for grant in [
-            Grant { input: false, ..Grant::ALL },
-            Grant { tabs: false, ..Grant::ALL },
-            Grant { app: false, ..Grant::ALL },
-        ] {
-            let (app, scope) = authorize_fixture(grant, true, false);
-            for action in [Action::Enable, Action::Disable, Action::Clear] {
-                let err = authorize(app.handle(), &Caller::Browser(scope.clone()), &space, action)
-                    .unwrap_err();
-                assert_eq!(err, "permission denied", "{grant:?} {action:?}");
-            }
-            if grant.app {
-                assert!(authorize(
-                    app.handle(),
-                    &Caller::Browser(scope.clone()),
-                    &space,
-                    Action::Read,
-                )
-                .is_ok());
-            }
+        // A device without App has no usage permission and cannot write.
+        let (app, scope) = authorize_fixture(
+            Grant {
+                input: true,
+                tabs: true,
+                app: false,
+            },
+            true,
+            false,
+        );
+        for action in [Action::Enable, Action::Disable, Action::Clear] {
+            let err = authorize(app.handle(), &Caller::Browser(scope.clone()), &space, action)
+                .unwrap_err();
+            assert_eq!(err, "permission denied", "{action:?}");
         }
+        assert_eq!(
+            authorize(app.handle(), &Caller::Browser(scope.clone()), &space, Action::Read)
+                .unwrap_err(),
+            "usage permission required"
+        );
         // Space not granted.
-        let (app, scope) = authorize_fixture(Grant::ALL, true, false);
+        let (app, scope) = authorize_fixture(Grant::ALL, false, false);
         let other = AccessScope {
             space_ids: ["sp-b".to_string()].into(),
             ..scope.clone()
@@ -1208,6 +1224,57 @@ mod tests {
         let err = authorize(app.handle(), &Caller::Browser(other), &meta("sp-a"), Action::Read)
             .unwrap_err();
         assert_eq!(err, "not granted");
+    }
+
+    #[test]
+    fn full_access_reads_usage_in_its_space_and_explicit_all_off_refuses() {
+        use crate::modules::web_remote::devices::OrchestrationGrant;
+        use crate::modules::web_remote::{Grant, WebRemoteState};
+        let space = meta("sp-a");
+        let (app, mut scope) = authorize_fixture(Grant::ALL, false, false);
+        let auth = authorize(
+            app.handle(),
+            &Caller::Browser(scope.clone()),
+            &space,
+            Action::Read,
+        )
+        .unwrap();
+        assert!(auth.show_quota);
+        let other = AccessScope {
+            space_ids: ["sp-b".to_string()].into(),
+            ..scope.clone()
+        };
+        assert_eq!(
+            authorize(
+                app.handle(),
+                &Caller::Browser(other),
+                &space,
+                Action::Read,
+            )
+            .unwrap_err(),
+            "not granted"
+        );
+        let devices = app.state::<WebRemoteState>().devices();
+        let entry = devices.inventory().into_iter().next().unwrap();
+        devices
+            .set_orchestration_grant(
+                &entry.id,
+                entry.grant_epoch,
+                "sp-a",
+                OrchestrationGrant::default(),
+            )
+            .unwrap();
+        scope.grant_epoch += 1;
+        assert_eq!(
+            authorize(
+                app.handle(),
+                &Caller::Browser(scope),
+                &space,
+                Action::Read,
+            )
+            .unwrap_err(),
+            "usage permission required"
+        );
     }
 
     #[tokio::test]

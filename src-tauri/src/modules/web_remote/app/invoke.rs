@@ -1337,7 +1337,7 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body, b"[\"bash\"]");
 
-        // Agent start commands are changed on the host only -> 403
+        // App on carries Type and Tabs, so this device may change agent commands.
         for (cmd, args) in [
             ("settings_update", serde_json::json!({"patch": {"cliAgents": {"stored": null}}})),
             (
@@ -1353,7 +1353,7 @@ mod tests {
                 serde_json::to_vec(&save).unwrap().as_slice(),
             )
             .await;
-            assert_eq!(status, 403, "{save}");
+            assert_eq!(status, 200, "{save}");
         }
         assert!(!changes_agent_commands(
             "settings_update",
@@ -1577,6 +1577,8 @@ mod tests {
         .await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
 
+        // App on carries Type and Tabs: {app:true, input:false} from an old
+        // page is full access.
         let (no_input, no_input_token) =
             devices.add_with_grant("no-input", Grant { input: false, ..Grant::ALL });
         let (no_tabs, no_tabs_token) =
@@ -1588,28 +1590,16 @@ mod tests {
             let (doc, session) = open_session(port, &devices, &documents, &id, &token).await;
             for (cmd, args) in agent_requests() {
                 let (status, body) = invoke(port, &token, &doc, &session, cmd, args).await;
-                assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
-                assert!(
-                    String::from_utf8_lossy(&body).contains("changing agents needs full access"),
-                    "{}",
-                    String::from_utf8_lossy(&body)
-                );
+                assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
             }
-            let (status, body) = invoke(
-                port,
-                &token,
-                &doc,
-                &session,
-                "settings_update",
-                serde_json::json!({"patch": {"showHidden": true}}),
-            )
-            .await;
-            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
         }
 
-        // Lowering the grant while the browser's session is open is refused at
-        // the next request.
-        assert!(devices.update(&full.id, Grant { input: false, ..Grant::ALL }));
+        // Lowering the grant to input and tabs while the browser's session is
+        // open is refused at the next request.
+        assert!(devices.update(
+            &full.id,
+            Grant { input: true, tabs: true, app: false }
+        ));
         let (status, body) = invoke(
             port,
             &full_token,
@@ -1620,10 +1610,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, 403, "{}", String::from_utf8_lossy(&body));
-        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            error["code"],
-            serde_json::json!("grant_changed"),
+        assert!(
+            String::from_utf8_lossy(&body).contains("may not use the app"),
             "{}",
             String::from_utf8_lossy(&body)
         );
@@ -1732,7 +1720,7 @@ mod tests {
         stream.flush().await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        assert!(devices.update(&full.id, Grant { input: false, ..Grant::ALL }));
+        assert!(devices.update(&full.id, Grant { input: true, tabs: true, app: false }));
         stream.write_all(&payload[split..]).await.unwrap();
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).await.unwrap();
@@ -1749,10 +1737,8 @@ mod tests {
             .unwrap();
         let resp_body = &raw[end + 4..];
         assert_eq!(status, 403, "{}", String::from_utf8_lossy(resp_body));
-        let error: serde_json::Value = serde_json::from_slice(resp_body).unwrap();
-        assert_eq!(
-            error["code"],
-            serde_json::json!("grant_changed"),
+        assert!(
+            String::from_utf8_lossy(resp_body).contains("may not use the app"),
             "{}",
             String::from_utf8_lossy(resp_body)
         );
@@ -1910,7 +1896,7 @@ mod tests {
         assert_eq!(hidden_row["spaceIds"], serde_json::json!(["s1"]));
         assert!(!String::from_utf8_lossy(&body).contains("token"));
 
-        // A device lacking input, tabs or app gets 403 for all five.
+        // A device without App gets 403 for all five.
         let five = [
             ("remote_devices_inventory", serde_json::json!({})),
             (
@@ -1928,9 +1914,9 @@ mod tests {
             ),
         ];
         for grant in [
-            Grant { input: false, ..Grant::ALL },
-            Grant { tabs: false, ..Grant::ALL },
-            Grant { app: false, ..Grant::ALL },
+            Grant { input: false, tabs: true, app: false },
+            Grant { input: true, tabs: false, app: false },
+            Grant { input: true, tabs: true, app: false },
         ] {
             let (weak, weak_token) =
                 devices.add_with_grant_and_spaces("weak", grant, spaces_s1.clone());
@@ -2105,7 +2091,7 @@ mod tests {
         );
 
         // A grant lowered during the session is refused on the next request.
-        assert!(devices.update(&caller.id, Grant { input: false, ..Grant::ALL }));
+        assert!(devices.update(&caller.id, Grant { input: true, tabs: true, app: false }));
         let (status, body) = invoke(
             port,
             &caller_token,
