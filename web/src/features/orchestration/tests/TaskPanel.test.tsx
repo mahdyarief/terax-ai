@@ -1059,6 +1059,49 @@ describe("rows, menus and text", () => {
     await waitFor(() => expect(kinds(send)).toContain("returnRun"));
   });
 
+  it.each([true, false])(
+    "closes the panel for a file or tab only when it covers them: %s",
+    async (barInPanel) => {
+      const close = vi.fn();
+      const onOpenFile = vi.fn();
+      const listReply = {
+        ...base,
+        tasks: [task(1, "in_progress", { title: "Fix CSV", runs: ["r1"] })],
+        runs: [
+          {
+            runId: "r1",
+            tabName: "backend",
+            title: "Fix CSV",
+            status: "running",
+            revision: 3,
+            canTakeover: false,
+            tabId: 8,
+            artifact: "a.md",
+          },
+        ],
+      };
+      const { view, focus } = await mount({
+        initial: listReply,
+        props: { onOpenFile, close, barInPanel },
+        handle: (request) =>
+          request.kind === "resolveArtifact"
+            ? { path: "/space/a.md" }
+            : listReply,
+      });
+      fireEvent.click(view.getByText("Fix CSV").closest("button")!);
+      flush();
+      fireEvent.click(view.getByRole("button", { name: "Open file" }));
+      await waitFor(() =>
+        expect(onOpenFile).toHaveBeenCalledWith("/space/a.md"),
+      );
+      expect(close).toHaveBeenCalledTimes(barInPanel ? 1 : 0);
+      const row = view.getByText("Fix CSV").closest("article")!;
+      fireEvent.click(within(row).getByRole("button", { name: "Open tab" }));
+      expect(focus).toHaveBeenCalledWith(8);
+      expect(close).toHaveBeenCalledTimes(barInPanel ? 2 : 0);
+    },
+  );
+
   it("says so when a reported file cannot be opened", async () => {
     const onOpenFile = vi.fn();
     const listReply = {

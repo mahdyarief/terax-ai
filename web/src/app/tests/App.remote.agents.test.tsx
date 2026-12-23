@@ -853,6 +853,49 @@ it.each([
   },
 );
 
+it.each([
+  ["390 px", (query: string) => query.includes("max-width"), false],
+  ["1440 px", (query: string) => query.includes("1100"), true],
+] as const)(
+  "Open tab in the panel shows the tab at %s",
+  async (_name, matches, stays) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: matches(query),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    barWorld(0);
+    const run = { runId: "r1", tabName: "backend", status: "running", tabId: 1 };
+    helpers.worker = () => ({
+      runs: [{ ...run, revision: 1 }],
+      canStart: true,
+      canManage: true,
+      coordinatorState: { state: "running", name: "coordinator", tabId: 1 },
+      tasks: [
+        { id: 1, title: "Fix CSV", status: "in_progress", revision: 1, runs: ["r1"] },
+      ],
+    });
+    const view = await mount();
+    const frame = () => view.container.querySelector("[data-panel-frame]");
+    const ways = {
+      coordinator: async () =>
+        fireEvent.click(await view.findByRole("button", { name: "Open tab" })),
+      menu: async () => {
+        fireEvent.click(await view.findByRole("button", { name: "More: Fix CSV" }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Open tab" }));
+      },
+    };
+    for (const [name, openTab] of Object.entries(ways)) {
+      if (!frame()) fireEvent.click(headerAgents(view));
+      await openTab();
+      flush();
+      if (stays) expect(frame(), name).toBeTruthy();
+      else await vi.waitFor(() => expect(frame(), name).toBeNull());
+    }
+  },
+);
+
 it("a device without manage sees the reason and cannot start", async () => {
   publish({
     workspace: {

@@ -1426,8 +1426,16 @@ export function createSession(props: WorkerSessionProps) {
     tabNamesValid,
     modelsValid,
     workers,
-    focus: (tabId: number) => props.focus?.(tabId),
-    onOpenFile: props.onOpenFile,
+    focus: (tabId: number) => {
+      if (props.barInPanel) props.close?.(); // it would hide the tab
+      props.focus?.(tabId);
+    },
+    onOpenFile:
+      props.onOpenFile &&
+      ((path: string) => {
+        if (props.barInPanel) props.close?.(); // it would hide the file
+        props.onOpenFile?.(path);
+      }),
     onOpenWorktree: props.onOpenWorktree,
     worktreeRoot: () => props.worktreeRoot,
     insert: props.insert,
