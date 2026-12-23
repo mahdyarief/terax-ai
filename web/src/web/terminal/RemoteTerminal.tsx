@@ -1,4 +1,8 @@
 import { rememberScroll, resumeScroll } from "./scrollMemory";
+import {
+  EndedTerminal,
+  type WorkerEnd,
+} from "@/features/terminal/EndedTerminal";
 import type { RemoteContext } from "@/core/remoteWorkspace";
 import { subscribeRemoteContext } from "@/core/remoteWorkspace";
 import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
@@ -131,8 +135,8 @@ function createSlow(waiting: () => boolean) {
   return slow;
 }
 
-/** A missing terminal: said only when it stays missing. */
-function Missing(props: { text: string; onMount?: () => void }) {
+/** A terminal still to come: said only when it takes long. */
+function Connecting(props: { onMount?: () => void }) {
   const slow = createSlow(() => true);
   return (
     <p
@@ -140,7 +144,7 @@ function Missing(props: { text: string; onMount?: () => void }) {
       role="status"
       class="p-4 text-sm text-muted-foreground"
     >
-      {slow() && props.text}
+      {slow() && "Connecting..."}
     </p>
   );
 }
@@ -197,6 +201,10 @@ export function RemoteTerminal(props: {
   warm?: boolean;
   /** A new stream starts, its first content is drawn, or it broke. */
   onStream?: (state: "opening" | "drawn" | "lost") => void;
+  /** Its process ended; the last screen stays. */
+  onExit?: () => void;
+  /** The pane says itself that the terminal ended. */
+  ended?: boolean;
   /** The pane changed its size while it was hidden: its picture is old. */
   onStale?: () => void;
   /** /app/: the desktop's cursor setting, as React's browser app used. */
@@ -821,6 +829,7 @@ export function RemoteTerminal(props: {
               /* keep closed state */
             }
             setStatus("closed");
+            props.onExit?.();
             events.close();
             if (source === events) source = null;
             schedule();
@@ -1294,7 +1303,10 @@ export function RemoteTerminal(props: {
         class="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2"
       >
         <Show
-          when={status() === "loading" ? slowOpening() : status() !== "live"}
+          when={
+            !props.ended &&
+            (status() === "loading" ? slowOpening() : status() !== "live")
+          }
         >
           <span class="rounded-md bg-black/70 px-2 py-1 text-xs text-white">
             {status() === "loading"
@@ -1388,7 +1400,8 @@ type ScopedTabs = ReturnType<RemoteTabsApi["createTabsSnapshot"]>;
 
 /**
  * Remote terminal: matched by `(spaceId, tabId)` against the live scoped tabs
- * snapshot, never by title. No PTY yet renders a pending/disconnected message;
+ * snapshot, never by title. No PTY yet says "Connecting..."; one that is gone
+ * keeps its last screen while shown, with a line that says what happened;
  * input/resize follow the grant matrix.
  */
 export function RemoteTerminalView(props: {
@@ -1413,11 +1426,17 @@ export function RemoteTerminalView(props: {
   warmNow?: boolean;
   /** A restored pane no window has opened yet: asks the host to open it. */
   onPending?: (tabId: number) => void;
+  /** Why this pane's terminal is gone, when it was a worker's. */
+  workerEnd?: WorkerEnd;
+  onOpenTask?: (runId: string) => void;
+  onClose?: () => void;
 }) {
   // The PTY this pane last showed; it stays open while the pane is hidden.
   const [kept, setKept] = createSignal<number | null>(null);
   const ptyOf = (tab: RemoteTab | undefined) =>
     tab?.panes?.find((entry) => entry.leafId === props.leafId)?.ptyId ?? null;
+  const gone = (tab: RemoteTab | undefined) =>
+    tab?.panes?.find((entry) => entry.leafId === props.leafId)?.ended === true;
   const findTab = () => {
     const id = props.spaceId();
     if (!id) return undefined;
@@ -1437,7 +1456,27 @@ export function RemoteTerminalView(props: {
   });
   // A split can show multiple leaves. Never substitute the active PTY of
   // another leaf while this one is pending or hidden.
-  const ptyId = createMemo(() => ptyOf(liveTab()));
+  const ptyId = createMemo((last?: number | null): number | null => {
+    const tab = liveTab();
+    const live = ptyOf(tab);
+    // The screen of a terminal that ended stays while it is shown.
+    return live ?? (gone(tab) ? (last ?? null) : null);
+  });
+  const [exited, setExited] = createSignal<number | null>(null);
+  const over = () =>
+    gone(liveTab()) || (ptyId() !== null && exited() === ptyId());
+  // The host tells the reason a moment later, or closes the tab.
+  const slowOver = createSlow(over);
+  const ended = () => over() && (!!props.workerEnd || slowOver());
+  const endedLine = () => (
+    <Show when={ended()}>
+      <EndedTerminal
+        end={props.workerEnd}
+        onOpenTask={props.onOpenTask}
+        onClose={props.onClose}
+      />
+    </Show>
+  );
   createEffect(
     () => [ptyId(), props.visible] as const,
     ([id, visible]) => {
@@ -1540,51 +1579,62 @@ export function RemoteTerminalView(props: {
     <Show
       when={liveTab()}
       fallback={
-        props.visible && (
-          <Missing text="No live terminal is available for this tab." />
-        )
+        props.visible && <Connecting />
       }
     >
       <Show
         when={ptyId() !== null}
         fallback={
-          <Missing
-            text="This terminal is pending or disconnected."
-            onMount={() => {
-              const id = liveTab()?.id;
-              if (id !== undefined) props.onPending?.(id);
-            }}
-          />
+          <Show
+            when={over()}
+            fallback={
+              <Connecting
+                onMount={() => {
+                  const id = liveTab()?.id;
+                  if (id !== undefined) props.onPending?.(id);
+                }}
+              />
+            }
+          >
+            <div class="flex h-full flex-col justify-end">{endedLine()}</div>
+          </Show>
         }
       >
         <Show when={ptyId()} keyed>
           {(id) => (
-            <Loading>
-              <RemoteTerminal
-                ptyId={id}
-                leafId={props.leafId}
-                allowInput={props.allowInput}
-                focused={props.focused}
-                hidden={!props.visible}
-                warm={warming()}
-                onStream={(state) => {
-                  onScreen?.drawn(state === "drawn");
-                  if (warming() && state !== "opening")
-                    endWarm?.(state === "drawn");
-                }}
-                onStale={() => setSeen(null)}
-                blocks={liveTab()?.mode === "blocks"}
-                typing={props.grant.input}
-                typingBar={props.typingBar}
-                canResize={props.grant.input}
-                documentNonce={props.context?.documentNonce ?? ""}
-                session={props.context?.session.id}
-                app
-                cursorStyle={props.cursorStyle}
-                cursorBlink={props.cursorBlink}
-                smartCopyPaste={props.smartCopyPaste}
-              />
-            </Loading>
+            <div class="flex h-full min-h-0 flex-col">
+              <div class="min-h-0 flex-1">
+                <Loading>
+                  <RemoteTerminal
+                    ptyId={id}
+                    leafId={props.leafId}
+                    allowInput={props.allowInput}
+                    focused={props.focused}
+                    hidden={!props.visible}
+                    warm={warming()}
+                    onStream={(state) => {
+                      onScreen?.drawn(state === "drawn");
+                      if (warming() && state !== "opening")
+                        endWarm?.(state === "drawn");
+                    }}
+                    onExit={() => setExited(id)}
+                    ended={over()}
+                    onStale={() => setSeen(null)}
+                    blocks={liveTab()?.mode === "blocks"}
+                    typing={props.grant.input && !over()}
+                    typingBar={props.typingBar && !over()}
+                    canResize={props.grant.input}
+                    documentNonce={props.context?.documentNonce ?? ""}
+                    session={props.context?.session.id}
+                    app
+                    cursorStyle={props.cursorStyle}
+                    cursorBlink={props.cursorBlink}
+                    smartCopyPaste={props.smartCopyPaste}
+                  />
+                </Loading>
+              </div>
+              {endedLine()}
+            </div>
           )}
         </Show>
       </Show>

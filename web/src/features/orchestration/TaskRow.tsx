@@ -48,6 +48,7 @@ export type TaskRowData = {
   complete?: boolean;
   run?: Run;
   reach?: Reach;
+  stoppedBy?: "coordinator";
   task?: number;
 };
 
@@ -100,6 +101,7 @@ export function finishedTask(task: FinishedTask): TaskRowData {
     startedAt: task.startedAt,
     endedAt: task.endedAt,
     reach: task.reach,
+    stoppedBy: task.stoppedBy,
   };
 }
 
@@ -373,7 +375,9 @@ export default function TaskRow(props: {
       </Show>
       <Show when={item().kind === "finished" && item().state === "stopped"}>
         <p class="flex min-w-0 flex-wrap items-baseline gap-1">
-          <span class="text-koma-dim">Stopped.</span>
+          <span class="text-koma-dim">
+            {item().stoppedBy ? "Stopped by the coordinator." : "Stopped."}
+          </span>
           <span class="min-w-0 break-words text-koma-dim">
             {item().report ?? ""}
           </span>
@@ -739,7 +743,11 @@ export function TaskItemRow(props: TaskItemRowProps) {
       }
       return task().note || "Needs you";
     }
-    return task().note;
+    const note = task().note ?? "";
+    const stopped = "Stopped by the coordinator";
+    // A reported task keeps its note when its worker is stopped.
+    if (!lastFinished()?.stoppedBy || note.includes(stopped)) return note;
+    return note ? `${note}. ${stopped}` : stopped;
   };
   const reach = () => {
     const source = newest() ?? lastFinished();

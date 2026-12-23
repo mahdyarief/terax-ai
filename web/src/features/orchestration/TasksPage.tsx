@@ -412,6 +412,28 @@ export default function TasksPage(props: { session: WorkerSession }) {
     },
   );
 
+  let openedFor: object | undefined;
+  createEffect(
+    () => {
+      const wanted = session.props.openRun;
+      const task =
+        wanted && liveTasks().find((item) => item.runs?.includes(wanted.runId));
+      return wanted && task ? { wanted, task } : undefined;
+    },
+    (found) => {
+      if (!found || found.wanted === openedFor) return;
+      openedFor = found.wanted;
+      const { id, status } = found.task;
+      if (status === "done" || status === "canceled") setClosedOpen(true);
+      setOpened((previous) => new Set(previous).add(id));
+      setTimeout(() =>
+        listRef
+          ?.querySelector(`[data-task-id="${id}"]`)
+          ?.scrollIntoView?.({ block: "nearest" }),
+      );
+    },
+  );
+
   const entries = (): Entry[] => {
     const byId = new Map(liveTasks().map((task) => [task.id, task]));
     const keys = [...order()];

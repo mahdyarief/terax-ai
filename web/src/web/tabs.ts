@@ -27,6 +27,8 @@ import { leavePage } from "./remoteApi";
 export type RemotePane = {
   leafId: number;
   ptyId: number | null;
+  /** It had a terminal that is gone, unlike one that is still to open. */
+  ended?: boolean;
   active: boolean;
 };
 

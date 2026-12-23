@@ -1518,3 +1518,90 @@ describe("RemoteTerminal text selection", () => {
     view.unmount();
   });
 });
+
+describe("a pane without a live terminal", () => {
+  type Pane = { ptyId: number | null; ended?: boolean };
+  const end = {
+    tabId: 1, pane: 1, runId: "run-1", by: "coordinator" as const, reported: false, at: 0,
+  };
+  function pane(initial: Pane, told?: typeof end) {
+    stubDom();
+    const [state, setState] = createSignal(initial);
+    const [workerEnd, setWorkerEnd] = createSignal(told);
+    const onOpenTask = vi.fn();
+    const onClose = vi.fn();
+    const view = render(() => (
+      <RemoteTerminalView
+        tabId={1}
+        leafId={1}
+        visible
+        focused
+        spaceId={() => "a"}
+        scopedTabs={{
+          snapshot: () => ({
+            version: 1,
+            tabs: [{
+              kind: "terminal" as const, spaceId: "a", id: 1, title: "t", window: "main",
+              panes: [{ leafId: 1, active: true, ...state() }],
+            }],
+          }),
+        }}
+        context={null}
+        grant={{ input: true, tabs: true, app: true }}
+        typingBar
+        workerEnd={workerEnd()}
+        onOpenTask={onOpenTask}
+        onClose={onClose}
+      />
+    ));
+    return { view, setState, setWorkerEnd, onOpenTask, onClose };
+  }
+
+  it("says Connecting... while the terminal is still to come", async () => {
+    const { view } = pane({ ptyId: null });
+    expect(await view.findByText("Connecting...")).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/disconnected|ended/);
+    view.unmount();
+  });
+
+  it("says that a lost terminal ended, with Close tab only", async () => {
+    const { view, onClose } = pane({ ptyId: null, ended: true });
+    expect(await view.findByText("This terminal ended")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Open task" })).toBeNull();
+    view.getByRole("button", { name: "Close tab" }).click();
+    expect(onClose).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
+  it("keeps a stopped worker's last screen with the reason under it", async () => {
+    const { view, setState, setWorkerEnd, onOpenTask } = pane({ ptyId: 7 });
+    const screen = await vi.waitFor(() => {
+      const found = view.container.querySelector("[data-terminal-drop-leaf]");
+      expect(found).toBeTruthy();
+      return found;
+    });
+    expect(view.getByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
+    setState({ ptyId: null, ended: true });
+    setWorkerEnd(end);
+    expect(await view.findByText(/^Worker stopped by the coordinator at /)).toBeTruthy();
+    expect(view.container.querySelector("[data-terminal-drop-leaf]")).toBe(screen);
+    expect(view.queryByRole("toolbar", { name: "Terminal keys" })).toBeNull();
+    view.getByRole("button", { name: "Open task" }).click();
+    expect(onOpenTask).toHaveBeenCalledWith("run-1");
+    view.unmount();
+  });
+
+  it("says it as soon as the shown process exits, before the host drops it", async () => {
+    const { view } = pane({ ptyId: 7 }, end);
+    const stream = await vi.waitFor(() => {
+      const last = FakeEventSource.instances.at(-1);
+      expect(last?.url).toContain("/pty/7/");
+      return last!;
+    });
+    expect(view.queryByText(/Worker stopped/)).toBeNull();
+    stream.emit("exit", '{"code":0}');
+    expect(await view.findByText(/^Worker stopped by the coordinator at /)).toBeTruthy();
+    expect(view.queryByText("This terminal has exited.")).toBeNull();
+    view.unmount();
+  });
+});

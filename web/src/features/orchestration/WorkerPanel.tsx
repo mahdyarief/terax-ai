@@ -13,6 +13,7 @@ import ApprovalBar from "./ApprovalBar";
 import CoordinatorPage from "./CoordinatorPage";
 import type { RulesPlace } from "./rules";
 import type { StopRequest } from "./StopRequests";
+import type { WorkerEnd } from "@/features/terminal/EndedTerminal";
 import TasksPage from "./TasksPage";
 
 export type { StopRequest };
@@ -194,6 +195,8 @@ export type FinishedTask = {
   startedAt?: number;
   endedAt?: number;
   reach?: Reach;
+  /** Only told for a stop by the coordinator. */
+  stoppedBy?: "coordinator";
 };
 export type CoordinatorState = {
   state: "running" | "ended";
@@ -238,6 +241,7 @@ export type WorkerResult = {
   members?: Member[];
   path?: string;
   finished?: FinishedTask[];
+  ended?: WorkerEnd[];
   tasks?: TaskItem[];
   canSetStatus?: boolean;
   canClear?: boolean;
@@ -273,6 +277,8 @@ export type WorkerSessionProps = {
   start?: (provider: string, command: string) => void | Promise<void>;
   adopt?: (tabId: number, pane: number) => void | Promise<void>;
   setApprovalMode?: (mode: "ask" | "always") => void | Promise<void>;
+  /** A task to show opened, by its run; a new object asks again. */
+  openRun?: { runId: string };
   /** The approval bar is at the foot of this panel, not below the terminal. */
   barInPanel?: boolean;
 };

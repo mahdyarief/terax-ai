@@ -29,6 +29,7 @@ import {
   untrack,
 } from "solid-js";
 import { createAgentGroupLauncher } from "./launchAgentGroup";
+import type { WorkerEnd } from "./EndedTerminal";
 import { TerminalPane, type TerminalPaneHandle } from "./TerminalPane";
 import { createTerminalFileDrop } from "./terminalFileDrop";
 
@@ -46,6 +47,9 @@ export function createTerminalFeature(options: {
   environment: Accessor<WorkspaceEnv | undefined>;
   close(target: CloseTarget): void;
   beginEditorNavigation: BeginEditorNavigation;
+  /** Why a worker's pane has no terminal any more. */
+  workerEnd?(leafId: number): WorkerEnd | undefined;
+  onOpenTask?(runId: string): void;
   /** Frozen dev-server sink (space/pane/instance enriched here). */
   onDevServer?(event: {
     spaceId: string;
@@ -204,6 +208,9 @@ export function createTerminalFeature(options: {
             .catch(reportError);
         }}
         onExit={() => options.close({ kind: "exitedLeaf", leafId })}
+        workerEnd={options.workerEnd?.(leafId)}
+        onOpenTask={options.onOpenTask}
+        onClose={() => options.close({ kind: "leaf", leafId })}
         beginEditorNavigation={options.beginEditorNavigation}
       />
     );

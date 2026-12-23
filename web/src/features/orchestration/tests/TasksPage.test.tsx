@@ -832,3 +832,35 @@ it("opens the file of a finished worker through the host on an older list", asyn
     send.mock.calls.find(([r]) => r.kind === "resolveArtifact")![0],
   ).toMatchObject({ runId: "old", artifact: "out/result.txt" });
 });
+
+it("names the coordinator's stop in the row and opens the task a tab asks for", async () => {
+  const task = (id: number, note: string, status: "waiting" | "done") => ({
+    id, title: `Task ${id}`, status, note, revision: 1, runs: [`r${id}`],
+  });
+  const ended = (id: number, stoppedBy?: "coordinator") => ({
+    taskId: `r${id}`, tabName: `w${id}`, state: "stopped", report: `Result ${id}`, stoppedBy,
+  });
+  const { view } = await mount({
+    initial: {
+      runs: [],
+      tasks: [
+        task(1, "Reported, coordinator checks it", "waiting"),
+        task(2, "Stopped by the coordinator", "waiting"),
+        task(3, "Stopped", "waiting"),
+        task(4, "", "done"),
+      ],
+      finished: [ended(1, "coordinator"), ended(2, "coordinator"), ended(3), ended(4, "coordinator")],
+    },
+    props: { openRun: { runId: "r4" } },
+  });
+  await settle();
+  await settle();
+  const note = (id: number) =>
+    view.container.querySelector(`[data-task-id="${id}"] [data-task-note]`)?.textContent;
+  expect(note(1)).toBe("Reported, coordinator checks it. Stopped by the coordinator");
+  expect(note(2)).toBe("Stopped by the coordinator");
+  expect(note(3)).toBe("Stopped");
+  expect(note(4)).toBe("Stopped by the coordinator");
+  expect(view.getByText("Result 4")).toBeTruthy();
+  expect(view.queryByText("Result 1")).toBeNull();
+});

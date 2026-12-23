@@ -126,3 +126,54 @@ it("selects command blocks on plain clicks while leaving selection and modifier 
   expect(mocks.blocks.controller.selectAtLine).toHaveBeenCalledOnce();
   expect(mocks.blocks.focus).toHaveBeenCalled();
 });
+
+const workerEnd = {
+  tabId: 1,
+  pane: 3,
+  runId: "run-1",
+  by: "coordinator" as const,
+  reported: false,
+  at: 0,
+};
+
+it("keeps the screen of a stopped worker with what happened under it", () => {
+  mocks.session.error.mockReturnValue(null);
+  const onOpenTask = vi.fn();
+  const onClose = vi.fn();
+  render(() => (
+    <TerminalPane
+      tabId={1}
+      leafId={3}
+      visible
+      workerEnd={workerEnd}
+      onOpenTask={onOpenTask}
+      onClose={onClose}
+    />
+  ));
+  flush();
+  // Told early: nothing is said while the terminal still runs.
+  expect(screen.queryByText(/stopped by/)).toBeNull();
+  const options = mocks.bind.mock.calls[0][0];
+  const surface = options.container();
+  options.onExit(0);
+  flush();
+  expect(screen.getByText(/^Worker stopped by the coordinator at /)).toBeTruthy();
+  expect(options.container()).toBe(surface);
+  fireEvent.click(screen.getByRole("button", { name: "Open task" }));
+  expect(onOpenTask).toHaveBeenCalledWith("run-1");
+  fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("says that a lost terminal ended, and offers no retry that cannot work", () => {
+  mocks.session.error.mockReturnValue({
+    kind: "startup",
+    message: "target is no longer live",
+  });
+  render(() => <TerminalPane tabId={1} leafId={3} visible onClose={vi.fn()} />);
+  flush();
+  expect(screen.getByText("This terminal ended")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open task" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Close tab" })).toBeTruthy();
+});

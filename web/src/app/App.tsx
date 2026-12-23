@@ -120,6 +120,7 @@ import type {
 } from "@/features/agents/usage/UsagePanel";
 import AgentsButton from "@/features/orchestration/AgentsButton";
 import "@/features/orchestration/panelControls.css";
+import type { WorkerEnd } from "@/features/terminal/EndedTerminal";
 import { newRequestId } from "@/features/orchestration/approveGroup";
 import type { RulesPlace } from "@/features/orchestration/rules";
 import type {
@@ -525,6 +526,14 @@ export function App(props: {
         };
       },
   );
+  const [workerEnds, setWorkerEnds] = createSignal<WorkerEnd[]>([]);
+  const workerEnd = (leafId: number) =>
+    workerEnds().find((end) => end.pane === leafId);
+  const [openRun, setOpenRun] = createSignal<{ runId: string }>();
+  const openTask = (runId: string) => {
+    setOpenRun({ runId });
+    openPanel("agents");
+  };
   const [sidebarWorkers, setSidebarWorkers] = createSignal<{
     spaceId: string;
     key: string;
@@ -559,6 +568,7 @@ export function App(props: {
     (value) => {
       if (!value) {
         setSidebarWorkers(undefined);
+        setWorkerEnds([]);
         sidebarWorkersQuery = "";
         return;
       }
@@ -575,6 +585,7 @@ export function App(props: {
         .then((result) => {
           if (current !== sidebarWorkersSeq) return;
           const state = result.coordinatorState;
+          setWorkerEnds(result.ended ?? []);
           setSidebarWorkers({
             spaceId: context.spaceId,
             key: context.key,
@@ -1289,6 +1300,8 @@ export function App(props: {
     onDevServer,
     close: close.request,
     beginEditorNavigation: paneRuntime.beginEditorNavigation,
+    workerEnd,
+    onOpenTask: openTask,
   });
   if (native && terminalFeature) {
     let previous = new Set<number>();
@@ -1648,6 +1661,13 @@ export function App(props: {
       onPending={(tabId) => {
         if (pane.focused) remoteTabs?.focusTab(tabId);
       }}
+      workerEnd={workerEnd(pane.leaf.id)}
+      onOpenTask={openTask}
+      onClose={
+        remoteGrant.tabs
+          ? () => void requestClose({ kind: "tab", tabId: pane.tab.id })
+          : undefined
+      }
       cursorStyle={remotePrefs?.value?.terminalCursorStyle}
       cursorBlink={remotePrefs?.value?.terminalCursorBlink}
       smartCopyPaste={remotePrefs?.value?.smartCopyPaste}
@@ -2514,6 +2534,7 @@ export function App(props: {
                     adopt={adopt}
                     setApprovalMode={setApprovalMode}
                     close={closePanel}
+                    openRun={openRun()}
                     barInPanel={panelCovers()}
                   />
                 </Loading>

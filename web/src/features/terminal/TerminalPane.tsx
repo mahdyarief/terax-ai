@@ -5,6 +5,7 @@ import type { TerminalSearchController } from "@/features/terminal/search/Termin
 import { Icon } from "@/ui/Icon";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import {
+  createEffect,
   createSignal,
   Loading,
   lazy,
@@ -13,6 +14,7 @@ import {
   untrack,
 } from "solid-js";
 import { createTerminalSession } from "./createTerminalSession";
+import { EndedTerminal, type WorkerEnd } from "./EndedTerminal";
 
 const AccessibleOutput = lazy(() => import("./TerminalAccessibleOutput"));
 const BlockOverlay = lazy(() => import("./TerminalBlockOverlay"));
@@ -47,7 +49,15 @@ export type TerminalPaneProps = {
     port: number;
   }): void;
   beginEditorNavigation?: BeginEditorNavigation;
+  /** Why this pane's terminal is gone, when it was a worker's. */
+  workerEnd?: WorkerEnd;
+  onOpenTask?(runId: string): void;
+  onClose?(): void;
 };
+
+/** The host or the page no longer has a live terminal for this pane. */
+const LOST =
+  /^(Terminal pane is disconnected|target is no longer live|no trusted owner for pane)$/;
 
 export function TerminalPane(props: TerminalPaneProps) {
   const [container, setContainer] = createSignal<HTMLDivElement>();
@@ -65,6 +75,22 @@ export function TerminalPane(props: TerminalPaneProps) {
     /webgl2 is unavailable in this webview/i.test(
       session.error()?.message ?? "",
     );
+  const [exited, setExited] = createSignal(false);
+  const lost = () => {
+    const error = session.error();
+    return error?.kind === "startup" && LOST.test(error.message);
+  };
+  // An exit closes most tabs at once: only one that stays says so.
+  const [stays, setStays] = createSignal(false);
+  createEffect(exited, (value) => {
+    if (!value) return;
+    const timer = setTimeout(() => setStays(true), 500);
+    return () => {
+      clearTimeout(timer);
+      setStays(false);
+    };
+  });
+  const ended = () => lost() || (exited() && (!!props.workerEnd || stays()));
   const session = createTerminalSession({
     leafId,
     tabId,
@@ -76,7 +102,10 @@ export function TerminalPane(props: TerminalPaneProps) {
     visible: () => props.visible,
     focused,
     onSearchReady: (controller) => props.onSearchReady?.(leafId, controller),
-    onExit: (code) => props.onExit?.(leafId, code),
+    onExit: (code) => {
+      setExited(true);
+      props.onExit?.(leafId, code);
+    },
     onCwd: (cwd) => props.onCwd?.(leafId, cwd),
     onDevServer: (event) => props.onDevServer?.(event),
   });
@@ -164,7 +193,21 @@ export function TerminalPane(props: TerminalPaneProps) {
       data-terminal-backend={session.backend}
       data-terminal-drop-leaf={props.visible ? leafId : undefined}
     >
-      <div ref={setContainer} class="absolute inset-0" />
+      <div
+        ref={setContainer}
+        class={
+          ended() ? "absolute inset-x-0 top-0 bottom-11" : "absolute inset-0"
+        }
+      />
+      <Show when={ended()}>
+        <div class="absolute inset-x-0 bottom-0 z-10">
+          <EndedTerminal
+            end={props.workerEnd}
+            onOpenTask={props.onOpenTask}
+            onClose={props.onClose}
+          />
+        </div>
+      </Show>
       <Show
         when={
           session.screenReader() || rendererFallback() ? session.model() : null
@@ -213,7 +256,7 @@ export function TerminalPane(props: TerminalPaneProps) {
           <Icon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
         </button>
       </Show>
-      <Show when={session.error()}>
+      <Show when={!lost() && session.error()}>
         {(error) => (
           <div
             role="alert"
