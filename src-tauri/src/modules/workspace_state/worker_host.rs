@@ -2,6 +2,7 @@
 use super::worker_request::{fingerprint, review, Action, Member, Request, Review, ReviewScope};
 use super::worker_roles::{Approval, Team};
 use super::*;
+use crate::modules::pty::worker::TypeBrief;
 use crate::modules::{agent_tasks::*, web_remote::WebRemoteState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -107,8 +108,10 @@ struct Live {
     /// The result file of the latest report, only ever passed on as a path.
     artifact: Option<mailbox::ResultRef>,
     /// The brief of a manual agent until the person has handled it. Terax
-    /// shows it and never types it into the terminal.
+    /// shows it and types it into the terminal only when the agent is automatic.
     paste: Option<String>,
+    /// What became of typing the brief, shown while the run waits for its paste.
+    paste_state: Option<&'static str>,
     task_revision: u32,
     complete: bool,
     talk: continuation::Talk,
@@ -145,9 +148,24 @@ impl Live {
         self.report = Some(message.to_owned());
         self.artifact = artifact;
         self.paste = None;
+        self.paste_state = None;
         self.report_state = state
             .filter(|s| matches!(*s, "question" | "failed"))
             .map(str::to_owned);
+        self.updated_at = clock();
+    }
+    /// Applies the result of typing the brief; `Stopped` leaves it unchanged.
+    fn type_result(&mut self, result: TypeBrief) {
+        if result == TypeBrief::Stopped {
+            return;
+        }
+        match result {
+            TypeBrief::Sent => {
+                self.paste = None;
+                self.paste_state = None;
+            }
+            other => self.paste_state = other.paste_state(),
+        }
         self.updated_at = clock();
     }
     /// Follow the bound tab by id; a rename or move never rebinds the run.
@@ -320,6 +338,107 @@ fn visible_leaf(
     }
 }
 
+/// A run still expects the brief Terax is typing for it.
+fn typing_run(run: &Live, space: &str, pty: u32) -> bool {
+    run.space == space && run.pty == pty && !run.manual && !run.hidden && run.paste.is_some()
+}
+
+fn worker_still(app: &AppHandle, space: &str, run_id: &str, pty: u32) -> bool {
+    let state = app.state::<Mutex<Workers>>();
+    app.state::<WorkspaceService>()
+        .with_session(|s| {
+            let Ok(host) = state.lock() else { return Ok(false) };
+            let attached = host.live.get(run_id).is_some_and(|run| {
+                visible_leaf(app, &s.model, space, run.tab, run.pane, pty).is_ok()
+            });
+            Ok(host.still_typing(run_id, space, pty, attached))
+        })
+        .unwrap_or(false)
+}
+
+fn coordinator_still(app: &AppHandle, space: &str, pty: u32) -> bool {
+    let state = app.state::<Mutex<Workers>>();
+    app.state::<WorkspaceService>()
+        .with_session(|s| {
+            let Ok(host) = state.lock() else { return Ok(false) };
+            let attached = host.coordinators.get(space).is_some_and(|c| {
+                visible_leaf(app, &s.model, space, c.tab, c.pane, pty).is_ok()
+            });
+            Ok(host.still_coordinator(space, pty, attached))
+        })
+        .unwrap_or(false)
+}
+
+/// Types the brief on its own thread and publishes every result; never logs
+/// the text itself.
+fn type_brief_in_background(
+    app: &AppHandle,
+    label: &str,
+    space: &str,
+    pty: u32,
+    text: String,
+    still: impl Fn(&AppHandle) -> bool + Send + 'static,
+    store: impl FnOnce(&AppHandle, TypeBrief) + Send + 'static,
+) {
+    let app = app.clone();
+    let space = space.to_owned();
+    let label = label.to_owned();
+    log::info!("workers: typing brief target={label} space={space} pty={pty}");
+    let _ = std::thread::Builder::new()
+        .name("terax-type-brief".into())
+        .spawn(move || {
+            let result = match app.state::<PtyState>().session_handle(pty) {
+                Some(session) => session.type_brief(&text, || still(&app)),
+                None => TypeBrief::Stopped,
+            };
+            log::info!(
+                "workers: typed brief target={label} space={space} pty={pty} result={result:?}"
+            );
+            store(&app, result);
+            panel_topic::sync(&app, Some(&space));
+        });
+}
+
+fn type_worker_brief(app: &AppHandle, space: &str, run_id: &str, pty: u32, text: String) {
+    let still_space = space.to_owned();
+    let still_run = run_id.to_owned();
+    let store_space = space.to_owned();
+    let store_run = run_id.to_owned();
+    type_brief_in_background(
+        app,
+        run_id,
+        space,
+        pty,
+        text,
+        move |app| worker_still(app, &still_space, &still_run, pty),
+        move |app, result| {
+            let state = app.state::<Mutex<Workers>>();
+            if let Ok(mut host) = state.lock() {
+                host.worker_typed(&store_space, &store_run, pty, result);
+            };
+        },
+    );
+}
+
+fn type_coordinator_brief(app: &AppHandle, space: &str, pty: u32, text: String) {
+    let still_space = space.to_owned();
+    let store_space = space.to_owned();
+    type_brief_in_background(
+        app,
+        "coordinator",
+        space,
+        pty,
+        text,
+        move |app| coordinator_still(app, &still_space, pty),
+        move |app, result| {
+            let state = app.state::<Mutex<Workers>>();
+            if let Ok(mut host) = state.lock() {
+                host.coordinator_typed(&store_space, pty, result);
+            };
+        },
+    );
+}
+
 impl Workers {
     /// Frees the slots of undecided reviews in `space` that match `which`.
     fn void_reviews(&mut self, space: &str, which: impl Fn(&Ticket) -> bool) {
@@ -409,6 +528,44 @@ impl Workers {
             return Err("MCP disabled".into());
         }
         self.coordinators.remove(space);
+        Ok(())
+    }
+
+    fn still_typing(&self, run_id: &str, space: &str, pty: u32, attached: bool) -> bool {
+        attached && self.live.get(run_id).is_some_and(|run| typing_run(run, space, pty))
+    }
+
+    fn still_coordinator(&self, space: &str, pty: u32, attached: bool) -> bool {
+        attached
+            && self.coordinators.get(space).is_some_and(|c| {
+                c.live && !c.by_hand && c.pty == pty && c.paste.is_some()
+            })
+    }
+
+    /// Records a typing result unless the run was taken over or dismissed.
+    fn worker_typed(&mut self, space: &str, run_id: &str, pty: u32, result: TypeBrief) {
+        let Some(run) = self.live.get_mut(run_id) else { return };
+        if typing_run(run, space, pty) {
+            run.type_result(result);
+        }
+    }
+
+    /// Records a typing result for a coordinator that Terax started.
+    fn coordinator_typed(&mut self, space: &str, pty: u32, result: TypeBrief) {
+        let Some(c) = self.coordinators.get_mut(space) else { return };
+        if c.pty == pty && c.live && !c.by_hand && c.paste.is_some() {
+            c.type_result(result);
+        }
+    }
+
+    fn dismiss_brief(&mut self, view: &HostView, run_id: &str, revision: u64) -> Result<(), String> {
+        let run = self
+            .live
+            .get_mut(run_id)
+            .filter(|r| stoppable(r, &view.scope.space_id, view.activation_epoch, revision))
+            .ok_or("stale_context")?;
+        run.paste = None;
+        run.paste_state = None;
         Ok(())
     }
 
@@ -621,6 +778,7 @@ impl Workers {
         let changed = self.registry.takeover(view, run_id, revision).map_err(failure)?;
         run.manual = true;
         run.taken_over = true;
+        run.paste_state = None;
         run.talk.lose();
         run.revision = changed.worker_revision;
         run.inbox.withdraw_all();
@@ -673,10 +831,13 @@ impl Workers {
                 row["artifact"] = json!(result.path);
             }
             // The brief can hold team instructions; only who may assign reads it.
-            if let Some(brief) = run.paste.as_ref().filter(|_| {
-                run_status(run) == "waiting_paste" && view.permissions.allows(Permission::Assign)
-            }) {
-                row["brief"] = json!(brief);
+            if run_status(run) == "waiting_paste" && view.permissions.allows(Permission::Assign) {
+                if let Some(brief) = &run.paste {
+                    row["brief"] = json!(brief);
+                }
+                if let Some(state) = run.paste_state {
+                    row["pasteState"] = json!(state);
+                }
             }
             runs.push(row);
         }
@@ -1249,6 +1410,9 @@ fn execute_inner(
                         provider,
                         command,
                         resume: *resume,
+                        brief: &|pty, text| {
+                            type_coordinator_brief(app, &req.space_id, pty, text.to_owned());
+                        },
                         deps: coordinator::Deps {
                             spawn: &spawn,
                             record_target: &record_target,
@@ -1531,11 +1695,7 @@ fn execute_inner(
                     if !permissions.allows(Permission::Assign) {
                         return Err("permission denied".into());
                     }
-                    host.live
-                        .get_mut(run_id)
-                        .filter(|r| stoppable(r, &req.space_id, req.activation_epoch, *revision))
-                        .ok_or("stale_context")?
-                        .paste = None;
+                    host.dismiss_brief(&view, run_id, *revision)?;
                     response = host.snapshot(&view);
                 }
                 Action::SendMessage {
@@ -1799,6 +1959,7 @@ fn execute_inner(
                         )
                         .unwrap_or_default();
                     }
+                    let mut typing: Option<(String, u32, String)> = None;
                     let attempt = (|| -> Result<(), String> {
                         let member = batch.members.get(i).ok_or("missing member")?;
                         let start = host
@@ -1878,6 +2039,7 @@ fn execute_inner(
                                 report_state: None,
                                 artifact: None,
                                 paste: launches[i].manual.then(|| members[i].brief.clone()),
+                                paste_state: launches[i].auto.then_some("typing"),
                                 coordinator,
                                 owner_session: session.clone(),
                                 role: members[i].role.clone(),
@@ -1917,9 +2079,15 @@ fn execute_inner(
                         if let Some(t) = host.tickets.get_mut(approval_id) {
                             t.commit_member(i + 1 == count);
                         }
+                        if launches[i].auto {
+                            typing = Some((start.run_id.clone(), pty, members[i].brief.clone()));
+                        }
                         Ok(())
                     })();
                     attempt?;
+                    if let Some((run_id, pty, text)) = typing {
+                        type_worker_brief(app, &req.space_id, &run_id, pty, text);
+                    }
                     claimed = None;
                     super::usage::record_changes(closed);
                     response = host.snapshot(&view);
@@ -2354,6 +2522,7 @@ pub(super) mod tests {
             report_state: None,
             artifact: None,
             paste: None,
+            paste_state: None,
             task_revision: 0,
             complete: false,
             talk: Default::default(),
@@ -2849,6 +3018,108 @@ pub(super) mod tests {
         let dismiss = json!({"spaceId":"s","activationEpoch":1,"bootId":"b",
             "action":{"kind":"dismissBrief","runId":"r","revision":1}});
         assert!(serde_json::from_value::<Request>(dismiss).is_ok());
+    }
+
+    #[test]
+    fn each_typing_result_is_listed_for_a_reader_who_may_assign() {
+        let mut workers = Workers::default();
+        let run = Live {
+            paste: Some("do it".into()),
+            paste_state: Some("typing"),
+            ..live("space")
+        };
+        workers.live.insert("r".into(), run);
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let assign = Permissions::none().allow(Permission::Assign);
+        let row = |workers: &Workers, permissions| {
+            let view = HostView { permissions, ..host_view(&scope) };
+            workers.snapshot(&view)["runs"][0].clone()
+        };
+        let typing = row(&workers, assign);
+        assert_eq!(
+            (&typing["status"], &typing["brief"], &typing["pasteState"]),
+            (&json!("waiting_paste"), &json!("do it"), &json!("typing"))
+        );
+        for (result, state) in [
+            (TypeBrief::NotReady, "not_ready"),
+            (TypeBrief::Question, "question"),
+            (TypeBrief::Typed, "typed"),
+            (TypeBrief::Pasted, "pasted"),
+        ] {
+            workers.worker_typed("space", "r", 3, result);
+            let shown = row(&workers, assign);
+            assert_eq!(shown["status"], "waiting_paste");
+            assert_eq!(shown["brief"], "do it");
+            assert_eq!(shown["pasteState"], state);
+        }
+        let viewer = row(&workers, Permissions::none());
+        assert_eq!(viewer["status"], "waiting_paste");
+        assert!(viewer.get("brief").is_none() && viewer.get("pasteState").is_none());
+
+        workers.worker_typed("space", "r", 3, TypeBrief::Stopped);
+        assert_eq!(row(&workers, assign)["pasteState"], "pasted", "stopped changes nothing");
+        workers.worker_typed("space", "r", 3, TypeBrief::Sent);
+        let sent = row(&workers, assign);
+        assert_eq!(sent["status"], "running");
+        assert!(sent.get("brief").is_none() && sent.get("pasteState").is_none());
+    }
+
+    #[test]
+    fn typing_stops_on_a_private_tab_takeover_dismiss_or_report() {
+        let (mut workers, mut model, scope, [a, b]) = two_live_workers();
+        let space = scope.space_id.clone();
+        for run in workers.live.values_mut() {
+            run.coordinator = Some(2);
+            run.revision = 1;
+            run.paste = Some("task".into());
+            run.paste_state = Some("typing");
+        }
+        assert!(workers.still_typing(&a, &space, 10, true));
+        assert!(!workers.still_typing(&a, &space, 10, false), "hidden tab or moved leaf");
+        assert!(!workers.still_typing(&a, &space, 9, true), "another process");
+
+        // A private tab stops it.
+        let tab_a = workers.live[&a].tab;
+        let tabs = &mut model.spaces_mut()[0].tabs;
+        let tab = tabs.iter_mut().find(|t| t.id == tab_a).unwrap();
+        let TabKind::Terminal(terminal) = &mut tab.kind else {
+            panic!("worker tab must be a terminal");
+        };
+        terminal.private = true;
+        follow(&mut workers, &model);
+        assert!(!workers.still_typing(&a, &space, 10, true));
+
+        // A takeover stops it.
+        workers.coordinators.insert(space.clone(), delegation::tests::coordinator(5, true, 2));
+        let all = view_with(&scope, Permissions::none().allow(Permission::Takeover));
+        workers.take_over(&all, &b, 1).unwrap();
+        assert!(workers.live[&b].paste_state.is_none());
+        assert!(!workers.still_typing(&b, &space, 11, true));
+
+        // A report stops it.
+        {
+            let run = workers.live.get_mut(&b).unwrap();
+            run.paste = Some("task".into());
+            run.paste_state = Some("typing");
+            run.manual = false;
+        }
+        assert!(workers.still_typing(&b, &space, 11, true));
+        let run = workers.live.get_mut(&b).unwrap();
+        run.set_report("started", None);
+        assert!(run.paste_state.is_none());
+        assert!(!workers.still_typing(&b, &space, 11, true));
+
+        // A dismissal stops it.
+        let run = workers.live.get_mut(&b).unwrap();
+        run.manual = false;
+        run.revision = 1;
+        run.paste = Some("task".into());
+        run.paste_state = Some("typing");
+        assert!(workers.still_typing(&b, &space, 11, true));
+        let assign = view_with(&scope, Permissions::none().allow(Permission::Assign));
+        workers.dismiss_brief(&assign, &b, 1).unwrap();
+        assert!(workers.live[&b].paste.is_none() && workers.live[&b].paste_state.is_none());
+        assert!(!workers.still_typing(&b, &space, 11, true));
     }
 
     #[test]

@@ -47,7 +47,17 @@ impl Workers {
                 let mail = r.inbox.list(id).map_or(0, |m| m.len());
                 let file = r.artifact.as_ref().and_then(|a| a.path.as_ref());
                 let child = r.coordinator.is_some() && coordinator_pty == r.coordinator;
-                (id, &r.name, r.revision, r.task_revision, run_status(r), (&r.report, file), mail, child)
+                (
+                    id,
+                    &r.name,
+                    r.revision,
+                    r.task_revision,
+                    run_status(r),
+                    (&r.report, file),
+                    mail,
+                    child,
+                    r.paste_state,
+                )
             })
             .collect();
         runs.sort();
@@ -458,7 +468,8 @@ mod tests {
         assert_eq!(sync(&mut host, &model, &a), Some(first));
 
         type Edit = fn(&mut Live);
-        let edits: [Edit; 5] = [
+        let edits: [Edit; 6] = [
+            |r| r.paste_state = Some("pasted"),
             |r| r.set_report("half", None),
             |r| r.set_report("done", None),
             |r| r.complete = true,

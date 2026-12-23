@@ -155,6 +155,8 @@ pub(super) struct Start<'a, 'v> {
     pub provider: &'a str,
     pub command: &'a str,
     pub resume: bool,
+    /// Starts typing the start text when the agent is automatic.
+    pub brief: &'a dyn Fn(u32, &str),
     pub deps: Deps<'a>,
 }
 
@@ -324,12 +326,16 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             by_hand: false,
             talk: continuation::Talk::new(&root_path.to_string_lossy(), ended),
             paste: launch.manual.then(|| text.clone()),
+            paste_state: launch.auto.then_some("typing"),
             allow: None,
         },
     );
     ctx.host
         .coordinator_starts
         .insert(request_key, (payload, tab_id));
+    if launch.auto {
+        (ctx.brief)(pty, &text);
+    }
     usage::record_changes(closed);
     ctx.service.changed(ctx.state);
     let mut response = ctx.host.snapshot(ctx.view);
@@ -493,6 +499,9 @@ pub(super) fn state(ctx: &StateCtx<'_>) -> Value {
         if let Some(paste) = &c.paste {
             value["paste"] = json!(paste);
         }
+        if let Some(paste_state) = c.paste_state {
+            value["pasteState"] = json!(paste_state);
+        }
     }
     value
 }
@@ -606,6 +615,7 @@ mod tests {
         settings: Settings,
         command: String,
         session: String,
+        briefs: Arc<std::sync::Mutex<Vec<(u32, String)>>>,
     }
 
     fn rig() -> Rig {
@@ -637,7 +647,8 @@ mod tests {
         let patch = json!({"cliAgents": {"stored": {"overrides": {
             "claude": {"command": command},
             "pi": {"command": command},
-            "codex": {"command": command}
+            "codex": {"command": command},
+            "freebuff": {"command": command}
         }}}});
         settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
         Rig {
@@ -653,6 +664,7 @@ mod tests {
             settings,
             command,
             session: "sess".into(),
+            briefs: Arc::default(),
         }
     }
 
@@ -679,6 +691,10 @@ mod tests {
             let team_path = self.team_path.clone();
             let settings = &self.settings;
             let stream = &self.stream;
+            let briefs = self.briefs.clone();
+            let brief = move |pty: u32, text: &str| {
+                briefs.lock().unwrap().push((pty, text.to_owned()));
+            };
             let host = &mut self.host;
             service.with_session(|state| {
                 let scope = SpaceScope::new("boot", &space, &session).unwrap();
@@ -707,6 +723,7 @@ mod tests {
                     provider: &provider,
                     command: &command,
                     resume,
+                    brief: &brief,
                     deps,
                 })
             })
@@ -806,6 +823,7 @@ mod tests {
             by_hand: false,
             talk: continuation::Talk::new(root, Ended::fake(live)),
             paste: None,
+            paste_state: None,
             allow: None,
         }
     }
@@ -880,8 +898,8 @@ mod tests {
         let settings = rig.settings.clone();
         let team = Team::default();
         let text = start_text(&team, &settings).unwrap();
-        let launch = prepare_launch(&settings, &team, "pi", &rig.command, &text, None).unwrap();
-        assert!(launch.manual);
+        let launch = prepare_launch(&settings, &team, "freebuff", &rig.command, &text, None).unwrap();
+        assert!(launch.manual && !launch.auto);
         assert!(!launch.argv.join("\0").contains(FIXED_START));
         let spawned = Arc::new(AtomicUsize::new(0));
         let spawn = fake_spawn(spawned.clone());
@@ -892,10 +910,11 @@ mod tests {
             pane_present: &|_, _| true,
             authorized: &all_authorized,
         };
-        rig.run("r-manual", "pi", &rig.command.clone(), false, deps).unwrap();
+        rig.run("r-manual", "freebuff", &rig.command.clone(), false, deps).unwrap();
         let model = rig.model();
         let coordinator = &rig.host.coordinators[&rig.space];
         assert!(coordinator.paste.as_deref().unwrap().contains("You coordinate CLI workers"));
+        assert!(coordinator.paste_state.is_none());
         let shown = state(&StateCtx {
             coordinator,
             model: &model,
@@ -918,6 +937,62 @@ mod tests {
             pane_present: &|_, _| true,
         });
         assert!(hidden.get("paste").is_none());
+        assert!(shown.get("pasteState").is_none() && hidden.get("pasteState").is_none());
+    }
+
+    #[test]
+    fn an_automatic_coordinator_types_only_from_start_coordinator() {
+        let mut rig = rig();
+        let command = rig.command.clone();
+        let patch = json!({"cliAgents": {"stored": {"custom": [{
+            "id": "autoagent", "label": "Auto", "command": command,
+            "brief": {"kind": "manual", "auto": true}
+        }]}}});
+        rig.settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = || Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "autoagent", &rig.command.clone(), false, deps()).unwrap();
+        let model = rig.model();
+        {
+            let coordinator = &rig.host.coordinators[&rig.space];
+            assert_eq!(coordinator.paste_state, Some("typing"));
+            assert!(coordinator.paste.is_some());
+            let shown = state(&StateCtx {
+                coordinator,
+                model: &model,
+                meta: &rig.meta,
+                root: rig.root.to_str().unwrap(),
+                settings: &rig.settings,
+                manage: true,
+                permissions: full(),
+                pane_present: &|_, _| true,
+            });
+            assert_eq!(shown["pasteState"], "typing");
+            let hidden = state(&StateCtx {
+                coordinator,
+                model: &model,
+                meta: &rig.meta,
+                root: rig.root.to_str().unwrap(),
+                settings: &rig.settings,
+                manage: false,
+                permissions: full(),
+                pane_present: &|_, _| true,
+            });
+            assert!(hidden.get("pasteState").is_none());
+        }
+        let briefs = rig.briefs.lock().unwrap().clone();
+        assert_eq!(briefs.len(), 1);
+        assert_eq!(briefs[0].0, 40);
+        assert!(briefs[0].1.contains("You coordinate CLI workers"));
+        rig.run("r1", "autoagent", &rig.command.clone(), false, deps()).unwrap();
+        assert_eq!(rig.briefs.lock().unwrap().len(), 1, "a replay types nothing");
     }
 
     #[test]
@@ -1105,8 +1180,10 @@ mod tests {
         assert!(text.contains("You coordinate CLI workers"));
         let team = rig.team();
         assert!(team.mcp);
+        assert!(!rig.host.still_coordinator(&rig.space, 31, true));
         let coordinator = rig.host.coordinators.get_mut(&rig.space).unwrap();
         assert!(coordinator.by_hand);
+        assert!(coordinator.paste.is_none() && coordinator.paste_state.is_none());
         assert_eq!(coordinator.tab, tab.id);
         assert!(coordinator.eligible(&rig.meta, &team, true));
         let result = coordinator
@@ -1144,6 +1221,7 @@ mod tests {
         assert_eq!(error.unwrap_err(), "stale_context");
         assert_eq!(stopped.load(Ordering::SeqCst), 0);
         assert!(rig.host.coordinators[&rig.space].live);
+        assert!(rig.briefs.lock().unwrap().is_empty(), "bindCoordinator types nothing");
     }
 
     #[test]

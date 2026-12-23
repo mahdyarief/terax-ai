@@ -222,6 +222,42 @@ fn a_question_after_the_paste_gets_no_enter() {
 }
 
 #[test]
+fn a_task_that_mentions_login_and_trust_is_sent() {
+    let text = "fix the login page and trust it";
+    let spawned = spawn_script(ECHO_SCRIPT, 60, 10);
+    wait_screen(&spawned.session, "READY");
+    let rx = run_brief(spawned.session.clone(), text, || true, timing());
+    assert_eq!(result(rx), TypeBrief::Sent);
+    wait_log(&spawned.log, "^M");
+    thread::sleep(Duration::from_millis(100));
+    let log = log_text(&spawned.log);
+    assert_eq!(log.matches("^M").count(), 1, "one Enter: {log:?}");
+    stop(&spawned);
+}
+
+#[test]
+fn a_real_question_after_a_task_that_mentions_login_gets_no_enter() {
+    let text = "fix the login page and trust it";
+    let n = 6 + text.len() + 6;
+    let script = format!(
+        "stty raw -echo; printf '\\033[?2004h'; printf READY; \
+         dd bs=1 count={n} of=pf 2>/dev/null; \
+         printf '\\nLog in? (y/n) '; \
+         cat -v pf | tee {{LOG}}; cat -v | tee -a {{LOG}}"
+    );
+    let spawned = spawn_script(&script, 60, 10);
+    wait_screen(&spawned.session, "READY");
+    let rx = run_brief(spawned.session.clone(), text, || true, timing());
+    assert_eq!(result(rx), TypeBrief::Pasted);
+    wait_log(&spawned.log, "^[[201~");
+    thread::sleep(Duration::from_millis(100));
+    let log = log_text(&spawned.log);
+    assert!(log.contains("^[[200~"), "{log:?}");
+    assert!(!log.contains("^M"), "no Enter after the question: {log:?}");
+    stop(&spawned);
+}
+
+#[test]
 fn text_not_echoed_ends_pasted_without_enter() {
     let spawned = spawn_script(
         "stty raw -echo; printf '\\033[?2004h'; printf READY; cat -v > {LOG}",

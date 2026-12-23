@@ -1,6 +1,6 @@
 //! Types the brief into an agent's terminal once it is ready for text.
 
-// Without native-vt only the not_ready result is built; the rest is used by step 4b.
+// Without native-vt only the not_ready result is built.
 #![cfg_attr(not(feature = "native-vt"), allow(dead_code))]
 
 use std::thread;
@@ -23,6 +23,19 @@ pub(crate) enum TypeBrief {
     Pasted,
 }
 
+impl TypeBrief {
+    /// The pasteState word for a result that left the brief in the terminal.
+    pub(crate) fn paste_state(self) -> Option<&'static str> {
+        match self {
+            Self::Sent | Self::Stopped => None,
+            Self::NotReady => Some("not_ready"),
+            Self::Question => Some("question"),
+            Self::Typed => Some("typed"),
+            Self::Pasted => Some("pasted"),
+        }
+    }
+}
+
 #[cfg(feature = "native-vt")]
 #[derive(Clone, Copy)]
 struct Timing {
@@ -40,14 +53,26 @@ const TIMING: Timing = Timing {
     proof_limit: PROVE_LIMIT,
 };
 
+const PHRASES: [&str; 9] = [
+    "trust", "(y/n)", "[y/n]", "log in", "login", "sign in", "api key", "enter to",
+    "to select",
+];
+
 /// A short word list; a false alarm only means the person pastes by hand.
 pub(crate) fn asks(screen: &str) -> bool {
     let screen = screen.to_lowercase();
-    const PHRASES: [&str; 9] = [
-        "trust", "(y/n)", "[y/n]", "log in", "login", "sign in", "api key", "enter to",
-        "to select",
-    ];
     PHRASES.iter().any(|phrase| screen.contains(phrase))
+}
+
+/// After the paste the screen also shows the task, so a phrase in it is not a
+/// question unless it appears more often than in the text and the screen before.
+pub(crate) fn asks_after(screen: &str, before: &str, text: &str) -> bool {
+    let screen = cleaned(screen).to_lowercase();
+    let earlier = format!("{}{}", cleaned(before).to_lowercase(), cleaned(text).to_lowercase());
+    PHRASES.iter().any(|phrase| {
+        let phrase = cleaned(phrase);
+        count(&screen, &phrase) > count(&earlier, &phrase)
+    })
 }
 
 /// The text is on screen more often than before it was pasted, ignoring
@@ -93,7 +118,6 @@ fn paste_labels(value: &str) -> usize {
 
 #[cfg(feature = "native-vt")]
 impl Session {
-    #[allow(dead_code)] // used by step 4b
     pub(crate) fn type_brief(&self, text: &str, still: impl Fn() -> bool) -> TypeBrief {
         self.type_brief_with(text, still, TIMING)
     }
@@ -170,7 +194,7 @@ impl Session {
                 Ok(screen) => screen,
                 Err(_) => return TypeBrief::Pasted,
             };
-            if asks(&screen) {
+            if asks_after(&screen, &before, text) {
                 return TypeBrief::Pasted;
             }
             if shown(&before, &screen, text) {
@@ -195,7 +219,7 @@ impl Session {
             Ok(screen) => screen,
             Err(_) => return TypeBrief::Pasted,
         };
-        if asks(&screen) {
+        if asks_after(&screen, &before, text) {
             return TypeBrief::Pasted;
         }
         if !still() {
@@ -235,7 +259,6 @@ impl Session {
 
 #[cfg(not(feature = "native-vt"))]
 impl Session {
-    #[allow(dead_code)] // used by step 4b
     pub(crate) fn type_brief(&self, _text: &str, _still: impl Fn() -> bool) -> TypeBrief {
         TypeBrief::NotReady
     }
@@ -279,5 +302,17 @@ mod pure_tests {
             assert!(asks(&format!("  {}  ", phrase.to_uppercase())), "{phrase}");
         }
         assert!(!asks("Type your message and press return"));
+    }
+
+    #[test]
+    fn a_phrase_inside_the_pasted_task_is_not_a_question() {
+        let before = "READY";
+        let text = "fix the login page and trust the tests";
+        let shown_task = "READY│ fix the login page │\n│ and trust the tests │".to_owned();
+        assert!(!asks_after(&shown_task, before, text));
+        let with_question = format!("{shown_task}\nLog in? (y/n) ");
+        assert!(asks_after(&with_question, before, text));
+        assert!(asks_after(&format!("{shown_task}\nDo you trust this folder?"), before, text));
+        assert!(asks_after("API key: ", before, "write the config"));
     }
 }

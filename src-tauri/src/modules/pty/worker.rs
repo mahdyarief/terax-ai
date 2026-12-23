@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 
 use super::presentation::PresentationClass;
 use super::session;
+pub(crate) use super::type_brief::TypeBrief;
 use super::PtyState;
 use crate::modules::agent_adapters::Launch;
 use crate::modules::agent_events::TauriAgentHost;

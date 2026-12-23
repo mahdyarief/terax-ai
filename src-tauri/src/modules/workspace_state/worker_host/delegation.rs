@@ -4,6 +4,7 @@ use super::super::{
     worker_roles::{Approval, Team},
 };
 use super::*;
+use crate::modules::pty::worker::TypeBrief;
 use crate::modules::pty::PaneTarget;
 use crate::modules::{agent_adapters::check_model, agent_command, agent_resume};
 use terax_state::settings::Settings;
@@ -62,6 +63,8 @@ pub(super) struct Coordinator {
     pub(super) talk: continuation::Talk,
     /// Start text for an agent that takes none, until someone pastes it.
     pub(super) paste: Option<String>,
+    /// What became of typing the start text, while `paste` is still present.
+    pub(super) paste_state: Option<&'static str>,
     /// "Allow for this session": in memory only, never from an agent call.
     pub(super) allow: Option<allow::Allowance>,
 }
@@ -133,6 +136,19 @@ impl Coordinator {
             false
         }
     }
+    /// Applies the result of typing the start text; `Stopped` leaves it alone.
+    pub(super) fn type_result(&mut self, result: TypeBrief) {
+        if result == TypeBrief::Stopped {
+            return;
+        }
+        match result {
+            TypeBrief::Sent => {
+                self.paste = None;
+                self.paste_state = None;
+            }
+            other => self.paste_state = other.paste_state(),
+        }
+    }
     pub(super) fn expire(&mut self, now: u64) {
         self.proposals.retain(|_, p| p.until > now);
         self.stops.retain(|_, s| s.until > now);
@@ -169,6 +185,7 @@ impl Coordinator {
             &self.model,
             self.started_at,
             self.paste.is_some(),
+            self.paste_state,
             self.talk.has_session(),
             self.talk.ended(),
             self.allow.as_ref().map(|a| a.listed()),
@@ -729,6 +746,7 @@ pub(super) fn bind(
         by_hand: true,
         talk,
         paste: None,
+        paste_state: None,
         allow: None,
     })
 }
@@ -1368,6 +1386,7 @@ pub(super) mod tests {
             by_hand: false,
             talk: Default::default(),
             paste: None,
+            paste_state: None,
             allow: None,
         }
     }
