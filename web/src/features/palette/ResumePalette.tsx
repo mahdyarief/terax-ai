@@ -309,7 +309,7 @@ export default function ResumePalette(props: Props) {
                 setQuery(event.currentTarget.value);
                 setSelected(undefined);
               }}
-              class="w-full text-xs outline-hidden pointer-coarse:text-base"
+              class="w-full text-xs outline-hidden"
             />
           </div>
         </div>

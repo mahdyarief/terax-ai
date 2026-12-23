@@ -70,11 +70,7 @@ describe("standard control size", () => {
     expect(fields[1].parentElement?.classList).toContain("h-7");
     expect(select?.classList).toContain("h-7");
     expect(select?.classList).toContain("text-xs");
-    for (const field of fields) {
-      expect(field.classList).toContain("text-xs");
-      // Below 16 px iOS zooms in when a field gets the focus.
-      expect(field.classList).toContain("pointer-coarse:text-base");
-    }
+    for (const field of fields) expect(field.classList).toContain("text-xs");
     expect(words(commandItemClass)).toContain("text-xs");
   });
 

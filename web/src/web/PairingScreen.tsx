@@ -101,13 +101,13 @@ export function PairingScreen(props: {
 
   return (
     <main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col items-center justify-center gap-4 p-4">
-      <h1 class="text-xl font-semibold">Connect to Terax</h1>
-      <p class="text-center text-sm text-muted-foreground">
+      <h1 class="text-[15px] font-semibold tracking-tight">Connect to Terax</h1>
+      <p class="text-center text-xs text-muted-foreground">
         In Terax, open Settings → Remote, turn on remote access, and copy the
         pairing code it shows. It expires after a few minutes and works once.
       </p>
       <form onSubmit={(event) => void submit(event)} class="flex w-full flex-col gap-3">
-        <label class="flex flex-col gap-1 text-res-xs text-muted-foreground">
+        <label class="flex flex-col gap-1 text-xs text-muted-foreground">
           Pairing code
           <input
             value={code()}
@@ -123,23 +123,23 @@ export function PairingScreen(props: {
             class="h-7 rounded-md border border-border bg-background px-2.5 font-mono text-base tracking-widest outline-none focus:border-primary"
           />
         </label>
-        <label class="flex flex-col gap-1 text-res-xs text-muted-foreground">
+        <label class="flex flex-col gap-1 text-xs text-muted-foreground">
           This device's name
           <input
             value={deviceName()}
             onInput={(event) => { setDeviceName(event.currentTarget.value); }}
-            class="h-7 rounded-md border border-border bg-background px-2.5 text-xs pointer-coarse:text-base outline-none focus:border-primary"
+            class="h-7 rounded-md border border-border bg-background px-2.5 text-xs outline-none focus:border-primary"
           />
         </label>
         <Show when={message()}>
           {(m) => (
-            <p role="status" class="text-sm text-destructive">
+            <p role="status" class="text-xs text-destructive">
               {m().text}
             </p>
           )}
         </Show>
         <Show when={notice()}>
-          <p role="status" class="text-res-xs text-muted-foreground">
+          <p role="status" class="text-xs text-muted-foreground">
             {notice()}
           </p>
         </Show>

@@ -66,11 +66,11 @@ function Root() {
               fallback={<BootLoading />}
             >
               <main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col items-center justify-center gap-3 p-4">
-                <p role="alert" class="text-sm text-destructive">{error()}</p>
+                <p role="alert" class="text-xs text-destructive">{error()}</p>
                 <button type="button" onClick={() => void boot()} class="h-7 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground">
                   Retry
                 </button>
-                <p class="text-res-xs text-muted-foreground">Disconnect and try again: reload the page.</p>
+                <p class="text-xs text-muted-foreground">Disconnect and try again: reload the page.</p>
               </main>
             </Show>
           }

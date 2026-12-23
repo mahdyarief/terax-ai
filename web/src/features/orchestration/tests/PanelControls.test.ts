@@ -34,7 +34,6 @@ describe("Agents panel controls", () => {
     expect(css).toContain(
       '.agents-ui label:has(> input[type="checkbox"])::after',
     );
-    expect(css).not.toContain("select::after");
     expect(css).not.toContain("input::after");
   });
 
@@ -45,12 +44,6 @@ describe("Agents panel controls", () => {
     expect(css).toContain("background-clip: padding-box");
     expect(css).toContain("inset 0 0 0 1px var(--sidebar-border)");
     expect(css).toMatch(/:focus-visible[\s\S]*inset 0 0 0 2px var\(--ring\)/);
-  });
-
-  it("keeps touch fields at 16 px, or iOS zooms in", () => {
-    expect(css.slice(css.indexOf("@media (pointer: coarse)"))).toMatch(
-      /\.agents-ui select,[\s\S]*?font-size:\s*16px/,
-    );
   });
 
   it("separates coarse rows, keeps task rows 44 px and lets labels wrap", () => {

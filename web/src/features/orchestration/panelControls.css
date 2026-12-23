@@ -14,7 +14,6 @@
   padding-block: 6px;
 }
 
-.agents-ui select,
 .agents-ui input:not([type="checkbox"]):not([type="radio"]) {
   box-sizing: border-box;
   height: 44px;
@@ -33,7 +32,6 @@
   outline: none;
 }
 
-.agents-ui select:focus-visible,
 .agents-ui input:not([type="checkbox"]):not([type="radio"]):focus-visible {
   outline: none;
   box-shadow:
@@ -114,12 +112,5 @@
     min-height: 44px;
     border-radius: inherit;
     transform: translate(-50%, -50%);
-  }
-
-  /* Below 16 px iOS zooms in when a field gets the focus. */
-  .agents-ui select,
-  .agents-ui input:not([type="checkbox"]):not([type="radio"]) {
-    font-size: 16px;
-    line-height: 20px;
   }
 }

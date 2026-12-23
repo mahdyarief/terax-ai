@@ -686,7 +686,7 @@ export function ShellPalette(props: Props) {
               value={query()}
               placeholder={PLACEHOLDER[mode()]}
               onInput={(event) => setQuery(event.currentTarget.value)}
-              class="w-full text-xs outline-hidden pointer-coarse:text-base"
+              class="w-full text-xs outline-hidden"
             />
           </div>
         </div>
@@ -773,7 +773,7 @@ export function ShellPalette(props: Props) {
           >
             <div
               role="status"
-              class="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground"
+              class="flex flex-col items-center gap-2 px-4 py-10 text-center text-xs text-muted-foreground"
             >
               <Icon icon={CommandIcon} size={18} strokeWidth={1.5} />
               <span>No commands found. Type ? to see search modes.</span>

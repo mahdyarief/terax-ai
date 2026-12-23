@@ -21,7 +21,7 @@ export function CommandInput(props: JSX.IntrinsicElements["input"]) {
         />
         <input
           {...omit(props, "class")}
-          class={cn("w-full min-w-0 bg-transparent pl-1.5 text-xs outline-hidden pointer-coarse:text-base", props.class)}
+          class={cn("w-full min-w-0 bg-transparent pl-1.5 text-xs outline-hidden", props.class)}
         />
       </div>
     </div>

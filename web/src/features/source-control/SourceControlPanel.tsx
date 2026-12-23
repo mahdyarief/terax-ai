@@ -788,7 +788,7 @@ function RepositoryPanel(props: {
                 placeholder="Commit message"
                 value={message()}
                 disabled={!!busy()}
-                class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pt-2.5 text-[12.5px] leading-snug shadow-none focus-visible:ring-0"
+                class="min-h-[72px] resize-none rounded-lg border-0 bg-transparent px-3 pb-7 pt-2.5 text-xs shadow-none focus-visible:ring-0"
                 onInput={(event) =>
                   editDraft({ message: event.currentTarget.value })
                 }

@@ -1,6 +1,7 @@
 import { globSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
+import { classTexts, constantsOf } from "./classTexts";
 
 /**
  * Elements a person presses that may be rounder than rounded-md or taller than
@@ -31,27 +32,6 @@ const EXCEPTIONS: [file: string, classes: string, reason: string][] = [
 const PRESSED =
   /^(button|tab|option|menuitem|menuitemradio|menuitemcheckbox|radio|treeitem)$/;
 const LINE: Record<string, number> = { xs: 16, sm: 20, base: 24, lg: 28 };
-
-const isText = (node: ts.Node): node is ts.LiteralLikeNode =>
-  ts.isStringLiteralLike(node) ||
-  ts.isTemplateHead(node) ||
-  ts.isTemplateMiddleOrTemplateTail(node);
-
-/** Every class text in `node`, following constants of the same file. */
-function classTexts(
-  node: ts.Node,
-  constants: Map<string, ts.Node>,
-  depth = 0,
-): string[] {
-  if (isText(node)) return [node.text];
-  const constant =
-    ts.isIdentifier(node) && depth < 3 && constants.get(node.text);
-  const found = constant ? classTexts(constant, constants, depth + 1) : [];
-  ts.forEachChild(node, (child) => {
-    found.push(...classTexts(child, constants, depth));
-  });
-  return found;
-}
 
 /** The size in px of `h-8`, `p-2.5` or `h-[30px]`; other units count as 0. */
 const px = (value: string) =>
@@ -91,22 +71,13 @@ function pressables(file: string, source: string) {
     true,
     ts.ScriptKind.TSX,
   );
-  const constants = new Map<string, ts.Node>();
+  const constants = constantsOf(root);
   const found: { line: number; classes: string }[] = [];
   const add = (node: ts.Node, value: ts.Node) =>
     found.push({
       line: root.getLineAndCharacterOfPosition(node.getStart()).line + 1,
       classes: classTexts(value, constants).join(" "),
     });
-  const collect = (node: ts.Node) => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer
-    )
-      constants.set(node.name.text, node.initializer);
-    ts.forEachChild(node, collect);
-  };
   const visit = (node: ts.Node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const attributes = new Map<string, ts.Node>();
@@ -133,7 +104,6 @@ function pressables(file: string, source: string) {
       add(node, node.initializer);
     ts.forEachChild(node, visit);
   };
-  collect(root);
   visit(root);
   return found;
 }
