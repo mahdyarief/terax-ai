@@ -215,7 +215,7 @@ impl Workers {
                     self.panels.remove(&id);
                     self.coordinators.remove(&id);
                     self.exited.retain(|p| p.space != id);
-                    self.tasklists.coordinator_ended(&id, clock());
+                    self.coordinator_ended(&id, clock());
                 }
                 let value = self.panels.get(&id).and_then(Panel::value);
                 (topic(&id), value)
@@ -301,11 +301,7 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
         }
         Ok((synced.updates, active, start, synced.wake))
     });
-    let writes = state
-        .lock()
-        .map(|mut host| host.take_task_writes())
-        .unwrap_or_default();
-    tasks::flush(writes);
+    tasks::flush_tasks(state.inner());
     let Ok((updates, active, start, wake)) = synced else {
         return false;
     };
@@ -565,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_waiting_decision_is_counted_until_it_expires() {
-        use delegation::tests::{coordinator, propose_named, role_less_team, stop_for};
+        use delegation::tests::{coordinator, role_less_team, stop_for};
         let mut model = Workspace::new();
         let (a, b) = (space(&mut model, "A"), space(&mut model, "B"));
         toggle(&mut model, &a, true);
@@ -576,8 +572,15 @@ mod tests {
         assert_eq!(host.plan_wake(), None);
 
         let now = clock();
+        let proposed = host.tasklists.create(&a, "Proposed", "", now).unwrap();
         let c = host.coordinators.get_mut(&a).unwrap();
-        propose_named(c, &role_less_team(), "one");
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        c.propose(
+            &json!({"name":"one","provider":"claude","brief":"test","requestId":"one","task":proposed.id}),
+            &role_less_team(),
+            &settings,
+        )
+        .unwrap();
         let value = sync(&mut host, &model, &a).unwrap();
         assert_eq!(value, json!({"activationEpoch":1,"revision":2,"waiting":1}));
         assert_eq!(sync(&mut host, &model, &b), None);
@@ -586,6 +589,10 @@ mod tests {
         assert_eq!(host.plan_wake(), None, "one sleeper per expiry");
 
         // A stop request expires sooner, so it plans its own wake.
+        let stopping = host.tasklists.create(&a, "Stopping", "", now).unwrap();
+        host.tasklists
+            .start_run(&a, Some(stopping.id), "run", "Stopping", false, now)
+            .unwrap();
         let run = Live { coordinator: Some(2), ..live(&a) };
         let stop = stop_for("run", &run, now + 60_000);
         host.live.insert("run".into(), run);

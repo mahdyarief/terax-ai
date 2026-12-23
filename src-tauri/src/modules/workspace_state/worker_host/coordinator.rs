@@ -392,7 +392,7 @@ pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
     }
     ctx.host.coordinators.insert(ctx.space_id.to_owned(), coordinator);
     if was_live {
-        ctx.host.tasklists.coordinator_ended(ctx.space_id, clock());
+        ctx.host.coordinator_ended(ctx.space_id, clock());
     }
     Ok(text)
 }

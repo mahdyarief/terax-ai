@@ -424,7 +424,7 @@ fn apply_change(
     let title = change.title.clone().unwrap_or_else(|| old.title.clone());
     let note = change.note.clone().unwrap_or_else(|| old.note.clone());
     let status = change.status.unwrap_or(old.status);
-    if status == Status::NeedsYou && note.trim().is_empty() {
+    if status == Status::NeedsYou && note.trim().is_empty() && !person {
         return Err(TaskError::new("note_required", "needs you requires a note"));
     }
     if title == old.title && note == old.note && status == old.status {
@@ -528,13 +528,20 @@ pub fn worker_event(
         WorkerEvent::Started { run } => {
             dropped = start_run(&mut task, &run);
             task.status = Status::InProgress;
+            if old.set_by == SetBy::Terax {
+                explicit_note = Some(String::new());
+            }
         }
         WorkerEvent::Progress { run } => {
             if !is_newest_run(&task, &run) {
                 return unchanged(old);
             }
             dropped = record_run(&mut task, &run);
+            task.reported_run = None;
             task.status = Status::InProgress;
+            if old.set_by == SetBy::Terax {
+                explicit_note = Some(String::new());
+            }
         }
         WorkerEvent::ReportedDone { run } => {
             if !is_newest_run(&task, &run) {
@@ -559,7 +566,10 @@ pub fn worker_event(
             explicit_note = Some(note);
         }
         WorkerEvent::Ended { run, reason } => {
-            if !is_newest_run(&task, &run) || task.reported_run.as_deref() == Some(run.as_str()) {
+            if !is_newest_run(&task, &run)
+                || (task.reported_run.as_deref() == Some(run.as_str())
+                    && task.status != Status::InProgress)
+            {
                 return unchanged(old);
             }
             dropped = record_run(&mut task, &run);
@@ -568,7 +578,10 @@ pub fn worker_event(
             explicit_note = Some(note);
         }
         WorkerEvent::Stopped { run } => {
-            if !is_newest_run(&task, &run) || task.reported_run.as_deref() == Some(run.as_str()) {
+            if !is_newest_run(&task, &run)
+                || (task.reported_run.as_deref() == Some(run.as_str())
+                    && task.status != Status::InProgress)
+            {
                 return unchanged(old);
             }
             dropped = record_run(&mut task, &run);
@@ -579,6 +592,38 @@ pub fn worker_event(
     if let Some(note) = explicit_note {
         task.note = note;
     }
+    if task == old {
+        return Ok(Update { task: old, changed: false });
+    }
+    task.set_by = SetBy::Terax;
+    task.revision = old.revision.saturating_add(1);
+    task.updated_at = now;
+    if !dropped.is_empty() {
+        remember_forgotten(list, &dropped);
+    }
+    list.tasks[index] = task.clone();
+    trim_closed(list);
+    Ok(Update { task, changed: true })
+}
+
+/// A run that failed before it started is linked to its task and fails it.
+pub fn link_failed(
+    list: &mut TaskList,
+    id: u32,
+    run: &str,
+    reason: Option<&str>,
+    coordinator_live: bool,
+    now: u64,
+) -> Result<Update, TaskError> {
+    let index = lookup(list, id)?;
+    let old = list.tasks[index].clone();
+    if old.status.is_closed() {
+        return Ok(Update { task: old, changed: false });
+    }
+    let mut task = old.clone();
+    let dropped = record_run(&mut task, run);
+    task.note = clean_note_or(reason, "Failed");
+    task.status = if coordinator_live { Status::Waiting } else { Status::NeedsYou };
     if task == old {
         return Ok(Update { task: old, changed: false });
     }
@@ -612,15 +657,20 @@ pub fn clear_closed(list: &mut TaskList) -> usize {
     cleared
 }
 
-/// The coordinator ended: its own tasks without a worker wait for the person.
-pub fn coordinator_ended(list: &mut TaskList, now: u64) -> usize {
+/// The coordinator ended: its own tasks without a worker, and every
+/// In progress task without a live run, wait for the person.
+pub fn coordinator_ended(list: &mut TaskList, live_runs: &[String], now: u64) -> usize {
     let mut changed = 0;
     for task in &mut list.tasks {
-        if task.set_by == SetBy::Agent
-            && task.runs.is_empty()
-            && !task.status.is_closed()
-            && !(task.status == Status::Waiting && task.note == "Coordinator ended")
+        if task.status.is_closed()
+            || (task.status == Status::Waiting && task.note == "Coordinator ended")
         {
+            continue;
+        }
+        let own = task.set_by == SetBy::Agent && task.runs.is_empty();
+        let inactive = task.status == Status::InProgress
+            && !task.runs.iter().any(|run| live_runs.contains(run));
+        if own || inactive {
             task.status = Status::Waiting;
             task.note = "Coordinator ended".to_owned();
             task.set_by = SetBy::Terax;
@@ -632,11 +682,14 @@ pub fn coordinator_ended(list: &mut TaskList, now: u64) -> usize {
     changed
 }
 
-/// After a restart no worker is attached, so In progress becomes Waiting.
-pub fn after_restart(list: &mut TaskList, now: u64) -> usize {
+/// After a restart no worker without a live run is attached, so
+/// In progress becomes Waiting.
+pub fn after_restart(list: &mut TaskList, live_runs: &[String], now: u64) -> usize {
     let mut changed = 0;
     for task in &mut list.tasks {
-        if task.status == Status::InProgress {
+        if task.status == Status::InProgress
+            && !task.runs.iter().any(|run| live_runs.contains(run))
+        {
             task.status = Status::Waiting;
             task.note = "Terax restarted, result unknown".to_owned();
             task.set_by = SetBy::Terax;
@@ -697,56 +750,62 @@ pub fn tasklist_path(workspace: &Path, space: &str, root: &str) -> Result<PathBu
     Ok(workspace.with_file_name(format!("tasklist-{key}.json")))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// Unknown fields are accepted. A damaged file is kept as `.bad` before a
-/// new one is written.
-pub fn load(path: &Path) -> TaskList {
+/// new one is written. An open or read error other than a missing file
+/// renames nothing and answers `Err`.
+pub fn load(path: &Path) -> Result<TaskList, Unreadable> {
     use std::io::Read;
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return TaskList::new(),
-        Err(_) => {
-            quarantine(path);
-            return TaskList::new();
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(TaskList::new())
         }
+        Err(_) => return Err(Unreadable),
     };
     let mut bytes = Vec::new();
-    let read_ok = file
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .is_ok();
-    let parsed = if read_ok && bytes.len() <= MAX_BYTES {
+    if file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes).is_err() {
+        return Err(Unreadable);
+    }
+    let parsed = if bytes.len() <= MAX_BYTES {
         serde_json::from_slice::<TaskList>(&bytes).ok()
     } else {
         None
     };
     let Some(mut list) = parsed else {
         quarantine(path);
-        return TaskList::new();
+        return Ok(TaskList::new());
     };
     let highest = list.tasks.iter().map(|task| task.id).max().unwrap_or(0);
     list.next_id = list.next_id.max(highest.saturating_add(1)).max(1);
-    list
+    Ok(list)
 }
 
-fn quarantine(path: &Path) {
+fn bad_path(path: &Path, number: usize) -> PathBuf {
     let mut bad = path.as_os_str().to_os_string();
     bad.push(".bad");
-    let _ = std::fs::rename(path, PathBuf::from(bad));
+    if number > 0 {
+        bad.push(format!(".{number}"));
+    }
+    PathBuf::from(bad)
 }
 
-pub fn save(path: &Path, list: &TaskList) -> Result<(), String> {
-    let bytes = serde_json::to_vec(list).map_err(|_| "Invalid task list".to_owned())?;
-    if bytes.len() > MAX_BYTES {
-        return Err("Task list is too large".into());
+/// Keeps at most three damaged files: `.bad`, `.bad.1`, `.bad.2`.
+fn quarantine(path: &Path) {
+    let mut chosen = bad_path(path, 0);
+    for number in 0..=2 {
+        let candidate = bad_path(path, number);
+        if number == 2 || !candidate.exists() {
+            chosen = candidate;
+            break;
+        }
     }
-    crate::modules::fs::file::write_atomic(path, &bytes)
-        .map_err(|_| "Cannot save task list".to_owned())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    if chosen.exists() {
+        let _ = std::fs::remove_file(&chosen);
     }
-    Ok(())
+    let _ = std::fs::rename(path, chosen);
 }
 
 #[cfg(test)]
@@ -1158,7 +1217,7 @@ mod tests {
             13,
         )
         .unwrap();
-        let ended = coordinator_ended(&mut list, 20);
+        let ended = coordinator_ended(&mut list, &["run-1".to_owned()], 20);
         assert_eq!(ended, 1);
         let own = list.task(own.id).unwrap();
         assert_eq!(own.status, Status::Waiting);
@@ -1167,7 +1226,7 @@ mod tests {
         assert_eq!(list.task(with_worker.id).unwrap().status, Status::InProgress);
         assert_eq!(list.task(person_task.id).unwrap().status, Status::Planned);
         assert_eq!(list.task(done.id).unwrap().status, Status::Done);
-        assert_eq!(coordinator_ended(&mut list, 21), 0);
+        assert_eq!(coordinator_ended(&mut list, &["run-1".to_owned()], 21), 0);
     }
 
     #[test]
@@ -1182,11 +1241,11 @@ mod tests {
             20,
         )
         .unwrap();
-        assert_eq!(after_restart(&mut list, 30), 1);
+        assert_eq!(after_restart(&mut list, &[], 30), 1);
         let task = list.task(task.id).cloned().unwrap();
         assert_eq!(task.status, Status::Waiting);
         assert_eq!(task.note, "Terax restarted, result unknown");
-        assert_eq!(after_restart(&mut list, 31), 0);
+        assert_eq!(after_restart(&mut list, &[], 31), 0);
         for (reason, expected) in [
             (Reason::Approval, "approval"),
             (Reason::Question, "question"),
@@ -1310,11 +1369,11 @@ mod tests {
             }]
         }"#;
         // setBy "turbo" is unknown: the file is damaged, not silently guessed.
-        let mut list = load(&path);
+        let mut list = load(&path).unwrap();
         assert!(list.tasks.is_empty());
 
         std::fs::write(&path, json).unwrap();
-        list = load(&path);
+        list = load(&path).unwrap();
         assert!(list.tasks.is_empty(), "unknown enum value is not guessed");
         let bad = PathBuf::from(format!("{}.bad", path.display()));
         assert!(bad.exists());
@@ -1339,7 +1398,7 @@ mod tests {
             }]
         }"#;
         std::fs::write(&path, valid).unwrap();
-        list = load(&path);
+        list = load(&path).unwrap();
         assert_eq!(list.next_id, 3);
         assert_eq!(list.tasks.len(), 1);
         assert_eq!(list.tasks[0].title, "Kept");
@@ -1351,7 +1410,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tasklist-test.json");
         std::fs::write(&path, b"{not json").unwrap();
-        let list = load(&path);
+        let list = load(&path).unwrap();
         assert!(list.tasks.is_empty());
         let bad = dir.path().join("tasklist-test.json.bad");
         assert_eq!(std::fs::read(&bad).unwrap(), b"{not json");
@@ -1359,7 +1418,27 @@ mod tests {
     }
 
     #[test]
-    fn save_and_load_round_trip_with_0600_permissions() {
+    fn later_damaged_files_keep_the_earlier_bad_files_and_three_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasklist-test.json");
+        for i in 1..=4 {
+            std::fs::write(&path, format!("bad{i}")).unwrap();
+            let list = load(&path).unwrap();
+            assert!(list.tasks.is_empty());
+            assert!(!path.exists());
+        }
+        let kept: Vec<String> = ["bad", "bad.1", "bad.2"]
+            .iter()
+            .map(|suffix| {
+                std::fs::read_to_string(dir.path().join(format!("tasklist-test.json.{suffix}")))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(kept, vec!["bad1".to_owned(), "bad2".to_owned(), "bad4".to_owned()]);
+    }
+
+    #[test]
+    fn load_round_trip_keeps_the_shape() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace.json");
         let path = tasklist_path(&workspace, "space", "/root").unwrap();
@@ -1377,14 +1456,8 @@ mod tests {
             20,
         )
         .unwrap();
-        save(&path, &list).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-        let loaded = load(&path);
+        std::fs::write(&path, serde_json::to_vec(&list).unwrap()).unwrap();
+        let loaded = load(&path).unwrap();
         assert_eq!(loaded, list);
         let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["tasks"][0]["setBy"], "terax");
@@ -1634,10 +1707,10 @@ mod tests {
             .collect();
         assert_eq!(import_runs(&mut list, &records, 500), 0);
 
-        save(&path, &list).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&list).unwrap()).unwrap();
         let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["forgotten"], serde_json::json!(["run-0", "run-1"]));
-        let mut loaded = load(&path);
+        let mut loaded = load(&path).unwrap();
         assert_eq!(loaded.forgotten, vec!["run-0", "run-1"]);
         assert_eq!(import_runs(&mut loaded, &records, 501), 0);
         let fresh = vec![RunRecord {
@@ -1725,19 +1798,202 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_file_is_empty_and_an_unreadable_file_is_set_aside() {
+    fn progress_after_reported_done_lets_a_later_exit_wait_again() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "A".into() }, true, 20).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::ReportedDone { run: "A".into() }, true, 30).unwrap();
+        let progress = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Progress { run: "A".into() },
+            true,
+            40,
+        )
+        .unwrap();
+        assert_eq!(progress.task.status, Status::InProgress);
+        assert_eq!(progress.task.reported_run, None);
+        assert_eq!(progress.task.note, "");
+        let ended = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Ended { run: "A".into(), reason: None },
+            true,
+            50,
+        )
+        .unwrap();
+        assert!(ended.changed);
+        assert_eq!(ended.task.status, Status::Waiting);
+        assert_eq!(ended.task.note, "Result unknown");
+
+        let moved = create(&mut list, "Moved on", "", 60).unwrap();
+        worker_event(&mut list, moved.id, WorkerEvent::Started { run: "B".into() }, true, 61).unwrap();
+        let reported = worker_event(
+            &mut list,
+            moved.id,
+            WorkerEvent::ReportedDone { run: "B".into() },
+            true,
+            62,
+        )
+        .unwrap();
+        person_update(
+            &mut list,
+            moved.id,
+            reported.task.revision,
+            Change { status: Some(Status::InProgress), ..Default::default() },
+            63,
+        )
+        .unwrap();
+        let stopped = worker_event(
+            &mut list,
+            moved.id,
+            WorkerEvent::Stopped { run: "B".into() },
+            true,
+            64,
+        )
+        .unwrap();
+        assert!(stopped.changed);
+        assert_eq!(stopped.task.status, Status::Waiting);
+        assert_eq!(stopped.task.note, "Stopped");
+    }
+
+    #[test]
+    fn terax_notes_clear_on_started_and_progress_but_agent_notes_stay() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "A".into() }, true, 20).unwrap();
+        let failed = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Failed { run: "A".into(), reason: Some("Tests failed".into()) },
+            true,
+            30,
+        )
+        .unwrap();
+        assert_eq!(failed.task.note, "Tests failed");
+        let started = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "B".into() },
+            true,
+            40,
+        )
+        .unwrap();
+        assert_eq!(started.task.status, Status::InProgress);
+        assert_eq!(started.task.note, "");
+
+        let noted = create(&mut list, "Ask", "", 50).unwrap();
+        let asked = agent_update(
+            &mut list,
+            noted.id,
+            1,
+            Change { status: Some(Status::NeedsYou), note: Some("Which CSV?".into()), ..Default::default() },
+            WorkerView::default(),
+            60,
+        )
+        .unwrap();
+        assert_eq!(asked.task.note, "Which CSV?");
+        let started = worker_event(
+            &mut list,
+            noted.id,
+            WorkerEvent::Started { run: "C".into() },
+            true,
+            70,
+        )
+        .unwrap();
+        assert_eq!(started.task.note, "Which CSV?", "an agent note is kept");
+    }
+
+    #[test]
+    fn a_person_sets_needs_you_without_a_note() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Fix CSV import", "", 10).unwrap();
+        let updated = person_update(
+            &mut list,
+            task.id,
+            task.revision,
+            Change { status: Some(Status::NeedsYou), ..Default::default() },
+            20,
+        )
+        .unwrap();
+        assert!(updated.changed);
+        assert_eq!(updated.task.status, Status::NeedsYou);
+        assert_eq!(updated.task.note, "");
+        let err = agent_update(
+            &mut list,
+            updated.task.id,
+            updated.task.revision,
+            Change { status: Some(Status::NeedsYou), ..Default::default() },
+            WorkerView::default(),
+            30,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "note_required");
+    }
+
+    #[test]
+    fn coordinator_ended_takes_in_progress_tasks_without_a_live_run() {
+        let mut list = TaskList::new();
+        let live = create(&mut list, "Live work", "", 10).unwrap();
+        worker_event(&mut list, live.id, WorkerEvent::Started { run: "run-live".into() }, true, 11).unwrap();
+        let gone = create(&mut list, "Gone work", "", 10).unwrap();
+        worker_event(&mut list, gone.id, WorkerEvent::Started { run: "run-gone".into() }, true, 12).unwrap();
+        let person = create(&mut list, "Person work", "", 10).unwrap();
+        person_update(
+            &mut list,
+            person.id,
+            person.revision,
+            Change { status: Some(Status::InProgress), ..Default::default() },
+            13,
+        )
+        .unwrap();
+        let planned = create(&mut list, "Planned", "", 10).unwrap();
+        person_update(
+            &mut list,
+            planned.id,
+            planned.revision,
+            Change { title: Some("Person planned".into()), ..Default::default() },
+            14,
+        )
+        .unwrap();
+        assert_eq!(coordinator_ended(&mut list, &["run-live".to_owned()], 20), 2);
+        let live = list.task(live.id).unwrap();
+        assert_eq!(live.status, Status::InProgress, "a live run keeps its task");
+        for id in [gone.id, person.id] {
+            let task = list.task(id).unwrap();
+            assert_eq!(task.status, Status::Waiting);
+            assert_eq!(task.note, "Coordinator ended");
+        }
+        assert_eq!(list.task(planned.id).unwrap().status, Status::Planned);
+    }
+
+    #[test]
+    fn after_restart_keeps_only_tasks_with_a_live_run_in_progress() {
+        let mut list = TaskList::new();
+        let live = create(&mut list, "Live work", "", 10).unwrap();
+        worker_event(&mut list, live.id, WorkerEvent::Started { run: "run-live".into() }, true, 11).unwrap();
+        let old = create(&mut list, "Old work", "", 10).unwrap();
+        worker_event(&mut list, old.id, WorkerEvent::Started { run: "run-old".into() }, true, 12).unwrap();
+        assert_eq!(after_restart(&mut list, &["run-live".to_owned()], 20), 1);
+        assert_eq!(list.task(live.id).unwrap().status, Status::InProgress);
+        let old = list.task(old.id).unwrap();
+        assert_eq!(old.status, Status::Waiting);
+        assert_eq!(old.note, "Terax restarted, result unknown");
+    }
+
+    #[test]
+    fn only_a_missing_file_is_empty_and_an_unreadable_file_is_not_set_aside() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.json");
-        let list = load(&missing);
+        let list = load(&missing).unwrap();
         assert!(list.tasks.is_empty());
         assert!(list.forgotten.is_empty());
         assert!(!dir.path().join("missing.json.bad").exists());
 
         let path = dir.path().join("tasklist-dir.json");
         std::fs::create_dir(&path).unwrap();
-        let list = load(&path);
-        assert!(list.tasks.is_empty());
-        assert!(!path.exists());
-        assert!(dir.path().join("tasklist-dir.json.bad").is_dir());
+        assert_eq!(load(&path), Err(Unreadable));
+        assert!(path.is_dir(), "nothing is renamed on a read error");
+        assert!(!dir.path().join("tasklist-dir.json.bad").exists());
     }
 }

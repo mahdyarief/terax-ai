@@ -4,6 +4,9 @@ use terax_control_protocol::public::{validate, OPS};
 
 /// Only these codes reach an agent; anything else may describe the host.
 fn public_code(error: &str) -> &str {
+    if error.starts_with("stale_context:") {
+        return "stale_context";
+    }
     match error {
         "stale_context" | "unsupported" | "not_found" | "ambiguous_name" | "unknown_role"
         | "queue_full" | "rate_limited" | "request_conflict" | "unknown_agent" | "unsupported_command"
@@ -11,6 +14,15 @@ fn public_code(error: &str) -> &str {
         | "task_closed" | "worker_running" | "too_large" => error,
         _ => "permission_denied",
     }
+}
+
+/// The only detail a public error carries is the current task after
+/// `stale_context`; everything else is the same generic sentence.
+fn public_message(error: &str) -> &str {
+    error
+        .strip_prefix("stale_context:")
+        .filter(|detail| !detail.is_empty())
+        .unwrap_or("Public operation rejected")
 }
 
 fn scope(
@@ -81,7 +93,11 @@ pub(super) fn dispatch(
         };
         return match public_agent(app, pane, pty, &op, &args) {
             Ok(result) => ControlResponse::success(id, result),
-            Err(e) => fail(public_code(&e)),
+            Err(e) => {
+                let code = public_code(&e);
+                let message = public_message(&e);
+                ControlResponse::failure(id, code, message)
+            }
         };
     }
     if op == "get_context" {
@@ -177,6 +193,9 @@ mod tests {
 
     #[test]
     fn contract_codes_reach_the_agent_and_other_errors_stay_private() {
+        assert_eq!(public_code("stale_context:{\"task\":3}"), "stale_context");
+        assert_eq!(public_message("stale_context:{\"task\":3}"), "{\"task\":3}");
+        assert_eq!(public_message("stale_context"), "Public operation rejected");
         for code in [
             "unknown_agent",
             "unsupported_command",

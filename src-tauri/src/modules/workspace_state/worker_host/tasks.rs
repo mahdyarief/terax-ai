@@ -133,6 +133,14 @@ impl Tasks {
         self.dirty.insert(space.to_owned());
     }
 
+    fn retry_paths(&mut self, failed: &[PathBuf]) {
+        for (space, path) in &self.paths {
+            if failed.contains(path) {
+                self.dirty.insert(space.clone());
+            }
+        }
+    }
+
     /// Newest first; a task is in the list once.
     pub(super) fn finish(&mut self, space: &str, task: Task) {
         let list = self.finished.entry(space.to_owned()).or_default();
@@ -176,10 +184,15 @@ impl Workers {
     /// Write the changed Spaces. The workers lock is not held here, and a
     /// failed write never blocks a worker.
     pub(super) fn take_task_writes(&mut self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut writes = self.tasklists.take_writes();
         let dirty = self.tasks.take_dirty();
-        let mut writes: Vec<(PathBuf, Vec<u8>)> = dirty
+        let finished_writes: Vec<(PathBuf, Vec<u8>)> = dirty
             .into_iter()
-            .map(|(space, path)| {
+            .filter_map(|(space, path)| {
+                if self.tasklists.is_blocked(&space) {
+                    self.tasks.touch(&space);
+                    return None;
+                }
                 let running: Vec<Task> = self
                     .live
                     .iter()
@@ -187,10 +200,10 @@ impl Workers {
                     .map(|(id, run)| Task::running(id, run))
                     .collect();
                 let finished = self.tasks.finished(&space).to_vec();
-                (path, self.tasks.encode(finished, running))
+                Some((path, self.tasks.encode(finished, running)))
             })
             .collect();
-        writes.extend(self.tasklists.take_writes());
+        writes.extend(finished_writes);
         writes
     }
 
@@ -211,6 +224,40 @@ impl Workers {
             .ensure(space, path, &finished, &live, clock());
         self.prune_finished_reach();
     }
+
+    pub(super) fn retry_failed_writes(&mut self, failed: &[PathBuf]) {
+        self.tasks.retry_paths(failed);
+        self.tasklists.retry_paths(failed);
+    }
+}
+
+static FLUSH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Orders every take-and-write of task files. Never take it while the workers
+/// or workspace lock is held.
+pub(super) fn lock_flush() -> std::sync::MutexGuard<'static, ()> {
+    FLUSH.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Writes and marks a failed Space dirty again for the next change or wake.
+pub(super) fn flush_after_lock(workers: &std::sync::Mutex<Workers>, writes: Vec<(PathBuf, Vec<u8>)>) {
+    let failed = flush(writes);
+    if failed.is_empty() {
+        return;
+    }
+    if let Ok(mut host) = workers.lock() {
+        host.retry_failed_writes(&failed);
+    }
+}
+
+/// Takes and writes under the one flush mutex.
+pub(super) fn flush_tasks(workers: &std::sync::Mutex<Workers>) {
+    let _order = lock_flush();
+    let writes = workers
+        .lock()
+        .map(|mut host| host.take_task_writes())
+        .unwrap_or_default();
+    flush_after_lock(workers, writes);
 }
 
 const LIST_MAX_BYTES: usize = 256 * 1024;
@@ -231,6 +278,7 @@ struct SpaceTasks {
 #[derive(Default)]
 pub(super) struct TaskLists {
     spaces: HashMap<String, SpaceTasks>,
+    blocked: HashSet<String>,
 }
 
 fn remember<V>(
@@ -268,9 +316,15 @@ impl TaskLists {
         if self.spaces.get(space).is_some_and(|s| s.path == path) {
             return;
         }
-        let mut list = task_list::load(&path);
+        let Ok(mut list) = task_list::load(&path) else {
+            self.spaces.remove(space);
+            self.blocked.insert(space.to_owned());
+            return;
+        };
+        self.blocked.remove(space);
         let mut dirty = false;
-        if live.is_empty() && task_list::after_restart(&mut list, now) > 0 {
+        let live_ids: Vec<String> = live.iter().map(|record| record.run_id.clone()).collect();
+        if task_list::after_restart(&mut list, &live_ids, now) > 0 {
             dirty = true;
         }
         let mut records: Vec<RunRecord> = finished
@@ -310,6 +364,62 @@ impl TaskLists {
 
     pub(super) fn task(&self, space: &str, id: u32) -> Option<&ListTask> {
         self.spaces.get(space)?.list.task(id)
+    }
+
+    pub(super) fn open_count(&self, space: &str) -> usize {
+        self.spaces
+            .get(space)
+            .map_or(0, |s| s.list.open_count())
+    }
+
+    pub(super) fn check_queue_room(&self, space: &str, new_tasks: usize) -> Result<(), String> {
+        if new_tasks > 0 && self.open_count(space) + new_tasks > task_list::MAX_OPEN {
+            return Err("queue_full".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_blocked(&self, space: &str) -> bool {
+        self.blocked.contains(space)
+    }
+
+    pub(super) fn discard(&mut self, space: &str, id: u32) {
+        let Some(s) = self.spaces.get_mut(space) else {
+            return;
+        };
+        let before = s.list.tasks.len();
+        s.list.tasks.retain(|task| task.id != id);
+        if s.list.tasks.len() != before {
+            s.dirty = true;
+        }
+    }
+
+    pub(super) fn mark_declined(&mut self, space: &str, tasks: &[u32], now: u64) {
+        let Some(s) = self.spaces.get_mut(space) else {
+            return;
+        };
+        for id in tasks {
+            let Some(task) = s.list.task(*id).cloned() else {
+                continue;
+            };
+            let change = Change {
+                note: Some("Declined".to_owned()),
+                ..Default::default()
+            };
+            if let Ok(update) = task_list::person_update(&mut s.list, *id, task.revision, change, now) {
+                if update.changed {
+                    s.dirty = true;
+                }
+            }
+        }
+    }
+
+    pub(super) fn retry_paths(&mut self, failed: &[PathBuf]) {
+        for space in self.spaces.values_mut() {
+            if failed.contains(&space.path) {
+                space.dirty = true;
+            }
+        }
     }
 
     pub(super) fn run_task(&self, space: &str, run_id: &str) -> Option<u32> {
@@ -398,6 +508,7 @@ impl TaskLists {
         Ok(task)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn agent_update(
         &mut self,
@@ -409,13 +520,30 @@ impl TaskLists {
         worker: WorkerView,
         now: u64,
     ) -> Result<ListTask, String> {
+        self.agent_update_detail(space, pane, id, revision, change, worker, now)
+            .map_err(error_code)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn agent_update_detail(
+        &mut self,
+        space: &str,
+        pane: u32,
+        id: u32,
+        revision: u64,
+        change: Change,
+        worker: WorkerView,
+        now: u64,
+    ) -> Result<ListTask, TaskError> {
         let s = self.space_mut(space);
         if !s.rates.entry(pane).or_default().allow(now) {
-            return Err("rate_limited".into());
+            return Err(TaskError {
+                code: "rate_limited",
+                message: "too many task changes".into(),
+                task: None,
+            });
         }
-        let update =
-            task_list::agent_update(&mut s.list, id, revision, change, worker, now)
-                .map_err(error_code)?;
+        let update = task_list::agent_update(&mut s.list, id, revision, change, worker, now)?;
         if update.changed {
             s.dirty = true;
         }
@@ -533,7 +661,9 @@ impl TaskLists {
             WorkerEvent::Stopped {
                 run: run_id.to_owned(),
             }
-        } else if state_arg == Some("failed") || report_state == Some("failed") {
+        } else if report_state == Some("failed") {
+            return;
+        } else if state_arg == Some("failed") {
             WorkerEvent::Failed {
                 run: run_id.to_owned(),
                 reason: report.map(str::to_owned),
@@ -552,13 +682,21 @@ impl TaskLists {
         space: &str,
         hint: Option<u32>,
         person: bool,
+        reviewed_closed: Option<&[u32]>,
     ) -> Result<(), String> {
         let Some(id) = hint else {
             return Ok(());
         };
         let task = self.task(space, id).ok_or("not_found")?;
-        if task.status.is_closed() && task.set_by == SetBy::Person && !person {
-            return Err("task_closed".into());
+        if task.status.is_closed() && task.set_by == SetBy::Person {
+            if let Some(reviewed) = reviewed_closed {
+                if !reviewed.contains(&id) {
+                    return Err("stale_context".into());
+                }
+            }
+            if !person {
+                return Err("task_closed".into());
+            }
         }
         Ok(())
     }
@@ -572,7 +710,7 @@ impl TaskLists {
         person: bool,
         now: u64,
     ) -> Result<u32, String> {
-        self.check_start_task(space, hint, person)?;
+        self.check_start_task(space, hint, person, None)?;
         let id = match hint {
             Some(id) => {
                 let s = self.space_mut(space);
@@ -649,6 +787,7 @@ impl TaskLists {
         let worker = worker_view(&s.list, id, live, space);
         let change = Change {
             status: Some(Status::Done),
+            note: (task.set_by == SetBy::Terax).then(String::new),
             ..Default::default()
         };
         let update = task_list::agent_update(&mut s.list, id, task.revision, change, worker, now);
@@ -661,11 +800,11 @@ impl TaskLists {
         }
     }
 
-    pub(super) fn coordinator_ended(&mut self, space: &str, now: u64) -> usize {
+    pub(super) fn coordinator_ended(&mut self, space: &str, live_runs: &[String], now: u64) -> usize {
         let Some(s) = self.spaces.get_mut(space) else {
             return 0;
         };
-        let changed = task_list::coordinator_ended(&mut s.list, now);
+        let changed = task_list::coordinator_ended(&mut s.list, live_runs, now);
         if changed > 0 {
             s.dirty = true;
         }
@@ -681,6 +820,23 @@ impl TaskLists {
             s.dirty = true;
         }
         cleared
+    }
+
+    pub(super) fn link_failed(
+        &mut self,
+        space: &str,
+        id: u32,
+        run: &str,
+        reason: Option<&str>,
+        coordinator_live: bool,
+        now: u64,
+    ) -> Result<Update, TaskError> {
+        let s = self.space_mut(space);
+        let update = task_list::link_failed(&mut s.list, id, run, reason, coordinator_live, now)?;
+        if update.changed {
+            s.dirty = true;
+        }
+        Ok(update)
     }
 
     pub(super) fn remember_spawn(&mut self, space: &str, key: String, task: u32) {
@@ -729,17 +885,29 @@ pub(super) fn worker_view(
     let Some(task) = list.task(id) else {
         return WorkerView::default();
     };
-    let Some(newest) = task.runs.last().and_then(|run_id| live.get(run_id)) else {
-        return WorkerView::default();
-    };
-    if newest.space != space || newest.hidden {
-        return WorkerView::default();
+    let mut running = false;
+    let mut reported_all = true;
+    let mut any_live = false;
+    for run_id in &task.runs {
+        let Some(run) = live.get(run_id) else {
+            continue;
+        };
+        if run.space != space || run.hidden {
+            continue;
+        }
+        any_live = true;
+        if !run.complete {
+            running = true;
+        }
+        let reported = task.reported_run.as_deref() == Some(run_id.as_str())
+            || matches!(run.report_state.as_deref(), Some("done") | Some("failed"));
+        if !reported {
+            reported_all = false;
+        }
     }
-    let reported_done = task.reported_run.as_deref() == task.runs.last().map(String::as_str)
-        || newest.report_state.as_deref() == Some("done");
     WorkerView {
-        running: !newest.complete,
-        reported_done,
+        running,
+        reported_done: any_live && reported_all,
     }
 }
 
@@ -747,6 +915,7 @@ pub(super) fn reasons(
     task: &ListTask,
     space: &str,
     live: &HashMap<String, Live>,
+    viewer_session: Option<&str>,
     coordinator: Option<&Coordinator>,
     now: u64,
 ) -> Vec<Reason> {
@@ -783,9 +952,10 @@ pub(super) fn reasons(
     if let Some(c) = c {
         if c.stops.values().any(|stop| {
             stop.until > now
-                && runs
-                    .iter()
-                    .any(|(id, run)| **id == stop.run && stop.matches(run, &run.owner_session, c.pty))
+                && runs.iter().any(|(id, run)| {
+                    let session = viewer_session.unwrap_or(&run.owner_session);
+                    **id == stop.run && stop.matches(run, session, c.pty)
+                })
         }) {
             found.push(Reason::Stop);
         }
@@ -847,7 +1017,7 @@ pub(super) fn agent_list_json(
         .into_iter()
         .chain(closed)
         .map(|task| {
-            let reason = reasons(task, space, live, coordinator, now)
+            let reason = reasons(task, space, live, None, coordinator, now)
                 .into_iter()
                 .next();
             task_json(task, reason, true)
@@ -873,9 +1043,11 @@ fn read(path: &Path) -> Vec<Task> {
         .unwrap_or_default()
 }
 
-pub(super) fn flush(writes: Vec<(PathBuf, Vec<u8>)>) {
+pub(super) fn flush(writes: Vec<(PathBuf, Vec<u8>)>) -> Vec<PathBuf> {
+    let mut failed = Vec::new();
     for (path, bytes) in writes {
         if crate::modules::fs::file::write_atomic(&path, &bytes).is_err() {
+            failed.push(path);
             continue;
         }
         #[cfg(unix)]
@@ -884,4 +1056,5 @@ pub(super) fn flush(writes: Vec<(PathBuf, Vec<u8>)>) {
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
     }
+    failed
 }

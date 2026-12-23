@@ -336,7 +336,7 @@ impl Coordinator {
         team: &Team,
         now: u64,
         permissions: Permissions,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u32>, String> {
         if !permissions.allows(Permission::Assign)
             || !permissions.allows(Permission::Approve)
         {
@@ -364,11 +364,20 @@ impl Coordinator {
         if declined + taken.len() > 64 {
             self.declined.retain(|_, value| Self::started_marker(value).is_some());
         }
+        let mut tasks = Vec::new();
         for (id, digest) in taken {
+            if let Some(task) = self
+                .proposals
+                .get(&id)
+                .and_then(|proposal| proposal.member.as_ref())
+                .and_then(|member| member.task)
+            {
+                tasks.push(task);
+            }
             self.proposals.remove(&id);
             self.declined.insert(id, digest);
         }
-        Ok(())
+        Ok(tasks)
     }
     pub(super) fn proposal_id(&self, request: &Value) -> Result<String, String> {
         fingerprint((&request["requestId"], self.pty, self.epoch))
@@ -560,7 +569,7 @@ pub(super) fn resolve_proposal_task(
     args: &Value,
     origin_run: Option<&str>,
     now: u64,
-) -> Result<Option<u32>, String> {
+) -> Result<Option<(u32, bool)>, String> {
     let closed_by_person = |id: u32| -> Result<(), String> {
         let task = lists.task(space, id).ok_or("not_found")?;
         if task.status.is_closed() && task.set_by == super::super::task_list::SetBy::Person {
@@ -575,26 +584,76 @@ pub(super) fn resolve_proposal_task(
             .filter(|n| *n > 0)
             .ok_or("invalid_params")?;
         closed_by_person(id)?;
-        return Ok(Some(id));
+        return Ok(Some((id, false)));
     }
     if op != "agent_spawn" {
         if let Some(id) = origin_run.and_then(|run| lists.run_task(space, run)) {
             closed_by_person(id)?;
-            return Ok(Some(id));
+            return Ok(Some((id, false)));
         }
     }
     let key = coordinator.proposal_id(args)?;
     if let Some(id) = lists.spawned_task(space, &key) {
         if lists.task(space, id).is_some() {
             closed_by_person(id)?;
-            return Ok(Some(id));
+            return Ok(Some((id, false)));
         }
     }
     let brief = args["brief"].as_str().ok_or("invalid_params")?;
     let title = super::super::worker_request::resolve_title(args["title"].as_str(), brief)?;
     let task = lists.create(space, &title, "", now)?;
     lists.remember_spawn(space, key, task.id);
-    Ok(Some(task.id))
+    Ok(Some((task.id, true)))
+}
+
+/// Formats one `task_update` error; a stale revision carries the current task.
+pub(super) fn task_update_error(error: super::super::task_list::TaskError) -> String {
+    if error.code == "stale_context" {
+        if let Some(task) = &error.task {
+            return format!(
+                "stale_context:{}",
+                json!({
+                    "task": task.id,
+                    "revision": task.revision,
+                    "status": task.status.as_str(),
+                })
+            );
+        }
+    }
+    tasks::error_code(error)
+}
+
+/// Submits a request after `resolve_proposal_task`; a task created for a
+/// request that was refused or never proposed is removed again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn submit_agent_task(
+    c: &mut Coordinator,
+    tasklists: &mut tasks::TaskLists,
+    space: &str,
+    request: &Value,
+    created: Option<u32>,
+    team: &Team,
+    settings: &Settings,
+    capacity: impl FnOnce() -> Option<Value>,
+) -> Result<(Value, bool), String> {
+    let remove = |tasklists: &mut tasks::TaskLists, id: Option<u32>| {
+        if let Some(id) = id {
+            tasklists.discard(space, id);
+        }
+    };
+    match c.submit_agent(request, team, settings, capacity) {
+        Ok((result, fresh)) => {
+            let kept = matches!(result["status"].as_str(), Some("pending_review" | "claimed"));
+            if !kept {
+                remove(tasklists, created);
+            }
+            Ok((result, fresh))
+        }
+        Err(error) => {
+            remove(tasklists, created);
+            Err(error)
+        }
+    }
 }
 
 /// One proposal member as the list and the reserve reply show it, field for field.
@@ -991,24 +1050,16 @@ pub(crate) fn public_agent(
             }
             super::AutoResult::LimitReached(value) => return Ok(value),
             super::AutoResult::Failed(reason) => {
-                let writes = app
-                    .state::<Mutex<Workers>>()
-                    .lock()
-                    .map(|mut host| host.take_task_writes())
-                    .unwrap_or_default();
-                tasks::flush(writes);
+                let workers = app.state::<Mutex<Workers>>();
+                tasks::flush_tasks(workers.inner());
                 panel_topic::sync(app, None);
                 return Ok(super::AutoResult::failed_reply(&reason));
             }
             super::AutoResult::Asked => {}
         }
     }
-    let writes = app
-        .state::<Mutex<Workers>>()
-        .lock()
-        .map(|mut host| host.take_task_writes())
-        .unwrap_or_default();
-    tasks::flush(writes);
+    let workers = app.state::<Mutex<Workers>>();
+    tasks::flush_tasks(workers.inner());
     if !op.is_empty() {
         panel_topic::sync(app, None);
     }
@@ -1178,7 +1229,12 @@ fn dispatch_scoped(
         }
         if was_live {
             c.cancel_proposals();
-            tasklists.coordinator_ended(&meta.id, clock());
+            let live_runs: Vec<String> = live
+                .iter()
+                .filter(|(_, run)| run.space == meta.id && !run.hidden)
+                .map(|(id, _)| id.clone())
+                .collect();
+            tasklists.coordinator_ended(&meta.id, &live_runs, clock());
         }
         return Err("permission_denied".into());
     }
@@ -1258,15 +1314,17 @@ fn dispatch_scoped(
                 return Err("invalid_params".into());
             }
             let worker = tasklists.worker(&meta.id, task_id, live);
-            let task = tasklists.agent_update(
-                &meta.id,
-                pane,
-                task_id,
-                revision,
-                change,
-                worker,
-                clock(),
-            )?;
+            let task = tasklists
+                .agent_update_detail(
+                    &meta.id,
+                    pane,
+                    task_id,
+                    revision,
+                    change,
+                    worker,
+                    clock(),
+                )
+                .map_err(task_update_error)?;
             if task.status.is_closed() {
                 c.proposals.retain(|_, proposal| {
                     proposal
@@ -1318,6 +1376,9 @@ fn dispatch_scoped(
                     artifact,
                 )
                 .map_err(|e| e.code())?;
+            if run.answered() {
+                tasks.touch(&meta.id);
+            }
             Ok(json!({"status":"delivered","runId":key}))
         }
         "agent_spawn" => {
@@ -1332,8 +1393,9 @@ fn dispatch_scoped(
             let at_limit = !known
                 && team.approval_mode() == Approval::Always
                 && allow::at_capacity(live, &meta.id, epoch);
+            let mut created = None;
             if !at_limit {
-                if let Some(id) = resolve_proposal_task(
+                if let Some((id, new_task)) = resolve_proposal_task(
                     tasklists,
                     c,
                     &meta.id,
@@ -1343,6 +1405,9 @@ fn dispatch_scoped(
                     clock(),
                 )? {
                     request["task"] = json!(id);
+                    if new_task {
+                        created = Some(id);
+                    }
                 }
             }
             let capacity = || {
@@ -1355,7 +1420,16 @@ fn dispatch_scoped(
                     .is_ok_and(|host| allow::finished_own(live, pty, &meta.id, epoch, &host));
                 Some(allow::limit_reached(finished, cli))
             };
-            let (result, fresh) = c.submit_agent(&request, &team, &settings, capacity)?;
+            let (result, fresh) = submit_agent_task(
+                c,
+                tasklists,
+                &meta.id,
+                &request,
+                created,
+                &team,
+                &settings,
+                capacity,
+            )?;
             if fresh {
                 if let Some(id) = result["proposalId"].as_str() {
                     let verify =
@@ -1408,7 +1482,8 @@ fn dispatch_scoped(
             let root = meta.root.as_deref().unwrap_or_default();
             let epoch = u64::from(pref.activation_epoch);
             let mut args_with_task = args.clone();
-            if let Some(id) = resolve_proposal_task(
+            let mut created = None;
+            if let Some((id, new_task)) = resolve_proposal_task(
                 tasklists,
                 &*c,
                 &meta.id,
@@ -1418,6 +1493,9 @@ fn dispatch_scoped(
                 clock(),
             )? {
                 args_with_task["task"] = json!(id);
+                if new_task {
+                    created = Some(id);
+                }
             }
             let request = follow_up(&past, op, &args_with_task);
             let capacity = || {
@@ -1430,7 +1508,16 @@ fn dispatch_scoped(
                     .is_ok_and(|host| allow::finished_own(live, pty, &meta.id, epoch, &host));
                 Some(allow::limit_reached(finished, cli))
             };
-            let (mut result, fresh) = c.submit_agent(&request, &team, &settings, capacity)?;
+            let (mut result, fresh) = submit_agent_task(
+                c,
+                tasklists,
+                &meta.id,
+                &request,
+                created,
+                &team,
+                &settings,
+                capacity,
+            )?;
             if result["status"] == "limit_reached" {
                 return Ok(result);
             }
