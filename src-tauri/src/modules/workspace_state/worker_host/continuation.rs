@@ -176,8 +176,15 @@ pub(super) fn leave_run_bare(
     tasks.finish(&run.space, super::tasks::Task::finished(run_id, &run, state, now));
     // Only the person can look at what Freebuff left: it has no session a
     // coordinator could continue or read.
-    let told = (requested.is_none() && run.is_freebuff())
-        .then_some("Freebuff ended without a report. Check what it changed, or start it again.");
+    let needs_person = requested.is_none() && run.is_freebuff();
+    let early = run.report.is_none() && now.saturating_sub(run.started_at) <= super::REACH_EARLY_MS;
+    let notes = [
+        needs_person.then(|| {
+            "Freebuff ended without a report. Check what it changed, or start it again.".to_owned()
+        }),
+        early.then(|| format!("Ended right after its start. It ran: {}", run.ran)),
+    ];
+    let ended = notes.into_iter().flatten().reduce(|told, ran| format!("{told} {ran}"));
     tasklists.run_exit(
         &run.space,
         run_id,
@@ -185,7 +192,8 @@ pub(super) fn leave_run_bare(
         run.report_state.as_deref(),
         run.report.as_deref(),
         requested,
-        told,
+        ended,
+        needs_person,
         coordinator_live,
         now,
     );

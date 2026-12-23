@@ -5,6 +5,7 @@ import {
   canonicalKittyPress,
   ignoredForIme,
   clipboardShortcut,
+  isSmartCopy,
   type KeyboardLike,
   type KeyContext,
   keyModifiers,
@@ -193,7 +194,7 @@ describe("clipboard shortcuts", () => {
     ["Ctrl+V on Windows", windows, "KeyV", "C", true],
     ["Ctrl+Shift+V on Windows", windows, "KeyV", "CS", true],
     ["Shift+Insert on Windows", windows, "Insert", "S", true],
-    ["Ctrl+V on Linux reaches the application", linux, "KeyV", "C", false],
+    ["Ctrl+V on Linux", linux, "KeyV", "C", true],
     ["Ctrl+Shift+V on Linux", linux, "KeyV", "CS", true],
     ["Shift+Insert on Linux", linux, "Insert", "S", true],
     ["Ctrl+Shift+Insert is not a paste", linux, "Insert", "CS", false],
@@ -323,7 +324,10 @@ describe("routeKeyDown", () => {
     "ignores unsuccessful %s copy outside the protocol",
     (key, code, shiftKey, mapped) => {
       const event = press({ key, code, ctrlKey: true, shiftKey });
-      expect(routeKeyDown(event, ctx())).toEqual({ kind: "copy" });
+      expect(routeKeyDown(event, ctx())).toEqual({
+        kind: "copy",
+        clear: false,
+      });
       expect(routeKeyDown(event, ctx(), true).kind).toBe("ignore");
       expect(routeKeyDown(event, ctx({ kittyFlags: () => 1 }), true)).toEqual({
         kind: "key",
@@ -640,7 +644,23 @@ describe("smart copy with a selection", () => {
 
   it("copies plain Ctrl+C over a selection when smart copy is on", () => {
     const event = press({ key: "c", code: "KeyC", ctrlKey: true });
-    expect(routeKeyDown(event, ctx())).toEqual({ kind: "copy" });
+    expect(routeKeyDown(event, ctx())).toEqual({ kind: "copy", clear: true });
+  });
+
+  it("follows the letter the layout types", () => {
+    const smart = (key: string, code: string) =>
+      isSmartCopy(press({ key, code, ctrlKey: true }), ctx());
+    expect(smart("c", "KeyJ")).toBe(true);
+    expect(smart("\u0441", "KeyC")).toBe(true);
+    expect(smart("j", "KeyC")).toBe(false);
+  });
+
+  it("pastes plain Ctrl+V on Windows and Linux, or passes the key on", () => {
+    const event = press({ key: "v", code: "KeyV", ctrlKey: true });
+    const route = { kind: "paste", forwardKeyWhenEmpty: true };
+    expect(routeKeyDown(event, ctx())).toEqual(route);
+    expect(routeKeyDown(event, ctx({ isWindows: true }))).toEqual(route);
+    expect(routeKeyDown(event, ctx({ isMac: true })).kind).toBe("key");
   });
 
   it("sends Ctrl+C to the shell when smart copy is off or nothing is selected", () => {
@@ -667,6 +687,6 @@ describe("smart copy with a selection", () => {
     });
     expect(
       routeKeyDown(event, ctx({ hasSelection: () => false })),
-    ).toEqual({ kind: "copy" });
+    ).toEqual({ kind: "copy", clear: false });
   });
 });

@@ -10,9 +10,10 @@ use std::fmt;
 use std::path::Path;
 
 use serde::Serialize;
+pub(crate) use terax_state::settings::names_freebuff;
 use terax_state::settings::AgentBrief;
 
-use crate::modules::agent_command::ResolvedAgent;
+use crate::modules::agent_command::{is_env_name, ResolvedAgent};
 use crate::modules::lsp;
 
 pub mod reach;
@@ -59,6 +60,22 @@ pub struct Launch {
     pub manual: bool,
     /// Terax may type the brief into the terminal instead of the person pasting it.
     pub auto: bool,
+}
+
+impl Launch {
+    /// What ran, to show after it ended: without the task and without values
+    /// of environment variables, also those given to `env`.
+    pub(crate) fn ran(&self, brief: &str) -> String {
+        let words = self.argv.iter().filter(|word| *word != brief).map(|word| {
+            let name = word.split_once('=').map(|(name, _)| name).filter(|name| is_env_name(name));
+            match name {
+                Some(name) => format!("{name}=..."),
+                None if word.contains(char::is_whitespace) => format!("'{word}'"),
+                None => word.clone(),
+            }
+        });
+        words.collect::<Vec<_>>().join(" ")
+    }
 }
 
 pub fn launch(
@@ -114,19 +131,6 @@ fn is_shell(value: &str) -> bool {
 
 fn is_env(value: &str) -> bool {
     file_stem(value) == "env"
-}
-
-/// Freebuff, or a program that starts it (freebuff-auth, freebuff-switch),
-/// named anywhere in `text`: behind another command, in a path or package
-/// name, or with a version. A longer name that only starts the same is
-/// refused too: then the person pastes, which is always safe.
-pub(crate) fn names_freebuff(text: &str) -> bool {
-    text.split(|c: char| c.is_whitespace() || "/\\='\",;:".contains(c))
-        .any(|part| {
-            part.trim_start_matches(['@', '.'])
-                .to_ascii_lowercase()
-                .starts_with("freebuff")
-        })
 }
 
 fn words(value: &str) -> impl Iterator<Item = &str> {
@@ -236,6 +240,19 @@ mod tests {
             env: vec![("A".into(), "1".into())],
             brief,
             model_flag: model_flag.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn what_ran_is_shown_without_the_task_or_environment_values() {
+        let brief = "the secret task";
+        for how in [AgentBrief::Argument, AgentBrief::Flag { flag: "-p".into() }] {
+            let mut agent = agent(how.clone(), None);
+            agent.args = vec!["KEY=hidden".into(), "run".into(), "two words".into()];
+            agent.env = vec![("TOKEN".into(), "hidden".into())];
+            let ran = launch(agent, None, brief).unwrap().ran(brief);
+            let flag = if how == AgentBrief::Argument { "" } else { " -p" };
+            assert_eq!(ran, format!("/opt/agent KEY=... run 'two words'{flag}"));
         }
     }
 

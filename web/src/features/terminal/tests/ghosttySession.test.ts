@@ -21,7 +21,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const clipboard = vi.hoisted(() => ({
-  onCopy: (): boolean => false,
+  onCopy: (_clear?: boolean): boolean => false,
   failed: vi.fn(),
   readText: vi.fn<() => Promise<string>>(),
   writeText: vi.fn<(text: string) => Promise<void>>(),
@@ -67,7 +67,13 @@ const failedFallback = vi.hoisted(() => ({
   dispose: vi.fn(),
 }));
 const core = vi.hoisted(() => ({
-  model: { cols: 80, rows: 24, dispose: vi.fn(), selectionTextAsync: vi.fn() },
+  model: {
+    cols: 80,
+    rows: 24,
+    dispose: vi.fn(),
+    selectionTextAsync: vi.fn(),
+    setSelection: vi.fn(),
+  },
   setPaneVisible: vi.fn(() => true),
 }));
 const native = vi.hoisted(() => vi.fn(async () => core));
@@ -116,7 +122,7 @@ vi.mock("@/features/terminal/ghostty/input/GhosttyInputController", () => ({
   GhosttyInputController: class {
     cancelPendingPastes = cancelPendingPastes;
     dispose() {}
-    constructor(options: { onCopy: () => boolean }) {
+    constructor(options: { onCopy: (clear?: boolean) => boolean }) {
       clipboard.onCopy = options.onCopy;
     }
   },
@@ -357,6 +363,31 @@ it("keeps a native selection and a later prompt copy in request order", async ()
     expect(contents).toBe("prompt");
     expect(hasPendingTerminalCopy()).toBe(false);
     expect(clipboard.failed).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("clears the selection only when asked and only after the copy worked", async () => {
+  mount(document.createElement("div")).setPresentation(true, true);
+  expect(await whenGhosttySessionReady(leafId)).toBe(true);
+  core.model.setSelection.mockClear();
+  clipboard.writeText.mockResolvedValue(undefined);
+  vi.stubGlobal("isTauri", true);
+  try {
+    renderer.getSelectionAsync.mockResolvedValueOnce("kept");
+    clipboard.onCopy(false);
+    await vi.waitFor(() => expect(hasPendingTerminalCopy()).toBe(false));
+    expect(core.model.setSelection).not.toHaveBeenCalled();
+    renderer.getSelectionAsync.mockRejectedValueOnce(new Error("closed"));
+    clipboard.onCopy(true);
+    await vi.waitFor(() => expect(clipboard.failed).toHaveBeenCalledOnce());
+    expect(core.model.setSelection).not.toHaveBeenCalled();
+    renderer.getSelectionAsync.mockResolvedValueOnce("copied");
+    clipboard.onCopy(true);
+    await vi.waitFor(() =>
+      expect(core.model.setSelection).toHaveBeenCalledExactlyOnceWith(null),
+    );
   } finally {
     vi.unstubAllGlobals();
   }

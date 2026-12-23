@@ -17,13 +17,20 @@ use terax_state::settings::Settings;
 const DEFAULT_INSTRUCTIONS: &str =
     "Wait for the person's task. Split it only when parts are independent.";
 
-/// The short names of the agents that are turned on, as an agent reads them.
+/// The short names of the agents that are turned on, as an agent reads them,
+/// with what it must know about Freebuff.
 pub(super) fn agents_line(settings: &Settings) -> String {
     let names: Vec<String> = settings
         .agent_names()
         .into_iter()
-        .filter(|(id, _)| settings.agent_launch(id, WORKER_SCOPE).is_some())
-        .map(|(_, name)| name)
+        .filter_map(|(id, name)| {
+            let launch = settings.agent_launch(&id, WORKER_SCOPE)?;
+            Some(if terax_state::settings::starts_freebuff(&id, &launch.command) {
+                format!("{name} (the person pastes its task, no setting changes that)")
+            } else {
+                name
+            })
+        })
         .collect();
     if names.is_empty() { "none".to_owned() } else { names.join(", ") }
 }
@@ -920,13 +927,16 @@ mod tests {
         assert!(text.contains("terax task complete"));
         assert!(text.contains(DEFAULT_INSTRUCTIONS));
         assert!(text.contains("Agents turned on:"));
-        assert!(text.contains("claude"));
+        assert!(text.contains("claude, codex"));
         let mut named = Settings::default();
         let patch = json!({"cliAgents": {"stored": {"custom": [
-            {"id": "custom-5a3i2f3v2v0p", "label": "Command Code", "command": "cmd"}]}}});
+            {"id": "custom-5a3i2f3v2v0p", "label": "Command Code", "command": "cmd"},
+            {"id": "custom-9z", "label": "Night Shift", "command": "freebuff-auth run auto"}]}}});
         named.apply_patch(patch.as_object().unwrap().clone()).unwrap();
         let text = start_text(&team, &named, Reach::Cli(None)).unwrap();
-        assert!(text.contains("freebuff, command-code.") && !text.contains("custom-"), "{text}");
+        let pastes = "(the person pastes its task, no setting changes that)";
+        let line = format!("freebuff {pastes}, command-code, night-shift {pastes}.");
+        assert!(text.contains(&line) && !text.contains("custom-"), "{text}");
         let custom = Team {
             coordinator: Some(CoordinatorSettings {
                 instructions: Some("Do exactly this.".into()),

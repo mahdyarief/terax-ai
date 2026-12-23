@@ -14,7 +14,7 @@ pub(crate) enum Way {
 
 const KEEP_WAITING: &str = "Call agent_wait now and again with the latest cursor until every worker has reported; do not end your turn before.";
 const STILL_OPEN: &str = "Workers still run or wait for approval.";
-const PASTE: &str = "A worker waits until the person copies its task from the Agents panel and pastes it into that worker's tab: tell them once; you cannot do it for them.";
+const PASTE: &str = "A worker waits until the person copies its task from the Agents panel and pastes it into that worker's tab: tell them once; you cannot do it for them, and for Freebuff no setting changes that.";
 const DONE: &str = "A worker reported done: check its result, then call task_complete with its name and revision from agent_list.";
 const QUESTION: &str = "A worker asks something: answer with task_send to its runId, or set its task to needs_you with a note when the person must decide.";
 const FAILED: &str = "A worker reported failed: read why, then call agent_assign with a new brief, or close its task with task_update.";

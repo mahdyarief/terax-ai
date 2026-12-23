@@ -461,7 +461,7 @@ it("handles Ctrl+Shift+C before the editor can treat it as Ctrl+C", () => {
   };
   mocks.copyNativeSelection.mockReturnValueOnce(true);
   expect(send(chord())).toBe(true);
-  expect(mocks.copyNativeSelection).toHaveBeenCalledExactlyOnceWith(3);
+  expect(mocks.copyNativeSelection).toHaveBeenCalledExactlyOnceWith(3, false);
   expect(mocks.writeText).not.toHaveBeenCalled();
   mocks.selectedText.mockReturnValueOnce("terminal selection");
   expect(send(chord("С"))).toBe(true);
@@ -478,4 +478,41 @@ it("handles Ctrl+Shift+C before the editor can treat it as Ctrl+C", () => {
   expect(mocks.runScopeHandlers).not.toHaveBeenCalled();
   expect(mocks.writeText).toHaveBeenLastCalledWith("git\nstatus");
   expect(mocks.copyNativeSelection).toHaveBeenCalledTimes(2);
+});
+
+it("copies with plain Ctrl+C only when something is selected, then clears it", async () => {
+  const leaf = mocks.leaf("prompt", "git status");
+  mocks.states.set(3, leaf);
+  settings();
+  render(() => <BlockPrompt leafId={3} focused />);
+  flush();
+  const { options, view, copySelection } = lastEditor();
+  const press = () => {
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      key: "c",
+      code: "KeyC",
+    });
+    options.parent.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(press()).toBe(false);
+  mocks.selectedText.mockReturnValue("output");
+  expect(press()).toBe(true);
+  expect(mocks.writeText).toHaveBeenLastCalledWith("output");
+  await vi.waitFor(() =>
+    expect(leaf.controller.clearSelection).toHaveBeenCalledOnce(),
+  );
+  mocks.selectedText.mockReset();
+
+  const { selection } = view.state;
+  selection.ranges = [{ empty: false }];
+  copySelection.mockReturnValueOnce("draft");
+  mocks.writeText.mockRejectedValueOnce(new Error("refused"));
+  expect(press()).toBe(true);
+  expect(mocks.writeText).toHaveBeenLastCalledWith("draft");
+  await Promise.resolve();
+  expect(leaf.controller.clearSelection).toHaveBeenCalledOnce();
 });

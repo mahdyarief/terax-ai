@@ -49,6 +49,10 @@ export function wheelLines(
   return lines * speed;
 }
 
+/** DEC private modes: cursor keys as `ESC O`, and alternate scroll. */
+export const MODE_CURSOR_KEYS = 1;
+export const MODE_ALTERNATE_SCROLL = 1007;
+
 /** What one line of motion is worth on the route: a fraction of a report. */
 export function wheelUnits(route: WheelRoute, lines: number): number {
   return route === "report" ? lines / LINES_PER_WHEEL_REPORT : lines;

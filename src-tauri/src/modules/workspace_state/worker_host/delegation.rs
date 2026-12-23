@@ -1037,6 +1037,12 @@ fn public_run(id: &str, run: &Live, settings: &Settings) -> Value {
     if let Some(state) = run.paste_state {
         value["pasteState"] = json!(state);
     }
+    if run.paste.is_some()
+        && run.paste_state != Some("typing")
+        && run.is_freebuff()
+    {
+        value["note"] = json!("The person pastes the task into this Freebuff tab. No setting changes that.");
+    }
     if let Some(model) = &run.model {
         value["model"] = json!(model);
     }
@@ -2077,6 +2083,20 @@ pub(super) mod tests {
         run.role = None;
         run.model = Some("gpt-5".into());
         assert_eq!(public_run("run", &run, &Settings::default())["model"], "gpt-5");
+        for (provider, ran, told) in [
+            ("freebuff", "agent", true),
+            ("mine", "/bin/freebuff-auth run auto", true),
+            ("codex", "codex", false),
+        ] {
+            let waiting = Live {
+                provider: provider.into(),
+                ran: ran.into(),
+                paste: Some("do it".into()),
+                ..super::super::tests::live("space")
+            };
+            let shown = public_run("r", &waiting, &Settings::default());
+            assert_eq!(shown["note"].is_string(), told, "{ran}");
+        }
         assert!(public_run("run", &run, &Settings::default()).get("artifact").is_none());
         let path = Some("out/a.md".to_owned());
         run.set_report("done", Some(mailbox::ResultRef { root: "/private/root".into(), path }));
@@ -3100,7 +3120,7 @@ pub(super) mod tests {
             assert_eq!(
                 c.propose(&ask, &role_less_team(), &settings).unwrap_err(),
                 "unknown_agent:Agents turned on: claude, codex, antigravity, pi, opencode, grok, \
-                 freebuff, command-code."
+                 freebuff (the person pastes its task, no setting changes that), command-code."
             );
         }
     }

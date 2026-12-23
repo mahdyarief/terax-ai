@@ -129,6 +129,8 @@ struct Live {
     revision: u64,
     manual: bool,
     hidden: bool,
+    /// The command that ran, without the task and environment values.
+    ran: String,
     /// A person took this run over; it never counts as the coordinator's own
     /// again, also after it was returned.
     taken_over: bool,
@@ -144,7 +146,7 @@ struct Live {
 }
 impl Live {
     fn is_freebuff(&self) -> bool {
-        self.seen_freebuff || self.provider == "freebuff"
+        self.seen_freebuff || terax_state::settings::starts_freebuff(&self.provider, &self.ran)
     }
     /// A report proves the worker has its task, so the paste is over.
     #[cfg(test)]
@@ -2565,6 +2567,7 @@ fn execute_inner(
                                 revision: 1,
                                 manual: false,
                                 hidden: false,
+                                ran: launches[i].ran(&members[i].brief),
                                 taken_over: false,
                                 epoch: req.activation_epoch,
                                 allow_id: auto.and_then(|s| s.allow_id),
@@ -3090,6 +3093,34 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_worker_that_ends_right_after_its_start_leaves_the_command_that_ran() {
+        let note = |ran: &str, age: u64, state: Option<&'static str>| {
+            let mut host = Workers::default();
+            let dir = tempfile::tempdir().unwrap();
+            host.ensure_tasklist("space", dir.path().join("tasks.json"));
+            let now = clock();
+            let id = host.tasklists.start_run("space", None, "w", "tab", true, now).unwrap();
+            let mut run = live("space");
+            run.started_at = now.saturating_sub(age);
+            run.ran = ran.into();
+            host.live.insert("w".into(), run);
+            host.leave("w", state);
+            host.tasklists.task("space", id).unwrap().note.clone()
+        };
+        assert_eq!(note("/bin/mine -x", 0, None), "Ended right after its start. It ran: /bin/mine -x");
+        assert_eq!(note("/bin/mine -x", REACH_EARLY_MS + 5_000, None), "Result unknown");
+        assert_eq!(note("/bin/mine -x", 0, Some("stopped")), "Stopped");
+        let person = "Freebuff ended without a report. Check what it changed, or start it again.";
+        let ran = "/bin/freebuff-auth run auto";
+        assert_eq!(
+            note(ran, 0, None),
+            format!("{person} Ended right after its start. It ran: {ran}"),
+        );
+        assert_eq!(note(ran, REACH_EARLY_MS + 5_000, None), person);
+        assert_eq!(note(ran, 0, Some("stopped")), "Stopped");
+    }
+
+    #[test]
     fn a_worker_that_exits_within_10s_without_contact_is_stopped_early() {
         let mut host = Workers::default();
         let scope = SpaceScope::new("boot", "space", "sess").unwrap();
@@ -3178,6 +3209,7 @@ pub(super) mod tests {
             revision: 4,
             manual: false,
             hidden: false,
+            ran: "agent".into(),
             taken_over: false,
             epoch: 5,
             allow_id: None,
@@ -6503,6 +6535,7 @@ pub(super) mod tests {
             Some("boom"),
             None,
             None,
+            false,
             true,
             now + 3,
         );

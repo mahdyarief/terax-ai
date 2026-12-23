@@ -651,7 +651,8 @@ impl TaskLists {
         report_state: Option<&str>,
         report: Option<&str>,
         state_arg: Option<&'static str>,
-        needs_person: Option<&str>,
+        ended: Option<String>,
+        needs_person: bool,
         coordinator_live: bool,
         now: u64,
     ) {
@@ -672,10 +673,10 @@ impl TaskLists {
         } else {
             WorkerEvent::Ended {
                 run: run_id.to_owned(),
-                reason: needs_person.map(str::to_owned),
+                reason: ended,
             }
         };
-        let to_coordinator = coordinator_live && needs_person.is_none();
+        let to_coordinator = coordinator_live && !needs_person;
         self.run_event(space, run_id, title, event, to_coordinator, now);
     }
 

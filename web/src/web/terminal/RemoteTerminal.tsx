@@ -4,6 +4,25 @@ import { subscribeRemoteContext } from "@/core/remoteWorkspace";
 import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
 import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
+import {
+  clipboardShortcut,
+  isSmartCopy,
+} from "@/features/terminal/ghostty/input/keyRouting";
+import {
+  type MousePoint,
+  wheelReports,
+} from "@/features/terminal/ghostty/input/TerminalMouse";
+import {
+  cursorKeySequence,
+  DEFAULT_SCROLL_SPEED,
+  MAX_WHEEL_REPORTS_PER_EVENT,
+  MODE_ALTERNATE_SCROLL,
+  MODE_CURSOR_KEYS,
+  WheelAccumulator,
+  wheelLines,
+  wheelRoute,
+  wheelUnits,
+} from "@/features/terminal/ghostty/input/terminalWheel";
 import { fitTerminalViewport } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import {
   measureTerminalFont,
@@ -72,7 +91,6 @@ import {
   parseStoredZoom,
   readingScale,
   resizeToSend,
-  scrollbackStep,
   viewportCanScroll,
   ZOOM_KEY,
 } from "./view";
@@ -84,26 +102,6 @@ function isMacPlatform(): boolean {
   const userAgent =
     typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");
   return /Mac|iPhone|iPad/.test(userAgent);
-}
-
-function isCopyShortcut(event: KeyboardEvent, mac: boolean): boolean {
-  const key = event.key.toLowerCase();
-  if (mac)
-    return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
-  if (event.altKey || event.metaKey) return false;
-  if (event.code === "Insert") return event.ctrlKey && !event.shiftKey;
-  return (
-    event.ctrlKey && event.shiftKey && (key === "c" || event.code === "KeyC")
-  );
-}
-
-function isPasteShortcut(event: KeyboardEvent, mac: boolean): boolean {
-  const key = event.key.toLowerCase();
-  if (mac)
-    return event.metaKey && !event.ctrlKey && !event.altKey && key === "v";
-  if (event.altKey || event.metaKey) return false;
-  if (event.code === "Insert") return event.shiftKey && !event.ctrlKey;
-  return event.ctrlKey && (key === "v" || event.code === "KeyV");
 }
 
 /** True once `waiting` has lasted `SLOW_MS`. */
@@ -191,6 +189,8 @@ export function RemoteTerminal(props: {
   /** /app/: the desktop's cursor setting, as React's browser app used. */
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
+  /** The desktop's setting: Ctrl+C copies a selection. Defaults true. */
+  smartCopyPaste?: boolean;
 }) {
   const [background, setBackground] = createSignal<string | undefined>();
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
@@ -252,7 +252,7 @@ export function RemoteTerminal(props: {
   const isHidden = createMemo(() => props.hidden === true);
   let cellWidth = 0;
   let cellHeight = 0;
-  let scrollPending = 0;
+  const wheelMotion = new WheelAccumulator();
   let swipe: { y: number } | null = null;
   let following = true;
   let lastSent: GridSize | null = null;
@@ -907,17 +907,35 @@ export function RemoteTerminal(props: {
     ).catch(() => undefined);
   };
 
+  // The Ctrl+V whose paste event is due: the program gets the key when the
+  // clipboard holds no text.
+  let pasteKey: KeyboardEvent | null = null;
+
   const handleKeyDown = (event: KeyboardEvent) => {
+    pasteKey = null;
     if (event.isComposing) return;
-    const mac = isMacPlatform();
-    if (isCopyShortcut(event, mac)) {
+    const isMac = isMacPlatform();
+    const clipboard = clipboardShortcut(event, { isMac });
+    const smart = isSmartCopy(event, {
+      isMac,
+      smartCopyPaste: () => props.smartCopyPaste ?? true,
+      hasSelection: () => Boolean(selectedText()),
+    });
+    if (clipboard === "copy" || smart) {
       event.preventDefault();
       void copySelection().then((copied) => {
         if (copied === null) toast.error("Could not copy to the clipboard");
+        else if (copied && smart) {
+          selectionRef?.clear();
+          modelRef?.setSelection(null);
+        }
       });
       return;
     }
-    if (isPasteShortcut(event, mac)) return;
+    if (clipboard === "paste") {
+      if (event.ctrlKey && !event.shiftKey) pasteKey = event;
+      return;
+    }
     const model = modelRef;
     if (!props.typing || !model) return;
     const bytes = encodeKeydown(model, event, {
@@ -943,28 +961,91 @@ export function RemoteTerminal(props: {
   const handlePaste = (event: ClipboardEvent) => {
     const model = modelRef;
     const text = event.clipboardData?.getData("text") ?? "";
-    if (!props.typing || !model || !text) return;
+    const key = pasteKey;
+    pasteKey = null;
+    if (!props.typing || !model) return;
+    if (!text) {
+      const bytes = key && encodeKeydown(model, key);
+      if (!bytes) return;
+      event.preventDefault();
+      sendBytes(bytes);
+      return;
+    }
     event.preventDefault();
     sendBytes(encodePaste(model, text), true);
   };
 
-  const scrollback = (dy: number) => {
+  /** A wheel turn or a swipe, positive toward newer output, as the desktop routes it. */
+  const scroll = (point: MousePoint, delta: number, deltaMode = 0) => {
     const model = modelRef;
-    if (!model) return;
-    const step = scrollbackStep(scrollPending + dy, cellHeight * fitScale());
-    scrollPending = step.rest;
-    if (step.lines !== 0 && model.scrollBy(step.lines)) {
-      setScrolledBack(model.scrollPosition().offset > 0);
+    if (!model || !input) return;
+    const modes = model.modes();
+    const route =
+      props.typing && !hidden
+        ? wheelRoute({
+            mouseTracking: modes.mouseTracking,
+            shiftKey: point.shiftKey,
+            alternateScreen: modes.alternateScreen,
+            alternateScroll: model.mode(MODE_ALTERNATE_SCROLL),
+          })
+        : "scrollback";
+    // Ctrl+wheel and a trackpad pinch zoom the page.
+    if (route !== "scrollback" && point.ctrlKey) return;
+    const cell = {
+      width: cellWidth * fitScale(),
+      height: cellHeight * fitScale(),
+    };
+    const count = wheelMotion.push(
+      route,
+      wheelUnits(
+        route,
+        wheelLines(
+          delta,
+          deltaMode,
+          cell.height,
+          model.rows,
+          DEFAULT_SCROLL_SPEED,
+        ),
+      ),
+      route === "scrollback" ? undefined : MAX_WHEEL_REPORTS_PER_EVENT,
+    );
+    if (count === 0) return;
+    if (route === "scrollback") {
+      if (model.scrollBy(count))
+        setScrolledBack(model.scrollPosition().offset > 0);
+      return;
     }
+    const up = count < 0;
+    const times = Math.abs(count);
+    const bytes =
+      route === "arrows"
+        ? new TextEncoder().encode(
+            cursorKeySequence(
+              up ? "up" : "down",
+              model.mode(MODE_CURSOR_KEYS),
+            ).repeat(times),
+          )
+        : wheelReports(
+            { model, pointerTarget: input, cellSize: () => cell },
+            point,
+            up,
+            times,
+          );
+    // As a paste: refused during a tab switch, it must not hold back what is
+    // typed next.
+    if (bytes) sendBytes(bytes, true);
+  };
+
+  const selectedText = () => {
+    const model = modelRef;
+    if (!model) return null;
+    selectionRef?.reconcile();
+    const sel = selectionRef ? selectionRef.value : model.trackedSelection();
+    return sel ? model.selectionText(sel) : null;
   };
 
   const copySelection = async () => {
-    const model = modelRef;
-    if (!model) return false;
-    selectionRef?.reconcile();
-    const sel = selectionRef ? selectionRef.value : model.trackedSelection();
-    if (!sel) return false;
-    const text = model.selectionText(sel);
+    const text = selectedText();
     if (!text) return false;
     try {
       await writeClipboardText(text);
@@ -1017,11 +1098,10 @@ export function RemoteTerminal(props: {
           onPointerDown={fits() ? () => setActive((n) => n + 1) : undefined}
           onWheel={(event) => {
             const el = event.currentTarget;
+            // A browser turns Shift+wheel into sideways motion.
             const dy =
-              event.deltaMode === 1
-                ? event.deltaY * cellHeight * fitScale()
-                : event.deltaY;
-            if (!viewportCanScroll(dy, el)) scrollback(dy);
+              event.shiftKey && !event.deltaY ? event.deltaX : event.deltaY;
+            if (!viewportCanScroll(dy, el)) scroll(event, dy, event.deltaMode);
           }}
           onScroll={(event) => {
             const el = event.currentTarget;
@@ -1049,12 +1129,22 @@ export function RemoteTerminal(props: {
               return;
             }
             if (swipe && event.touches.length === 1) {
-              const y = event.touches[0]!.clientY;
+              const { clientX, clientY: y } = event.touches[0]!;
               const dy = swipe.y - y;
               swipe.y = y;
               const el = event.currentTarget;
               if (viewportCanScroll(dy, el)) el.scrollTop += dy;
-              else scrollback(dy);
+              else
+                scroll(
+                  {
+                    clientX,
+                    clientY: y,
+                    altKey: false,
+                    ctrlKey: false,
+                    shiftKey: false,
+                  },
+                  dy,
+                );
               return;
             }
             if (!pinch || event.touches.length !== 2 || !pinch.distance) return;
@@ -1138,7 +1228,7 @@ export function RemoteTerminal(props: {
             class="hit-area absolute bottom-3 right-4 z-10 flex size-7 items-center justify-center rounded-md border border-border bg-card/90 text-foreground shadow-sm hover:bg-accent"
             onClick={() => {
               if (viewport) viewport.scrollTop = viewport.scrollHeight;
-              scrollPending = 0;
+              wheelMotion.reset();
               if (modelRef?.scrollToBottom()) setScrolledBack(false);
             }}
           >
@@ -1262,6 +1352,7 @@ export function RemoteTerminalView(props: {
   typingBar?: boolean;
   cursorStyle?: "block" | "underline" | "bar";
   cursorBlink?: boolean;
+  smartCopyPaste?: boolean;
   /** Place among the hidden panes to draw ahead of a visit; none: not at all. */
   warmRank?: number;
   /** Draw ahead only while fewer hidden panes than this are kept. */
@@ -1439,6 +1530,7 @@ export function RemoteTerminalView(props: {
                 app
                 cursorStyle={props.cursorStyle}
                 cursorBlink={props.cursorBlink}
+                smartCopyPaste={props.smartCopyPaste}
               />
             </Loading>
           )}
