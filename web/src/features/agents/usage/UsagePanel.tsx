@@ -1,6 +1,10 @@
 import { errorMessage } from "@/core/errorMessage";
 import { hasFullAccess } from "@/core/remoteWorkspace";
+import { cn } from "@/core/utils";
+import { AgentGlyph } from "@/features/tabs/tabPresentation";
+import { Icon } from "@/ui/Icon";
 import { Select } from "@/ui/select";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import {
   createEffect,
   createMemo,
@@ -54,6 +58,10 @@ type Range = "day" | "week" | "month" | "custom";
 
 const button =
   "inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-koma-border bg-koma-bg px-2 text-xs text-koma-fg transition-colors hover:bg-koma-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent";
+const chosenButton = cn(
+  button,
+  "border-primary bg-primary text-primary-foreground hover:bg-primary",
+);
 const field =
   "min-w-0 border border-koma-border bg-koma-bg px-1.5 py-1 text-xs text-koma-fg";
 
@@ -64,8 +72,10 @@ const percentFormat = new Intl.NumberFormat("en-US", {
 const usdFormat = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 4,
+});
+const compactFormat = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
 });
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -76,11 +86,14 @@ function formatCount(value: number) {
   return countFormat.format(value);
 }
 
-function costLabel(row: UsageSnapshot["rows"][number]) {
-  if (row.costMicros != null)
-    return `Cost ${usdFormat.format(row.costMicros / 1_000_000)}`;
-  if (row.estimatedCostMicros == null) return "Cost unavailable";
-  return `Estimated ${usdFormat.format(row.estimatedCostMicros / 1_000_000)}`;
+function formatMoney(micros: number) {
+  return micros > 0 && micros < 10_000
+    ? "<$0.01"
+    : usdFormat.format(micros / 1_000_000);
+}
+
+function plural(count: number, word: string) {
+  return `${formatCount(count)} ${word}${count === 1 ? "" : "s"}`;
 }
 
 function formatPercent(value: number) {
@@ -235,7 +248,9 @@ function choicesOf(rows: Row[]) {
     if (!sessions.has(row.session)) {
       const who =
         row.worker == null ? providerName(row.provider) : workerLabel(row);
-      sessions.set(row.session, `${who} · ${startFormat.format(row.at)}`);
+      // The time stays whole when a long name wraps.
+      const start = startFormat.format(row.at).replace(/\s(?=\S+$)/, "\u00a0");
+      sessions.set(row.session, `${who} · ${start}`);
     }
   }
   return {
@@ -250,19 +265,224 @@ function same(a: unknown, b: unknown) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+type Sum = {
+  count: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Null when no message has one. */
+  cost: number | null;
+  estimate: number | null;
+  unpriced: number;
+  rates: Set<string>;
+};
+
+function emptySum(): Sum {
+  return {
+    count: 0,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: null,
+    estimate: null,
+    unpriced: 0,
+    rates: new Set(),
+  };
+}
+
+function add(sum: Sum, row: Row) {
+  sum.count++;
+  sum.input += row.input;
+  sum.output += row.output;
+  sum.cacheRead += row.cacheRead;
+  sum.cacheWrite += row.cacheWrite;
+  if (row.costMicros != null) {
+    sum.cost = (sum.cost ?? 0) + row.costMicros;
+  } else if (row.estimatedCostMicros != null) {
+    sum.estimate = (sum.estimate ?? 0) + row.estimatedCostMicros;
+    if (row.rateVersion) sum.rates.add(row.rateVersion);
+  } else sum.unpriced++;
+}
+
+/** An estimate carries "~", so it never reads as a billed amount. */
+function costLabel(sum: Sum) {
+  const parts: string[] = [];
+  if (sum.cost != null) parts.push(formatMoney(sum.cost));
+  if (sum.estimate != null)
+    parts.push(`~${formatMoney(sum.estimate)}`.replace("~<", "<"));
+  return parts.join(" + ") || "No price";
+}
+
+function costNote(sum: Sum) {
+  const parts: string[] = [];
+  if (sum.estimate != null) {
+    parts.push("estimated, not billed");
+    if (sum.rates.size > 0)
+      parts.push(`rate ${sum.rates.size > 1 ? "mixed" : [...sum.rates][0]}`);
+  }
+  if (sum.unpriced > 0)
+    parts.push(`${plural(sum.unpriced, "message")} without a price`);
+  return parts.join(" · ");
+}
+
+type Session = {
+  id: string;
+  provider: string;
+  sum: Sum;
+  models: Map<string, Sum>;
+};
+
+/** One entry per session, in the order given. */
+function sessionsOf(rows: Row[], order: string[]) {
+  const sessions = new Map<string, Session>();
+  for (const row of rows) {
+    let session = sessions.get(row.session);
+    if (!session) {
+      session = {
+        id: row.session,
+        provider: row.provider,
+        sum: emptySum(),
+        models: new Map(),
+      };
+      sessions.set(row.session, session);
+    }
+    let model = session.models.get(row.model);
+    if (!model) {
+      model = emptySum();
+      session.models.set(row.model, model);
+    }
+    add(session.sum, row);
+    add(model, row);
+  }
+  return order.flatMap((id) => sessions.get(id) ?? []);
+}
+
+function modelLabel(model: string) {
+  return model || "Unknown model";
+}
+
+/** Short enough for a phone; the unfolded row has the full names. */
+function modelsLabel(models: Map<string, Sum>) {
+  const [first, ...more] = [...models]
+    .sort((a, b) => b[1].output - a[1].output)
+    .map(([model]) => model);
+  const name = modelLabel(first).replace(/^claude-/, "");
+  return more.length > 0 ? `${name} +${more.length}` : name;
+}
+
+function Split(props: { sum: Sum }) {
+  return (
+    <p class="tabular-nums text-koma-dim">
+      <For
+        each={[
+          `In: ${formatCount(props.sum.input)}`,
+          `Out: ${formatCount(props.sum.output)}`,
+          `Cache read: ${formatCount(props.sum.cacheRead)}`,
+          `Cache write: ${formatCount(props.sum.cacheWrite)}`,
+        ]}
+        keyed={false}
+      >
+        {(part) => <span class="mr-3 inline-block">{part()} </span>}
+      </For>
+    </p>
+  );
+}
+
+function SessionRow(props: { name: string; session: Session }) {
+  const [open, setOpen] = createSignal(false);
+  const sum = () => props.session.sum;
+  const tokens = () =>
+    sum().input + sum().output + sum().cacheRead + sum().cacheWrite;
+  const models = createMemo(() =>
+    [...props.session.models].sort((a, b) => b[1].output - a[1].output),
+  );
+  return (
+    <li>
+      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+        {/* The shared touch area would reach into the next row. */}
+        <summary class="block cursor-pointer list-none rounded-sm outline-none after:hidden! hover:bg-koma-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent [&::-webkit-details-marker]:hidden">
+          <span class="flex items-start gap-2">
+            <span class="flex h-4 items-center">
+              <AgentGlyph
+                agent={
+                  props.session.provider === "agy"
+                    ? "antigravity"
+                    : props.session.provider
+                }
+                size={14}
+              />
+            </span>
+            <span class="min-w-0 flex-1 wrap-anywhere">{props.name}</span>
+            <span class="max-w-28 truncate text-koma-dim">
+              {modelsLabel(props.session.models)}
+            </span>
+            <span class="shrink-0 tabular-nums">{costLabel(sum())}</span>
+          </span>
+          <span class="flex items-center gap-2 pl-[22px] text-koma-dim">
+            <span class="min-w-0 flex-1 tabular-nums">
+              {compactFormat.format(tokens())} tokens ·{" "}
+              {plural(sum().count, "message")}
+            </span>
+            <Icon
+              icon={ArrowDown01Icon}
+              size={12}
+              strokeWidth={2}
+              class={["shrink-0", open() && "rotate-180"]}
+            />
+          </span>
+        </summary>
+        <Show when={open()}>
+          <div class="space-y-1 pt-0! pb-2 pl-[22px]">
+            <Show when={models().length > 1}>
+              <Split sum={sum()} />
+            </Show>
+            <Show when={sum().unpriced > 0}>
+              <p class="text-koma-dim">
+                {plural(sum().unpriced, "message")} without a price
+              </p>
+            </Show>
+            <For each={models()} keyed={(entry) => entry[0]}>
+              {(entry) => (
+                <div>
+                  <div class="flex gap-2">
+                    <span class="min-w-0 flex-1 wrap-anywhere">
+                      {modelLabel(entry()[0])}
+                    </span>
+                    <span class="shrink-0 tabular-nums">
+                      {costLabel(entry()[1])}
+                    </span>
+                  </div>
+                  <Split sum={entry()[1]} />
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </details>
+    </li>
+  );
+}
+
 function listed(labels: Map<string, string>) {
   return [...labels];
 }
 
-/** Keeps what did not change, so a poll redraws only new records. */
+function sameRow(a: Row, b: Row) {
+  return (Object.keys(b) as (keyof Row)[]).every((key) => a[key] === b[key]);
+}
+
+/** Keeps what did not change, so a quiet poll recounts and redraws nothing. */
 function merged(old: UsageSnapshot | undefined, next: UsageSnapshot) {
   if (!old) return next;
+  const quiet =
+    old.rows.length === next.rows.length &&
+    next.rows.every((row, i) => sameRow(old.rows[i], row));
   return {
     ...next,
     clients: same(old.clients, next.clients) ? old.clients : next.clients,
-    rows: next.rows.map((row, i) =>
-      same(old.rows[i], row) ? old.rows[i] : row,
-    ),
+    rows: quiet ? old.rows : next.rows,
   };
 }
 
@@ -495,7 +715,8 @@ export default function UsagePanel(props: UsagePanelProps) {
   });
 
   // Equal choices stay the same objects, so a poll leaves an open menu alone.
-  const choices = createMemo(() => choicesOf(snapshot()?.rows ?? []), {
+  const rows = createMemo(() => snapshot()?.rows ?? []);
+  const choices = createMemo(() => choicesOf(rows()), {
     equals: (a, b) =>
       same(Object.values(a).map(listed), Object.values(b).map(listed)),
   });
@@ -504,13 +725,12 @@ export default function UsagePanel(props: UsagePanelProps) {
     known.has(value) ? value : "";
 
   const filtered = createMemo(() => {
-    const rows = snapshot()?.rows ?? [];
     const [start, end] = bounds();
     const selectedProvider = chosen(provider(), choices().providers);
     const selectedModel = chosen(model(), choices().models);
     const selectedSession = chosen(session(), choices().sessions);
     const selectedWorker = chosen(worker(), choices().workers);
-    return rows.filter(
+    return rows().filter(
       (row) =>
         row.at >= start &&
         row.at < end &&
@@ -522,66 +742,14 @@ export default function UsagePanel(props: UsagePanelProps) {
   });
 
   const totals = createMemo(() => {
-    const rows = filtered();
-    let input = 0;
-    let output = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let knownCost = 0;
-    let knownCount = 0;
-    for (const row of rows) {
-      input += row.input;
-      output += row.output;
-      cacheRead += row.cacheRead;
-      cacheWrite += row.cacheWrite;
-      if (row.costMicros != null) {
-        knownCost += row.costMicros;
-        knownCount++;
-      }
-    }
-    const cost =
-      knownCount === 0
-        ? rows.some((row) => row.estimatedCostMicros != null)
-          ? null
-          : "Cost unavailable"
-        : knownCount === rows.length
-          ? `Cost ${usdFormat.format(knownCost / 1_000_000)}`
-          : `Cost ${usdFormat.format(knownCost / 1_000_000)} (${rows.length - knownCount} unavailable)`;
-    let estimate = 0;
-    let estimateCount = 0;
-    let estimateUnknown = 0;
-    let estimateRate: string | null = null;
-    for (const row of rows) {
-      if (row.costMicros != null) continue;
-      if (row.estimatedCostMicros != null) {
-        estimate += row.estimatedCostMicros;
-        estimateCount++;
-        if (
-          row.rateVersion &&
-          (!estimateRate || estimateRate === row.rateVersion)
-        )
-          estimateRate = row.rateVersion;
-        else if (row.rateVersion && estimateRate !== row.rateVersion)
-          estimateRate = "mixed";
-      } else {
-        estimateUnknown++;
-      }
-    }
-    const estimatedCost =
-      estimateCount === 0
-        ? null
-        : `Estimated ${usdFormat.format(estimate / 1_000_000)} · not billed${
-            estimateRate ? ` · rate ${estimateRate}` : ""
-          }${estimateUnknown > 0 ? ` (${estimateUnknown} unavailable)` : ""}`;
-    return {
-      input,
-      output,
-      cacheRead,
-      cacheWrite,
-      cost,
-      estimatedCost,
-    };
+    const sum = emptySum();
+    for (const row of filtered()) add(sum, row);
+    return sum;
   });
+  // Newest start first: a running session never trades places with another.
+  const sessions = createMemo(() =>
+    sessionsOf(filtered(), [...choices().sessions.keys()].reverse()),
+  );
 
   const quotaReset = (quota: {
     windowMinutes: number;
@@ -669,12 +837,12 @@ export default function UsagePanel(props: UsagePanelProps) {
       >
         {(snap) => (
           <>
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-koma-dim">
-              <span>Updated {formatDateTime(snap().updatedAt)}</span>
+            <div class="space-y-1 text-koma-dim">
+              <p>Updated {formatDateTime(snap().updatedAt)}</p>
               <Show when={snap().partial}>
-                <span class="border border-koma-border px-1.5 py-0.5">
+                <p class="border border-koma-border px-1.5 py-0.5">
                   {partialLabel(snap().missing)}
-                </span>
+                </p>
               </Show>
             </div>
 
@@ -688,7 +856,7 @@ export default function UsagePanel(props: UsagePanelProps) {
               >
                 <For each={snap().clients}>
                   {(client) => (
-                    <div class="flex min-w-0 flex-col gap-2 border border-koma-border p-2">
+                    <div class="min-w-0 space-y-1 border border-koma-border p-2">
                       <div class="flex min-w-0 items-center gap-x-2 whitespace-nowrap">
                         <strong class="min-w-0 flex-1 truncate">
                           {providerName(client.provider)}
@@ -728,43 +896,43 @@ export default function UsagePanel(props: UsagePanelProps) {
                               ),
                             );
                             return (
-                              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span class="min-w-0 max-w-full truncate">
-                                  {windowLabel(quota)}
-                                </span>
-                                <div
-                                  class="h-1.5 min-w-16 flex-1 basis-16 bg-koma-border"
-                                  role="presentation"
-                                >
+                              <div>
+                                <div class="flex items-center gap-2">
+                                  <span class="min-w-0 truncate">
+                                    {windowLabel(quota)}
+                                  </span>
                                   <div
-                                    class="h-full bg-koma-accent"
-                                    style={{ width: `${used}%` }}
-                                  />
+                                    class="h-1.5 min-w-16 flex-1 basis-16 bg-koma-border"
+                                    role="presentation"
+                                  >
+                                    <div
+                                      class="h-full bg-koma-accent"
+                                      style={{ width: `${used}%` }}
+                                    />
+                                  </div>
+                                  <span class="shrink-0 tabular-nums">
+                                    {formatPercent(used)}% used
+                                  </span>
                                 </div>
-                                <span class="shrink-0 tabular-nums">
-                                  {formatPercent(used)}% used
-                                </span>
-                                <span class="min-w-0 truncate text-koma-dim">
-                                  {quotaReset(quota)}
-                                </span>
+                                <p class="text-koma-dim">{quotaReset(quota)}</p>
                               </div>
                             );
                           }}
                         </For>
                         <Show when={client.quotas.length > 0}>
-                          <span class="text-koma-dim">
+                          <p class="text-koma-dim">
                             as of {formatDateTime(quotaAsOf(client.quotas))}
-                          </span>
+                          </p>
                         </Show>
                         <Show when={client.quotaNote?.trim()}>
-                          <span class="text-koma-dim">{client.quotaNote}</span>
+                          <p class="text-koma-dim">{client.quotaNote}</p>
                         </Show>
                         <Show
                           when={
                             client.quotaPending && client.quotas.length === 0
                           }
                         >
-                          <span class="text-koma-dim">Reading quota…</span>
+                          <p class="text-koma-dim">Reading quota…</p>
                         </Show>
                         <Show
                           when={
@@ -773,9 +941,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                             client.quotas.length === 0
                           }
                         >
-                          <span class="text-koma-dim">
-                            {quotaSentence(client)}
-                          </span>
+                          <p class="text-koma-dim">{quotaSentence(client)}</p>
                         </Show>
                       </Show>
                     </div>
@@ -807,7 +973,7 @@ export default function UsagePanel(props: UsagePanelProps) {
                     <button
                       data-slot="button"
                       type="button"
-                      class={`${button} ${range() === value ? "bg-koma-active" : ""}`}
+                      class={range() === value ? chosenButton : button}
                       aria-pressed={range() === value ? "true" : "false"}
                       onClick={() => setRange(value)}
                     >
@@ -877,54 +1043,38 @@ export default function UsagePanel(props: UsagePanelProps) {
               aria-label="Recorded spend"
               class="flex flex-col gap-2 border-t border-koma-border pt-2"
             >
-              <div class="flex flex-wrap items-center gap-2">
-                <strong class="flex-1">Recorded spend</strong>
-                <span class="text-koma-dim">{filtered().length} records</span>
+              <div class="flex items-center gap-2">
+                <strong class="min-w-0 flex-1">Recorded spend</strong>
+                <Show when={filtered().length > 0}>
+                  <span class="shrink-0 text-koma-dim">
+                    {plural(sessions().length, "session")} ·{" "}
+                    {plural(filtered().length, "message")}
+                  </span>
+                </Show>
               </div>
               <Show
                 when={filtered().length > 0}
                 fallback={<p class="text-koma-dim">No usage in this range.</p>}
               >
-                <p class="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                  <span>In: {formatCount(totals().input)}</span>
-                  <span>Out: {formatCount(totals().output)}</span>
-                  <span>Cache read: {formatCount(totals().cacheRead)}</span>
-                  <span>Cache write: {formatCount(totals().cacheWrite)}</span>
-                  <Show when={totals().cost}>
-                    <span>{totals().cost}</span>
-                  </Show>
-                  <Show when={totals().estimatedCost}>
-                    <span>{totals().estimatedCost}</span>
-                  </Show>
-                </p>
-                <ul aria-label="Usage records" class="flex flex-col gap-1">
-                  <For each={filtered()}>
-                    {(row) => (
-                      <li class="flex flex-col gap-0.5 border border-koma-border p-2">
-                        <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <strong class="truncate">
-                            {providerName(row.provider)}
-                          </strong>
-                          <span class="min-w-0 flex-1 truncate">
-                            {row.model}
-                          </span>
-                          <span class="tabular-nums">{costLabel(row)}</span>
-                        </div>
-                        <div class="flex flex-wrap gap-x-2 gap-y-0.5 text-koma-dim">
-                          <span>
-                            Session: {choices().sessions.get(row.session)}
-                          </span>
-                          <span>{formatDateTime(row.at)}</span>
-                        </div>
-                        <div class="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                          <span>In: {formatCount(row.input)}</span>
-                          <span>Out: {formatCount(row.output)}</span>
-                          <span>Cache read: {formatCount(row.cacheRead)}</span>
-                          <span>
-                            Cache write: {formatCount(row.cacheWrite)}
-                          </span>
-                        </div>
-                      </li>
+                <div class="space-y-1" role="group" aria-label="Total">
+                  <p>
+                    <strong class="text-sm tabular-nums">
+                      {costLabel(totals())}
+                    </strong>{" "}
+                    <span class="text-koma-dim">{costNote(totals())}</span>
+                  </p>
+                  <Split sum={totals()} />
+                </div>
+                <ul
+                  aria-label="Sessions"
+                  class="divide-y divide-koma-border border-y border-koma-border"
+                >
+                  <For each={sessions()} keyed={(entry) => entry.id}>
+                    {(entry) => (
+                      <SessionRow
+                        name={choices().sessions.get(entry().id) ?? ""}
+                        session={entry()}
+                      />
                     )}
                   </For>
                 </ul>

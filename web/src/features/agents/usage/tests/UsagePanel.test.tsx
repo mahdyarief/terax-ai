@@ -76,6 +76,10 @@ function row(
   };
 }
 
+function total(view: ReturnType<typeof setup>["view"]) {
+  return view.getByRole("group", { name: "Total" }).textContent;
+}
+
 async function choose(
   view: ReturnType<typeof setup>["view"],
   filter: string,
@@ -270,9 +274,10 @@ it("filters rows by provider, model, session, worker and local date range", asyn
   const { view } = setup(data);
   const records = () => view.getAllByRole("listitem");
   await waitFor(() => expect(records()).toHaveLength(1));
-  expect(view.getByText(/^Session: Builder · /)).toBeTruthy();
-  expect(view.getAllByText("In: 100")).toHaveLength(2);
-  expect(view.getAllByText("Cost $0.03")).toHaveLength(2);
+  expect(view.getByText(/^Builder · /)).toBeTruthy();
+  expect(total(view)).toContain("$0.03");
+  expect(total(view)).toContain("In: 100 Out: 20");
+  expect(records()[0].textContent).toContain("127 tokens · 1 message");
 
   fireEvent.click(view.getByRole("button", { name: "Week" }));
   flush();
@@ -290,9 +295,9 @@ it("filters rows by provider, model, session, worker and local date range", asyn
     target: { value: "2026-03-10" },
   });
   flush();
-  expect(await view.findByText(/^Session: Claude · Mar 10/)).toBeTruthy();
+  expect(await view.findByText(/^Claude · Mar 10/)).toBeTruthy();
   expect(records()).toHaveLength(1);
-  expect(view.getAllByText("Cost unavailable")).toHaveLength(2);
+  expect(view.getAllByText("No price")).toHaveLength(2);
   expect(view.queryByText(/s-3/)).toBeNull();
 
   fireEvent.click(view.getByRole("button", { name: "Day" }));
@@ -330,22 +335,22 @@ it("renders per-row estimates separately from actual cost and keeps zero distinc
   await waitFor(() => expect(records()).toHaveLength(2));
 
   // Actual row: no estimate shown, never double counted.
-  expect(view.getByText(/^Session: actual · /)).toBeTruthy();
+  expect(view.getByText(/^actual · /)).toBeTruthy();
   const actualItem = records().find((li) =>
-    li.textContent?.includes("Session: actual"),
+    li.textContent?.includes("actual"),
   )!;
-  expect(actualItem.textContent).not.toContain("Estimated");
+  expect(actualItem.textContent).toContain("$0.03");
+  expect(actualItem.textContent).not.toContain("~");
   const estimatedItem = records().find((li) =>
-    li.textContent?.includes("Session: estimated"),
+    li.textContent?.includes("estimated"),
   )!;
-  expect(estimatedItem.textContent).toContain("Estimated $0.50");
+  expect(estimatedItem.textContent).toContain("~$0.50");
 
   // Totals: actual total stays $0.03, separate estimate sums only the
   // estimate-only row; actual row's estimate is excluded.
-  expect(view.getByText("Cost $0.03 (1 unavailable)")).toBeTruthy();
-  expect(
-    view.getAllByText("Estimated $0.50 · not billed · rate 2025-12-22"),
-  ).toHaveLength(1);
+  expect(total(view)).toContain(
+    "$0.03 + ~$0.50 estimated, not billed · rate 2025-12-22",
+  );
 
   // Filter hides the estimated row: estimate total disappears.
   fireEvent.click(view.getByRole("button", { name: "Custom" }));
@@ -358,8 +363,8 @@ it("renders per-row estimates separately from actual cost and keeps zero distinc
   });
   await choose(view, "Session", /^actual/);
   await waitFor(() => expect(records()).toHaveLength(1));
-  expect(view.queryByText(/Estimated \$0\.50/)).toBeNull();
-  expect(view.getAllByText("Cost $0.03")).toHaveLength(2);
+  expect(view.queryByText(/~/)).toBeNull();
+  expect(total(view)).toContain("$0.03");
 });
 
 it("distinguishes zero estimate from missing estimate", async () => {
@@ -384,20 +389,15 @@ it("distinguishes zero estimate from missing estimate", async () => {
   const { view } = setup(data);
   const records = () => view.getAllByRole("listitem");
   await waitFor(() => expect(records()).toHaveLength(2));
-  const zeroItem = records().find((li) =>
-    li.textContent?.includes("Session: zero"),
-  )!;
-  expect(zeroItem.textContent).toContain("Estimated $0.00");
+  const zeroItem = records().find((li) => li.textContent?.includes("zero"))!;
+  expect(zeroItem.textContent).toContain("~$0.00");
   const unknownItem = records().find((li) =>
-    li.textContent?.includes("Session: unknown"),
+    li.textContent?.includes("unknown"),
   )!;
-  expect(unknownItem.textContent).toContain("Cost unavailable");
-  expect(view.getAllByText("Estimated $0.00")).toHaveLength(1);
-  expect(
-    view.getByText(
-      /Estimated \$0\.00 · not billed · rate 2025-12-22 \(1 unavailable\)/,
-    ),
-  ).toBeTruthy();
+  expect(unknownItem.textContent).toContain("No price");
+  expect(total(view)).toContain(
+    "~$0.00 estimated, not billed · rate 2025-12-22 · 1 message without a price",
+  );
 });
 
 it("keeps recording controls at the end of recorded spend", async () => {
@@ -621,13 +621,31 @@ it("refreshes every 15 minutes while open and visible, not while hidden", async 
   Reflect.deleteProperty(document, "visibilityState");
 });
 
-it("shows new records of a running session without a click or a redraw", async () => {
+it("counts new messages of a running session without moving or folding its row", async () => {
   vi.useFakeTimers();
-  const first = row({ session: "s-1" });
+  const start = localStartOfDay();
+  const older = row({ session: "s-1", workerName: "Older", at: start + 1000 });
+  const newer = row({ session: "s-2", workerName: "Newer", at: start + 2000 });
   const request = vi
     .fn<Request>()
-    .mockResolvedValueOnce(snapshot({ rows: [first] }))
-    .mockResolvedValue(snapshot({ rows: [{ ...first }, row({ input: 7 })] }));
+    .mockResolvedValueOnce(snapshot({ rows: [older, newer] }))
+    .mockResolvedValueOnce(snapshot({ rows: [{ ...older }, { ...newer }] }))
+    .mockResolvedValue(
+      snapshot({
+        rows: [
+          { ...older },
+          { ...newer },
+          row({
+            session: "s-1",
+            workerName: "Older",
+            at: start + 3000,
+            model: "model-b",
+            input: 1,
+            output: 7,
+          }),
+        ],
+      }),
+    );
   const view = render(() => (
     <UsagePanel
       spaceId="space-a"
@@ -638,15 +656,54 @@ it("shows new records of a running session without a click or a redraw", async (
   ));
   await flushAll();
   const shown = view.getAllByRole("listitem");
-  expect(shown).toHaveLength(1);
+  expect(shown.map((item) => item.textContent?.slice(0, 5))).toEqual([
+    "Newer",
+    "Older",
+  ]);
+  const details = shown[1].querySelector("details") as HTMLDetailsElement;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+  flush();
+  expect(shown[1].textContent).toContain("In: 100 Out: 20");
+
   vi.advanceTimersByTime(5000);
   await flushAll();
   expect(request).toHaveBeenLastCalledWith("space-a", "follow");
-  expect(view.getAllByRole("listitem")).toHaveLength(2);
-  expect(view.getAllByRole("listitem")[0]).toBe(shown[0]);
+  vi.advanceTimersByTime(5000);
+  await flushAll();
+  const after = view.getAllByRole("listitem");
+  expect(after).toHaveLength(2);
+  expect(after[0]).toBe(shown[0]);
+  expect(after[1]).toBe(shown[1]);
+  expect(details.open).toBe(true);
+  expect(after[1].textContent).toContain("2 messages");
+  expect(after[1].textContent).toContain("model-a +1");
+  // The session, then each model.
+  expect(after[1].textContent).toContain("In: 101 Out: 27");
+  expect(after[1].textContent).toMatch(/model-b.*In: 1 Out: 7/);
   view.unmount();
   vi.advanceTimersByTime(60_000);
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("shows cents, and says when an amount is smaller", async () => {
+  const { view } = setup(
+    snapshot({
+      rows: [
+        row({ session: "a", workerName: "tiny", costMicros: 9_999 }),
+        row({ session: "b", workerName: "cent", costMicros: 10_000 }),
+        row({ session: "c", workerName: "more", costMicros: 1_234_567 }),
+      ],
+    }),
+  );
+  await view.findByText(/^tiny/);
+  const text = (name: string) =>
+    view
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.startsWith(name))?.textContent;
+  expect(text("tiny")).toContain("<$0.01");
+  expect(text("cent")).toMatch(/[^<]\$0\.01/);
+  expect(text("more")).toContain("$1.23127 tokens");
 });
 
 it("tells two sessions of one minute apart", async () => {
@@ -659,7 +716,7 @@ it("tells two sessions of one minute apart", async () => {
       ],
     }),
   );
-  expect(await view.findByText(/^Session: Claude · .*\(2\)$/)).toBeTruthy();
+  expect(await view.findByText(/^Claude · .*\(2\)$/)).toBeTruthy();
   expect(view.queryByText(/aaaa|bbbb/)).toBeNull();
 });
 
@@ -669,7 +726,7 @@ it("shows a denied state without exposing rows", async () => {
   expect(
     view.getByText(/Nothing is read until permission is granted/i),
   ).toBeTruthy();
-  expect(view.queryByRole("list", { name: "Usage records" })).toBeNull();
+  expect(view.queryByRole("list", { name: "Sessions" })).toBeNull();
   expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty(
     "disabled",
     true,
@@ -681,7 +738,7 @@ it("treats a plain structured forbidden error on refresh as denied and clears pr
   const { view, request } = setup(
     snapshot({ rows: [row({ workerName: "stale-after-denial" })] }),
   );
-  expect(await view.findByText(/^Session: stale-after-denial/)).toBeTruthy();
+  expect(await view.findByText(/^stale-after-denial/)).toBeTruthy();
 
   request.mockRejectedValueOnce({
     code: "forbidden",
@@ -689,7 +746,7 @@ it("treats a plain structured forbidden error on refresh as denied and clears pr
   });
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
   expect(await view.findByText("Access denied")).toBeTruthy();
-  expect(view.queryByText(/^Session: stale-after-denial/)).toBeNull();
+  expect(view.queryByText(/^stale-after-denial/)).toBeNull();
   expect(view.queryByText("usage permission required")).toBeNull();
   expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty(
     "disabled",
@@ -774,14 +831,14 @@ it("ignores a stale response after switching spaces", async () => {
   pending.get("space-b:read")!(
     snapshot({ rows: [row({ workerName: "fresh" })] }),
   );
-  expect(await view.findByText(/^Session: fresh/)).toBeTruthy();
+  expect(await view.findByText(/^fresh/)).toBeTruthy();
   pending.get("space-a:read")!(
     snapshot({ rows: [row({ workerName: "stale" })] }),
   );
   await Promise.resolve();
   flush();
-  expect(view.queryByText(/^Session: stale/)).toBeNull();
-  expect(view.getByText(/^Session: fresh/)).toBeTruthy();
+  expect(view.queryByText(/^stale/)).toBeNull();
+  expect(view.getByText(/^fresh/)).toBeTruthy();
 });
 
 it("shows Signed in, Not signed in or no login words at all", async () => {
