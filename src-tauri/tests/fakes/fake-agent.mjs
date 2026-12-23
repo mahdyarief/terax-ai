@@ -472,6 +472,14 @@ function pollInbox(session, timeoutMs) {
   });
 }
 
+// Holds the scenario until the test saw a short-lived state in both windows
+// and wrote this gate; without a test it goes on after a while.
+async function gate(name) {
+  const file = path.join(HOME, "reach-fake", `go-${name}`);
+  const end = Date.now() + 45_000;
+  while (!fs.existsSync(file) && Date.now() < end) await sleep(100);
+}
+
 async function tasksCoordinator(session) {
   checkToolPolicy(session.tools, [
     "agent_spawn", "agent_wait", "task_create", "task_update", "task_list", "task_complete",
@@ -561,6 +569,7 @@ async function tasksCoordinator(session) {
     const backend = [...agents.values()].find((a) => a.name === "backend");
     if (backend && backend.status === "question" && !answered) {
       event("question-seen", { role, name: "backend", report: backend.report });
+      await gate("answer");
       const sent = await tool("task_send", {
         id: backend.runId, requestId: "tasks-answer-1", message: STOP_TEXT,
       });
@@ -572,6 +581,7 @@ async function tasksCoordinator(session) {
       }
     }
     if (backend && backend.report === "CSV import fixed." && !completed) {
+      await gate("complete");
       const response2 = await tool("task_complete", { name: "backend", revision: backend.revision });
       if (response2.ok) {
         completed = true;
@@ -648,6 +658,7 @@ async function tasksWorker(session) {
     await sleep(300_000);
     process.exit(0);
   }
+  await gate("question");
   const question = await session.callTool("task_report", {
     message: "Which delimiter should the CSV import use?", state: "question",
   });

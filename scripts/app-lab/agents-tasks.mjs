@@ -23,6 +23,10 @@ const REPO = path.resolve(HERE, "../..");
 const FAKES = path.join(REPO, "src-tauri/tests/fakes");
 const TMP = process.env.REACH_TMP || "/home/dy/tmp";
 const BASE_BINARY = "/home/dy/ai-agent/reports/terax-koma-ui/releases/linux-f57b9a7a/terax";
+// A debug build and the installed release have different app identifiers, so
+// their folders have different names; the copy is renamed for each of them.
+const DEBUG_ID = "app.crynta.terax";
+const BASE_ID = "app.crynta.terax.dy.solid2";
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -167,6 +171,11 @@ class Run {
     }
   }
 
+  /** Lets the stand-in coordinator go on (see gate() in fake-agent.mjs). */
+  open(name) {
+    fs.writeFileSync(path.join(this.home, "reach-fake", `go-${name}`), "");
+  }
+
   waitEvent(label, predicate, ms = 30_000) {
     return this.wait(label, ms, async () => this.events().find(predicate) ?? null);
   }
@@ -265,6 +274,7 @@ class Run {
     this.app = app;
     this.appLog = logPath;
     this.webMode = web;
+    this.workspaceFrames = []; // frames of an earlier host say nothing about this one
     const base = `http://127.0.0.1:${this.port}`;
     const end = Date.now() + 30_000;
     for (;;) {
@@ -370,52 +380,33 @@ class Run {
     await this.alignWindows(wide, narrow);
   }
 
-  spacesHeader(page) {
-    return page.locator('button[title^="Spaces"]').first().innerText().catch(() => "");
-  }
-
-  /** Both /app windows show the same Space. A second window creates a Space of
-   * its own; host its Spaces in the wide window, then let it select the wide
-   * one. */
+  /** Both /app windows show the Default Space, which has the tasks. A page
+   * may create a Space of its own, and a page that hosts Spaces only shows
+   * those: the wide window hosts them all, then both select Default. */
   async alignWindows(wide, narrow, wideTag = "wide", narrowTag = "narrow") {
-    let host = null;
-    try {
-      host = await this.wait("wide workspace frame", 10_000, async () => {
-        const frames = [...this.workspaceFrames].reverse();
-        return frames.find((entry) => entry.label === wideTag && entry.activeId) ?? null;
-      });
-    } catch {
-      const [a, b] = await Promise.all([this.spacesHeader(wide), this.spacesHeader(narrow)]);
-      if (a.trim() && a.trim() === b.trim()) {
-        note(`both windows on Space ${a.trim()} (header)`);
-        return;
+    const target = "default";
+    const latest = (tag) => this.workspaceFrames.findLast((entry) => entry.label === tag && entry.activeId);
+    const aligned = () => latest(wideTag)?.activeId === target && latest(narrowTag)?.activeId === target;
+    await this.wait("workspace frames of both windows", 15_000, async () => latest(wideTag) && latest(narrowTag));
+    const wideLabel = await wide.evaluate(() => globalThis.__TAURI_INTERNALS__.metadata.currentWindow.label);
+    await this.wait("both windows on the Default Space", 30_000, async () => {
+      if (aligned()) {
+        // A Space that a page still creates for itself would move it away.
+        await sleep(1000);
+        if (aligned()) return true;
       }
-      fail(`workspace frames unavailable; headers are "${a.trim()}" and "${b.trim()}"`);
-    }
-    const targetName = host.spaces.find((space) => space.id === host.activeId)?.name ?? "Default";
-    const narrowFrame = [...this.workspaceFrames].reverse().find((entry) => entry.label === narrowTag && entry.activeId);
-    if (narrowFrame?.activeId !== host.activeId) {
-      const wideLabel = await wide.evaluate(() => globalThis.__TAURI_INTERNALS__.metadata.currentWindow.label);
-      const narrowLabel = await narrow.evaluate(() => globalThis.__TAURI_INTERNALS__.metadata.currentWindow.label);
-      note(`narrow ${narrowFrame?.activeId} -> ${host.activeId}`);
-      const own = [...host.spaces, ...(narrowFrame?.spaces ?? [])]
-        .filter((s, i, all) => s.view === narrowLabel && all.findIndex((x) => x.id === s.id) === i);
-      for (const space of own) {
+      for (const space of latest(wideTag).spaces.filter((entry) => entry.view !== wideLabel)) {
         const moved = await this.invokeWithStamp(wide, wideTag, "workspace_set_space_view", { spaceId: space.id });
-        if (moved.error) fail(`hosting Space ${space.name} in the wide window failed: ${moved.error}`);
+        if (moved.error) throw new Error(`hosting Space ${space.name} in the wide window: ${moved.error}`);
       }
-      const selectedNarrow = await this.selectSpace(narrow, narrowTag, host.activeId);
-      if (selectedNarrow.error) fail(`selecting the Space in the narrow window failed: ${selectedNarrow.error}`);
-      const selectedWide = await this.selectSpace(wide, wideTag, host.activeId);
-      if (selectedWide.error) fail(`selecting the Space again in the wide window failed: ${selectedWide.error}`);
-      for (const [name, tag] of [["narrow", narrowTag], ["wide", wideTag]]) {
-        await this.wait(`${name} window on the same Space`, 15_000, async () => {
-          const latest = [...this.workspaceFrames].reverse().find((entry) => entry.label === tag);
-          return latest?.activeId === host.activeId ? true : null;
-        });
+      for (const [page, tag] of [[narrow, narrowTag], [wide, wideTag]]) {
+        const selected = await this.selectSpace(page, tag, target);
+        if (selected.error) throw new Error(`selecting the Space in ${tag}: ${selected.error}`);
       }
-    }
-    note(`both windows on Space ${targetName} (${host.activeId})`);
+      await sleep(500);
+      return null;
+    });
+    note(`both windows on the Default Space (${wideTag}, ${narrowTag})`);
   }
 
   async invokeWithStamp(page, label, name, args) {
@@ -563,10 +554,10 @@ class Run {
     return outcome;
   }
 
-  async shot(step) {
+  async shot(step, { wide, narrow } = this) {
     fs.mkdirSync(this.options.out, { recursive: true });
-    await this.wide.screenshot({ path: path.join(this.options.out, `wide-${step}.png`) });
-    await this.narrow.screenshot({ path: path.join(this.options.out, `narrow-${step}.png`) });
+    await wide.screenshot({ path: path.join(this.options.out, `wide-${step}.png`) });
+    await narrow.screenshot({ path: path.join(this.options.out, `narrow-${step}.png`) });
     note(`pictures for step ${step} in ${this.options.out}`);
   }
 
@@ -642,7 +633,9 @@ async function flow(run) {
     const count = await run.agentCount(page);
     check(`step 2: ${name} Agents count is 1`, count === 1, String(count));
     const bar = page.getByRole("region", { name: "Approval", exact: true });
-    check(`step 2: ${name} approval bar asks`, await bar.isVisible().catch(() => false));
+    // The bar reads its own list, so it may follow the row by a moment.
+    await run.wait(`step 2: ${name} approval bar asks`, 5_000, () => bar.isVisible());
+    check(`step 2: ${name} approval bar asks`, true);
     const text = (await bar.innerText().catch(() => "")).replace(/\s+/g, " ");
     check(`step 2: ${name} bar names the one worker`, text.includes("wants 1 worker"), text.slice(0, 120));
     const note = await run.noteText(page, 1);
@@ -663,6 +656,8 @@ async function flow(run) {
     check(`step 2: ${name} Agents count is 0 after approval`, (await run.agentCount(page)) === 0, String(await run.agentCount(page)));
   }
 
+  run.open("question");
+
   // Step 3: the worker asks a question; it is answered in the inbox (the
   // ordinary way), the worker goes on and reports done; the coordinator
   // checks it and completes the task.
@@ -677,7 +672,8 @@ async function flow(run) {
     check(`step 3: ${name} shows the question text`, text.includes("Which delimiter should the CSV import use?"));
   }
   await run.shot("step3");
-  await run.waitEvent("step 3: the answer reached the worker inbox", (e) => e.event === "answered" && e.role === "coordinator", 20_000);
+  run.open("answer");
+  await run.waitEvent("step 3: the answer reached the worker inbox", (e) => e.event === "answered" && e.role === "worker", 20_000);
   await run.waitEvent("step 3: the worker reported done", (e) => e.event === "reported" && e.state === "done", 30_000);
   await run.wait("step 3: task 1 is Waiting in both windows", 20_000, async () => {
     const [a, b] = await Promise.all([run.status(wide, 1), run.status(narrow, 1)]);
@@ -685,11 +681,14 @@ async function flow(run) {
     const [c, d] = await Promise.all([run.noteText(wide, 1), run.noteText(narrow, 1)]);
     return c === "Reported, coordinator checks it" && d === "Reported, coordinator checks it" ? true : null;
   });
+  check("step 3: both windows showed Waiting, reported, coordinator checks it", true);
+  run.open("complete");
   await run.waitEvent("step 3: the coordinator completed the task", (e) => e.event === "completed", 20_000);
   for (const [name, page] of [["wide", wide], ["narrow", narrow]]) {
-    await run.openClosed(page);
-    await run.wait(`step 3: ${name} shows task 1 Done in the closed group`, 10_000, async () =>
-      (await run.status(page, 1)) === "Done" && (await run.groupLabel(page, 1)) === "Closed");
+    await run.wait(`step 3: ${name} shows task 1 Done in the closed group`, 10_000, async () => {
+      await run.openClosed(page);
+      return (await run.status(page, 1)) === "Done" && (await run.groupLabel(page, 1)) === "Closed";
+    });
     check(`step 3: ${name} has task 1 in the closed group`, (await run.status(page, 1)) === "Done");
   }
 
@@ -706,9 +705,10 @@ async function flow(run) {
   const refusedUpdate = run.events().find((e) => e.event === "update-after-cancel");
   check("step 4: updating a canceled task is refused with task_closed", refusedUpdate.ok === false && /task_closed/.test(refusedUpdate.reason ?? ""), JSON.stringify(refusedUpdate));
   for (const [name, page] of [["wide", wide], ["narrow", narrow]]) {
-    await run.openClosed(page);
-    await run.wait(`step 4: ${name} shows task 2 Canceled in the closed group`, 10_000, async () =>
-      (await run.status(page, 2)) === "Canceled" && (await run.groupLabel(page, 2)) === "Closed");
+    await run.wait(`step 4: ${name} shows task 2 Canceled in the closed group`, 10_000, async () => {
+      await run.openClosed(page);
+      return (await run.status(page, 2)) === "Canceled" && (await run.groupLabel(page, 2)) === "Closed";
+    });
   }
 
   // Step 5: a second worker runs; its task is canceled by the person. The
@@ -730,7 +730,7 @@ async function flow(run) {
     await run.wait(`step 5: ${name} shows task 3 In progress`, 10_000, async () =>
       (await run.status(page, 3)) === "In progress");
   }
-  await run.waitEvent("step 5: the second worker is running", (e) => e.event === "reported" && e.state === "progress", 20_000);
+  await run.waitEvent("step 5: the second worker is running", (e) => e.event === "reported" && e.state === "progress" && /front end/i.test(e.task ?? ""), 20_000);
   const row3 = narrowPanel.locator('article[data-task-id="3"]');
   await row3.locator('button[aria-label^="Status:"]').focus();
   await narrow.keyboard.press("Enter");
@@ -793,8 +793,20 @@ async function flow(run) {
     check(`step 7: ${name} says "Terax restarted, result unknown"`, note7 === "Terax restarted, result unknown", note7);
   }
 
+  // Step 9, for each host's pages before they close: no New task button.
+  const noNewTask = async (pages) => {
+    for (const [name, page] of Object.entries(pages)) {
+      const panel = await run.openPanel(page);
+      const text = await panel.innerText();
+      check(`step 9: no New task button in ${name}`, !/New task/i.test(text) && (await panel.getByRole("button", { name: /New task/i }).count()) === 0);
+    }
+  };
+  await noNewTask({ wide, narrow });
+  await Promise.all([wide.close(), narrow.close()]);
+
   // Step 8: the installed base version reads a copy of the same data; its run
   // history is complete; going back to the new build finds the tasks again.
+  await run.stopApp(); // copy data at rest, not while the host writes it
   const copyRoot = path.join(TMP, `agents-tasks-${process.pid}-copy`);
   fs.rmSync(copyRoot, { recursive: true, force: true });
   fs.mkdirSync(copyRoot, { recursive: true });
@@ -809,9 +821,18 @@ async function flow(run) {
     XDG_STATE_HOME: path.join(copyRoot, "xdg", "state"),
     XDG_RUNTIME_DIR: path.join(copyRoot, "xdg", "run"),
   };
-  await run.stopApp();
+  const renameCopy = (from, to) => {
+    for (const dir of ["config", "data", "cache", "state"]) {
+      const source = path.join(copyRoot, "xdg", dir, from);
+      if (!fs.existsSync(source)) continue;
+      fs.rmSync(path.join(copyRoot, "xdg", dir, to), { recursive: true, force: true });
+      fs.renameSync(source, path.join(copyRoot, "xdg", dir, to));
+    }
+  };
+  renameCopy(DEBUG_ID, BASE_ID);
   await run.startApp({ binary: run.options.base, web: false, env: copyEnv, root: copyRoot, label: "base" });
   const basePages = {};
+  run.shown = basePages;
   for (const [name, context] of Object.entries(run.contexts)) {
     const page = await run.newPage(context, `${name}-base`);
     await page.goto(`${run.base}/app/`);
@@ -821,13 +842,20 @@ async function flow(run) {
   await run.alignWindows(basePages.wide, basePages.narrow, "wide-base", "narrow-base");
   for (const [name, page] of Object.entries(basePages)) {
     const panel = await run.openPanel(page);
-    const text = await panel.innerText();
-    check(`step 8: the base version shows the complete run history in ${name}`, text.includes("backend") && text.includes("frontend"),
-      firstLine(text).slice(0, 160));
+    await run.wait(`step 8: the base version shows the complete run history in ${name}`, 15_000, async () => {
+      const text = await panel.innerText();
+      if (text.includes("backend") && text.includes("frontend")) return true;
+      throw new Error(`panel says ${text.replace(/\s+/g, " ").slice(0, 200)}`);
+    });
+    check(`step 8: the base version shows both runs, backend and frontend, in ${name}`, true);
   }
+  await run.shot("step8-base", basePages);
+  await Promise.all(Object.values(basePages).map((page) => page.close()));
   await run.stopApp();
+  renameCopy(BASE_ID, DEBUG_ID);
   await run.startApp({ binary: run.options.binary, web: true, env: copyEnv, root: copyRoot, label: "new-on-copy" });
   const newPages = {};
+  run.shown = newPages;
   for (const [name, context] of Object.entries(run.contexts)) {
     const page = await run.newPage(context, `${name}-new-copy`);
     await page.goto(`${run.base}/app/`);
@@ -837,19 +865,18 @@ async function flow(run) {
   }
   await run.alignWindows(newPages.wide, newPages.narrow, "wide-new-copy", "narrow-new-copy");
   for (const [name, page] of Object.entries(newPages)) {
+    await run.openPanel(page);
     await run.wait(`step 8: going back to the new build finds the tasks in ${name}`, 15_000, async () => {
       await run.openClosed(page);
       const statuses = await Promise.all([1, 2, 3, 4].map((id) => run.status(page, id)));
-      return statuses[0] === "Done" && statuses[1] === "Canceled" && statuses[2] === "Canceled" && statuses[3] === "Waiting";
+      if (statuses.join() === "Done,Canceled,Canceled,Waiting") return true;
+      throw new Error(`tasks 1 to 4 show ${statuses.join()}; panel says ${(await run.panel(page).innerText()).replace(/\s+/g, " ").slice(0, 200)}`);
     });
+    check(`step 8: back on the new build ${name} shows tasks 1 to 4 as before`, true);
   }
+  await noNewTask(newPages);
 
-  // Step 9: no New task button, no page error, no token in any log.
-  for (const [name, page] of Object.entries({ ...basePages, ...newPages, wide, narrow })) {
-    const panel = await run.openPanel(page);
-    const text = await panel.innerText();
-    check(`step 9: no New task button in ${name}`, !/New task/i.test(text) && (await panel.getByRole("button", { name: /New task/i }).count()) === 0);
-  }
+  // Step 9: no page error, no token in any log.
   check("step 9: no page errors in either window", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
   const logs = [];
   for (const file of fs.readdirSync(run.root).filter((name) => name.endsWith(".log"))) {
@@ -875,8 +902,7 @@ try {
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);
   try {
-    if (run.wide) await run.wide.screenshot({ path: path.join(options.out, "failure-wide.png") });
-    if (run.narrow) await run.narrow.screenshot({ path: path.join(options.out, "failure-narrow.png") });
+    if (run.wide) await run.shot("failure", run.shown ?? run);
   } catch {}
   if (run.pageErrors?.length) console.log(`note page errors: ${run.pageErrors.slice(0, 2).join(" | ")}`);
   if (run.appLog) {
@@ -889,5 +915,5 @@ try {
   process.exitCode = 1;
 } finally {
   await run.stop();
-  try { fs.rmSync(path.join(TMP, `agents-tasks-${process.pid}-copy`), { recursive: true, force: true }); } catch {}
+  if (!options.keep) try { fs.rmSync(path.join(TMP, `agents-tasks-${process.pid}-copy`), { recursive: true, force: true }); } catch {}
 }
