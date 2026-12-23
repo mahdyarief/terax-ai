@@ -469,11 +469,158 @@ describe("terminal selection pointer ownership", () => {
       ),
     ).toBe(true);
   });
+
+  it("ignores a plain drag under mouse tracking unless the option asks for it", () => {
+    expect(
+      shouldStartTerminalSelection(
+        {
+          button: 0,
+          defaultPrevented: false,
+          shiftKey: false,
+          target: null,
+        },
+        () => false,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldStartTerminalSelection(
+        {
+          button: 0,
+          defaultPrevented: false,
+          shiftKey: false,
+          target: null,
+        },
+        () => false,
+        true,
+        true,
+      ),
+    ).toBe(true);
+
+    const desktop = dragFixture(undefined, undefined, { mouseTracking: true });
+    try {
+      desktop.pointer("pointerdown", 15);
+      desktop.pointer("pointermove", 45);
+      desktop.pointer("pointerup", 45);
+      expect(desktop.controller.value).toBeNull();
+      expect(desktop.tracked()).toBeNull();
+    } finally {
+      desktop.controller.dispose();
+    }
+
+    const web = dragFixture(undefined, undefined, {
+      mouseTracking: true,
+      selectWhileMouseTracking: true,
+    });
+    try {
+      web.pointer("pointerdown", 15);
+      web.pointer("pointermove", 45);
+      web.pointer("pointerup", 45);
+      expect(web.controller.value).toEqual({
+        anchor: { line: 0, column: 1 },
+        focus: { line: 0, column: 4 },
+        rectangular: false,
+      });
+    } finally {
+      web.controller.dispose();
+    }
+  });
+
+  it("selects a word on a touch long press, extends on move and clears on tap", () => {
+    vi.useFakeTimers();
+    const fixture = dragFixture(undefined, undefined, { touchSelection: true });
+    try {
+      fixture.touch("pointerdown", 35);
+      expect(fixture.tracked()).toBeNull();
+      vi.advanceTimersByTime(499);
+      expect(fixture.tracked()).toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(fixture.controller.value).toEqual({
+        anchor: { line: 0, column: 2 },
+        focus: { line: 0, column: 6 },
+        rectangular: false,
+      });
+      expect(fixture.controller.isTouchSelecting()).toBe(true);
+      fixture.touch("pointermove", 65);
+      expect(fixture.controller.value?.focus.column).toBe(9);
+      fixture.touch("pointerup", 65);
+      expect(fixture.controller.value?.focus.column).toBe(9);
+      expect(fixture.controller.isTouchSelecting()).toBe(false);
+      fixture.touch("pointerdown", 35);
+      fixture.touch("pointerup", 35);
+      expect(fixture.controller.value).toBeNull();
+      expect(fixture.tracked()).toBeNull();
+    } finally {
+      fixture.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending long press when the finger moves", () => {
+    vi.useFakeTimers();
+    const fixture = dragFixture(undefined, undefined, { touchSelection: true });
+    try {
+      fixture.touch("pointerdown", 15);
+      fixture.touch("pointermove", 40);
+      vi.advanceTimersByTime(600);
+      expect(fixture.tracked()).toBeNull();
+      fixture.touch("pointerup", 40);
+      expect(fixture.controller.value).toBeNull();
+    } finally {
+      fixture.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses the long-press menu only after it selected a word", () => {
+    vi.useFakeTimers();
+    const fixture = dragFixture(undefined, undefined, {
+      touchSelection: true,
+      wordRangeAt: () => ({ start: 3, end: 3 }),
+    });
+    try {
+      const before = fixture.contextMenu(35);
+      expect(before).toBe(false);
+      fixture.touch("pointerdown", 35);
+      vi.advanceTimersByTime(500);
+      expect(fixture.controller.value).toBeNull();
+      const empty = fixture.contextMenu(35);
+      expect(empty).toBe(false);
+      fixture.touch("pointerup", 35);
+    } finally {
+      fixture.controller.dispose();
+      vi.useRealTimers();
+    }
+    vi.useFakeTimers();
+    const selected = dragFixture(undefined, undefined, {
+      touchSelection: true,
+    });
+    try {
+      selected.touch("pointerdown", 35);
+      vi.advanceTimersByTime(500);
+      expect(selected.controller.value).not.toBeNull();
+      expect(selected.contextMenu(35)).toBe(true);
+      selected.touch("pointerup", 35);
+    } finally {
+      selected.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 function dragFixture(
   realModel?: GhosttyTerminalModelApi,
   gridShiftY?: () => number,
+  options: {
+    mouseTracking?: boolean;
+    selectWhileMouseTracking?: boolean;
+    touchSelection?: boolean;
+    touchLongPressMs?: number;
+    wordRangeAt?: (point: { line: number; column: number }) => {
+      start: number;
+      end: number;
+    };
+  } = {},
 ) {
   let tracked: TerminalBufferSelection | null = null;
   let capture: number | null = null;
@@ -493,14 +640,21 @@ function dragFixture(
     ({
       cols: 80,
       rows: 24,
-      modes: () => ({ mouseTracking: false }),
+      modes: () => ({ mouseTracking: options.mouseTracking ?? false }),
       trackedSelection: () => tracked,
       setSelection: (value: TerminalBufferSelection | null) => {
         tracked = value;
       },
       bufferLineAtViewportRow: (row: number) => row,
-      wordRangeAt: () => ({ start: 2, end: 6 }),
+      wordRangeAt:
+        options.wordRangeAt ??
+        ((point: { column: number }) => ({
+          start: Math.max(0, point.column - 1),
+          end: point.column + 3,
+        })),
       lineEndColumn: () => 12,
+      selectionText: (selection: TerminalBufferSelection) =>
+        selection.anchor.column === selection.focus.column ? "" : "word",
       scrollBy: vi.fn(() => false),
     } as unknown as GhosttyTerminalModelApi);
   const onChange = vi.fn();
@@ -512,6 +666,9 @@ function dragFixture(
     gridShiftY,
     shouldIgnoreTarget: () => false,
     onChange,
+    selectWhileMouseTracking: options.selectWhileMouseTracking,
+    touchSelection: options.touchSelection,
+    touchLongPressMs: options.touchLongPressMs,
   });
   return {
     controller,
@@ -543,6 +700,31 @@ function dragFixture(
           clientY,
         }),
       ),
+    touch: (type: string, clientX: number, clientY = 10, pointerId = 1) =>
+      target.dispatchEvent(
+        Object.assign(new Event(type, { cancelable: true }), {
+          pointerId,
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          pointerType: "touch",
+          detail: 0,
+          shiftKey: false,
+          altKey: false,
+          clientX,
+          clientY,
+        }),
+      ),
+    contextMenu: (clientX: number, clientY = 10) => {
+      const event = Object.assign(
+        new Event("contextmenu", { cancelable: true }),
+        {
+          clientX,
+          clientY,
+        },
+      );
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    },
     mouseDown: (detail: number, clientX: number) =>
       target.dispatchEvent(
         Object.assign(new Event("mousedown", { cancelable: true }), {

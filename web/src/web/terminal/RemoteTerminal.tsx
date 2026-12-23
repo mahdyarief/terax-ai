@@ -16,6 +16,8 @@ import {
   type WebGlRendererProfile,
 } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
 import { commands, type TerminalColors } from "@/core/commands";
+import { writeClipboardText } from "@/core/textClipboard";
+import { TerminalSelectionController } from "@/features/terminal/ghostty/selection/TerminalSelectionController";
 import { toast } from "@/ui/toast";
 import type { RemoteTab } from "@/web/tabs";
 import {
@@ -77,6 +79,32 @@ import {
 
 /** A shorter wait shows nothing: a text that only flashes looks like a fault. */
 const SLOW_MS = 500;
+
+function isMacPlatform(): boolean {
+  const userAgent =
+    typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");
+  return /Mac|iPhone|iPad/.test(userAgent);
+}
+
+function isCopyShortcut(event: KeyboardEvent, mac: boolean): boolean {
+  const key = event.key.toLowerCase();
+  if (mac)
+    return event.metaKey && !event.ctrlKey && !event.altKey && key === "c";
+  if (event.altKey || event.metaKey) return false;
+  if (event.code === "Insert") return event.ctrlKey && !event.shiftKey;
+  return (
+    event.ctrlKey && event.shiftKey && (key === "c" || event.code === "KeyC")
+  );
+}
+
+function isPasteShortcut(event: KeyboardEvent, mac: boolean): boolean {
+  const key = event.key.toLowerCase();
+  if (mac)
+    return event.metaKey && !event.ctrlKey && !event.altKey && key === "v";
+  if (event.altKey || event.metaKey) return false;
+  if (event.code === "Insert") return event.shiftKey && !event.ctrlKey;
+  return event.ctrlKey && (key === "v" || event.code === "KeyV");
+}
 
 /** True once `waiting` has lasted `SLOW_MS`. */
 function createSlow(waiting: () => boolean) {
@@ -214,6 +242,7 @@ export function RemoteTerminal(props: {
   );
   const [hostEl, setHostEl] = createSignal<HTMLDivElement | null>(null);
   let modelRef: AdaptedGhosttyTerminalModel | null = null;
+  let selectionRef: TerminalSelectionController | null = null;
   const [restarts, setRestarts] = createSignal(0);
   let syncStream: (() => void) | null = null;
   // Nothing draws or streams any more; showing the pane opens it anew.
@@ -262,6 +291,10 @@ export function RemoteTerminal(props: {
     },
   );
   const fits = () => props.canResize === true;
+  const activate = () => {
+    if (fits()) setActive((n) => n + 1);
+    input?.focus({ preventScroll: true });
+  };
   const fitScale = () =>
     fits()
       ? fitting()
@@ -445,6 +478,7 @@ export function RemoteTerminal(props: {
     let source: EventSource | null = null;
     let renderer: WebGlCellRenderer | null = null;
     let model: AdaptedGhosttyTerminalModel | null = null;
+    let selectionController: TerminalSelectionController | null = null;
     let m: TerminalFontMetrics | null = null;
     let theme = fallbackTheme();
     if (props.app) setBackground(`rgb(${theme.background.join(" ")})`);
@@ -524,6 +558,11 @@ export function RemoteTerminal(props: {
       unsubDamage?.();
       unsubDamage = null;
       setBlockSurface(null);
+      const previousSelection = selectionController;
+      selectionController = null;
+      if (selectionRef === previousSelection) selectionRef = null;
+      previousSelection?.dispose();
+      setHasSelection(false);
       if (props.blocks && props.leafId != null) {
         const state = ensureGhosttyBlocks(props.leafId);
         state.controller = null;
@@ -563,6 +602,7 @@ export function RemoteTerminal(props: {
       if (feedRef?.waiting && drawn) return;
       if (model.deferPresentation()) return;
       syncGrid();
+      selectionController?.reconcile();
       renderer.resize(model.cols, model.rows);
       renderer.render({
         model,
@@ -570,7 +610,7 @@ export function RemoteTerminal(props: {
         // Before the first snapshot this only warms the renderer up.
         cursorVisible: snapshotFeed !== undefined,
         textBlinkVisible: true,
-        selection: null,
+        selection: selectionController?.normalizedBounds() ?? null,
         searchMatchAt: () => 0,
       });
       if (undrawn) {
@@ -580,7 +620,7 @@ export function RemoteTerminal(props: {
       if (!m) return;
       const back = model.scrollPosition().offset > 0;
       setScrolledBack((prev) => (prev === back ? prev : back));
-      setHasSelection(model.trackedSelection() !== null);
+      setHasSelection(selectionController?.value != null);
       if (viewport && cellWidth) {
         const scale = fitScale();
         const target = followCursorScrollLeft(
@@ -633,6 +673,23 @@ export function RemoteTerminal(props: {
         const initial = profile();
         if (!initial) return;
         modelRef = model;
+        selectionController = new TerminalSelectionController({
+          model,
+          target: input ?? hostEl,
+          cellSize: () => ({
+            width: cellWidth * fitScale(),
+            height: cellHeight * fitScale(),
+          }),
+          shouldIgnoreTarget: () => false,
+          selectWhileMouseTracking: true,
+          touchSelection: true,
+          onSelectionPress: activate,
+          onChange: () => {
+            setHasSelection(selectionController?.value != null);
+            schedule();
+          },
+        });
+        selectionRef = selectionController;
         // Showing a hidden pane registers it.
         if (props.leafId != null && !hidden)
           setRemotePtyModel(props.leafId, model);
@@ -851,8 +908,18 @@ export function RemoteTerminal(props: {
   };
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    const mac = isMacPlatform();
+    if (isCopyShortcut(event, mac)) {
+      event.preventDefault();
+      void copySelection().then((copied) => {
+        if (copied === null) toast.error("Could not copy to the clipboard");
+      });
+      return;
+    }
+    if (isPasteShortcut(event, mac)) return;
     const model = modelRef;
-    if (!props.typing || !model || event.isComposing) return;
+    if (!props.typing || !model) return;
     const bytes = encodeKeydown(model, event, {
       ctrl: mods().ctrl,
       alt: mods().alt,
@@ -894,15 +961,25 @@ export function RemoteTerminal(props: {
   const copySelection = async () => {
     const model = modelRef;
     if (!model) return false;
-    const sel = model.trackedSelection();
+    selectionRef?.reconcile();
+    const sel = selectionRef ? selectionRef.value : model.trackedSelection();
     if (!sel) return false;
+    const text = model.selectionText(sel);
+    if (!text) return false;
     try {
-      await navigator.clipboard.writeText(model.selectionText(sel));
+      await writeClipboardText(text);
       return true;
     } catch {
       // Clipboard unavailable; selection stays.
       return null;
     }
+  };
+
+  const copyWithFeedback = async () => {
+    const copied = await copySelection();
+    if (copied === false) toast.info("Select text in the terminal first");
+    else if (copied === null) toast.error("Could not copy to the clipboard");
+    else toast.success("Copied");
   };
 
   createEffect(
@@ -967,6 +1044,10 @@ export function RemoteTerminal(props: {
             }
           }}
           onTouchMove={(event) => {
+            if (selectionRef?.isTouchSelecting()) {
+              event.preventDefault();
+              return;
+            }
             if (swipe && event.touches.length === 1) {
               const y = event.touches[0]!.clientY;
               const dy = swipe.y - y;
@@ -1035,21 +1116,21 @@ export function RemoteTerminal(props: {
                 onPaste={handlePaste}
                 class="absolute inset-0 size-full resize-none bg-transparent p-0 text-transparent caret-transparent outline-none"
               />
-              {/* Touch selection handles: copy button appears with a selection. */}
-              <Show when={hasSelection()}>
-                <button
-                  type="button"
-                  aria-label="Copy selection"
-                  data-remote-touch-target=""
-                  class="absolute right-2 top-2 z-10 rounded bg-card px-2 py-1 text-xs text-foreground shadow"
-                  onClick={() => void copySelection()}
-                >
-                  Copy
-                </button>
-              </Show>
             </div>
           </div>
         </div>
+        {/* Phone touch copy: kept outside the scaled grid, at normal CSS size. */}
+        <Show when={hasSelection()}>
+          <button
+            type="button"
+            aria-label="Copy selection"
+            data-remote-touch-target=""
+            class="pointer-coarse:min-h-11 pointer-coarse:px-3 absolute right-2 top-2 z-10 inline-flex items-center justify-center rounded bg-card px-2 py-1 text-xs text-foreground shadow"
+            onClick={() => void copyWithFeedback()}
+          >
+            Copy
+          </button>
+        </Show>
         <Show when={awayFromBottom() || scrolledBack()}>
           <button
             type="button"
@@ -1103,24 +1184,23 @@ export function RemoteTerminal(props: {
           onMods={setMods}
           keysOnly={props.app}
           onPaste={async () => {
+            const clipboard = navigator.clipboard as Clipboard | undefined;
+            if (!clipboard?.readText) {
+              toast.info("Use the keyboard or a long press to paste");
+              return;
+            }
             let text = "";
             try {
-              text = await navigator.clipboard.readText();
+              text = await clipboard.readText();
             } catch {
-              // Clipboard unreadable here; treated as empty.
+              toast.info("Use the keyboard or a long press to paste");
+              return;
             }
             const model = modelRef;
             if (!text) toast.info("Nothing to paste");
             else if (model) sendBytes(encodePaste(model, text), true);
           }}
-          onCopy={async () => {
-            const copied = await copySelection();
-            if (copied === false)
-              toast.info("Select text in the terminal first");
-            else if (copied === null)
-              toast.error("Could not copy to the clipboard");
-            else toast.success("Copied");
-          }}
+          onCopy={() => void copyWithFeedback()}
         />
       </Show>
 

@@ -4,21 +4,88 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const modelMock = vi.hoisted(() => {
+  type Tracked = {
+    anchor: { line: number; column: number };
+    focus: { line: number; column: number };
+    rectangular: boolean;
+  } | null;
   const damage = () => () => undefined;
+  let tracked: Tracked = null;
+  let mouseTracking = false;
   const model = {
     setColors() {},
     cols: 80,
     rows: 24,
     deferPresentation: vi.fn(() => true),
     scrollPosition: () => ({ offset: 0, history: 0 }),
-    trackedSelection: () => null,
+    modes: () => ({ mouseTracking }),
+    trackedSelection: () => tracked,
+    setSelection: (selection: Tracked) => {
+      tracked = selection;
+    },
+    selectionText: vi.fn((selection: Tracked) =>
+      selection ? "selected text" : "",
+    ),
+    bufferLineAtViewportRow: (row: number) => row,
+    wordRangeAt: (point: { column: number }) => ({
+      start: Math.max(0, point.column - 1),
+      end: point.column + 3,
+    }),
+    lineEndColumn: () => 79,
+    scrollBy: vi.fn(() => false),
     cursor: () => ({ x: 0, y: 0 }),
     consumeDamage: () => 0,
     subscribeDamage: damage,
     setReplySink: () => undefined,
+    mode: () => false,
+    kittyKeyboardFlags: () => 0,
+    encodeKey: vi.fn(() => Uint8Array.of(3)),
+    dispose: vi.fn(() => {
+      tracked = null;
+    }),
+  };
+  const reset = () => {
+    tracked = null;
+    mouseTracking = false;
+    model.dispose.mockClear();
+    model.dispose.mockImplementation(() => {
+      tracked = null;
+    });
+    model.selectionText.mockClear();
+    model.scrollBy.mockClear();
+    model.encodeKey.mockClear();
+  };
+  return {
+    model,
+    reset,
+    setTracked: (selection: Tracked) => {
+      tracked = selection;
+    },
+    tracked: () => tracked,
+    setMouseTracking: (value: boolean) => {
+      mouseTracking = value;
+    },
+  };
+});
+
+const rendererMock = vi.hoisted(() => {
+  const mocks = {
+    render: vi.fn(),
+    resize: vi.fn(),
+    attach: vi.fn(),
+    configure: vi.fn(),
     dispose: vi.fn(),
   };
-  return { model };
+  return {
+    ...mocks,
+    reset: () => {
+      mocks.render.mockClear();
+      mocks.resize.mockClear();
+      mocks.attach.mockClear();
+      mocks.configure.mockClear();
+      mocks.dispose.mockClear();
+    },
+  };
 });
 
 vi.mock("../terminal/model", () => ({
@@ -80,11 +147,21 @@ vi.mock("@/features/terminal/ghostty/gpu/terminalVisuals", () => ({
 
 vi.mock("@/features/terminal/ghostty/webgl/WebGlCellRenderer", () => ({
   WebGlCellRenderer: class {
-    configure() {}
-    attach() {}
-    resize() {}
-    render() {}
-    dispose() {}
+    configure(...args: unknown[]) {
+      rendererMock.configure(...args);
+    }
+    attach(...args: unknown[]) {
+      rendererMock.attach(...args);
+    }
+    resize(...args: unknown[]) {
+      rendererMock.resize(...args);
+    }
+    render(...args: unknown[]) {
+      rendererMock.render(...args);
+    }
+    dispose() {
+      rendererMock.dispose();
+    }
   },
 }));
 
@@ -114,6 +191,7 @@ vi.mock("@/core/commands", async (original) => {
   return { ...real, commands: { ...real.commands, ptySetColors: setColors } };
 });
 
+import { toast } from "@/ui/toast";
 import { RemoteTerminal, RemoteTerminalView } from "../terminal/RemoteTerminal";
 
 class FakeEventSource {
@@ -142,9 +220,13 @@ class FakeEventSource {
 }
 
 afterEach(() => {
+  modelMock.reset();
   modelMock.model.deferPresentation.mockReturnValue(true);
   Object.assign(modelMock.model, { cols: 80, rows: 24 });
+  rendererMock.reset();
   FakeEventSource.instances = [];
+  localStorage.removeItem("terax.monitor.zoom");
+  delete (document as unknown as { execCommand?: unknown }).execCommand;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -705,4 +787,552 @@ describe("terminals drawn ahead of their first visit", () => {
     expect(all()).toEqual([101, 102, 103]);
     view.unmount();
   }, 10_000);
+});
+
+describe("RemoteTerminal text selection", () => {
+  type PointerInit = {
+    clientX: number;
+    clientY: number;
+    pointerType?: string;
+    pointerId?: number;
+    detail?: number;
+    buttons?: number;
+    shiftKey?: boolean;
+    altKey?: boolean;
+  };
+
+  function pointerOn(el: Element, type: string, init: PointerInit) {
+    const event = new Event(type, { cancelable: true, bubbles: true });
+    Object.assign(event, {
+      pointerId: init.pointerId ?? 1,
+      pointerType: init.pointerType ?? "mouse",
+      button: 0,
+      buttons: init.buttons ?? (type === "pointerup" ? 0 : 1),
+      detail: init.detail ?? 1,
+      clientX: init.clientX,
+      clientY: init.clientY,
+      shiftKey: init.shiftKey ?? false,
+      altKey: init.altKey ?? false,
+    });
+    el.dispatchEvent(event);
+    return event;
+  }
+
+  function drag(
+    el: Element,
+    from: [number, number],
+    to: [number, number],
+    options: { pointerType?: string; pointerId?: number } = {},
+  ) {
+    pointerOn(el, "pointerdown", {
+      clientX: from[0],
+      clientY: from[1],
+      ...options,
+    });
+    pointerOn(el, "pointermove", {
+      clientX: to[0],
+      clientY: to[1],
+      ...options,
+    });
+    pointerOn(el, "pointerup", {
+      clientX: to[0],
+      clientY: to[1],
+      ...options,
+    });
+  }
+
+  function touchEvent(
+    el: Element,
+    type: string,
+    touches: Array<{ clientX: number; clientY: number }>,
+  ) {
+    const event = new Event(type, { cancelable: true, bubbles: true });
+    Object.assign(event, {
+      touches,
+      changedTouches: touches,
+      targetTouches: touches,
+    });
+    el.dispatchEvent(event);
+    return event;
+  }
+
+  function setup(
+    options: { zoom?: number; rect?: { width: number; height: number } } = {},
+  ) {
+    stubDom();
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      return setTimeout(() => run(0), 0) as unknown as number;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
+    const size = options.rect ?? { width: 640, height: 384 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: size.width,
+      bottom: size.height,
+      width: size.width,
+      height: size.height,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    if (options.zoom !== undefined)
+      localStorage.setItem("terax.monitor.zoom", String(options.zoom));
+    modelMock.model.deferPresentation.mockReturnValue(false);
+    Object.assign(modelMock.model, { cols: 80, rows: 24 });
+    apiMock.sendInput.mockClear();
+    apiMock.sendResize.mockClear();
+  }
+
+  async function ready(view: ReturnType<typeof render>) {
+    const input = await view.findByLabelText("Terminal input");
+    await vi.waitFor(() => expect(rendererMock.attach).toHaveBeenCalled());
+    return input as HTMLTextAreaElement;
+  }
+
+  function stubBrowser(userAgent = "Mozilla/5.0 (X11; Linux x86_64)") {
+    vi.stubGlobal("navigator", { userAgent });
+  }
+
+  function stubCopyCommand(
+    result = true,
+    dispatch = true,
+    userAgent = "Mozilla/5.0 (X11; Linux x86_64)",
+  ) {
+    const setData = vi.fn();
+    const exec = vi.fn(() => {
+      if (dispatch) {
+        const event = new Event("copy", { cancelable: true });
+        Object.assign(event, { clipboardData: { setData } });
+        document.dispatchEvent(event);
+      }
+      return result;
+    });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: exec,
+    });
+    stubBrowser(userAgent);
+    return { setData, exec };
+  }
+
+  function makeScrollable(
+    el: HTMLElement,
+    scrollHeight = 1000,
+    clientHeight = 200,
+  ) {
+    Object.defineProperty(el, "clientHeight", {
+      configurable: true,
+      value: clientHeight,
+    });
+    Object.defineProperty(el, "scrollHeight", {
+      configurable: true,
+      value: scrollHeight,
+    });
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+  }
+
+  function viewportOf(input: HTMLElement): HTMLElement {
+    return input.parentElement!.parentElement!.parentElement!;
+  }
+
+  function lastRender(): { selection: unknown } | undefined {
+    const calls = rendererMock.render.mock.calls;
+    if (calls.length === 0) return undefined;
+    return calls[calls.length - 1]![0] as { selection: unknown };
+  }
+
+  const selected = {
+    anchor: { line: 0, column: 2 },
+    focus: { line: 0, column: 6 },
+    rectangular: false,
+  };
+
+  it("selects on a drag and gives the renderer its bounds", async () => {
+    setup();
+    const view = render(() => <RemoteTerminal ptyId={1} />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).toEqual(selected));
+    await vi.waitFor(() => {
+      const frame = lastRender();
+      expect(frame?.selection).toEqual({
+        startLine: 0,
+        startColumn: 2,
+        endLine: 0,
+        endColumn: 6,
+        left: 2,
+        right: 6,
+        rectangular: false,
+      });
+    });
+    view.unmount();
+  });
+
+  it("scales the selection cells by fitScale", async () => {
+    setup({ zoom: 0.5, rect: { width: 320, height: 192 } });
+    const view = render(() => <RemoteTerminal ptyId={1} />);
+    const input = await ready(view);
+    drag(input, [8, 4], [24, 4]);
+    await vi.waitFor(() => expect(modelMock.tracked()).toEqual(selected));
+    view.unmount();
+  });
+
+  it("selects on a plain drag while the program tracks the mouse", async () => {
+    setup();
+    modelMock.setMouseTracking(true);
+    const view = render(() => <RemoteTerminal ptyId={1} />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).toEqual(selected));
+    view.unmount();
+  });
+
+  it("keeps focus in the terminal input after a selection press", async () => {
+    setup();
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    expect(document.activeElement).not.toBe(input);
+    pointerOn(input, "pointerdown", { clientX: 16, clientY: 8 });
+    const down = new Event("mousedown", { cancelable: true, bubbles: true });
+    Object.assign(down, { button: 0, detail: 1, clientX: 16, clientY: 8 });
+    input.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+    pointerOn(input, "pointermove", { clientX: 48, clientY: 8 });
+    pointerOn(input, "pointerup", { clientX: 48, clientY: 8 });
+    expect(document.activeElement).toBe(input);
+    view.unmount();
+  });
+
+  it("copies by shortcut with the copy command fallback", async () => {
+    setup();
+    const { setData, exec } = stubCopyCommand();
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
+
+    const ctrlShiftC = new KeyboardEvent("keydown", {
+      key: "C",
+      code: "KeyC",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(ctrlShiftC);
+    expect(ctrlShiftC.defaultPrevented).toBe(true);
+    await vi.waitFor(() =>
+      expect(setData).toHaveBeenCalledWith("text/plain", "selected text"),
+    );
+    expect(exec).toHaveBeenCalledWith("copy");
+
+    setData.mockClear();
+    exec.mockClear();
+    const ctrlInsert = new KeyboardEvent("keydown", {
+      key: "Insert",
+      code: "Insert",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(ctrlInsert);
+    expect(ctrlInsert.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      "selected text",
+    ));
+    view.unmount();
+  });
+
+  it("copies by the Copy button and reports a failed copy", async () => {
+    setup();
+    const { setData } = stubCopyCommand();
+    const view = render(() => <RemoteTerminal ptyId={1} typing typingBar app />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    const button = await view.findByLabelText("Copy selection");
+    expect(button.className).toContain("pointer-coarse:min-h-11");
+    expect(viewportOf(input).contains(button)).toBe(false);
+    button.click();
+    await vi.waitFor(() => expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      "selected text",
+    ));
+    setData.mockClear();
+    view.getByTitle("Copy selection").click();
+    await vi.waitFor(() => expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      "selected text",
+    ));
+    view.unmount();
+
+    setup();
+    stubCopyCommand(false, true);
+    const failing = render(() => <RemoteTerminal ptyId={1} typing />);
+    const failingInput = await ready(failing);
+    drag(failingInput, [16, 8], [48, 8]);
+    const error = vi.spyOn(toast, "error");
+    (await failing.findByLabelText("Copy selection")).click();
+    await vi.waitFor(() =>
+      expect(error).toHaveBeenCalledWith("Could not copy to the clipboard"),
+    );
+    failing.unmount();
+  });
+
+  it("copies with Cmd+C on a Mac and leaves Ctrl+C as interrupt", async () => {
+    setup();
+    const { setData } = stubCopyCommand(
+      true,
+      true,
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
+    const cmdC = new KeyboardEvent("keydown", {
+      key: "c",
+      code: "KeyC",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(cmdC);
+    expect(cmdC.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      "selected text",
+    ));
+    setData.mockClear();
+    view.unmount();
+
+    setup();
+    const { setData: interruptSetData } = stubCopyCommand();
+    const plain = render(() => <RemoteTerminal ptyId={1} typing />);
+    const plainInput = await ready(plain);
+    drag(plainInput, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).not.toBeNull());
+    const ctrlC = new KeyboardEvent("keydown", {
+      key: "c",
+      code: "KeyC",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    plainInput.dispatchEvent(ctrlC);
+    expect(ctrlC.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(apiMock.sendInput).toHaveBeenCalledTimes(1));
+    const call = (apiMock.sendInput.mock.calls as unknown[][])[0]!;
+    expect(call[1]).toEqual(Uint8Array.of(3));
+    expect(interruptSetData).not.toHaveBeenCalled();
+    plain.unmount();
+  });
+
+  it("prevents Ctrl+Shift+C without a selection", async () => {
+    setup();
+    const { setData, exec } = stubCopyCommand();
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    const key = new KeyboardEvent("keydown", {
+      key: "C",
+      code: "KeyC",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+    await Promise.resolve();
+    expect(setData).not.toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("lets paste chords through and pastes the browser text", async () => {
+    setup();
+    stubBrowser();
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    const chords: Array<KeyboardEventInit> = [
+      { key: "v", code: "KeyV", ctrlKey: true },
+      { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true },
+      { key: "Insert", code: "Insert", shiftKey: true },
+    ];
+    for (const init of chords) {
+      const key = new KeyboardEvent("keydown", {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+    }
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(paste, {
+      clipboardData: { getData: () => "pasted" },
+    });
+    input.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(apiMock.sendInput).toHaveBeenCalledTimes(1));
+    const pasteCall = (apiMock.sendInput.mock.calls as unknown[][])[0]!;
+    const bytes = pasteCall[1] as Uint8Array;
+    expect(new TextDecoder().decode(bytes)).toBe("pasted");
+    view.unmount();
+  });
+
+  it("tells the Paste key when the clipboard cannot be read", async () => {
+    setup();
+    stubBrowser();
+    const info = vi.spyOn(toast, "info");
+    const view = render(() => <RemoteTerminal ptyId={1} app typing typingBar />);
+    await ready(view);
+    view.getByTitle("Paste (Ctrl+V)").click();
+    await vi.waitFor(() =>
+      expect(info).toHaveBeenCalledWith(
+        "Use the keyboard or a long press to paste",
+      ),
+    );
+    expect(info).not.toHaveBeenCalledWith("Nothing to paste");
+    view.unmount();
+  });
+
+  it("clears the selection on a click without a drag", async () => {
+    setup();
+    const view = render(() => <RemoteTerminal ptyId={1} />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).toEqual(selected));
+    pointerOn(input, "pointerdown", { clientX: 32, clientY: 8 });
+    pointerOn(input, "pointerup", { clientX: 32, clientY: 8 });
+    expect(modelMock.tracked()).toBeNull();
+    await vi.waitFor(() => expect(view.queryByLabelText("Copy selection")).toBeNull());
+    await vi.waitFor(() => {
+      const frame = lastRender();
+      expect(frame?.selection).toBeNull();
+    });
+    view.unmount();
+  });
+
+  it("keeps scrolling on a swipe and selects nothing", async () => {
+    setup();
+    const view = render(() => <RemoteTerminal ptyId={1} />);
+    const input = await ready(view);
+    const viewport = viewportOf(input);
+    makeScrollable(viewport);
+    pointerOn(input, "pointerdown", {
+      pointerType: "touch",
+      pointerId: 5,
+      clientX: 100,
+      clientY: 300,
+    });
+    expect(modelMock.tracked()).toBeNull();
+    touchEvent(input, "touchstart", [{ clientX: 100, clientY: 300 }]);
+    pointerOn(input, "pointermove", {
+      pointerType: "touch",
+      pointerId: 5,
+      clientX: 100,
+      clientY: 200,
+    });
+    touchEvent(input, "touchmove", [{ clientX: 100, clientY: 200 }]);
+    pointerOn(input, "pointerup", {
+      pointerType: "touch",
+      pointerId: 5,
+      clientX: 100,
+      clientY: 200,
+    });
+    touchEvent(input, "touchend", []);
+    expect(viewport.scrollTop).toBe(100);
+    expect(modelMock.tracked()).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(modelMock.tracked()).toBeNull();
+    const frame = lastRender();
+    expect(frame?.selection).toBeNull();
+    view.unmount();
+  });
+
+  it("selects a word on a long press, extends on move and clears on tap", async () => {
+    setup();
+    const view = render(() => <RemoteTerminal ptyId={1} />);
+    const input = await ready(view);
+    const viewport = viewportOf(input);
+    makeScrollable(viewport);
+    const start = {
+      pointerType: "touch",
+      pointerId: 7,
+      clientX: 16,
+      clientY: 8,
+    };
+    pointerOn(input, "pointerdown", start);
+    touchEvent(input, "touchstart", [{ clientX: 16, clientY: 8 }]);
+    expect(modelMock.tracked()).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    await vi.waitFor(() =>
+      expect(modelMock.tracked()).toEqual({
+        anchor: { line: 0, column: 1 },
+        focus: { line: 0, column: 5 },
+        rectangular: false,
+      }),
+    );
+    const copyButton = await view.findByLabelText("Copy selection");
+    pointerOn(input, "pointermove", {
+      ...start,
+      clientX: 48,
+      clientY: 8,
+    });
+    const move = touchEvent(input, "touchmove", [{ clientX: 48, clientY: 8 }]);
+    expect(move.defaultPrevented).toBe(true);
+    expect(modelMock.tracked()).toEqual({
+      anchor: { line: 0, column: 1 },
+      focus: { line: 0, column: 9 },
+      rectangular: false,
+    });
+    expect(viewport.scrollTop).toBe(0);
+    const menu = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(menu);
+    expect(menu.defaultPrevented).toBe(true);
+    pointerOn(input, "pointerup", {
+      ...start,
+      clientX: 48,
+      clientY: 8,
+    });
+    touchEvent(input, "touchend", []);
+    expect(modelMock.tracked()).not.toBeNull();
+    expect(view.queryByLabelText("Copy selection")).toBe(copyButton);
+
+    pointerOn(input, "pointerdown", start);
+    touchEvent(input, "touchstart", [{ clientX: 16, clientY: 8 }]);
+    pointerOn(input, "pointerup", start);
+    touchEvent(input, "touchend", []);
+    expect(modelMock.tracked()).toBeNull();
+    await vi.waitFor(() => expect(view.queryByLabelText("Copy selection")).toBeNull());
+    view.unmount();
+  });
+
+  it("has no selection in a new model", async () => {
+    setup();
+    const [pty, setPty] = createSignal(1);
+    const view = render(() => <RemoteTerminal ptyId={pty()} />);
+    const input = await ready(view);
+    drag(input, [16, 8], [48, 8]);
+    await vi.waitFor(() => expect(modelMock.tracked()).toEqual(selected));
+    expect(view.queryByLabelText("Copy selection")).not.toBeNull();
+    setPty(2);
+    await vi.waitFor(() => expect(rendererMock.attach).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(modelMock.tracked()).toBeNull());
+    await vi.waitFor(() => expect(view.queryByLabelText("Copy selection")).toBeNull());
+    view.unmount();
+  });
 });

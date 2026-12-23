@@ -27,6 +27,52 @@ type CopyOptions = {
   write?: (text: string) => Promise<void>;
 };
 
+/**
+ * Plain HTTP on a private address has no async clipboard: the browser's copy
+ * command still delivers the text through one copy event, without moving the
+ * focus or touching the page selection.
+ */
+function browserCopyCommand(value: string): void {
+  if (
+    typeof document === "undefined" ||
+    typeof document.execCommand !== "function"
+  ) {
+    throw new Error("Clipboard is unavailable");
+  }
+  let delivered = false;
+  const onCopy = (event: Event) => {
+    const data = (event as ClipboardEvent).clipboardData;
+    if (!data) return;
+    data.setData("text/plain", value);
+    event.preventDefault();
+    delivered = true;
+  };
+  document.addEventListener("copy", onCopy);
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  } finally {
+    document.removeEventListener("copy", onCopy);
+  }
+  if (!copied || !delivered) throw new Error("Clipboard is unavailable");
+}
+
+async function writeBrowserClipboard(value: string): Promise<void> {
+  const clipboard =
+    typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(value);
+      return;
+    } catch {
+      // A refused write may still be allowed by the browser's copy command.
+    }
+  }
+  browserCopyCommand(value);
+}
+
 /** Keep main-window clipboard writes in the order the user requested them. */
 export async function writeClipboardText(
   source: string | Promise<string>,
@@ -50,10 +96,7 @@ export async function writeClipboardText(
       throw new Error("Copy source is no longer available");
     if (options?.write) await options.write(value);
     else if (native) await writeText(value);
-    else {
-      if (!navigator.clipboard) throw new Error("Clipboard is unavailable");
-      await navigator.clipboard.writeText(value);
-    }
+    else await writeBrowserClipboard(value);
     return value;
   };
   if (!native) {
