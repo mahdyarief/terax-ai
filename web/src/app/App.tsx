@@ -128,6 +128,7 @@ import type {
   WorkerRequest,
   WorkerResult,
 } from "@/features/orchestration/WorkerPanel";
+import { workerStatus } from "@/features/orchestration/workerStatus";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
@@ -604,7 +605,7 @@ export function App(props: {
                 tabName: run.tabName,
                 title: run.title,
                 provider: run.provider,
-                status: run.status,
+                status: workerStatus(run, result.tasks),
                 updatedAt: run.updatedAt,
               })),
           });

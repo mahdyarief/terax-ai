@@ -4,7 +4,7 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
@@ -22,6 +22,8 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chromium } from "playwright";
+import { holdPort1420 } from "./dev-page.mjs";
+import { stoppedFlow } from "./stopped-flow.mjs";
 
 const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, "../..");
@@ -73,7 +75,7 @@ function firstLine(text) {
 
 function parseArgs(argv) {
   const options = {
-    binary: path.join(REPO, "../target-web-parity/debug/terax"),
+    binary: path.join(REPO, "../target-agent-resume/debug/terax"),
     web: path.join(REPO, "web"),
     cli: null,
     base: BASE_BINARY,
@@ -211,11 +213,14 @@ class Run {
       const command = path.join(fakebin, "commandcode");
       fs.copyFileSync(path.join(FAKES, "claude"), command);
       fs.chmodSync(command, 0o755);
-      const data = path.join(this.root, "xdg/data/app.crynta.terax");
-      fs.mkdirSync(data, { recursive: true });
-      fs.writeFileSync(path.join(data, "terax-settings.json"), JSON.stringify({ cliAgents: { stored: { custom: [
-        { id: CUSTOM_ID, label: "Command Code", command, brief: { kind: "argument" } },
-      ] } } }));
+      // A build has either identifier, and with it either folder.
+      for (const id of ["app.crynta.terax", BASE_ID]) {
+        const data = path.join(this.root, "xdg/data", id);
+        fs.mkdirSync(data, { recursive: true });
+        fs.writeFileSync(path.join(data, "terax-settings.json"), JSON.stringify({ cliAgents: { stored: { custom: [
+          { id: CUSTOM_ID, label: "Command Code", command, brief: { kind: "argument" } },
+        ] } } }));
+      }
     }
     const switches = path.join(this.home, "reach-fake");
     fs.mkdirSync(switches, { recursive: true });
@@ -242,22 +247,14 @@ class Run {
     const web = this.options.web;
     if (!web || !fs.existsSync(web)) return;
     let root = null;
-    let config = null;
     for (const candidate of [path.join(web, "vite.config.ts"), path.join(web, "vite.config.mjs")]) {
-      if (fs.existsSync(candidate)) { root = web; config = candidate; break; }
+      if (fs.existsSync(candidate)) { root = web; break; }
     }
     if (!root) return;
-    if (!(await waitPortFree(1420, 5_000))) fail("vite port 1420 is busy");
-    const candidates = [
-      path.join(root, "node_modules/vite/bin/vite.js"),
-      path.join(root, "..", "node_modules/vite/bin/vite.js"),
-      path.join(REPO, "node_modules/vite/bin/vite.js"),
-    ];
-    const viteBin = candidates.find((candidate) => fs.existsSync(candidate));
-    if (!viteBin) fail(`no vite found for ${root}`);
-    this.vite = spawn(process.execPath, [viteBin, "--config", config, "--port", "1420", "--strictPort"], {
+    await holdPort1420({ note });
+    this.vite = spawn(process.execPath, [path.join(HERE, "dev-page.mjs"), root, "1420"], {
       cwd: root,
-      env: { ...this.env, PATH: `${path.join(root, "node_modules/.bin")}:/usr/bin:/bin` },
+      env: { ...this.env, PATH: "/usr/bin:/bin", ...(process.env.TERAX_VITE_CACHE && { TERAX_VITE_CACHE: process.env.TERAX_VITE_CACHE }) },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
@@ -516,7 +513,9 @@ class Run {
     if (!(await row.count())) return null;
     const button = row.locator('button[aria-label^="Status:"]');
     if (await button.count()) {
-      const label = await button.first().getAttribute("aria-label");
+      // A row that moves to another group is gone for a moment: the caller reads again.
+      const label = await button.first().getAttribute("aria-label", { timeout: 1000 }).catch(() => null);
+      if (label === null) return null;
       const match = /^Status: ([^.]+)\./.exec(label ?? "");
       return match ? match[1] : label;
     }
@@ -1235,7 +1234,7 @@ try {
   await run.startApp();
   if (options.case === "freebuff") run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow }[options.case] ?? flow)(run);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow }[options.case] ?? flow)(run, check);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);
