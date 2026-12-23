@@ -298,10 +298,11 @@ pub(super) fn finished_own(
 pub(super) fn limit_reached(finished_own: bool) -> Value {
     let advice = if finished_own {
         "Three workers are already open, and at least one has finished. \
-         Run `terax agent stop --tab <name> --request-id <id>` to end a finished worker, \
-         then try again."
+         Use agent_stop, or run `terax agent stop --tab <name> --request-id <id>` on the command \
+         line, to end a finished worker, then try again."
     } else {
-        "Three workers are already running. Run `terax agent wait` and try again."
+        "Three workers are already running. Use agent_wait, or run `terax agent wait` on the \
+         command line, and try again."
     };
     json!({
         "status": "limit_reached",
@@ -323,11 +324,12 @@ pub(super) fn log_allow_end(space: &str, id: u64, reason: &str) {
     log::info!("workers: session allowance ended space={space} id={id} reason={reason}");
 }
 
+pub(super) fn auto_start_line(space: &str, provider: &str, allow_id: Option<u64>) -> String {
+    format!("workers: started without a click space={space} provider={provider} allow={allow_id:?}")
+}
+
 pub(super) fn log_auto_start(space: &str, provider: &str, allow_id: Option<u64>) {
-    log::info!(
-        "workers: started without a click space={space} provider={provider} allow={:?}",
-        allow_id
-    );
+    log::info!("{}", auto_start_line(space, provider, allow_id));
 }
 
 pub(super) fn log_auto_stop(space: &str, provider: &str) {

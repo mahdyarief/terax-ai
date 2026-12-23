@@ -2294,8 +2294,9 @@ pub(super) mod tests {
         let waiting = allow::limit_reached(false);
         assert_eq!(
             waiting["advice"],
-            "Three workers are already running. Run `terax agent wait` and try again."
+            "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
+        assert!(advice.contains("Use agent_stop"));
         let command = advice.split('`').nth(1).expect("the advised command is quoted");
         let mut args = serde_json::Map::new();
         let mut parts = command.split_whitespace();
@@ -2331,7 +2332,7 @@ pub(super) mod tests {
         assert!(!allow::finished_own(&live, 2, "space", 5, "host-session"));
         assert_eq!(
             allow::limit_reached(false)["advice"],
-            "Three workers are already running. Run `terax agent wait` and try again."
+            "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
     }
 
@@ -2489,6 +2490,7 @@ pub(super) mod tests {
                 session: "doc",
                 epoch,
                 coordinator: Some(pty),
+                cli: None,
             };
             let reviewed =
                 review(&scope, &team, &settings, std::slice::from_ref(&member), &resumes).unwrap();

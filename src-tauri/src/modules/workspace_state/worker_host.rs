@@ -1124,6 +1124,7 @@ struct ReserveCall<'a> {
     pub valid_coordinator: &'a dyn Fn(&delegation::Coordinator, &Team) -> bool,
     pub live_process: &'a dyn Fn(&Live) -> bool,
     pub auto_start: Option<&'a delegation::PendingStart>,
+    pub cli: Option<&'a str>,
 }
 
 struct ReservedReply {
@@ -1148,6 +1149,7 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
         session: call.session,
         epoch: call.activation_epoch,
         coordinator,
+        cli: call.cli,
     };
     let place = continuation::Place {
         model: call.model,
@@ -1286,6 +1288,10 @@ fn execute_inner(
             let meta = &meta;
             let (session, permissions) = caller.context(app, meta)?;
             check_enabled(meta, req.activation_epoch)?;
+            let cli = app
+                .try_state::<crate::modules::control::ControlState>()
+                .and_then(|state| state.cli_path());
+            let cli = cli.as_deref();
             let scope = SpaceScope::new(&req.boot_id, &req.space_id, &session).map_err(failure)?;
             let view = HostView {
                 scope: &scope,
@@ -1390,6 +1396,7 @@ fn execute_inner(
                                 target: &target,
                                 enable: *enable,
                                 settings: &settings,
+                                cli,
                             })?;
                             let tab_id = host.coordinators.get(&req.space_id).map(|c| c.tab);
                             response = host.snapshot(&view);
@@ -1447,6 +1454,7 @@ fn execute_inner(
                         provider,
                         command,
                         resume: *resume,
+                        cli,
                         brief: &|pty, text| {
                             type_coordinator_brief(app, &req.space_id, pty, text.to_owned())
                         },
@@ -1838,6 +1846,7 @@ fn execute_inner(
                             ptys.pane_target(run.pane, Some(run.pty)).is_some()
                         },
                         auto_start: auto,
+                        cli,
                     })?;
                     response["members"] = json!(reply.members);
                     response["approvalId"] = json!(reply.approval_id);
@@ -1886,6 +1895,7 @@ fn execute_inner(
                         session: &session,
                         epoch: req.activation_epoch,
                         coordinator,
+                        cli,
                     };
                     let place = continuation::Place {
                         model: &s.model,
@@ -2452,7 +2462,13 @@ pub(super) mod tests {
     #[test]
     fn a_command_changed_after_the_review_refuses_the_approval() {
         use super::super::worker_request::{tests::settings, Member};
-        let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator: None };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: None,
+            cli: None,
+        };
         let members = [Member {
             provider: "codex".into(),
             tab_name: "a".into(),
@@ -3938,6 +3954,7 @@ pub(super) mod tests {
                 valid_coordinator: &|c, team| c.eligible(meta, team, true),
                 live_process: &|_| true,
                 auto_start: Some(start),
+                cli: None,
             })?;
             Ok(json!({
                 "members": reply.members,
@@ -4615,5 +4632,45 @@ pub(super) mod tests {
         assert!(!c.eligible(&off, &team, true));
         assert!(c.deactivate().is_some(), "the allowance ends with the binding");
         assert!(c.allow.is_none());
+    }
+
+    #[test]
+    fn the_token_address_and_pane_never_enter_argv_the_digest_the_preview_or_a_log() {
+        use super::super::worker_request::tests::named_settings;
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _, _) = named_settings(dir.path(), "codex", "--yolo");
+        let member = Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            brief: "do the work".into(),
+            ..Default::default()
+        };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: Some("/opt/terax-cli"),
+        };
+        let made = review(
+            &scope,
+            &Team { mcp: true, ..Team::default() },
+            &settings,
+            &[member],
+            &[None],
+        )
+        .unwrap();
+        let launch = &made.launches[0];
+        let log = super::allow::auto_start_line("s", "codex", None);
+        for secret in ["tok-4d9c1f7e2a", "127.0.0.1:51827", "19041"] {
+            for text in [
+                launch.argv.join("\0"),
+                launch.command.clone(),
+                made.digest.clone(),
+                log.clone(),
+            ] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
     }
 }

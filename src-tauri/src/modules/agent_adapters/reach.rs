@@ -1,0 +1,354 @@
+//! How an agent started by Terax reaches this Terax: launch arguments and
+//! the texts that name the tools or the bundled CLI.
+
+use std::path::Path;
+
+use terax_state::settings::AgentBrief;
+
+use crate::modules::agent_command::ResolvedAgent;
+
+/// The MCP server every started Codex and Claude points at Terax.
+pub const SERVER: &str = "terax_pane";
+
+/// The tools of that server an agent may call without a question, plus the
+/// Space's own `list_terminals`. `agent_stop` stays out: it asks first, and a
+/// person can keep the answer for the session.
+pub const ALLOWED: &[&str] = &[
+    "agent_list",
+    "agent_status",
+    "agent_spawn",
+    "agent_assign",
+    "agent_wait",
+    "task_create",
+    "task_send",
+    "task_artifact",
+    "task_inbox",
+    "task_report",
+    "task_complete",
+    "skill_list",
+    "skill_read",
+    "role_list",
+    "list_terminals",
+];
+
+/// Start texts and report lines for one way of reaching Terax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach<'a> {
+    /// The MCP server by launch arguments, with the CLI path as fallback.
+    Tools(&'a str),
+    /// The CLI by exact path, or bare `terax` when no bundled CLI exists.
+    Cli(Option<&'a str>),
+}
+
+impl<'a> Reach<'a> {
+    pub fn for_launch(tools: bool, cli: Option<&'a str>) -> Self {
+        match (tools, cli) {
+            (true, Some(cli)) => Self::Tools(cli),
+            _ => Self::Cli(cli),
+        }
+    }
+
+    fn program(&self) -> String {
+        let path = match self {
+            Self::Tools(cli) => Some(*cli),
+            Self::Cli(cli) => *cli,
+        };
+        match path {
+            Some(path) => serde_json::to_string(path).unwrap_or_else(|_| "terax".to_owned()),
+            None => "terax".to_owned(),
+        }
+    }
+}
+
+/// The launch arguments that make `agent` reach Terax through the MCP server,
+/// directly after the program. `None` for anything that gets no arguments.
+pub fn tools(id: &str, agent: &ResolvedAgent, cli: Option<&str>) -> Option<Vec<String>> {
+    let cli = cli?;
+    if agent.brief != AgentBrief::Argument || owns_server(&agent.args) {
+        return None;
+    }
+    let stem = Path::new(&agent.program).file_stem()?.to_str()?;
+    let quoted = serde_json::to_string(cli).ok()?;
+    match id {
+        "codex" if stem == "codex" && !has_flag(&agent.args, "--remote")
+            && !has_flag(&agent.args, "--cloud") => Some(codex_args(&quoted)),
+        "claude" if stem == "claude" => Some(claude_args(&quoted)),
+        _ => None,
+    }
+}
+
+fn codex_args(cli: &str) -> Vec<String> {
+    vec![
+        "-c".to_owned(),
+        format!(
+            "mcp_servers.{SERVER}={{command={cli},args=[\"mcp\"],env_vars=[\"TERAX_CONTROL_ADDR\",\"TERAX_CONTROL_TOKEN\",\"TERAX_PANE_ID\"]}}"
+        ),
+    ]
+}
+
+fn claude_args(cli: &str) -> Vec<String> {
+    vec![
+        format!(
+            "--mcp-config={{\"mcpServers\":{{\"{SERVER}\":{{\"command\":{cli},\"args\":[\"mcp\"]}}}}}}"
+        ),
+        format!("--allowedTools={}", claude_tools().join(",")),
+    ]
+}
+
+/// The exact tool names Claude may call without a question.
+pub fn claude_tools() -> Vec<String> {
+    ALLOWED
+        .iter()
+        .map(|tool| format!("mcp__{SERVER}__{tool}"))
+        .collect()
+}
+
+fn owns_server(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg.contains("mcp_servers.terax_pane") || arg.contains("\"terax_pane\"")
+    })
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter()
+        .any(|arg| arg == flag || arg.starts_with(&format!("{flag}=")))
+}
+
+/// The fixed beginning of the report line, also the key a follow-up brief is
+/// rewritten by.
+pub const REPORT_START: &str = "When you finish, or need an answer,";
+
+pub fn fixed_start(reach: Reach<'_>) -> String {
+    let program = reach.program();
+    match reach {
+        Reach::Tools(_) => format!(
+            "You coordinate CLI workers in this Terax Space. Use the tools of the MCP server \
+             {SERVER}: agent_spawn (one call per worker), agent_wait with the cursor of the last \
+             call, agent_list, task_complete, and list_terminals for the Space's other open \
+             terminal tabs. If you do not have them, run the program {program} with agent spawn \
+             --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
+             --request-id <id>, agent wait, agent list, task complete, and terminals."
+        ),
+        Reach::Cli(_) => format!(
+            "You coordinate CLI workers in this Terax Space; propose them with `{program} agent \
+             spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
+             --request-id <id>`, one call each; a person approves; then run `{program} agent wait` \
+             with the cursor of the last call until all have reported; read results with \
+             `{program} agent list`; close a task with `{program} task complete`; see the Space's \
+             other open terminal tabs with `{program} terminals`."
+        ),
+    }
+}
+
+pub fn report_line(reach: Reach<'_>) -> String {
+    let program = reach.program();
+    match reach {
+        Reach::Tools(_) => format!(
+            "{REPORT_START} use the tool task_report with message \"<short result>\" (optional \
+             artifact and state question|failed), and task_inbox. If you do not have them, run the \
+             program {program} with task report --message \"<short result>\" [--artifact <file>] \
+             [--state question|failed], and task inbox."
+        ),
+        Reach::Cli(_) => format!(
+            "{REPORT_START} run: {program} task report --message \"<short result>\" \
+             [--artifact <file>] [--state question|failed]. Read messages with: {program} task inbox."
+        ),
+    }
+}
+
+/// Appends the report line, or replaces the line a follow-up still carries
+/// from an earlier launch (which may name an old CLI path).
+pub fn set_report_line(brief: &mut String, line: &str) {
+    let starts: Vec<usize> = brief.match_indices(REPORT_START).map(|(at, _)| at).collect();
+    if starts.is_empty() {
+        brief.push_str("\n\n");
+        brief.push_str(line);
+        return;
+    }
+    for &at in starts.iter().skip(1).rev() {
+        let end = brief[at..].find('\n').map_or(brief.len(), |n| at + n);
+        brief.replace_range(at..end, "");
+    }
+    let at = starts[0];
+    let end = brief[at..].find('\n').map_or(brief.len(), |n| at + n);
+    brief.replace_range(at..end, line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terax_control_protocol::public::agents::AGENT_OPS;
+
+    fn agent(program: &str, args: &[&str]) -> ResolvedAgent {
+        ResolvedAgent {
+            command: String::new(),
+            program: program.into(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: vec![],
+            brief: AgentBrief::Argument,
+            model_flag: Some("--model".into()),
+        }
+    }
+
+    #[test]
+    fn codex_and_claude_put_their_arguments_right_after_the_program() {
+        let codex = tools("codex", &agent("/opt/x/codex", &["--yolo"]), Some("/opt/terax-cli"))
+            .unwrap();
+        assert_eq!(codex[0], "-c");
+        assert_eq!(
+            codex[1],
+            "mcp_servers.terax_pane={command=\"/opt/terax-cli\",args=[\"mcp\"],env_vars=[\"TERAX_CONTROL_ADDR\",\"TERAX_CONTROL_TOKEN\",\"TERAX_PANE_ID\"]}"
+        );
+        let claude = tools("claude", &agent("claude", &[]), Some("/opt/terax-cli")).unwrap();
+        assert_eq!(
+            claude[0],
+            "--mcp-config={\"mcpServers\":{\"terax_pane\":{\"command\":\"/opt/terax-cli\",\"args\":[\"mcp\"]}}}"
+        );
+        let allowed = claude[1].strip_prefix("--allowedTools=").unwrap();
+        assert_eq!(allowed, claude_tools().join(","));
+        assert!(allowed.starts_with("mcp__terax_pane__agent_list,"));
+        assert!(allowed.contains(",mcp__terax_pane__list_terminals"));
+        assert!(!allowed.contains("agent_stop"));
+    }
+
+    #[test]
+    fn a_path_with_a_space_a_quote_and_a_backslash_round_trips() {
+        let cli = r#"/tmp/terax dir/terax "cli" \ bin/terax-cli"#;
+        let codex = tools("codex", &agent("codex", &[]), Some(cli)).unwrap();
+        let quoted = codex[1]
+            .strip_prefix("mcp_servers.terax_pane={command=")
+            .unwrap()
+            .split_once(",args=")
+            .unwrap()
+            .0;
+        assert_eq!(serde_json::from_str::<String>(quoted).unwrap(), cli);
+        assert!(codex[1].ends_with(
+            ",args=[\"mcp\"],env_vars=[\"TERAX_CONTROL_ADDR\",\"TERAX_CONTROL_TOKEN\",\"TERAX_PANE_ID\"]}"
+        ));
+        let claude = tools("claude", &agent("claude", &[]), Some(cli)).unwrap();
+        let config = claude[0].strip_prefix("--mcp-config=").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(config).unwrap();
+        assert_eq!(parsed["mcpServers"]["terax_pane"]["command"], cli);
+        assert_eq!(parsed["mcpServers"]["terax_pane"]["args"], serde_json::json!(["mcp"]));
+    }
+
+    #[test]
+    fn an_owner_server_or_a_remote_codex_session_gets_no_extra_arguments() {
+        for (id, program, args) in [
+            ("codex", "/opt/codex", &["-c", "mcp_servers.terax_pane={command=\"/x\"}"][..]),
+            ("codex", "/opt/codex", &["--remote"][..]),
+            ("codex", "/opt/codex", &["--cloud=yes"][..]),
+            ("claude", "/opt/claude", &["--mcp-config={\"mcpServers\":{\"terax_pane\":{}}}"][..]),
+        ] {
+            assert_eq!(tools(id, &agent(program, args), Some("/cli")), None, "{id} {args:?}");
+        }
+    }
+
+    #[test]
+    fn only_codex_and_claude_argument_briefs_with_a_cli_get_tools() {
+        let cli = Some("/cli");
+        for (id, program) in [
+            ("agy", "/opt/agy"),
+            ("antigravity", "/opt/agy"),
+            ("freebuff", "/opt/freebuff"),
+            ("mine", "/opt/claude"),
+            ("claude", "/usr/bin/npx"),
+            ("claude", "/opt/my-claude"),
+            ("codex", "/opt/my-codex"),
+            ("codex", "npx"),
+            ("claude", "env"),
+        ] {
+            assert_eq!(tools(id, &agent(program, &[]), cli), None, "{id} {program}");
+        }
+        assert_eq!(tools("claude", &agent("/opt/claude", &[]), None), None);
+        let mut manual = agent("claude", &[]);
+        manual.brief = AgentBrief::Manual { auto: false };
+        assert_eq!(tools("claude", &manual, cli), None);
+        let mut flag = agent("codex", &[]);
+        flag.brief = AgentBrief::Flag { flag: "-p".into() };
+        assert_eq!(tools("codex", &flag, cli), None);
+        assert!(tools("claude", &agent("/opt/x/claude", &["--verbose"]), cli).is_some());
+        assert!(tools("codex", &agent("/opt/x/codex", &["--yolo", "-c", "a=b"]), cli).is_some());
+    }
+
+    #[test]
+    fn the_allowed_tools_are_the_agent_tools_without_stop_and_list_terminals() {
+        let mut expected: Vec<&str> = AGENT_OPS
+            .iter()
+            .copied()
+            .filter(|op| *op != "agent_stop")
+            .collect();
+        // The CLI already offers agent_wait; the server lists it beside
+        // agent_list and agent_spawn.
+        if !expected.contains(&"agent_wait") {
+            expected.push("agent_wait");
+        }
+        expected.push("list_terminals");
+        expected.sort();
+        let mut allowed = ALLOWED.to_vec();
+        allowed.sort();
+        assert_eq!(allowed, expected);
+        assert!(!ALLOWED.contains(&"agent_stop"));
+        let names = claude_tools();
+        assert_eq!(names.len(), ALLOWED.len());
+        for (name, tool) in names.iter().zip(ALLOWED) {
+            assert_eq!(name, &format!("mcp__{SERVER}__{tool}"));
+        }
+        let text = format!("{} {}", fixed_start(Reach::Tools("/x")), report_line(Reach::Tools("/x")));
+        for tool in [
+            "agent_spawn",
+            "agent_wait",
+            "agent_list",
+            "task_complete",
+            "list_terminals",
+            "task_report",
+            "task_inbox",
+        ] {
+            assert!(text.contains(tool), "{tool}");
+            assert!(ALLOWED.contains(&tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn texts_name_the_matching_form_and_the_program_path() {
+        let tools_reach = Reach::Tools("/opt/terax cli");
+        let cli_reach = Reach::Cli(Some("/opt/terax cli"));
+        let bare = Reach::Cli(None);
+        let quoted = serde_json::to_string("/opt/terax cli").unwrap();
+        let tools_text = fixed_start(tools_reach);
+        assert!(tools_text.contains("MCP server terax_pane"));
+        assert!(tools_text.contains(&format!("run the program {quoted} with agent spawn")));
+        let cli_text = fixed_start(cli_reach);
+        assert!(!cli_text.contains("MCP server"));
+        assert!(cli_text.contains(&format!("`{quoted} agent spawn --tab")));
+        assert!(cli_text.contains(&format!("`{quoted} terminals`")));
+        assert!(fixed_start(bare).contains("`terax agent spawn --tab"));
+        let report_tools = report_line(tools_reach);
+        assert!(report_tools.starts_with(REPORT_START));
+        assert!(report_tools.contains("tool task_report"));
+        assert!(report_tools.contains(&format!("run the program {quoted} with task report")));
+        let report_cli = report_line(cli_reach);
+        assert!(report_cli.starts_with(REPORT_START));
+        assert!(report_cli.contains(&format!("run: {quoted} task report")));
+        assert!(report_cli.contains(&format!("Read messages with: {quoted} task inbox.")));
+        assert_eq!(
+            report_line(bare),
+            "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state question|failed]. Read messages with: terax task inbox."
+        );
+    }
+
+    #[test]
+    fn a_report_line_is_replaced_once_by_its_fixed_beginning() {
+        let old = report_line(Reach::Cli(Some("/old/terax-cli")));
+        let new = report_line(Reach::Tools("/new/terax-cli"));
+        let mut brief = format!("do the work\n\n{old}");
+        set_report_line(&mut brief, &new);
+        assert_eq!(brief.matches(REPORT_START).count(), 1);
+        assert!(brief.contains(&new));
+        assert!(!brief.contains("/old/terax-cli"));
+        assert!(brief.starts_with("do the work\n\n"));
+        let mut fresh = "do the work".to_owned();
+        set_report_line(&mut fresh, &new);
+        assert_eq!(fresh, format!("do the work\n\n{new}"));
+    }
+}

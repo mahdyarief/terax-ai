@@ -1,5 +1,6 @@
 //! Private 0P messages. Identity, permissions, executable and root are host-owned.
 use super::worker_roles::Team;
+use crate::modules::agent_adapters::reach::{self, Reach};
 use crate::modules::agent_adapters::{executable, launch, Launch};
 use crate::modules::agent_command;
 use crate::modules::agent_resume::continue_args;
@@ -161,8 +162,6 @@ pub(super) fn resolve_title(title: Option<&str>, brief: &str) -> Result<String, 
     Ok(value)
 }
 
-pub(super) const REPORT_LINE: &str = "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state question|failed]. Read messages with: terax task inbox.";
-
 pub(super) fn fingerprint(value: impl Serialize) -> Result<String, String> {
     let bytes = serde_json::to_vec(&value).map_err(|_| "invalid_request")?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
@@ -237,6 +236,7 @@ pub(super) struct ReviewScope<'a> {
     pub session: &'a str,
     pub epoch: u64,
     pub coordinator: Option<u32>,
+    pub cli: Option<&'a str>,
 }
 
 pub(super) fn review(
@@ -247,35 +247,40 @@ pub(super) fn review(
     resumes: &[Option<String>],
 ) -> Result<Review, String> {
     let mut members = super::team_store::compose(team, members)?;
-    if team.mcp && scope.coordinator.is_some() {
-        for member in &mut members {
-            if !member.brief.contains(REPORT_LINE) {
-                member.brief.push_str("\n\n");
-                member.brief.push_str(REPORT_LINE);
-            }
+    check_batch(&members)?;
+    let mut continues = Vec::new();
+    let mut launches = Vec::with_capacity(members.len());
+    for (i, member) in members.iter_mut().enumerate() {
+        let mut agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
+            .map_err(|e| format!("{}: {e}", e.code()))?;
+        let session = resumes.get(i).and_then(Option::as_deref);
+        let args = session.and_then(|id| continue_args(&member.provider, &agent, id));
+        continues.push(args.is_some());
+        if let Some(args) = args {
+            agent.args = args;
+        }
+        with_program(&mut agent)?;
+        let tools = if team.mcp && scope.coordinator.is_some() {
+            let tools = reach::tools(&member.provider, &agent, scope.cli);
+            let line = reach::report_line(Reach::for_launch(tools.is_some(), scope.cli));
+            reach::set_report_line(&mut member.brief, &line);
             if member.brief.len() > super::worker_roles::MAX_PROMPT_BYTES {
                 return Err("prompt_too_large".into());
             }
-        }
+            tools
+        } else {
+            None
+        };
+        launches.push(
+            launch(
+                agent,
+                member.model.as_deref(),
+                &member.brief,
+                tools.as_deref().unwrap_or_default(),
+            )
+            .map_err(|e| e.to_string())?,
+        );
     }
-    check_batch(&members)?;
-    let mut continues = Vec::new();
-    let launches = members
-        .iter()
-        .enumerate()
-        .map(|(i, member)| {
-            let mut agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
-                .map_err(|e| format!("{}: {e}", e.code()))?;
-            let session = resumes.get(i).and_then(Option::as_deref);
-            let args = session.and_then(|id| continue_args(&member.provider, &agent, id));
-            continues.push(args.is_some());
-            if let Some(args) = args {
-                agent.args = args;
-            }
-            with_program(&mut agent)?;
-            launch(agent, member.model.as_deref(), &member.brief).map_err(|e| e.to_string())
-        })
-        .collect::<Result<Vec<_>, String>>()?;
     let digest = fingerprint((
         scope.coordinator,
         team.revision,
@@ -331,22 +336,29 @@ pub(super) mod tests {
             ..Member::default()
         };
         let look = |coordinator: Option<u32>, team: &Team| {
-            let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator };
+            let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator, cli: None };
             review(&scope, team, &settings("--safe"), std::slice::from_ref(&task), &[]).unwrap()
         };
+        let line = reach::report_line(Reach::Cli(None));
         let bound = look(Some(7), &team);
-        assert_eq!(bound.members[0].brief.matches(REPORT_LINE).count(), 1);
+        assert_eq!(bound.members[0].brief.matches(&line).count(), 1);
         let argv = bound.launches[0].argv.join("\0");
-        assert_eq!(argv.matches(REPORT_LINE).count(), 1);
+        assert_eq!(argv.matches(&line).count(), 1);
         let absent = look(None, &team);
-        assert!(!absent.members[0].brief.contains(REPORT_LINE));
-        assert!(!absent.launches[0].argv.join("\0").contains(REPORT_LINE));
+        assert!(!absent.members[0].brief.contains(&line));
+        assert!(!absent.launches[0].argv.join("\0").contains(&line));
         let mcp_off = look(Some(7), &Team { mcp: false, ..Team::default() });
-        assert!(!mcp_off.members[0].brief.contains(REPORT_LINE));
+        assert!(!mcp_off.members[0].brief.contains(&line));
         assert_ne!(bound.digest, absent.digest);
         // The size limit counts the line.
         let huge = Member { brief: "x".repeat(16 * 1024 - 10), ..task.clone() };
-        let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator: Some(7) };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: None,
+        };
         let error = review(&scope, &team, &settings("--safe"), &[huge], &[]).err().unwrap();
         assert_eq!(error, "prompt_too_large");
     }
@@ -354,7 +366,13 @@ pub(super) mod tests {
     #[test]
     fn the_title_is_part_of_the_reviewed_content() {
         let team = Team { mcp: true, ..Team::default() };
-        let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator: None };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: None,
+            cli: None,
+        };
         let member = Member {
             provider: "codex".into(),
             tab_name: "a".into(),
@@ -409,9 +427,49 @@ pub(super) mod tests {
         settings
     }
 
+    pub(in super::super) fn copy_program(dir: &std::path::Path, name: &str) -> String {
+        let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+        let path = dir.join(file);
+        std::fs::write(&path, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::canonicalize(&path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    pub(in super::super) fn named_settings(
+        dir: &std::path::Path,
+        provider: &str,
+        args: &str,
+    ) -> (Settings, String, String) {
+        let program = copy_program(dir, provider);
+        let command = if args.is_empty() {
+            format!("'{program}'")
+        } else {
+            format!("'{program}' {args}")
+        };
+        let mut overrides = serde_json::Map::new();
+        overrides.insert(provider.to_owned(), serde_json::json!({"command": command}));
+        let mut settings = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"overrides": overrides}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        (settings, program, command)
+    }
+
     #[test]
     fn approval_binds_scope_content_and_resolved_command() {
-        let scope = |root, session, epoch, coordinator| ReviewScope { root, session, epoch, coordinator };
+        let scope = |root, session, epoch, coordinator| ReviewScope {
+            root,
+            session,
+            epoch,
+            coordinator,
+            cli: None,
+        };
         let base = scope("/root", "doc", 1, Some(7));
         let team = Team::default();
         let task = Member {
@@ -446,7 +504,13 @@ pub(super) mod tests {
 
     #[test]
     fn review_refuses_unknown_agents_shell_commands_and_option_models() {
-        let scope = ReviewScope { root: "/root", session: "doc", epoch: 1, coordinator: None };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "doc",
+            epoch: 1,
+            coordinator: None,
+            cli: None,
+        };
         let error = |args: &str, provider: &str, model: Option<&str>| {
             let task = Member {
                 provider: provider.into(),
@@ -473,7 +537,13 @@ pub(super) mod tests {
             std::fs::write(&program, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let scope = ReviewScope { root: "/root", session: "doc", epoch: 1, coordinator: None };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "doc",
+            epoch: 1,
+            coordinator: None,
+            cli: None,
+        };
         let task = Member {
             provider: "codex".into(),
             tab_name: "a".into(),
@@ -560,5 +630,314 @@ pub(super) mod tests {
         let extra = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot",
             "action":{"kind":"stopRun","runId":"run","revision":2,"permissions":true}});
         assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+
+    #[test]
+    fn codex_gets_its_server_argument_before_owner_arguments_model_and_brief() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, program, command) = named_settings(dir.path(), "codex", "--yolo -c a=b");
+        let cli = "/opt/terax bin/terax-cli";
+        let team = Team { mcp: true, ..Team::default() };
+        let member = Member {
+            provider: "codex".into(),
+            model: Some("m".into()),
+            tab_name: "review".into(),
+            brief: "do the work".into(),
+            ..Default::default()
+        };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: Some(cli),
+        };
+        let made = review(&scope, &team, &settings, std::slice::from_ref(&member), &[None]).unwrap();
+        let quoted = serde_json::to_string(cli).unwrap();
+        let config = format!(
+            "mcp_servers.terax_pane={{command={quoted},args=[\"mcp\"],env_vars=[\"TERAX_CONTROL_ADDR\",\"TERAX_CONTROL_TOKEN\",\"TERAX_PANE_ID\"]}}"
+        );
+        let brief = format!("do the work\n\n{}", reach::report_line(Reach::Tools(cli)));
+        assert_eq!(
+            made.launches[0].argv,
+            [
+                program.as_str(),
+                "-c",
+                config.as_str(),
+                "--yolo",
+                "-c",
+                "a=b",
+                "--model",
+                "m",
+                brief.as_str(),
+            ]
+        );
+        assert_eq!(made.launches[0].command, command, "the preview command is the owner's text");
+    }
+
+    #[test]
+    fn claude_gets_both_arguments_for_new_model_resume_and_owner_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, program, command) =
+            named_settings(dir.path(), "claude", "--verbose --permission-mode plan");
+        let cli = "/opt/terax-cli";
+        let team = Team { mcp: true, ..Team::default() };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: Some(cli),
+        };
+        let quoted = serde_json::to_string(cli).unwrap();
+        let config = format!(
+            "--mcp-config={{\"mcpServers\":{{\"terax_pane\":{{\"command\":{quoted},\"args\":[\"mcp\"]}}}}}}"
+        );
+        let allowed = format!("--allowedTools={}", reach::claude_tools().join(","));
+        let brief = format!("do the work\n\n{}", reach::report_line(Reach::Tools(cli)));
+        let look = |session: Option<&str>, model: Option<&str>| {
+            let member = Member {
+                provider: "claude".into(),
+                model: model.map(Into::into),
+                tab_name: "review".into(),
+                brief: "do the work".into(),
+                ..Default::default()
+            };
+            let resumes = [session.map(str::to_owned)];
+            let made = review(&scope, &team, &settings, &[member], &resumes).unwrap();
+            assert_eq!(made.launches[0].command, command);
+            made.launches[0].argv.clone()
+        };
+        assert_eq!(
+            look(None, None),
+            [
+                program.as_str(),
+                config.as_str(),
+                allowed.as_str(),
+                "--verbose",
+                "--permission-mode",
+                "plan",
+                brief.as_str(),
+            ]
+        );
+        assert_eq!(
+            look(None, Some("m")),
+            [
+                program.as_str(),
+                config.as_str(),
+                allowed.as_str(),
+                "--verbose",
+                "--permission-mode",
+                "plan",
+                "--model",
+                "m",
+                brief.as_str(),
+            ]
+        );
+        assert_eq!(
+            look(Some("s-1"), Some("m")),
+            [
+                program.as_str(),
+                config.as_str(),
+                allowed.as_str(),
+                "--verbose",
+                "--permission-mode",
+                "plan",
+                "--resume",
+                "s-1",
+                "--model",
+                "m",
+                brief.as_str(),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_resume_keeps_its_root_argument_and_the_owner_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, program, _) = named_settings(dir.path(), "codex", "--yolo -c a=b");
+        let cli = "/opt/terax-cli";
+        let quoted = serde_json::to_string(cli).unwrap();
+        let config = format!(
+            "mcp_servers.terax_pane={{command={quoted},args=[\"mcp\"],env_vars=[\"TERAX_CONTROL_ADDR\",\"TERAX_CONTROL_TOKEN\",\"TERAX_PANE_ID\"]}}"
+        );
+        let brief = format!("do the work\n\n{}", reach::report_line(Reach::Tools(cli)));
+        let member = Member {
+            provider: "codex".into(),
+            model: Some("m".into()),
+            tab_name: "review".into(),
+            brief: "do the work".into(),
+            ..Default::default()
+        };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: Some(cli),
+        };
+        let made = review(
+            &scope,
+            &Team { mcp: true, ..Team::default() },
+            &settings,
+            &[member],
+            &[Some("s-1".into())],
+        )
+        .unwrap();
+        assert!(made.continues[0]);
+        assert_eq!(
+            made.launches[0].argv,
+            [
+                program.as_str(),
+                "-c",
+                config.as_str(),
+                "resume",
+                "--yolo",
+                "-c",
+                "a=b",
+                "s-1",
+                "--model",
+                "m",
+                brief.as_str(),
+            ]
+        );
+    }
+
+    #[test]
+    fn wrapper_remote_agy_custom_and_freebuff_get_no_arguments_and_the_cli_text() {
+        let cli = "/opt/terax-cli";
+        let cli_line = reach::report_line(Reach::Cli(Some(cli)));
+        let brief = format!("do\n\n{cli_line}");
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: Some(cli),
+        };
+        let team = Team { mcp: true, ..Team::default() };
+        let member = |provider: &str| Member {
+            provider: provider.into(),
+            tab_name: "review".into(),
+            brief: "do".into(),
+            ..Default::default()
+        };
+        let look = |settings: &Settings, provider: &str| {
+            review(&scope, &team, settings, &[member(provider)], &[None]).unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let npx = copy_program(dir.path(), "npx");
+        let mut overrides = serde_json::Map::new();
+        overrides.insert("codex".into(), serde_json::json!({"command": format!("'{npx}' codex")}));
+        let mut wrapper = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"overrides": overrides}}});
+        wrapper.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let made = look(&wrapper, "codex");
+        assert_eq!(made.launches[0].argv, [npx.as_str(), "codex", brief.as_str()]);
+        assert_eq!(made.members[0].brief, brief);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, remote_program, _) = named_settings(dir.path(), "codex", "--remote");
+        let made = look(&remote, "codex");
+        assert_eq!(made.launches[0].argv, [remote_program.as_str(), "--remote", brief.as_str()]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let agy = copy_program(dir.path(), "agy");
+        let mut overrides = serde_json::Map::new();
+        overrides.insert("antigravity".into(), serde_json::json!({"command": format!("'{agy}'")}));
+        let mut agy_settings = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"overrides": overrides}}});
+        agy_settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let made = look(&agy_settings, "antigravity");
+        assert_eq!(
+            made.launches[0].argv,
+            [agy.as_str(), "--prompt-interactive", brief.as_str()]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let codex_named = copy_program(dir.path(), "codex");
+        let mut custom = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"custom": [{
+            "id": "mine", "label": "Mine", "command": format!("'{codex_named}'"),
+            "brief": {"kind": "argument"}
+        }]}}});
+        custom.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let made = look(&custom, "mine");
+        assert_eq!(made.launches[0].argv, [codex_named.as_str(), brief.as_str()]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (freebuff, freebuff_program, _) = named_settings(dir.path(), "freebuff", "");
+        let made = look(&freebuff, "freebuff");
+        assert_eq!(made.launches[0].argv, [freebuff_program.as_str()]);
+        assert_eq!(made.members[0].brief, brief);
+    }
+
+    #[test]
+    fn tools_change_the_digest_and_not_the_preview_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, program, command) = named_settings(dir.path(), "codex", "--yolo");
+        let team = Team { mcp: true, ..Team::default() };
+        let look = |cli: Option<&str>| {
+            let member = Member {
+                provider: "codex".into(),
+                tab_name: "a".into(),
+                brief: "do".into(),
+                ..Default::default()
+            };
+            let scope = ReviewScope {
+                root: "/root",
+                session: "s",
+                epoch: 1,
+                coordinator: Some(7),
+                cli,
+            };
+            review(&scope, &team, &settings, &[member], &[None]).unwrap()
+        };
+        let none = look(None);
+        let one = look(Some("/opt/terax-cli"));
+        let other = look(Some("/opt/other/terax-cli"));
+        assert_ne!(none.digest, one.digest);
+        assert_ne!(one.digest, other.digest);
+        for reviewed in [&none, &one, &other] {
+            assert_eq!(reviewed.launches[0].command, command);
+            assert_eq!(reviewed.launches[0].argv[0], program);
+        }
+        assert!(!none.launches[0].argv.join("\0").contains("terax_pane"));
+        assert!(one.launches[0].argv.join("\0").contains("mcp_servers.terax_pane="));
+    }
+
+    #[test]
+    fn a_follow_up_brief_with_an_old_report_line_is_replaced_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _, _) = named_settings(dir.path(), "codex", "");
+        let cli = "/new/terax-cli";
+        let old = reach::report_line(Reach::Cli(Some("/old/terax-cli")));
+        let member = Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            brief: format!("follow up\n\n{old}"),
+            ..Default::default()
+        };
+        let scope = ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator: Some(7),
+            cli: Some(cli),
+        };
+        let made = review(
+            &scope,
+            &Team { mcp: true, ..Team::default() },
+            &settings,
+            &[member],
+            &[None],
+        )
+        .unwrap();
+        let line = reach::report_line(Reach::Tools(cli));
+        assert_eq!(made.members[0].brief.matches(reach::REPORT_START).count(), 1);
+        assert!(made.members[0].brief.contains(&line));
+        assert!(!made.members[0].brief.contains("/old/terax-cli"));
+        assert_eq!(made.launches[0].argv.last().unwrap(), &made.members[0].brief);
     }
 }

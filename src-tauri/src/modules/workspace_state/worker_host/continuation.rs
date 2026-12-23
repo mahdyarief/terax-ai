@@ -457,7 +457,13 @@ mod tests {
     #[test]
     fn the_review_covers_whether_the_conversation_continues() {
         let dir = tempfile::tempdir().unwrap();
-        let scope = ReviewScope { root: ROOT, session: "s", epoch: 5, coordinator: Some(2) };
+        let scope = ReviewScope {
+            root: ROOT,
+            session: "s",
+            epoch: 5,
+            coordinator: Some(2),
+            cli: None,
+        };
         let look = |settings: &Settings, session: Option<&str>| {
             let resumes = [session.map(str::to_owned)];
             review(&scope, &Default::default(), settings, &[next("run")], &resumes).unwrap()

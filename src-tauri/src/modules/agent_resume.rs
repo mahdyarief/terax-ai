@@ -178,7 +178,9 @@ mod tests {
         let argv = |id: &str, program: &str, args: &[&str]| {
             let mut agent = agent(program, args);
             agent.args = continue_args(id, &agent, "s-1").unwrap();
-            crate::modules::agent_adapters::launch(agent, Some("m"), "next task").unwrap().argv
+            crate::modules::agent_adapters::launch(agent, Some("m"), "next task", &[])
+                .unwrap()
+                .argv
         };
         assert_eq!(
             argv("claude", "/opt/claude", &["--permission-mode", "plan", "--effort=high"]),

@@ -5,6 +5,7 @@ use super::super::worker_request::{fingerprint, WORKER_SCOPE};
 use super::super::worker_roles::{Team, MAX_PROMPT_BYTES};
 use super::delegation::Coordinator;
 use super::*;
+use crate::modules::agent_adapters::reach::{self, Reach};
 use crate::modules::agent_adapters::{executable, launch, Launch};
 use crate::modules::pty::worker::Ended;
 use crate::modules::{agent_command, agent_resume};
@@ -15,11 +16,6 @@ use terax_state::settings::Settings;
 
 const DEFAULT_INSTRUCTIONS: &str =
     "Wait for the person's task. Split it only when parts are independent.";
-const FIXED_START: &str = "You coordinate CLI workers in this Terax Space; propose them with \
-`terax agent spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
---request-id <id>`, one call each; a person approves; then run `terax agent wait` with the \
-cursor of the last call until all have reported; read results with `terax agent list`; close a \
-task with `terax task complete`.";
 
 fn enabled_agents(settings: &Settings) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
@@ -40,7 +36,11 @@ fn enabled_agents(settings: &Settings) -> Vec<String> {
     ids
 }
 
-pub(super) fn start_text(team: &Team, settings: &Settings) -> Result<String, String> {
+pub(super) fn start_text(
+    team: &Team,
+    settings: &Settings,
+    reach: Reach<'_>,
+) -> Result<String, String> {
     let editable = team
         .coordinator
         .as_ref()
@@ -49,7 +49,7 @@ pub(super) fn start_text(team: &Team, settings: &Settings) -> Result<String, Str
         .unwrap_or(DEFAULT_INSTRUCTIONS);
     let names = enabled_agents(settings);
     let agents = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
-    let text = format!("{FIXED_START}\nAgents turned on: {agents}.\n{editable}");
+    let text = format!("{}\nAgents turned on: {agents}.\n{editable}", reach::fixed_start(reach));
     if text.len() > MAX_PROMPT_BYTES {
         return Err("prompt_too_large".into());
     }
@@ -82,6 +82,7 @@ pub(super) fn prepare_launch(
     command: &str,
     text: &str,
     resume: Option<&str>,
+    cli: Option<&str>,
 ) -> Result<Launch, String> {
     let mut agent = agent_command::resolve(settings, provider, WORKER_SCOPE)
         .map_err(|e| e.code())?;
@@ -106,7 +107,8 @@ pub(super) fn prepare_launch(
         agent.args = agent_resume::continue_args(provider, &agent, id)
             .ok_or("stale_context")?;
     }
-    launch(agent, model, text).map_err(|e| e.to_string())
+    let tools = if team.mcp { reach::tools(provider, &agent, cli) } else { None };
+    launch(agent, model, text, tools.as_deref().unwrap_or_default()).map_err(|e| e.to_string())
 }
 
 pub(super) fn resume_id<'a>(
@@ -155,6 +157,7 @@ pub(super) struct Start<'a, 'v> {
     pub provider: &'a str,
     pub command: &'a str,
     pub resume: bool,
+    pub cli: Option<&'a str>,
     /// Starts typing the start text when the agent is automatic. Returns
     /// whether the typing thread started.
     pub brief: &'a dyn Fn(u32, &str) -> bool,
@@ -227,7 +230,11 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
         team = team_store::save(ctx.team_path, team)?;
         ctx.host.settings_saved(ctx.space_id, true);
     }
-    let text = start_text(&team, ctx.settings)?;
+    let reach = Reach::for_launch(
+        team.mcp && reach::tools(ctx.provider, &agent, ctx.cli).is_some(),
+        ctx.cli,
+    );
+    let text = start_text(&team, ctx.settings, reach)?;
     let title = tab_title(&ctx.state.model, ctx.space_id);
     let mut staged = super::super::worker_tabs::stage(&ctx.state.model, ctx.space_id, &title)?;
     if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
@@ -242,6 +249,7 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
         ctx.command,
         &text,
         resume_plan.as_ref().map(|(id, _)| id.as_str()),
+        ctx.cli,
     )?;
     let closed = match &resume_plan {
         Some((_, old_pty)) => usage::replace_leaf_session(
@@ -355,6 +363,7 @@ pub(super) struct Adopt<'a> {
     pub target: &'a crate::modules::pty::PaneTarget,
     pub enable: bool,
     pub settings: &'a Settings,
+    pub cli: Option<&'a str>,
 }
 
 pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
@@ -363,7 +372,7 @@ pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
         return Err("MCP disabled".into());
     }
     let text = if ctx.enable {
-        Some(start_text(&team, ctx.settings)?)
+        Some(start_text(&team, ctx.settings, Reach::Cli(ctx.cli))?)
     } else {
         None
     };
@@ -617,6 +626,7 @@ mod tests {
         settings: Settings,
         command: String,
         session: String,
+        cli: Option<String>,
         briefs: Arc<std::sync::Mutex<Vec<(u32, String)>>>,
     }
 
@@ -666,6 +676,7 @@ mod tests {
             settings,
             command,
             session: "sess".into(),
+            cli: None,
             briefs: Arc::default(),
         }
     }
@@ -694,6 +705,7 @@ mod tests {
             let settings = &self.settings;
             let stream = &self.stream;
             let briefs = self.briefs.clone();
+            let cli = self.cli.clone();
             let brief = move |pty: u32, text: &str| {
                 briefs.lock().unwrap().push((pty, text.to_owned()));
                 true
@@ -726,6 +738,7 @@ mod tests {
                     provider: &provider,
                     command: &command,
                     resume,
+                    cli: cli.as_deref(),
                     brief: &brief,
                     deps,
                 })
@@ -782,7 +795,16 @@ mod tests {
         /// Makes provider claude a real path named claude, so resume argv works.
         fn use_claude_program(&mut self) {
             let program = self._dir.path().join(if cfg!(windows) { "claude.exe" } else { "claude" });
-            std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            std::fs::write(&program, b"#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    &program,
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            }
             let command = format!("'{}'", program.display());
             let mut settings = Settings::default();
             let patch = json!({"cliAgents": {"stored": {"overrides": {
@@ -873,7 +895,7 @@ mod tests {
     fn start_text_has_fixed_and_editable_parts_and_names_enabled_agents() {
         let team = Team::default();
         let settings = Settings::default();
-        let text = start_text(&team, &settings).unwrap();
+        let text = start_text(&team, &settings, Reach::Cli(None)).unwrap();
         assert!(text.contains("You coordinate CLI workers in this Terax Space"));
         assert!(text.contains(
             "terax agent spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" --request-id <id>"
@@ -891,9 +913,182 @@ mod tests {
             }),
             ..Default::default()
         };
-        let text = start_text(&custom, &settings).unwrap();
+        let text = start_text(&custom, &settings, Reach::Cli(None)).unwrap();
         assert!(text.contains("Do exactly this."));
         assert!(!text.contains(DEFAULT_INSTRUCTIONS));
+    }
+
+    #[test]
+    fn a_coordinator_gets_exact_arguments_for_new_model_resume_and_owner_arguments() {
+        use super::super::super::worker_request::tests::named_settings;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = "/opt/terax bin/terax-cli";
+        let quoted = serde_json::to_string(cli).unwrap();
+        let text = reach::fixed_start(Reach::Tools(cli));
+        let team = |provider: &str, model: Option<&str>| Team {
+            mcp: true,
+            coordinator: Some(CoordinatorSettings {
+                provider: Some(provider.into()),
+                model: model.map(Into::into),
+                instructions: None,
+            }),
+            ..Default::default()
+        };
+        let go = |settings: &Settings,
+                  team: &Team,
+                  provider: &str,
+                  command: &str,
+                  resume: Option<&str>| {
+            prepare_launch(settings, team, provider, command, &text, resume, Some(cli))
+                .unwrap()
+                .argv
+        };
+
+        let (claude_settings, claude, claude_command) =
+            named_settings(dir.path(), "claude", "--verbose --permission-mode plan");
+        let claude_config = format!(
+            "--mcp-config={{\"mcpServers\":{{\"terax_pane\":{{\"command\":{quoted},\"args\":[\"mcp\"]}}}}}}"
+        );
+        let allowed = format!("--allowedTools={}", reach::claude_tools().join(","));
+        assert_eq!(
+            go(&claude_settings, &team("claude", None), "claude", &claude_command, None),
+            [
+                claude.as_str(),
+                claude_config.as_str(),
+                allowed.as_str(),
+                "--verbose",
+                "--permission-mode",
+                "plan",
+                text.as_str(),
+            ]
+        );
+        assert_eq!(
+            go(&claude_settings, &team("claude", Some("m")), "claude", &claude_command, None),
+            [
+                claude.as_str(),
+                claude_config.as_str(),
+                allowed.as_str(),
+                "--verbose",
+                "--permission-mode",
+                "plan",
+                "--model",
+                "m",
+                text.as_str(),
+            ]
+        );
+        assert_eq!(
+            go(
+                &claude_settings,
+                &team("claude", Some("m")),
+                "claude",
+                &claude_command,
+                Some("s-1")
+            ),
+            [
+                claude.as_str(),
+                claude_config.as_str(),
+                allowed.as_str(),
+                "--verbose",
+                "--permission-mode",
+                "plan",
+                "--resume",
+                "s-1",
+                "--model",
+                "m",
+                text.as_str(),
+            ]
+        );
+
+        let (codex_settings, codex, codex_command) =
+            named_settings(dir.path(), "codex", "--yolo -c a=b");
+        let codex_config = format!(
+            "mcp_servers.terax_pane={{command={quoted},args=[\"mcp\"],env_vars=[\"TERAX_CONTROL_ADDR\",\"TERAX_CONTROL_TOKEN\",\"TERAX_PANE_ID\"]}}"
+        );
+        assert_eq!(
+            go(&codex_settings, &team("codex", None), "codex", &codex_command, None),
+            [
+                codex.as_str(),
+                "-c",
+                codex_config.as_str(),
+                "--yolo",
+                "-c",
+                "a=b",
+                text.as_str(),
+            ]
+        );
+        assert_eq!(
+            go(&codex_settings, &team("codex", Some("m")), "codex", &codex_command, None),
+            [
+                codex.as_str(),
+                "-c",
+                codex_config.as_str(),
+                "--yolo",
+                "-c",
+                "a=b",
+                "--model",
+                "m",
+                text.as_str(),
+            ]
+        );
+        assert_eq!(
+            go(
+                &codex_settings,
+                &team("codex", Some("m")),
+                "codex",
+                &codex_command,
+                Some("s-1")
+            ),
+            [
+                codex.as_str(),
+                "-c",
+                codex_config.as_str(),
+                "resume",
+                "--yolo",
+                "-c",
+                "a=b",
+                "s-1",
+                "--model",
+                "m",
+                text.as_str(),
+            ]
+        );
+    }
+
+    #[test]
+    fn start_coordinator_gives_claude_the_server_arguments_and_the_tool_text() {
+        let mut rig = rig();
+        rig.use_claude_program();
+        rig.cli = Some("/opt/terax-cli".into());
+        let launches = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawn = |_: &str, _: u32, _: u32, _: &Path, launch: &Launch| {
+            launches.lock().unwrap().push(launch.clone());
+            Ok((40, Ended::fake(false)))
+        };
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "claude", &rig.command.clone(), false, deps).unwrap();
+        let launches = launches.lock().unwrap();
+        let launch = &launches[0];
+        let quoted = serde_json::to_string("/opt/terax-cli").unwrap();
+        assert_eq!(
+            launch.argv[1],
+            format!(
+                "--mcp-config={{\"mcpServers\":{{\"terax_pane\":{{\"command\":{quoted},\"args\":[\"mcp\"]}}}}}}"
+            )
+        );
+        assert_eq!(
+            launch.argv[2],
+            format!("--allowedTools={}", reach::claude_tools().join(","))
+        );
+        let text = launch.argv.last().unwrap();
+        assert!(text.contains("MCP server terax_pane"), "{text}");
+        assert!(text.contains(&format!("run the program {quoted} with agent spawn")), "{text}");
+        assert!(!text.contains("`terax agent spawn"));
     }
 
     #[test]
@@ -901,10 +1096,10 @@ mod tests {
         let mut rig = rig();
         let settings = rig.settings.clone();
         let team = Team::default();
-        let text = start_text(&team, &settings).unwrap();
-        let launch = prepare_launch(&settings, &team, "freebuff", &rig.command, &text, None).unwrap();
+        let text = start_text(&team, &settings, Reach::Cli(None)).unwrap();
+        let launch = prepare_launch(&settings, &team, "freebuff", &rig.command, &text, None, None).unwrap();
         assert!(launch.manual && !launch.auto);
-        assert!(!launch.argv.join("\0").contains(FIXED_START));
+        assert!(!launch.argv.join("\0").contains(&reach::fixed_start(Reach::Cli(None))));
         let spawned = Arc::new(AtomicUsize::new(0));
         let spawn = fake_spawn(spawned.clone());
         let deps = Deps {
@@ -1177,6 +1372,7 @@ mod tests {
                     target: &target,
                     enable: true,
                     settings,
+                    cli: None,
                 })
             })
             .unwrap();
@@ -1493,6 +1689,7 @@ mod tests {
                     target,
                     enable,
                     settings,
+                    cli: None,
                 })
             })
         };

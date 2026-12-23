@@ -197,6 +197,14 @@ impl ControlState {
         })
     }
 
+    pub fn cli_path(&self) -> Option<String> {
+        if self.0.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let runtime = self.0.runtime.get()?;
+        runtime.cli_path.as_ref().map(fs::to_canon)
+    }
+
     pub fn shell_env(&self, pane_id: u32) -> Option<ShellControlEnv> {
         if self.0.shutting_down.load(Ordering::Acquire) {
             return None;

@@ -15,6 +15,8 @@ use terax_state::settings::AgentBrief;
 use crate::modules::agent_command::ResolvedAgent;
 use crate::modules::lsp;
 
+pub mod reach;
+
 // Windows caps a process command line at 32767 UTF-16 units, so keep the
 // single brief argument well below that on its own.
 const MAX_BRIEF_BYTES: usize = 16 * 1024;
@@ -63,6 +65,7 @@ pub fn launch(
     agent: ResolvedAgent,
     model: Option<&str>,
     brief: &str,
+    tools: &[String],
 ) -> Result<Launch, AdapterError> {
     check_model(&agent, model)?;
     let manual = matches!(agent.brief, AgentBrief::Manual { .. });
@@ -70,6 +73,7 @@ pub fn launch(
     let auto = matches!(agent.brief, AgentBrief::Manual { auto: true })
         && !never_auto(&agent.program, &agent.args);
     let mut argv = vec![agent.program];
+    argv.extend(tools.iter().cloned());
     argv.extend(agent.args);
     if let (Some(flag), Some(model)) = (agent.model_flag, model) {
         argv.extend([flag, model.to_string()]);
@@ -231,6 +235,14 @@ fn validate_brief(brief: &str, manual: bool) -> Result<(), AdapterError> {
 mod tests {
     use super::*;
 
+    fn launch(
+        agent: ResolvedAgent,
+        model: Option<&str>,
+        brief: &str,
+    ) -> Result<Launch, AdapterError> {
+        super::launch(agent, model, brief, &[])
+    }
+
     fn agent(brief: AgentBrief, model_flag: Option<&str>) -> ResolvedAgent {
         ResolvedAgent {
             command: "A=1 agent --auto 'two words'".into(),
@@ -255,6 +267,22 @@ mod tests {
         assert!(!made.manual);
         let made = launch(agent(AgentBrief::Argument, Some("--model")), None, brief).unwrap();
         assert_eq!(made.argv, ["/opt/agent", "--auto", "two words", brief]);
+    }
+
+    #[test]
+    fn tool_arguments_follow_the_program_and_come_before_the_owner_arguments() {
+        let tools = vec!["-c".to_string(), "x=y".to_string()];
+        let made = super::launch(
+            agent(AgentBrief::Argument, Some("--model")),
+            Some("m"),
+            "do it",
+            &tools,
+        )
+        .unwrap();
+        assert_eq!(
+            made.argv,
+            ["/opt/agent", "-c", "x=y", "--auto", "two words", "--model", "m", "do it"]
+        );
     }
 
     #[test]
