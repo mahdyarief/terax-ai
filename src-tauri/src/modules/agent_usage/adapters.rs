@@ -15,6 +15,7 @@ const MAX_MODEL_CHARS: usize = 120;
 const DISCOVERY_BUDGET: usize = 4096;
 /// Names looked at to find ended sessions again.
 const FIND_BUDGET: usize = 50_000;
+const MAX_SUBAGENT_LOGS: usize = 1000;
 const CODEX_MAX_DEPTH: usize = 4;
 const MS_THRESHOLD: u64 = 100_000_000_000;
 const MAX_COST_MICROS: u64 = 1_000_000_000_000;
@@ -539,6 +540,27 @@ fn in_claude_roots(encoded: &[String], name: &str) -> bool {
     encoded
         .iter()
         .any(|root| name.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+}
+
+/// Logs of the subagents a Claude session started, in a folder named after it.
+/// True when there are more than are read.
+pub(super) fn subagent_logs(provider: &str, log: &Path) -> (Vec<PathBuf>, bool) {
+    let own = log.with_extension("");
+    let dir = own.join("subagents");
+    if provider != "claude" || !real_dir(&own) || !real_dir(&dir) {
+        return (Vec::new(), false);
+    }
+    let mut logs: Vec<PathBuf> = sorted_entries(&dir)
+        .into_iter()
+        .filter(|path| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.starts_with("agent-") && name.ends_with(".jsonl")
+        })
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
+        .collect();
+    let more = logs.len() > MAX_SUBAGENT_LOGS;
+    logs.truncate(MAX_SUBAGENT_LOGS);
+    (logs, more)
 }
 
 fn uuid_v7_day(session: &str) -> Option<(i64, u32, u32)> {

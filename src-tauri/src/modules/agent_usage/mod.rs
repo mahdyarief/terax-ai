@@ -16,6 +16,8 @@ mod ledger;
 mod quota;
 mod rate;
 
+use ledger::Gap;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Sample {
@@ -426,13 +428,18 @@ fn codex_matches_root(path: &Path, root: &Path) -> bool {
     declared
 }
 
-/// One session log to read to its end.
+/// One session whose logs are read to their end.
 struct Target {
     provider: String,
     session: String,
     hashed: String,
     owner: ledger::Owner,
-    file: PathBuf,
+    /// Cursor key and path of each log still to read, the session's own last.
+    files: Vec<(String, PathBuf)>,
+    /// The session's own log exists.
+    found: bool,
+    /// More subagent logs than are read.
+    more: bool,
     /// Named by the caller; otherwise found again from the ledger alone.
     given: bool,
 }
@@ -462,9 +469,7 @@ fn scan_targets(
             continue;
         }
         let session = binding.session.trim().to_string();
-        if let Some(file) = adapters::discover(&provider, home, root, &session) {
-            targets.push(Target { provider, session, hashed, owner, file, given: true });
-        }
+        targets.push(target(home, root, provider, session, hashed, owner, true));
     }
     let mut lost: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for key in unread.keys() {
@@ -479,22 +484,37 @@ fn scan_targets(
         let mut found = adapters::find_sessions(provider, home, root, &wanted);
         for hashed in wanted {
             let session = found.remove(hashed).unwrap_or_default();
-            let file = adapters::discover(provider, home, root, &session).unwrap_or_default();
             let owner = unread
                 .get(&ledger::owner_key(provider, hashed))
                 .map(|owner| (*owner).clone())
                 .unwrap_or_default();
-            targets.push(Target {
-                provider: provider.to_string(),
-                session,
-                hashed: hashed.to_string(),
-                owner,
-                file,
-                given: false,
-            });
+            targets.push(target(home, root, provider.into(), session, hashed.into(), owner, false));
         }
     }
     targets
+}
+
+fn target(
+    home: &Path,
+    root: &Path,
+    provider: String,
+    session: String,
+    hashed: String,
+    owner: ledger::Owner,
+    given: bool,
+) -> Target {
+    let mut files = Vec::new();
+    let mut more = false;
+    let own = adapters::discover(&provider, home, root, &session);
+    let found = own.is_some();
+    if let Some(own) = own {
+        let cursor = ledger::cursor_key(&provider, &session);
+        let (logs, rest) = adapters::subagent_logs(&provider, &own);
+        more = rest;
+        files.extend(logs.into_iter().map(|log| (ledger::subagent_cursor_key(&cursor, &log), log)));
+        files.push((cursor, own));
+    }
+    Target { provider, session, hashed, owner, files, found, more, given }
 }
 
 struct Piece {
@@ -512,16 +532,22 @@ fn scan_piece(
     now: u64,
 ) -> Piece {
     let mut piece = Piece { read: 0, changed: false };
-    while let Some(target) = targets.last() {
+    while let Some(target) = targets.last_mut() {
         let key = ledger::owner_key(&target.provider, &target.hashed);
-        let cursor_key = ledger::cursor_key(&target.provider, &target.session);
-        let before = (ledger.cursors.get(&cursor_key).copied(), ledger.partial);
-        let (read, done) = scan_file(ledger, ledger_path, root, target, &key, &cursor_key, limit - piece.read);
-        piece.read += read;
-        piece.changed |= before != (ledger.cursors.get(&cursor_key).copied(), ledger.partial);
-        if !done {
-            break;
+        if let Some((cursor_key, file)) = target.files.last() {
+            let before = (ledger.cursors.get(cursor_key).copied(), ledger.gaps.len());
+            let (read, done) =
+                scan_file(ledger, ledger_path, root, target, file, &key, cursor_key, limit - piece.read);
+            piece.read += read;
+            piece.changed |= before != (ledger.cursors.get(cursor_key).copied(), ledger.gaps.len());
+            if !done {
+                break;
+            }
+            target.files.pop();
+            continue;
         }
+        piece.changed |= target.more && ledger.gaps.insert(Gap::Skipped);
+        piece.changed |= ledger.checked(&key, target.found);
         if !target.given {
             match ledger.closed_at(&key) {
                 Some(end) if now < end.saturating_add(SETTLE_MS) => {}
@@ -543,16 +569,18 @@ fn scan_piece(
 
 /// Read one piece. Returns the bytes read and whether the log is done: read to
 /// its end, or to the first sample after the session ended.
+#[allow(clippy::too_many_arguments)]
 fn scan_file(
     ledger: &mut ledger::Ledger,
     ledger_path: &Path,
     root: &Path,
     target: &Target,
+    path: &Path,
     key: &str,
     cursor_key: &str,
     limit: u64,
 ) -> (u64, bool) {
-    let Target { provider, session, hashed, owner, file: path, .. } = target;
+    let Target { provider, session, hashed, owner, .. } = target;
     let Ok(meta) = fs::symlink_metadata(path) else {
         return (0, true);
     };
@@ -562,7 +590,7 @@ fn scan_file(
     let len = meta.len();
     let mut cursor = ledger.cursors.get(cursor_key).copied().unwrap_or(0);
     if cursor > len {
-        ledger.partial = true;
+        ledger.gaps.insert(Gap::Skipped);
         cursor = 0;
     }
     if cursor == len {
@@ -573,7 +601,7 @@ fn scan_file(
     }
     let codex = provider == "codex";
     if codex && !codex_matches_root(path, root) {
-        ledger.partial = true;
+        ledger.gaps.insert(Gap::Skipped);
         return (0, true);
     }
     let remaining = len - cursor;
@@ -597,7 +625,7 @@ fn scan_file(
         // is skipped, or the cursor would never move.
         if read >= SCAN_PIECE_BYTES {
             ledger.cursors.insert(cursor_key.to_string(), cursor + read);
-            ledger.partial = true;
+            ledger.gaps.insert(Gap::Skipped);
             return (read, to_end);
         }
         return (read, to_end);
@@ -734,13 +762,20 @@ fn snapshot(
 ) -> Result<Value, String> {
     let mut rows = serde_json::to_value(&ledger.rows).map_err(|_| "Invalid usage snapshot")?;
     if let Some(rows) = rows.as_array_mut() {
+        // A subagent's log is read after its session's own.
+        rows.sort_by_key(|row| row["at"].as_u64());
         for row in rows {
             rate::annotate(row);
         }
     }
+    let mut missing: Vec<Value> = ledger.gaps.iter().map(|gap| json!(gap)).collect();
+    if unfinished || ledger.rechecking() {
+        missing.push(json!("reading"));
+    }
     Ok(json!({
         "enabled": ledger.enabled_since.is_some(),
-        "partial": ledger.partial || unfinished,
+        "partial": !missing.is_empty(),
+        "missing": missing,
         "updatedAt": now,
         "clients": clients,
         "rows": rows,
@@ -1530,7 +1565,7 @@ mod tests {
         // reads them only to set its baseline and attributes nothing.
         assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 40);
         assert!(b.rows.is_empty(), "B must not claim samples A already owned");
-        assert!(!b.partial);
+        assert!(!b.partial());
     }
 
     #[test]
@@ -1574,7 +1609,7 @@ mod tests {
         assert_eq!(a.rows.iter().map(|r| r.input).sum::<u64>(), 30);
         assert_eq!(a.rows.len(), 2);
         assert!(b.rows.is_empty(), "B must not re-count messages A owned");
-        assert!(!b.partial);
+        assert!(!b.partial());
     }
 
     #[test]
@@ -2548,5 +2583,151 @@ mod tests {
             codex_request(2000, [9500, 0, 0, 95], [40, 0, 0, 1]),
         ]);
         assert_eq!(inputs(&log.run(true, "read", 3000)), [40]);
+    }
+
+    impl Log {
+        /// Write the log of a subagent of the session.
+        fn write_subagent(&self, name: &str, lines: &[String]) -> PathBuf {
+            let dir = claude_path(&self.home, &self.root, SESSION).with_extension("").join("subagents");
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(name);
+            fs::write(&file, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+            file
+        }
+
+        fn saved(&self) -> Value {
+            serde_json::from_slice(&fs::read(&self.ledger).unwrap()).unwrap()
+        }
+
+        fn save(&self, ledger: &Value) {
+            fs::write(&self.ledger, ledger.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn subagents_count_under_their_session_while_it_runs_and_after_it_ended() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        let line = |id: &str, second: u64, input| claude_line(SESSION, id, &at(second * 1000), input, 1);
+        log.write(&[line("m1", 1, 1), line("m2", 5, 2)]);
+        let mut first = vec![line("a1", 2, 10)];
+        log.write_subagent("agent-one.jsonl", &first);
+        log.write_subagent("notes.jsonl", &[line("x", 2, 1000)]);
+        let snap = log.run(true, "read", 6000);
+        assert_eq!(inputs(&snap), [1, 10, 2], "in order of time");
+        assert_eq!(snap["rows"][1]["worker"], json!("run-1"));
+        assert_eq!(snap["rows"][1]["session"], json!(opaque(SESSION)));
+
+        // The session's own log stays as it is; one subagent goes on, one is new.
+        first.push(line("a2", 7, 20));
+        log.write_subagent("agent-one.jsonl", &first);
+        log.write_subagent("agent-two.jsonl", &[line("b1", 8, 30)]);
+        assert_eq!(inputs(&log.run(true, "follow", 9000)), [1, 10, 2, 20, 30]);
+        let before = fs::metadata(&log.ledger).unwrap().modified().unwrap();
+        log.run(true, "follow", 9500);
+        assert_eq!(before, fs::metadata(&log.ledger).unwrap().modified().unwrap());
+
+        first.push(line("a3", 10, 40));
+        first.push(line("a4", 30, 5000));
+        log.write_subagent("agent-one.jsonl", &first);
+        log.run(true, "finish", 20_000);
+        log.write_subagent("agent-three.jsonl", &[line("c1", 11, 50)]);
+        let snap = log.run(false, "read", 60_000);
+        assert_eq!(inputs(&snap), [1, 10, 2, 20, 30, 40, 50], "nothing after the end");
+        assert_eq!(snap["partial"], json!(false));
+        let saved = fs::read_to_string(&log.ledger).unwrap();
+        assert!(!saved.contains(SESSION) && !saved.contains("agent-one"));
+    }
+
+    #[test]
+    fn subagents_of_a_session_read_before_they_were_known_are_caught_up() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        log.write(&[claude_line(SESSION, "m1", &at(1000), 1, 1)]);
+        log.run(true, "finish", 5000);
+        log.run(false, "read", 60_000);
+        log.write_subagent("agent-one.jsonl", &[claude_line(SESSION, "a1", &at(2000), 10, 1)]);
+        assert_eq!(inputs(&log.run(false, "read", 61_000)), [1], "this session is done");
+        let mut old = log.saved();
+        old.as_object_mut().unwrap().remove("version");
+        log.save(&old);
+        assert_eq!(inputs(&log.run(false, "read", 62_000)), [1, 10]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_subagent_logs_are_not_read() {
+        use std::os::unix::fs::symlink;
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        log.write(&[claude_line(SESSION, "m1", &at(1000), 1, 1)]);
+        let real = log.write_subagent("other.txt", &[claude_line(SESSION, "a1", &at(2000), 10, 1)]);
+        symlink(&real, real.with_file_name("agent-link.jsonl")).unwrap();
+        assert_eq!(inputs(&log.run(true, "read", 3000)), [1]);
+        let dir = real.parent().unwrap();
+        fs::remove_file(dir.join("agent-link.jsonl")).unwrap();
+        fs::rename(&real, dir.join("agent-one.jsonl")).unwrap();
+        let moved = log.root.join("moved");
+        fs::rename(dir, &moved).unwrap();
+        symlink(&moved, dir).unwrap();
+        assert_eq!(inputs(&log.run(true, "read", 3500)), [1]);
+    }
+
+    /// A ledger as an older version left it: partial, without saying why, and
+    /// with the last message of three passed over.
+    fn old_partial() -> Log {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        let lines: Vec<String> = (1..=3)
+            .map(|n| claude_line(SESSION, &format!("m{n}"), &at(n * 1000), n, 1))
+            .collect();
+        log.write(&lines[..2]);
+        log.run(true, "finish", 5000);
+        log.write(&lines);
+        let mut old = log.saved();
+        let fields = old.as_object_mut().unwrap();
+        fields.remove("version");
+        fields.remove("gaps");
+        fields.insert("partial".into(), json!(true));
+        let end = lines.iter().map(|line| line.len() + 1).sum::<usize>();
+        fields["cursors"][ledger::cursor_key("claude", SESSION)] = json!(end);
+        log.save(&old);
+        log
+    }
+
+    #[test]
+    fn an_old_partial_mark_goes_once_everything_is_read_again() {
+        let log = old_partial();
+        // A change in the background keeps the mark until all is checked.
+        let other = vec![binding("claude", OTHER_SESSION, None)];
+        call(&log.ledger, &log.root, &log.home, other.clone(), "bind", false, SAMPLE_MS + 50_000);
+        let saved = ledger::Ledger::load(&log.ledger).unwrap();
+        assert!(saved.rechecking() && saved.partial());
+        let snap = log.run(false, "read", 60_000);
+        assert_eq!(inputs(&snap), [1, 2, 3], "each once, with the one passed over");
+        assert_eq!((&snap["partial"], &snap["missing"]), (&json!(false), &json!([])));
+        assert_eq!(log.run(false, "read", 61_000)["partial"], json!(false));
+    }
+
+    #[test]
+    fn an_old_partial_mark_stays_with_its_reason_when_something_is_missing() {
+        let gone = old_partial();
+        fs::remove_file(claude_path(&gone.home, &gone.root, SESSION)).unwrap();
+        assert_eq!(gone.run(false, "read", 60_000)["missing"], json!(["skipped"]));
+
+        let pruned = old_partial();
+        let mut old = pruned.saved();
+        old["prunedBefore"] = json!(SAMPLE_MS - 1);
+        pruned.save(&old);
+        assert_eq!(pruned.run(false, "read", 60_000)["missing"], json!(["pruned"]));
+
+        let past = old_partial();
+        let mut old = past.saved();
+        old["enabledSince"] = json!(SAMPLE_MS);
+        let key = ledger::owner_key("claude", &opaque(SESSION));
+        let (close, open) = ((SAMPLE_MS + 1500).to_string(), (SAMPLE_MS + 1501).to_string());
+        old["owned"][key] = json!({ close: false, open: true });
+        past.save(&old);
+        assert_eq!(past.run(false, "read", 60_000)["missing"], json!(["past"]));
     }
 }
