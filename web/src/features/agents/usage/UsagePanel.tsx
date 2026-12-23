@@ -1,5 +1,6 @@
 import { errorMessage } from "@/core/errorMessage";
 import { hasFullAccess } from "@/core/remoteWorkspace";
+import { Select } from "@/ui/select";
 import {
   createEffect,
   createMemo,
@@ -12,6 +13,7 @@ import {
 export type UsageSnapshot = {
   enabled: boolean;
   partial: boolean;
+  missing?: string[];
   updatedAt: number;
   clients: {
     provider: string;
@@ -34,6 +36,7 @@ export type UsageSnapshot = {
     provider: string;
     session: string;
     worker: string | null;
+    workerName?: string | null;
     model: string;
     input: number;
     output: number;
@@ -45,7 +48,8 @@ export type UsageSnapshot = {
   }[];
 };
 
-type Action = "read" | "refresh" | "enable" | "disable" | "clear";
+/** `follow` answers with the recorded rows only, without clients or quotas. */
+type Action = "read" | "follow" | "refresh" | "enable" | "disable" | "clear";
 type Range = "day" | "week" | "month" | "custom";
 
 const button =
@@ -72,14 +76,11 @@ function formatCount(value: number) {
   return countFormat.format(value);
 }
 
-function formatCost(micros: number | null) {
-  return micros == null ? "unavailable" : usdFormat.format(micros / 1_000_000);
-}
-
-function estimateLabel(row: UsageSnapshot["rows"][number]) {
-  if (row.estimatedCostMicros == null) return "Estimated unavailable";
-  const rate = row.rateVersion ? ` · rate ${row.rateVersion}` : "";
-  return `Estimated ${usdFormat.format(row.estimatedCostMicros / 1_000_000)} · not billed${rate}`;
+function costLabel(row: UsageSnapshot["rows"][number]) {
+  if (row.costMicros != null)
+    return `Cost ${usdFormat.format(row.costMicros / 1_000_000)}`;
+  if (row.estimatedCostMicros == null) return "Cost unavailable";
+  return `Estimated ${usdFormat.format(row.estimatedCostMicros / 1_000_000)}`;
 }
 
 function formatPercent(value: number) {
@@ -131,7 +132,20 @@ function quotaAsOf(quotas: { at: number }[]) {
   return Math.max(...quotas.map((quota) => quota.at));
 }
 
+const MISSING: Record<string, string> = {
+  pruned: "oldest records removed",
+  skipped: "part of a log could not be read",
+  past: "use before a session was first seen",
+  reading: "still reading logs",
+};
+
+function partialLabel(missing: string[] = []) {
+  const reasons = missing.flatMap((reason) => MISSING[reason] ?? []);
+  return ["Partial data", reasons.join(", ")].filter(Boolean).join(": ");
+}
+
 const POLL_MS = 1000;
+const FOLLOW_MS = 5000;
 const REFRESH_MS = 15 * 60 * 1000;
 
 function pageVisible() {
@@ -183,8 +197,98 @@ function addLocalDays(ms: number, days: number) {
   ).getTime();
 }
 
-function unique(sorted: string[]) {
-  return [...new Set(sorted)].sort((a, b) => a.localeCompare(b));
+type Row = UsageSnapshot["rows"][number];
+
+const startFormat = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** A label per id, in the order given; a repeated label gets a number. */
+function numbered(entries: Iterable<[string, string]>) {
+  const used = new Map<string, number>();
+  const labels = new Map<string, string>();
+  for (const [id, label] of entries) {
+    const count = (used.get(label) ?? 0) + 1;
+    used.set(label, count);
+    labels.set(id, count > 1 ? `${label} (${count})` : label);
+  }
+  return labels;
+}
+
+function workerLabel(row: Row) {
+  return row.workerName || `Worker ${row.worker?.slice(-6)}`;
+}
+
+/** Labels of the values rows can be filtered by, oldest first. */
+function choicesOf(rows: Row[]) {
+  const providers = new Map<string, string>();
+  const models = new Map<string, string>();
+  const sessions = new Map<string, string>();
+  const workers = new Map<string, string>();
+  for (const row of [...rows].sort((a, b) => a.at - b.at)) {
+    providers.set(row.provider, providerName(row.provider));
+    if (row.model) models.set(row.model, row.model);
+    if (row.worker != null) workers.set(row.worker, workerLabel(row));
+    if (!sessions.has(row.session)) {
+      const who =
+        row.worker == null ? providerName(row.provider) : workerLabel(row);
+      sessions.set(row.session, `${who} · ${startFormat.format(row.at)}`);
+    }
+  }
+  return {
+    providers,
+    models,
+    sessions: numbered(sessions),
+    workers: numbered(workers),
+  };
+}
+
+function same(a: unknown, b: unknown) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function listed(labels: Map<string, string>) {
+  return [...labels];
+}
+
+/** Keeps what did not change, so a poll redraws only new records. */
+function merged(old: UsageSnapshot | undefined, next: UsageSnapshot) {
+  if (!old) return next;
+  return {
+    ...next,
+    clients: same(old.clients, next.clients) ? old.clients : next.clients,
+    rows: next.rows.map((row, i) =>
+      same(old.rows[i], row) ? old.rows[i] : row,
+    ),
+  };
+}
+
+function Filter(props: {
+  label: string;
+  all: string;
+  value: string;
+  choices: Map<string, string>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Show when={props.choices.size > 1}>
+      <div class="flex min-w-0 flex-1 basis-32">
+        <Select
+          label={props.label}
+          class="min-w-0 flex-1"
+          value={props.value}
+          options={[
+            { value: "", label: props.all },
+            ...[...props.choices].map(([value, label]) => ({ value, label })),
+          ]}
+          onChange={props.onChange}
+        />
+      </div>
+    </Show>
+  );
 }
 
 export type UsagePanelProps = {
@@ -213,6 +317,7 @@ export default function UsagePanel(props: UsagePanelProps) {
   let mounted = true;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let quiet = false;
+  let readDue = false;
 
   function clearPoll() {
     if (pollTimer !== undefined) {
@@ -238,28 +343,40 @@ export default function UsagePanel(props: UsagePanelProps) {
   function schedulePoll(known?: UsageSnapshot) {
     clearPoll();
     const pending = known ? pendingIn(known) : hasPending();
-    if (!mounted || !pageVisible() || !pending) return;
-    pollTimer = setTimeout(() => {
-      pollTimer = undefined;
-      void quietLoad();
-    }, POLL_MS);
+    const recording = (known ?? snapshot())?.enabled;
+    if (!mounted || !pageVisible() || !(pending || recording)) return;
+    pollTimer = setTimeout(
+      () => {
+        pollTimer = undefined;
+        void quietLoad(pending || readDue ? "read" : "follow");
+      },
+      pending ? POLL_MS : FOLLOW_MS,
+    );
   }
 
-  async function quietLoad() {
-    if (!mounted || quiet || denied()) return;
+  async function quietLoad(action: "read" | "follow") {
+    if (!mounted || denied()) return;
+    if (quiet) {
+      readDue ||= action === "read";
+      return;
+    }
     if (busy()) {
       schedulePoll();
       return;
     }
     const id = generation;
     quiet = true;
+    clearPoll();
+    if (action === "read") readDue = false;
     let nextSnapshot: UsageSnapshot | undefined;
     let stop = false;
     try {
-      const next = await props.request(props.spaceId, "read");
+      const next = await props.request(props.spaceId, action);
       if (id !== generation || !mounted) return;
+      const old = snapshot();
+      if (action === "follow" && old) next.clients = old.clients;
       nextSnapshot = next;
-      setSnapshot(next);
+      setSnapshot(merged(old, next));
       setError("");
     } catch (caught) {
       if (id !== generation || !mounted) return;
@@ -288,7 +405,7 @@ export default function UsagePanel(props: UsagePanelProps) {
     try {
       const next = await props.request(spaceId, action);
       if (id !== generation || !mounted) return;
-      setSnapshot(next);
+      setSnapshot(merged(snapshot(), next));
       setDenied(false);
       setError("");
       schedulePoll(next);
@@ -309,14 +426,14 @@ export default function UsagePanel(props: UsagePanelProps) {
 
   const onVisibility = () => {
     if (!mounted) return;
-    if (pageVisible()) void quietLoad();
+    if (pageVisible()) void quietLoad("read");
     else clearPoll();
   };
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibility);
   }
   const refreshTimer = setInterval(() => {
-    if (mounted && pageVisible() && !denied()) void quietLoad();
+    if (mounted && pageVisible() && !denied()) void quietLoad("read");
   }, REFRESH_MS);
 
   onCleanup(() => {
@@ -377,25 +494,22 @@ export default function UsagePanel(props: UsagePanelProps) {
     return [start > end ? Infinity : start, end];
   });
 
-  const options = createMemo(() => {
-    const rows = snapshot()?.rows ?? [];
-    return {
-      providers: unique(rows.map((row) => row.provider)),
-      models: unique(rows.map((row) => row.model)),
-      sessions: unique(rows.map((row) => row.session)),
-      workers: unique(
-        rows.flatMap((row) => (row.worker == null ? [] : [row.worker])),
-      ),
-    };
+  // Equal choices stay the same objects, so a poll leaves an open menu alone.
+  const choices = createMemo(() => choicesOf(snapshot()?.rows ?? []), {
+    equals: (a, b) =>
+      same(Object.values(a).map(listed), Object.values(b).map(listed)),
   });
+  // A value that is gone, for example after clearing, filters nothing.
+  const chosen = (value: string, known: Map<string, string>) =>
+    known.has(value) ? value : "";
 
   const filtered = createMemo(() => {
     const rows = snapshot()?.rows ?? [];
     const [start, end] = bounds();
-    const selectedProvider = provider();
-    const selectedModel = model();
-    const selectedSession = session();
-    const selectedWorker = worker();
+    const selectedProvider = chosen(provider(), choices().providers);
+    const selectedModel = chosen(model(), choices().models);
+    const selectedSession = chosen(session(), choices().sessions);
+    const selectedWorker = chosen(worker(), choices().workers);
     return rows.filter(
       (row) =>
         row.at >= start &&
@@ -427,7 +541,9 @@ export default function UsagePanel(props: UsagePanelProps) {
     }
     const cost =
       knownCount === 0
-        ? "Cost unavailable"
+        ? rows.some((row) => row.estimatedCostMicros != null)
+          ? null
+          : "Cost unavailable"
         : knownCount === rows.length
           ? `Cost ${usdFormat.format(knownCost / 1_000_000)}`
           : `Cost ${usdFormat.format(knownCost / 1_000_000)} (${rows.length - knownCount} unavailable)`;
@@ -453,9 +569,7 @@ export default function UsagePanel(props: UsagePanelProps) {
     }
     const estimatedCost =
       estimateCount === 0
-        ? estimateUnknown > 0
-          ? "Estimated unavailable"
-          : null
+        ? null
         : `Estimated ${usdFormat.format(estimate / 1_000_000)} · not billed${
             estimateRate ? ` · rate ${estimateRate}` : ""
           }${estimateUnknown > 0 ? ` (${estimateUnknown} unavailable)` : ""}`;
@@ -545,7 +659,6 @@ export default function UsagePanel(props: UsagePanelProps) {
 
       <Show
         when={snapshot()}
-        keyed
         fallback={
           <Show when={!denied()}>
             <p class="text-koma-dim">
@@ -557,10 +670,10 @@ export default function UsagePanel(props: UsagePanelProps) {
         {(snap) => (
           <>
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-koma-dim">
-              <span>Updated {formatDateTime(snap.updatedAt)}</span>
-              <Show when={snap.partial}>
+              <span>Updated {formatDateTime(snap().updatedAt)}</span>
+              <Show when={snap().partial}>
                 <span class="border border-koma-border px-1.5 py-0.5">
-                  Partial data
+                  {partialLabel(snap().missing)}
                 </span>
               </Show>
             </div>
@@ -570,10 +683,10 @@ export default function UsagePanel(props: UsagePanelProps) {
               class="flex flex-col gap-2 border-t border-koma-border pt-2"
             >
               <Show
-                when={snap.clients.length > 0}
+                when={snap().clients.length > 0}
                 fallback={<p class="text-koma-dim">No CLI clients detected.</p>}
               >
-                <For each={snap.clients}>
+                <For each={snap().clients}>
                   {(client) => (
                     <div class="flex min-w-0 flex-col gap-2 border border-koma-border p-2">
                       <div class="flex min-w-0 items-center gap-x-2 whitespace-nowrap">
@@ -729,50 +842,34 @@ export default function UsagePanel(props: UsagePanelProps) {
                 </div>
               </Show>
               <div class="flex flex-wrap gap-2">
-                <select
-                  aria-label="Provider"
-                  class={`${field} flex-1 basis-32`}
-                  value={provider()}
-                  onChange={(e) => setProvider(e.currentTarget.value)}
-                >
-                  <option value="">All providers</option>
-                  <For each={options().providers}>
-                    {(value) => <option value={value}>{value}</option>}
-                  </For>
-                </select>
-                <select
-                  aria-label="Model"
-                  class={`${field} flex-1 basis-32`}
-                  value={model()}
-                  onChange={(e) => setModel(e.currentTarget.value)}
-                >
-                  <option value="">All models</option>
-                  <For each={options().models}>
-                    {(value) => <option value={value}>{value}</option>}
-                  </For>
-                </select>
-                <select
-                  aria-label="Session"
-                  class={`${field} flex-1 basis-32`}
-                  value={session()}
-                  onChange={(e) => setSession(e.currentTarget.value)}
-                >
-                  <option value="">All sessions</option>
-                  <For each={options().sessions}>
-                    {(value) => <option value={value}>{value}</option>}
-                  </For>
-                </select>
-                <select
-                  aria-label="Worker"
-                  class={`${field} flex-1 basis-32`}
-                  value={worker()}
-                  onChange={(e) => setWorker(e.currentTarget.value)}
-                >
-                  <option value="">All workers</option>
-                  <For each={options().workers}>
-                    {(value) => <option value={value}>{value}</option>}
-                  </For>
-                </select>
+                <Filter
+                  label="Provider"
+                  all="All providers"
+                  value={chosen(provider(), choices().providers)}
+                  choices={choices().providers}
+                  onChange={setProvider}
+                />
+                <Filter
+                  label="Model"
+                  all="All models"
+                  value={chosen(model(), choices().models)}
+                  choices={choices().models}
+                  onChange={setModel}
+                />
+                <Filter
+                  label="Session"
+                  all="All sessions"
+                  value={chosen(session(), choices().sessions)}
+                  choices={choices().sessions}
+                  onChange={setSession}
+                />
+                <Filter
+                  label="Worker"
+                  all="All workers"
+                  value={chosen(worker(), choices().workers)}
+                  choices={choices().workers}
+                  onChange={setWorker}
+                />
               </div>
             </section>
 
@@ -793,7 +890,9 @@ export default function UsagePanel(props: UsagePanelProps) {
                   <span>Out: {formatCount(totals().output)}</span>
                   <span>Cache read: {formatCount(totals().cacheRead)}</span>
                   <span>Cache write: {formatCount(totals().cacheWrite)}</span>
-                  <span>{totals().cost}</span>
+                  <Show when={totals().cost}>
+                    <span>{totals().cost}</span>
+                  </Show>
                   <Show when={totals().estimatedCost}>
                     <span>{totals().estimatedCost}</span>
                   </Show>
@@ -803,22 +902,18 @@ export default function UsagePanel(props: UsagePanelProps) {
                     {(row) => (
                       <li class="flex flex-col gap-0.5 border border-koma-border p-2">
                         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <strong class="truncate">{row.provider}</strong>
+                          <strong class="truncate">
+                            {providerName(row.provider)}
+                          </strong>
                           <span class="min-w-0 flex-1 truncate">
                             {row.model}
                           </span>
-                          <span class="tabular-nums">
-                            Cost {formatCost(row.costMicros)}
-                          </span>
-                          <Show when={row.costMicros == null}>
-                            <span class="tabular-nums">
-                              {estimateLabel(row)}
-                            </span>
-                          </Show>
+                          <span class="tabular-nums">{costLabel(row)}</span>
                         </div>
                         <div class="flex flex-wrap gap-x-2 gap-y-0.5 text-koma-dim">
-                          <span>Session: {row.session}</span>
-                          <span>Worker: {row.worker ?? "Unassigned"}</span>
+                          <span>
+                            Session: {choices().sessions.get(row.session)}
+                          </span>
                           <span>{formatDateTime(row.at)}</span>
                         </div>
                         <div class="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
@@ -850,10 +945,10 @@ export default function UsagePanel(props: UsagePanelProps) {
                       class={button}
                       disabled={!!busy()}
                       onClick={() =>
-                        void act(snap.enabled ? "disable" : "enable")
+                        void act(snap().enabled ? "disable" : "enable")
                       }
                     >
-                      {snap.enabled ? "Stop recording" : "Start recording"}
+                      {snap().enabled ? "Stop recording" : "Start recording"}
                     </button>
                     <button
                       data-slot="button"

@@ -895,6 +895,11 @@ impl Workers {
                 Some(past.run.clone())
             })
     }
+
+    pub(super) fn run_name(&self, run: &str) -> Option<String> {
+        let past = || self.exited.iter().find(|p| p.run == run).map(|p| &p.name);
+        self.live.get(run).map(|r| &r.name).or_else(past).filter(|name| !name.is_empty()).cloned()
+    }
 }
 pub(crate) enum Caller {
     Desktop(String),

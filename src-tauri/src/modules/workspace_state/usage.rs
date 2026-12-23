@@ -2,7 +2,7 @@
 //! team store, bound to live terminal session refs and worker runs.
 use super::worker_host::{Caller, Workers};
 use super::{workspace_app, WorkspaceService};
-use crate::modules::agent_usage::{execute as run_ledger, execute_at as run_ledger_at, Binding};
+use crate::modules::agent_usage::{execute_at as run_ledger, Binding};
 use crate::modules::fs;
 use crate::modules::web_remote::WebRemoteState;
 use serde::Deserialize;
@@ -23,6 +23,8 @@ struct Request {
 #[serde(rename_all = "camelCase")]
 enum Action {
     Read,
+    /// The recorded rows alone, for a panel that stays open.
+    Follow,
     Refresh,
     Enable,
     Disable,
@@ -33,6 +35,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Action::Read => "read",
+            Action::Follow => "follow",
             Action::Refresh => "refresh",
             Action::Enable => "enable",
             Action::Disable => "disable",
@@ -55,6 +58,7 @@ struct Plan {
     root: PathBuf,
     bindings: Vec<Binding>,
     show_quota: bool,
+    at: u64,
 }
 
 fn parse_request(input: Value) -> Result<Request, String> {
@@ -119,54 +123,57 @@ fn ledger_path(workspace: &Path, space_id: &str, root: &str) -> Result<PathBuf, 
 
 type Occurrence = (String, Binding);
 
+fn leaf_binding(node: &PaneNode) -> Option<(Option<u32>, Binding)> {
+    let PaneNode::Leaf { pty_id, session: Some(session), host_id, pane_id, .. } = node else {
+        return None;
+    };
+    let provider = session.agent.trim().to_ascii_lowercase();
+    let session = session.session_id.trim().to_string();
+    (!provider.is_empty() && !session.is_empty()).then(|| {
+        (
+            *pty_id,
+            Binding {
+                provider,
+                session,
+                worker: None,
+                worker_name: None,
+                host: host_id.as_ref().map(|h| h.as_str().to_string()),
+                pane: pane_id.as_ref().map(|p| p.as_str().to_string()),
+                shared: false,
+            },
+        )
+    })
+}
+
+fn each_leaf(node: &PaneNode, visit: &mut dyn FnMut(&PaneNode)) {
+    match node {
+        PaneNode::Leaf { .. } => visit(node),
+        PaneNode::Split { children, .. } => children.iter().for_each(|child| each_leaf(child, visit)),
+    }
+}
+
 fn collect_leaf_bindings(
     node: &PaneNode,
     space_id: &str,
     run: &dyn Fn(&str, u32) -> Option<String>,
     out: &mut Vec<Occurrence>,
 ) {
-    match node {
-        PaneNode::Leaf {
-            pty_id: Some(pty),
-            session: Some(session),
-            host_id,
-            pane_id,
-            ..
-        } => {
-            let provider = session.agent.trim().to_ascii_lowercase();
-            let session_id = session.session_id.trim().to_string();
-            if provider.is_empty() || session_id.is_empty() {
-                return;
-            }
-            let worker = run(space_id, *pty);
-            let host = host_id.as_ref().map(|h| h.as_str().to_string());
-            let pane = pane_id.as_ref().map(|p| p.as_str().to_string());
-            let duplicate = out.iter().any(|(space, binding)| {
-                space == space_id
-                    && binding.provider == provider
-                    && binding.session == session_id
-                    && binding.worker == worker
-            });
-            if !duplicate {
-                out.push((
-                    space_id.to_string(),
-                    Binding {
-                        provider,
-                        session: session_id,
-                        worker,
-                        host,
-                        pane,
-                    },
-                ));
-            }
+    each_leaf(node, &mut |leaf| {
+        let Some((Some(pty), mut binding)) = leaf_binding(leaf) else {
+            return;
+        };
+        binding.worker = run(space_id, pty);
+        let duplicate = out.iter().any(|(space, other)| {
+            space == space_id && same_session(other, &binding) && other.worker == binding.worker
+        });
+        if !duplicate {
+            out.push((space_id.to_string(), binding));
         }
-        PaneNode::Leaf { .. } => {}
-        PaneNode::Split { children, .. } => {
-            for child in children {
-                collect_leaf_bindings(child, space_id, run, out);
-            }
-        }
-    }
+    });
+}
+
+fn same_session(a: &Binding, b: &Binding) -> bool {
+    a.provider == b.provider && a.session == b.session
 }
 
 fn collect_occurrences(model: &Workspace, workers: &Workers) -> Vec<Occurrence> {
@@ -183,56 +190,62 @@ fn collect_occurrences(model: &Workspace, workers: &Workers) -> Vec<Occurrence> 
 }
 
 /// Same session bound in another space or to another worker cannot be
-/// attributed without guessing; skip it.
+/// attributed without guessing.
 fn ambiguous(all: &[Occurrence], space_id: &str, binding: &Binding) -> bool {
     all.iter().any(|(space, other)| {
-        other.provider == binding.provider
-            && other.session == binding.session
+        same_session(other, binding)
             && (space != space_id || other.worker != binding.worker)
     })
 }
 
-fn unambiguous_for(all: &[Occurrence], space_id: &str) -> Vec<Binding> {
+/// Every session the space holds; one that is ambiguous is marked shared.
+fn bindings_for(all: &[Occurrence], space_id: &str) -> Vec<Binding> {
     all.iter()
-        .filter(|(space, binding)| space == space_id && !ambiguous(all, space_id, binding))
-        .map(|(_, binding)| binding.clone())
+        .filter(|(space, _)| space == space_id)
+        .map(|(_, binding)| Binding { shared: ambiguous(all, space_id, binding), ..binding.clone() })
         .collect()
 }
 
 fn collect_bindings(model: &Workspace, space_id: &str, workers: &Workers) -> Vec<Binding> {
-    unambiguous_for(&collect_occurrences(model, workers), space_id)
+    let all = collect_occurrences(model, workers);
+    let mut bindings = bindings_for(&all, space_id);
+    for binding in &mut bindings {
+        binding.worker_name = binding.worker.as_deref().and_then(|run| workers.run_name(run));
+    }
+    // After a host restart a pane keeps its session before it is opened again.
+    // The space still holds it, unless it already runs somewhere else.
+    let trees = model.spaces().iter().filter(|space| space.meta.id == space_id);
+    for tab in trees.flat_map(|space| &space.tabs) {
+        let TabKind::Terminal(terminal) = &tab.kind else {
+            continue;
+        };
+        each_leaf(&terminal.tree, &mut |leaf| {
+            if let Some((None, binding)) = leaf_binding(leaf) {
+                if !bindings.iter().any(|b| same_session(b, &binding)) {
+                    let shared = all.iter().any(|(_, other)| same_session(other, &binding));
+                    bindings.push(Binding { shared, ..binding });
+                }
+            }
+        });
+    }
+    bindings
 }
 
-type EndingLeaf = (String, String, Option<String>, Option<String>);
-
-fn ending_leaf(node: &PaneNode, pty_id: u32) -> Option<EndingLeaf> {
-    match node {
-        PaneNode::Leaf {
-            pty_id: Some(pty),
-            session: Some(session),
-            host_id,
-            pane_id,
-            ..
-        } if *pty == pty_id => {
-            let provider = session.agent.trim().to_ascii_lowercase();
-            let session_id = session.session_id.trim().to_string();
-            (!provider.is_empty() && !session_id.is_empty()).then(|| {
-                (
-                    provider,
-                    session_id,
-                    host_id.as_ref().map(|h| h.as_str().to_string()),
-                    pane_id.as_ref().map(|p| p.as_str().to_string()),
-                )
-            })
+fn ending_leaf(node: &PaneNode, pty_id: u32) -> Option<Binding> {
+    let mut found = None;
+    each_leaf(node, &mut |leaf| {
+        if let Some((Some(pty), binding)) = leaf_binding(leaf) {
+            if pty == pty_id && found.is_none() {
+                found = Some(binding);
+            }
         }
-        PaneNode::Leaf { .. } => None,
-        PaneNode::Split { children, .. } => children.iter().find_map(|child| ending_leaf(child, pty_id)),
-    }
+    });
+    found
 }
 
 #[cfg(test)]
 fn ending_leaf_session(node: &PaneNode, pty_id: u32) -> Option<(String, String)> {
-    ending_leaf(node, pty_id).map(|(provider, session, _, _)| (provider, session))
+    ending_leaf(node, pty_id).map(|binding| (binding.provider, binding.session))
 }
 
 /// One leaf change to record in a space's ledger, stamped when it happened.
@@ -259,7 +272,7 @@ fn leaf_changes(
     let mut changes = Vec::new();
     for space in model.spaces() {
         let space_id = &space.meta.id;
-        let Some((provider, session, host, pane)) = space.tabs.iter().find_map(|tab| match &tab.kind {
+        let Some(leaf) = space.tabs.iter().find_map(|tab| match &tab.kind {
             TabKind::Terminal(terminal) => ending_leaf(&terminal.tree, pty_id),
             _ => None,
         }) else {
@@ -271,13 +284,9 @@ fn leaf_changes(
         let Ok(path) = ledger_path(workspace_path, space_id, &root) else {
             continue;
         };
-        let binding = Binding {
-            provider,
-            session,
-            worker: workers.run_for_pty(space_id, pty_id),
-            host,
-            pane,
-        };
+        let worker = workers.run_for_pty(space_id, pty_id);
+        let worker_name = worker.as_deref().and_then(|run| workers.run_name(run));
+        let binding = Binding { worker, worker_name, ..leaf };
         let action = if ambiguous(&all, space_id, &binding) {
             shared
         } else {
@@ -315,7 +324,36 @@ pub(super) fn replace_leaf_session(
         return None;
     }
     let action = if same { "rebind" } else { "bind" };
-    changes.extend(leaf_changes(model, workspace_path, pty_id, workers, at, action, None));
+    let bound = leaf_changes(model, workspace_path, pty_id, workers, at, action, None);
+    if action == "bind" {
+        // A pane lost without a finish leaves its window open. Another space that
+        // still has one gives the session up, or both would count what follows.
+        for change in &bound {
+            for space in model.spaces() {
+                let Some((path, root)) = local_root(model, &space.meta.id)
+                    .and_then(|(_, root)| Ok((ledger_path(workspace_path, &space.meta.id, &root)?, root)))
+                    .ok()
+                    .filter(|(path, _)| *path != change.path && path.exists())
+                else {
+                    continue;
+                };
+                changes.push(LeafChange {
+                    path,
+                    root: PathBuf::from(root),
+                    binding: Binding {
+                        worker: None,
+                        worker_name: None,
+                        host: None,
+                        pane: None,
+                        ..change.binding.clone()
+                    },
+                    action: "release",
+                    at,
+                });
+            }
+        }
+    }
+    changes.extend(bound);
     Some(changes)
 }
 
@@ -332,7 +370,7 @@ pub(super) fn record_changes(mut changes: Vec<LeafChange>) {
     tauri::async_runtime::spawn(async move {
         let _ = fs::blocking(move || {
             for c in changes {
-                if let Err(e) = run_ledger_at(&c.path, &c.root, vec![c.binding], c.action, false, c.at) {
+                if let Err(e) = run_ledger(&c.path, &c.root, vec![c.binding], c.action, false, c.at) {
                     log::warn!("usage {} not recorded: {e}", c.action);
                 }
             }
@@ -369,6 +407,7 @@ fn execute_request<R: tauri::Runtime>(app: &AppHandle<R>, caller: &Caller, reque
             root: PathBuf::from(root),
             bindings,
             show_quota: auth.show_quota,
+            at: change_time(),
         })
     })?;
     // The session lock is released for disk IO.
@@ -378,6 +417,7 @@ fn execute_request<R: tauri::Runtime>(app: &AppHandle<R>, caller: &Caller, reque
         plan.bindings,
         request.action.name(),
         plan.show_quota,
+        plan.at,
     )?;
     // Recheck window ownership, grant epoch and space root after IO.
     let still_valid = service.with_session(|session| {
@@ -434,6 +474,7 @@ mod tests {
         assert_eq!(ok.action.name(), "refresh");
         for action in [
             ("read", Action::Read),
+            ("follow", Action::Follow),
             ("enable", Action::Enable),
             ("disable", Action::Disable),
             ("clear", Action::Clear),
@@ -458,6 +499,7 @@ mod tests {
     #[test]
     fn browser_writes_need_full_access() {
         assert!(!Action::Read.needs_full_access());
+        assert!(!Action::Follow.needs_full_access());
         assert!(!Action::Refresh.needs_full_access());
         for action in [Action::Enable, Action::Disable, Action::Clear] {
             assert!(action.needs_full_access());
@@ -502,8 +544,10 @@ mod tests {
             provider: provider.into(),
             session: session.into(),
             worker: worker.map(str::to_string),
+            worker_name: None,
             host: None,
             pane: None,
+            shared: false,
         }
     }
 
@@ -544,26 +588,26 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_session_across_spaces_or_workers_is_skipped() {
+    fn ambiguous_session_across_spaces_or_workers_is_marked() {
         let across_spaces = vec![
             ("sp-a".to_string(), test_binding("claude", "sess-1", None)),
             ("sp-b".to_string(), test_binding("claude", "sess-1", None)),
         ];
-        assert!(unambiguous_for(&across_spaces, "sp-a").is_empty());
-        assert!(unambiguous_for(&across_spaces, "sp-b").is_empty());
+        assert!(bindings_for(&across_spaces, "sp-a")[0].shared);
+        assert!(bindings_for(&across_spaces, "sp-b")[0].shared);
 
         let across_workers = vec![
             ("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-1"))),
             ("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-2"))),
         ];
-        assert!(unambiguous_for(&across_workers, "sp-a").is_empty());
+        assert!(bindings_for(&across_workers, "sp-a").iter().all(|b| b.shared));
 
         let distinct = vec![
             ("sp-a".to_string(), test_binding("claude", "sess-1", Some("run-1"))),
             ("sp-b".to_string(), test_binding("claude", "sess-2", None)),
         ];
-        assert_eq!(unambiguous_for(&distinct, "sp-a").len(), 1);
-        assert_eq!(unambiguous_for(&distinct, "sp-b").len(), 1);
+        assert!(matches!(&bindings_for(&distinct, "sp-a")[..], [b] if !b.shared));
+        assert!(matches!(&bindings_for(&distinct, "sp-b")[..], [b] if !b.shared));
     }
 
     #[test]
@@ -631,7 +675,7 @@ mod tests {
 
         // A finish on a missing store opens it as enabled and records only the close.
         let bindings = vec![test_binding("claude", "sess-1", None)];
-        run_ledger(&path, &root, bindings.clone(), "finish", false).unwrap();
+        run_ledger(&path, &root, bindings.clone(), "finish", false, START).unwrap();
         assert!(should_finish(&path));
         let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(saved["enabledSince"].as_u64().is_some());
@@ -644,7 +688,7 @@ mod tests {
         assert_eq!(closes.values().next().unwrap(), &serde_json::json!(false));
 
         // A saved off stays off.
-        run_ledger(&path, &root, bindings, "disable", false).unwrap();
+        run_ledger(&path, &root, bindings, "disable", false, START + 1).unwrap();
         assert!(!should_finish(&path));
         assert!(should_finish(&dir.join("missing.json")));
     }
@@ -780,8 +824,8 @@ mod tests {
         bind_leaf(&mut model, &a, 11, "claude", "same-id", "pane-a");
         bind_leaf(&mut model, &b, 22, "claude", "same-id", "pane-b");
         let workers = Workers::default();
-        assert!(collect_bindings(&model, &a, &workers).is_empty());
-        assert!(collect_bindings(&model, &b, &workers).is_empty());
+        assert!(collect_bindings(&model, &a, &workers).iter().all(|x| x.shared));
+        assert!(collect_bindings(&model, &b, &workers).iter().all(|x| x.shared));
     }
 
     #[test]
@@ -1105,6 +1149,62 @@ mod tests {
             let a = rig.run(0, "refresh", 12);
             assert_eq!(input_total(&a), 40, "{provider}");
             assert_eq!(a["partial"], true, "{provider}: the shared part is unknown");
+        }
+    }
+
+    fn set_pty(model: &mut Workspace, space: usize, pty: Option<u32>) {
+        let TabKind::Terminal(terminal) = &mut model.spaces_mut()[space].tabs[0].kind else { panic!() };
+        let PaneNode::Leaf { pty_id, .. } = &mut terminal.tree else { panic!() };
+        *pty_id = pty;
+    }
+
+    #[test]
+    fn a_session_resumed_after_a_host_restart_is_recorded() {
+        for provider in ["claude", "codex"] {
+            // With resume on, typing the resume line clears the pane's session and
+            // the agent's first hook sets it again. With it off, the person
+            // resumes and the hook finds the session still there.
+            for typed in [true, false] {
+                let mut rig = Rig::new(provider);
+                rig.log(S1, 1, 1000);
+                let bind = rig.set(1, Some(S1), 2);
+                rig.record(bind);
+                rig.log(S1, 3, 10);
+                // The host goes away unannounced; its pane is not open yet.
+                let space = rig.model.spaces().iter().position(|s| s.meta.id == rig.spaces[0]).unwrap();
+                set_pty(&mut rig.model, space, None);
+                assert_eq!(input_total(&rig.run(0, "read", 4)), 10, "{provider}");
+                set_pty(&mut rig.model, space, Some(7));
+                if typed {
+                    for (session, at) in [(None, 5), (Some(S1), 6)] {
+                        let changes = rig.set(7, session, at);
+                        rig.record(changes);
+                    }
+                }
+                rig.log(S1, 8, 200);
+                rig.log(S1, 9, 3);
+                let snap = rig.run(0, "read", 10);
+                assert_eq!(input_total(&snap), 213, "{provider}, typed {typed}");
+                assert_eq!(snap["partial"], false);
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_moved_from_a_lost_pane_counts_in_one_space_only() {
+        for provider in ["claude", "codex"] {
+            let mut rig = Rig::new(provider);
+            rig.log(S1, 1, 1000);
+            let bind = rig.set(1, Some(S1), 2);
+            rig.record(bind);
+            rig.log(S1, 3, 10);
+            // The pane disappears without a finish; the session goes on in B.
+            assert!(super::super::set_leaf_session_in(&mut rig.model, 1, None));
+            let moved = rig.set(2, Some(S1), 5);
+            rig.record(moved);
+            rig.log(S1, 6, 200);
+            assert_eq!(input_total(&rig.run(0, "read", 9)), 10, "{provider} A");
+            assert_eq!(input_total(&rig.run(1, "read", 9)), 200, "{provider} B");
         }
     }
 
