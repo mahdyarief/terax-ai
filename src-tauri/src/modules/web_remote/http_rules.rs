@@ -3,8 +3,10 @@
 //! and what every response carries.
 
 use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
 
-use hyper::header::{HeaderMap, ORIGIN};
+use hyper::header::{HeaderMap, ACCEPT, ORIGIN};
+use hyper::StatusCode;
 
 /// The monitor (the light view of the desktop's terminals): its file in the
 /// bundle, and the one URL it is served at. The full app is at `/app/`.
@@ -104,6 +106,27 @@ frame-ancestors 'none'; \
 base-uri 'none'; \
 form-action 'self'";
 
+/// This machine's own MagicDNS name. Shared with the running listener, because
+/// Tailscale may answer after it started; set once, so a changed name counts
+/// from the next start.
+#[derive(Clone, Debug, Default)]
+pub struct OwnName(Arc<OnceLock<String>>);
+
+impl OwnName {
+    pub fn set(&self, dns: &str) {
+        let _ = self.0.set(dns.trim_end_matches('.').to_ascii_lowercase());
+    }
+
+    /// The full name (a trailing dot is the same name) or its first label.
+    fn is(&self, host: &str) -> bool {
+        self.0.get().is_some_and(|own| {
+            !own.is_empty()
+                && (host.strip_suffix('.').unwrap_or(host) == own
+                    || own.split('.').next() == Some(host))
+        })
+    }
+}
+
 /// Which `Host` headers name this server. Only the names the user chose (this
 /// machine, the bound address, a MagicDNS name) and IP literals pass: a
 /// public DNS name that resolves here is how a website in the user's browser
@@ -118,6 +141,8 @@ pub struct HostPolicy {
     /// Behind `tailscale serve`, the browser asks for `https://<name>/` with
     /// no port at all.
     pub allow_default_port: bool,
+    /// Allowed on the listener's own port only.
+    pub own: OwnName,
 }
 
 impl HostPolicy {
@@ -128,6 +153,7 @@ impl HostPolicy {
             names: vec!["localhost".into(), "127.0.0.1".into(), "[::1]".into()],
             any_ip: false,
             allow_default_port: false,
+            own: OwnName::default(),
         }
     }
 
@@ -137,6 +163,10 @@ impl HostPolicy {
         let Some((name, given_port)) = split_host_port(&host) else {
             return false;
         };
+        // A browser leaves port 80 out.
+        if given_port.unwrap_or(80) == self.port && self.own.is(name) {
+            return true;
+        }
         if let Some(given) = given_port {
             // Behind `tailscale serve` the browser sees https://<name>/ with
             // an explicit :443, and a proxied Host may keep it. Accept 443
@@ -181,6 +211,119 @@ fn split_host_port(host: &str) -> Option<(&str, Option<u16>)> {
         None => Some((host, None)),
     }
     .filter(|(name, _)| !name.is_empty())
+}
+
+/// A person opened this URL: only a browser's page load asks for HTML. The
+/// API, the assets and a WebSocket get plain text.
+pub fn wants_page(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.to_ascii_lowercase().contains("text/html"))
+}
+
+const SHOWN_HOST_CHARS: usize = 60;
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `next` is trusted HTML; everything else is escaped. An installed app has no
+/// address bar and no reload button, so the page links to itself.
+fn page(path: &str, title: &str, what: &str, asked: Option<&str>, next: &str) -> String {
+    let title = escape(title);
+    // One leading slash: `//host` and `/\host` would lead to another site.
+    let again = escape(path.trim_start_matches(['/', '\\']));
+    let asked = asked.map_or(String::new(), |host| {
+        let cut = if host.chars().count() > SHOWN_HOST_CHARS {
+            "…"
+        } else {
+            ""
+        };
+        let shown: String = host.chars().take(SHOWN_HOST_CHARS).collect();
+        format!("<p>Asked for: <code>{}{cut}</code></p>", escape(&shown))
+    });
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>{title}</title><style>\
+:root{{color-scheme:light dark}}\
+body{{margin:0;padding:15vh 24px 24px;font:15px/1.6 system-ui,sans-serif;\
+background:light-dark(#fff,{APP_BACKGROUND});color:light-dark(#222,#ddd)}}\
+main{{max-width:480px;margin:0 auto}}\
+h1{{margin:0 0 12px;font-size:20px;line-height:1.3;font-weight:600}}\
+p,ul{{margin:0 0 12px}}ul{{padding-left:20px}}li{{margin-bottom:8px}}\
+a{{color:inherit}}code{{font-family:ui-monospace,monospace;font-size:13px;overflow-wrap:anywhere}}\
+</style></head><body><main><h1>{title}</h1><p>{}</p>{asked}{next}\
+<p><a href=\"/{again}\">Try again</a></p></main></body></html>",
+        escape(what)
+    )
+}
+
+/// The page for a refused `Host`. A rebinding site can read it, so it names
+/// nothing of this machine: no real name, address or version.
+pub fn refused_host_page(host: Option<&str>, path: &str) -> String {
+    page(
+        path,
+        "Terax does not answer to this address",
+        "This page or installed app uses an address that Terax does not know. Terax refuses those, so that other websites cannot reach it.",
+        host,
+        "<p>If trying again does not help:</p><ul>\
+<li>On the computer, open Settings, Remote. Open the address shown there in a browser.</li>\
+<li>If this is an installed app, remove it and install it again from that address.</li>\
+<li>Behind your own proxy or tunnel, start Terax with <code>--public-host &lt;name&gt;</code>.</li></ul>",
+    )
+}
+
+/// The page for an error on a URL a person can open: an unknown address, a
+/// file of the full app, a forwarded port, a download link. `None` for the
+/// rest, which only Terax's own pages ask for.
+pub fn dead_end_page(path: &str, status: StatusCode, message: &str) -> Option<String> {
+    let download = path.starts_with("/api/app/download/");
+    let port = path == "/proxy" || path.starts_with("/proxy/");
+    if !download && (path.starts_with("/api/") || path.starts_with("/scheme/")) {
+        return None;
+    }
+    let (title, next) = match status {
+        StatusCode::UNAUTHORIZED => (
+            "This browser is not paired",
+            "<p><a href=\"/monitor\">Pair this browser</a>, then try again.</p>",
+        ),
+        StatusCode::FORBIDDEN if port => (
+            "This port is not open here",
+            "<p>Start the server in a terminal of Terax, and check that this device has App in Settings, Remote on the computer.</p>",
+        ),
+        StatusCode::FORBIDDEN => (
+            "This device may not open this",
+            "<p>Give it App in Settings, Remote on the computer, or <a href=\"/monitor\">open the monitor</a>.</p>",
+        ),
+        StatusCode::NOT_FOUND if download => (
+            "This download is no longer here",
+            "<p>A download link works once, for a short time. Start the download again in Terax.</p>",
+        ),
+        StatusCode::NOT_FOUND => (
+            "Nothing is at this address",
+            "<p>Open <a href=\"/app/\">the full app</a> or <a href=\"/monitor\">the monitor</a>.</p>",
+        ),
+        StatusCode::BAD_GATEWAY => (
+            "The local server does not answer",
+            "<p>Check that it runs on the computer.</p>",
+        ),
+        _ => ("Terax could not open this", "<p>Wait a moment.</p>"),
+    };
+    Some(page(path, title, message, None, next))
 }
 
 /// The cookie a paired device carries. `HttpOnly` and `SameSite=Strict`, so
@@ -365,6 +508,106 @@ mod tests {
         assert!(!tls.allows(Some("evil.example:443")));
         assert!(!tls.allows(Some("evil.example")));
         assert!(!tls.allows(Some("box.tail.ts.net:8443")));
+    }
+
+    #[test]
+    fn the_machines_own_name_is_allowed_on_the_listeners_port_once_known() {
+        let policy = HostPolicy::loopback(7600);
+        let listener = policy.clone();
+        assert!(!listener.allows(Some("box.tail1.ts.net:7600")));
+        assert!(!listener.allows(Some(":7600")));
+        policy.own.set("Box.tail1.ts.net.");
+        for host in [
+            "box.tail1.ts.net:7600",
+            "BOX.Tail1.ts.net:7600",
+            "box.tail1.ts.net.:7600",
+            "box:7600",
+            "Box:7600",
+        ] {
+            assert!(listener.allows(Some(host)), "{host}");
+        }
+        for host in [
+            "box.tail1.ts.net",
+            "box.tail1.ts.net:443",
+            "box.tail1.ts.net:7601",
+            "box",
+            "box:80",
+            "other.tail1.ts.net:7600",
+            "tail1.ts.net:7600",
+            "a.box.tail1.ts.net:7600",
+            "evilbox.tail1.ts.net:7600",
+            "box.tail1.ts.net.evil.example:7600",
+            "box.evil.example:7600",
+            "box.tail1.ts.net..:7600",
+            "box.tail1:7600",
+            ".:7600",
+        ] {
+            assert!(!listener.allows(Some(host)), "{host}");
+        }
+        // Later answers do not change a running listener.
+        policy.own.set("new.tail1.ts.net");
+        assert!(!listener.allows(Some("new.tail1.ts.net:7600")));
+
+        let nameless = HostPolicy::loopback(7600);
+        nameless.own.set(".");
+        assert!(!nameless.allows(Some(".:7600")));
+
+        let web = HostPolicy::loopback(80);
+        web.own.set("box.tail1.ts.net");
+        assert!(web.allows(Some("box")));
+        assert!(web.allows(Some("box.tail1.ts.net:80")));
+    }
+
+    #[test]
+    fn the_refused_host_is_shown_escaped_and_short() {
+        let html = refused_host_page(Some("<script>alert('1')</script>&\"x\""), "/app/");
+        assert!(html.contains("&lt;script&gt;alert(&#39;1&#39;)&lt;/script&gt;&amp;&quot;x&quot;"));
+        assert!(!html.contains("<script"));
+        assert!(html.contains("--public-host &lt;name&gt;"));
+
+        let long = refused_host_page(Some(&"a".repeat(300)), "/");
+        assert!(long.contains(&format!("<code>{}…</code>", "a".repeat(60))));
+        assert!(!long.contains(&"a".repeat(61)));
+        assert!(!refused_host_page(None, "/").contains("Asked for"));
+    }
+
+    #[test]
+    fn try_again_stays_on_this_host() {
+        for (path, link) in [
+            ("/app/", "/app/"),
+            ("/", "/"),
+            ("//evil.example/x", "/evil.example/x"),
+            ("/\\/evil.example", "/evil.example"),
+            ("https://evil.example", "/https://evil.example"),
+            ("/a\"><b>", "/a&quot;&gt;&lt;b&gt;"),
+        ] {
+            let html = refused_host_page(None, path);
+            let expected = format!("<a href=\"{link}\">Try again</a>");
+            assert!(html.contains(&expected), "{path}: {html}");
+        }
+    }
+
+    #[test]
+    fn only_urls_a_person_opens_get_a_page() {
+        let page = |path, status| dead_end_page(path, status, "Why <b>");
+        assert!(page("/nope", StatusCode::NOT_FOUND)
+            .unwrap()
+            .contains("Why &lt;b&gt;"));
+        assert!(page("/proxy/3000/", StatusCode::BAD_GATEWAY)
+            .unwrap()
+            .contains("local server"));
+        assert!(page("/api/app/download/x", StatusCode::NOT_FOUND)
+            .unwrap()
+            .contains("download again"));
+        assert!(page("/api/me", StatusCode::UNAUTHORIZED).is_none());
+        assert!(page("/scheme/terax-pty/x", StatusCode::NOT_FOUND).is_none());
+
+        let mut headers = HeaderMap::new();
+        assert!(!wants_page(&headers));
+        headers.insert(ACCEPT, "*/*".parse().unwrap());
+        assert!(!wants_page(&headers));
+        headers.insert(ACCEPT, "text/html,application/xhtml+xml".parse().unwrap());
+        assert!(wants_page(&headers));
     }
 
     #[test]

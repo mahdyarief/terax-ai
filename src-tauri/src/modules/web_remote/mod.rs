@@ -19,6 +19,7 @@ pub mod ws;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -257,6 +258,32 @@ pub fn parse_serve_args(args: impl IntoIterator<Item = String>) -> ServeOptions 
     options
 }
 
+/// Asks Tailscale for this machine's name until it answers. `None` once the
+/// listener stopped.
+async fn learn_own_name<F>(
+    ask: impl Fn() -> F,
+    stopped: &mut watch::Receiver<bool>,
+) -> Option<String>
+where
+    F: std::future::Future<Output = Result<String, String>>,
+{
+    let mut wait = Duration::from_secs(2);
+    loop {
+        tokio::select! {
+            _ = stopped.changed() => return None,
+            answer = ask() => match answer {
+                Ok(name) => return Some(name),
+                Err(error) => log::debug!("no Tailscale name yet: {error}"),
+            },
+        }
+        tokio::select! {
+            _ = stopped.changed() => return None,
+            _ = tokio::time::sleep(wait) => {}
+        }
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+}
+
 fn emit_status(app: &tauri::AppHandle, info: &RemoteAccessInfo) {
     let _ = app.emit("terax:remote-access", info);
 }
@@ -311,6 +338,7 @@ pub async fn start_listener(
     let mut extra_names = Vec::new();
     let mut public_urls = None;
     let mut serve_claimed = false;
+    let mut own_name = None;
     if https {
         let dns = https::magic_dns().await?;
         let ip = server::tailscale_ipv4()
@@ -326,6 +354,7 @@ pub async fn start_listener(
             }
         }
         public_urls = Some(vec![format!("https://{dns}/monitor")]);
+        own_name = Some(dns.clone());
         extra_names.push(dns);
     }
     // A reverse proxy in front (a Cloudflare Tunnel) asks for this name on 443.
@@ -338,6 +367,9 @@ pub async fn start_listener(
         let _ = old.stop.send(true);
     }
     let bound = server::bind(bind, port, allow_plain_lan, extra_names, https).await?;
+    let own = bound.hosts.own.clone();
+    // A public address stands alone; otherwise the name joins the IP address.
+    let show_name = public_urls.is_none();
     let urls = public_urls.unwrap_or(bound.urls);
     let (stop, stopped) = watch::channel(false);
     let viewers = Arc::new(AtomicUsize::new(0));
@@ -420,8 +452,35 @@ pub async fn start_listener(
         _serve: serve_claimed.then_some(()),
     };
     let info = running.info();
+    let mut name_stopped = stopped.clone();
     tauri::async_runtime::spawn(server::accept_loop(bound.listener, deps, stopped));
     *state.running.lock().unwrap() = Some(running);
+    if let Some(name) = own_name {
+        own.set(&name);
+    } else if bind != RemoteBind::Loopback {
+        let app = app.clone();
+        let port = bound.port;
+        tauri::async_runtime::spawn(async move {
+            let Some(name) = learn_own_name(https::magic_dns, &mut name_stopped).await else {
+                return;
+            };
+            own.set(&name);
+            if !show_name {
+                return;
+            }
+            let state = app.state::<WebRemoteState>();
+            let info = {
+                let mut running = state.running.lock().unwrap();
+                // Stopping happens under this lock: not stopped means ours.
+                let Some(running) = running.as_mut().filter(|_| !*name_stopped.borrow()) else {
+                    return;
+                };
+                running.urls.push(format!("http://{name}:{port}/monitor"));
+                running.info()
+            };
+            emit_status(&app, &info);
+        });
+    }
     if is_headless() && !state.devices().has_full_access() {
         if let Some(url) = info.urls.first() {
             let code = state.pairing.start_full();
@@ -671,6 +730,36 @@ mod tests {
             let options = parse_serve_args(args(&["--public-host", bad]));
             assert_eq!(options.public_host, None, "{bad}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_own_name_is_asked_for_until_tailscale_answers_or_the_listener_stops() {
+        let asked = AtomicUsize::new(0);
+        let (stop, mut stopped) = watch::channel(false);
+        // Not ready twice, then slow.
+        let name = learn_own_name(
+            || async {
+                if asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                    return Err("not running".to_string());
+                }
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                Ok("box.tail1.ts.net".to_string())
+            },
+            &mut stopped,
+        )
+        .await;
+        assert_eq!(name.as_deref(), Some("box.tail1.ts.net"));
+        assert_eq!(asked.into_inner(), 3);
+
+        // No Tailscale: a stopped listener ends the asking.
+        let (none, ()) = tokio::join!(
+            learn_own_name(|| async { Err("no tailscale".to_string()) }, &mut stopped),
+            async {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                let _ = stop.send(true);
+            }
+        );
+        assert_eq!(none, None);
     }
 
     #[test]
