@@ -682,6 +682,19 @@ pub(super) fn member_view(
     value
 }
 
+impl Coordinator {
+    /// Whether a proposal for this task still waits for the person, also while
+    /// it is open in a review.
+    pub(super) fn proposes(&self, task: u32, now: u64) -> bool {
+        self.live
+            && self.proposals.values().any(|p| {
+                p.until > now
+                    && p.member.as_ref().or(p.claimed_member.as_ref()).and_then(|m| m.task)
+                        == Some(task)
+            })
+    }
+}
+
 impl Workers {
     /// Open proposals as the panel lists them, with the same follow-up fields
     /// the reserve reply will answer.
@@ -1007,6 +1020,9 @@ fn public_run(id: &str, run: &Live) -> Value {
         "complete":run.complete,"status":run_status(run),"child":true,
         "startedAt":run.started_at,"updatedAt":run.updated_at,
         "conversation":conversation(run.continued)});
+    if let Some(state) = &run.report_state {
+        value["reportState"] = json!(state);
+    }
     if let Some(model) = &run.model {
         value["model"] = json!(model);
     }
@@ -2699,6 +2715,34 @@ pub(super) mod tests {
             allow::limit_reached(false, None)["advice"],
             "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
+    }
+
+    #[test]
+    fn agents_see_the_report_state_and_a_proposal_until_it_starts() {
+        let mut run = super::super::tests::live("space");
+        assert!(public_run("r", &run).get("reportState").is_none());
+        run.set_report_state("half way", None, None);
+        assert!(public_run("r", &run).get("reportState").is_none(), "progress is not done");
+        run.set_report_state("finished", None, Some("done"));
+        assert_eq!(public_run("r", &run)["reportState"], "done");
+
+        let team = role_less_team();
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let mut c = bound(&model_on());
+        let mut lists = tasks::TaskLists::default();
+        let id = lists.create("space", "Fix", "", clock()).unwrap().id;
+        let shown = |c: &Coordinator, now: u64| {
+            tasks::agent_list_json("space", &lists, &HashMap::new(), Some(c), now)["tasks"][0]["proposed"].clone()
+        };
+        assert_eq!(shown(&c, clock()), Value::Null);
+        let args = json!({"name":"a","provider":"claude","brief":"b","requestId":"r1","task":id});
+        let proposal = c.propose(&args, &team, &settings).unwrap()["proposalId"].as_str().unwrap().to_owned();
+        assert_eq!(shown(&c, clock()), true);
+        assert_eq!(shown(&c, clock() + PROPOSAL_TTL_MS + 1), Value::Null, "an expired proposal waits for nobody");
+        let claimed = c.claim(&[proposal], &team, clock()).unwrap();
+        assert_eq!(shown(&c, clock()), true, "still open in the person's review");
+        assert!(c.claimed_started(&claimed[0]));
+        assert_eq!(shown(&c, clock()), Value::Null);
     }
 
     #[test]

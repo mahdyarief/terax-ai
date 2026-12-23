@@ -9,6 +9,8 @@ mod agents;
 use terax_control_protocol::public::{agents::AGENT_OPS, validate, OPS};
 use terax_sdk::{Client, Error};
 
+use crate::next;
+
 const MAX_LINE: usize = 65536;
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_WAIT_SECONDS: u64 = 50;
@@ -340,10 +342,17 @@ fn tools_call<B: Backend>(
         }
     }
     Ok(Some(match server.backend.call(name, args) {
-        Ok(result) => json!({
-            "content": [{ "type": "text", "text": result.to_string() }],
-            "isError": false,
-        }),
+        Ok(mut result) => {
+            let next = next::after_call(name, &result, || {
+                let mut tasks_offered = offered(&ops, "task_list");
+                crate::wait_state(&mut tasks_offered, |op| server.backend.call(op, json!({}))).ok()
+            });
+            next::add(next::Way::Tools, &mut result, next);
+            json!({
+                "content": [{ "type": "text", "text": result.to_string() }],
+                "isError": false,
+            })
+        }
         Err(error) => json!({
             "content": [{ "type": "text", "text": format!("{}: {}", error.code, error.message) }],
             "isError": true,
@@ -374,22 +383,7 @@ fn agent_wait_call<B: Backend>(
     } = server;
     let outcome = crate::wait_loop(
         &params,
-        || {
-            let agents = backend.call("agent_list", json!({})).map_err(crate::wait_error)?;
-            let tasks = if tasks_offered {
-                match backend.call("task_list", json!({})) {
-                    Ok(response) => crate::task_items(&response),
-                    Err(error) if error.code == "unsupported" => {
-                        tasks_offered = false;
-                        json!([])
-                    }
-                    Err(error) => return Err(crate::wait_error(error)),
-                }
-            } else {
-                json!([])
-            };
-            Ok(crate::WaitState { agents, tasks })
-        },
+        || crate::wait_state(&mut tasks_offered, |op| backend.call(op, json!({}))),
         |millis| {
             let stop = wait_for(incoming, deferred, millis, id);
             if stop == Some(crate::WaitStop::Closed) {
@@ -399,10 +393,13 @@ fn agent_wait_call<B: Backend>(
         },
     );
     match outcome {
-        Ok(crate::WaitOutcome::Done(result)) => Ok(Some(json!({
-            "content": [{ "type": "text", "text": result.to_string() }],
-            "isError": false,
-        }))),
+        Ok(crate::WaitOutcome::Done(mut result, state)) => {
+            next::add(next::Way::Tools, &mut result, next::after_wait(&state));
+            Ok(Some(json!({
+                "content": [{ "type": "text", "text": result.to_string() }],
+                "isError": false,
+            })))
+        }
         Ok(crate::WaitOutcome::Stopped(_)) => Ok(None),
         Err(error) => Ok(Some(json!({
             "content": [{ "type": "text", "text": format!("{}: {}", error.code, error.message) }],
@@ -1193,6 +1190,46 @@ mod tests {
         );
         drop(input);
         handle.join().unwrap().expect("serve exits cleanly");
+    }
+
+    #[test]
+    fn answers_carry_next_while_work_is_left() {
+        struct Host(Value);
+        impl Backend for Host {
+            fn operations(&mut self) -> Result<Vec<String>, Error> {
+                Ok(["agent_list", "agent_spawn", "task_list", "task_complete"].map(String::from).to_vec())
+            }
+            fn call(&mut self, op: &str, _args: Value) -> Result<Value, Error> {
+                Ok(match op {
+                    "agent_spawn" => json!({"proposalId": "p", "status": "pending_review"}),
+                    "task_complete" => json!({"status": "complete"}),
+                    "agent_list" => json!([]),
+                    _ => json!({"tasks": self.0}),
+                })
+            }
+        }
+        let ask = |tasks: Value, name: &str, args: Value| {
+            let (input, output, handle) = live(Host(tasks));
+            send(&input, &init());
+            response(&output, Duration::from_secs(5));
+            send(&input, &request(2, "tools/call", json!({"name": name, "arguments": args})));
+            let reply = response(&output, Duration::from_secs(5));
+            drop(input);
+            handle.join().unwrap().expect("serve exits cleanly");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap().to_string();
+            serde_json::from_str::<Value>(&text).unwrap()["next"].clone()
+        };
+        let proposed = json!([{"id": 1, "status": "needs_you", "stored": "planned", "proposed": true, "runs": []}]);
+        let spawn = json!({"name": "a", "provider": "claude", "brief": "b", "requestId": "q"});
+        let wait = json!({"since": "[]", "seconds": 1});
+        let complete = json!({"name": "a", "revision": 1});
+        for (name, args) in [("agent_spawn", spawn), ("agent_wait", wait.clone()), ("task_complete", complete.clone())] {
+            let next = ask(proposed.clone(), name, args);
+            assert!(next.as_str().is_some_and(|next| next.contains("agent_wait")), "{name}: {next}");
+        }
+        for (name, args) in [("agent_wait", wait), ("task_complete", complete)] {
+            assert_eq!(ask(json!([]), name, args), Value::Null, "{name}");
+        }
     }
 
     #[test]

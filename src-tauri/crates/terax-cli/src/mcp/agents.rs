@@ -87,7 +87,7 @@ fn annotations(op: &str) -> Option<Value> {
 pub(super) fn wait_tool() -> Value {
     json!({
         "name": "agent_wait",
-        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. With changed false the answer is {changed, cursor} only, except that without a cursor it always carries all current agents and tasks and answers at once with changed true when a worker already reported, is complete or ended. With changed true and a cursor it carries only the agents and tasks changed since the cursor, the tasks of returned runs with their current revision, and a departed run as {runId, name, status: gone}; pass cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
+        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. With changed false the answer is {changed, cursor} only, except that without a cursor it always carries all current agents and tasks and answers at once with changed true when a worker already reported, is complete or ended. With changed true and a cursor it carries only the agents and tasks changed since the cursor, the tasks of returned runs with their current revision, and a departed run as {runId, name, status: gone}; pass cursor as since next time. While work is left, next says what to do; do not end your turn before every worker has reported. Stops at once when the call is cancelled or the client closes the pipe.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -125,7 +125,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["name"]),
         ),
         "agent_spawn" => (
-            "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts.",
+            "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts, so call agent_wait next and keep calling it until every worker has reported.",
             json!({
                 "name": text(64),
                 "title": title(),
@@ -442,6 +442,9 @@ mod tests {
         assert!(wait.contains("without a cursor"), "{wait}");
         assert!(wait.contains("{runId, name, status: gone}"), "{wait}");
         assert!(wait.contains("current revision"), "{wait}");
+        assert!(wait.contains("do not end your turn before every worker has reported"), "{wait}");
+        let spawn = tool("agent_spawn").unwrap()["description"].to_string();
+        assert!(spawn.contains("call agent_wait next and keep calling it"), "{spawn}");
         let update = tool("task_update").unwrap()["description"]
             .as_str()
             .unwrap()

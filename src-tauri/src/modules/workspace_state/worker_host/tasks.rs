@@ -1021,7 +1021,11 @@ pub(super) fn agent_list_json(
             let reason = reasons(task, space, live, None, coordinator, now)
                 .into_iter()
                 .next();
-            task_json(task, reason, true)
+            let mut value = task_json(task, reason, true);
+            if !task.status.is_closed() && coordinator.is_some_and(|c| c.proposes(task.id, now)) {
+                value["proposed"] = json!(true);
+            }
+            value
         })
         .collect();
     json!({"tasks": tasks})

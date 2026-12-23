@@ -20,6 +20,7 @@ pub mod serve;
 mod public;
 mod agent_cli;
 mod mcp;
+mod next;
 // Trusted profile-specific app resolution is supplied by the integrator
 // (deliverable 5); until that file lands this declaration is the exact
 // seam I fills. `pub(crate)` keeps the resolver off the public API.
@@ -816,7 +817,8 @@ enum WaitStop {
 
 #[derive(Debug)]
 enum WaitOutcome {
-    Done(Value),
+    /// The answer, and all current runs and tasks it was made from.
+    Done(Value, WaitState),
     Stopped(WaitStop),
 }
 
@@ -837,34 +839,41 @@ pub(crate) fn task_items(response: &Value) -> Value {
     }
 }
 
+/// One look at the runs and, when offered, the tasks.
+pub(crate) fn wait_state(
+    tasks_offered: &mut bool,
+    mut call: impl FnMut(&str) -> Result<Value, terax_sdk::Error>,
+) -> Result<WaitState, CliError> {
+    let agents = call("agent_list").map_err(wait_error)?;
+    let tasks = if *tasks_offered {
+        match call("task_list") {
+            Ok(response) => task_items(&response),
+            Err(error) if error.code == "unsupported" => {
+                *tasks_offered = false;
+                json!([])
+            }
+            Err(error) => return Err(wait_error(error)),
+        }
+    } else {
+        json!([])
+    };
+    Ok(WaitState { agents, tasks })
+}
+
 fn wait_command(params: Value) -> Result<(), CliError> {
     let client = terax_sdk::Client::connect().map_err(wait_error)?;
     let mut tasks_offered = client.operations().iter().any(|op| op == "task_list");
     let outcome = wait_loop(
         &params,
-        || {
-            let agents = client.call("agent_list", json!({})).map_err(wait_error)?;
-            let tasks = if tasks_offered {
-                match client.call("task_list", json!({})) {
-                    Ok(response) => task_items(&response),
-                    Err(error) if error.code == "unsupported" => {
-                        tasks_offered = false;
-                        json!([])
-                    }
-                    Err(error) => return Err(wait_error(error)),
-                }
-            } else {
-                json!([])
-            };
-            Ok(WaitState { agents, tasks })
-        },
+        || wait_state(&mut tasks_offered, |op| client.call(op, json!({}))),
         |millis| {
             std::thread::sleep(Duration::from_millis(millis));
             None
         },
     )?;
     match outcome {
-        WaitOutcome::Done(result) => {
+        WaitOutcome::Done(mut result, state) => {
+            next::add(next::Way::Cli, &mut result, next::after_wait(&state));
             print_result("agent_wait", result, true);
             Ok(())
         }
@@ -886,7 +895,7 @@ fn wait_loop(
     mut fetch: impl FnMut() -> Result<WaitState, CliError>,
     mut sleep_ms: impl FnMut(u64) -> Option<WaitStop>,
 ) -> Result<WaitOutcome, CliError> {
-    let seconds = params.get("seconds").and_then(Value::as_u64).unwrap_or(100);
+    let seconds = params.get("seconds").and_then(Value::as_u64).unwrap_or(50);
     if !(1..=600).contains(&seconds) {
         return Err(CliError::new(
             "invalid_params",
@@ -907,19 +916,22 @@ fn wait_loop(
     };
     let fresh = baseline.is_none();
     let total = seconds * 1000;
+    let started = std::time::Instant::now();
     let mut elapsed = 0;
     loop {
         let state = fetch()?;
+        // Slow answers count too, so a wait keeps inside the caller's limit.
+        elapsed = elapsed.max(started.elapsed().as_millis() as u64);
         let current = Snapshot::of(&state.agents, &state.tasks);
         let cursor = current.encode();
         if fresh {
-            if baseline.is_none() && settled_agent(&state.agents) {
+            if baseline.is_none() && settled_agent(&state) {
                 return Ok(WaitOutcome::Done(json!({
                     "changed":true,
                     "cursor":cursor,
                     "agents":state.agents,
                     "tasks":state.tasks,
-                })));
+                }), state));
             }
             match &baseline {
                 Some(base) if *base != current => {
@@ -928,7 +940,7 @@ fn wait_loop(
                         "cursor":cursor,
                         "agents":state.agents,
                         "tasks":state.tasks,
-                    })));
+                    }), state));
                 }
                 Some(_) => {}
                 None => baseline = Some(current),
@@ -948,7 +960,7 @@ fn wait_loop(
                     "cursor":cursor,
                     "agents":agents,
                     "tasks":tasks,
-                })));
+                }), state));
             }
         }
         if elapsed >= total {
@@ -962,7 +974,7 @@ fn wait_loop(
             } else {
                 json!({"changed":false,"cursor":cursor})
             };
-            return Ok(WaitOutcome::Done(answer));
+            return Ok(WaitOutcome::Done(answer, state));
         }
         let step = (total - elapsed).min(2000);
         if let Some(stop) = sleep_ms(step) {
@@ -972,10 +984,15 @@ fn wait_loop(
     }
 }
 
-fn settled_agent(agents: &Value) -> bool {
-    agents.as_array().into_iter().flatten().any(|run| {
-        run.get("complete").and_then(Value::as_bool) == Some(true)
-            || run.get("report").is_some_and(|report| !report.is_null())
+/// A completed worker counts only when nothing else runs or waits for
+/// approval: it has nothing new to tell.
+fn settled_agent(state: &WaitState) -> bool {
+    let busy = next::busy(state);
+    state.agents.as_array().into_iter().flatten().any(|run| {
+        if run["complete"] == true {
+            return !busy;
+        }
+         run.get("report").is_some_and(|report| !report.is_null())
             || matches!(
                 run["status"].as_str(),
                 Some("reported" | "question" | "failed" | "complete" | "done" | "ended" | "stopped")
@@ -1203,7 +1220,7 @@ mod wait_tests {
 
     fn done(outcome: WaitOutcome) -> Value {
         match outcome {
-            WaitOutcome::Done(value) => value,
+            WaitOutcome::Done(value, _) => value,
             WaitOutcome::Stopped(stop) => panic!("wait stopped: {stop:?}"),
         }
     }
@@ -1581,6 +1598,45 @@ mod wait_tests {
         let cursor = result["cursor"].as_str().unwrap().to_string();
         assert!(cursor.contains("\"a\""));
         assert!(!cursor.contains("[3,0]"));
+    }
+
+    #[test]
+    fn a_wait_after_a_new_proposal_holds_although_another_worker_is_complete() {
+        let agents = json!([{"runId":"r","name":"w","revision":1,"report":"done","complete":true,"status":"complete"}]);
+        let proposed = json!([{"id":4,"status":"needs_you","stored":"planned","proposed":true,"runs":[]}]);
+        let slept = Cell::new(0);
+        let result = done(
+            wait_loop(
+                &json!({}),
+                || Ok(state(agents.clone(), proposed.clone())),
+                |millis| {
+                    slept.set(slept.get() + millis);
+                    None
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false);
+        assert_eq!(slept.get(), 50_000, "the default stays under a 60 second tool limit");
+    }
+
+    #[test]
+    fn slow_answers_count_as_waiting_time() {
+        let calls = Cell::new(0);
+        let result = done(
+            wait_loop(
+                &json!({"since": "[]", "seconds": 1}),
+                || {
+                    calls.set(calls.get() + 1);
+                    std::thread::sleep(Duration::from_millis(1100));
+                    Ok(state(json!([]), json!([])))
+                },
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false);
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

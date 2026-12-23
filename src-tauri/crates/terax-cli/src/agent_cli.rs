@@ -120,7 +120,7 @@ fn wait_args(rest: &[String]) -> Result<Value, String> {
         }
     }
     if !params.contains_key("seconds") {
-        params.insert("seconds".into(), Value::from(100));
+        params.insert("seconds".into(), Value::from(50));
     }
     Ok(Value::Object(params))
 }
@@ -280,7 +280,7 @@ mod tests {
             (
                 &["agent", "wait"],
                 "agent_wait",
-                json!({"seconds": 100}),
+                json!({"seconds": 50}),
             ),
             (
                 &["agent", "wait", "--since", "abc", "--seconds", "5"],
