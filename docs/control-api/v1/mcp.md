@@ -63,8 +63,9 @@ agent and task tools need all of these.
    `TERAX_CONTROL_ADDR` (loopback address), `TERAX_CONTROL_TOKEN`, and
    `TERAX_PANE_ID` into each terminal pane's environment. See
    [Configure an agent](#configure-an-agent). The SDK accepts only a loopback
-   address or a local socket path. The MCP settings in Terax can edit a
-   project's `.mcp.json` after a review. An agent without MCP can coordinate with the `terax` command instead,
+   address or a local socket path. "Extra tools for agents" in
+   Settings writes other MCP servers to the project files of Claude, Codex,
+   Antigravity, Freebuff and OpenCode. An agent without MCP can coordinate with the `terax` command instead,
    see [CLI equivalents](#cli-equivalents).
 5. **Coordinator or worker.** A **coordinator** is a terminal pane explicitly bound by a human
    with "Bind current terminal" (`BindCoordinator`). Binding requires `manage`

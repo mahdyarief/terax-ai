@@ -1,5 +1,8 @@
-//! Claude Code project `.mcp.json` adapter: reads a masked view and saves
-//! validated edits atomically, keeping secrets, foreign keys and backups.
+//! The tools (MCP servers) of a project, in each agent's own project file:
+//! reads a masked view and saves validated edits atomically, keeping secrets,
+//! foreign keys, comments and backups.
+
+mod text;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,110 +10,431 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use text::Doc;
 
-const CONFIG_FILE: &str = ".mcp.json";
-const BACKUP_FILE: &str = ".mcp.json.terax-backup";
 const MAX_BYTES: usize = 128 * 1024;
 const MASK: &str = "********";
-const SECRET_MAPS: [&str; 3] = ["env", "headers", "httpHeaders"];
+const SECRET_MAPS: [&str; 6] = [
+    "env",
+    "environment",
+    "headers",
+    "httpHeaders",
+    "http_headers",
+    "env_http_headers",
+];
+
+/// An agent with a known project file. The page and the file differ in key
+/// names; the page always sees command, args, env, url and headers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Agent {
+    Claude,
+    Codex,
+    Antigravity,
+    Freebuff,
+    Opencode,
+}
+
+impl Agent {
+    const ALL: [Self; 5] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Freebuff,
+        Self::Opencode,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+            Self::Freebuff => "freebuff",
+            Self::Opencode => "opencode",
+        }
+    }
+
+    fn file(self, root: &Path) -> &'static str {
+        match self {
+            Self::Claude => ".mcp.json",
+            Self::Codex => ".codex/config.toml",
+            Self::Antigravity => ".agents/mcp_config.json",
+            Self::Freebuff => ".agents/mcp.json",
+            // With both, OpenCode lets the .jsonc win.
+            Self::Opencode if std::fs::symlink_metadata(root.join("opencode.jsonc")).is_ok() => {
+                "opencode.jsonc"
+            }
+            Self::Opencode => "opencode.json",
+        }
+    }
+
+    fn servers_at(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["mcp_servers"],
+            Self::Opencode => &["mcp", "servers"],
+            _ => &["mcpServers"],
+        }
+    }
+
+    fn parse(self, file: &str, bytes: Option<&[u8]>) -> Result<Doc, String> {
+        let text = match bytes {
+            Some(bytes) => std::str::from_utf8(bytes).map_err(|e| format!("{file} cannot be read: {e}"))?,
+            None if self == Self::Codex => "",
+            None => "{}\n",
+        };
+        match self {
+            Self::Codex => Doc::toml(text),
+            // Claude Code itself refuses comments.
+            _ => Doc::json(text, self != Self::Claude),
+        }
+        .map_err(|e| format!("{file} cannot be read: {e}"))
+    }
+
+    /// The servers as the file has them.
+    fn stored(self, doc: &Doc) -> Result<Map<String, Value>, String> {
+        let mut map = doc.value()?;
+        for key in self.servers_at() {
+            map = match map.remove(*key) {
+                None => return Ok(Map::new()),
+                Some(Value::Object(inner)) => inner,
+                Some(_) => return Err(format!("{key} must be a JSON object")),
+            };
+        }
+        Ok(map)
+    }
+
+    fn to_page(self, entry: &Value) -> Value {
+        let Value::Object(mut entry) = entry.clone() else {
+            return entry.clone();
+        };
+        match self {
+            Self::Codex => rename(&mut entry, "http_headers", "headers"),
+            Self::Antigravity => rename(&mut entry, "serverUrl", "url"),
+            Self::Opencode => {
+                rename(&mut entry, "environment", "env");
+                if let Some(Value::Array(words)) = entry.get("command") {
+                    let mut words = words.clone().into_iter();
+                    let command = words.next();
+                    let args = words.collect();
+                    entry.remove("command");
+                    entry.extend(command.map(|c| ("command".to_string(), c)));
+                    entry.insert("args".into(), Value::Array(args));
+                }
+            }
+            Self::Claude | Self::Freebuff => {}
+        }
+        if entry.get("type").is_some_and(|t| Some(t) == self.kind(&entry).as_ref()) {
+            entry.remove("type");
+        }
+        for key in ["args", "env", "headers"] {
+            let empty = match entry.get(key) {
+                Some(Value::Array(items)) => items.is_empty(),
+                Some(Value::Object(items)) => items.is_empty(),
+                _ => false,
+            };
+            if empty {
+                entry.remove(key);
+            }
+        }
+        Value::Object(entry)
+    }
+
+    /// The `type` that follows from the other fields, so the page leaves it out.
+    fn kind(self, entry: &Map<String, Value>) -> Option<Value> {
+        let local = entry.contains_key("command");
+        if !local && !entry.contains_key("url") {
+            return None;
+        }
+        match self {
+            Self::Claude | Self::Freebuff => Some(json!(if local { "stdio" } else { "http" })),
+            Self::Opencode => Some(json!(if local { "local" } else { "remote" })),
+            Self::Codex | Self::Antigravity => None,
+        }
+    }
+
+    fn to_file(self, entry: &Value, stored: Option<&Value>) -> Value {
+        let Value::Object(mut entry) = entry.clone() else {
+            return entry.clone();
+        };
+        // Claude and Freebuff need no type for a local server: keep what is there.
+        let needed = self.kind(&entry).filter(|kind| {
+            *kind != "stdio" || stored.is_some_and(|stored| stored.get("type") == Some(kind))
+        });
+        if let Some(kind) = needed {
+            entry.entry("type").or_insert(kind);
+        }
+        match self {
+            Self::Codex => rename(&mut entry, "headers", "http_headers"),
+            Self::Antigravity => rename(&mut entry, "url", "serverUrl"),
+            Self::Opencode => {
+                rename(&mut entry, "env", "environment");
+                if let Some(command) = entry.remove("command") {
+                    let mut words = vec![command];
+                    if let Some(Value::Array(args)) = entry.remove("args") {
+                        words.extend(args);
+                    }
+                    entry.insert("command".into(), Value::Array(words));
+                }
+            }
+            Self::Claude | Self::Freebuff => {}
+        }
+        Value::Object(entry)
+    }
+}
+
+fn rename(map: &mut Map<String, Value>, from: &str, to: &str) {
+    if let Some(value) = map.remove(from) {
+        map.insert(to.into(), value);
+    }
+}
 
 pub(crate) fn read(root: &Path) -> Result<Value, String> {
-    let path = config_path(root)?;
-    let bytes = read_bytes(&path)?;
-    let revision = revision_of(bytes.as_deref().unwrap_or(&[]));
-    let doc = parse_doc(bytes.as_deref())?;
-    let servers = match doc.get("mcpServers") {
-        Some(value) => validate_servers(value, "mcpServers")?.clone(),
-        None => Map::new(),
-    };
-    Ok(json!({
-        "revision": revision,
-        "servers": Value::Object(mask_servers(&servers)),
-    }))
+    check_root(root)?;
+    let files: Vec<Value> = Agent::ALL
+        .into_iter()
+        .map(|agent| {
+            let file = agent.file(root);
+            match read_file(root, agent, file) {
+                Ok((revision, servers)) => json!({
+                    "agent": agent.id(),
+                    "file": file,
+                    "revision": revision,
+                    "servers": mask_servers(&servers),
+                }),
+                // One bad file does not hide the others.
+                Err(error) => json!({
+                    "agent": agent.id(),
+                    "file": file,
+                    "error": error,
+                }),
+            }
+        })
+        .collect();
+    let home = dirs::home_dir().is_some_and(|home| {
+        home == root || (home.canonicalize().ok()).is_some_and(|h| root.canonicalize().ok() == Some(h))
+    });
+    Ok(json!({"files": files, "home": home, "headless": headless()}))
 }
 
-#[cfg(test)]
-fn save(root: &Path, revision: &str, servers: Value) -> Result<Value, String> {
-    save_with_backup(root, &root.join("private"), revision, servers)
+/// Whether programs started here have no screen to open a window on.
+fn headless() -> bool {
+    cfg!(target_os = "linux")
+        && ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none_or(|v| v.is_empty()))
 }
 
-fn save_with_backup(
+fn read_file(
     root: &Path,
-    backup: &Path,
-    revision: &str,
-    servers: Value,
-) -> Result<Value, String> {
-    let path = config_path(root)?;
-    let old = read_bytes(&path)?;
+    agent: Agent,
+    file: &str,
+) -> Result<(String, Map<String, Value>), String> {
+    let bytes = read_bytes(&config_path(root, file)?, file)?;
+    let doc = agent.parse(file, bytes.as_deref())?;
+    let servers = page_servers(agent, &agent.stored(&doc)?)?;
+    Ok((revision_of(bytes.as_deref().unwrap_or(&[])), servers))
+}
+
+fn page_servers(
+    agent: Agent,
+    stored: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    let servers = stored
+        .iter()
+        .map(|(name, entry)| (name.clone(), agent.to_page(entry)))
+        .collect();
+    validate_servers(&Value::Object(servers), "servers").cloned()
+}
+
+struct FileWrite {
+    file: &'static str,
+    path: PathBuf,
+    old: Option<Vec<u8>>,
+    new: Vec<u8>,
+}
+
+/// `changes` is a list of `{agent, revision, set: {name: entry}, remove: [name]}`.
+/// Every file is prepared and checked before the first one is written.
+fn save_with_backup(root: &Path, backup: &Path, changes: &Value) -> Result<Value, String> {
+    check_root(root)?;
+    let changes = changes.as_array().ok_or("changes must be a list")?;
+    let mut writes: Vec<FileWrite> = Vec::new();
+    let mut seen = Vec::new();
+    for change in changes {
+        let agent = Agent::ALL
+            .into_iter()
+            .find(|agent| change["agent"].as_str() == Some(agent.id()))
+            .ok_or("unknown agent")?;
+        if seen.contains(&agent) {
+            return Err(format!("{} is listed twice", agent.id()));
+        }
+        seen.push(agent);
+        writes.extend(prepare(root, agent, change)?);
+    }
+    let mut written = Vec::new();
+    for write in &writes {
+        write_file(root, backup, write).map_err(|error| {
+            if written.is_empty() {
+                error
+            } else {
+                format!("{error}. Already saved: {}", written.join(", "))
+            }
+        })?;
+        written.push(write.file);
+    }
+    read(root)
+}
+
+fn prepare(root: &Path, agent: Agent, change: &Value) -> Result<Option<FileWrite>, String> {
+    let file = agent.file(root);
+    let path = config_path(root, file)?;
+    let old = read_bytes(&path, file)?;
     let current = revision_of(old.as_deref().unwrap_or(&[]));
-    if current != revision {
-        return Err(format!(
-            "stale revision: expected {current}, got {revision}"
-        ));
+    if change["revision"].as_str() != Some(&current) {
+        return Err(format!("stale revision: {file} changed on disk"));
     }
-    let mut doc = parse_doc(old.as_deref())?;
-    let incoming = validate_servers(&servers, "servers")?;
-    let existing_servers = match doc.get("mcpServers") {
-        Some(value) => value
-            .as_object()
-            .ok_or_else(|| "mcpServers must be a JSON object".to_string())?
-            .clone(),
-        None => Map::new(),
-    };
-    let mut merged = Map::new();
-    for (name, entry) in incoming {
-        ensure_address_not_swapped(name, entry, &existing_servers)?;
-        merged.insert(
-            name.clone(),
-            merge_object(
-                existing_servers.get(name).and_then(Value::as_object),
-                entry,
-                name,
-            )?,
-        );
-    }
-    doc.insert("mcpServers".to_string(), Value::Object(merged.clone()));
-    let mut text = serde_json::to_string_pretty(&Value::Object(doc))
-        .map_err(|e| format!("serialize {CONFIG_FILE}: {e}"))?;
-    text.push('\n');
-    if text.len() > MAX_BYTES {
-        return Err(format!(
-            "{CONFIG_FILE} would exceed the {MAX_BYTES} byte limit"
-        ));
-    }
-    let new_bytes = text.into_bytes();
-    if old.as_deref() != Some(new_bytes.as_slice()) {
-        if let Some(old_bytes) = old.as_deref() {
-            std::fs::create_dir_all(backup).map_err(|e| format!("prepare private backup: {e}"))?;
-            write_backup(backup, old_bytes)?;
+    let mut doc = agent.parse(file, old.as_deref())?;
+    let stored = agent.stored(&doc)?;
+    let existing = page_servers(agent, &stored)?;
+    let empty = json!({});
+    let set = validate_servers(change.get("set").unwrap_or(&empty), "servers")?;
+    let place = |name| [agent.servers_at(), &[name]].concat();
+    for name in change["remove"].as_array().into_iter().flatten() {
+        let name = name.as_str().ok_or("server names must be strings")?;
+        if set.contains_key(name) {
+            return Err(format!("{name} is both set and removed"));
         }
-        if read_bytes(&path)? != old {
-            return Err("stale revision: reload MCP config".into());
+        if stored.contains_key(name) {
+            doc.remove(&place(name))?;
         }
-        write_atomic(&path, &new_bytes)?;
     }
-    Ok(json!({
-        "revision": revision_of(&new_bytes),
-        "servers": Value::Object(mask_servers(&merged)),
+    for (name, entry) in set {
+        if !stored.contains_key(name) {
+            check_new(agent, name, entry)?;
+        }
+        ensure_address_not_swapped(name, entry, &existing)?;
+        let entry = merge_object(existing.get(name).and_then(Value::as_object), entry, name)?;
+        let next = agent.to_file(&entry, stored.get(name));
+        // What the page leaves out of a plain entry is no change.
+        if stored.get(name).is_some_and(|old| agent.to_page(old) == entry) {
+            continue;
+        }
+        apply(&mut doc, &mut place(name), stored.get(name), &next)
+            .map_err(|e| format!("{file}: {e}"))?;
+    }
+    let new = doc.text().into_bytes();
+    if new.len() > MAX_BYTES {
+        return Err(format!("{file} would exceed the {MAX_BYTES} byte limit"));
+    }
+    if new == doc_bytes(agent, old.as_deref()) {
+        return Ok(None);
+    }
+    agent.parse(file, Some(&new))?;
+    Ok(Some(FileWrite {
+        file,
+        path,
+        old,
+        new,
     }))
 }
 
-fn config_path(root: &Path) -> Result<PathBuf, String> {
+/// What an untouched file, or a missing one, would be written as.
+fn doc_bytes(agent: Agent, old: Option<&[u8]>) -> Vec<u8> {
+    match old {
+        Some(old) => old.to_vec(),
+        None if agent == Agent::Codex => Vec::new(),
+        None => b"{}\n".to_vec(),
+    }
+}
+
+fn check_new(agent: Agent, name: &str, entry: &Value) -> Result<(), String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    if name.len() > 64 || !name.chars().all(plain) {
+        return Err(format!(
+            "{name}: use letters, digits, - and _ in a name, at most 64"
+        ));
+    }
+    if agent == Agent::Freebuff && entry.get("url").is_some_and(|url| !url.is_null()) {
+        return Err("Freebuff takes only tools that start with a command".into());
+    }
+    Ok(())
+}
+
+/// Writes only what differs, so comments beside the rest stay.
+fn apply<'a>(
+    doc: &mut Doc,
+    path: &mut Vec<&'a str>,
+    old: Option<&'a Value>,
+    new: &'a Value,
+) -> Result<(), String> {
+    let (Some(Value::Object(old)), Value::Object(new)) = (old, new) else {
+        return if old == Some(new) {
+            Ok(())
+        } else {
+            doc.set(path, new)
+        };
+    };
+    for key in old.keys().filter(|key| !new.contains_key(*key)) {
+        path.push(key);
+        doc.remove(path)?;
+        path.pop();
+    }
+    for (key, value) in new {
+        path.push(key);
+        apply(doc, path, old.get(key), value)?;
+        path.pop();
+    }
+    Ok(())
+}
+
+fn write_file(root: &Path, backup: &Path, write: &FileWrite) -> Result<(), String> {
+    if let Some(old) = write.old.as_deref() {
+        std::fs::create_dir_all(backup).map_err(|e| format!("prepare private backup: {e}"))?;
+        write_backup(backup, write.file, old)?;
+    }
+    if let Some(dir) = write.path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    // Again right before writing: neither the file nor its folder was swapped.
+    if read_bytes(&config_path(root, write.file)?, write.file)? != write.old {
+        return Err(format!("stale revision: {} changed on disk", write.file));
+    }
+    write_atomic(&write.path, &write.new)
+}
+
+fn check_root(root: &Path) -> Result<(), String> {
     let meta =
         std::fs::symlink_metadata(root).map_err(|e| format!("inspect {}: {e}", root.display()))?;
+    check_dir(root, &meta)
+}
+
+fn check_dir(path: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
     if meta.file_type().is_symlink() {
         return Err(format!(
             "{} is a symlink; refusing to touch MCP config",
-            root.display()
+            path.display()
         ));
     }
     if !meta.is_dir() {
-        return Err(format!("{} is not a directory", root.display()));
+        return Err(format!("{} is not a directory", path.display()));
     }
-    Ok(root.join(CONFIG_FILE))
+    Ok(())
 }
 
-fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+/// The path of `file` under `root`, with no symlink on the way.
+fn config_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+    check_root(root)?;
+    let path = root.join(file);
+    if let Some(dir) = path.parent().filter(|dir| *dir != root) {
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) => check_dir(dir, &meta)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("inspect {}: {e}", dir.display())),
+        }
+    }
+    Ok(path)
+}
+
+fn read_bytes(path: &Path, file: &str) -> Result<Option<Vec<u8>>, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -126,25 +450,13 @@ fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err(format!("{} is not a regular file", path.display()));
     }
     if meta.len() as usize > MAX_BYTES {
-        return Err(format!("{CONFIG_FILE} exceeds the {MAX_BYTES} byte limit"));
+        return Err(format!("{file} exceeds the {MAX_BYTES} byte limit"));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     if bytes.len() > MAX_BYTES {
-        return Err(format!("{CONFIG_FILE} exceeds the {MAX_BYTES} byte limit"));
+        return Err(format!("{file} exceeds the {MAX_BYTES} byte limit"));
     }
     Ok(Some(bytes))
-}
-
-fn parse_doc(bytes: Option<&[u8]>) -> Result<Map<String, Value>, String> {
-    let Some(bytes) = bytes else {
-        return Ok(Map::new());
-    };
-    let value: Value =
-        serde_json::from_slice(bytes).map_err(|e| format!("parse {CONFIG_FILE}: {e}"))?;
-    value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| format!("{CONFIG_FILE} must contain a JSON object"))
 }
 
 fn revision_of(bytes: &[u8]) -> String {
@@ -434,8 +746,8 @@ fn ensure_address_not_swapped(
     Ok(())
 }
 
-fn write_backup(root: &Path, bytes: &[u8]) -> Result<(), String> {
-    let path = root.join(BACKUP_FILE);
+fn write_backup(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(format!("{}.terax-backup", file.replace('/', "_")));
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
             return Err(format!(
@@ -491,7 +803,7 @@ fn create_temp(dir: &Path, name: &str) -> Result<(std::fs::File, PathBuf), Strin
     Ok((file, tmp))
 }
 
-/// Backup file for the config of `root`, under the app's local data dir.
+/// Folder with the backups for `root`, under the app's local data dir.
 pub(crate) fn backup_path(data_dir: &Path, root: &str) -> PathBuf {
     data_dir.join("mcp-backups").join(revision_of(root.as_bytes()))
 }
@@ -505,13 +817,12 @@ pub(crate) async fn read_body(root: String) -> Result<Value, String> {
 pub(crate) async fn save_body(
     root: String,
     backup: PathBuf,
-    revision: String,
-    servers: Value,
+    changes: Value,
 ) -> Result<Value, String> {
     super::fs::blocking(move || {
         static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = SAVE.lock().map_err(|_| "Config unavailable")?;
-        save_with_backup(Path::new(&root), &backup, &revision, servers)
+        save_with_backup(Path::new(&root), &backup, &changes)
     })
     .await
 }
@@ -528,8 +839,7 @@ pub async fn mcp_config_read(webview: tauri::Webview, root: String) -> Result<Va
 pub async fn mcp_config_save(
     webview: tauri::Webview,
     root: String,
-    revision: String,
-    servers: Value,
+    changes: Value,
 ) -> Result<Value, String> {
     super::workspace_state::settings_project(&webview, &root)?;
     use tauri::Manager;
@@ -538,12 +848,50 @@ pub async fn mcp_config_save(
         .app_local_data_dir()
         .map_err(|e| e.to_string())?;
     let backup = backup_path(&data_dir, &root);
-    save_body(root, backup, revision, servers).await
+    save_body(root, backup, changes).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CONFIG_FILE: &str = ".mcp.json";
+    const BACKUP_FILE: &str = ".mcp.json.terax-backup";
+
+    fn view(root: &Path, agent: &str) -> Result<Value, String> {
+        let files = super::read(root)?["files"].take();
+        let file = files.as_array().unwrap().iter().find(|f| f["agent"] == agent);
+        let file = file.unwrap();
+        match file["error"].as_str() {
+            Some(error) => Err(error.into()),
+            None => Ok(json!({"revision": file["revision"], "servers": file["servers"]})),
+        }
+    }
+
+    /// Claude's file alone.
+    fn read(root: &Path) -> Result<Value, String> {
+        view(root, "claude")
+    }
+
+    fn save_as(root: &Path, agent: &str, revision: &str, servers: Value) -> Result<Value, String> {
+        let remove: Vec<String> = match (view(root, agent), servers.as_object()) {
+            (Ok(now), Some(next)) => now["servers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|name| !next.contains_key(*name))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        let change = json!([{"agent": agent, "revision": revision, "set": servers, "remove": remove}]);
+        save_with_backup(root, &root.join("private"), &change)?;
+        view(root, agent)
+    }
+
+    fn save(root: &Path, revision: &str, servers: Value) -> Result<Value, String> {
+        save_as(root, "claude", revision, servers)
+    }
 
     fn pretty(value: &Value) -> String {
         let mut text = serde_json::to_string_pretty(value).unwrap();
@@ -999,5 +1347,241 @@ mod tests {
             std::fs::read(seeded_dir.path().join(CONFIG_FILE)).unwrap(),
             before
         );
+    }
+
+    struct Fixture {
+        agent: &'static str,
+        file: &'static str,
+        text: &'static str,
+        /// `text` after adding `new` and changing the command of `old` to deno.
+        edited: &'static str,
+        /// `text` after removing `old`.
+        removed: &'static str,
+    }
+
+    const FIXTURES: [Fixture; 5] = [
+        Fixture {
+            agent: "claude",
+            file: ".mcp.json",
+            text: "{\n    \"mine\": [1,2],\n    \"mcpServers\": {\n        \"old\": { \"command\": \"node\", \"env\": {\"KEY\": \"sk-real\"} }\n    }\n}\n",
+            edited: "{\n    \"mine\": [1,2],\n    \"mcpServers\": {\n        \"old\": { \"command\": \"deno\", \"env\": {\"KEY\": \"sk-real\"} },\n        \"new\": {\n          \"args\": [\n            \"-y\",\n            \"tool\"\n          ],\n          \"command\": \"npx\"\n        }\n    }\n}\n",
+            removed: "{\n    \"mine\": [1,2],\n    \"mcpServers\": {\n    }\n}\n",
+        },
+        Fixture {
+            agent: "codex",
+            file: ".codex/config.toml",
+            text: "# my settings\nmodel = \"x\" # keep\n\n# about old\n[mcp_servers.old]\ncommand = \"node\" # runs it\n\n[mcp_servers.old.env]\nKEY = \"sk-real\"\n\n# last\n[profiles.a]\nmodel = \"y\"\n",
+            edited: "# my settings\nmodel = \"x\" # keep\n\n# about old\n[mcp_servers.old]\ncommand = \"deno\" # runs it\n\n[mcp_servers.old.env]\nKEY = \"sk-real\"\n\n[mcp_servers.new]\nargs = [\"-y\", \"tool\"]\ncommand = \"npx\"\n\n# last\n[profiles.a]\nmodel = \"y\"\n",
+            removed: "# my settings\nmodel = \"x\" # keep\n\n# about old\n\n# last\n[profiles.a]\nmodel = \"y\"\n",
+        },
+        Fixture {
+            agent: "antigravity",
+            file: ".agents/mcp_config.json",
+            text: "{\n  // about old\n  \"mcpServers\": {\n    \"old\": {\"command\": \"node\", \"env\": {\"KEY\": \"sk-real\"}}, // note\n  },\n}\n",
+            edited: "{\n  // about old\n  \"mcpServers\": {\n    \"old\": {\"command\": \"deno\", \"env\": {\"KEY\": \"sk-real\"}}, // note\n    \"new\": {\n      \"args\": [\n        \"-y\",\n        \"tool\"\n      ],\n      \"command\": \"npx\"\n    }\n  },\n}\n",
+            removed: "{\n  // about old\n  \"mcpServers\": {\n     // note\n  },\n}\n",
+        },
+        Fixture {
+            agent: "freebuff",
+            file: ".agents/mcp.json",
+            text: "{\"mcpServers\":{\"old\":{\"command\":\"node\",\"env\":{\"KEY\":\"$KEY\"}}},\"z\":null}",
+            edited: "{\"mcpServers\":{\"old\":{\"command\":\"deno\",\"env\":{\"KEY\":\"$KEY\"}},\n  \"new\": {\n    \"args\": [\n      \"-y\",\n      \"tool\"\n    ],\n    \"command\": \"npx\"\n  }\n},\"z\":null}",
+            removed: "{\"mcpServers\":{},\"z\":null}",
+        },
+        Fixture {
+            agent: "opencode",
+            file: "opencode.jsonc",
+            text: "{\n  /* top */\n  \"mcp\": {\n    \"servers\": {\n      \"other\": {\"type\": \"remote\", \"url\": \"https://o.test\"},\n      // about old\n      \"old\": {\n        \"type\": \"local\",\n        \"command\": [\"node\"],\n        \"environment\": {\"KEY\": \"sk-real\"}, // key\n        \"enabled\": true\n      } // end\n    }\n  }\n}\n",
+            edited: "{\n  /* top */\n  \"mcp\": {\n    \"servers\": {\n      \"other\": {\"type\": \"remote\", \"url\": \"https://o.test\"},\n      // about old\n      \"old\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"deno\"\n        ],\n        \"environment\": {\"KEY\": \"sk-real\"}, // key\n        \"enabled\": true\n      }, // end\n      \"new\": {\n        \"command\": [\n          \"npx\",\n          \"-y\",\n          \"tool\"\n        ],\n        \"type\": \"local\"\n      }\n    }\n  }\n}\n",
+            removed: "{\n  /* top */\n  \"mcp\": {\n    \"servers\": {\n      \"other\": {\"type\": \"remote\", \"url\": \"https://o.test\"}\n      // about old\n       // end\n    }\n  }\n}\n",
+        },
+    ];
+
+    fn write(root: &Path, file: &str, text: &str) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn each_agent_adds_edits_and_removes_and_keeps_the_rest() {
+        for f in FIXTURES {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            write(root, f.file, f.text);
+            let text = || std::fs::read_to_string(root.join(f.file)).unwrap();
+            let shown = view(root, f.agent).unwrap();
+            let old = &shown["servers"]["old"];
+            assert_eq!(old["command"], json!("node"), "{}", f.agent);
+            assert_eq!(old["env"], json!({"KEY": MASK}), "{}", f.agent);
+            assert!(old.get("type").is_none(), "{}", f.agent);
+
+            // Saving what is shown changes nothing.
+            let revision = shown["revision"].as_str().unwrap();
+            save_as(root, f.agent, revision, shown["servers"].clone()).unwrap();
+            assert_eq!(text(), f.text, "{}", f.agent);
+
+            let mut servers = shown["servers"].clone();
+            servers["old"]["command"] = json!("deno");
+            servers["new"] = json!({"command": "npx", "args": ["-y", "tool"]});
+            let saved = save_as(root, f.agent, revision, servers.clone()).unwrap();
+            assert_eq!(text(), f.edited, "{}", f.agent);
+            assert_eq!(saved["servers"], servers, "{}", f.agent);
+            let backup = format!("private/{}.terax-backup", f.file.replace('/', "_"));
+            assert_eq!(std::fs::read_to_string(root.join(backup)).unwrap(), f.text);
+
+            assert!(save_as(root, f.agent, revision, json!({}))
+                .unwrap_err()
+                .contains("stale"));
+
+            write(root, f.file, f.text);
+            let mut servers = shown["servers"].clone();
+            servers.as_object_mut().unwrap().remove("old");
+            save_as(root, f.agent, revision, servers).unwrap();
+            assert_eq!(text(), f.removed, "{}", f.agent);
+        }
+    }
+
+    #[test]
+    fn one_save_makes_the_files_of_several_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let entry = json!({"url": "https://docs.test/mcp", "headers": {"X-Key": "v"}});
+        let agents = ["claude", "codex", "antigravity", "opencode"];
+        let changes: Vec<Value> = agents
+            .iter()
+            .map(|agent| json!({"agent": agent, "revision": revision_of(&[]), "set": {"docs": entry}}))
+            .collect();
+        save_with_backup(root, &root.join("private"), &json!(changes)).unwrap();
+        for agent in agents {
+            let shown = view(root, agent).unwrap();
+            assert_eq!(
+                shown["servers"]["docs"],
+                json!({"url": "https://docs.test/mcp", "headers": {"X-Key": MASK}}),
+                "{agent}"
+            );
+        }
+        let json_at = |file: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(root.join(file)).unwrap()).unwrap()
+        };
+        assert_eq!(json_at(".mcp.json")["mcpServers"]["docs"]["type"], "http");
+        assert_eq!(
+            json_at(".agents/mcp_config.json")["mcpServers"]["docs"]["serverUrl"],
+            "https://docs.test/mcp"
+        );
+        assert_eq!(
+            json_at("opencode.json")["mcp"]["servers"]["docs"]["type"],
+            "remote"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(".codex/config.toml")).unwrap(),
+            "[mcp_servers.docs]\nhttp_headers = { X-Key = \"v\" }\nurl = \"https://docs.test/mcp\"\n"
+        );
+    }
+
+    #[test]
+    fn a_refused_change_writes_none_of_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let set = |agent: &str, name: &str, entry: Value| {
+            json!({"agent": agent, "revision": revision_of(&[]), "set": {name: entry}})
+        };
+        let good = set("claude", "docs", json!({"command": "npx"}));
+        for bad in [
+            set("freebuff", "docs", json!({"url": "https://docs.test/mcp"})),
+            set("codex", "a.b", json!({"command": "npx"})),
+            set("codex", "docs", json!({"command": "npx", "env": {"K": MASK}})),
+            json!({"agent": "codex", "revision": "old", "set": {}}),
+            json!({"agent": "pi", "revision": "", "set": {}}),
+            good.clone(),
+        ] {
+            save_with_backup(root, &root.join("private"), &json!([good, bad])).unwrap_err();
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 0, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bad_file_is_named_and_does_not_hide_the_others() {
+        for f in FIXTURES {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            write(root, f.file, "key = \"sk-real\" oops");
+            let error = view(root, f.agent).unwrap_err();
+            assert!(error.contains(f.file), "{error}");
+            assert!(!error.contains("sk-real"), "{error}");
+            let others = super::read(root).unwrap()["files"].take();
+            let bad = others.as_array().unwrap().iter().filter(|f| f.get("error").is_some());
+            assert_eq!(bad.count(), 1);
+            let revision = revision_of(b"key = \"sk-real\" oops");
+            save_as(root, f.agent, &revision, json!({"a": {"command": "b"}})).unwrap_err();
+            assert_eq!(
+                std::fs::read_to_string(root.join(f.file)).unwrap(),
+                "key = \"sk-real\" oops"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_symlinked_file_or_folder_of_every_agent() {
+        use std::os::unix::fs::symlink;
+        let entry = || json!({"a": {"command": "b"}});
+        for f in FIXTURES {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("real");
+            std::fs::write(&target, f.text).unwrap();
+            let path = dir.path().join(f.file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            symlink(&target, &path).unwrap();
+            let revision = revision_of(f.text.as_bytes());
+            let error = save_as(dir.path(), f.agent, &revision, entry()).unwrap_err();
+            assert!(error.contains("symlink"), "{error}");
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), f.text);
+        }
+        for (agent, folder) in [("codex", ".codex"), ("freebuff", ".agents")] {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            symlink(outside.path(), dir.path().join(folder)).unwrap();
+            let error = save_as(dir.path(), agent, &revision_of(&[]), entry()).unwrap_err();
+            assert!(error.contains("symlink"), "{error}");
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_comment_above_the_first_section_outlives_it() {
+        let mut doc = Doc::toml("# header\n[mcp_servers.a]\ncommand = \"x\"\n").unwrap();
+        doc.remove(&["mcp_servers", "a"]).unwrap();
+        assert_eq!(doc.text(), "# header\n");
+        let mut doc = Doc::toml("mcp_servers = { a = { command = \"x\" } } # one line\n").unwrap();
+        doc.set(&["mcp_servers", "b"], &json!({"command": "y"})).unwrap();
+        assert_eq!(doc.value().unwrap()["mcp_servers"]["b"]["command"], "y");
+        assert!(doc.text().ends_with("# one line\n"));
+    }
+
+    #[test]
+    fn json_edits_survive_odd_layouts() {
+        for text in [
+            "{}",
+            "{ // only a note\n}",
+            "{\"a\": 1 /* , } */ }",
+            "{\"a\": \"// no \\\" comment\",}",
+            "{\r\n\t\"a\": [1, 2,],\r\n}",
+            "{\"k\": 1, \"k\": {\"n\": 2}}",
+        ] {
+            let mut doc = Doc::json(text, true).unwrap();
+            let before = doc.value().unwrap();
+            doc.set(&["k", "n"], &json!({"deep": ["x"]})).unwrap();
+            assert_eq!(doc.value().unwrap()["k"]["n"], json!({"deep": ["x"]}), "{text}");
+            doc.remove(&["k"]).unwrap();
+            let mut expected = before;
+            expected.remove("k");
+            assert_eq!(doc.value().unwrap(), expected, "{text}");
+        }
+        for bad in ["", "[]", "{,}", "{\"a\": 1,,}", "{ /* open }", "{\"a\" 1}"] {
+            assert!(Doc::json(bad, true).is_err(), "{bad}");
+        }
+        assert!(Doc::json("{} // no", false).is_err());
     }
 }

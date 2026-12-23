@@ -176,11 +176,9 @@ export function AgentOrchestrationSection() {
       <SettingsError message={error()} />
       <Show when={mcpRoot()} keyed>
         {(root) => (
-          <SettingGroup title="Advanced">
-            <Loading>
-              <McpManager root={root} />
-            </Loading>
-          </SettingGroup>
+          <Loading>
+            <McpManager root={root} />
+          </Loading>
         )}
       </Show>
     </div>

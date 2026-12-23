@@ -11,11 +11,13 @@ export function RowActions(props: {
   /** What the row is about, for the menu's name. */
   label: string;
   actions: readonly MenuAction[];
+  /** The menu at every width. */
+  always?: boolean;
   children?: Element;
 }) {
   const narrow = useNarrowViewport();
   return (
-    <Show when={narrow()} fallback={props.children}>
+    <Show when={props.always || narrow()} fallback={props.children}>
       <DropdownMenu
         label={props.label}
         align="end"

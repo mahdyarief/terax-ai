@@ -2913,21 +2913,16 @@ async fn browser_mcp_config_save<R: tauri::Runtime>(
     if !browser_mcp_root_allowed(app, scope, &root) {
         return Err(AccessError::denied("root is not a granted local space"));
     }
-    let revision = args
-        .get("revision")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AccessError::invalid_request("missing revision"))?
-        .to_string();
-    let servers = args
-        .get("servers")
+    let changes = args
+        .get("changes")
         .cloned()
-        .ok_or_else(|| AccessError::invalid_request("missing servers"))?;
+        .ok_or_else(|| AccessError::invalid_request("missing changes"))?;
     let data_dir = app
         .path()
         .app_local_data_dir()
         .map_err(|_| AccessError::new("workspace_unavailable", "app data directory unavailable"))?;
     let backup = super::mcp_config::backup_path(&data_dir, &root);
-    super::mcp_config::save_body(root, backup, revision, servers)
+    super::mcp_config::save_body(root, backup, changes)
         .await
         .map_err(|error| AccessError::invalid_request(&error))
 }
@@ -4062,22 +4057,25 @@ mod tests {
         let shown = view.to_string();
         assert!(!shown.contains("sk-real"), "{shown}");
         assert!(!shown.contains("Bearer real"), "{shown}");
-        assert_eq!(view["servers"]["local"]["env"]["API_KEY"], "********");
-        assert_eq!(view["servers"]["remote"]["headers"]["Authorization"], "********");
+        assert_eq!(view["files"][0]["servers"]["local"]["env"]["API_KEY"], "********");
+        assert_eq!(view["files"][0]["servers"]["remote"]["headers"]["Authorization"], "********");
 
         let saved = browser_mcp_config_save(
             fixture.app.handle(),
             &fixture.scope,
             &serde_json::json!({
                 "root": fixture.root,
-                "revision": view["revision"],
-                "servers": view["servers"],
+                "changes": [{
+                    "agent": "claude",
+                    "revision": view["files"][0]["revision"],
+                    "set": view["files"][0]["servers"],
+                }],
             }),
         )
         .await
         .unwrap();
-        assert_eq!(saved["servers"]["local"]["env"]["API_KEY"], "********");
-        assert_eq!(saved["servers"]["remote"]["headers"]["Authorization"], "********");
+        assert_eq!(saved["files"][0]["servers"]["local"]["env"]["API_KEY"], "********");
+        assert_eq!(saved["files"][0]["servers"]["remote"]["headers"]["Authorization"], "********");
         let raw = std::fs::read_to_string(std::path::Path::new(&fixture.root).join(".mcp.json")).unwrap();
         assert!(raw.contains("sk-real"));
         assert!(raw.contains("Bearer real"));
@@ -4122,8 +4120,11 @@ mod tests {
             } else {
                 serde_json::json!({
                     "root": refused.root,
-                    "revision": view["revision"],
-                    "servers": view["servers"],
+                    "changes": [{
+                        "agent": "claude",
+                        "revision": view["files"][0]["revision"],
+                        "set": view["files"][0]["servers"],
+                    }],
                 })
             };
             let err = if cmd == "read" {
