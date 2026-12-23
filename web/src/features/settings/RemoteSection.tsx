@@ -63,11 +63,14 @@ const BIND_HINT: Record<RemoteBindChoice, string> = {
   all: "Everyone on the local network can reach it.",
 };
 
-function CopyButton(props: { text: string; label: string }) {
+function CopyButton(props: { text: string; label: string; of?: string }) {
   const [copied, setCopied] = createSignal(false);
   return (
     <Button
       variant="outline"
+      aria-label={
+        props.of && `${copied() ? "Copied" : props.label} ${props.of}`
+      }
       onClick={() =>
         void navigator.clipboard.writeText(props.text).then(
           () => {
@@ -235,13 +238,15 @@ export function RemoteSection() {
             label="Address"
             description="Open it on another device in the same network."
           >
-            <div class="flex min-w-0 items-center gap-2">
-              <span class="min-w-0 break-all select-text">
-                {info()?.urls[0] ?? "—"}
-              </span>
-              <Show when={info()?.urls[0]}>
-                {(url) => <CopyButton text={url()} label="Copy" />}
-              </Show>
+            <div class="flex min-w-0 flex-col items-end gap-1.5">
+              <For each={info()?.urls} fallback="—">
+                {(url) => (
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span class="min-w-0 break-all select-text">{url}</span>
+                    <CopyButton text={url} label="Copy" of={url} />
+                  </div>
+                )}
+              </For>
             </div>
           </SettingRow>
         </Show>

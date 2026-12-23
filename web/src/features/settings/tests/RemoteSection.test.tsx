@@ -56,6 +56,7 @@ let inventory: Device[] = [];
 let inventoryCalls = 0;
 let running = true;
 let https = true;
+let urls: string[] = [];
 let refuseUpdate: unknown = null;
 
 function installInvoke() {
@@ -69,7 +70,7 @@ function installInvoke() {
             https,
             bind: "tailscale",
             port: 8443,
-            urls: ["http://192.168.1.2:8443"],
+            urls,
           };
         case "remote_devices_list":
           return [];
@@ -108,6 +109,7 @@ beforeEach(() => {
   inventoryCalls = 0;
   running = true;
   https = true;
+  urls = ["http://192.168.1.2:8443"];
   refuseUpdate = null;
   localStorage.clear();
   localStorage.setItem(
@@ -224,6 +226,25 @@ describe("RemoteSection in a browser", () => {
     );
     fireEvent.click(view.getByRole("button", { name: "Revoke Laptop (2)" }));
     expect(window.confirm).toHaveBeenCalledWith("Revoke Laptop (2)?");
+  });
+
+  it("lists every address with its own Copy", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    urls = [
+      "http://100.64.0.1:8443/monitor",
+      "http://box.tail1.ts.net:8443/monitor",
+    ];
+    const view = render(() => <RemoteSection />);
+    for (const url of urls) {
+      expect(await view.findByText(url)).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: `Copy ${url}` }));
+      expect(writeText).toHaveBeenLastCalledWith(url);
+      expect(
+        await view.findByRole("button", { name: `Copied ${url}` }),
+      ).toBeTruthy();
+    }
+    vi.unstubAllGlobals();
   });
 
   it("shows HTTPS as the host reports it, not as this browser last chose it", async () => {
