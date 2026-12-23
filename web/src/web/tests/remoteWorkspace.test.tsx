@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@solidjs/testing-library";
+import { render as mount } from "@solidjs/web";
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -25,6 +26,7 @@ import {
   resolveRemoteWorkspace,
 } from "@/core/remoteResolve";
 import { useExplorer } from "@/features/explorer/useExplorer";
+import { NO_MODS, TypingBar } from "../terminal/TypingBar";
 
 const read = (p: string) => readFileSync(p, "utf8");
 
@@ -668,13 +670,39 @@ describe("stage 4b QA fixes (B5)", () => {
     expect(appMain).toContain("await window.__TERAX_REMOTE_READY__;");
   });
 
-  it("TypingBar quick keys wrap on the monitor and scroll in one row in /app/", () => {
-    const src = read("web/src/web/terminal/TypingBar.tsx");
-    expect(src).toContain("flex min-w-0 flex-wrap items-center");
-    // /app/ keeps the React desktop's single scrolling row (keysOnly).
-    expect(src).toContain("flex min-w-0 items-center gap-1 overflow-x-auto");
-    // Monitor quick-key buttons shrink/wrap; the separate Send button may stay fixed.
-    expect(src).not.toContain("shrink-0 rounded bg-muted");
+  it("TypingBar quick keys are one scrolling row on the monitor and in /app/", () => {
+    const row = (keysOnly: boolean) => {
+      const root = document.createElement("div");
+      const dispose = mount(
+        () => (
+          <TypingBar
+            keysOnly={keysOnly}
+            mods={NO_MODS}
+            onMods={() => {}}
+            onKey={() => {}}
+            onChar={() => {}}
+            onText={() => {}}
+            onInterrupt={() => {}}
+          />
+        ),
+        root,
+      );
+      const bar = root.querySelector('[role="toolbar"]') as HTMLElement;
+      const found = {
+        bar: bar.className,
+        keys: [...bar.querySelectorAll("button")].slice(0, 14).map((b) => b.outerHTML),
+        composer: root.querySelector("textarea") !== null,
+      };
+      dispose();
+      return found;
+    };
+    const monitor = row(false);
+    const app = row(true);
+    expect(monitor.bar).toContain("overflow-x-auto");
+    expect(monitor.bar).not.toContain("flex-wrap");
+    expect(monitor.bar).toBe(app.bar);
+    expect(monitor.keys).toEqual(app.keys);
+    expect([monitor.composer, app.composer]).toEqual([true, false]);
   });
 });
 

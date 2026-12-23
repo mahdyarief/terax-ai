@@ -3,7 +3,7 @@ import { composerKeyAction } from "./composer";
 import { NO_MODS, type RowKeyCode, type StickyMods } from "./namedKey";
 
 type RowButton =
-  | { kind: "key"; code: RowKeyCode; label: string }
+  | { kind: "key"; code: RowKeyCode; label: string; name?: string }
   | { kind: "mod"; mod: keyof StickyMods; label: string }
   | { kind: "interrupt"; label: string };
 
@@ -18,7 +18,7 @@ const ROW: RowButton[] = [
   { kind: "key", code: "ArrowUp", label: "↑" },
   { kind: "key", code: "ArrowDown", label: "↓" },
   { kind: "key", code: "ArrowRight", label: "→" },
-  { kind: "key", code: "Enter", label: "Enter" },
+  { kind: "key", code: "Enter", label: "⏎", name: "Enter" },
   { kind: "key", code: "Space", label: "Space" },
   { kind: "key", code: "Backspace", label: "⌫" },
   { kind: "key", code: "Delete", label: "Del" },
@@ -35,8 +35,7 @@ export function TypingBar(props: {
   onInterrupt: () => void;
   mods: StickyMods;
   onMods: (next: StickyMods) => void;
-  /** /app/: one scrolling row with Paste and Copy, as the desktop shows on a
-   * phone, and no composer. */
+  /** /app/: also Paste and Copy, and no composer. */
   keysOnly?: boolean;
   onPaste?: () => void;
   onCopy?: () => void;
@@ -57,11 +56,7 @@ export function TypingBar(props: {
   };
 
   const keyClass = (on: boolean) =>
-    props.keysOnly
-      ? `h-9 min-w-10 shrink-0 rounded-md px-2 font-mono text-xs ${on ? "bg-primary text-primary-foreground" : "bg-background hover:bg-accent"}`
-      : on
-        ? "h-9 min-w-0 rounded-md bg-primary px-1.5 text-xs text-primary-foreground"
-        : "h-9 min-w-0 rounded-md bg-muted px-1.5 text-xs text-foreground hover:bg-accent";
+    `h-9 min-w-10 shrink-0 rounded-md px-2 font-mono text-xs ${on ? "bg-primary text-primary-foreground" : "bg-background hover:bg-accent"}`;
 
   return (
     <div
@@ -75,16 +70,13 @@ export function TypingBar(props: {
       <div
         role="toolbar"
         aria-label="Terminal keys"
-        class={
-          props.keysOnly
-            ? "flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1"
-            : "flex min-w-0 flex-wrap items-center gap-1 px-1 py-1"
-        }
+        class="no-scrollbar flex min-w-0 touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain px-1 py-1"
       >
         <For each={ROW}>
           {(button) => (
             <button
               type="button"
+              aria-label={button.kind === "key" ? button.name : undefined}
               aria-pressed={
                 button.kind === "mod" ? (props.mods[button.mod] ? "true" : "false") : undefined
               }
@@ -101,9 +93,7 @@ export function TypingBar(props: {
                 }
               }}
             >
-              {props.keysOnly && button.kind === "key" && button.code === "Enter"
-                ? "⏎"
-                : button.label}
+              {button.label}
             </button>
           )}
         </For>
