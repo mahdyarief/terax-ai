@@ -46,6 +46,7 @@ fn request(key: &str, deadline_ms: u64, members: &[(&str, &str)]) -> ReserveRequ
                 tab_name: (*tab).to_owned(),
                 provider: (*provider).to_owned(),
                 fingerprint: format!("brief-{tab}-{provider}"),
+                replaces: None,
             })
             .collect(),
     }
@@ -1029,4 +1030,39 @@ fn lost_connection_retries_keep_one_run_and_refuse_another_session() {
     let run = registry.runs.get(&run_id).unwrap();
     assert_eq!(run.task_id, batch.members[0].task_id);
     assert_eq!(run.control, Control::Agent);
+}
+
+#[test]
+fn a_next_task_takes_the_slot_and_name_of_the_run_it_replaces() {
+    let scope = SpaceScope::new("boot", "space", "session").unwrap();
+    let view = make_view(&scope, 1, true);
+    let mut registry = Registry::default();
+    let first = [("a", "codex"), ("b", "codex"), ("c", "codex")];
+    let batch = reserve_approved(&mut registry, &view, request("one", NOW + 1_000, &first));
+    let mut runs = Vec::new();
+    for (n, member) in batch.members.iter().enumerate() {
+        registry.begin_member(&view, &batch.batch_id, &member.member_id, |_| true).unwrap();
+        let bound = SpawnOutcome::Started(SpawnBinding {
+            pane_id: n.to_string(),
+            pty_instance_id: n.to_string(),
+            pty_generation: 1,
+            boot_id: None,
+            provider_session_id: None,
+        });
+        let made = registry.finish_spawn(&view, &batch.batch_id, &member.member_id, bound).unwrap();
+        runs.push(made.run_id.unwrap());
+    }
+    let next = |key: &str, name: &str, replaces: Option<&str>| {
+        let mut request = request(key, NOW + 1_000, &[(name, "codex")]);
+        request.members[0].replaces = replaces.map(str::to_owned);
+        request
+    };
+    let full = Err(RegistryError::SlotLimit);
+    assert_eq!(registry.reserve_batch(&view, next("new", "d", None)), full);
+    assert_eq!(registry.reserve_batch(&view, next("gone", "d", Some("run-0"))), full);
+    let other = registry.reserve_batch(&view, next("other", "b", Some(&runs[0])));
+    assert_eq!(other, Err(RegistryError::AmbiguousTab));
+    registry.reserve_batch(&view, next("same", "a", Some(&runs[0]))).unwrap();
+    // The same run cannot make room twice.
+    assert_eq!(registry.reserve_batch(&view, next("again", "d", Some(&runs[0]))), full);
 }

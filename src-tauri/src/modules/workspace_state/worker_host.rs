@@ -29,6 +29,8 @@ struct Ticket {
     /// The sessions it was reviewed with. Its own start uses them up, so a
     /// later member or a repeated approval cannot look them up again.
     resumes: Vec<Option<String>>,
+    /// The workers whose tabs it was reviewed with.
+    seats: Vec<Option<String>>,
     /// Tasks already closed by a person when the review opened; a later close
     /// makes the approval stale.
     task_closed: Vec<u32>,
@@ -117,6 +119,7 @@ struct Live {
     task_revision: u32,
     complete: bool,
     talk: continuation::Talk,
+    hands: continuation::Hands,
     /// This run continued an earlier worker's conversation.
     continued: bool,
 
@@ -166,6 +169,17 @@ impl Live {
             .filter(|s| matches!(*s, "question" | "failed" | "done"))
             .map(str::to_owned);
         self.updated_at = clock();
+        self.hands.reported_at = self.updated_at;
+    }
+    /// It has done its task, still runs and waits for the next one. A worker
+    /// that failed, asks something or has a person in its terminal is not free.
+    pub(super) fn is_free(&self) -> bool {
+        (self.complete || self.report_state.as_deref() == Some("done"))
+            && !matches!(self.report_state.as_deref(), Some("question" | "failed"))
+            && !self.manual
+            && !self.taken_over
+            && !self.hidden
+            && !self.hands.in_use()
     }
     /// A call from the terminal ends the wait for a person's paste. While
     /// Terax types, its own result decides.
@@ -220,6 +234,12 @@ impl Live {
             other => self.paste_state = other.paste_state(),
         }
         self.updated_at = clock();
+    }
+    /// Take over when a person last typed in this terminal.
+    fn look(&mut self, state: &PtyState) {
+        if let Some(session) = state.session_handle(self.pty) {
+            self.hands.typed_at = session.typed_at();
+        }
     }
     /// Follow the bound tab by id; a rename or move never rebinds the run.
     fn follow_tab(&mut self, model: &Workspace, epoch: u64) {
@@ -1090,6 +1110,7 @@ impl Workers {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
                 gone.push(id.clone());
             } else {
+                run.look(state);
                 run.follow_tab(model, view.activation_epoch);
             }
         }
@@ -1204,6 +1225,9 @@ impl Workers {
                 "messages":run.inbox.list(id).map(|m| m.into_iter().map(|e| json!({"sender":e.sender,
                     "text":e.text,"artifact":e.result.and_then(|r|r.path)})).collect::<Vec<_>>())
                     .unwrap_or_default()});
+            if run.is_free() {
+                row["free"] = json!(true);
+            }
             if let Some(reach) = run.reach(&self.contacts, now) {
                 row["reach"] = json!(reach);
             }
@@ -1582,10 +1606,10 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
     let resumes = call.host.resumes(&place, call.members);
     let Review { members: effective, continues, tools, digest, .. } =
         review(&scope, &team, call.settings, call.members, &resumes)?;
-    if let Some(start) = call.auto_start.filter(|s| s.allow_id.is_some()) {
-        let _ = start;
+    let seats = call.host.seats(&place, call.members);
+    if call.auto_start.is_some_and(|s| s.allow_id.is_some()) {
         for (i, member) in call.members.iter().enumerate() {
-            if !continues.get(i).copied().unwrap_or(false) {
+            if !call.host.ends_live(member, continues[i], seats[i].as_ref()) {
                 continue;
             }
             let Some(origin) = member.origin.as_deref() else {
@@ -1613,6 +1637,7 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
                 resumes.get(i).and_then(Option::as_deref),
                 effective.get(i).and_then(|e| e.title.as_deref()),
                 tools.get(i).copied().unwrap_or(false),
+                seats[i].as_ref(),
             )
         })
         .collect();
@@ -1626,11 +1651,21 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
     }
     let specs = effective
         .iter()
-        .map(|m| {
+        .zip(&seats)
+        .map(|(m, seat)| {
+            let used = |name: &str| {
+                call.host.live.values().any(|r| r.space == call.space_id && r.name == name)
+            };
             Ok(MemberSpec {
-                tab_name: m.tab_name.clone(),
+                // The old worker may have been taken over since the proposal.
+                tab_name: if m.origin.is_some() && seat.is_none() {
+                    continuation::free_name(&m.tab_name, used)
+                } else {
+                    m.tab_name.clone()
+                },
                 provider: m.provider.clone(),
                 fingerprint: fingerprint(m)?,
+                replaces: seat.as_ref().map(|p| p.run.clone()),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1674,9 +1709,17 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
         deadline,
         state: TicketState::Pending,
         resumes,
+        seats: seats.iter().map(|s| s.as_ref().map(|p| p.run.clone())).collect(),
         task_closed,
     });
     Ok(ReservedReply { members: members_view, approval_id, briefs })
+}
+
+/// An old worker that was asked to end, and the tab its next task goes on in.
+struct Claimed {
+    pty: u32,
+    ended: crate::modules::pty::worker::Ended,
+    seat: Option<continuation::Past>,
 }
 
 fn execute_inner(
@@ -1703,7 +1746,7 @@ fn execute_inner(
     // A concurrent retry must not cancel another caller's in-flight work.
     let mut admitted = None;
     // The old process of the current member while it ends.
-    let mut claimed: Option<(u32, crate::modules::pty::worker::Ended)> = None;
+    let mut claimed: Option<Claimed> = None;
     let mut i = 0;
     while i < count {
         let mut pending_writes = Vec::new();
@@ -2361,10 +2404,24 @@ fn execute_inner(
                     let resumes = host.approval_resumes(approval_id, &place, members);
                     let Review { members: effective, launches, continues, tools: reach_tools, digest } =
                         review(&scope, &team, &agent_settings(app), members, &resumes)?;
+                    let seats = host.seats(&place, members);
+                    // A tab that a person began to use since the review stays theirs.
+                    let reviewed = |i: usize| {
+                        host.tickets.get(approval_id).is_none_or(|t| {
+                            t.seats.get(i).and_then(Option::as_deref)
+                                == seats[i].as_ref().map(|p| p.run.as_str())
+                        })
+                    };
+                    let pending = host.tickets.get(approval_id).is_some_and(Ticket::is_pending);
+                    if claimed.is_none()
+                        && (pending && !(0..members.len()).all(reviewed) || i > 0 && !reviewed(i))
+                    {
+                        return Err("stale_context".into());
+                    }
                     if auto.is_some_and(|s| s.allow_id.is_some()) {
                         let ptys = app.state::<PtyState>();
                         for (i, member) in members.iter().enumerate() {
-                            if !continues.get(i).copied().unwrap_or(false) {
+                            if !host.ends_live(member, continues[i], seats[i].as_ref()) {
                                 continue;
                             }
                             let Some(origin) = member.origin.as_deref() else {
@@ -2433,9 +2490,24 @@ fn execute_inner(
                             return Ok(response);
                         }
                     }
+                    // A tab that was closed while the old process ended is not reopened.
+                    let seat = match &claimed {
+                        Some(claimed) => claimed.seat.clone(),
+                        None => seats[i].clone(),
+                    }
+                    .filter(|p| p.gives_tab(&s.model));
                     let prepared = (|| -> Result<super::worker_tabs::StagedTab, String> {
                         let member = batch.members.get(i).ok_or("missing member")?;
-                        let staged = super::worker_tabs::stage(&s.model, &req.space_id, &member.tab_name)?;
+                        let staged = match &seat {
+                            Some(p) => {
+                                super::worker_tabs::again(&s.model, &req.space_id, p.tab, p.pane)?
+                            }
+                            None => super::worker_tabs::stage(
+                                &s.model,
+                                &req.space_id,
+                                &member.tab_name,
+                            )?,
+                        };
                         if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
                             || !app
                                 .state::<workspace::WorkspaceRegistry>()
@@ -2468,17 +2540,31 @@ fn execute_inner(
                         }
                     }
                     admitted = Some((approval_id.clone(), batch.batch_id.clone()));
-                    let mut closed = Vec::new();
-                    if continues[i] {
-                        let session = resumes[i].as_deref();
-                        let Some((old, _)) = &claimed else {
-                            let ptys = app.state::<PtyState>();
-                            claimed = Some(host.claim(&view, &place, &members[i], session, |pty| {
-                                crate::modules::pty::worker::stop(app, &ptys, pty)
-                            })?);
-                            return Ok(response);
+                    let resume = resumes[i].as_deref();
+                    let ends = host.ends_live(&members[i], continues[i], seat.as_ref());
+                    if claimed.is_none() && (continues[i] || ends) {
+                        let ptys = app.state::<PtyState>();
+                        let stop = |pty| crate::modules::pty::worker::stop(app, &ptys, pty);
+                        let (pty, ended) = if continues[i] {
+                            host.claim(&view, &place, &members[i], resume, stop)?
+                        } else {
+                            let run = members[i].origin.as_deref().ok_or("stale_context")?;
+                            host.vacate(&view, run, stop)?
                         };
-                        if session.is_none_or(|id| continuation::open_elsewhere(&s.model, id, *old)) {
+                        claimed = Some(Claimed { pty, ended, seat });
+                        return Ok(response);
+                    }
+                    // A live Freebuff keeps its terminal; the person pastes there.
+                    let kept = seat.as_ref().filter(|p| p.freebuff);
+                    let old = claimed
+                        .as_ref()
+                        .map(|c| c.pty)
+                        .or(seat.as_ref().filter(|p| !p.freebuff).map(|p| p.pty));
+                    let mut closed = Vec::new();
+                    if let Some(old) = old {
+                        if continues[i]
+                            && resume.is_none_or(|id| continuation::open_elsewhere(&s.model, id, old))
+                        {
                             return Err("stale_context".into());
                         }
                         // The old pane gives the session up, so its usage moves
@@ -2486,12 +2572,15 @@ fn execute_inner(
                         closed = super::usage::replace_leaf_session(
                             &mut staged.model,
                             &s.path,
-                            *old,
+                            old,
                             None,
                             &host,
                             super::usage::change_time(),
                         )
                         .unwrap_or_default();
+                        if seat.is_some() {
+                            staged.renew()?;
+                        }
                     }
                     let mut typing: Option<(String, u32, String)> = None;
                     let attempt = (|| -> Result<(), String> {
@@ -2503,14 +2592,23 @@ fn execute_inner(
                             })
                             .map_err(failure)?;
                         let started = clock();
-                        let spawn = crate::modules::pty::worker::spawn_worker(
-                            app,
-                            meta.terminal_window(),
-                            staged.tab,
-                            staged.leaf,
-                            &staged.root,
-                            &launches[i],
-                        );
+                        let spawn = match kept {
+                            Some(p) => Ok((p.pty, p.talk.process())),
+                            None => crate::modules::pty::worker::spawn_worker(
+                                app,
+                                meta.terminal_window(),
+                                staged.tab,
+                                staged.leaf,
+                                &staged.root,
+                                &launches[i],
+                            ),
+                        };
+                        let rollback = |pty: u32, target: Option<&Target>| {
+                            if kept.is_none() {
+                                let ptys = app.state::<PtyState>();
+                                crate::modules::pty::worker::rollback(&ptys, pty, target);
+                            }
+                        };
                         let (spawn, ended) = match spawn {
                             Ok((pty, ended)) => (Ok(pty), ended),
                             Err(error) => (Err(error), Default::default()),
@@ -2531,7 +2629,7 @@ fn execute_inner(
                         let pty = match (spawn, recorded) {
                             (Ok(pty), Ok(record)) if record.status == MemberStatus::Started => pty,
                             (Ok(pty), other) => {
-                                crate::modules::pty::worker::rollback(&app.state::<PtyState>(), pty, None);
+                                rollback(pty, None);
                                 return Err(match other {
                                     Ok(_) => "spawn_not_recorded".into(),
                                     Err(error) => failure(error),
@@ -2551,7 +2649,7 @@ fn execute_inner(
                                 let _ = host
                                     .registry
                                     .record_exit(&view, &start.run_id, &pty.to_string());
-                                crate::modules::pty::worker::rollback(&ptys, pty, None);
+                                rollback(pty, None);
                                 return Err(error);
                             }
                         };
@@ -2573,8 +2671,10 @@ fn execute_inner(
                                 report: None,
                                 report_state: None,
                                 artifact: None,
-                                paste: launches[i].manual.then(|| members[i].brief.clone()),
-                                paste_state: launches[i].auto.then_some("typing"),
+                                paste: (launches[i].manual || kept.is_some())
+                                    .then(|| members[i].brief.clone()),
+                                paste_state: (launches[i].auto && kept.is_none())
+                                    .then_some("typing"),
                                 coordinator,
                                 owner_session: session.clone(),
                                 role: members[i].role.clone(),
@@ -2582,12 +2682,16 @@ fn execute_inner(
                                 complete: false,
                                 talk: continuation::Talk::new(&staged.root.to_string_lossy(), ended)
                                     .run_by(&members[i].provider, &launches[i]),
+                                hands: Default::default(),
                                 continued: continues[i],
                                 space: req.space_id.clone(),
                                 tab: staged.tab,
                                 pane: staged.leaf,
                                 pty,
-                                name: member.tab_name.clone(),
+                                name: seat
+                                    .as_ref()
+                                    .map_or(&member.tab_name, |p| &p.name)
+                                    .clone(),
                                 revision: 1,
                                 manual: false,
                                 hidden: false,
@@ -2597,7 +2701,7 @@ fn execute_inner(
                                 allow_id: auto.and_then(|s| s.allow_id),
                                 reach_tools: reach_tools.get(i).copied().unwrap_or(false),
                                 reach_since: started,
-                                seen_freebuff: false,
+                                seen_freebuff: kept.is_some(),
                             },
                         );
                         if let Err(error) = s.commit_publish(
@@ -2610,8 +2714,13 @@ fn execute_inner(
                             let _ = host
                                 .registry
                                 .record_exit(&view, &start.run_id, &pty.to_string());
-                            crate::modules::pty::worker::rollback(&ptys, pty, Some(&target));
+                            rollback(pty, Some(&target));
                             return Err(error);
+                        }
+                        if let Some(old) = kept {
+                            let _ = host.registry.record_exit(&view, &old.run, &old.pty.to_string());
+                            host.leave(&old.run, Some("done"));
+                            host.tasks.keep_open(staged.leaf);
                         }
                         host.tasks.touch(&req.space_id);
                         host.tasklists.start_run(
@@ -2629,7 +2738,7 @@ fn execute_inner(
                         if let Some(t) = host.tickets.get_mut(approval_id) {
                             t.commit_member(i + 1 == count);
                         }
-                        if launches[i].auto {
+                        if launches[i].auto && kept.is_none() {
                             typing = Some((start.run_id.clone(), pty, members[i].brief.clone()));
                         }
                         Ok(())
@@ -2655,7 +2764,7 @@ fn execute_inner(
         drop(flush);
         // Wait without any lock, then admit the same member again.
         let admission = admission.and_then(|value| match &claimed {
-            Some((_, ended)) if !ended.wait(continuation::END_TIMEOUT) => {
+            Some(c) if !c.ended.wait(continuation::END_TIMEOUT) => {
                 Err(continuation::STILL_RUNNING.to_owned())
             }
             _ => Ok(value),
@@ -2720,6 +2829,7 @@ pub(super) mod tests {
             deadline: 0,
             state: TicketState::Pending,
             resumes: Vec::new(),
+            seats: Vec::new(),
             task_closed: Vec::new(),
         }
     }
@@ -3223,6 +3333,7 @@ pub(super) mod tests {
             task_revision: 0,
             complete: false,
             talk: Default::default(),
+            hands: Default::default(),
             continued: false,
             space: space.into(),
             tab: 1,
@@ -3334,6 +3445,7 @@ pub(super) mod tests {
                         tab_name: (*name).into(),
                         provider: "codex".into(),
                         fingerprint: "brief".into(),
+                        replaces: None,
                     })
                     .collect(),
             },
@@ -3386,6 +3498,7 @@ pub(super) mod tests {
                     tab_name: name.into(),
                     provider: "codex".into(),
                     fingerprint: "brief".into(),
+                    replaces: None,
                 }).into(),
             })
         };
@@ -4550,7 +4663,7 @@ pub(super) mod tests {
         fn admit(
             &self,
             args: &Value,
-            followup_live_continue: bool,
+            followup_ends_live: bool,
             followup_own: bool,
         ) -> Option<delegation::PendingStart> {
             let team = self.team();
@@ -4579,7 +4692,7 @@ pub(super) mod tests {
                     space_id: &self.space,
                     boot_id: "boot",
                     epoch: self.epoch,
-                    followup_live_continue,
+                    followup_ends_live,
                     followup_own,
                     verify: &verify,
                     seq: auto_seq,
@@ -4651,6 +4764,7 @@ pub(super) mod tests {
                             tab_name: tab.into(),
                             provider: "claude".into(),
                             fingerprint: "hold-m".into(),
+                            replaces: None,
                         }],
                     },
                 )
@@ -4700,6 +4814,7 @@ pub(super) mod tests {
                                 tab_name: format!("check-{i}"),
                                 provider: "claude".into(),
                                 fingerprint: format!("check-m{i}"),
+                                replaces: None,
                             })
                             .collect(),
                     },
@@ -6107,6 +6222,34 @@ pub(super) mod tests {
             "task_closed"
         );
         assert_eq!(lists.tasks("other").len(), 0);
+    }
+
+    #[test]
+    fn the_next_work_of_a_worker_gets_its_own_task_once_the_last_one_is_done() {
+        use super::super::task_list::{Change, Status};
+        let mut lists = tasks::TaskLists::default();
+        let c = delegation::tests::coordinator(1, true, 2);
+        let resolve = |lists: &mut tasks::TaskLists, op: &str, request: &str, origin| {
+            let args = json!({"name":"a","provider":"claude","brief":request,"requestId":request});
+            delegation::resolve_proposal_task(lists, &c, "space", op, &args, origin, 1)
+                .map(|found| found.unwrap())
+        };
+        let first = lists.create("space", "one", "", 1).unwrap().id;
+        lists.start_run("space", Some(first), "r1", "one", true, 2).unwrap();
+        assert_eq!(lists.run_task("space", "r1"), Some(first));
+        let next = |lists: &mut tasks::TaskLists| resolve(lists, "agent_assign", "two", Some("r1"));
+        assert_eq!(next(&mut lists), Ok((first, false)), "a correction stays on the open task");
+        let close = |lists: &mut tasks::TaskLists, status| {
+            let revision = lists.task("space", first).unwrap().revision;
+            let change = Change { status: Some(status), ..Default::default() };
+            lists.update_person("space", first, revision, change, 3).unwrap();
+        };
+        close(&mut lists, Status::Canceled);
+        assert_eq!(next(&mut lists), Err("task_closed".into()));
+        close(&mut lists, Status::Done);
+        let (second, created) = next(&mut lists).unwrap();
+        assert!(created && second != first, "done stays done");
+        assert_eq!(next(&mut lists), Ok((second, false)), "the same request keeps its task");
     }
 
     #[test]

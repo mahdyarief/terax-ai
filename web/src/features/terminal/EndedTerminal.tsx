@@ -21,8 +21,7 @@ export function endedText(end: WorkerEnd | undefined): string {
   if (end.by === "coordinator")
     return `Worker stopped by the coordinator at ${at}`;
   if (end.by === "person") return `Worker stopped by you at ${at}`;
-  if (end.by === "followup")
-    return `Worker stopped at ${at} to go on in a new tab`;
+  if (end.by === "followup") return `Worker stopped at ${at} for its next task`;
   return end.reported
     ? `Worker ended at ${at}, after its report`
     : `Worker ended without a report at ${at}`;

@@ -8,25 +8,59 @@ pub(super) struct StagedTab {
     pub root: PathBuf,
 }
 
-pub(super) fn stage(
-    original: &Workspace,
-    space_id: &str,
-    title: &str,
-) -> Result<StagedTab, String> {
-    let meta = &original
+/// The folder a worker starts in, checked for a local Space.
+fn worker_root<'a>(model: &'a Workspace, space_id: &str) -> Result<&'a str, String> {
+    let meta = &model
         .spaces()
         .iter()
         .find(|s| s.meta.id == space_id)
         .ok_or("unknown workspace")?
         .meta;
-    if !meta.env.is_local() || original.is_remote_preserved(space_id) {
+    if !meta.env.is_local() || model.is_remote_preserved(space_id) {
         return Err("worker requires a local workspace".into());
     }
-    let cwd = meta
-        .root
+    meta.root
         .as_deref()
         .filter(|p| Path::new(p).is_absolute())
-        .ok_or("worker requires an absolute workspace root")?;
+        .ok_or_else(|| "worker requires an absolute workspace root".into())
+}
+
+/// The next task of a worker goes on in the tab it already has.
+pub(super) fn again(
+    original: &Workspace,
+    space_id: &str,
+    tab: TabId,
+    leaf: u32,
+) -> Result<StagedTab, String> {
+    let root = worker_root(original, space_id)?.into();
+    let (terminal, meta) = terminal_leaf(original, tab, leaf).ok_or("missing worker tab")?;
+    if terminal.private || meta.id != space_id {
+        return Err("worker tab is not in the target workspace".into());
+    }
+    Ok(StagedTab { model: original.clone(), tab, leaf, root })
+}
+
+impl StagedTab {
+    /// A new process never gets the pane of the old one: its view, its rights
+    /// and its session stay behind.
+    pub(super) fn renew(&mut self) -> Result<(), String> {
+        let cwd = Some(self.root.to_string_lossy().into_owned());
+        self.leaf = self
+            .model
+            .renew_leaf(self.tab, self.leaf, cwd)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut tabs = self.model.spaces_mut().iter_mut().flat_map(|s| s.tabs.iter_mut());
+        tabs.find(|t| t.id == self.tab).ok_or("missing worker tab")?.cold = false;
+        Ok(())
+    }
+}
+
+pub(super) fn stage(
+    original: &Workspace,
+    space_id: &str,
+    title: &str,
+) -> Result<StagedTab, String> {
+    let cwd = worker_root(original, space_id)?;
     if title.trim().is_empty() || title.len() > 128 || title.chars().any(char::is_control) {
         return Err("invalid worker name".into());
     }
@@ -158,6 +192,27 @@ mod tests {
         assert!(terminal_leaf(&second.model, first.tab, second.leaf).is_none());
         assert!(stage(&model, "missing", "test").is_err());
         assert!(stage(&model, &space, "\n").is_err());
+    }
+
+    #[test]
+    fn the_next_task_gets_a_new_pane_in_the_same_tab() {
+        let (model, space, root) = local_workspace();
+        let mut first = stage(&model, &space, "worker").unwrap();
+        bind(&mut first, &space, 42).unwrap();
+        let mut next = again(&first.model, &space, first.tab, first.leaf).unwrap();
+        assert_eq!((next.tab, next.leaf, &next.root), (first.tab, first.leaf, &root));
+        next.renew().unwrap();
+        assert_ne!(next.leaf, first.leaf);
+        bind(&mut next, &space, 43).unwrap();
+        let tabs = |m: &Workspace| {
+            m.spaces()[0].tabs.iter().map(|t| (t.id, t.title.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(tabs(&next.model), tabs(&first.model), "no tab comes or goes");
+        assert!(terminal_leaf(&next.model, first.tab, first.leaf).is_none());
+        let (terminal, _) = terminal_leaf(&next.model, next.tab, next.leaf).unwrap();
+        assert_eq!(terminal.active_leaf_id, next.leaf);
+        assert!(again(&next.model, &space, first.tab, first.leaf).is_err());
+        assert!(again(&first.model, "other", first.tab, first.leaf).is_err());
     }
 
     #[test]

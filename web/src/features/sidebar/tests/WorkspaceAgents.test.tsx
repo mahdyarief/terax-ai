@@ -765,6 +765,11 @@ it("shows a worker that asked as needing the person, whatever its hooks say", ()
   flush();
   expect(ui.getByLabelText("Fix it, Claude Code, idle")).toBeTruthy();
   expect(ui.queryByLabelText(/needs? you$/)).toBeNull();
+  setWorkers(board("free"));
+  flush();
+  expect(ui.getByLabelText("Fix it, Claude Code, free").textContent).toContain(
+    "Free",
+  );
 });
 
 it("shows a worker's age from the worker list on desktop and /app", () => {

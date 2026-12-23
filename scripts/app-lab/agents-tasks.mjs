@@ -4,11 +4,12 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
 // quiet and ended, without a byte from Terax.
+// --case reuse gives several tasks to the same workers: one tab, one session.
 // --case names starts a custom agent by its short name; nobody sees its id.
 //
 // The host runs as a headless test service on its own free port with a
@@ -23,6 +24,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chromium } from "playwright";
 import { holdPort1420 } from "./dev-page.mjs";
+import { reuseFlow } from "./reuse-flow.mjs";
 import { stoppedFlow } from "./stopped-flow.mjs";
 
 const HERE = import.meta.dirname;
@@ -203,7 +205,7 @@ class Run {
     for (const file of fs.readdirSync(FAKES)) {
       const target = path.join(fakebin, file);
       fs.copyFileSync(path.join(FAKES, file), target);
-      if (["codex", "claude", "agy", "foreign-daemon", "noconnect.py", "wrong-terax", "freebuff-auth"].includes(file)) fs.chmodSync(target, 0o755);
+      if (["codex", "claude", "agy", "opencode", "foreign-daemon", "noconnect.py", "wrong-terax", "freebuff-auth"].includes(file)) fs.chmodSync(target, 0o755);
     }
     const cliWrapper = path.join(fakebin, "terax");
     fs.writeFileSync(cliWrapper, `#!/bin/sh\nexec ${JSON.stringify(this.options.cli)} "$@"\n`);
@@ -972,7 +974,7 @@ async function freebuffFlow(run) {
   await run.panel(wide).getByRole("button", { name: "Start", exact: true }).click();
 
   // The first task by the wide window, the follow-up by the narrow one.
-  for (const [index, [label, page, tab]] of [["first", wide, "helper"], ["second", narrow, "helper-next"]].entries()) {
+  for (const [index, [label, page, tab]] of [["first", wide, "helper"], ["second", narrow, "helper"]].entries()) {
     const id = index + 1;
     const proposed = await run.waitEvent(`${label}: proposed`, (e) => e.event === "proposed" && e.label === label, 40_000);
     check(`${label}: the coordinator hears that a person approves`, /asked to approve.*agent_wait/.test(proposed.next ?? ""), proposed.next);
@@ -989,7 +991,8 @@ async function freebuffFlow(run) {
     await run.shot(`freebuff-${id}a-approve`);
     const approval = await run.approveIn(page);
     if (approval.error) fail(`${label}: approval refused: ${approval.error}`);
-    await run.wait(`${label}: the stand-in started`, 15_000, async () => freebuff("started").length === id);
+    // The second task goes to the same Freebuff, which nobody starts again.
+    await run.wait(`${label}: the stand-in runs`, 15_000, async () => freebuff("started").length === 1);
     check(`${label}: started as run auto`, freebuff("started").at(-1).argv.join(" ") === "run auto");
     await both(`${label}: Needs you in both windows`, id, "Needs you");
     await run.openPanel(page);
@@ -1244,7 +1247,7 @@ try {
   await run.startApp();
   if (options.case === "freebuff") run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow }[options.case] ?? flow)(run, check);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow }[options.case] ?? flow)(run, check);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

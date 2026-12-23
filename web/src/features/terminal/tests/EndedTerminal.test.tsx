@@ -14,7 +14,7 @@ const end = (by: WorkerEnd["by"], reported = false): WorkerEnd => ({
 it.each([
   [end("coordinator"), "Worker stopped by the coordinator at 14:27"],
   [end("person"), "Worker stopped by you at 14:27"],
-  [end("followup"), "Worker stopped at 14:27 to go on in a new tab"],
+  [end("followup"), "Worker stopped at 14:27 for its next task"],
   [end("itself"), "Worker ended without a report at 14:27"],
   [end("itself", true), "Worker ended at 14:27, after its report"],
   [undefined, "This terminal ended"],

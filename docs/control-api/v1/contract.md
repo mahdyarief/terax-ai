@@ -55,6 +55,7 @@ Private terminals, remote Spaces and Spaces without a root get no operations.
 
 Coordinator and worker calls may pass `title` on `agent_spawn`,
 `agent_assign` and `task_create`, `task` on `agent_spawn` and `agent_assign`,
+`newWorker` (true or false) on `agent_spawn`,
 `note` on the new `task_create` form and `task_update`, and `state` on
 `task_report`. The last two groups need orchestration and agent
 commands ON for the Space. While a person has taken a worker over, it gets no worker
@@ -80,7 +81,8 @@ proposal for the task waits for the person. A run in `agent_list` has
 `reportState` (`question`, `done` or `failed`) after such a report,
 `lastOutputAt` (Unix milliseconds) once its terminal printed, and `quiet: true`
 while a Freebuff worker prints nothing for long; both leave `status` alone and
-never wake `agent_wait`. `list_terminals` rows carry `agent: {name, state}` and
+never wake `agent_wait`. `free: true` marks a finished worker that waits for its
+next task. `list_terminals` rows carry `agent: {name, state}` and
 `lastOutputAt`, never contents. `agent_wait` polls
 `agent_list` and `task_list` once per round. With `changed` false it returns
 `{changed, cursor}` only, except that without `since` it always returns all

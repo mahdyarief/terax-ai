@@ -575,6 +575,33 @@ describe("changing a status", () => {
     ).not.toHaveProperty("stopWorker");
   });
 
+  it("marks a worker that waits for its next task as free, only at its last task", async () => {
+    const run = {
+      runId: "r2",
+      tabName: "backend",
+      status: "complete",
+      complete: true,
+      free: true,
+      revision: 1,
+      canTakeover: true,
+      provider: "claude",
+    };
+    const { view } = await mount({
+      initial: {
+        ...base,
+        tasks: [
+          task(1, "waiting", { title: "Earlier", runs: ["r1"] }),
+          task(2, "waiting", { title: "Present", runs: ["r2"] }),
+        ],
+        runs: [run],
+      },
+    });
+    expect(view.getAllByText(/ · Free/)).toHaveLength(1);
+    expect(view.getByText(/ · Free/).closest("article")?.textContent).toContain(
+      "Present",
+    );
+  });
+
   it("explains a taken-over worker and leaves its terminal open", async () => {
     const current = task(1, "in_progress", {
       title: "My worker",

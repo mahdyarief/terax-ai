@@ -183,6 +183,7 @@ fn ask(key: &str, tab: &str) -> ReserveRequest {
             tab_name: tab.into(),
             provider: "claude".into(),
             fingerprint: "member".into(),
+            replaces: None,
         }],
     }
 }

@@ -48,6 +48,8 @@ export type Member = {
   // and the name of the worker that had it.
   conversation?: "continues" | "new";
   previous?: string | null;
+  /** The next task goes on in the tab of `previous`. */
+  sameTab?: boolean;
   // The run this task follows up, kept for the host.
   origin?: string;
   model?: string;
@@ -147,6 +149,8 @@ export type Run = {
   provider?: string;
   model?: string;
   complete?: boolean;
+  /** Done, still open, and ready for its next task. */
+  free?: boolean;
   canStop?: boolean;
   role?: string | null;
   canSend?: boolean;

@@ -8,9 +8,10 @@ use super::super::worker_request::{Member, WORKER_SCOPE};
 use super::delegation::Coordinator;
 use super::*;
 use crate::modules::agent_adapters::Launch;
+use crate::modules::agent_tasks::MAX_TAB_NAME_BYTES;
 use crate::modules::pty::worker::Ended;
 use crate::modules::{agent_command, agent_resume};
-use terax_control_protocol::hook::AgentEvent;
+use terax_control_protocol::hook::{AgentEvent, HookKind};
 use terax_state::settings::Settings;
 use terax_state::workspace::PaneNode;
 
@@ -27,6 +28,53 @@ const NOT_KNOWN: &str = "the old worker's session is not known: its hooks are of
 const BUSY: &str = "the old worker is still busy";
 const OTHER_FOLDER: &str = "the old worker ran in another folder";
 const OPEN_ELSEWHERE: &str = "the session is open in another tab";
+const IN_USE: &str = "a person typed in the old worker's tab after its report, so it was left alone";
+
+/// Whether a person goes on in the terminal of a worker that has reported.
+/// Terax ends that process for the next task, and text a person has not sent
+/// yet, or work they asked for, would be lost.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Hands {
+    pub(super) typed_at: u64,
+    pub(super) reported_at: u64,
+    /// The last prompt its hooks reported; 0 for an agent without them.
+    prompt_at: u64,
+    working: bool,
+}
+
+impl Hands {
+    pub(super) fn in_use(&self) -> bool {
+        self.typed_at > self.reported_at && (self.typed_at > self.prompt_at || self.working)
+    }
+    fn event(&mut self, kind: HookKind, now: u64) {
+        match kind {
+            HookKind::Prompt => {
+                self.prompt_at = now;
+                self.working = true;
+            }
+            HookKind::Stop | HookKind::StopFailure | HookKind::Interrupt
+            | HookKind::SessionEnd => self.working = false,
+            _ => {}
+        }
+    }
+}
+
+/// The first free name for the next worker: the wanted one, then "-next".
+pub(super) fn free_name(wanted: &str, taken: impl Fn(&str) -> bool) -> String {
+    let cut = |suffix: &str| {
+        let mut end = wanted.len().min(MAX_TAB_NAME_BYTES - suffix.len());
+        while !wanted.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}{suffix}", &wanted[..end])
+    };
+    let numbered = (2..).map(|n| cut(&format!("-next-{n}")));
+    [cut(""), cut("-next")]
+        .into_iter()
+        .chain(numbered)
+        .find(|name| !taken(name))
+        .unwrap_or_default()
+}
 
 /// The agent conversation of one run, known only from the authenticated hook
 /// events of its own terminal. The id is never shown, logged or sent.
@@ -64,8 +112,14 @@ impl Talk {
     pub(super) fn ended(&self) -> bool {
         self.ended.now()
     }
+    pub(super) fn process(&self) -> Ended {
+        self.ended.clone()
+    }
     pub(super) fn lose(&mut self) {
         self.lost = true;
+    }
+    pub(super) fn ran_in(&self, root: &str) -> bool {
+        self.root == root
     }
     fn proven(&self) -> Option<&str> {
         self.id.as_deref().filter(|_| !self.lost)
@@ -87,6 +141,8 @@ pub(super) struct Past {
     pub(super) space: String,
     pub(super) epoch: u64,
     pub(super) coordinator: Option<u32>,
+    pub(super) tab: u32,
+    pub(super) pane: u32,
     pub(super) pty: u32,
     pub(super) name: String,
     pub(super) provider: String,
@@ -99,7 +155,12 @@ pub(super) struct Past {
     pub(super) taken_over: bool,
     /// Still running without a report: its process must not be ended.
     busy: bool,
-    talk: Talk,
+    /// It said that its task is over; a progress report alone does not.
+    settled: bool,
+    in_use: bool,
+    /// Only the person starts, types in or ends Freebuff.
+    pub(super) freebuff: bool,
+    pub(super) talk: Talk,
 }
 
 impl Past {
@@ -116,6 +177,8 @@ impl Past {
             space: run.space.clone(),
             epoch: run.epoch,
             coordinator: run.coordinator,
+            tab: run.tab,
+            pane: run.pane,
             pty: run.pty,
             name: run.name.clone(),
             provider: run.provider.clone(),
@@ -124,6 +187,9 @@ impl Past {
             owner_session: run.owner_session.clone(),
             taken_over: run.taken_over,
             busy: run.report.is_none() && !run.complete,
+            settled: run.complete || run.report_state.is_some(),
+            in_use: run.hands.in_use(),
+            freebuff: run.is_freebuff(),
             talk: run.talk.clone(),
         })
     }
@@ -133,6 +199,8 @@ impl Past {
         let id = self.talk.proven().ok_or(NOT_KNOWN)?;
         if self.busy {
             Err(BUSY)
+        } else if self.in_use {
+            Err(IN_USE)
         } else if self.talk.root != root {
             Err(OTHER_FOLDER)
         } else if open_elsewhere(model, id, self.pty) {
@@ -152,10 +220,26 @@ impl Past {
     ) -> Option<&'static str> {
         let able = agent_command::resolve(settings, &self.provider, WORKER_SCOPE)
             .is_ok_and(|agent| agent_resume::can_continue(&self.provider, &agent));
+        if self.in_use {
+            return Some(IN_USE);
+        }
         if !able {
             return Some(CANNOT);
         }
         self.session(model, root).err()
+    }
+
+    /// Whether the next task may go on in this worker's tab: it still shows
+    /// that terminal, the worker is done, and no person has a hand in it.
+    pub(super) fn gives_tab(&self, model: &Workspace) -> bool {
+        self.settled
+            && !self.in_use
+            && !self.taken_over
+            && terminal_leaf(model, self.tab, self.pane).is_some_and(|(terminal, meta)| {
+                !terminal.private
+                    && meta.id == self.space
+                    && shows(&terminal.tree, self.pane, self.pty)
+            })
     }
 }
 
@@ -249,7 +333,7 @@ pub(super) fn leave_run_bare(
     if exited.len() >= MAX_EXITED {
         exited.remove(0);
     }
-    exited.push(Past { busy: false, ..past });
+    exited.push(Past { busy: false, settled: true, in_use: false, ..past });
 }
 
 /// Every way a run leaves the live list: exit, stop, a follow-up that
@@ -335,14 +419,41 @@ impl Workers {
         }
     }
 
+    /// The worker a member follows, when it is the same agent of the same
+    /// coordinator, Space and activation.
+    fn follows(&self, at: &Place, member: &Member) -> Option<Past> {
+        self.past(member.origin.as_deref()?).filter(|past| {
+            past.space == at.space
+                && past.epoch == at.epoch
+                && past.coordinator.is_some()
+                && past.coordinator == at.coordinator
+                && past.provider == member.provider
+        })
+    }
+
     fn resume(&self, at: &Place, member: &Member) -> Option<String> {
-        let past = self.past(member.origin.as_deref()?)?;
-        let same = past.space == at.space
-            && past.epoch == at.epoch
-            && past.coordinator.is_some()
-            && past.coordinator == at.coordinator
-            && past.provider == member.provider;
-        same.then(|| past.session(at.model, at.root).ok().map(str::to_owned)).flatten()
+        self.follows(at, member)?.session(at.model, at.root).ok().map(str::to_owned)
+    }
+
+    /// The worker whose tab each member goes on in. As with sessions, only the
+    /// first of two follow-ups to one worker gets it.
+    pub(super) fn seats(&self, at: &Place, members: &[Member]) -> Vec<Option<Past>> {
+        let mut taken = std::collections::HashSet::new();
+        let seat = |m: &Member| {
+            let past = self.follows(at, m).filter(|p| p.gives_tab(at.model))?;
+            // What an ended Freebuff left stays for the person.
+            (!past.freebuff || self.live.contains_key(&past.run)).then_some(past)
+        };
+        members
+            .iter()
+            .map(|m| taken.insert(m.origin.as_deref()?).then(|| seat(m)).flatten())
+            .collect()
+    }
+
+    /// Starting this member ends a live process first.
+    pub(super) fn ends_live(&self, member: &Member, continues: bool, seat: Option<&Past>) -> bool {
+        (continues || seat.is_some_and(|p| !p.freebuff))
+            && member.origin.as_ref().is_some_and(|run| self.live.contains_key(run))
     }
 
     /// The session each member may continue. The first of two follow-ups to one
@@ -383,6 +494,16 @@ impl Workers {
         if session.is_none() || self.resume(at, member).as_deref() != session {
             return Err("stale_context".into());
         }
+        self.vacate(view, run_id, stop)
+    }
+
+    /// End the old worker so that its next task can start.
+    pub(super) fn vacate(
+        &mut self,
+        view: &HostView,
+        run_id: &str,
+        stop: impl FnOnce(u32) -> Result<(), String>,
+    ) -> Result<(u32, Ended), String> {
         if let Some(pty) = self.live.get(run_id).map(|r| r.pty) {
             stop(pty)?;
             let _ = self.registry.record_exit(view, run_id, &pty.to_string());
@@ -394,12 +515,13 @@ impl Workers {
     }
 
     /// Another agent started by the worker does not change its conversation.
-    fn session_seen(&mut self, pane: u32, pty: u32, agent: &str, id: &str) {
+    fn session_seen(&mut self, pane: u32, pty: u32, agent: &str, id: &str, kind: HookKind) {
         let own = |r: &&mut Live| {
             r.pty == pty && r.pane == pane && r.talk.is_from(&r.provider, agent)
         };
         if let Some(run) = self.live.values_mut().find(own) {
             run.talk.seen(id);
+            run.hands.event(kind, clock());
         }
         for coordinator in self.coordinators.values_mut() {
             coordinator.session_seen(pane, pty, agent, id);
@@ -419,6 +541,7 @@ pub(crate) fn session_seen(app: &AppHandle, event: &AgentEvent) {
         event.pty_id,
         event.agent.as_str(),
         id,
+        event.facts.kind,
     );
 }
 
@@ -472,16 +595,16 @@ mod tests {
         let (pane, pty) = (workers.live[&a].pane, workers.live[&a].pty);
         workers.live.get_mut(&a).unwrap().talk = Talk::new(ROOT, Ended::fake(true));
         let proven = |w: &Workers| w.live[&a].talk.proven().map(str::to_owned);
-        workers.session_seen(pane + 100, pty, "codex", "x");
-        workers.session_seen(pane, pty + 100, "codex", "x");
-        workers.session_seen(pane, pty, "claude", "x");
+        workers.session_seen(pane + 100, pty, "codex", "x", HookKind::SessionStart);
+        workers.session_seen(pane, pty + 100, "codex", "x", HookKind::SessionStart);
+        workers.session_seen(pane, pty, "claude", "x", HookKind::SessionStart);
         assert_eq!(proven(&workers), None);
-        workers.session_seen(pane, pty, "codex", "s");
-        workers.session_seen(pane, pty, "codex", "s");
+        workers.session_seen(pane, pty, "codex", "s", HookKind::SessionStart);
+        workers.session_seen(pane, pty, "codex", "s", HookKind::SessionStart);
         assert_eq!(proven(&workers).as_deref(), Some("s"));
         // A changed session stays unproven, also when the old one returns.
-        workers.session_seen(pane, pty, "codex", "other");
-        workers.session_seen(pane, pty, "codex", "s");
+        workers.session_seen(pane, pty, "codex", "other", HookKind::SessionStart);
+        workers.session_seen(pane, pty, "codex", "s", HookKind::SessionStart);
         assert_eq!(proven(&workers), None);
 
         let (mut workers, _, scope, [a, _]) = rig();
@@ -693,7 +816,7 @@ mod tests {
                 invoke(&environment(&server, token), hook, event, payload);
                 for event in server.host.events.lock().unwrap().drain(..) {
                     let session = event.facts.session_id.as_deref().unwrap();
-                    workers.session_seen(event.pane_id, event.pty_id, event.agent.as_str(), session);
+                    workers.session_seen(event.pane_id, event.pty_id, event.agent.as_str(), session, event.facts.kind);
                 }
             };
             let follow = Member { provider: id.into(), ..next(&a) };
@@ -853,5 +976,159 @@ mod tests {
         }
         assert_eq!(workers.exited.len(), MAX_EXITED);
         assert!(workers.past("r1").is_none() && workers.past("r2").is_some());
+    }
+
+    #[test]
+    fn typing_after_the_report_keeps_a_worker_until_the_prompt_is_answered() {
+        let mut hands = Hands { typed_at: 5, reported_at: 10, ..Hands::default() };
+        assert!(!hands.in_use(), "older than the report");
+        hands.typed_at = 20;
+        assert!(hands.in_use(), "text that is not sent yet");
+        hands.event(HookKind::Prompt, 21);
+        assert!(hands.in_use(), "the agent works for the person");
+        hands.event(HookKind::ToolStart, 22);
+        assert!(hands.in_use());
+        hands.event(HookKind::Stop, 30);
+        assert!(!hands.in_use(), "answered");
+        hands.typed_at = 31;
+        assert!(hands.in_use());
+        // The end of the turn that reported says nothing about a person.
+        let mut own = Hands { reported_at: 10, ..Hands::default() };
+        own.event(HookKind::Prompt, 1);
+        assert!(!own.in_use());
+    }
+
+    /// The rig with every worker's terminal in its pane, as in a running app.
+    fn open_rig() -> (Workers, Workspace, SpaceScope, [String; 2]) {
+        use super::super::super::worker_tabs;
+        let (workers, mut model, scope, ids) = rig();
+        for run in workers.live.values() {
+            let mut tab = worker_tabs::again(&model, &scope.space_id, run.tab, run.pane).unwrap();
+            worker_tabs::bind(&mut tab, &scope.space_id, run.pty).unwrap();
+            model = tab.model;
+        }
+        (workers, model, scope, ids)
+    }
+
+    #[test]
+    fn a_worker_keeps_its_tab_and_name_over_many_tasks() {
+        let (mut workers, mut model, scope, [_, beta]) = open_rig();
+        let space = scope.space_id.clone();
+        let titles = |model: &Workspace| -> Vec<_> {
+            model.spaces()[0].tabs.iter().map(|t| (t.id, t.title.clone())).collect()
+        };
+        let before = titles(&model);
+        let mut run_id = beta;
+        for n in 0..4u32 {
+            let old = workers.past(&run_id).unwrap();
+            // Every second time its agent cannot continue: same tab, new conversation.
+            let continues = n % 2 == 0;
+            if !continues {
+                workers.live.get_mut(&run_id).unwrap().talk.lose();
+            }
+            let run = workers.live.get_mut(&run_id).unwrap();
+            run.set_report_state("done", None, Some("done"));
+            let member = Member { tab_name: old.name.clone(), ..next(&run_id) };
+            let at = place(&model, &space);
+            let seat = workers.seats(&at, std::slice::from_ref(&member)).remove(0).unwrap();
+            assert_eq!((&seat.run, seat.tab), (&run_id, old.tab));
+            assert!(workers.ends_live(&member, continues, Some(&seat)));
+
+            let mut stopped = Vec::new();
+            let stop = |pty| {
+                stopped.push(pty);
+                Ok(())
+            };
+            if continues {
+                let session = workers.resumes(&at, std::slice::from_ref(&member)).remove(0);
+                assert_eq!(session.as_deref(), Some("s-1"));
+                workers.claim(&host_view(&scope), &at, &member, session.as_deref(), stop).unwrap();
+            } else {
+                assert_eq!(workers.resumes(&at, std::slice::from_ref(&member)), [None]);
+                workers.vacate(&host_view(&scope), &run_id, stop).unwrap();
+            }
+            assert_eq!(stopped, [old.pty], "one process ends before the next one starts");
+            assert!(workers.tasks.sweep_ended(&model).is_empty(), "its tab is not closed");
+            assert!(seat.gives_tab(&model));
+
+            let mut staged = super::super::super::worker_tabs::again(
+                &model, &space, seat.tab, seat.pane,
+            )
+            .unwrap();
+            staged.renew().unwrap();
+            let pty = 50 + n;
+            super::super::super::worker_tabs::bind(&mut staged, &space, pty).unwrap();
+            let new_id = format!("next-{n}");
+            let mut talk = Talk::new(ROOT, Ended::fake(true));
+            talk.seen("s-1");
+            workers.live.insert(new_id.clone(), Live {
+                tab: staged.tab, pane: staged.leaf, pty, name: seat.name.clone(),
+                coordinator: Some(2), talk, ..live(&space)
+            });
+            model = staged.model;
+            workers.forget_exited(&space, 5);
+            assert!(workers.tasks.sweep_ended(&model).is_empty());
+            assert!(workers.tasks.ended_tabs().is_empty(), "the old end is not shown any more");
+            assert_eq!(titles(&model), before, "no tab comes or goes");
+            assert!(workers.exited.is_empty(), "one worker of that name");
+            run_id = new_id;
+        }
+    }
+
+    #[test]
+    fn a_worker_a_person_uses_took_or_keeps_busy_is_left_alone() {
+        let (mut workers, model, scope, [alpha, _]) = open_rig();
+        let space = scope.space_id.clone();
+        let look = |workers: &Workers, model: &Workspace| {
+            let at = place(model, &space);
+            let members = [next(&alpha)];
+            (workers.seats(&at, &members)[0].is_some(), workers.resumes(&at, &members)[0].is_some())
+        };
+        let set = |workers: &mut Workers, change: &dyn Fn(&mut Live)| {
+            let run = workers.live.get_mut(&alpha).unwrap();
+            run.set_report_state("done", None, Some("done"));
+            change(run);
+        };
+        set(&mut workers, &|_| {});
+        assert_eq!(look(&workers, &model), (true, true));
+        // Two next tasks for one worker: only the first gets the tab.
+        let at = place(&model, &space);
+        let both = workers.seats(&at, &[next(&alpha), next(&alpha)]);
+        assert!(both[0].is_some() && both[1].is_none());
+
+        set(&mut workers, &|r| r.hands.typed_at = r.hands.reported_at + 1);
+        assert_eq!(look(&workers, &model), (false, false));
+        let past = workers.past(&alpha).unwrap();
+        assert_eq!(past.why_new(&settings("--safe"), &model, ROOT), Some(IN_USE));
+        set(&mut workers, &|r| {
+            r.hands = Hands::default();
+            r.taken_over = true;
+        });
+        assert!(!look(&workers, &model).0, "also after it was returned");
+        set(&mut workers, &|r| {
+            r.taken_over = false;
+            r.report_state = None;
+        });
+        assert!(!look(&workers, &model).0, "a progress report frees nothing");
+        set(&mut workers, &|_| {});
+        let tab = workers.live[&alpha].tab;
+        let mut closed = model.clone();
+        let policy = super::super::super::ClosePolicy { confirm_running_terminal: false };
+        let target = super::super::super::CloseTarget::Tab { tab_id: tab };
+        let plan = closed.close_plan(target, policy, |_| false).unwrap();
+        closed.apply_close(plan, policy, |_| false).unwrap();
+        assert!(!look(&workers, &closed).0, "a closed tab does not come back");
+
+        // Freebuff keeps its process; an ended one keeps what it left.
+        set(&mut workers, &|r| {
+            r.seen_freebuff = true;
+            r.report = Some("done".into());
+        });
+        let member = next(&alpha);
+        let seat = workers.seats(&place(&model, &space), std::slice::from_ref(&member)).remove(0);
+        assert!(seat.is_some());
+        assert!(!workers.ends_live(&member, false, seat.as_ref()));
+        workers.retire(&alpha);
+        assert!(workers.seats(&place(&model, &space), &[member])[0].is_none());
     }
 }

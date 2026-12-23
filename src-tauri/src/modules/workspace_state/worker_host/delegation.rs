@@ -515,6 +515,12 @@ impl Coordinator {
         )?);
         let mut normalized = request.clone();
         if let Some(object) = normalized.as_object_mut() {
+            // The next run has the same name, so a repeated request finds that
+            // one as its origin. It is still the same request.
+            if member.origin.is_some() {
+                object.remove("origin");
+                object.remove("name");
+            }
             object.insert("title".into(), json!(member.title));
             if request["provider"].is_string() {
                 object.insert("provider".into(), json!(member.provider));
@@ -577,7 +583,8 @@ pub(super) fn with_command(member: &Member, settings: &Settings) -> Value {
 
 /// The task a proposal belongs to, looked up only in this Space. A spawn
 /// without a task gets one with the run's title; a follow-up joins its
-/// predecessor's task. The same request keeps the same task.
+/// predecessor's task until that is done, as the next work of a free worker is
+/// a task of its own. The same request keeps the same task.
 pub(super) fn resolve_proposal_task(
     lists: &mut tasks::TaskLists,
     coordinator: &Coordinator,
@@ -605,8 +612,11 @@ pub(super) fn resolve_proposal_task(
     }
     if op != "agent_spawn" {
         if let Some(id) = origin_run.and_then(|run| lists.run_task(space, run)) {
-            closed_by_person(id)?;
-            return Ok(Some((id, false)));
+            use super::super::task_list::Status;
+            if lists.task(space, id).is_none_or(|task| task.status != Status::Done) {
+                closed_by_person(id)?;
+                return Ok(Some((id, false)));
+            }
         }
     }
     let key = coordinator.proposal_id(args)?;
@@ -681,6 +691,7 @@ pub(super) fn member_view(
     resume: Option<&str>,
     title: Option<&str>,
     tools: bool,
+    seat: Option<&continuation::Past>,
 ) -> Value {
     let command = super::super::worker_request::display_command(settings, &member.provider);
     let continues = member.origin.is_some()
@@ -692,14 +703,29 @@ pub(super) fn member_view(
     }
     if let Some(origin) = &member.origin {
         value["conversation"] = json!(conversation(continues));
-        if continues {
+        if continues || seat.is_some() {
             value["previous"] = json!(host.past(origin).map(|p| p.name));
+        }
+        if seat.is_some() {
+            value["sameTab"] = json!(true);
         }
     }
     value
 }
 
 impl Coordinator {
+    /// Whether a next task already waits for this run.
+    fn follows(&self, run: &str, now: u64) -> bool {
+        self.waiting(now, "").any(|m| m.origin.as_deref() == Some(run))
+    }
+
+    fn waiting<'a>(&'a self, now: u64, except: &'a str) -> impl Iterator<Item = &'a Member> {
+        self.proposals
+            .iter()
+            .filter(move |(id, p)| p.until > now && *id != except)
+            .filter_map(|(_, p)| p.member.as_ref().or(p.claimed_member.as_ref()))
+    }
+
     /// Whether a proposal for this task still waits for the person, also while
     /// it is open in a review.
     pub(super) fn proposes(&self, task: u32, now: u64) -> bool {
@@ -733,6 +759,7 @@ impl Workers {
         open.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let members: Vec<Member> = open.iter().map(|(_, _, m)| m.clone()).collect();
         let resumes = self.resumes(at, &members);
+        let seats = self.seats(at, &members);
         open.iter()
             .enumerate()
             .map(|(i, (id, _, member))| {
@@ -750,6 +777,7 @@ impl Workers {
                     resumes[i].as_deref(),
                     member.title.as_deref(),
                     tools,
+                    seats[i].as_ref(),
                 );
                 json!({"id": id, "member": member})
             })
@@ -810,7 +838,7 @@ pub(super) struct AdmitCtx<'a> {
     pub(super) space_id: &'a str,
     pub(super) boot_id: &'a str,
     pub(super) epoch: u64,
-    pub(super) followup_live_continue: bool,
+    pub(super) followup_ends_live: bool,
     /// A follow-up to a worker this host started itself, not by a person.
     pub(super) followup_own: bool,
     pub(super) verify: VerifyCaller<'a>,
@@ -863,7 +891,7 @@ pub(super) fn admit_auto(
             if member.role.is_some()
                 || !member.skills.is_empty()
                 || !member.task_skills.is_empty()
-                || ctx.followup_live_continue
+                || ctx.followup_ends_live
             {
                 return None;
             }
@@ -998,20 +1026,63 @@ pub(super) fn bind(
 }
 
 /// The next task reuses what the owner approved for this run, role or not.
-fn follow_up(run: &continuation::Past, op: &str, args: &Value) -> Value {
+fn follow_up(run: &continuation::Past, op: &str, args: &Value, name: &str) -> Value {
     let mut request = args.clone();
     request["role"] = json!(run.role);
     request["provider"] = json!(run.provider);
     request["model"] = json!(run.model);
-    const SUFFIX: &str = "-next";
-    let mut end = run.name.len().min(MAX_TAB_NAME_BYTES - SUFFIX.len());
-    while !run.name.is_char_boundary(end) {
-        end -= 1;
-    }
-    request["name"] = json!(format!("{}{SUFFIX}", &run.name[..end]));
+    request["name"] = json!(name);
+    request["worker"] = json!(run.name);
     request["operation"] = json!(op);
     request["origin"] = json!(run.run);
     request
+}
+
+/// The worker of this coordinator that can take a task for this agent: the one
+/// used last. In "always" mode only a worker Terax started itself, because the
+/// next task of any other one waits for a person.
+fn free_worker<'a>(
+    live: &'a HashMap<String, Live>,
+    c: &Coordinator,
+    space: &str,
+    epoch: u64,
+    root: &str,
+    agent: (&str, Option<&str>),
+    host_session: Option<&str>,
+) -> Option<&'a Live> {
+    let now = clock();
+    live.iter()
+        .filter(|(id, r)| {
+            r.is_free()
+                && r.space == space
+                && r.epoch == epoch
+                && r.coordinator == Some(c.pty)
+                && (r.provider.as_str(), r.model.as_deref()) == agent
+                && r.talk.ran_in(root)
+                && host_session.is_none_or(|host| r.owner_session == host)
+                && !c.follows(id, now)
+        })
+        .map(|(_, r)| r)
+        .max_by_key(|r| (r.updated_at, r.started_at))
+}
+
+/// The answer to a spawn while such a worker is free. It says all that is
+/// needed, also to a caller that does not know this status.
+fn worker_free(run: &Live, cli: Option<&str>) -> Value {
+    let program = crate::modules::agent_adapters::reach::program(cli);
+    let name = &run.name;
+    let quoted = crate::modules::agent_adapters::reach::program(Some(name));
+    json!({
+        "status": "worker_free",
+        "name": name,
+        "advice": format!(
+            "No new worker was started: {name} has the same agent and is free. Give it this task \
+             with agent_assign, or run `{program} agent assign --tab {quoted} --brief <text> \
+             --request-id <id>`. Only if this must run at the same time or needs a clean start, \
+             call agent_spawn again with newWorker true, or --new-worker on the command line; if \
+             that is refused, end {name} with agent_stop first."
+        ),
+    })
 }
 
 fn public_run(id: &str, run: &Live, settings: &Settings) -> Value {
@@ -1020,6 +1091,9 @@ fn public_run(id: &str, run: &Live, settings: &Settings) -> Value {
         "complete":run.complete,"status":run_status(run),"child":true,
         "startedAt":run.started_at,"updatedAt":run.updated_at,
         "conversation":conversation(run.continued)});
+    if run.is_free() {
+        value["free"] = json!(true);
+    }
     if let Some(state) = &run.report_state {
         value["reportState"] = json!(state);
     }
@@ -1153,6 +1227,7 @@ fn dispatch_scoped(
         auto_seq,
         ..
     } = &mut *host;
+    live.values_mut().for_each(|run| run.look(&state));
     let current = |r: &Live| {
         r.space == meta.id
             && !r.manual
@@ -1402,11 +1477,28 @@ fn dispatch_scoped(
         "agent_spawn" => {
             let epoch = u64::from(pref.activation_epoch);
             let mut request = args.clone();
+            let wants_new = request
+                .as_object_mut()
+                .and_then(|r| r.remove("newWorker"))
+                .is_some_and(|v| v == true);
             let proposal_id = c.proposal_id(args)?;
             let known = c.declined.contains_key(&proposal_id)
                 || c.proposals
                     .get(&proposal_id)
                     .is_some_and(|proposal| proposal.until > clock());
+            if let Some(name) = args["provider"].as_str().filter(|_| !wants_new && !known) {
+                let id = settings.agent_id(name).unwrap_or_else(|| name.to_owned());
+                let host = match team.approval_mode() {
+                    Approval::Always => Some(Caller::host_session(meta)?),
+                    Approval::Ask => None,
+                };
+                let agent = (id.as_str(), args["model"].as_str());
+                if let Some(run) =
+                    free_worker(live, c, &meta.id, epoch, root, agent, host.as_deref())
+                {
+                    return Ok(worker_free(run, cli));
+                }
+            }
             let at_limit = !known
                 && team.approval_mode() == Approval::Always
                 && allow::at_capacity(live, &meta.id, epoch);
@@ -1462,7 +1554,7 @@ fn dispatch_scoped(
                             space_id: &meta.id,
                             boot_id: s.stamp.boot_id.as_str(),
                             epoch,
-                            followup_live_continue: false,
+                            followup_ends_live: false,
                             followup_own: false,
                             verify: &verify,
                             seq: auto_seq,
@@ -1513,9 +1605,21 @@ fn dispatch_scoped(
                     created = Some(id);
                 }
             }
-            let request = follow_up(&past, op, &args_with_task);
+            // Two next tasks for one worker: the second gets its own tab.
+            let own_id = c.proposal_id(args)?;
+            let now = clock();
+            let same_tab = past.gives_tab(model)
+                && !c.waiting(now, &own_id).any(|m| m.origin.as_deref() == Some(&past.run))
+                && (!past.freebuff || live.contains_key(&past.run));
+            let open = live.contains_key(&past.run);
+            let name = continuation::free_name(&past.name, |name| {
+                !same_tab && live.values().any(|r| r.space == meta.id && r.name == name)
+                    || c.waiting(now, &own_id).any(|m| m.tab_name == name)
+            });
+            let request = follow_up(&past, op, &args_with_task, &name);
             let capacity = || {
                 if team.approval_mode() != Approval::Always
+                    || same_tab && open
                     || !allow::at_capacity(live, &meta.id, epoch)
                 {
                     return None;
@@ -1537,6 +1641,10 @@ fn dispatch_scoped(
             if result["status"] == "limit_reached" {
                 return Ok(result);
             }
+            // A repeated request meets the run it started, not the old one.
+            if result["status"] != "pending_review" {
+                return Ok(result);
+            }
             let why_new = past.why_new(&settings, model, root);
             let continues = why_new.is_none();
             result["delivery"] = json!("new_run_requires_review");
@@ -1544,6 +1652,8 @@ fn dispatch_scoped(
             if let Some(reason) = why_new {
                 result["conversationReason"] = json!(reason);
             }
+            result["name"] = json!(name);
+            result["sameTab"] = json!(same_tab);
             if fresh {
                 if let Some(id) = result["proposalId"].as_str() {
                     let live_process = live
@@ -1564,7 +1674,8 @@ fn dispatch_scoped(
                             space_id: &meta.id,
                             boot_id: s.stamp.boot_id.as_str(),
                             epoch,
-                            followup_live_continue: continues && live_process,
+                            followup_ends_live: live_process
+                                && (continues || same_tab && !past.freebuff),
                             followup_own,
                             verify: &verify,
                             seq: auto_seq,
@@ -1957,7 +2068,7 @@ pub(super) mod tests {
         let run = Live { role: Some("review".into()), ..super::super::tests::live("space") };
         let args = json!({"name":"tab","brief":"next","requestId":"one"});
         let past = continuation::Past::of("run", &run).unwrap();
-        let request = follow_up(&past, "agent_assign", &args);
+        let request = follow_up(&past, "agent_assign", &args, "tab");
         let id = c.propose(&request, &team, &Settings::default()).unwrap()["proposalId"].clone();
         let member = c.claim(&[id.as_str().unwrap().into()], &team, clock()).unwrap().remove(0);
         assert_eq!(member.role.as_deref(), Some("review"));
@@ -2036,7 +2147,7 @@ pub(super) mod tests {
         assert!(!shown.to_string().contains("/private/root"));
         for op in ["agent_assign", "task_create"] {
             let args = json!({"name":"tab","brief":"next","requestId":op});
-            let request = follow_up(&continuation::Past::of("run", &run).unwrap(), op, &args);
+            let request = follow_up(&continuation::Past::of("run", &run).unwrap(), op, &args, "tab-next");
             assert_eq!(c.propose(&request, &team, &Settings::default()).unwrap()["status"], "pending_review");
         }
         for p in c.pending(&team, &Settings::default(), clock()) {
@@ -2088,7 +2199,7 @@ pub(super) mod tests {
         settings: &Settings,
         meta: &SpaceMeta,
         epoch: u64,
-        followup_live_continue: bool,
+        followup_ends_live: bool,
         followup_own: bool,
         seq: &mut u64,
     ) -> Option<PendingStart> {
@@ -2106,7 +2217,7 @@ pub(super) mod tests {
                 space_id: &meta.id,
                 boot_id: "boot",
                 epoch,
-                followup_live_continue,
+                followup_ends_live,
                 followup_own,
                 verify: &verify,
                 seq,
@@ -2456,7 +2567,7 @@ pub(super) mod tests {
                 space_id: &meta.id,
                 boot_id: "boot",
                 epoch,
-                followup_live_continue: false,
+                followup_ends_live: false,
                 followup_own: false,
                 verify: &verify,
                 seq: &mut seq,
@@ -2675,8 +2786,8 @@ pub(super) mod tests {
             waiting["advice"],
             "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
-        assert!(advice.contains("Use agent_stop"));
-        let command = advice.split('`').nth(1).expect("the advised command is quoted");
+        assert!(advice.contains("use agent_stop"));
+        let command = advice.split('`').nth(3).expect("the advised command is quoted");
         let mut args = serde_json::Map::new();
         let mut parts = command.split_whitespace();
         assert_eq!(
@@ -2908,6 +3019,7 @@ pub(super) mod tests {
                 resumes[0].as_deref(),
                 reviewed.members[0].title.as_deref(),
                 reviewed.tools[0],
+                host.seats(&place, std::slice::from_ref(&member))[0].as_ref(),
             )
         };
         let fields = [
@@ -2921,6 +3033,7 @@ pub(super) mod tests {
             "taskSkills",
             "conversation",
             "previous",
+            "sameTab",
             "tools",
         ];
         let listed = |host: &Workers| {
@@ -2961,6 +3074,102 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_free_worker_is_offered_before_a_second_one_is_made() {
+        use super::super::tests::live;
+        let c = coordinator(5, true, 2);
+        let worker = |change: &dyn Fn(&mut Live)| {
+            let mut run = Live { coordinator: Some(2), name: "alpha".into(), ..live("space") };
+            run.talk = continuation::Talk::new("/root", crate::modules::pty::worker::Ended::fake(false));
+            run.set_report_state("done", None, Some("done"));
+            change(&mut run);
+            run
+        };
+        let find = |runs: Vec<Live>, c: &Coordinator, model, host: Option<&str>| {
+            let live: HashMap<_, _> =
+                runs.into_iter().enumerate().map(|(i, r)| (format!("r{i}"), r)).collect();
+            free_worker(&live, c, "space", 5, "/root", ("codex", model), host)
+                .map(|r| r.name.clone())
+        };
+        assert_eq!(find(vec![worker(&|_| {})], &c, None, None).as_deref(), Some("alpha"));
+        assert!(find(vec![worker(&|r| {
+            r.report_state = None;
+            r.complete = true;
+        })], &c, None, None).is_some(), "a completed worker is free too");
+        type Case<'a> = (&'a str, &'a dyn Fn(&mut Live));
+        let refused: [Case; 14] = [
+            ("still running", &|r| {
+                r.report = None;
+                r.report_state = None;
+            }),
+            ("only progress", &|r| r.report_state = None),
+            ("asking", &|r| r.report_state = Some("question".into())),
+            ("failed", &|r| r.report_state = Some("failed".into())),
+            ("failed and completed", &|r| {
+                r.report_state = Some("failed".into());
+                r.complete = true;
+            }),
+            ("taken over", &|r| {
+                r.manual = true;
+                r.taken_over = true;
+            }),
+            ("returned after a takeover", &|r| r.taken_over = true),
+            ("a person types there", &|r| r.hands.typed_at = r.hands.reported_at + 1),
+            ("another agent", &|r| r.provider = "claude".into()),
+            ("another model", &|r| r.model = Some("gpt-5".into())),
+            ("another folder", &|r| r.talk = Default::default()),
+            ("another Space", &|r| r.space = "other".into()),
+            ("another activation", &|r| r.epoch = 6),
+            ("another coordinator, or a person's worker", &|r| r.coordinator = Some(3)),
+        ];
+        for (why, change) in refused {
+            assert_eq!(find(vec![worker(change)], &c, None, None), None, "{why}");
+        }
+        assert_eq!(find(vec![worker(&|_| {})], &c, Some("gpt-5"), None), None);
+        // "Always" starts a next task by itself only for Terax's own worker.
+        assert_eq!(find(vec![worker(&|_| {})], &c, None, Some("host")), None);
+        assert!(find(vec![worker(&|_| {})], &c, None, Some("sess")).is_some());
+        let late = worker(&|r| {
+            r.name = "beta".into();
+            r.updated_at += 9;
+        });
+        assert_eq!(find(vec![worker(&|_| {}), late], &c, None, None).as_deref(), Some("beta"));
+        assert_eq!(find(Vec::new(), &c, None, None), None, "nothing is left after a restart");
+
+        // A next task already waits for it, so more work needs another worker.
+        let mut c = bound(&model_on());
+        let args = json!({"name":"alpha","provider":"codex","brief":"b","requestId":"q","origin":"r0"});
+        c.propose(&args, &role_less_team(), &Settings::default()).unwrap();
+        let pty = c.pty;
+        assert_eq!(find(vec![worker(&|r| r.coordinator = Some(pty))], &c, None, None), None);
+
+        let answer = worker_free(&worker(&|_| {}), Some("/opt/terax cli"));
+        assert_eq!((&answer["status"], &answer["name"]), (&json!("worker_free"), &json!("alpha")));
+        let advice = answer["advice"].as_str().unwrap();
+        for part in ["agent_assign", "\"/opt/terax cli\" agent assign --tab \"alpha\"", "newWorker", "--new-worker"] {
+            assert!(advice.contains(part), "{part}: {advice}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_assign_is_the_same_request_after_its_run_started() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let args = json!({"name":"tab","brief":"next","requestId":"one"});
+        let ask = |run_id: &str| {
+            let run = Live { role: None, ..super::super::tests::live("space") };
+            follow_up(&continuation::Past::of(run_id, &run).unwrap(), "agent_assign", &args, "tab")
+        };
+        let first = c.propose(&ask("run-1"), &team, &Settings::default()).unwrap();
+        c.claim(&[first["proposalId"].as_str().unwrap().into()], &team, clock()).unwrap();
+        // The started run has the name of the old one, so it is found as origin.
+        let again = c.propose(&ask("run-2"), &team, &Settings::default()).unwrap();
+        assert_eq!((&again["proposalId"], &again["status"]), (&first["proposalId"], &json!("claimed")));
+        let mut other = ask("run-2");
+        other["worker"] = json!("beta");
+        assert_eq!(c.propose(&other, &team, &Settings::default()).unwrap_err(), "request_conflict");
+    }
+
+    #[test]
     fn a_follow_up_name_stays_a_valid_tab_name() {
         let mut run = super::super::tests::live("space");
         for (name, expected) in [
@@ -2971,9 +3180,12 @@ pub(super) mod tests {
         ] {
             run.name = name;
             let past = continuation::Past::of("run", &run).unwrap();
-            let request = follow_up(&past, "agent_assign", &json!({}));
-            assert_eq!(request["name"], format!("{expected}-next"));
-            assert!(request["name"].as_str().unwrap().len() <= MAX_TAB_NAME_BYTES);
+            let full = continuation::free_name(&past.name, |_| false);
+            assert!(full.len() <= MAX_TAB_NAME_BYTES && past.name.starts_with(&full));
+            let next = continuation::free_name(&past.name, |name| name == full);
+            assert_eq!(next, format!("{expected}-next"));
+            let third = continuation::free_name("a", |name| ["a", "a-next"].contains(&name));
+            assert_eq!(third, "a-next-2");
         }
     }
 

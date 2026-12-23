@@ -96,11 +96,11 @@ on every call.
 | `open_file` | Any allowed pane | `path`, optional `line`, `column`, `focus` | Opens a file in the editor. |
 | `show_preview` | Any allowed pane | `path`, optional `mode` (`preview`\|`split`), `beside`, `focus` | Shows Markdown or Mermaid; HTML and PDF only in `preview` mode. |
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
-| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. `lastOutputAt` is when its terminal last printed, and `quiet: true` says that a Freebuff worker has printed nothing for long. |
+| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. `free: true` marks a worker that is done, still open and ready for its next task. `lastOutputAt` is when its terminal last printed, and `quiet: true` says that a Freebuff worker has printed nothing for long. |
 | `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` or `task_list` differs from `since` or the time ends; `lastOutputAt` and `quiet` do not count as a difference. With `changed` false the answer is `{changed, cursor}` only, except that without `since` it always carries all current agents and tasks and answers at once with `changed` true when a worker already reported, is complete or ended. With `changed` true and `since` it carries only the agents and tasks changed since `since`, the tasks of the returned runs with their current revision, and a run that left the list as `{runId, name, status: "gone"}`. It polls `agent_list` and, when offered, `task_list` once per round every 2 seconds and opens a fresh control connection per poll. While work is left the answer has `next`. A cancelled call or a closed pipe ends it at once without an answer. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
-| `agent_spawn` | Coordinator | `name`, `provider`, `brief`, `requestId`, optional `title`, `model`, `task` | Proposes one new worker; requires human approval. `task` names the task it works on; without it Terax makes one from the worker title. |
-| `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title`, `task` | Proposes a follow-up run for a worker owned by this coordinator, reusing its provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
+| `agent_spawn` | Coordinator | `name`, `provider`, `brief`, `requestId`, optional `title`, `model`, `task`, `newWorker` | Proposes one new worker; requires human approval. While a worker of the same agent is free it starts nothing and answers `worker_free`; `newWorker: true` really wants another one. See [A free worker first](#a-free-worker-first). `task` names the task it works on; without it Terax makes one from the worker title. |
+| `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title`, `task` | Proposes a follow-up run for a worker owned by this coordinator, reusing its provider and model; requires human review. The worker goes on in the same tab under the same name. Without `task` it belongs to the worker's last task until that is done, then to a new one. Also works after its process has exited. See [Continuing a conversation](#continuing-a-conversation). |
 | `task_create` | Coordinator | `title`, `requestId`, optional `note`, or the old form `name`, `brief`, `requestId`, optional `title` | The new form creates one task and returns `{task, revision, status}`. With `name` and `brief` it is the same as `agent_assign`; a mix sending `name` or `brief` with `note` is refused. |
 | `task_update` | Coordinator | `task`, `revision`, and at least one of `status`, `note`, `title` | Updates one task at its current revision and returns `{task, revision, status}`. A stale revision answers `stale_context` with the current task as `{task, revision, status}`. `status` is `planned` (not started), `in_progress` (the coordinator is doing it), `waiting` (the coordinator must act), `needs_you` (the person must answer; a `note` is required), `done` (the coordinator checked the result) or `canceled`. |
 | `task_list` | Coordinator | none | Lists the open tasks and the 10 newest closed tasks of this Space, with `id`, `title`, `status`, `stored`, `note`, `setBy`, `revision`, `personRevision`, `runs`, `reason`, `createdAt` and `updatedAt`. |
@@ -239,16 +239,40 @@ closed tasks.
   distinct ids. It returns `members` in the requested order and is all or
   nothing: if one id is expired or already claimed, none is taken.
 - A Space runs at most 3 workers.
-- `agent_assign`/`task_create` target an existing worker and create a follow-up run named `<name>-next` (a long
-  name is shortened to fit 64 bytes); they require human review before launch.
-  Their result also has `delivery` and `conversation`, and
-  `conversationReason` when a new conversation is started.
+- `agent_assign`/`task_create` target an existing worker and create a follow-up
+  run in that worker's tab, under its name; they require human review before
+  launch. The run takes the old one's place, so it also works with 3 workers
+  open. Their result has `delivery`, `name`, `sameTab` and `conversation`, and
+  `conversationReason` when a new conversation is started. See
+  [Continuing a conversation](#continuing-a-conversation) for when it gets a tab
+  of its own.
 - `agent_stop` returns `{ "status": "pending_confirmation", "id": "<id>" }`;
   a human allows or denies it in `StopRequests` (`DecideStop`). Confirmed stops
   affect only the exact PTY generation; the request expires after 60 seconds.
 - `task_complete` succeeds only when the worker has reported, the supplied
   `revision` matches the current task revision (`u32`), and the run is not
   already complete.
+
+### A free worker first
+
+A worker is free (`free: true`) when it reported `done` or is complete, its
+process still runs, and no person took it over or types in its terminal. One
+that failed or asks something is not free.
+
+`agent_spawn` looks for a free worker of this coordinator with the same agent,
+model, Space, folder and activation. When there is one, nothing is started, no
+task is made, and the answer names it (the one used last, if several):
+
+```json
+{ "status": "worker_free", "name": "backend", "advice": "No new worker was started: ..." }
+```
+
+Give it the work with `agent_assign`. When a second worker is really wanted,
+because parts must run at the same time or need a clean start, repeat the call
+with `newWorker: true` (`--new-worker`). A worker that already has a next task
+waiting does not count. In the approval mode "Always" only a worker Terax
+started itself counts, because a next task for any other one waits for a person.
+After a restart of Terax there is no free worker.
 
 ### Continuing a conversation
 
@@ -258,8 +282,9 @@ caller cannot choose. `conversation` in the result is `continues` or `new` as it
 stands now; the review decides, and shows the person which one it is. If it
 changes after the review, the approval is refused with `stale_context`.
 With `new`, `conversationReason` says why in words: the agent or its command
-cannot continue, its session is not known, the old worker is still busy, it ran
-in another folder, or the session is open in another tab. The `next` hint
+cannot continue, its session is not known, the old worker is still busy, a
+person typed in its tab, it ran in another folder, or the session is open in
+another tab. The `next` hint
 repeats it, because the brief must then carry everything the worker needs.
 
 It continues only when all of this holds:
@@ -270,14 +295,25 @@ It continues only when all of this holds:
 - The agent's hooks reported one session in the worker's own terminal, and it
   never changed. Without hooks a follow-up is always a new conversation.
 - The worker has reported or is complete, or its process has exited.
+- No person typed in its terminal after its last report, unless that prompt was
+  sent and answered. A click or scrolling does not count.
 - Nobody took the worker over, no other pane holds the session, and the Space
   root, the coordinator and the activation are the same.
 
-Approving a continuation ends the old worker's process first and waits up to 5
+The follow-up runs in the old worker's tab: same place, same name, and no tab
+comes or goes. That also holds when it starts a new conversation. It gets a tab
+of its own, named `<name>-next`, and the old one is left alone, when the old
+worker is still busy, a person took it over or typed there after its report, or
+another next task already waits for it. A tab a person closed is not reopened.
+
+Approving a follow-up ends the old worker's process first and waits up to 5
 seconds. If it does not end, nothing is started for that task and the next
-follow-up is a new conversation. A conversation is continued once; a second
-follow-up to the same worker is a new conversation. The session id is never
+follow-up is a new conversation. A worker can get one task after the other this
+way, but one session is continued by one follow-up only. The session id is never
 shown to a caller.
+
+Freebuff is never ended or typed into. The next task of a free Freebuff worker
+is offered for pasting, like the first one, and its terminal goes on.
 
 After a worker's process has exited, its coordinator can still name it in
 `agent_assign` and `task_create`, but in no other operation. The host keeps the
@@ -286,7 +322,8 @@ Terax restarts, or a new worker takes the name.
 
 ### Example: two Opus workers, one backend and one tests
 
-The coordinator calls `agent_spawn` once per worker:
+The parts run at the same time, so the coordinator calls `agent_spawn` once per
+worker:
 
 ```json
 { "name": "backend", "provider": "claude", "model": "opus", "brief": "Implement the endpoint.", "requestId": "backend-1" }
@@ -317,7 +354,7 @@ terax diff <file> [--staged] [--focus]
 terax diagnostics <file> [--offset <n> --revision <n>]
 terax agent list
 terax agent status --tab <name>
-terax agent spawn --tab <name> [--title "<title>"] --provider <agent> [--model <model>] [--task <n>] --brief "<text>" --request-id <id>
+terax agent spawn --tab <name> [--title "<title>"] --provider <agent> [--model <model>] [--task <n>] [--new-worker] --brief "<text>" --request-id <id>
 terax agent assign --tab <name> [--title "<title>"] [--task <n>] --brief "<text>" --request-id <id>
 terax task create --title "<title>" [--note "<note>"] --request-id <id>
 terax task create --tab <name> [--title "<title>"] --brief "<text>" --request-id <id>
@@ -334,6 +371,7 @@ terax agent wait [--since <cursor>] [--seconds 1..600]
 
 Flags map to the same camelCase API fields (`--tab` → `name`,
 `--request-id` → `requestId`, `--title` → `title`, `--state` → `state`, etc.).
+`--new-worker` is the only one without a value (`newWorker: true`).
 `terax agent wait` is also the MCP tool `agent_wait` for coordinators. It calls
 `agent_list` and, when the host offers it, `task_list` once per round every 2
 seconds until the cursor (name, revision, report, complete and the set of runs,

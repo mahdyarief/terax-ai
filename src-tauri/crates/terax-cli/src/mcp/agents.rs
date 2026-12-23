@@ -34,6 +34,13 @@ fn title() -> Value {
     })
 }
 
+fn new_worker() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "True only when a second worker of this agent is really wanted while one is free. Without it that spawn answers worker_free with the name to use.",
+    })
+}
+
 fn report_state() -> Value {
     json!({
         "type": "string",
@@ -114,7 +121,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
     }
     let (description, properties, required) = match op {
         "agent_list" => (
-            "List the named workers in this workspace. lastOutputAt is when its terminal last printed; quiet only means that it prints nothing, not that it is done.",
+            "List the named workers in this workspace. lastOutputAt is when its terminal last printed; quiet only means that it prints nothing, not that it is done. free marks a finished worker that waits for its next task: give it one with agent_assign.",
             json!({}),
             json!([]),
         ),
@@ -124,7 +131,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["name"]),
         ),
         "agent_spawn" => (
-            "Propose one named worker with its initial brief, a provider and an optional model. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts, so call agent_wait next and keep calling it until every worker has reported.",
+            "Propose one new named worker with its initial brief, a provider and an optional model. Give new work first to a free worker of that agent with agent_assign; spawn only when none is free, parts must run at the same time, the work needs a clean start, or the person asks for a new worker. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts, so call agent_wait next and keep calling it until every worker has reported.",
             json!({
                 "name": text(64),
                 "title": title(),
@@ -133,11 +140,12 @@ pub(super) fn tool(op: &str) -> Option<Value> {
                 "brief": text(8192),
                 "task": task_number(),
                 "requestId": text(128),
+                "newWorker": new_worker(),
             }),
             json!(["name", "provider", "brief", "requestId"]),
         ),
         "agent_assign" => (
-            "Assign a new brief to an existing named worker. Pass task to add the run to that task.",
+            "Give the next task to a worker you already have. It goes on in its tab under the same name and, when its agent can continue, with what it knows; the answer says so. Pass task to add the run to that task.",
             json!({
                 "name": text(64),
                 "title": title(),
@@ -257,7 +265,8 @@ mod tests {
     fn optional(op: &str) -> Value {
         match op {
             "agent_spawn" => json!({
-                "title": title(), "model": model(), "task": task_number()
+                "title": title(), "model": model(), "task": task_number(),
+                "newWorker": new_worker()
             }),
             "agent_assign" => json!({ "title": title(), "task": task_number() }),
             "task_create" => json!({

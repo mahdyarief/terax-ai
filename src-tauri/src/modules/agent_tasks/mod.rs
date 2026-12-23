@@ -8,7 +8,7 @@
 //! bookkeeping. Briefs, transcripts and tokens are never stored; only
 //! host-computed fingerprints and host-assigned identities are kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub(crate) mod mailbox;
@@ -238,6 +238,8 @@ pub struct MemberSpec {
     pub provider: String,
     /// Host-computed fingerprint of the brief; the brief itself is never stored.
     pub fingerprint: String,
+    /// The run whose slot and name this member takes over.
+    pub replaces: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -696,7 +698,11 @@ impl Registry {
         count
     }
 
-    fn tab_name_in_use(&self, scope: &ScopeKey, tab_name: &str) -> bool {
+    fn holds_slot(&self, scope: &ScopeKey, run_id: &str) -> bool {
+        self.runs.get(run_id).is_some_and(|run| &run.scope == scope && run.slot_held)
+    }
+
+    fn tab_name_in_use(&self, scope: &ScopeKey, tab_name: &str, except: Option<&str>) -> bool {
         for batch in self.batches.values() {
             if &batch.scope != scope {
                 continue;
@@ -711,9 +717,12 @@ impl Registry {
                 return true;
             }
         }
-        self.runs
-            .values()
-            .any(|run| &run.scope == scope && run.slot_held && run.tab_name == tab_name)
+        self.runs.iter().any(|(id, run)| {
+            &run.scope == scope
+                && run.slot_held
+                && run.tab_name == tab_name
+                && except != Some(id.as_str())
+        })
     }
 
     #[cfg(test)]
@@ -915,11 +924,17 @@ impl Registry {
         }
 
         for spec in &request.members {
-            if self.tab_name_in_use(&key, &spec.tab_name) {
+            if self.tab_name_in_use(&key, &spec.tab_name, spec.replaces.as_deref()) {
                 return Err(RegistryError::AmbiguousTab);
             }
         }
-        if self.active_slots(&key) + request.members.len() > MAX_ACTIVE_WORKERS_PER_SPACE {
+        let freed: BTreeSet<&str> = request
+            .members
+            .iter()
+            .filter_map(|spec| spec.replaces.as_deref())
+            .filter(|run| self.holds_slot(&key, run))
+            .collect();
+        if self.active_slots(&key) + request.members.len() - freed.len() > MAX_ACTIVE_WORKERS_PER_SPACE {
             return Err(RegistryError::SlotLimit);
         }
         self.ensure_record_capacity(2)?;

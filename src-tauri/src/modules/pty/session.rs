@@ -159,6 +159,8 @@ pub struct Session {
     /// Set once a person types in this terminal; Terax's own queued paste and
     /// Enter are cancelled by it before they are written.
     touched: watch::Sender<bool>,
+    /// When a person last typed here, in Unix milliseconds; 0 for never.
+    typed_at: std::sync::atomic::AtomicU64,
     pub master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     output: Arc<OutputQueue>,
     /// What the reader answers colour queries from.
@@ -252,6 +254,9 @@ impl Drop for Session {
 }
 
 impl Session {
+    pub(crate) fn typed_at(&self) -> u64 {
+        self.typed_at.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
     pub(crate) fn replay_sized(&self) -> (u64, Vec<u8>, Vec<(usize, u16, u16)>) { self.output.replay_sized() }
     /// A shell at its prompt that no window holds and no browser streams.
@@ -551,6 +556,13 @@ impl Session {
         if cancel.is_none() && !is_focus_report(&payload) && !is_wheel_report(&payload) {
             self.touched.send_replace(true);
         }
+        if cancel.is_none() && person_typed(&payload) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            self.typed_at
+                .store(now.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         let reserve = self.input.reserve();
         let permit = if let Some(token) = &mut cancel {
             tokio::select! {
@@ -584,6 +596,61 @@ fn is_focus_report(payload: &InputPayload) -> bool {
         #[cfg(feature = "native-vt")]
         InputPayload::Native(_) | InputPayload::OwnPaste(_) => false,
     }
+}
+
+/// Input that can leave text in the terminal. Clicks, scrolling, focus and what
+/// the terminal answers by itself cannot.
+fn person_typed(payload: &InputPayload) -> bool {
+    match payload {
+        InputPayload::Bytes(bytes) => !only_reports(bytes),
+        #[cfg(feature = "native-vt")]
+        InputPayload::Native(input) => {
+            use super::native_input::NativeInput as Input;
+            !matches!(input, Input::Focus { .. } | Input::Mouse { .. } | Input::Arrows { .. })
+        }
+        // Terax's own paste.
+        #[cfg(feature = "native-vt")]
+        InputPayload::OwnPaste(_) => false,
+    }
+}
+
+/// Only mouse and focus reports, answers to queries, and the plain up and down
+/// arrows that a scroll turns into in a full-screen program.
+fn only_reports(mut rest: &[u8]) -> bool {
+    while !rest.is_empty() {
+        // An old mouse report has three bytes after its head.
+        if rest.starts_with(b"\x1b[M") && rest.len() >= 6 {
+            rest = &rest[6..];
+            continue;
+        }
+        let len = if let Some(body) = rest.strip_prefix(b"\x1b[") {
+            let Some(end) = body.iter().position(|b| (0x40..=0x7e).contains(b)) else {
+                return false;
+            };
+            // No key sends a private mark.
+            let private = matches!(body.first(), Some(b'?' | b'<' | b'>' | b'='));
+            let answer = matches!(body[end], b'R' | b'c' | b'n' | b't' | b'M')
+                && body.first().is_some_and(u8::is_ascii_digit);
+            let bare = end == 0 && matches!(body[0], b'I' | b'O' | b'A' | b'B');
+            if !(private || answer || bare) {
+                return false;
+            }
+            2 + end + 1
+        } else if rest.starts_with(b"\x1bOA") || rest.starts_with(b"\x1bOB") {
+            3
+        } else if rest.starts_with(b"\x1b]") || rest.starts_with(b"\x1bP") {
+            let bell = rest.iter().position(|b| *b == 7).map(|at| at + 1);
+            let end = rest[2..].windows(2).position(|w| w == b"\x1b\\").map(|at| at + 4);
+            match [bell, end].into_iter().flatten().min() {
+                Some(len) => len,
+                None => return false,
+            }
+        } else {
+            return false;
+        };
+        rest = &rest[len..];
+    }
+    true
 }
 
 /// Only complete wheel reports: a person who scrolls has typed nothing.
@@ -1216,6 +1283,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         killer,
         input: input.clone(),
         touched,
+        typed_at: Default::default(),
         master: Arc::new(Mutex::new(Some(master))),
         output: output.clone(),
         colors: color_state.clone(),

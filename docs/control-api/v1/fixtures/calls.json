@@ -13,6 +13,8 @@
   {"op": "agent_list", "args": {}, "normalized": {}},
   {"op": "agent_status", "args": {"name": "backend"}, "normalized": {"name": "backend"}},
   {"op": "agent_spawn", "args": {"name": "backend", "provider": "claude", "model": "opus", "brief": "Implement the endpoint.", "requestId": "backend-1"}, "normalized": {"name": "backend", "provider": "claude", "model": "opus", "brief": "Implement the endpoint.", "requestId": "backend-1"}},
+  {"op": "agent_spawn", "args": {"name": "backend", "provider": "claude", "brief": "Run beside the free one.", "requestId": "backend-4", "newWorker": true}, "normalized": {"name": "backend", "provider": "claude", "brief": "Run beside the free one.", "requestId": "backend-4", "newWorker": true}},
+  {"op": "agent_spawn", "args": {"name": "backend", "provider": "claude", "brief": "Not a flag.", "requestId": "r", "newWorker": "yes"}, "error": "invalid_params"},
   {"op": "agent_assign", "args": {"name": "backend", "brief": "Add tests.", "requestId": "backend-2"}, "normalized": {"name": "backend", "brief": "Add tests.", "requestId": "backend-2"}},
   {"op": "agent_stop", "args": {"name": "backend", "requestId": "stop-1"}, "normalized": {"name": "backend", "requestId": "stop-1"}},
   {"op": "task_create", "args": {"name": "backend", "brief": "Add tests.", "requestId": "backend-3"}, "normalized": {"name": "backend", "brief": "Add tests.", "requestId": "backend-3"}},

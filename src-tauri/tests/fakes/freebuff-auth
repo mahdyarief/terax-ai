@@ -44,7 +44,9 @@ process.stdin.on("data", (chunk) => {
   const end = text.lastIndexOf("\x1b[201~");
   if (busy || end < 0 || !text.slice(end).includes("\r")) return;
   busy = true;
-  void work(text.slice(text.indexOf("\x1b[200~") + 6, end));
+  const task = text.slice(text.indexOf("\x1b[200~") + 6, end);
+  text = "";
+  void work(task).then(() => { busy = false; });
 });
 
 async function work(task) {

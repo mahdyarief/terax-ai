@@ -700,6 +700,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
     if (run) {
       parts.push(run.tabName || run.role || "worker");
       if (run.provider) parts.push(agentName(run.provider));
+      if (run.free) parts.push("Free");
       const at = time();
       if (at) parts.push(at);
       return parts.join(" · ");

@@ -261,7 +261,7 @@ export const SENT_KEYS = [
   "task",
 ] as const;
 
-/** Host to panel only fields (command, conversation, previous, tools) are never sent back. */
+/** Host to panel only fields (command, conversation, previous, sameTab, tools) are never sent back. */
 export const withoutShown = (member: Member): Member => {
   const sent: Record<string, unknown> = {};
   for (const key of SENT_KEYS) {
@@ -276,6 +276,7 @@ const REVIEW_FIELDS = [
   "command",
   "tools",
   "conversation",
+  "sameTab",
   "previous",
 ] as const;
 

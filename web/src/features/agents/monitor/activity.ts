@@ -45,6 +45,8 @@ export function stateText(status: string): string {
       return "Needs you";
     case "reviewing":
       return "In review";
+    case "free":
+      return "Free";
     case "reported":
       return "Reported";
     case "done":

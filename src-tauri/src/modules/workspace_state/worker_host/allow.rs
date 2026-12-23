@@ -301,9 +301,11 @@ pub(super) fn limit_reached(finished_own: bool, cli: Option<&str>) -> Value {
     let program = crate::modules::agent_adapters::reach::program(cli);
     let advice = if finished_own {
         format!(
-            "Three workers are already open, and at least one has finished. \
-             Use agent_stop, or run `{program} agent stop --tab <name> --request-id <id>` on the command \
-             line, to end a finished worker, then try again."
+            "Three workers are already open, and at least one has finished. Give it this task with \
+             agent_assign, or run `{program} agent assign --tab <name> --brief <text> --request-id <id>` \
+             on the command line. For another agent, use agent_stop, or run \
+             `{program} agent stop --tab <name> --request-id <id>`, to end a finished worker, then \
+             try again."
         )
     } else {
         format!(
@@ -354,6 +356,8 @@ mod tests {
         let stop = limit_reached(true, Some(cli));
         let advice = stop["advice"].as_str().unwrap();
         assert!(advice.contains(&format!("`{quoted} agent stop --tab")), "{advice}");
+        let assign = advice.find(&format!("`{quoted} agent assign --tab")).unwrap();
+        assert!(assign < advice.find("agent stop").unwrap(), "the free worker first: {advice}");
         assert!(!advice.contains("`terax "), "{advice}");
         let wait = limit_reached(false, Some(cli));
         let advice = wait["advice"].as_str().unwrap();

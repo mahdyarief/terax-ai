@@ -572,6 +572,41 @@ impl TerminalTab {
 }
 
 impl Workspace {
+    /// Puts a new pane where `leaf` is: the tab, its title, its place and any
+    /// split stay, and nothing that belonged to the old process is kept.
+    pub fn renew_leaf(
+        &mut self,
+        tab_id: TabId,
+        leaf: LeafId,
+        cwd: Option<String>,
+    ) -> Result<LeafId, WorkspaceError> {
+        fn put(node: &mut PaneNode, leaf: LeafId, fresh: &PaneNode) {
+            match node {
+                PaneNode::Leaf { id, .. } if *id == leaf => *node = fresh.clone(),
+                PaneNode::Leaf { .. } => {}
+                PaneNode::Split { children, .. } => {
+                    children.iter_mut().for_each(|child| put(child, leaf, fresh));
+                }
+            }
+        }
+        let (space, tab) = self.tab_location(tab_id)?;
+        match &self.spaces[space].tabs[tab].kind {
+            TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf) => {}
+            TabKind::Terminal(_) => return Err(WorkspaceError::InvalidValue),
+            _ => return Err(WorkspaceError::WrongTabKind),
+        }
+        let id = self.alloc_leaf_id()?;
+        let fresh = PaneNode::leaf(id, cwd).with_pane_id(self.alloc_pane_id()?);
+        let TabKind::Terminal(terminal) = &mut self.spaces[space].tabs[tab].kind else {
+            return Err(WorkspaceError::WrongTabKind);
+        };
+        put(&mut terminal.tree, leaf, &fresh);
+        if terminal.active_leaf_id == leaf {
+            terminal.focus(id);
+        }
+        Ok(id)
+    }
+
     pub fn pane_cwd_matches(&self, tab_id: TabId, leaf_id: LeafId, cwd: &str) -> bool {
         let Ok((space, tab)) = self.tab_location(tab_id) else {
             return false;

@@ -39,6 +39,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("brief", 8192, true),
             ("task", 0, false),
             ("requestId", 128, false),
+            ("newWorker", 0, false),
         ],
         "agent_assign" => &[
             ("name", 64, false),
@@ -97,7 +98,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
     for &(key, max, multiline) in fields {
         let optional = match (op, key) {
             // The host answers a missing provider with the names it can use.
-            ("agent_spawn", "title" | "provider" | "model" | "task")
+            ("agent_spawn", "title" | "provider" | "model" | "task" | "newWorker")
             | ("agent_assign", "title" | "task")
             | ("task_create", "note")
             | ("task_update", "status" | "note" | "title")
@@ -130,6 +131,11 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
                     invalid("status must be planned, in_progress, waiting, needs_you, done or canceled")
                 })?;
             out.insert(key.to_string(), Value::String(status.to_string()));
+        } else if key == "newWorker" {
+            let new = value
+                .as_bool()
+                .ok_or_else(|| invalid("newWorker must be true or false"))?;
+            out.insert(key.to_string(), Value::Bool(new));
         } else if key == "revision" {
             let revision = value
                 .as_u64()

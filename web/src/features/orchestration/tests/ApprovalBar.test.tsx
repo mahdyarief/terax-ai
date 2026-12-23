@@ -254,6 +254,11 @@ it.each([
     },
     "Starts a new conversation. The worker does not remember the earlier task.",
   ],
+  [
+    "tab",
+    { conversation: "new", previous: "old", sameTab: true },
+    "Starts a new conversation. The worker does not remember the earlier task. Uses the tab of old.",
+  ],
 ] as const)(
   "does not approve a changed %s after reserve and shows the new review",
   async (_name, change, expected) => {

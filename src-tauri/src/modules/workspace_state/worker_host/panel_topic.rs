@@ -57,7 +57,7 @@ impl Workers {
                     (&r.report, file),
                     mail,
                     child,
-                    r.paste_state,
+                    (r.paste_state, r.is_free()),
                     r.reach(&self.contacts, now),
                 )
             })
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_worker_stopped_after_its_report_closes_its_tab_and_keeps_its_result() {
-        for state in ["stopped", tasks::STOPPED_BY_PERSON, "done"] {
+        for state in ["stopped", tasks::STOPPED_BY_PERSON] {
             let (open, told, host) = leave(Some(state), done, |_, _, _| {});
             assert!(!open && told.is_none(), "{state}");
             let space = host.live.values().next().unwrap().space.clone();
@@ -492,11 +492,13 @@ mod tests {
     fn a_worker_without_a_result_or_that_ended_itself_keeps_its_tab_and_says_why() {
         let half = |run: &mut Live| run.set_report_state("half", None, None);
         type Change = fn(&mut Live);
-        let cases: [(Option<&'static str>, Change, &str, bool); 6] = [
+        let cases: [(Option<&'static str>, Change, &str, bool); 7] = [
             (Some("stopped"), |_| {}, "coordinator", false),
             (Some("stopped"), half, "coordinator", false),
             (Some(tasks::STOPPED_BY_PERSON), |_| {}, "person", false),
             (Some("done"), |_| {}, "followup", false),
+            // Its next task goes on in that tab.
+            (Some("done"), done, "followup", true),
             (None, |_| {}, "itself", false),
             (None, done, "itself", true),
         ];

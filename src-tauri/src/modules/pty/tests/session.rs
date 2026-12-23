@@ -759,3 +759,45 @@ fn only_whole_wheel_reports_do_not_count_as_typed() {
         assert!(!only_wheel_reports(typed.as_bytes()), "{typed:?}");
     }
 }
+
+#[test]
+fn clicks_scrolling_and_answers_to_queries_are_not_typing() {
+    for quiet in [
+        "",
+        "\x1b[I",
+        "\x1b[O",
+        "\x1b[<0;12;7M\x1b[<0;12;7m",
+        "\x1b[<64;1;1M",
+        "\x1b[M !!",
+        "\x1b[32;12;7M",
+        "\x1b[?1;2c",
+        "\x1b[>0;276;0c",
+        "\x1b[24;80R",
+        "\x1b[0n",
+        "\x1b[?2004;1$y",
+        "\x1b[8;24;80t",
+        "\x1b]11;rgb:0000/0000/0000\x07",
+        "\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
+        "\x1bP1+r544e=787465726d\x1b\\",
+        "\x1b[A\x1b[A",
+        "\x1bOB",
+    ] {
+        assert!(only_reports(quiet.as_bytes()), "{quiet:?}");
+    }
+    for typed in [
+        "a",
+        "\r",
+        "\x03",
+        "\x1b",
+        "\x1b[C",
+        "\x1b[3~",
+        "\x1b[97;5u",
+        "\x1b[200~hello\x1b[201~",
+        "\x1b[<0;1;1Mq",
+        "\x1b]11;rgb:0",
+        "\x1b[M !",
+        "é",
+    ] {
+        assert!(!only_reports(typed.as_bytes()), "{typed:?}");
+    }
+}

@@ -16,7 +16,10 @@ const FLAGS: &[(&str, &str)] = &[
     ("--task", "task"),
     ("--note", "note"),
     ("--status", "status"),
+    (NEW_WORKER, "newWorker"),
 ];
+/// The only flag without a value.
+const NEW_WORKER: &str = "--new-worker";
 
 pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
     let (op, rest) = match args {
@@ -35,6 +38,11 @@ pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
         };
         if params.contains_key(key) {
             return Err(format!("duplicate option: {flag}"));
+        }
+        if flag == NEW_WORKER {
+            params.insert(key.to_string(), Value::Bool(true));
+            index += 1;
+            continue;
         }
         let Some(value) = rest.get(index + 1) else {
             return Err(format!("option requires a value: {flag}"));
@@ -168,6 +176,21 @@ mod tests {
                 ],
                 "agent_assign",
                 json!({"name": "w", "brief": "b","requestId":"q"}),
+            ),
+            (
+                &[
+                    "agent",
+                    "spawn",
+                    "--new-worker",
+                    "--tab",
+                    "w",
+                    "--brief",
+                    "b",
+                    "--request-id",
+                    "q",
+                ],
+                "agent_spawn",
+                json!({"name": "w", "brief": "b", "requestId": "q", "newWorker": true}),
             ),
             (
                 &["agent", "stop", "--tab", "w", "--request-id", "q"],

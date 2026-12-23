@@ -128,25 +128,31 @@ pub fn fixed_start(reach: Reach<'_>) -> String {
     match reach {
         Reach::Tools(_) => format!(
             "You coordinate CLI workers in this Terax Space. Use the MCP server {SERVER}: \
-             agent_spawn (once per worker), agent_wait, agent_list, task_list, task_create, \
-             task_update, task_complete, and list_terminals (other open tabs). Keep calling \
+             agent_assign, agent_spawn, agent_wait, agent_list, task_list, task_create, \
+             task_update, task_complete, and list_terminals (other open tabs). Give new work \
+             first to a free worker of the wanted agent with agent_assign; agent_spawn only if none is \
+             free, parts must run at the same time, it needs a clean start, or the person asks for a \
+             new worker. Keep calling \
              agent_wait with its last cursor; do not end your turn before every worker has reported. \
              First plan with task_create (one per part, small jobs one); pass its number as task to \
-             agent_spawn; update status with task_update; use needs_you and a note if the person must \
+             agent_assign or agent_spawn; update status with task_update; use needs_you and a note if the person must \
              answer. Without them, run the program {program} with agent spawn --tab <name> \
              --title \"<title>\" --provider <agent> --brief \"<text>\" --request-id <id> --task <n>, \
-             agent wait, agent list, task create --title \"<title>\" --request-id <id>, task update \
+             agent assign --tab <name> --brief \"<text>\" --request-id <id>, agent wait, agent list, task create --title \"<title>\" --request-id <id>, task update \
              --task <n> --revision <r>, task complete, and terminals."
         ),
         Reach::Cli(_) => format!(
             "You coordinate CLI workers in this Terax Space; propose them with `{program} agent \
              spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
-             --request-id <id> --task <n>`, one call each; a person approves; run `{program} agent \
+             --request-id <id> --task <n>`, one call each; a person approves. Give new work first \
+             to a free worker of the wanted agent with `{program} agent assign --tab <name> --brief \
+             \"<text>\" --request-id <id>`; spawn only if none is free, parts must run at the same \
+             time, it needs a clean start, or the person asks for a new worker. Run `{program} agent \
              wait` with the last cursor and do not end your turn before every worker has reported; \
              read results with `{program} agent list`; read tasks with `{program} task list`; close \
              with `{program} task complete`; see other tabs with `{program} terminals`. First plan \
              with `{program} task create --title <title> --request-id <id>` (one per part, small jobs \
-             one); pass its number as `--task <n>` to `agent spawn`; update status with `{program} \
+             one); pass its number as `--task <n>` to `agent assign` or `agent spawn`; update status with `{program} \
              task update --task <n> --revision <r>`; use `needs_you` and a note if the person must \
              answer."
         ),
@@ -387,17 +393,21 @@ mod tests {
     }
 
     #[test]
-    fn the_start_text_names_task_list_once_and_is_no_longer_than_before() {
+    fn the_start_text_names_task_list_once_says_free_worker_first_and_stays_short() {
         let tools_text = fixed_start(Reach::Tools("/opt/terax cli"));
         assert_eq!(tools_text.matches("task_list").count(), 1, "{tools_text}");
         assert!(tools_text.contains("agent_list, task_list, task_create"), "{tools_text}");
-        assert_eq!(tools_text.chars().count(), 811, "{tools_text}");
         let cli_text = fixed_start(Reach::Cli(Some("/opt/terax cli")));
         assert_eq!(cli_text.matches("task list").count(), 1, "{cli_text}");
         assert!(!cli_text.contains("task_list"), "{cli_text}");
-        assert_eq!(cli_text.chars().count(), 825, "{cli_text}");
-        assert!(cli_text.chars().count() <= 827, "the CLI form is no longer than before");
-        assert!(tools_text.chars().count() <= 815, "the tools form is no longer than before");
+        for (text, assign, spawn) in [
+            (&tools_text, "with agent_assign", "agent_spawn only if none is free"),
+            (&cli_text, "agent assign --tab", "spawn only if none is free"),
+        ] {
+            let first = text.find("first to a free worker of the wanted agent").unwrap();
+            assert!(text[first..].contains(assign) && text[first..].contains(spawn), "{text}");
+            assert!(text.chars().count() <= 1120, "{}: {text}", text.chars().count());
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { stateText } from "@/features/agents/monitor/activity";
 import type { TaskItem } from "../WorkerPanel";
 import { workerStatus } from "../workerStatus";
 
@@ -15,4 +16,10 @@ it("keeps a question until its task is closed, as Tasks does", () => {
 	expect(workerStatus({ runId: "a", status: "running" }, task("done"))).toBe(
 		"running",
 	);
+});
+
+it("calls a finished worker that waits for its next task free", () => {
+	const run = { runId: "a", status: "complete", free: true };
+	expect(stateText(workerStatus(run))).toBe("Free");
+	expect(stateText(workerStatus({ ...run, free: undefined }))).toBe("Done");
 });

@@ -55,6 +55,8 @@ type Row = {
   child?: boolean;
   /** It asked through `terax task report`; its hooks only say that its turn ended. */
   asks?: boolean;
+  /** It has done its task and waits for the next one. */
+  free?: boolean;
   role?: "coordinator" | "worker";
 };
 
@@ -111,6 +113,7 @@ export function arrangeWorkspaceAgents(
             changedAt: child.updatedAt,
             child: true,
             asks: child.status === "question",
+            free: child.status === "free",
             role: "worker",
           }
         : {
@@ -404,9 +407,12 @@ export default function WorkspaceAgents(props: {
         const row = leaf.row as Row;
         // Prefer the folded, stale-replay-rejected status when we have one;
         // fall back to the live row for untracked leaves.
+        const raw = leaf.activity?.raw ?? row.status;
         const status = row.asks
           ? "question"
-          : (leaf.activity?.raw ?? row.status);
+          : row.free && stateText(raw) !== "Needs you"
+            ? "free"
+            : raw;
         // Its hooks are on but have not reported yet.
         const waits =
           status === "running" && !!row.silent && hooks()[row.silent] === "on";
@@ -497,7 +503,7 @@ export default function WorkspaceAgents(props: {
               .filter(Boolean)
               .join(", ");
           const second = () =>
-            [/Needs you|Failed/.test(state()) && state(), twin()].filter(
+            [/Needs you|Failed|Free/.test(state()) && state(), twin()].filter(
               Boolean,
             );
           const age = () => {

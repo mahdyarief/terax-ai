@@ -155,6 +155,18 @@ function parseAgy(argv) {
   return p;
 }
 
+function parseOpencode(argv) {
+  const p = { prompt: "", resume: null };
+  for (let i = 0; i < argv.length; i++) {
+    if (["--version", "-V", "-v", "--help", "-h"].includes(argv[i])) helpVersion("opencode");
+    if (argv[i] === "--prompt") p.prompt = argv[++i] ?? usage("--prompt needs a value");
+    else if (argv[i] === "--session") p.resume = argv[++i] ?? usage("--session needs a value");
+    else usage(`unknown argument ${argv[i]}`);
+  }
+  p.brief = p.prompt;
+  return p;
+}
+
 // Codex `config_exclusion`: only plain boolean features.* and two display keys
 // keep the shared daemon. Anything else, including our terax_pane server, makes
 // codex run the session itself.
@@ -201,7 +213,7 @@ function claudeServer(p) {
 }
 
 function decoder() {
-  const p = NAME === "codex" ? parseCodex(ARGV) : NAME === "claude" ? parseClaude(ARGV) : parseAgy(ARGV);
+  const p = NAME === "codex" ? parseCodex(ARGV) : NAME === "claude" ? parseClaude(ARGV) : NAME === "opencode" ? parseOpencode(ARGV) : parseAgy(ARGV);
   const server = NAME === "codex" ? codexServer(p) : NAME === "claude" ? claudeServer(p) : null;
   return { p, server };
 }
@@ -612,6 +624,7 @@ async function tasksCoordinator(session) {
       const spawn2 = await tool("agent_spawn", {
         name: "frontend", provider: "claude", title: "Build the front end", brief: "Build the front end.",
         requestId: "tasks-spawn-2", task: third.json?.task,
+        newWorker: true, // backend is free by now
       });
       if (!spawn2.ok) {
         event("tool-error", { role, tool: "agent_spawn", name: "frontend", reason: safe(spawn2.text).slice(0, 300) });
@@ -680,7 +693,7 @@ async function freebuffCoordinator(session) {
     name: "helper", title: "Check the icon", brief: "Check the icon.", requestId: "fb-assign", task: second.task,
   });
   event("proposed", { role, label: "second", next: assigned.next ?? null });
-  await finish("second", "helper-next");
+  await finish("second", "helper");
   await sleep(300_000);
 }
 
@@ -766,6 +779,89 @@ async function stoppedCoordinator(session) {
   await sleep(300_000);
 }
 
+// New work goes to a free worker first (#547): one tab and one session per
+// worker over many tasks, a second worker only when the first one is busy.
+async function reuseCoordinator(session) {
+  const call = async (name, args, label) => {
+    const response = await session.callTool(name, args, 15_000);
+    const answer = response.ok ? response.json ?? {} : { status: "error", reason: safe(response.text).slice(0, 300) };
+    if (label) event("answer", { role, label, answer });
+    return answer;
+  };
+  let n = 0;
+  const spawn = (label, name, provider, brief, more = {}) =>
+    call("agent_spawn", { name, provider, title: brief, brief, requestId: `re-${++n}`, ...more }, label);
+  const assign = (label, name, brief) =>
+    call("agent_assign", { name, title: brief, brief, requestId: `re-${++n}` }, label);
+  const finish = async (name) => {
+    for (let round = 0; round < 300; round++) {
+      const run = await call("agent_status", { name });
+      if (run.reportState === "done") {
+        await gate(`complete-${run.title.replaceAll(" ", "-")}`, 240_000);
+        await call("task_complete", { name, revision: run.revision });
+        event("completed", { role, label: run.title, run: await call("agent_status", { name }) });
+        return;
+      }
+      await sleep(200);
+    }
+    event("error", { role, reason: `${name} was never done` });
+  };
+  await gate("begin", 240_000);
+  await spawn("oc-1", "builder", "opencode", "oc one");
+  await finish("builder");
+  await spawn("oc-refused", "builder-b", "opencode", "oc two");
+  await assign("oc-2", "builder", "oc two");
+  await finish("builder");
+  await gate("parallel", 240_000);
+  await assign("oc-3", "builder", "oc three");
+  await spawn("oc-parallel", "builder-b", "opencode", "oc four");
+  await finish("builder");
+  await finish("builder-b");
+  await gate("claude", 240_000);
+  await spawn("cc-1", "writer", "claude", "cc one");
+  await finish("writer");
+  event("limit", { role, answer: await call("agent_spawn", { name: "pi", provider: "codex", brief: "x", requestId: "re-limit" }) });
+  await gate("clicked", 240_000);
+  await assign("cc-2", "writer", "cc two");
+  await finish("writer");
+  await gate("typed", 240_000);
+  await call("agent_stop", { name: "builder-b", requestId: "re-stop" }, "stop");
+  await assign("cc-3", "writer", "cc three");
+  await finish("writer-next");
+  event("list", { role, agents: await call("agent_list", {}) });
+  await sleep(300_000);
+}
+
+/** A worker with hooks, as the real ones: one session, resumed by its id. */
+async function reuseWorker(report) {
+  const session = p.resume ?? `ses_${process.pid}`;
+  const pids = path.join(LOG_DIR, `${session}.pid`);
+  const old = p.resume ? Number(fs.readFileSync(pids, "utf8")) : null;
+  let oldAlive = false;
+  try { if (old) oldAlive = process.kill(old, 0); } catch {}
+  fs.writeFileSync(pids, `${process.pid}`);
+  const hook = (name) => {
+    const sent = spawnSync(process.env.TERAX_CLI, ["hook", NAME, name], { input: JSON.stringify({ session_id: session, prompt: "x" }), encoding: "utf8" });
+    if (sent.status !== 0) event("hook-failed", { role, name, reason: safe(sent.stderr).slice(0, 200) });
+  };
+  const head = reportHead();
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.on("data", (chunk) => {
+    const typed = chunk.toString().replace(/\x1b\[[<?>][0-9;]*[A-Za-z]|\x1b\[[IO]/g, "");
+    event("input", { role, head, typed: typed.length });
+    if (typed) process.stdout.write(typed);
+  });
+  process.stdout.write(`\x1b[?1000h\x1b[?1006h${NAME} works on: ${head}\r\n`);
+  hook("SessionStart");
+  hook("UserPromptSubmit");
+  event("task", { role, head, session, resumed: !!p.resume, pid: process.pid, oldAlive });
+  await gate(`report-${head.replaceAll(" ", "-")}`, 240_000);
+  await report(`Result of ${head}`);
+  hook("Stop");
+  process.stdout.write(`Reported: ${head}\r\n> `);
+  await sleep(600_000);
+}
+
 async function stoppedWorker(session) {
   const name = /(coordinator|person|itself)-(reported|silent)/.exec(reportHead())?.[0];
   console.log(`Last screen of ${name}`);
@@ -836,6 +932,10 @@ async function runMcp() {
   if (scenario() === "monitor" && role === "coordinator") await monitorCoordinator(session);
   if (scenario() === "names" && role === "coordinator") await namesCoordinator(session);
   if (scenario() === "stopped") await (role === "coordinator" ? stoppedCoordinator : stoppedWorker)(session);
+  if (scenario() === "reuse") {
+    await (role === "coordinator" ? reuseCoordinator(session)
+      : reuseWorker((message) => session.callTool("task_report", { message, state: "done" })));
+  }
   if (scenario() === "tasks") {
     if (role === "coordinator") await tasksCoordinator(session);
     else await tasksWorker(session);
@@ -951,6 +1051,9 @@ async function runCliAgent() {
   if (!program) {
     event("error", { role, reason: "no CLI program in the report line" });
     process.exit(1);
+  }
+  if (scenario() === "reuse") {
+    await reuseWorker((message) => runCli(`${program} task report --message ${shq(message)} --state done`, "task report"));
   }
   const message = `done: ${reportHead()}`.slice(0, 2000);
   runCli(`${program} task report --message ${shq(message)} --state progress`, "task report");

@@ -185,6 +185,9 @@ function Bar(props: ApprovalBarProps) {
                         {conversation() === "continues"
                           ? `Continues the old conversation of ${member.previous}. If ${member.previous} is still running, approving ends it first.`
                           : "Starts a new conversation. The worker does not remember the earlier task."}
+                        {member.sameTab
+                          ? ` Uses the tab of ${member.previous}.`
+                          : ""}
                       </p>
                     )}
                   </Show>
