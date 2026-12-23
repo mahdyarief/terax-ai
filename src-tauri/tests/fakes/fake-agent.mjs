@@ -474,9 +474,9 @@ function pollInbox(session, timeoutMs) {
 
 // Holds the scenario until the test saw a short-lived state in both windows
 // and wrote this gate; without a test it goes on after a while.
-async function gate(name) {
+async function gate(name, ms = 45_000) {
   const file = path.join(HOME, "reach-fake", `go-${name}`);
-  const end = Date.now() + 45_000;
+  const end = Date.now() + ms;
   while (!fs.existsSync(file) && Date.now() < end) await sleep(100);
 }
 
@@ -684,6 +684,38 @@ async function freebuffCoordinator(session) {
   await sleep(300_000);
 }
 
+// Looks at a Freebuff worker and at one a person opened, then waits for the end.
+async function monitorCoordinator(session) {
+  const call = async (name, args, timeoutMs = 15_000) => {
+    const response = await session.callTool(name, args, timeoutMs);
+    if (!response.ok) event("tool-error", { role, tool: name, reason: safe(response.text).slice(0, 300) });
+    return response.json ?? {};
+  };
+  const first = await call("task_create", { title: "Fix the icon", requestId: "mo-1" });
+  await call("agent_spawn", {
+    name: "helper", provider: "freebuff", title: "Fix the icon", brief: "Change the icon.", requestId: "mo-spawn", task: first.task,
+  });
+  event("proposed", { role, label: "monitor" });
+  for (const label of ["running", "quiet"]) {
+    await gate(`look-${label}`, 240_000);
+    event("look", {
+      role, label,
+      terminals: await call("list_terminals", {}),
+      agents: await call("agent_list", {}),
+      status: await call("agent_status", { name: "helper" }),
+    });
+  }
+  let { cursor } = await call("agent_wait", { seconds: 1 });
+  for (let round = 0; round < 60; round++) {
+    const data = await call("agent_wait", { seconds: 10, since: cursor }, 25_000);
+    cursor = data.cursor ?? cursor;
+    event("wait-return", { role, label: "monitor", changed: data.changed ?? null, agents: data.agents ?? [], tasks: data.tasks ?? [] });
+    if ((data.agents ?? []).some((agent) => agent.status === "gone")) break;
+  }
+  event("look", { role, label: "ended", terminals: await call("list_terminals", {}), agents: await call("agent_list", {}) });
+  await sleep(300_000);
+}
+
 async function tasksWorker(session) {
   checkToolPolicy(session.tools, ["task_report", "task_inbox"]);
   if (NAME === "claude") checkClaudeAllowed(p.allowedTools, ["task_report", "task_inbox"]);
@@ -741,6 +773,7 @@ async function runMcp() {
   const toolNames = session.tools.map((tool) => tool.name).sort();
   event("mcp-tools", { role, tools: toolNames });
   if (scenario() === "freebuff" && role === "coordinator") await freebuffCoordinator(session);
+  if (scenario() === "monitor" && role === "coordinator") await monitorCoordinator(session);
   if (scenario() === "tasks") {
     if (role === "coordinator") await tasksCoordinator(session);
     else await tasksWorker(session);
