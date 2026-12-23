@@ -82,6 +82,7 @@ impl Ticket {
     }
 }
 mod continuation;
+mod coordinator;
 mod delegation;
 mod panel_topic;
 mod tasks;
@@ -165,6 +166,8 @@ pub(crate) struct Workers {
     tasks: tasks::Tasks,
     report_seq: u32,
     coordinators: HashMap<String, delegation::Coordinator>,
+    /// request key -> (payload fingerprint, tabId) for idempotent starts.
+    coordinator_starts: HashMap<String, (String, u32)>,
     tickets: HashMap<String, Ticket>,
     live: HashMap<String, Live>,
     /// Oldest first; only for follow-ups to a worker that has exited.
@@ -701,20 +704,115 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         .remove(id);
                     response = host.snapshot(&view);
                 }
-                Action::BindCoordinator { pane } => {
+                Action::BindCoordinator { pane, enable } => {
                     if !manage {
                         return Err("permission denied".into());
                     }
                     let team = super::team_store::load(&team_path)?;
-                    if !team.mcp {
-                        return Err("MCP disabled".into());
+                    match pane {
+                        Some(pane) => {
+                            if !team.mcp && !*enable {
+                                return Err("MCP disabled".into());
+                            }
+                            let target = app
+                                .state::<PtyState>()
+                                .pane_target(*pane, None)
+                                .ok_or("no_context")?;
+                            let settings = agent_settings(app);
+                            let text = coordinator::adopt(coordinator::Adopt {
+                                state: s,
+                                space_id: &req.space_id,
+                                team_path: &team_path,
+                                host: &mut host,
+                                meta,
+                                pane: *pane,
+                                target: &target,
+                                enable: *enable,
+                                settings: &settings,
+                            })?;
+                            let tab_id = host.coordinators.get(&req.space_id).map(|c| c.tab);
+                            response = host.snapshot(&view);
+                            if let Some(text) = text {
+                                response["startText"] = json!(text);
+                                if let Some(tab) = tab_id {
+                                    response["tabId"] = json!(tab);
+                                }
+                            }
+                        }
+                        None => {
+                            if !team.mcp {
+                                return Err("MCP disabled".into());
+                            }
+                            host.coordinators.remove(&req.space_id);
+                            response = host.snapshot(&view);
+                        }
                     }
-                    if let Some(pane) = pane {
-                        let c = delegation::bind(app, &s.model, meta, *pane, &host)?;
-                        host.coordinators.insert(req.space_id.clone(), c);
-                    } else {
-                        host.coordinators.remove(&req.space_id);
-                    }
+                }
+                Action::StartCoordinator {
+                    request_id,
+                    provider,
+                    command,
+                    resume,
+                } => {
+                    let settings = agent_settings(app);
+                    let registry = app.state::<workspace::WorkspaceRegistry>();
+                    let ptys = app.state::<PtyState>();
+                    let stream = app.state::<StateStream>();
+                    let spawn = |tab: u32, leaf: u32, root: &std::path::Path, launch: &crate::modules::agent_adapters::Launch| {
+                        crate::modules::pty::worker::spawn_worker(app, tab, leaf, root, launch)
+                    };
+                    let record_target = |target: &Target| ptys.record_workspace_target(target.clone());
+                    let rollback = |pty: u32, target: Option<&Target>| {
+                        crate::modules::pty::worker::rollback(&ptys, pty, target);
+                    };
+                    let pane_present = |pane: u32, pty: u32| {
+                        ptys.pane_target(pane, Some(pty)).is_some()
+                    };
+                    let authorized = |path: &std::path::Path| registry.is_authorized(path);
+                    response = coordinator::start_run(coordinator::Start {
+                        state: s,
+                        service: &service,
+                        stream: &stream,
+                        meta,
+                        space_id: &req.space_id,
+                        root,
+                        team_path: &team_path,
+                        host: &mut host,
+                        view: &view,
+                        caller_session: &session,
+                        settings: &settings,
+                        manage,
+                        permissions,
+                        request_id,
+                        provider,
+                        command,
+                        resume: *resume,
+                        deps: coordinator::Deps {
+                            spawn: &spawn,
+                            record_target: &record_target,
+                            rollback: &rollback,
+                            pane_present: &pane_present,
+                            authorized: &authorized,
+                        },
+                    })?;
+                }
+                Action::StopCoordinator { tab_id } => {
+                    let ptys = app.state::<PtyState>();
+                    let pane_present = |pane: u32, pty: u32| {
+                        ptys.pane_target(pane, Some(pty)).is_some()
+                    };
+                    let stop_pty = |pty: u32| crate::modules::pty::worker::stop(&ptys, pty);
+                    coordinator::stop(coordinator::Stops {
+                        state: s,
+                        space_id: &req.space_id,
+                        host: &mut host,
+                        tab_id: *tab_id,
+                        manage,
+                        permissions,
+                        pane_present: &pane_present,
+                        stop_pty: &stop_pty,
+                    })?;
+                    response = host.snapshot(&view);
                 }
                 Action::ClaimProposals { ids } => {
                     if !permissions.allows(Permission::Assign) || !permissions.allows(Permission::Approve) {
@@ -757,12 +855,34 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     response = json!({"waiting":host.waiting(&req.space_id, viewer)});
                 }
                 Action::List => {
+                    let team = super::team_store::load(&team_path)?;
+                    let settings = agent_settings(app);
+                    let ptys = app.state::<PtyState>();
+                    let pane_present = |pane: u32, pty: u32| {
+                        ptys.pane_target(pane, Some(pty)).is_some()
+                    };
+                    let extra = coordinator::list_extra(&coordinator::ListCtx {
+                        host: &host,
+                        space_id: &req.space_id,
+                        team: &team,
+                        settings: &settings,
+                        model: &s.model,
+                        meta,
+                        root,
+                        manage,
+                        permissions,
+                        pane_present: &pane_present,
+                    });
+                    if let Some(object) = extra.as_object() {
+                        for (key, value) in object {
+                            response[key] = value.clone();
+                        }
+                    }
                     response["canManage"] = json!(manage);
                     if let Some(c) = host.coordinators.get(&req.space_id).filter(|c| c.live) {
                         response["coordinatorName"] = json!(c.name);
                     }
                     if permissions.allows(Permission::Stop) {
-                        let team = super::team_store::load(&team_path)?;
                         if let Some(c) = host
                             .coordinators
                             .get(&req.space_id)
@@ -775,7 +895,6 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         }
                     }
                     if manage || permissions.allows(Permission::Assign) {
-                        let team = super::team_store::load(&team_path)?;
                         response["mcp"] = json!(team.mcp);
                         if let Some(c) = host
                             .coordinators
@@ -786,7 +905,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                             if permissions.allows(Permission::Assign)
                                 && permissions.allows(Permission::Approve)
                             {
-                                response["proposals"] = json!(c.pending(&team, &agent_settings(app), clock()));
+                                response["proposals"] = json!(c.pending(&team, &settings, clock()));
                             }
                         }
                         response["roles"] = json!(team

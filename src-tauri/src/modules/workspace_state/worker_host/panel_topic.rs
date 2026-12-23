@@ -26,7 +26,17 @@ impl Panel {
 
 impl Workers {
     /// Everything the panel lists for one Space, as one comparable value.
-    fn listed(&self, space: &str) -> Result<String, String> {
+    fn listed(
+        &self,
+        space: &str,
+        last_provider: Option<&str>,
+        can_start: bool,
+    ) -> Result<String, String> {
+        let coordinator_pty = self
+            .coordinators
+            .get(space)
+            .filter(|c| c.live)
+            .map(|c| c.pty);
         let mut runs: Vec<_> = self
             .live
             .iter()
@@ -34,16 +44,28 @@ impl Workers {
             .map(|(id, r)| {
                 let mail = r.inbox.list(id).map_or(0, |m| m.len());
                 let file = r.artifact.as_ref().and_then(|a| a.path.as_ref());
-                (id, &r.name, r.revision, r.task_revision, run_status(r), (&r.report, file), mail)
+                let child = r.coordinator.is_some() && coordinator_pty == r.coordinator;
+                (id, &r.name, r.revision, r.task_revision, run_status(r), (&r.report, file), mail, child)
             })
             .collect();
         runs.sort();
-        fingerprint((runs, self.coordinators.get(space).map(|c| c.listed())))
+        fingerprint((
+            runs,
+            self.coordinators.get(space).map(|c| c.listed()),
+            last_provider,
+            can_start,
+        ))
     }
 
-    fn note(&mut self, space: &str, epoch: u64) -> Result<(), String> {
-        let listed = self.listed(space)?;
-        let empty = Workers::default().listed(space)?;
+    fn note(
+        &mut self,
+        space: &str,
+        epoch: u64,
+        last_provider: Option<&str>,
+        can_start: bool,
+    ) -> Result<(), String> {
+        let listed = self.listed(space, last_provider, can_start)?;
+        let empty = Workers::default().listed(space, last_provider, can_start)?;
         let waiting = self.waiting(space, None);
         let panel = self.panels.entry(space.to_owned()).or_insert(Panel {
             epoch,
@@ -78,34 +100,39 @@ impl Workers {
         model: &Workspace,
         boot: &str,
         opened: Option<&str>,
+        workspace_path: Option<&std::path::Path>,
         mut refresh: impl FnMut(&mut Self, &HostView<'_>),
     ) -> Vec<(String, Option<Value>)> {
         let mut ids: Vec<String> = self.panels.keys().cloned().collect();
         ids.extend(opened.filter(|id| !self.panels.contains_key(*id)).map(Into::into));
         ids.into_iter()
             .map(|id| {
-                let pref = model
-                    .spaces()
-                    .iter()
-                    .find(|s| s.meta.id == id)
-                    .and_then(|s| s.meta.orchestration)
-                    .filter(|pref| pref.enabled);
+                let space = model.spaces().iter().find(|s| s.meta.id == id);
+                let pref = space.and_then(|s| s.meta.orchestration).filter(|pref| pref.enabled);
                 let scope = SpaceScope::new(boot, &id, "host");
                 if let (Some(pref), Ok(scope)) = (pref, scope) {
                     let epoch = u64::from(pref.activation_epoch);
-                    refresh(
-                        self,
-                        &HostView {
-                            scope: &scope,
-                            enabled: true,
-                            activation_epoch: epoch,
-                            permissions: Permissions::none(),
-                            now_ms: clock(),
-                        },
-                    );
-                    let _ = self.note(&id, epoch);
+                    let view = HostView {
+                        scope: &scope,
+                        enabled: true,
+                        activation_epoch: epoch,
+                        permissions: Permissions::none(),
+                        now_ms: clock(),
+                    };
+                    refresh(self, &view);
+                    let last_provider = workspace_path.and_then(|path| {
+                        let root = space
+                            .and_then(|s| s.meta.root.clone())
+                            .unwrap_or_default();
+                        let path = super::super::team_store::path(path, &id, &root).ok()?;
+                        let team = super::super::team_store::load(&path).ok()?;
+                        team.coordinator.and_then(|c| c.provider)
+                    });
+                    let can_start = view.permissions.allows(Permission::Approve);
+                    let _ = self.note(&id, epoch, last_provider.as_deref(), can_start);
                 } else {
                     self.panels.remove(&id);
+                    self.coordinators.remove(&id);
                     self.exited.retain(|p| p.space != id);
                 }
                 let value = self.panels.get(&id).and_then(Panel::value);
@@ -144,7 +171,7 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
                 }
             }
         }
-        let updates = host.sync_panels(model, s.stamp.boot_id.as_str(), opened, |host, view| {
+        let updates = host.sync_panels(model, s.stamp.boot_id.as_str(), opened, Some(&s.path), |host, view| {
             host.refresh(app, view, model)
         });
         let active = !host.panels.is_empty();
@@ -238,8 +265,60 @@ mod tests {
     }
 
     fn sync(host: &mut Workers, model: &Workspace, opened: &str) -> Option<Value> {
-        let updates = host.sync_panels(model, "boot", Some(opened), |_, _| {});
+        let updates = host.sync_panels(model, "boot", Some(opened), None, |_, _| {});
         updates.into_iter().find(|(t, _)| *t == topic(opened)).unwrap().1
+    }
+
+    fn sync_path(
+        host: &mut Workers,
+        model: &Workspace,
+        opened: &str,
+        path: &std::path::Path,
+    ) -> Option<Value> {
+        let updates =
+            host.sync_panels(model, "boot", Some(opened), Some(path), |_, _| {});
+        updates.into_iter().find(|(t, _)| *t == topic(opened)).unwrap().1
+    }
+
+    #[test]
+    fn coordinator_state_last_provider_and_child_move_the_revision() {
+        use super::super::super::team_store;
+        use super::super::super::worker_roles::{CoordinatorSettings, Team};
+        use delegation::tests::coordinator;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        let team_path = team_store::path(&workspace, &a, "").unwrap();
+        toggle(&mut model, &a, true);
+        let mut host = Workers::default();
+        assert_eq!(sync_path(&mut host, &model, &a, &workspace), None);
+        team_store::save(
+            &team_path,
+            Team {
+                mcp: true,
+                coordinator: Some(CoordinatorSettings {
+                    provider: Some("claude".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(first["revision"], 1, "lastProvider alone is listed content");
+        host.coordinators.insert(a.clone(), coordinator(5, true, 2));
+        let second = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(second["revision"], 2);
+        let run = Live { coordinator: Some(2), ..live(&a) };
+        host.live.insert("child".into(), run);
+        let third = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(third["revision"], 3, "child changes the listed content");
+        host.coordinators.get_mut(&a).unwrap().live = false;
+        let fourth = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(fourth["revision"], 4, "coordinator state and child follow live");
+        host.coordinators.get_mut(&a).unwrap().name = "renamed".into();
+        assert_eq!(sync_path(&mut host, &model, &a, &workspace).unwrap()["revision"], 5);
     }
 
     #[test]

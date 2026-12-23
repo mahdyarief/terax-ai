@@ -77,6 +77,18 @@ pub(crate) enum Action {
     },
     BindCoordinator {
         pane: Option<u32>,
+        #[serde(default)]
+        enable: bool,
+    },
+    StartCoordinator {
+        request_id: String,
+        provider: String,
+        command: String,
+        #[serde(default)]
+        resume: bool,
+    },
+    StopCoordinator {
+        tab_id: u32,
     },
     ClaimProposals {
         ids: Vec<String>,

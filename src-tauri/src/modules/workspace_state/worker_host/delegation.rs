@@ -1,7 +1,8 @@
 use super::super::worker_request::{shown, Member, WORKER_SCOPE};
 use super::super::{team_store, worker_roles::Team};
 use super::*;
-use crate::modules::{agent_adapters::check_model, agent_command};
+use crate::modules::pty::PaneTarget;
+use crate::modules::{agent_adapters::check_model, agent_command, agent_resume};
 use terax_state::settings::Settings;
 
 /// How long a proposal waits, and then again its review.
@@ -39,15 +40,23 @@ pub(super) struct Coordinator {
     pub(super) stops: HashMap<String, Stop>,
     pub(super) pane: u32,
     pub(super) pty: u32,
-    tab: u32,
-    epoch: u32,
-    proposals: HashMap<String, Proposal>,
+    pub(super) tab: u32,
+    pub(super) epoch: u32,
+    pub(super) proposals: HashMap<String, Proposal>,
     /// requestId id -> fingerprint of the request a person declined.
-    declined: HashMap<String, String>,
+    pub(super) declined: HashMap<String, String>,
     /// The bound terminal still runs, visible, in its Space and activation.
     pub(super) live: bool,
     /// The coordinator's tab name; only shown while `live`.
     pub(super) name: String,
+    pub(super) provider: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) started_at: u64,
+    /// Bound by hand rather than started by Terax.
+    pub(super) by_hand: bool,
+    pub(super) talk: continuation::Talk,
+    /// Start text for an agent that takes none, until someone pastes it.
+    pub(super) paste: Option<String>,
 }
 impl Coordinator {
     /// Orchestration is still the activation this binding was made under. Saving
@@ -58,6 +67,13 @@ impl Coordinator {
             && team.mcp
             && pref.activation_epoch == self.epoch
     }
+    /// All checks that do not need the app state.
+    pub(super) fn eligible(&self, meta: &SpaceMeta, team: &Team, attached: bool) -> bool {
+        self.live
+            && !self.talk.ended()
+            && self.settings_current(meta, team)
+            && attached
+    }
     pub(super) fn valid(
         &self,
         app: &AppHandle,
@@ -65,7 +81,7 @@ impl Coordinator {
         meta: &SpaceMeta,
         team: &Team,
     ) -> bool {
-        self.settings_current(meta, team) && self.attached(app, model, meta)
+        self.eligible(meta, team, self.attached(app, model, meta))
     }
     fn attached(&self, app: &AppHandle, model: &Workspace, meta: &SpaceMeta) -> bool {
         terminal_leaf(model, self.tab, self.pane)
@@ -79,6 +95,7 @@ impl Coordinator {
     pub(super) fn refresh(&mut self, app: &AppHandle, model: &Workspace, view: &HostView) {
         let space = model.spaces().iter().find(|s| s.meta.id == view.scope.space_id);
         self.live = u64::from(self.epoch) == view.activation_epoch
+            && !self.talk.ended()
             && space.is_some_and(|s| self.attached(app, model, &s.meta));
         if let Some(tab) = space.and_then(|s| s.tabs.iter().find(|t| t.id == self.tab)) {
             self.name.clone_from(&tab.title);
@@ -108,11 +125,37 @@ impl Coordinator {
         proposals.sort();
         let mut stops: Vec<_> = self.stops.keys().collect();
         stops.sort();
-        let name = self.live.then_some(&self.name);
-        (self.pane, self.pty, name, proposals, stops)
+        (
+            self.pane,
+            self.pty,
+            self.tab,
+            &self.name,
+            proposals,
+            stops,
+            self.live,
+            self.by_hand,
+            &self.provider,
+            &self.model,
+            self.started_at,
+            self.paste.is_some(),
+            self.talk.has_session(),
+        )
     }
     pub(super) fn cancel_proposals(&mut self) {
         self.proposals.clear();
+    }
+    /// An authenticated hook event in the coordinator's terminal identifies
+    /// its provider when it was bound by hand and keeps its session.
+    pub(super) fn session_seen(&mut self, pane: u32, pty: u32, agent: &str, id: &str) {
+        if self.pane != pane || self.pty != pty {
+            return;
+        }
+        if self.provider.is_none() {
+            self.provider = Some(agent.to_owned());
+        }
+        if self.provider.as_deref() == Some(agent) {
+            self.talk.seen(id);
+        }
     }
     /// Oldest first, so "the first three" is the same set on every list.
     pub(super) fn pending(&self, team: &Team, settings: &Settings, now: u64) -> Vec<Value> {
@@ -193,7 +236,7 @@ impl Coordinator {
         }
         Ok(())
     }
-    fn propose(
+    pub(super) fn propose(
         &mut self,
         request: &Value,
         team: &Team,
@@ -276,19 +319,15 @@ pub(super) fn with_command(member: &Member, settings: &Settings) -> Value {
 }
 
 pub(super) fn bind(
-    app: &AppHandle,
     model: &Workspace,
     meta: &SpaceMeta,
     pane: u32,
+    target: &PaneTarget,
     host: &Workers,
 ) -> Result<Coordinator, String> {
     let tab = resolve_control_context(model, Some(pane))
         .filter(|c| c.source == "caller" && c.space_id == meta.id)
         .and_then(|c| c.tab_id)
-        .ok_or("no_context")?;
-    let target = app
-        .state::<PtyState>()
-        .pane_target(pane, None)
         .ok_or("no_context")?;
     if !meta.env.is_local()
         || model.is_remote_preserved(&meta.id)
@@ -297,6 +336,22 @@ pub(super) fn bind(
         || terminal_leaf(model, tab, pane).is_none_or(|(t, _)| t.private)
     {
         return Err("ineligible terminal".into());
+    }
+    let name = model
+        .spaces()
+        .iter()
+        .find(|s| s.meta.id == meta.id)
+        .and_then(|s| s.tabs.iter().find(|t| t.id == tab))
+        .map(|t| t.title.clone())
+        .unwrap_or_default();
+    let root = meta.root.clone().unwrap_or_default();
+    let mut talk = continuation::Talk::new(&root, Default::default());
+    let mut provider = None;
+    if let Some(reference) = super::super::leaf_ref_in(model, target.pty_id) {
+        provider = Some(reference.agent.clone());
+        if agent_resume::valid_session_id(&reference.session_id) {
+            talk.seen(&reference.session_id);
+        }
     }
     Ok(Coordinator {
         pane,
@@ -307,7 +362,13 @@ pub(super) fn bind(
         declined: HashMap::new(),
         stops: HashMap::new(),
         live: true,
-        name: String::new(),
+        name,
+        provider,
+        model: None,
+        started_at: clock(),
+        by_hand: true,
+        talk,
+        paste: None,
     })
 }
 
@@ -792,6 +853,12 @@ pub(super) mod tests {
             stops: HashMap::new(),
             live,
             name: "lead".into(),
+            provider: None,
+            model: None,
+            started_at: 0,
+            by_hand: false,
+            talk: Default::default(),
+            paste: None,
         }
     }
 

@@ -1,0 +1,1583 @@
+//! Start a coordinator in one step, or let a running agent become one.
+use super::super::team_store;
+use super::super::usage;
+use super::super::worker_request::{fingerprint, WORKER_SCOPE};
+use super::super::worker_roles::{Team, MAX_PROMPT_BYTES};
+use super::delegation::Coordinator;
+use super::*;
+use crate::modules::agent_adapters::{executable, launch, Launch};
+use crate::modules::pty::worker::Ended;
+use crate::modules::{agent_command, agent_resume};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
+use terax_state::settings::Settings;
+
+const DEFAULT_INSTRUCTIONS: &str =
+    "Wait for the person's task. Split it only when parts are independent.";
+const FIXED_START: &str = "You coordinate CLI workers in this Terax Space; propose them with \
+`terax agent spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" \
+--request-id <id>`, one call each; a person approves; then run `terax agent wait` with the \
+cursor of the last call until all have reported; read results with `terax agent list`; close a \
+task with `terax task complete`.";
+
+fn enabled_agents(settings: &Settings) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for agent in terax_state::settings::builtin_agents() {
+        if settings.agent_launch(&agent.id, WORKER_SCOPE).is_some() {
+            ids.push(agent.id);
+        }
+    }
+    if let Some(stored) = &settings.cli_agents.stored {
+        for agent in &stored.custom {
+            if !ids.contains(&agent.id)
+                && settings.agent_launch(&agent.id, WORKER_SCOPE).is_some()
+            {
+                ids.push(agent.id.clone());
+            }
+        }
+    }
+    ids
+}
+
+pub(super) fn start_text(team: &Team, settings: &Settings) -> Result<String, String> {
+    let editable = team
+        .coordinator
+        .as_ref()
+        .and_then(|c| c.instructions.as_deref())
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or(DEFAULT_INSTRUCTIONS);
+    let names = enabled_agents(settings);
+    let agents = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
+    let text = format!("{FIXED_START}\nAgents turned on: {agents}.\n{editable}");
+    if text.len() > MAX_PROMPT_BYTES {
+        return Err("prompt_too_large".into());
+    }
+    Ok(text)
+}
+
+pub(super) fn tab_title(model: &Workspace, space_id: &str) -> String {
+    let taken: Vec<String> = model
+        .spaces()
+        .iter()
+        .find(|s| s.meta.id == space_id)
+        .map(|s| s.tabs.iter().map(|t| t.title.to_lowercase()).collect())
+        .unwrap_or_default();
+    if !taken.iter().any(|title| title == "coordinator") {
+        return "coordinator".into();
+    }
+    for n in 2..1000 {
+        let candidate = format!("coordinator-{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    "coordinator".into()
+}
+
+pub(super) fn prepare_launch(
+    settings: &Settings,
+    team: &Team,
+    provider: &str,
+    command: &str,
+    text: &str,
+    resume: Option<&str>,
+) -> Result<Launch, String> {
+    let mut agent = agent_command::resolve(settings, provider, WORKER_SCOPE)
+        .map_err(|e| e.code())?;
+    if agent.command != command {
+        return Err("stale_context".into());
+    }
+    let model = team.coordinator.as_ref().and_then(|c| c.model.as_deref());
+    if let Some(model) = model {
+        team.check_model(provider, Some(model))?;
+    }
+    let path = agent.env.iter().rev().find(|(name, _)| {
+        name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
+    });
+    let program = executable(&agent.program, path.map(|(_, value)| value.as_str()))
+        .map_err(|e| e.to_string())?;
+    agent.program = program;
+    if let Some(id) = resume {
+        agent.args = agent_resume::continue_args(provider, &agent, id)
+            .ok_or("stale_context")?;
+    }
+    launch(agent, model, text).map_err(|e| e.to_string())
+}
+
+pub(super) fn resume_id<'a>(
+    old: &'a Coordinator,
+    model: &Workspace,
+    root: &str,
+    provider: &str,
+) -> Option<&'a str> {
+    if old.provider.as_deref() != Some(provider) {
+        return None;
+    }
+    let id = old.talk.session_for(root)?;
+    (!continuation::open_elsewhere(model, id, old.pty)).then_some(id)
+}
+
+pub(super) type SpawnFn<'a> =
+    &'a dyn Fn(u32, u32, &Path, &Launch) -> Result<(u32, Ended), String>;
+pub(super) type RecordFn<'a> = &'a dyn Fn(&Target) -> Result<(), String>;
+pub(super) type RollbackFn<'a> = &'a dyn Fn(u32, Option<&Target>);
+pub(super) type PresentFn<'a> = &'a dyn Fn(u32, u32) -> bool;
+pub(super) type AuthorizedFn<'a> = &'a dyn Fn(&Path) -> bool;
+
+pub(super) struct Deps<'a> {
+    pub spawn: SpawnFn<'a>,
+    pub record_target: RecordFn<'a>,
+    pub rollback: RollbackFn<'a>,
+    pub pane_present: PresentFn<'a>,
+    pub authorized: AuthorizedFn<'a>,
+}
+
+pub(super) struct Start<'a, 'v> {
+    pub state: &'a mut Session,
+    pub service: &'a WorkspaceService,
+    pub stream: &'a StateStream,
+    pub meta: &'a SpaceMeta,
+    pub space_id: &'a str,
+    pub root: &'a str,
+    pub team_path: &'a Path,
+    pub host: &'a mut Workers,
+    pub view: &'v HostView<'v>,
+    pub caller_session: &'a str,
+    pub settings: &'a Settings,
+    pub manage: bool,
+    pub permissions: Permissions,
+    pub request_id: &'a str,
+    pub provider: &'a str,
+    pub command: &'a str,
+    pub resume: bool,
+    pub deps: Deps<'a>,
+}
+
+pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
+    if !ctx.manage || !ctx.permissions.allows(Permission::Approve) {
+        return Err("permission denied".into());
+    }
+    check_enabled(ctx.meta, ctx.view.activation_epoch)?;
+    if !ctx.meta.env.is_local()
+        || ctx.state.model.is_remote_preserved(ctx.space_id)
+        || !Path::new(ctx.root).is_absolute()
+    {
+        return Err("local workspace root required".into());
+    }
+    let agent = agent_command::resolve(ctx.settings, ctx.provider, WORKER_SCOPE)
+        .map_err(|e| e.code())?;
+    if agent.command != ctx.command {
+        return Err("stale_context".into());
+    }
+    let request_key = fingerprint((
+        ctx.caller_session,
+        ctx.space_id,
+        ctx.view.activation_epoch,
+        ctx.request_id,
+    ))?;
+    let payload = fingerprint((ctx.provider, ctx.command, ctx.resume))?;
+    if let Some((known, tab)) = ctx.host.coordinator_starts.get(&request_key) {
+        if known != &payload {
+            return Err("request_conflict".into());
+        }
+        let mut response = ctx.host.snapshot(ctx.view);
+        response["tabId"] = json!(tab);
+        return Ok(response);
+    }
+    if ctx.host.coordinator_starts.len() >= 128 {
+        return Err("busy".into());
+    }
+    if ctx
+        .host
+        .coordinators
+        .get(ctx.space_id)
+        .is_some_and(|c| c.live)
+    {
+        return Err("coordinator_running".into());
+    }
+    let mut resume_plan: Option<(String, u32)> = None;
+    if ctx.resume {
+        let old = ctx
+            .host
+            .coordinators
+            .get(ctx.space_id)
+            .ok_or("stale_context")?;
+        let present = (ctx.deps.pane_present)(old.pane, old.pty);
+        if !(old.talk.ended() || !present) {
+            return Err("stale_context".into());
+        }
+        let id = resume_id(old, &ctx.state.model, ctx.root, ctx.provider)
+            .ok_or("stale_context")?
+            .to_owned();
+        if agent_resume::continue_args(ctx.provider, &agent, &id).is_none() {
+            return Err("stale_context".into());
+        }
+        resume_plan = Some((id, old.pty));
+    }
+
+    let mut team = team_store::load(ctx.team_path)?;
+    if !team.mcp {
+        team.mcp = true;
+        team = team_store::save(ctx.team_path, team)?;
+        ctx.host.settings_saved(ctx.space_id, true);
+    }
+    let text = start_text(&team, ctx.settings)?;
+    let title = tab_title(&ctx.state.model, ctx.space_id);
+    let mut staged = super::super::worker_tabs::stage(&ctx.state.model, ctx.space_id, &title)?;
+    if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
+        || !(ctx.deps.authorized)(&staged.root)
+    {
+        return Err("workspace root is no longer authorized".into());
+    }
+    let launch = prepare_launch(
+        ctx.settings,
+        &team,
+        ctx.provider,
+        ctx.command,
+        &text,
+        resume_plan.as_ref().map(|(id, _)| id.as_str()),
+    )?;
+    let closed = match &resume_plan {
+        Some((_, old_pty)) => usage::replace_leaf_session(
+            &mut staged.model,
+            &ctx.state.path,
+            *old_pty,
+            None,
+            ctx.host,
+            usage::change_time(),
+        )
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let tab_id = staged.tab;
+    let leaf_id = staged.leaf;
+    let root_path = staged.root.clone();
+    let (pty, ended) = (ctx.deps.spawn)(tab_id, leaf_id, &root_path, &launch)?;
+    let target = match super::super::worker_tabs::bind(&mut staged, ctx.space_id, pty).and_then(
+        |target| {
+            (ctx.deps.record_target)(&target)?;
+            Ok(target)
+        },
+    ) {
+        Ok(target) => target,
+        Err(error) => {
+            (ctx.deps.rollback)(pty, None);
+            return Err(error);
+        }
+    };
+    let before = view_bytes(&ctx.state.model);
+    let original = std::mem::replace(&mut ctx.state.model, staged.model);
+    let ids = [ctx.space_id.to_owned()];
+    if let Err(error) = ctx.state.commit_publish(ctx.stream, &ids, &before) {
+        ctx.state.model = original;
+        (ctx.deps.rollback)(pty, Some(&target));
+        return Err(error);
+    }
+    if team.coordinator.as_ref().and_then(|c| c.provider.as_deref()) != Some(ctx.provider) {
+        let mut updated = team.clone();
+        let mut coordinator = updated.coordinator.clone().unwrap_or_default();
+        coordinator.provider = Some(ctx.provider.to_owned());
+        updated.coordinator = Some(coordinator);
+        match team_store::save(ctx.team_path, updated) {
+            Ok(saved) => {
+                team = saved;
+                ctx.host.settings_saved(ctx.space_id, true);
+            }
+            Err(error) => {
+                let current = view_bytes(&ctx.state.model);
+                ctx.state.model = original;
+                let _ = ctx.state.commit_publish(ctx.stream, &ids, &current);
+                (ctx.deps.rollback)(pty, Some(&target));
+                return Err(error);
+            }
+        }
+    }
+    let model = team.coordinator.as_ref().and_then(|c| c.model.clone());
+    ctx.host.coordinators.insert(
+        ctx.space_id.to_owned(),
+        Coordinator {
+            stops: HashMap::new(),
+            pane: leaf_id,
+            pty,
+            tab: tab_id,
+            epoch: ctx.meta.orchestration.unwrap_or_default().activation_epoch,
+            proposals: HashMap::new(),
+            declined: HashMap::new(),
+            live: true,
+            name: title,
+            provider: Some(ctx.provider.to_owned()),
+            model,
+            started_at: clock(),
+            by_hand: false,
+            talk: continuation::Talk::new(&root_path.to_string_lossy(), ended),
+            paste: launch.manual.then(|| text.clone()),
+        },
+    );
+    ctx.host
+        .coordinator_starts
+        .insert(request_key, (payload, tab_id));
+    usage::record_changes(closed);
+    ctx.service.changed(ctx.state);
+    let mut response = ctx.host.snapshot(ctx.view);
+    response["tabId"] = json!(tab_id);
+    Ok(response)
+}
+
+pub(super) struct Adopt<'a> {
+    pub state: &'a Session,
+    pub space_id: &'a str,
+    pub team_path: &'a Path,
+    pub host: &'a mut Workers,
+    pub meta: &'a SpaceMeta,
+    pub pane: u32,
+    pub target: &'a crate::modules::pty::PaneTarget,
+    pub enable: bool,
+    pub settings: &'a Settings,
+}
+
+pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
+    let team = team_store::load(ctx.team_path)?;
+    if !team.mcp && !ctx.enable {
+        return Err("MCP disabled".into());
+    }
+    let text = if ctx.enable {
+        Some(start_text(&team, ctx.settings)?)
+    } else {
+        None
+    };
+    let coordinator =
+        delegation::bind(&ctx.state.model, ctx.meta, ctx.pane, ctx.target, ctx.host)?;
+    if ctx.enable && !team.mcp {
+        let mut updated = team.clone();
+        updated.mcp = true;
+        let saved = team_store::save(ctx.team_path, updated)?;
+        ctx.host.settings_saved(ctx.space_id, saved.mcp);
+    }
+    ctx.host.coordinators.insert(ctx.space_id.to_owned(), coordinator);
+    Ok(text)
+}
+
+pub(super) struct Stops<'a> {
+    pub state: &'a Session,
+    pub space_id: &'a str,
+    pub host: &'a mut Workers,
+    pub tab_id: u32,
+    pub manage: bool,
+    pub permissions: Permissions,
+    pub pane_present: &'a dyn Fn(u32, u32) -> bool,
+    pub stop_pty: &'a dyn Fn(u32) -> Result<(), String>,
+}
+
+pub(super) fn stop(ctx: Stops<'_>) -> Result<(), String> {
+    if !ctx.manage || !ctx.permissions.allows(Permission::Stop) {
+        return Err("permission denied".into());
+    }
+    let (pane, pty, by_hand, live, tab) = {
+        let c = ctx
+            .host
+            .coordinators
+            .get(ctx.space_id)
+            .filter(|c| c.tab == ctx.tab_id)
+            .ok_or("stale_context")?;
+        (c.pane, c.pty, c.by_hand, c.live, c.tab)
+    };
+    if by_hand || !live {
+        return Err("stale_context".into());
+    }
+    let (terminal, space) = terminal_leaf(&ctx.state.model, tab, pane).ok_or("stale_context")?;
+    if terminal.private || space.id != ctx.space_id {
+        return Err("stale_context".into());
+    }
+    if !(ctx.pane_present)(pane, pty) {
+        return Err("stale_context".into());
+    }
+    (ctx.stop_pty)(pty)?;
+    let c = ctx
+        .host
+        .coordinators
+        .get_mut(ctx.space_id)
+        .ok_or("stale_context")?;
+    c.live = false;
+    Ok(())
+}
+
+pub(super) struct StateCtx<'a> {
+    pub coordinator: &'a Coordinator,
+    pub model: &'a Workspace,
+    pub meta: &'a SpaceMeta,
+    pub root: &'a str,
+    pub settings: &'a Settings,
+    pub manage: bool,
+    pub permissions: Permissions,
+    pub pane_present: &'a dyn Fn(u32, u32) -> bool,
+}
+
+fn resumable(ctx: &StateCtx<'_>, running: bool) -> bool {
+    if running {
+        return false;
+    }
+    let c = ctx.coordinator;
+    let Some(provider) = c.provider.as_deref() else {
+        return false;
+    };
+    let Some(id) = resume_id(c, ctx.model, ctx.root, provider) else {
+        return false;
+    };
+    let Ok(agent) = agent_command::resolve(ctx.settings, provider, WORKER_SCOPE) else {
+        return false;
+    };
+    agent_resume::continue_args(provider, &agent, id).is_some()
+}
+
+pub(super) fn state(ctx: &StateCtx<'_>) -> Value {
+    let c = ctx.coordinator;
+    let present = (ctx.pane_present)(c.pane, c.pty);
+    let running = !c.talk.ended() && present;
+    let tab_ok = terminal_leaf(ctx.model, c.tab, c.pane)
+        .is_some_and(|(t, m)| !t.private && m.id == ctx.meta.id);
+    let can_stop = !c.by_hand
+        && running
+        && ctx.manage
+        && ctx.permissions.allows(Permission::Stop)
+        && tab_ok
+        && present;
+    let can_resume = !running
+        && ctx.manage
+        && ctx.permissions.allows(Permission::Approve)
+        && resumable(ctx, running);
+    let mut value = json!({
+        "state": if running {"running"} else {"ended"},
+        "tabId": c.tab,
+        "pane": c.pane,
+        "name": c.name,
+        "startedAt": c.started_at,
+        "byHand": c.by_hand,
+        "canStop": can_stop,
+        "canResume": can_resume,
+    });
+    if let Some(provider) = &c.provider {
+        value["provider"] = json!(provider);
+    }
+    if let Some(model) = &c.model {
+        value["model"] = json!(model);
+    }
+    if ctx.manage {
+        if let Some(paste) = &c.paste {
+            value["paste"] = json!(paste);
+        }
+    }
+    value
+}
+
+pub(super) struct ListCtx<'a> {
+    pub host: &'a Workers,
+    pub space_id: &'a str,
+    pub team: &'a Team,
+    pub settings: &'a Settings,
+    pub model: &'a Workspace,
+    pub meta: &'a SpaceMeta,
+    pub root: &'a str,
+    pub manage: bool,
+    pub permissions: Permissions,
+    pub pane_present: &'a dyn Fn(u32, u32) -> bool,
+}
+
+pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
+    let mut value = json!({
+        "canStart": ctx.manage && ctx.permissions.allows(Permission::Approve)
+    });
+    if let Some(provider) = ctx.team.coordinator.as_ref().and_then(|c| c.provider.as_deref()) {
+        value["lastProvider"] = json!(provider);
+    }
+    if let Some(coordinator) = ctx.host.coordinators.get(ctx.space_id) {
+        value["coordinatorState"] = state(&StateCtx {
+            coordinator,
+            model: ctx.model,
+            meta: ctx.meta,
+            root: ctx.root,
+            settings: ctx.settings,
+            manage: ctx.manage,
+            permissions: ctx.permissions,
+            pane_present: ctx.pane_present,
+        });
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::pty::agent_detect::AgentLink;
+    use crate::modules::pty::PaneTarget;
+    use crate::modules::workspace_state::worker_roles::CoordinatorSettings;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Instant;
+    use terax_state::workspace::{BootId, Stamp};
+    use terax_state::workspace::{WorkspaceCommand, WorkspaceEnv};
+
+    fn full() -> Permissions {
+        Permissions::none()
+            .allow(Permission::Assign)
+            .allow(Permission::Approve)
+            .allow(Permission::Takeover)
+            .allow(Permission::Stop)
+    }
+
+    fn space_model(root: &Path) -> (Workspace, String, SpaceMeta, u64) {
+        let mut model = Workspace::new();
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "A".into(),
+                    root: Some(root.to_string_lossy().into_owned()),
+                    env: WorkspaceEnv::Local,
+                },
+                1.0,
+            )
+            .unwrap();
+        let space = model.active_id().unwrap().to_owned();
+        let meta = model.spaces()[0].meta.clone();
+        let now = meta.orchestration.unwrap_or_default();
+        model
+            .apply(
+                WorkspaceCommand::SetOrchestration {
+                    space_id: space.clone(),
+                    enabled: true,
+                    expected_revision: now.revision,
+                    activation_epoch: now.activation_epoch,
+                },
+                2.0,
+            )
+            .unwrap();
+        let meta = model.spaces()[0].meta.clone();
+        let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
+        (model, space, meta, epoch)
+    }
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        service: WorkspaceService,
+        stream: StateStream,
+        host: Workers,
+        space: String,
+        meta: SpaceMeta,
+        epoch: u64,
+        team_path: PathBuf,
+        settings: Settings,
+        command: String,
+        session: String,
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let (model, space, meta, epoch) = space_model(&root);
+        let path = dir.path().join("workspace.json");
+        let session = Session {
+            model,
+            path,
+            pending_plans: Default::default(),
+            generation: 1,
+            saved: 0,
+            deadline: Instant::now(),
+            scheduled: false,
+            stamp: Stamp::new(BootId("boot".into())),
+            pty_base: None,
+        };
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(session);
+        let team_path =
+            team_store::path(&dir.path().join("workspace.json"), &space, root.to_str().unwrap())
+                .unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let command = format!("'{}'", exe.display());
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents": {"stored": {"overrides": {
+            "claude": {"command": command},
+            "pi": {"command": command},
+            "codex": {"command": command}
+        }}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        Rig {
+            _dir: dir,
+            root,
+            service,
+            stream: StateStream::default(),
+            host: Workers::default(),
+            space,
+            meta,
+            epoch,
+            team_path,
+            settings,
+            command,
+            session: "sess".into(),
+        }
+    }
+
+    impl Rig {
+        fn run_with(
+            &mut self,
+            request_id: &str,
+            provider: &str,
+            command: &str,
+            resume: bool,
+            rights: (bool, Permissions),
+            deps: Deps<'_>,
+        ) -> Result<Value, String> {
+            let (manage, permissions) = rights;
+            let service = self.service.clone();
+            let space = self.space.clone();
+            let epoch = self.epoch;
+            let session = self.session.clone();
+            let request_id = request_id.to_owned();
+            let provider = provider.to_owned();
+            let command = command.to_owned();
+            let meta = &self.meta;
+            let root = self.root.clone();
+            let team_path = self.team_path.clone();
+            let settings = &self.settings;
+            let stream = &self.stream;
+            let host = &mut self.host;
+            service.with_session(|state| {
+                let scope = SpaceScope::new("boot", &space, &session).unwrap();
+                let view = HostView {
+                    scope: &scope,
+                    enabled: true,
+                    activation_epoch: epoch,
+                    permissions: full(),
+                    now_ms: 1_000,
+                };
+                start_run(Start {
+                    state,
+                    service: &service,
+                    stream,
+                    meta,
+                    space_id: &space,
+                    root: root.to_str().unwrap(),
+                    team_path: &team_path,
+                    host,
+                    view: &view,
+                    caller_session: &session,
+                    settings,
+                    manage,
+                    permissions,
+                    request_id: &request_id,
+                    provider: &provider,
+                    command: &command,
+                    resume,
+                    deps,
+                })
+            })
+        }
+
+        fn run(
+            &mut self,
+            request_id: &str,
+            provider: &str,
+            command: &str,
+            resume: bool,
+            deps: Deps<'_>,
+        ) -> Result<Value, String> {
+            self.run_with(request_id, provider, command, resume, (true, full()), deps)
+        }
+
+        fn model(&self) -> Workspace {
+            self.service
+                .with_session(|state| Ok(state.model.clone()))
+                .unwrap()
+        }
+
+        fn team(&self) -> Team {
+            team_store::load(&self.team_path).unwrap()
+        }
+
+        fn tabs(&self) -> Vec<(u32, String, bool)> {
+            self.service
+                .with_session(|state| {
+                    let space = state
+                        .model
+                        .spaces()
+                        .iter()
+                        .find(|s| s.meta.id == self.space)
+                        .unwrap();
+                    Ok(space
+                        .tabs
+                        .iter()
+                        .map(|t| {
+                            let private = match &t.kind {
+                                TabKind::Terminal(terminal) => terminal.private,
+                                _ => true,
+                            };
+                            (t.id, t.title.clone(), private)
+                        })
+                        .collect())
+                })
+                .unwrap()
+        }
+    }
+
+    fn ok_record(_: &Target) -> Result<(), String> {
+        Ok(())
+    }
+    fn noop_rollback(_: u32, _: Option<&Target>) {}
+    fn all_authorized(_: &Path) -> bool {
+        true
+    }
+
+    fn fake_spawn(counter: Arc<AtomicUsize>) -> impl Fn(u32, u32, &Path, &Launch) -> Result<(u32, Ended), String> {
+        move |_, _, _, _| {
+            let pty = 40 + counter.fetch_add(1, Ordering::SeqCst) as u32;
+            Ok((pty, Ended::fake(false)))
+        }
+    }
+
+    fn coordinator(provider: &str, root: &str, live: bool, pty: u32) -> Coordinator {
+        Coordinator {
+            stops: HashMap::new(),
+            pane: 7,
+            pty,
+            tab: 3,
+            epoch: 1,
+            proposals: HashMap::new(),
+            declined: HashMap::new(),
+            live,
+            name: "coordinator".into(),
+            provider: Some(provider.into()),
+            model: None,
+            started_at: 0,
+            by_hand: false,
+            talk: continuation::Talk::new(root, Ended::fake(live)),
+            paste: None,
+        }
+    }
+
+    #[test]
+    fn old_team_file_loads_and_coordinator_is_validated() {
+        let legacy = json!({
+            "revision": 2,
+            "instructions": "",
+            "skills": [],
+            "shared": [],
+            "roles": [],
+            "mcp": true,
+            "models": []
+        });
+        let team: Team = serde_json::from_value(legacy).unwrap();
+        assert_eq!(team.coordinator, None);
+        assert!(team.validate().is_ok());
+        let saved = serde_json::to_value(&team).unwrap();
+        assert!(saved.get("coordinator").is_none());
+        for bad in [
+            CoordinatorSettings { instructions: Some("x".repeat(8193)), ..Default::default() },
+            CoordinatorSettings { provider: Some("Bad Id".into()), ..Default::default() },
+            CoordinatorSettings { model: Some("-bad".into()), ..Default::default() },
+        ] {
+            let team = Team { coordinator: Some(bad), ..Default::default() };
+            assert!(team.validate().is_err());
+        }
+        let ok = Team {
+            coordinator: Some(CoordinatorSettings {
+                provider: Some("claude".into()),
+                model: None,
+                instructions: Some("x".repeat(8192)),
+            }),
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
+        let saved = serde_json::to_value(&ok).unwrap();
+        assert_eq!(saved["coordinator"]["provider"], "claude");
+    }
+
+    #[test]
+    fn start_text_has_fixed_and_editable_parts_and_names_enabled_agents() {
+        let team = Team::default();
+        let settings = Settings::default();
+        let text = start_text(&team, &settings).unwrap();
+        assert!(text.contains("You coordinate CLI workers in this Terax Space"));
+        assert!(text.contains(
+            "terax agent spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" --request-id <id>"
+        ));
+        assert!(text.contains("terax agent wait"));
+        assert!(text.contains("terax agent list"));
+        assert!(text.contains("terax task complete"));
+        assert!(text.contains(DEFAULT_INSTRUCTIONS));
+        assert!(text.contains("Agents turned on:"));
+        assert!(text.contains("claude"));
+        let custom = Team {
+            coordinator: Some(CoordinatorSettings {
+                instructions: Some("Do exactly this.".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = start_text(&custom, &settings).unwrap();
+        assert!(text.contains("Do exactly this."));
+        assert!(!text.contains(DEFAULT_INSTRUCTIONS));
+    }
+
+    #[test]
+    fn a_manual_agent_has_paste_and_an_argv_without_the_text() {
+        let mut rig = rig();
+        let settings = rig.settings.clone();
+        let team = Team::default();
+        let text = start_text(&team, &settings).unwrap();
+        let launch = prepare_launch(&settings, &team, "pi", &rig.command, &text, None).unwrap();
+        assert!(launch.manual);
+        assert!(!launch.argv.join("\0").contains(FIXED_START));
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r-manual", "pi", &rig.command.clone(), false, deps).unwrap();
+        let model = rig.model();
+        let coordinator = &rig.host.coordinators[&rig.space];
+        assert!(coordinator.paste.as_deref().unwrap().contains("You coordinate CLI workers"));
+        let shown = state(&StateCtx {
+            coordinator,
+            model: &model,
+            meta: &rig.meta,
+            root: rig.root.to_str().unwrap(),
+            settings: &rig.settings,
+            manage: true,
+            permissions: full(),
+            pane_present: &|_, _| true,
+        });
+        assert!(shown["paste"].as_str().unwrap().contains("You coordinate CLI workers"));
+        let hidden = state(&StateCtx {
+            coordinator,
+            model: &model,
+            meta: &rig.meta,
+            root: rig.root.to_str().unwrap(),
+            settings: &rig.settings,
+            manage: false,
+            permissions: full(),
+            pane_present: &|_, _| true,
+        });
+        assert!(hidden.get("paste").is_none());
+    }
+
+    #[test]
+    fn missing_rights_refuse_and_do_not_start() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let before = rig.tabs();
+        assert_eq!(
+            rig.run_with("r1", "claude", &rig.command.clone(), false, (false, full()), Deps {
+                spawn: &spawn,
+                record_target: &ok_record,
+                rollback: &noop_rollback,
+                pane_present: &|_, _| true,
+                authorized: &all_authorized,
+            }).unwrap_err(),
+            "permission denied"
+        );
+        let no_approve = Permissions::none().allow(Permission::Assign);
+        assert_eq!(
+            rig.run_with("r2", "claude", &rig.command.clone(), false, (true, no_approve), Deps {
+                spawn: &spawn,
+                record_target: &ok_record,
+                rollback: &noop_rollback,
+                pane_present: &|_, _| true,
+                authorized: &all_authorized,
+            }).unwrap_err(),
+            "permission denied"
+        );
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.tabs(), before);
+        assert!(rig.host.coordinators.is_empty());
+    }
+
+    #[test]
+    fn changed_command_and_a_second_start_are_refused() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = || Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        let before = rig.tabs();
+        assert_eq!(
+            rig.run("bad", "claude", "changed command", false, deps()).unwrap_err(),
+            "stale_context"
+        );
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.tabs(), before);
+        rig.run("good", "claude", &rig.command.clone(), false, deps()).unwrap();
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+        let tabs_after = rig.tabs().len();
+        assert_eq!(
+            rig.run("second", "claude", &rig.command.clone(), false, deps()).unwrap_err(),
+            "coordinator_running"
+        );
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.tabs().len(), tabs_after);
+    }
+
+    #[test]
+    fn one_process_for_the_same_request_id() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = || Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        let first = rig.run("same", "claude", &rig.command.clone(), false, deps()).unwrap();
+        let second = rig.run("same", "claude", &rig.command.clone(), false, deps()).unwrap();
+        assert_eq!(first["tabId"], second["tabId"]);
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.tabs().iter().filter(|(_, t, _)| t.starts_with("coordinator")).count(), 1);
+        assert_eq!(
+            rig.run("same", "codex", &rig.command.clone(), false, deps()).unwrap_err(),
+            "request_conflict"
+        );
+    }
+
+    #[test]
+    fn from_a_new_space_one_start_is_enough_for_agent_spawn_pending_review() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        let reply = rig.run("r1", "claude", &rig.command.clone(), false, deps).unwrap();
+        assert!(reply["tabId"].as_u64().is_some());
+        assert!(reply["runs"].is_array());
+        let team = rig.team();
+        assert!(team.mcp);
+        assert_eq!(team.coordinator.as_ref().and_then(|c| c.provider.as_deref()), Some("claude"));
+        let coordinator = rig.host.coordinators.get_mut(&rig.space).unwrap();
+        assert!(coordinator.eligible(&rig.meta, &team, true));
+        assert!(!coordinator.by_hand);
+        let result = coordinator
+            .propose(
+                &json!({"name":"worker-1","provider":"codex","brief":"do the work","requestId":"p1"}),
+                &team,
+                &rig.settings,
+            )
+            .unwrap();
+        assert_eq!(result["status"], "pending_review");
+        let tabs = rig.tabs();
+        let new_tab = tabs.iter().find(|(_, title, _)| title.starts_with("coordinator")).unwrap();
+        assert_eq!(new_tab.1, "coordinator");
+        assert!(!new_tab.2, "the coordinator tab is ordinary, not private");
+    }
+
+    #[test]
+    fn a_failed_spawn_leaves_the_model_as_it_was() {
+        let mut rig = rig();
+        let spawn = |_: u32, _: u32, _: &Path, _: &Launch| Err("spawn failed".to_string());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        let before = rig.model();
+        let tabs = rig.tabs();
+        let error = rig.run("r1", "claude", &rig.command.clone(), false, deps);
+        assert_eq!(error.unwrap_err(), "spawn failed");
+        let after = rig.model();
+        assert_eq!(view_bytes(&before), view_bytes(&after));
+        assert_eq!(rig.tabs(), tabs);
+        assert!(rig.host.coordinators.is_empty());
+        assert!(rig.host.coordinator_starts.is_empty());
+        let team = rig.team();
+        assert!(team.mcp, "team.mcp may stay on");
+        assert_eq!(team.coordinator, None, "provider is saved only after a successful start");
+    }
+
+    #[test]
+    fn bind_with_enable_turns_mcp_on_and_answers_agent_spawn() {
+        let mut rig = rig();
+        let model = rig.model();
+        let space = model.spaces().iter().find(|s| s.meta.id == rig.space).unwrap();
+        let tab = &space.tabs[0];
+        let TabKind::Terminal(terminal) = &tab.kind else {
+            panic!("initial tab is a terminal");
+        };
+        let pane = terminal.active_leaf_id;
+        let target = PaneTarget {
+            pty_id: 31,
+            owner: Arc::from("main"),
+            link: AgentLink::new(),
+        };
+        let space_id = rig.space.clone();
+        let meta = &rig.meta;
+        let team_path = rig.team_path.clone();
+        let settings = &rig.settings;
+        let host = &mut rig.host;
+        let text = rig
+            .service
+            .with_session(|session| {
+                adopt(Adopt {
+                    state: session,
+                    space_id: &space_id,
+                    team_path: &team_path,
+                    host,
+                    meta,
+                    pane,
+                    target: &target,
+                    enable: true,
+                    settings,
+                })
+            })
+            .unwrap();
+        let text = text.expect("start text is returned");
+        assert!(text.contains("You coordinate CLI workers"));
+        let team = rig.team();
+        assert!(team.mcp);
+        let coordinator = rig.host.coordinators.get_mut(&rig.space).unwrap();
+        assert!(coordinator.by_hand);
+        assert_eq!(coordinator.tab, tab.id);
+        assert!(coordinator.eligible(&rig.meta, &team, true));
+        let result = coordinator
+            .propose(
+                &json!({"name":"worker-1","provider":"claude","brief":"existing terminal works","requestId":"p1"}),
+                &team,
+                &rig.settings,
+            )
+            .unwrap();
+        assert_eq!(result["status"], "pending_review");
+        assert!(rig.host.coordinators[&rig.space].by_hand);
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let counter = stopped.clone();
+        let stop_pty = move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let space_id = rig.space.clone();
+        let permissions = full();
+        let host = &mut rig.host;
+        let error = rig
+            .service
+            .with_session(|session| {
+                stop(Stops {
+                    state: session,
+                    space_id: &space_id,
+                    host,
+                    tab_id: tab.id,
+                    manage: true,
+                    permissions,
+                    pane_present: &|_, _| true,
+                    stop_pty: &stop_pty,
+                })
+            });
+        assert_eq!(error.unwrap_err(), "stale_context");
+        assert_eq!(stopped.load(Ordering::SeqCst), 0);
+        assert!(rig.host.coordinators[&rig.space].live);
+    }
+
+    #[test]
+    fn stop_refuses_missing_rights_hand_bound_private_and_other_space() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "claude", &rig.command.clone(), false, deps).unwrap();
+        let tab = rig.host.coordinators[&rig.space].tab;
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let present = Arc::new(AtomicBool::new(true));
+        let stop_pty = {
+            let stopped = stopped.clone();
+            let present = present.clone();
+            move |_| {
+                stopped.fetch_add(1, Ordering::SeqCst);
+                present.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+        let pane_present = {
+            let present = present.clone();
+            move |_, _| present.load(Ordering::SeqCst)
+        };
+        let worker = super::super::tests::live(&rig.space);
+        rig.host.live.insert("worker-1".into(), worker);
+        let space_id = rig.space.clone();
+        {
+            let host = &mut rig.host;
+            let error = rig.service.with_session(|session| {
+                stop(Stops {
+                    state: session,
+                    space_id: &space_id,
+                    host,
+                    tab_id: tab,
+                    manage: true,
+                    permissions: Permissions::none(),
+                    pane_present: &pane_present,
+                    stop_pty: &stop_pty,
+                })
+            });
+            assert_eq!(error.unwrap_err(), "permission denied");
+            assert_eq!(stopped.load(Ordering::SeqCst), 0);
+        }
+        let host = &mut rig.host;
+        let permissions = full();
+        rig.service
+            .with_session(|session| {
+                stop(Stops {
+                    state: session,
+                    space_id: &space_id,
+                    host,
+                    tab_id: tab,
+                    manage: true,
+                    permissions,
+                    pane_present: &pane_present,
+                    stop_pty: &stop_pty,
+                })
+            })
+            .unwrap();
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+        assert!(!rig.host.coordinators[&rig.space].live);
+        assert!(rig.host.live.contains_key("worker-1"), "workers keep running");
+
+        // A private tab or a tab of another Space is refused.
+        let mut rig2 = self::rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig2.run("r1", "claude", &rig2.command.clone(), false, deps).unwrap();
+        let tab2 = rig2.host.coordinators[&rig2.space].tab;
+        rig2.service
+            .with_session(|session| {
+                let space = session
+                    .model
+                    .spaces_mut()
+                    .iter_mut()
+                    .find(|s| s.meta.id == rig2.space)
+                    .unwrap();
+                let tab = space.tabs.iter_mut().find(|t| t.id == tab2).unwrap();
+                if let TabKind::Terminal(terminal) = &mut tab.kind {
+                    terminal.private = true;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let space_id = rig2.space.clone();
+        let host = &mut rig2.host;
+        let stop_pty = |_| Ok(());
+        let error = rig2
+            .service
+            .with_session(|session| {
+                stop(Stops {
+                    state: session,
+                    space_id: &space_id,
+                    host,
+                    tab_id: tab2,
+                    manage: true,
+                    permissions: full(),
+                    pane_present: &|_, _| true,
+                    stop_pty: &stop_pty,
+                })
+            });
+        assert_eq!(error.unwrap_err(), "stale_context");
+        assert!(rig2.host.coordinators[&rig2.space].live);
+
+        // A tab that moved to another Space is refused.
+        let mut rig3 = self::rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig3.run("r1", "claude", &rig3.command.clone(), false, deps).unwrap();
+        let other_tab = rig3
+            .service
+            .with_session(|session| {
+                session
+                    .model
+                    .apply(
+                        WorkspaceCommand::CreateSpace {
+                            name: "B".into(),
+                            root: Some(rig3.root.to_string_lossy().into_owned()),
+                            env: WorkspaceEnv::Local,
+                        },
+                        3.0,
+                    )
+                    .unwrap();
+                let space = session.model.spaces().iter().find(|s| s.meta.name == "B").unwrap();
+                Ok(space.tabs[0].id)
+            })
+            .unwrap();
+        rig3.host.coordinators.get_mut(&rig3.space).unwrap().tab = other_tab;
+        let space_id = rig3.space.clone();
+        let host = &mut rig3.host;
+        let stop_pty = |_| Ok(());
+        let error = rig3
+            .service
+            .with_session(|session| {
+                stop(Stops {
+                    state: session,
+                    space_id: &space_id,
+                    host,
+                    tab_id: other_tab,
+                    manage: true,
+                    permissions: full(),
+                    pane_present: &|_, _| true,
+                    stop_pty: &stop_pty,
+                })
+            });
+        assert_eq!(error.unwrap_err(), "stale_context");
+        assert!(rig3.host.coordinators[&rig3.space].live);
+    }
+
+    #[test]
+    fn a_started_coordinator_restarts_after_end_with_next_tab_name() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = || Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "claude", &rig.command.clone(), false, deps()).unwrap();
+        let tab = rig.host.coordinators[&rig.space].tab;
+        let space_id = rig.space.clone();
+        let host = &mut rig.host;
+        let stop_pty = |_| Ok(());
+        rig.service
+            .with_session(|session| {
+                stop(Stops {
+                    state: session,
+                    space_id: &space_id,
+                    host,
+                    tab_id: tab,
+                    manage: true,
+                    permissions: full(),
+                    pane_present: &|_, _| true,
+                    stop_pty: &stop_pty,
+                })
+            })
+            .unwrap();
+        let model = rig.model();
+        let team = rig.team();
+        let ended = state(&StateCtx {
+            coordinator: &rig.host.coordinators[&rig.space],
+            model: &model,
+            meta: &rig.meta,
+            root: rig.root.to_str().unwrap(),
+            settings: &rig.settings,
+            manage: true,
+            permissions: full(),
+            pane_present: &|_, _| false,
+        });
+        assert_eq!(ended["state"], "ended");
+        rig.run("r2", "claude", &rig.command.clone(), false, deps()).unwrap();
+        assert_eq!(spawned.load(Ordering::SeqCst), 2);
+        let tab2 = rig.host.coordinators[&rig.space].tab;
+        assert_ne!(tab, tab2);
+        let title = rig
+            .tabs()
+            .into_iter()
+            .find(|(id, _, _)| *id == tab2)
+            .unwrap()
+            .1;
+        assert_eq!(title, "coordinator-2");
+        let team2 = rig.team();
+        assert_eq!(team2.mcp, team.mcp);
+        assert!(rig.host.coordinators[&rig.space].live);
+    }
+
+    #[test]
+    fn bind_keeps_its_checks_and_only_enables_on_success() {
+        let mut rig = rig();
+        let model = rig.model();
+        let space = model.spaces().iter().find(|s| s.meta.id == rig.space).unwrap();
+        let TabKind::Terminal(terminal) = &space.tabs[0].kind else {
+            panic!("initial tab is a terminal");
+        };
+        let pane = terminal.active_leaf_id;
+        let tab_id = space.tabs[0].id;
+        let target = PaneTarget {
+            pty_id: 31,
+            owner: Arc::from("main"),
+            link: AgentLink::new(),
+        };
+        let adopt_try = |rig: &mut Rig, pane: u32, target: &PaneTarget, enable: bool| {
+            let space_id = rig.space.clone();
+            let meta = &rig.meta;
+            let team_path = rig.team_path.clone();
+            let settings = &rig.settings;
+            let host = &mut rig.host;
+            rig.service.with_session(|state| {
+                adopt(Adopt {
+                    state,
+                    space_id: &space_id,
+                    team_path: &team_path,
+                    host,
+                    meta,
+                    pane,
+                    target,
+                    enable,
+                    settings,
+                })
+            })
+        };
+        assert_eq!(
+            adopt_try(&mut rig, pane, &target, false).unwrap_err(),
+            "MCP disabled"
+        );
+        assert!(rig.team().coordinator.is_none());
+        assert!(!rig.team().mcp);
+        rig.service
+            .with_session(|session| {
+                let space = session
+                    .model
+                    .spaces_mut()
+                    .iter_mut()
+                    .find(|s| s.meta.id == rig.space)
+                    .unwrap();
+                let tab = space.tabs.iter_mut().find(|t| t.id == tab_id).unwrap();
+                if let TabKind::Terminal(terminal) = &mut tab.kind {
+                    terminal.private = true;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            adopt_try(&mut rig, pane, &target, true).unwrap_err(),
+            "ineligible terminal"
+        );
+        assert!(!rig.team().mcp);
+        assert!(rig.host.coordinators.is_empty());
+        rig.service
+            .with_session(|session| {
+                let space = session
+                    .model
+                    .spaces_mut()
+                    .iter_mut()
+                    .find(|s| s.meta.id == rig.space)
+                    .unwrap();
+                let tab = space.tabs.iter_mut().find(|t| t.id == tab_id).unwrap();
+                if let TabKind::Terminal(terminal) = &mut tab.kind {
+                    terminal.private = false;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let wrong_window = PaneTarget {
+            owner: Arc::from("other"),
+            ..target.clone()
+        };
+        assert_eq!(
+            adopt_try(&mut rig, pane, &wrong_window, true).unwrap_err(),
+            "ineligible terminal"
+        );
+        let worker = super::super::tests::live(&rig.space);
+        rig.host.live.insert("w".into(), Live { pty: 31, ..worker });
+        assert_eq!(
+            adopt_try(&mut rig, pane, &target, true).unwrap_err(),
+            "ineligible terminal"
+        );
+    }
+
+    #[test]
+    fn unauthorized_root_refuses_start() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &|_| false,
+        };
+        let before = rig.tabs();
+        assert_eq!(
+            rig.run("r1", "claude", &rig.command.clone(), false, deps).unwrap_err(),
+            "workspace root is no longer authorized"
+        );
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.tabs(), before);
+        assert!(rig.host.coordinators.is_empty());
+    }
+
+    #[test]
+    fn session_seen_feeds_the_coordinator_talk() {
+        let mut c = coordinator("claude", "/root", true, 9);
+        c.provider = None;
+        c.by_hand = true;
+        c.session_seen(7, 9, "claude", "sess-1");
+        assert_eq!(c.provider.as_deref(), Some("claude"));
+        assert_eq!(c.talk.session_for("/root"), Some("sess-1"));
+        c.session_seen(7, 9, "codex", "sess-2");
+        assert_eq!(c.provider.as_deref(), Some("claude"));
+        assert_eq!(c.talk.session_for("/root"), Some("sess-1"));
+    }
+
+    #[test]
+    fn an_ended_coordinator_is_refused_for_commands() {
+        let mut rig = rig();
+        rig.host
+            .coordinators
+            .insert(rig.space.clone(), coordinator("claude", rig.root.to_str().unwrap(), false, 7));
+        let team = Team { mcp: true, ..Default::default() };
+        let ended = &mut rig.host.coordinators.get_mut(&rig.space).unwrap();
+        assert!(!ended.eligible(&rig.meta, &team, true));
+        ended.live = true;
+        ended.talk = continuation::Talk::new(rig.root.to_str().unwrap(), Ended::fake(true));
+        assert!(!ended.eligible(&rig.meta, &team, true));
+        ended.talk = continuation::Talk::new(rig.root.to_str().unwrap(), Ended::fake(false));
+        ended.live = true;
+        assert!(ended.eligible(&rig.meta, &team, true));
+      }
+
+    #[test]
+    fn resume_refuses_lost_or_foreign_sessions() {
+        let root = "/root";
+        let mut talk = continuation::Talk::new(root, Ended::fake(true));
+        talk.seen("sess-1");
+        let mut old = coordinator("claude", root, false, 9);
+        old.talk = talk;
+        let model = Workspace::new();
+        assert_eq!(resume_id(&old, &model, root, "claude"), Some("sess-1"));
+        assert_eq!(resume_id(&old, &model, "/other", "claude"), None, "foreign root");
+        assert_eq!(resume_id(&old, &model, root, "codex"), None, "foreign provider");
+        old.talk.seen("sess-2");
+        assert_eq!(resume_id(&old, &model, root, "claude"), None, "lost session");
+
+        let mut rig = rig();
+        let mut lost = coordinator("claude", rig.root.to_str().unwrap(), false, 9);
+        lost.talk = continuation::Talk::new(rig.root.to_str().unwrap(), Ended::fake(true));
+        lost.talk.seen("s1");
+        lost.talk.seen("s2");
+        rig.host.coordinators.insert(rig.space.clone(), lost);
+        let settings = Settings::default();
+        assert_eq!(settings.agent_launch("claude", "local").map(|a| a.command), Some("claude".into()));
+        rig.settings = settings;
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| false,
+            authorized: &all_authorized,
+        };
+        let error = rig.run("resume", "claude", "claude", true, deps);
+        assert_eq!(error.unwrap_err(), "stale_context");
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn list_reports_can_start_last_provider_and_coordinator_state_and_child() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "claude", &rig.command.clone(), false, deps).unwrap();
+        let team = rig.team();
+        let model = rig.model();
+        let present = |_, _| true;
+        let extra = list_extra(&ListCtx {
+            host: &rig.host,
+            space_id: &rig.space,
+            team: &team,
+            settings: &rig.settings,
+            model: &model,
+            meta: &rig.meta,
+            root: rig.root.to_str().unwrap(),
+            manage: true,
+            permissions: full(),
+            pane_present: &present,
+        });
+        assert_eq!(extra["canStart"], true);
+        assert_eq!(extra["lastProvider"], "claude");
+        let state = &extra["coordinatorState"];
+        assert_eq!(state["state"], "running");
+        assert_eq!(state["name"], "coordinator");
+        assert_eq!(state["provider"], "claude");
+        assert_eq!(state["byHand"], false);
+        assert_eq!(state["canStop"], true);
+        assert_eq!(state["canResume"], false);
+        assert!(state["startedAt"].as_u64().is_some());
+        assert!(state.get("paste").is_none());
+        let readonly = list_extra(&ListCtx {
+            host: &rig.host,
+            space_id: &rig.space,
+            team: &team,
+            settings: &rig.settings,
+            model: &model,
+            meta: &rig.meta,
+            root: rig.root.to_str().unwrap(),
+            manage: false,
+            permissions: Permissions::none(),
+            pane_present: &present,
+        });
+        assert_eq!(readonly["canStart"], false);
+        assert_eq!(readonly["coordinatorState"]["canStop"], false);
+
+        let coordinator_pty = rig.host.coordinators[&rig.space].pty;
+        let mut worker = super::super::tests::live(&rig.space);
+        worker.coordinator = Some(coordinator_pty);
+        rig.host.live.insert("child".into(), worker);
+        let scope = SpaceScope::new("boot", &rig.space, "sess").unwrap();
+        let view = HostView {
+            scope: &scope,
+            enabled: true,
+            activation_epoch: rig.epoch,
+            permissions: full(),
+            now_ms: 1_000,
+        };
+        assert_eq!(rig.host.snapshot(&view)["runs"][0]["child"], true);
+        rig.host.coordinators.get_mut(&rig.space).unwrap().live = false;
+        assert_eq!(
+            rig.host
+                .coordinators
+                .get(&rig.space)
+                .map(|c| c.live),
+            Some(false)
+        );
+        assert_eq!(rig.host.snapshot(&view)["runs"][0]["child"], false);
+    }
+}

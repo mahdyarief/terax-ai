@@ -7,8 +7,9 @@ const MAX_ROLES: usize = 16;
 const MAX_SKILLS: usize = 32;
 const MAX_MODELS: usize = 16;
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
+pub(super) const MAX_PROMPT_BYTES: usize = 16 * 1024;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
+const MAX_COORDINATOR_INSTRUCTIONS_BYTES: usize = 8192;
 
 /// Worker role configuration scoped to one Space. Pure data, no I/O.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -23,6 +24,20 @@ pub struct Team {
     /// Models a proposal or reservation may name. Empty means any.
     #[serde(default)]
     pub models: Vec<AllowedModel>,
+    /// Last used coordinator agent and its editable start text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator: Option<CoordinatorSettings>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CoordinatorSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -95,6 +110,29 @@ impl Team {
             }
             if !valid_model(&entry.model) {
                 return Err("invalid_model".into());
+            }
+        }
+        if let Some(coordinator) = &self.coordinator {
+            if let Some(provider) = &coordinator.provider {
+                if !valid_agent_id(provider) {
+                    return Err("invalid_provider".into());
+                }
+            }
+            if let Some(model) = &coordinator.model {
+                if !valid_model(model) {
+                    return Err("invalid_model".into());
+                }
+            }
+            if let (Some(provider), Some(model)) = (&coordinator.provider, &coordinator.model) {
+                self.check_model(provider, Some(model))?;
+            }
+            if let Some(instructions) = &coordinator.instructions {
+                if instructions.len() > MAX_COORDINATOR_INSTRUCTIONS_BYTES {
+                    return Err("text_too_large".into());
+                }
+                if has_bad_control(instructions) {
+                    return Err("invalid_text".into());
+                }
             }
         }
         valid_text(&self.instructions)?;
@@ -310,6 +348,7 @@ mod tests {
             }],
             mcp: true,
             models: vec![],
+            coordinator: None,
         }
     }
 

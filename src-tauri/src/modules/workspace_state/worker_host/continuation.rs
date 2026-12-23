@@ -50,6 +50,14 @@ impl Talk {
     fn proven(&self) -> Option<&str> {
         self.id.as_deref().filter(|_| !self.lost)
     }
+    /// The session of this conversation, only from the same root and never
+    /// after it was lost or replaced.
+    pub(super) fn session_for(&self, root: &str) -> Option<&str> {
+        (self.root == root).then(|| self.proven()).flatten()
+    }
+    pub(super) fn has_session(&self) -> bool {
+        self.proven().is_some()
+    }
 }
 
 /// What a follow-up needs from a worker, also after its process has exited.
@@ -243,6 +251,9 @@ impl Workers {
         let own = |r: &&mut Live| r.pty == pty && r.pane == pane && r.provider == agent;
         if let Some(run) = self.live.values_mut().find(own) {
             run.talk.seen(id);
+        }
+        for coordinator in self.coordinators.values_mut() {
+            coordinator.session_seen(pane, pty, agent, id);
         }
     }
 }
