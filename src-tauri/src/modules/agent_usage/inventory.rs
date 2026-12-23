@@ -29,7 +29,7 @@ pub(super) fn clients(refresh: bool) -> Vec<Value> {
     static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
     let slot = CACHE.get_or_init(|| Mutex::new(None));
     let home = home_dir();
-    let dirs = trusted_paths(std::env::var_os("PATH"), current_dir().as_deref(), home.as_deref());
+    let dirs = trusted_paths(std::env::var_os("PATH"), home.as_deref());
     cached_refresh(slot, refresh, Instant::now(), || {
         detect(&dirs, home.as_deref(), refresh)
     })
@@ -101,10 +101,6 @@ fn detect(dirs: &[PathBuf], home: Option<&Path>, probe_auth: bool) -> Vec<Value>
         .collect()
 }
 
-fn current_dir() -> Option<PathBuf> {
-    std::env::current_dir().ok()
-}
-
 fn home_dir() -> Option<PathBuf> {
     for key in ["HOME", "USERPROFILE"] {
         if let Some(value) = std::env::var_os(key) {
@@ -114,10 +110,6 @@ fn home_dir() -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Known system bin locations and canonical per-user install bin locations.
@@ -196,12 +188,12 @@ fn is_world_writable(path: &Path) -> bool {
     }
 }
 
-/// Absolute PATH entry only when it resolves to an approved bin directory,
-/// outside the current directory tree and not world-writable.
-fn trusted_paths(env_path: Option<OsString>, cwd: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+/// Absolute PATH entry only when it resolves to an approved bin directory and
+/// is not world-writable. The working directory plays no part: a folder
+/// qualifies only by equalling one of the fixed approved bin locations.
+fn trusted_paths(env_path: Option<OsString>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let approved = approved_bin_dirs(home);
-    let cwd = cwd.map(canonical);
     let mut push = |candidate: PathBuf| {
         if !candidate.is_absolute() {
             return;
@@ -211,11 +203,6 @@ fn trusted_paths(env_path: Option<OsString>, cwd: Option<&Path>, home: Option<&P
         };
         if !approved.iter().any(|dir| dir == &resolved) || is_world_writable(&resolved) {
             return;
-        }
-        if let Some(cwd) = cwd.as_deref() {
-            if resolved.starts_with(cwd) {
-                return;
-            }
         }
         if !dirs.contains(&resolved) {
             dirs.push(resolved);
@@ -513,6 +500,10 @@ mod tests {
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
+    fn canonical(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -533,27 +524,67 @@ mod tests {
         }
     }
 
+    struct RestoreCwd(PathBuf);
+
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    fn enter_cwd(path: &Path) -> RestoreCwd {
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(path).unwrap();
+        RestoreCwd(previous)
+    }
+
     #[test]
-    fn trusted_paths_drop_relative_cwd_and_project_local_tools() {
-        let dir = temp_dir("paths");
-        let cwd = dir.join("project");
+    fn home_local_bin_found_from_home_and_parent_working_directory() {
+        let dir = temp_dir("cwd-home");
         let home = dir.join("home");
-        fs::create_dir_all(cwd.join("node_modules").join(".bin")).unwrap();
-        fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+        let bin = home.join(".local").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("claude");
+        write_script(&tool, "echo 2.1.3");
+        let env = std::env::join_paths([bin.clone()]).unwrap();
+
+        for cwd in [home.clone(), dir.clone()] {
+            let _restore = enter_cwd(&cwd);
+            let dirs = trusted_paths(Some(env.clone()), Some(&home));
+            assert!(dirs.contains(&canonical(&bin)));
+            let found = find_tool("claude", &dirs, Some(&home)).expect("found in approved bin");
+            assert_eq!(found, canonical(&tool));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn planted_program_in_project_folder_named_in_path_is_refused() {
+        let dir = temp_dir("project-path");
+        let home = dir.join("home");
+        let project = dir.join("project");
+        let planted = project.join("bin");
+        let local_bin = home.join(".local").join("bin");
+        fs::create_dir_all(&planted).unwrap();
+        fs::create_dir_all(project.join("node_modules").join(".bin")).unwrap();
+        fs::create_dir_all(&local_bin).unwrap();
+        write_script(&planted.join("claude"), "echo 1.0.0");
         let env = std::env::join_paths([
             PathBuf::from("relative/bin"),
             PathBuf::from("."),
-            cwd.clone(),
-            cwd.join("node_modules").join(".bin"),
-            home.join(".local").join("bin"),
+            project.clone(),
+            project.join("node_modules").join(".bin"),
+            planted.clone(),
+            local_bin.clone(),
         ])
         .unwrap();
 
-        let dirs = trusted_paths(Some(env), Some(&cwd), Some(&home));
-        let canonical_cwd = canonical(&cwd);
+        let dirs = trusted_paths(Some(env), Some(&home));
+        let canonical_project = canonical(&project);
         assert!(!dirs.iter().any(|d| !d.is_absolute()));
-        assert!(!dirs.iter().any(|d| d.starts_with(&canonical_cwd)));
-        assert!(dirs.contains(&canonical(&home.join(".local").join("bin"))));
+        assert!(!dirs.iter().any(|d| d.starts_with(&canonical_project)));
+        assert!(dirs.contains(&canonical(&local_bin)));
+        assert!(find_tool("claude", &[canonical(&planted)], Some(&home)).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -646,7 +677,7 @@ mod tests {
         let tool = bin.join("claude");
         write_script(&tool, "echo 1.0.0");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o777)).unwrap();
-        let dirs = trusted_paths(None, None, Some(&home));
+        let dirs = trusted_paths(None, Some(&home));
         assert!(!dirs.contains(&canonical(&bin)));
         assert!(find_tool("claude", &[canonical(&bin)], Some(&home)).is_none());
         let _ = fs::remove_dir_all(&dir);

@@ -110,8 +110,8 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
   expect(view.getByText(/42\.5% used/)).toBeTruthy();
   expect(view.getByText(/57\.5% remaining/)).toBeTruthy();
   expect(view.getByText("7d window")).toBeTruthy();
-  expect(view.getAllByText("Auth: unknown")).toHaveLength(2);
-  expect(view.getByText("Version unavailable")).toBeTruthy();
+  expect(view.getAllByText("Auth: unknown")).toHaveLength(1);
+  expect(view.queryByText("Version unavailable")).toBeNull();
   expect(view.getByText("Not installed")).toBeTruthy();
   expect(view.getByText("Partial data")).toBeTruthy();
   expect(view.getByText(/not for this workspace/i)).toBeTruthy();
@@ -125,6 +125,98 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
   );
   fireEvent.click(view.getByRole("button", { name: "Close usage panel" }));
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("explains why no quota is shown per provider and collection state", async () => {
+  const clients = [
+    {
+      provider: "claude",
+      installed: true,
+      version: "2.1.0",
+      auth: "Authenticated",
+      quotas: [],
+    },
+    {
+      provider: "codex",
+      installed: true,
+      version: "0.5.0",
+      auth: "Authenticated",
+      quotas: [],
+    },
+  ];
+  const off = setup(snapshot({ enabled: false, clients }));
+  expect(
+    await off.view.findByText(
+      "Claude Code does not record its quota, so Terax cannot show it.",
+    ),
+  ).toBeTruthy();
+  expect(
+    off.view.getByText("Turn on collection to see the Codex quota."),
+  ).toBeTruthy();
+  expect(off.view.queryByText("Quota unavailable")).toBeNull();
+  cleanup();
+
+  const on = setup(snapshot({ enabled: true, clients }));
+  expect(
+    await on.view.findByText(
+      "Claude Code does not record its quota, so Terax cannot show it.",
+    ),
+  ).toBeTruthy();
+  expect(
+    on.view.getByText(
+      "No quota seen yet. It appears after the next Codex reply.",
+    ),
+  ).toBeTruthy();
+});
+
+it("shows only Not installed for a missing program", async () => {
+  const { view } = setup(
+    snapshot({
+      enabled: true,
+      clients: [
+        {
+          provider: "claude",
+          installed: false,
+          version: null,
+          auth: "Unknown",
+          quotas: [],
+        },
+      ],
+    }),
+  );
+  expect(await view.findByText("Not installed")).toBeTruthy();
+  expect(view.getByText("claude")).toBeTruthy();
+  expect(view.queryByText("Version unavailable")).toBeNull();
+  expect(view.queryByText("Auth: unknown")).toBeNull();
+  expect(
+    view.queryByText(
+      "Claude Code does not record its quota, so Terax cannot show it.",
+    ),
+  ).toBeNull();
+});
+
+it("keeps client name, version and login state on one line", async () => {
+  const { view } = setup(
+    snapshot({
+      clients: [
+        {
+          provider: "claude",
+          installed: true,
+          version: "2.1.0",
+          auth: "Authenticated",
+          quotas: [],
+        },
+      ],
+    }),
+  );
+  const name = await view.findByText("claude");
+  const line = name.parentElement as HTMLElement;
+  expect(line.className).toContain("whitespace-nowrap");
+  expect(line.className).not.toContain("flex-wrap");
+  expect(line.contains(view.getByText("2.1.0"))).toBe(true);
+  expect(line.contains(view.getByText("Auth: Authenticated"))).toBe(true);
+  expect(line.textContent).not.toContain("Installed");
+  expect(line.textContent).not.toContain("Not installed");
 });
 
 it("filters rows by provider, model, session, worker and local date range", async () => {

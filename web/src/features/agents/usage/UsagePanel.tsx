@@ -97,6 +97,17 @@ function authLabel(auth: string) {
   return !value || /unknown/i.test(value) ? "Auth: unknown" : `Auth: ${value}`;
 }
 
+function quotaNotice(provider: string, collectionEnabled: boolean) {
+  const name = provider.trim().toLowerCase();
+  if (name === "claude")
+    return "Claude Code does not record its quota, so Terax cannot show it.";
+  if (name === "codex")
+    return collectionEnabled
+      ? "No quota seen yet. It appears after the next Codex reply."
+      : "Turn on collection to see the Codex quota.";
+  return "Quota unavailable";
+}
+
 function isDenied(error: unknown) {
   const code =
     error &&
@@ -523,15 +534,21 @@ export default function UsagePanel(props: UsagePanelProps) {
                 <For each={snap.clients}>
                   {(client) => (
                     <div class="flex flex-col gap-2 border border-koma-border p-2">
-                      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <div class="flex min-w-0 items-center gap-x-2 whitespace-nowrap">
                         <strong class="min-w-0 flex-1 truncate">
                           {client.provider}
                         </strong>
-                        <span>
-                          {client.installed ? "Installed" : "Not installed"}
-                        </span>
-                        <span>{client.version ?? "Version unavailable"}</span>
-                        <span>{authLabel(client.auth)}</span>
+                        <Show
+                          when={client.installed}
+                          fallback={<span class="shrink-0">Not installed</span>}
+                        >
+                          <span class="min-w-0 truncate">
+                            {client.version ?? "Version unavailable"}
+                          </span>
+                          <span class="min-w-0 truncate">
+                            {authLabel(client.auth)}
+                          </span>
+                        </Show>
                       </div>
                       <For each={client.quotas}>
                         {(quota) => {
@@ -576,7 +593,9 @@ export default function UsagePanel(props: UsagePanelProps) {
                       <Show
                         when={client.quotas.length === 0 && client.installed}
                       >
-                        <span class="text-koma-dim">Quota unavailable</span>
+                        <span class="text-koma-dim">
+                          {quotaNotice(client.provider, snap.enabled)}
+                        </span>
                       </Show>
                     </div>
                   )}
