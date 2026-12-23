@@ -7,7 +7,7 @@ function Skeleton(props: JSX.IntrinsicElements["div"]) {
   return (
     <div
       data-slot="skeleton"
-      class={cn("animate-pulse rounded-2xl bg-muted", props.class)}
+      class={cn("animate-pulse rounded-md bg-muted", props.class)}
       {...rest}
     />
   );

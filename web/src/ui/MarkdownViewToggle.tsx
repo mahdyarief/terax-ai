@@ -27,7 +27,7 @@ export function MarkdownViewToggle(props: {
             aria-pressed={props.mode === value ? "true" : "false"}
             title={disabled() ? props.renderedHint : undefined}
             class={[
-              "rounded px-2 py-0.5 transition-colors",
+              "rounded-md px-2 py-0.5 transition-colors",
               props.mode === value
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:text-foreground",

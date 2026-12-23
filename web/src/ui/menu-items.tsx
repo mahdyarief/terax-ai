@@ -31,7 +31,7 @@ type MenuItemProps = {
 };
 
 const itemStyle =
-  "group/menu-item relative flex w-full cursor-default items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-sm font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-9.5 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive";
+  "group/menu-item relative flex w-full cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs pointer-coarse:py-2.5 font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-9.5 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 data-[variant=destructive]:*:[svg]:text-destructive";
 
 /** Menus opened from the status bar: rows, labels and icons the size of its
  * own text, in a list that scrolls. Goes on the menu and on each submenu. */
@@ -93,7 +93,7 @@ export function MenuLabel(props: {
       data-slot="menu-label"
       data-inset={props.inset ? "" : undefined}
       class={cn(
-        "px-3 py-2.5 text-xs text-muted-foreground data-inset:pl-9.5",
+        "px-2.5 py-1.5 text-xs text-muted-foreground data-inset:pl-9.5",
         props.class,
       )}
     >

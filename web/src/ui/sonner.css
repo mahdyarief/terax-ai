@@ -172,7 +172,7 @@
   color: var(--normal-bg);
   background: var(--normal-text);
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   outline: none;
   font-size: 12px;
   font-weight: 500;
