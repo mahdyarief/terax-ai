@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import type { WorkspaceEnv } from "@/core/bindings";
 import type { GitDiffContentResult } from "@/core/commands";
+import { invoke } from "@tauri-apps/api/core";
 
 /**
  * Scoped remote commands are plain string names on the POST /api/app/invoke
@@ -67,3 +68,13 @@ export const fsListDirsScoped = (spaceId: string, path?: string) =>
 
 /** Gives this page's spaces back to main; a count means that many tabs must stay. */
 export const leavePage = () => invoke<number>("workspace_leave_page");
+
+export type PathOpenAnswer = { open: boolean; anotherSpace: boolean };
+
+/** Whether the host has an editor or markdown tab for `path` in `env`. Only
+ *  booleans come back: no titles, paths or Space names. */
+export const workspacePathOpen = (env: WorkspaceEnv | null, path: string) =>
+  invoke<PathOpenAnswer>("workspace_path_open", {
+    env: env ?? { kind: "local" },
+    path,
+  });

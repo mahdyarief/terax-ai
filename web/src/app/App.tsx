@@ -2,6 +2,8 @@ import { listShells, remoteShellLoader } from "@/features/terminal/lib/shells";
 import { CloseDialog, Prompt } from "@/app/CloseDialog";
 import type { ClosePlan } from "@/core/commands";
 import { reportError } from "@/app/close";
+import { workspacePathOpen } from "@/web/remoteApi";
+import { toast } from "@/ui/toast";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
   AfterFirstShow,
@@ -1337,12 +1339,13 @@ export function App(props: {
   }
   async function canReplace(path: string, env: WorkspaceEnv | null) {
     if (remote) {
-      const affected = (space()?.tabs ?? []).filter(
-        (tab) =>
-          (tab.kind === "editor" || tab.kind === "markdown") &&
-          (tab.path === path || tab.path.startsWith(`${path}/`)),
-      );
-      return affected.length === 0;
+      try {
+        const answer = await workspacePathOpen(env, path);
+        if (answer.anotherSpace) toast.warning("open in another Space");
+        return !answer.open;
+      } catch {
+        return false;
+      }
     }
     const plans = await Promise.all(
       [false, true].map((dirty) =>

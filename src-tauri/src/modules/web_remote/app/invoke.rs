@@ -574,8 +574,10 @@ fn handle_device_management(
             .and_then(|rows| serde_json::to_value(rows).map_err(|error| error.to_string())),
         "remote_device_update" => {
             #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
             struct UpdateArgs {
                 id: String,
+                expected_epoch: u64,
                 grant: Grant,
             }
             let Ok(args) = serde_json::from_value::<UpdateArgs>(args.clone()) else {
@@ -585,6 +587,7 @@ fn handle_device_management(
                 &caller.id,
                 caller.grant_epoch,
                 &args.id,
+                args.expected_epoch,
                 args.grant,
             ) {
                 Ok(true) => {
@@ -1901,7 +1904,7 @@ mod tests {
             ("remote_devices_inventory", serde_json::json!({})),
             (
                 "remote_device_update",
-                serde_json::json!({"id": target.id, "grant": {"input": true, "tabs": true, "app": true}}),
+                serde_json::json!({"id": target.id, "expectedEpoch": 1, "grant": {"input": true, "tabs": true, "app": true}}),
             ),
             ("remote_device_revoke", serde_json::json!({"id": target.id})),
             (
@@ -1944,7 +1947,7 @@ mod tests {
         for (cmd, args) in [
             (
                 "remote_device_update",
-                serde_json::json!({"id": caller.id, "grant": {"input": false, "tabs": false, "app": false}}),
+                serde_json::json!({"id": caller.id, "expectedEpoch": 1, "grant": {"input": false, "tabs": false, "app": false}}),
             ),
             ("remote_device_revoke", serde_json::json!({"id": caller.id})),
             (
@@ -1968,7 +1971,7 @@ mod tests {
             &doc,
             &session,
             "remote_device_update",
-            serde_json::json!({"id": other.id, "grant": {"input": true, "tabs": false, "app": false}}),
+            serde_json::json!({"id": other.id, "expectedEpoch": 1, "grant": {"input": true, "tabs": false, "app": false}}),
         )
         .await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
@@ -1978,7 +1981,7 @@ mod tests {
             &doc,
             &session,
             "remote_device_update",
-            serde_json::json!({"id": other.id, "grant": {"input": true, "tabs": true, "app": true}}),
+            serde_json::json!({"id": other.id, "expectedEpoch": 2, "grant": {"input": true, "tabs": true, "app": true}}),
         )
         .await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
@@ -2076,7 +2079,7 @@ mod tests {
             &doc,
             &session,
             "remote_device_update",
-            serde_json::json!({"id": target.id, "grant": {"input": true, "tabs": true, "app": true}}),
+            serde_json::json!({"id": target.id, "expectedEpoch": target_epoch, "grant": {"input": true, "tabs": true, "app": true}}),
         )
         .await;
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));

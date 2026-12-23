@@ -85,7 +85,68 @@ pub(crate) struct RemotePaneOutcome {
     pub leaf: Option<u32>,
 }
 
+/// What the host tells a browser about a Replace target: whether the path is
+/// open as an editor or markdown tab, and whether any such tab is in a Space
+/// the device is not granted. Only these booleans leave the host; no titles,
+/// paths or Space names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PathOpenAnswer {
+    pub open: bool,
+    pub another_space: bool,
+}
+
+/// Answers whether `path` is open for `env`, reusing the desktop's close plan
+/// query. A tab in a Space outside `granted` is reported only as another Space.
+pub(crate) fn path_open_answer(
+    model: &terax_state::workspace::Workspace,
+    granted: &BTreeSet<String>,
+    env: &WorkspaceEnv,
+    path: &str,
+) -> Result<PathOpenAnswer, AccessError> {
+    let policy = ClosePolicy {
+        confirm_running_terminal: false,
+    };
+    let mut answer = PathOpenAnswer {
+        open: false,
+        another_space: false,
+    };
+    for dirty in [false, true] {
+        let plan = model
+            .close_plan(
+                CloseTarget::DeletedPaths {
+                    env: env.clone(),
+                    paths: vec![path.to_string()],
+                    dirty,
+                },
+                policy,
+                |_| false,
+            )
+            .map_err(|error| match error {
+                WorkspaceError::InvalidValue => AccessError::invalid_request("invalid path"),
+                other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
+            })?;
+        for space_id in &plan.affected_space_ids {
+            answer.open = true;
+            if !granted.contains(space_id) {
+                answer.another_space = true;
+            }
+        }
+    }
+    Ok(answer)
+}
+
 impl WorkspaceService {
+    pub(crate) fn remote_path_open(
+        &self,
+        scope: &AccessScope,
+        env: &WorkspaceEnv,
+        path: &str,
+    ) -> Result<PathOpenAnswer, AccessError> {
+        self.with_session_access(|session| {
+            path_open_answer(&session.model, &scope.space_ids, env, path)
+        })
+    }
+
     pub(crate) fn remote_rename_space(
         &self,
         app: &AppHandle,
@@ -901,6 +962,170 @@ mod tests {
             stamp: terax_state::workspace::Stamp::new(terax_state::workspace::BootId("test-boot".into())),
             pty_base: None,
         }
+    }
+
+    #[test]
+    fn path_open_answer_uses_close_plan_and_hides_other_spaces() {
+        use terax_state::workspace::{OpenTab, WorkspaceCommand};
+        let temp = tempfile::tempdir().unwrap();
+        let mut sess = session(temp.path().join("ws.json"));
+        let a = sess.model.spaces()[0].meta.id.clone();
+        sess.model
+            .apply(
+                WorkspaceCommand::OpenTab {
+                    space_id: a.clone(),
+                    tab: OpenTab::Editor {
+                        path: "/a".into(),
+                        pin: true,
+                    },
+                    activate: true,
+                },
+                1.0,
+            )
+            .unwrap();
+        sess.model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Other".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                2.0,
+            )
+            .unwrap();
+        let b = sess.model.spaces()[1].meta.id.clone();
+        sess.model
+            .apply(
+                WorkspaceCommand::OpenTab {
+                    space_id: b.clone(),
+                    tab: OpenTab::Markdown {
+                        path: "/work/notes.md".into(),
+                    },
+                    activate: false,
+                },
+                3.0,
+            )
+            .unwrap();
+        sess.model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Dirty".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                4.0,
+            )
+            .unwrap();
+        let c = sess.model.spaces()[2].meta.id.clone();
+        sess.model
+            .apply(
+                WorkspaceCommand::OpenTab {
+                    space_id: c.clone(),
+                    tab: OpenTab::Editor {
+                        path: "/dirty.ts".into(),
+                        pin: true,
+                    },
+                    activate: false,
+                },
+                5.0,
+            )
+            .unwrap();
+        let dirty_tab = sess.model.spaces()[2]
+            .tabs
+            .iter()
+            .find(|tab| matches!(tab.kind, terax_state::workspace::TabKind::Editor { .. }))
+            .unwrap()
+            .id;
+        sess.model
+            .apply(
+                WorkspaceCommand::SetEditorDirty {
+                    tab_id: dirty_tab,
+                    dirty: true,
+                },
+                6.0,
+            )
+            .unwrap();
+        sess.model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Remote".into(),
+                    root: None,
+                    env: WorkspaceEnv::Ssh {
+                        host: terax_state::workspace::SshHost::try_from("box".to_string()).unwrap(),
+                    },
+                },
+                7.0,
+            )
+            .unwrap();
+        let d = sess.model.spaces()[3].meta.id.clone();
+        sess.model
+            .apply(
+                WorkspaceCommand::OpenTab {
+                    space_id: d.clone(),
+                    tab: OpenTab::Editor {
+                        path: "/remote.ts".into(),
+                        pin: true,
+                    },
+                    activate: false,
+                },
+                8.0,
+            )
+            .unwrap();
+
+        let granted: BTreeSet<String> = [a.clone(), b.clone()].into_iter().collect();
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &WorkspaceEnv::Local, "/a").unwrap(),
+            PathOpenAnswer { open: true, another_space: false }
+        );
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &WorkspaceEnv::Local, "/work").unwrap(),
+            PathOpenAnswer { open: true, another_space: false }
+        );
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &WorkspaceEnv::Local, "/dirty.ts").unwrap(),
+            PathOpenAnswer { open: true, another_space: true }
+        );
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &WorkspaceEnv::Local, "/remote.ts").unwrap(),
+            PathOpenAnswer { open: false, another_space: false }
+        );
+        let ssh_env = WorkspaceEnv::Ssh {
+            host: terax_state::workspace::SshHost::try_from("box".to_string()).unwrap(),
+        };
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &ssh_env, "/a").unwrap(),
+            PathOpenAnswer { open: false, another_space: false }
+        );
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &ssh_env, "/remote.ts").unwrap(),
+            PathOpenAnswer { open: true, another_space: true }
+        );
+        let ssh_granted: BTreeSet<String> = [d.clone()].into_iter().collect();
+        assert_eq!(
+            path_open_answer(&sess.model, &ssh_granted, &ssh_env, "/remote.ts").unwrap(),
+            PathOpenAnswer { open: true, another_space: false }
+        );
+        assert_eq!(
+            path_open_answer(&sess.model, &granted, &WorkspaceEnv::Local, "").unwrap_err().code,
+            "invalid_request"
+        );
+
+        let unbooted = WorkspaceService::default();
+        let scope = AccessScope {
+            device_id: "d1".into(),
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: 0,
+            space_ids: granted,
+        };
+        assert_eq!(
+            unbooted
+                .remote_path_open(&scope, &WorkspaceEnv::Local, "/a")
+                .unwrap_err()
+                .code,
+            "workspace_unavailable"
+        );
     }
 
     #[test]

@@ -433,6 +433,7 @@ pub const SCOPED_COMMANDS: &[&str] = &[
     "mcp_config_save",
     "workspace_set_space_view",
     "workspace_leave_page",
+    "workspace_path_open",
     "explorer_open",
     "explorer_set_expanded",
     "explorer_refresh",

@@ -154,6 +154,7 @@ describe("RemoteSection in a browser", () => {
     await vi.waitFor(() =>
       expect(harness.invoke).toHaveBeenCalledWith("remote_device_update", {
         id: "def456",
+        expectedEpoch: 4,
         grant: { input: true, tabs: true, app: true },
       }),
     );

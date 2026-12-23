@@ -97,6 +97,7 @@ describe("RemoteAccessPill", () => {
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("remote_device_update", {
         id: "dev-1",
+        expectedEpoch: 4,
         grant: { input: true, tabs: true, app: true },
       }),
     );
@@ -120,6 +121,7 @@ describe("RemoteAccessPill", () => {
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("remote_device_update", {
         id: "dev-1",
+        expectedEpoch: 4,
         grant: { input: true, tabs: true, app: true },
       }),
     );
@@ -138,9 +140,43 @@ describe("RemoteAccessPill", () => {
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("remote_device_update", {
         id: "dev-1",
+        expectedEpoch: 4,
         grant: { input: false, tabs: true, app: false },
       }),
     );
+  });
+
+  it("a stale rights switch reloads the list and does not resend", async () => {
+    tauriInvoke.mockResolvedValueOnce([device()]);
+    const { bridge, invoke } = makeBridge();
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
+    fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    const appGrant = await view.findByRole("checkbox", { name: "Phone app" });
+    invoke.mockRejectedValueOnce(new Error("stale_epoch"));
+    tauriInvoke.mockResolvedValueOnce([device({ grantEpoch: 5 })]);
+    fireEvent.change(appGrant, { target: { checked: true } });
+    await vi.waitFor(() => expect(tauriInvoke).toHaveBeenCalledTimes(2));
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "remote_device_update"),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "remote_device_update")[0],
+    ).toEqual([
+      "remote_device_update",
+      {
+        id: "dev-1",
+        expectedEpoch: 4,
+        grant: { input: true, tabs: true, app: true },
+      },
+    ]);
+    expect(tauriInvoke).toHaveBeenNthCalledWith(1, "remote_devices_inventory");
+    expect(tauriInvoke).toHaveBeenNthCalledWith(2, "remote_devices_inventory");
+    expect(await view.findByText("Device changed, try again")).toBeTruthy();
+    expect(
+      (view.getByRole("checkbox", { name: "Phone app" }) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
   });
 
   it("grants one orchestration action only on an assigned Space with the current epoch", async () => {

@@ -501,14 +501,16 @@ impl DeviceStore {
         Ok(entries)
     }
 
-    /// Browser grant change. The caller and the target's ceiling are checked
-    /// under the same lock as the write. Automatic full-access orchestration
-    /// above the ceiling is stored as an explicit capped choice instead.
+    /// Browser grant change. The caller, the target's expected epoch and the
+    /// ceiling are checked under the same lock as the write, before the same
+    /// grant shortcut. Automatic full-access orchestration above the ceiling
+    /// is stored as an explicit capped choice instead.
     pub fn browser_update_checked(
         &self,
         caller_id: &str,
         caller_epoch: u64,
         target_id: &str,
+        expected_epoch: u64,
         grant: Grant,
     ) -> Result<bool, String> {
         let mut devices = self
@@ -521,6 +523,12 @@ impl DeviceStore {
         let Some(index) = devices.iter().position(|device| device.id == target_id) else {
             return Ok(false);
         };
+        if devices[index].grant_epoch != expected_epoch {
+            return Err(format!(
+                "stale_epoch: expected epoch {expected_epoch}, device is at epoch {}",
+                devices[index].grant_epoch
+            ));
+        }
         if devices[index].grant == grant {
             return Ok(true);
         }
@@ -2155,6 +2163,7 @@ mod owner_tests {
                 &caller_id,
                 caller_epoch,
                 &target_id,
+                target_epoch,
                 Grant { input: false, tabs: true, app: true },
             )
             .unwrap());
@@ -2777,7 +2786,7 @@ mod owner_tests {
         ] {
             let (weak, weak_epoch) = device_with_spaces(&store, "weak", grant, &["s1"]);
             assert!(store
-                .browser_update_checked(&weak, weak_epoch, &target_id, Grant::ALL)
+                .browser_update_checked(&weak, weak_epoch, &target_id, target_epoch, Grant::ALL)
                 .is_err());
             assert!(store
                 .browser_revoke_checked(&weak, weak_epoch, &target_id)
@@ -2804,7 +2813,7 @@ mod owner_tests {
             assert!(store.browser_inventory(&weak, weak_epoch).is_err());
         }
         assert!(store
-            .browser_update_checked(&caller_id, caller_epoch, &caller_id, Grant::default())
+            .browser_update_checked(&caller_id, caller_epoch, &caller_id, caller_epoch, Grant::default())
             .is_err());
         assert!(store
             .browser_revoke_checked(&caller_id, caller_epoch, &caller_id)
@@ -2829,7 +2838,7 @@ mod owner_tests {
             )
             .is_err());
         assert!(store
-            .browser_update_checked(&caller_id, caller_epoch + 1, &target_id, Grant::ALL)
+            .browser_update_checked(&caller_id, caller_epoch + 1, &target_id, target_epoch, Grant::ALL)
             .is_err());
     }
 
@@ -2845,6 +2854,7 @@ mod owner_tests {
                 &caller_id,
                 caller_epoch,
                 &target_id,
+                target_epoch,
                 Grant { input: true, tabs: false, app: false },
             )
             .unwrap());
@@ -2856,13 +2866,61 @@ mod owner_tests {
         assert!(lowered_epoch > target_epoch);
 
         assert!(store
-            .browser_update_checked(&caller_id, caller_epoch, &target_id, Grant::ALL)
+            .browser_update_checked(&caller_id, caller_epoch, &target_id, lowered_epoch, Grant::ALL)
             .unwrap());
         assert_eq!(snapshot(&store, &target_id).grant, Grant::ALL);
         assert!(store
             .browser_revoke_checked(&caller_id, caller_epoch, &target_id)
             .unwrap());
         assert!(!store.contains(&target_id));
+    }
+
+    #[test]
+    fn browser_update_checks_the_target_epoch_before_saving() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remote-devices.json");
+        let store = DeviceStore::load(Some(path.clone()));
+        let (caller_id, caller_epoch) = full_caller(&store, &["s1"]);
+        let (target_id, target_epoch) =
+            device_with_spaces(&store, "tablet", Grant::ALL, &["s1"]);
+        let saved = fs::read_to_string(&path).unwrap();
+        let err = store
+            .browser_update_checked(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                target_epoch - 1,
+                Grant::default(),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("stale_epoch:"), "{err}");
+        let target = snapshot(&store, &target_id);
+        assert_eq!(target.grant, Grant::ALL);
+        assert_eq!(target.grant_epoch, target_epoch);
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+
+        assert!(store
+            .browser_update_checked(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                target_epoch,
+                Grant::default(),
+            )
+            .unwrap());
+        let target = snapshot(&store, &target_id);
+        assert_eq!(target.grant, Grant::default());
+        assert_eq!(target.grant_epoch, target_epoch + 1);
+        let err = store
+            .browser_update_checked(
+                &caller_id,
+                caller_epoch,
+                &target_id,
+                target_epoch,
+                Grant::default(),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("stale_epoch:"), "{err}");
     }
 
     #[test]
@@ -2910,7 +2968,7 @@ mod owner_tests {
             .set_orchestration_grant(&caller_id, caller_epoch, "s1", off)
             .unwrap();
         let caller = snapshot(&store, &caller_id);
-        let (target_id, _) =
+        let (target_id, target_epoch) =
             device_with_spaces(&store, "tablet", Grant::default(), &["s1"]);
 
         let err = store
@@ -2926,7 +2984,7 @@ mod owner_tests {
         assert!(err.contains("orchestration"), "{err}");
 
         assert!(store
-            .browser_update_checked(&caller_id, caller.grant_epoch, &target_id, Grant::ALL)
+            .browser_update_checked(&caller_id, caller.grant_epoch, &target_id, target_epoch, Grant::ALL)
             .unwrap());
         let target = snapshot(&store, &target_id);
         assert_eq!(
@@ -2952,11 +3010,11 @@ mod owner_tests {
             .unwrap_err();
         assert!(err.contains("orchestration"), "{err}");
         assert!(store
-            .browser_update_checked(&a_id, a.grant_epoch, &b_id, Grant::default())
+            .browser_update_checked(&a_id, a.grant_epoch, &b_id, b_epoch + 1, Grant::default())
             .unwrap());
         let b_after_lower = snapshot(&store, &b_id);
         assert!(store
-            .browser_update_checked(&a_id, a.grant_epoch, &b_id, Grant::ALL)
+            .browser_update_checked(&a_id, a.grant_epoch, &b_id, b_after_lower.grant_epoch, Grant::ALL)
             .unwrap());
         let b = snapshot(&store, &b_id);
         assert_eq!(

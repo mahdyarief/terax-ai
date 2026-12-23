@@ -3,6 +3,8 @@ import { App } from "@/app/App";
 import { commands } from "@/core/commands";
 import { setRemoteContext } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
+import { toastEntries } from "@/ui/toast";
+import { workspacePathOpen } from "@/web/remoteApi";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -95,6 +97,7 @@ vi.mock("@/web/remoteApi", () => ({
   fsListDirsScoped: vi.fn(async () => null),
   gitDiffScoped: vi.fn(async () => null),
   sysResourceSnapshot: vi.fn(async () => null),
+  workspacePathOpen: vi.fn(async () => ({ open: false, anotherSpace: false })),
 }));
 
 function mockTopics(options: {
@@ -184,7 +187,7 @@ it("remote /app/ split shortcut sends workspace_pane for the active terminal tab
   );
 });
 
-it("remote /app/ canReplace answers from the page tabs and sends no workspace_close_plan", async () => {
+it("remote /app/ canReplace asks the host and blocks when open in another Space", async () => {
   mockTopics({
     tabs: [
       terminal(1),
@@ -211,14 +214,47 @@ it("remote /app/ canReplace answers from the page tabs and sends no workspace_cl
   await screen.findByTestId("explorer");
   const canReplace = explorer.canReplacePath;
   if (!canReplace) throw new Error("canReplacePath was not passed");
+  vi.mocked(workspacePathOpen).mockResolvedValue({
+    open: true,
+    anotherSpace: false,
+  });
   expect(await canReplace("/work/src/a.ts", { kind: "local" })).toBe(false);
-  expect(await canReplace("/work/src", { kind: "local" })).toBe(false);
-  expect(await canReplace("/work/docs/readme.md", { kind: "local" })).toBe(
-    false,
+  expect(workspacePathOpen).toHaveBeenCalledWith(
+    { kind: "local" },
+    "/work/src/a.ts",
   );
-  expect(await canReplace("/work/docs", { kind: "local" })).toBe(false);
-  expect(await canReplace("/work/other.ts", { kind: "local" })).toBe(true);
-  expect(commands.workspaceClosePlan).not.toHaveBeenCalled();
+  vi.mocked(workspacePathOpen).mockResolvedValue({
+    open: true,
+    anotherSpace: true,
+  });
+  expect(await canReplace("/work/other.ts", { kind: "local" })).toBe(false);
+  expect(
+    toastEntries().some(
+      (entry) => entry.notification.title === "open in another Space",
+    ),
+  ).toBe(true);
+  vi.mocked(workspacePathOpen).mockResolvedValue({
+    open: false,
+    anotherSpace: false,
+  });
+  expect(await canReplace("/work/other.ts", { kind: "ssh", host: "box" })).toBe(
+    true,
+  );
+  expect(workspacePathOpen).toHaveBeenLastCalledWith(
+    { kind: "ssh", host: "box" },
+    "/work/other.ts",
+  );
+});
+
+it("remote /app/ canReplace blocks when the host cannot answer", async () => {
+  mockTopics({ tabs: [terminal(1)], activeTabId: 1 });
+  render(() => <App registry={registry} />);
+  await vi.dynamicImportSettled();
+  await screen.findByTestId("explorer");
+  const canReplace = explorer.canReplacePath;
+  if (!canReplace) throw new Error("canReplacePath was not passed");
+  vi.mocked(workspacePathOpen).mockRejectedValue(new Error("host down"));
+  expect(await canReplace("/work/other.ts", { kind: "local" })).toBe(false);
 });
 
 const coldSession = () => ({

@@ -655,6 +655,7 @@ impl SolidAccess {
             "state_poll" => self.poll(args, scope).await,
             "workspace_command" => self.workspace_command(scope, args),
             "workspace_pane" => self.workspace_pane(scope, args),
+            "workspace_path_open" => self.workspace_path_open(scope, args),
             "host_detached" => self.host_detached(scope),
             "host_stop_detached" => self.host_stop_detached(scope, args),
             "host_stop_all_detached" => self.host_stop_all_detached(scope, args),
@@ -1073,6 +1074,29 @@ impl SolidAccess {
             let topic = format!("explorer:{}:meta", root_id);
             let _ = app.set_demand(label, &topic, false);
         }
+    }
+
+    fn workspace_path_open(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let env = match args.get("env") {
+            Some(value) if !value.is_null() => {
+                serde_json::from_value::<WorkspaceEnv>(value.clone())
+                    .map_err(|_| AccessError::invalid_request("invalid env"))?
+            }
+            _ => WorkspaceEnv::Local,
+        };
+        let path = args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| AccessError::invalid_request("missing path"))?;
+        let answer = self.workspace_service().remote_path_open(scope, &env, path)?;
+        Ok(serde_json::json!({
+            "open": answer.open,
+            "anotherSpace": answer.another_space,
+        }))
     }
 
     fn workspace_command(

@@ -98,11 +98,19 @@ export function DeviceList(props: {
       }
       await props.bridge.invoke("remote_device_update", {
         id: device.id,
+        expectedEpoch: device.grantEpoch,
         grant,
       });
       await refreshDevices();
     } catch (err) {
-      await reloadAfterError(err);
+      const message = errorMessage(err);
+      // A concurrent change bumped the epoch; refetch before retrying.
+      if (message.includes("stale_epoch")) {
+        await refreshDevices();
+        setDeviceError("Device changed, try again");
+      } else {
+        await reloadAfterError(message);
+      }
     }
   };
 
