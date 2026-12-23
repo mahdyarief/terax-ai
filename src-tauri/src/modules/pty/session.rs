@@ -259,6 +259,10 @@ impl Session {
         let held = self.output.attached() && !crate::modules::web_remote::is_headless();
         !held && self.output.unwatched() && !self.has_foreground_job()
     }
+    /// Freebuff runs in this terminal, so Terax writes nothing into it.
+    pub(super) fn runs_freebuff(&self) -> bool {
+        self.shell_pid != 0 && super::foreground::runs_freebuff(self.shell_pid)
+    }
     /// A job owns the terminal (its foreground group is not the shell's).
     pub(super) fn has_foreground_job(&self) -> bool {
         if self.shell_pid == 0 {

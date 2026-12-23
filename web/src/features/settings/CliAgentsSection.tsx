@@ -23,7 +23,7 @@ import {
   validateAgentLabel,
   validateAgentLaunchCommand,
 } from "@/features/agents";
-import { AUTO_BRIEF } from "@/features/agents/lib/profiles";
+import { AUTO_BRIEF, namesFreebuff } from "@/features/agents/lib/profiles";
 import { AgentGlyph } from "@/features/tabs/tabPresentation";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -396,7 +396,11 @@ function AgentDialog(props: {
     return !flag || isAgentOption(flag);
   };
   const helpId = createUniqueId();
-  const isFreebuff = () => draft().id === FREEBUFF_ID;
+  const isFreebuff = () =>
+    draft().id === FREEBUFF_ID ||
+    [draft().command, ...Object.values(draft().workspaceCommands)].some(
+      namesFreebuff,
+    );
   const briefChoice = (): BriefChoice => {
     const brief = draft().brief;
     if (brief.kind === "manual" && brief.auto === true)
@@ -450,7 +454,9 @@ function AgentDialog(props: {
             command: c.command,
             brief:
               briefFlag() === null
-                ? draft().brief
+                ? briefChoice() === "manual"
+                  ? MANUAL_BRIEF
+                  : draft().brief
                 : { kind: "flag", flag: briefFlag()?.trim() ?? "" },
             modelFlag: draft().modelFlag?.trim() || null,
             workspaceCommands: Object.fromEntries(

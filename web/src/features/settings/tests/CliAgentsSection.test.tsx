@@ -279,6 +279,31 @@ it("offers no Automatic for Freebuff and explains why", async () => {
   ).toBeDefined();
 });
 
+it("treats an added agent that starts Freebuff as Freebuff", async () => {
+  const view = open();
+  fireEvent.click(view.getByRole("button", { name: /Add agent/ }));
+  flush();
+  type(dialogField("e.g. Aider"), "Mine");
+  type(
+    dialogField("e.g. aider --model sonnet"),
+    "env A=1 freebuff-auth run auto",
+  );
+  flush();
+  expect(briefLabel()).toBe("By hand");
+  expect(
+    screen.getAllByText(/so you paste the task yourself/).length,
+  ).toBeGreaterThan(0);
+  fireEvent.click(
+    screen
+      .getAllByRole("button", { name: "Add" })
+      .find((button) => button.getAttribute("type") === "submit")!,
+  );
+  await vi.waitFor(() => expect(bridge.update).toHaveBeenCalledOnce());
+  expect(
+    bridge.update.mock.calls[0][0].cliAgents.stored.custom[0].brief,
+  ).toEqual({ kind: "manual" });
+});
+
 it("offers no changes in /app/ without full access", () => {
   bridge.remote = true;
   bridge.grant = { input: false, tabs: true, app: true };

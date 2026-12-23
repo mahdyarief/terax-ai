@@ -186,6 +186,10 @@ impl Session {
         if asks(&before) {
             return TypeBrief::Question;
         }
+        // A script can hide the name from the check at launch.
+        if self.runs_freebuff() {
+            return TypeBrief::Stopped;
+        }
         match self.queue_own_paste_blocking(text.to_owned(), &still, timing.queue_limit) {
             super::session::NativeWait::Written => {}
             super::session::NativeWait::Typed => return TypeBrief::Typed,

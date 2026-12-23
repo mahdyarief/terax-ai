@@ -116,25 +116,17 @@ fn is_env(value: &str) -> bool {
     file_stem(value) == "env"
 }
 
-/// A name in any path component, or the file stem of its last component, is
-/// Freebuff; a trailing `@version` on the name does not hide it.
-fn names_freebuff(value: &str) -> bool {
-    let named = |part: &str| {
-        let lower = part.to_ascii_lowercase();
-        let stem = file_stem(part);
-        lower
-            .split('@')
-            .next()
-            .is_some_and(|name| name == "freebuff")
-            || stem
-                .split('@')
-                .next()
-                .is_some_and(|name| name == "freebuff")
-    };
-    value
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty())
-        .any(named)
+/// Freebuff, or a program that starts it (freebuff-auth, freebuff-switch),
+/// named anywhere in `text`: behind another command, in a path or package
+/// name, or with a version. A longer name that only starts the same is
+/// refused too: then the person pastes, which is always safe.
+pub(crate) fn names_freebuff(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || "/\\='\",;:".contains(c))
+        .any(|part| {
+            part.trim_start_matches(['@', '.'])
+                .to_ascii_lowercase()
+                .starts_with("freebuff")
+        })
 }
 
 fn words(value: &str) -> impl Iterator<Item = &str> {
@@ -147,14 +139,7 @@ fn never_auto(program: &str, args: &[String]) -> bool {
     {
         return true;
     }
-    std::iter::once(program)
-        .chain(args.iter().map(String::as_str))
-        .any(|value| {
-            words(value).any(names_freebuff)
-                || value
-                    .split_once('=')
-                    .is_some_and(|(_, after)| words(after).any(names_freebuff))
-        })
+    names_freebuff(program) || args.iter().any(|arg| names_freebuff(arg))
 }
 
 pub fn check_model(agent: &ResolvedAgent, model: Option<&str>) -> Result<(), AdapterError> {
@@ -370,6 +355,16 @@ mod tests {
             ("node", vec!["/opt/freebuff/index.js"]),
             ("node", vec!["/opt/FreeBuff@2/lib/index.js"]),
             ("freebuff@latest", vec![]),
+            ("freebuff-auth", vec!["run", "auto"]),
+            ("/home/me/.local/bin/freebuff-auth", vec!["run", "auto"]),
+            ("FreeBuff-Auth.exe", vec!["run", "auto"]),
+            ("env", vec!["A=1", "freebuff-auth", "run", "auto"]),
+            ("env", vec!["-S", "freebuff-auth run auto"]),
+            ("npx", vec!["freebuff-auth@1.2", "run", "auto"]),
+            ("npx", vec!["--package=@me/freebuff-auth", "x"]),
+            ("node", vec!["/opt/freebuff-auth-go/index.js"]),
+            ("freebuff-switch", vec![]),
+            ("npx", vec!["-y", "freebuff-switch@latest"]),
             ("env", vec!["bash"]),
             ("env", vec!["/bin/ksh"]),
             ("ksh", vec![]),

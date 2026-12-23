@@ -123,6 +123,52 @@ pub(super) fn group_agent(group: libc::pid_t) -> Option<String> {
     agent_in_group(&String::from_utf8_lossy(&output.stdout), group)
 }
 
+/// Whether Freebuff runs under `shell_pid`, whatever started it.
+#[cfg(unix)]
+pub(super) fn runs_freebuff(shell_pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "args="])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            freebuff_under(&String::from_utf8_lossy(&output.stdout), shell_pid)
+        })
+}
+
+// shortcut: Windows has no cheap look at command lines, so there only the
+// command's own words count; add one if by-hand coordinators need it there.
+#[cfg(windows)]
+pub(super) fn runs_freebuff(_shell_pid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn freebuff_under(listing: &str, root: u32) -> bool {
+    use crate::modules::agent_adapters::names_freebuff;
+    let rows: Vec<(u32, u32, &str)> = listing
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (parent, args) = rest.trim_start().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, parent.parse().ok()?, args))
+        })
+        .collect();
+    let mut family = vec![root];
+    let mut at = 0;
+    while let Some(&pid) = family.get(at) {
+        at += 1;
+        for &(child, parent, args) in &rows {
+            if child == pid && names_freebuff(args) {
+                return true;
+            }
+            if parent == pid && !family.contains(&child) {
+                family.push(child);
+            }
+        }
+    }
+    false
+}
+
 #[cfg(unix)]
 fn agent_in_group(listing: &str, group: libc::pid_t) -> Option<String> {
     use terax_pty_core::agent_detect::{program_agent, DEFAULT_AGENTS};
@@ -146,6 +192,19 @@ mod tests {
         assert_eq!(agent_in_group(listing, 52).as_deref(), Some("claude"));
         for plain in [50, 51, 99] {
             assert_eq!(agent_in_group(listing, plain), None, "{plain}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freebuff_is_found_under_its_own_terminal_only() {
+        let listing = "  7 1 -bash\n 8 7 /bin/sh /opt/my-agent\n 9 8 node /opt/freebuff/index.js\n\
+                        20 1 -bash\n 21 20 vim notes\n 30 1 freebuff-auth run auto\n";
+        for inside in [7, 8, 9, 30] {
+            assert!(freebuff_under(listing, inside), "{inside}");
+        }
+        for outside in [20, 21, 99] {
+            assert!(!freebuff_under(listing, outside), "{outside}");
         }
     }
 
