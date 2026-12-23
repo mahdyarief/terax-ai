@@ -612,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_skips_store_that_is_missing_or_disabled() {
+    fn finish_records_on_a_missing_store_and_skips_a_saved_off() {
         let dir = std::env::temp_dir().join(format!(
             "terax-usage-scope-{}-{}",
             std::process::id(),
@@ -626,14 +626,27 @@ mod tests {
         let path = dir.join("usage.json");
         let root = dir.join("root");
         std::fs::create_dir_all(&root).unwrap();
-        assert!(!should_finish(&path));
-
-        let bindings = vec![test_binding("claude", "sess-1", None)];
-        run_ledger(&path, &root, bindings.clone(), "enable", false).unwrap();
+        // No saved choice means recording is on.
         assert!(should_finish(&path));
-        run_ledger(&path, &root, vec![], "disable", false).unwrap();
+
+        // A finish on a missing store opens it as enabled and records only the close.
+        let bindings = vec![test_binding("claude", "sess-1", None)];
+        run_ledger(&path, &root, bindings.clone(), "finish", false).unwrap();
+        assert!(should_finish(&path));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved["enabledSince"].as_u64().is_some());
+        assert_eq!(saved["rows"], serde_json::json!([]));
+        assert_eq!(saved["cursors"], serde_json::json!({}));
+        let owned = saved["owned"].as_object().expect("close recorded");
+        assert_eq!(owned.len(), 1);
+        let closes = owned.values().next().unwrap().as_object().unwrap();
+        assert_eq!(closes.len(), 1);
+        assert_eq!(closes.values().next().unwrap(), &serde_json::json!(false));
+
+        // A saved off stays off.
+        run_ledger(&path, &root, bindings, "disable", false).unwrap();
         assert!(!should_finish(&path));
-        assert!(!should_finish(&dir.join("missing.json")));
+        assert!(should_finish(&dir.join("missing.json")));
     }
 
     fn space_with_tab(model: &mut Workspace, name: &str, root: &str) -> String {
