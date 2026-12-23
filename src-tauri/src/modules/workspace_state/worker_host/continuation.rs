@@ -707,6 +707,41 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_freebuff_never_gets_a_follow_up_task_from_terax() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut workers, model, scope, [a, _]) = rig();
+        let id = "custom-abcd";
+        // `opencode` could continue a session; Freebuff behind it may not.
+        for (name, args) in [("freebuff-auth", "run auto"), ("opencode", "freebuff")] {
+            let program = dir.path().join(if cfg!(windows) { format!("{name}.exe") } else { name.into() });
+            std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            for brief in [json!({"kind":"argument"}), json!({"kind":"flag","flag":"--prompt"})] {
+                let mut settings = Settings::default();
+                let patch = json!({"cliAgents":{"stored":{"custom":[{"id":id,"label":"Night Shift",
+                    "command":format!("'{}' {args}", program.display()),
+                    "brief":brief,"modelFlag":"--model"}]}}});
+                settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+                assert_eq!(settings.agent_id("night-shift").as_deref(), Some(id));
+
+                // Even a session that was proven for it is not continued.
+                workers.live.get_mut(&a).unwrap().provider = id.into();
+                let member = Member { provider: id.into(), ..next(&a) };
+                let at = place(&model, &scope.space_id);
+                let session = workers.resumes(&at, std::slice::from_ref(&member));
+                assert_eq!(session, [Some("s-0".into())]);
+                assert_eq!(workers.past(&a).unwrap().why_new(&settings, &model, ROOT), Some(CANNOT));
+                let scope =
+                    ReviewScope { root: ROOT, session: "s", epoch: 5, coordinator: Some(2), cli: None };
+                let made = review(&scope, &Default::default(), &settings, &[member], &session).unwrap();
+                assert_eq!(made.continues, [false]);
+                let launch = &made.launches[0];
+                assert!(launch.manual && !launch.auto, "{name} {brief}");
+                assert_eq!(launch.argv[1..], *args.split(' ').collect::<Vec<_>>(), "{name} {brief}");
+            }
+        }
+    }
+
+    #[test]
     fn a_claim_stops_the_exact_process_once() {
         let (mut workers, model, scope, [a, _]) = rig();
         let at = place(&model, &scope.space_id);

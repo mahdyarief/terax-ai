@@ -1,4 +1,3 @@
-import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
@@ -14,11 +13,9 @@ function pasteKeys(): string {
     return "paste it and press Enter";
   // The person's own computer: on /app the host may run another system.
   const agent = navigator.userAgent ?? "";
-  if (/Mac|iPhone|iPad/.test(agent)) return "press Cmd+V and Enter";
-  // The desktop's terminal on Linux hands plain Ctrl+V to its program.
-  return isRemoteWorkspace() || agent.includes("Windows")
-    ? "press Ctrl+V and Enter"
-    : "press Ctrl+Shift+V and Enter";
+  return /Mac|iPhone|iPad/.test(agent)
+    ? "press Cmd+V and Enter"
+    : "press Ctrl+V and Enter";
 }
 
 export function pasteHint(tab?: string, what = "task"): string {

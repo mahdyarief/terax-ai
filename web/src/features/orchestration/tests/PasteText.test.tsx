@@ -8,12 +8,6 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { PasteText, pasteHint } from "../PasteText";
 
-const env = vi.hoisted(() => ({ remote: true }));
-vi.mock("@/core/remoteWorkspace", async (original) => ({
-  ...(await original<typeof import("@/core/remoteWorkspace")>()),
-  isRemoteWorkspace: () => env.remote,
-}));
-
 const LINUX = "Mozilla/5.0 (X11; Linux x86_64)";
 const client = (userAgent: string, coarse = false, clipboard?: unknown) => {
   vi.stubGlobal("navigator", { userAgent, clipboard });
@@ -23,7 +17,6 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(document, "execCommand");
-  env.remote = true;
 });
 const press = (name = "Copy & open tab") =>
   fireEvent.click(screen.getByRole("button", { name }));
@@ -85,22 +78,11 @@ it("only copies when the tab is gone", () => {
 });
 
 it.each([
-  ["/app on Linux", LINUX, true, false, "press Ctrl+V and Enter"],
-  ["desktop on Linux", LINUX, false, false, "press Ctrl+Shift+V and Enter"],
-  [
-    "desktop on Windows",
-    "Windows NT 10.0",
-    false,
-    false,
-    "press Ctrl+V and Enter",
-  ],
-  ["a Mac", "Macintosh; Intel Mac OS X", false, false, "press Cmd+V and Enter"],
-  ["a phone", "Linux; Android 15", true, true, "paste it and press Enter"],
-] as const)(
-  "names the keys that paste: %s",
-  (_name, agent, remote, coarse, how) => {
-    env.remote = remote;
-    client(agent, coarse);
-    expect(pasteHint("helper")).toBe(`Copy the task, then ${how} in "helper".`);
-  },
-);
+  ["Linux", LINUX, false, "press Ctrl+V and Enter"],
+  ["Windows", "Windows NT 10.0", false, "press Ctrl+V and Enter"],
+  ["a Mac", "Macintosh; Intel Mac OS X", false, "press Cmd+V and Enter"],
+  ["a phone", "Linux; Android 15", true, "paste it and press Enter"],
+] as const)("names the keys that paste: %s", (_name, agent, coarse, how) => {
+  client(agent, coarse);
+  expect(pasteHint("helper")).toBe(`Copy the task, then ${how} in "helper".`);
+});
