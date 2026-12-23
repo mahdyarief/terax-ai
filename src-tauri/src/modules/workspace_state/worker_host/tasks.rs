@@ -962,7 +962,8 @@ pub(super) fn reasons(
     }
     if runs
         .iter()
-        .any(|(_, run)| run_status(run) == "waiting_paste")
+        // While Terax types the brief, there is nothing for the person to do.
+        .any(|(_, run)| run_status(run) == "waiting_paste" && run.paste_state != Some("typing"))
     {
         found.push(Reason::Brief);
     }

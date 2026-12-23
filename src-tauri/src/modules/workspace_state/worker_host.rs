@@ -5641,6 +5641,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_brief_terax_is_typing_is_not_the_persons_move() {
+        let (mut host, scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let task = host.tasklists.create(&space, "Typing", "", now).unwrap();
+        host.tasklists
+            .start_run(&space, Some(task.id), "run", "Typing", false, now)
+            .unwrap();
+        host.live.insert(
+            "run".into(),
+            Live { paste: Some("do it".into()), paste_state: Some("typing"), ..live(&space) },
+        );
+        // The panel's list, the count on the button and what agent_wait reads.
+        let shown = |host: &Workers| {
+            let panel = host.snapshot(&host_view(&scope))["tasks"][0].clone();
+            let agent = tasks::agent_list_json(&space, &host.tasklists, &host.live, None, clock())
+                ["tasks"][0]
+                .clone();
+            assert_eq!(panel["status"], agent["status"]);
+            assert_eq!(panel["reason"], agent["reason"]);
+            (panel["status"].clone(), panel["reason"].clone(), host.waiting(&space, None))
+        };
+        assert_eq!(shown(&host), (json!("in_progress"), Value::Null, 0));
+        for result in [
+            TypeBrief::NotReady,
+            TypeBrief::Question,
+            TypeBrief::Typed,
+            TypeBrief::Pasted,
+            TypeBrief::Stopped,
+        ] {
+            host.live.get_mut("run").unwrap().type_result(result);
+            assert_eq!(shown(&host), (json!("needs_you"), json!("brief"), 1), "{result:?}");
+        }
+        host.live.get_mut("run").unwrap().type_result(TypeBrief::Sent);
+        assert_eq!(shown(&host), (json!("in_progress"), Value::Null, 0));
+    }
+
+    #[test]
     fn finished_reach_keeps_only_runs_still_in_the_finished_list() {
         let mut host = Workers::default();
         let now = clock();
