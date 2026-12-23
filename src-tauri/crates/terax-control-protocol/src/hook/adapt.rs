@@ -89,7 +89,10 @@ pub fn normalize(
     payload: &Value,
 ) -> Result<HookFacts, NormalizeError> {
     let mut kind = event_kind(agent, event).ok_or(NormalizeError::UnsupportedEvent)?;
-    let fields = Fields::deserialize(payload).unwrap_or_default();
+    let fields = match agent {
+        AgentName::Antigravity => antigravity_fields(payload)?,
+        _ => Fields::deserialize(payload).unwrap_or_default(),
+    };
 
     let gemini_permission = agent == AgentName::Gemini
         && kind == HookKind::Notification
@@ -172,6 +175,28 @@ pub fn normalize(
     Ok(facts)
 }
 
+/// Antigravity writes camelCase names. Its hooks also run for subagents, which
+/// have a conversation of their own, and `PreInvocation` runs before every
+/// model call of a turn: neither is a turn of the pane's conversation.
+fn antigravity_fields(payload: &Value) -> Result<Fields, NormalizeError> {
+    let field = |name: &str| {
+        payload.get(name).and_then(Value::as_str).filter(|text| !text.is_empty())
+    };
+    let id = field("conversationId");
+    let child = field("parentConversationId").is_some()
+        || field("rootConversationId").is_some_and(|root| Some(root) != id);
+    let later = payload.get("invocationNum").and_then(Value::as_u64).is_some_and(|n| n > 0);
+    if child || later {
+        return Err(NormalizeError::UnsupportedEvent);
+    }
+    Ok(Fields {
+        session_id: id.map(str::to_owned),
+        cwd: field("cwd").map(str::to_owned),
+        prompt: field("lastUserInput").map(str::to_owned),
+        ..Fields::default()
+    })
+}
+
 fn event_kind(agent: AgentName, event: &str) -> Option<HookKind> {
     let kind = match agent {
         AgentName::Gemini => match event {
@@ -182,6 +207,12 @@ fn event_kind(agent: AgentName, event: &str) -> Option<HookKind> {
             "Notification" => HookKind::Notification,
             "AfterAgent" => HookKind::Stop,
             "SessionEnd" => HookKind::SessionEnd,
+            _ => return None,
+        },
+        AgentName::Antigravity => match event {
+            "SessionStart" => HookKind::SessionStart,
+            "PreInvocation" => HookKind::Prompt,
+            "Stop" => HookKind::Stop,
             _ => return None,
         },
         _ => match event {

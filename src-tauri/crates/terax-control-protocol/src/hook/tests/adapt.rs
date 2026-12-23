@@ -471,3 +471,36 @@ fn previews_fall_back_to_compact_json_and_stay_bounded() {
     );
     assert_eq!(none.tool.unwrap().input_preview, "");
 }
+
+#[test]
+fn antigravity_reports_only_the_turns_of_the_main_conversation() {
+    let base = json!({"conversationId":"c-1","cwd":"/work","lastUserInput":"do it"});
+    let with = |key: &str, value: Value| {
+        let mut payload = base.clone();
+        payload[key] = value;
+        payload
+    };
+    let facts = run(AgentName::Antigravity, "PreInvocation", with("invocationNum", json!(0)));
+    assert_eq!(facts.kind, HookKind::Prompt);
+    assert_eq!(facts.session_id.as_deref(), Some("c-1"));
+    assert_eq!(facts.message.as_deref(), Some("do it"));
+    let own_root = with("rootConversationId", json!("c-1"));
+    for (event, kind) in [("SessionStart", HookKind::SessionStart), ("Stop", HookKind::Stop)] {
+        let facts = run(AgentName::Antigravity, event, own_root.clone());
+        assert_eq!((facts.kind, facts.session_id.as_deref()), (kind, Some("c-1")));
+    }
+    for (event, payload) in [
+        ("Stop", with("parentConversationId", json!("c-0"))),
+        ("Stop", with("rootConversationId", json!("c-0"))),
+        ("PreInvocation", with("invocationNum", json!(1))),
+        ("PreToolUse", base.clone()),
+    ] {
+        assert_eq!(
+            normalize(AgentName::Antigravity, event, &payload),
+            Err(NormalizeError::UnsupportedEvent),
+            "{event} {payload}"
+        );
+    }
+    let trimmed = crate::hook::trim_payload(&with("parentConversationId", json!("c-0")), 1);
+    assert!(normalize(AgentName::Antigravity, "Stop", &trimmed).is_err());
+}

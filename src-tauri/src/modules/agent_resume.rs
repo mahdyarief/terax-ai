@@ -39,75 +39,174 @@ pub fn valid_session_id(session_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
-/// The argv that resumes `session_id` for `agent`.
-///
-/// Every agent here can resume by id; `None` means either the agent has no
-/// resume command Terax knows, or the id is not one it may type.
+/// How a program takes the id of the session it must continue.
+enum Give {
+    /// `program --option <id>`, after the owner's own arguments.
+    Option(&'static str),
+    /// `program subcommand <id>`: the subcommand comes first.
+    Subcommand(&'static str),
+}
+
+/// What may stand beside the id when a worker continues with a new brief.
+struct FollowUp {
+    /// Options without a value, then options with exactly one.
+    flags: &'static [&'static str],
+    valued: &'static [&'static str],
+    /// The option that takes the brief; `None` when it is the last argument.
+    brief: Option<&'static str>,
+}
+
+/// How one agent continues a conversation: the only place that knows it.
+struct Continue {
+    agent: AgentName,
+    program: &'static str,
+    give: Give,
+    /// `None`: only the plain command after a restart is known, or no hook
+    /// reports the id that `give` takes, so a follow-up starts anew.
+    follow_up: Option<FollowUp>,
+}
+
+/// Checked against each CLI's own `--help` on 2026-12-23 (claude 2.1.357,
+/// codex 0.180.0, opencode 2.6.7, agy 1.6.1) or its documentation (pi, gemini,
+/// grok). An option that is not listed could be a subcommand, choose another
+/// session or swallow the id, so it starts a new conversation. For opencode
+/// that includes `--server` and `--standalone`: another server may not have the
+/// session, and opencode silently creates one for an id it does not know.
+const CONTINUE: &[Continue] = &[
+    Continue {
+        agent: AgentName::Claude,
+        program: "claude",
+        give: Give::Option("--resume"),
+        follow_up: Some(FollowUp {
+            flags: &[
+                "--allow-dangerously-skip-permissions", "--chrome",
+                "--dangerously-skip-permissions", "--disable-slash-commands", "--ide",
+                "--no-chrome", "--strict-mcp-config", "--verbose",
+            ],
+            valued: &[
+                "--agent", "--append-system-prompt", "--effort", "--fallback-model", "--model",
+                "--permission-mode", "--plugin-dir", "--setting-sources", "--settings",
+            ],
+            brief: None,
+        }),
+    },
+    Continue {
+        agent: AgentName::Codex,
+        program: "codex",
+        give: Give::Subcommand("resume"),
+        follow_up: Some(FollowUp {
+            flags: &[
+                "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox",
+                "--no-alt-screen", "--oss", "--search", "--strict-config", "--yolo",
+            ],
+            valued: &[
+                "-a", "--ask-for-approval", "-c", "--config", "--disable", "--enable", "-m",
+                "--model", "-p", "--profile", "-s", "--sandbox",
+            ],
+            brief: None,
+        }),
+    },
+    Continue {
+        agent: AgentName::OpenCode,
+        program: "opencode",
+        give: Give::Option("--session"),
+        follow_up: Some(FollowUp {
+            flags: &["--auto", "--print-logs"],
+            valued: &["--log-level"],
+            brief: Some("--prompt"),
+        }),
+    },
+    Continue {
+        agent: AgentName::Antigravity,
+        program: "agy",
+        give: Give::Option("--conversation"),
+        follow_up: Some(FollowUp {
+            flags: &["--dangerously-skip-permissions", "--no-server", "--sandbox"],
+            valued: &["--add-dir", "--effort", "--mode", "--model"],
+            brief: Some("--prompt-interactive"),
+        }),
+    },
+    Continue {
+        agent: AgentName::Pi,
+        program: "pi",
+        give: Give::Option("--session"),
+        follow_up: Some(FollowUp { flags: &[], valued: &["--model"], brief: None }),
+    },
+    Continue {
+        agent: AgentName::Gemini,
+        program: "gemini",
+        give: Give::Option("--resume"),
+        follow_up: None,
+    },
+    Continue {
+        agent: AgentName::Grok,
+        program: "grok",
+        give: Give::Option("--resume"),
+        follow_up: None,
+    },
+];
+
+/// The argv that resumes `session_id` for `agent`; `None` for an id Terax may
+/// not type.
 pub fn resume_argv(agent: AgentName, session_id: &str) -> Option<Vec<String>> {
-    if !valid_session_id(session_id) {
-        return None;
-    }
-    // Flags checked against each CLI's own help or docs on 2026-12-10.
-    let argv: Vec<&str> = match agent {
-        AgentName::Claude => vec!["claude", "--resume"],
-        AgentName::Codex => vec!["codex", "resume"],
-        AgentName::Gemini => vec!["gemini", "--resume"],
-        AgentName::Pi => vec!["pi", "--session"],
-        AgentName::OpenCode => vec!["opencode", "--session"],
-        AgentName::Grok => vec!["grok", "--resume"],
-    };
-    let mut argv: Vec<String> = argv.into_iter().map(str::to_string).collect();
-    argv.push(session_id.to_string());
-    Some(argv)
+    let entry = CONTINUE.iter().find(|entry| entry.agent == agent)?;
+    let (Give::Option(word) | Give::Subcommand(word)) = entry.give;
+    valid_session_id(session_id)
+        .then(|| [entry.program, word, session_id].map(str::to_owned).to_vec())
+}
+
+/// The entry of agent `id` that starts `program`. A custom agent is whatever
+/// its program is; its label and id say nothing.
+fn entry(id: &str, program: &str) -> Option<&'static Continue> {
+    let stem = Path::new(program).file_stem()?.to_str()?;
+    CONTINUE.iter().find(|entry| {
+        entry.program == stem && (entry.agent.as_str() == id || id.starts_with("custom-"))
+    })
+}
+
+/// The name under which the hooks of agent `id` report when it runs `program`.
+pub fn hook_name<'a>(id: &'a str, program: &str) -> &'a str {
+    entry(id, program).map_or(id, |entry| entry.agent.as_str())
 }
 
 /// The arguments that make a worker continue `session_id`: the owner's own
-/// arguments stay, and the model and first prompt may follow.
-///
-/// Only claude and codex: `claude --resume <id> [prompt]` and
-/// `codex resume <id> [prompt]`, both with `--model`, checked against `--help`
-/// of claude 2.1.355 and codex 0.179.0 on 2026-12-22. `None` starts a new
-/// conversation: a wrapper program, or an argument not listed here, could be a
-/// subcommand, choose another session or swallow the id.
+/// arguments stay, and the model and first prompt may follow. `None` starts a
+/// new conversation.
 pub fn continue_args(id: &str, agent: &ResolvedAgent, session_id: &str) -> Option<Vec<String>> {
-    let name = AgentName::parse(id)?;
-    // Options without a value, then options with exactly one.
-    let (flags, valued) = match name {
-        AgentName::Claude => (
-            "--allow-dangerously-skip-permissions --chrome --dangerously-skip-permissions \
-             --disable-slash-commands --ide --no-chrome --strict-mcp-config --verbose",
-            "--agent --append-system-prompt --effort --fallback-model --model --permission-mode \
-             --plugin-dir --setting-sources --settings",
-        ),
-        AgentName::Codex => (
-            "--approve-for-me --dangerously-bypass-approvals-and-sandbox --no-alt-screen --oss \
-             --search --strict-config --yolo",
-            "-a --ask-for-approval -c --config --disable --enable -m --model -p --profile -s --sandbox",
-        ),
-        _ => return None,
+    let entry = entry(id, &agent.program)?;
+    let follow_up = entry.follow_up.as_ref()?;
+    let brief = match &agent.brief {
+        AgentBrief::Argument => follow_up.brief.is_none(),
+        AgentBrief::Flag { flag } => follow_up.brief == Some(flag),
+        AgentBrief::Manual { .. } => false,
     };
-    let listed = |list: &str, word: &str| list.split(' ').any(|option| option == word);
+    if !brief || !valid_session_id(session_id) {
+        return None;
+    }
     let mut words = agent.args.iter().map(String::as_str);
     while let Some(word) = words.next() {
-        let inline = word.split_once('=').is_some_and(|(flag, _)| listed(valued, flag));
+        let inline =
+            word.split_once('=').is_some_and(|(flag, _)| follow_up.valued.contains(&flag));
         let known = inline
-            || listed(flags, word)
-            || listed(valued, word) && words.next().is_some_and(|value| !value.starts_with('-'));
+            || follow_up.flags.contains(&word)
+            || follow_up.valued.contains(&word)
+                && words.next().is_some_and(|value| !value.starts_with('-'));
         if !known {
             return None;
         }
     }
-    let program = Path::new(&agent.program).file_stem()?.to_str()?;
-    let mut resume = resume_argv(name, session_id)?.into_iter();
-    if resume.next()? != program || agent.brief != AgentBrief::Argument {
-        return None;
-    }
     let mut args = agent.args.clone();
-    // `resume` is a codex subcommand and `--resume` a claude option.
-    let at = if name == AgentName::Codex { 0 } else { args.len() };
-    args.insert(at, resume.next()?);
-    args.extend(resume);
+    match entry.give {
+        Give::Option(option) => args.push(option.to_owned()),
+        Give::Subcommand(subcommand) => args.insert(0, subcommand.to_owned()),
+    }
+    args.push(session_id.to_owned());
     Some(args)
+}
+
+/// Whether this agent, started like this, could continue any session.
+pub fn can_continue(id: &str, agent: &ResolvedAgent) -> bool {
+    continue_args(id, agent, "any").is_some()
 }
 
 /// `resume_argv` as the one line typed into a restored shell. Ids are already
@@ -138,6 +237,7 @@ mod tests {
             (AgentName::Pi, vec!["pi", "--session", id]),
             (AgentName::OpenCode, vec!["opencode", "--session", id]),
             (AgentName::Grok, vec!["grok", "--resume", id]),
+            (AgentName::Antigravity, vec!["agy", "--conversation", id]),
         ] {
             assert_eq!(
                 resume_argv(agent, id),
@@ -207,9 +307,13 @@ mod tests {
             ("codex", "codex", &["exec"]),
             ("codex", "codex", &["resume", "--last"]),
             ("codex", "claude", &[]),
+            // Their brief is an option, never the last argument.
             ("opencode", "opencode", &[]),
-            ("grok", "grok", &[]),
             ("antigravity", "agy", &[]),
+            ("grok", "grok", &[]),
+            ("custom-1", "command-code", &[]),
+            ("custom-1", "openclaude", &[]),
+            ("custom-1", "npx", &["claude"]),
             ("freebuff", "freebuff", &[]),
             ("mine", "claude", &[]),
         ] {
@@ -218,6 +322,86 @@ mod tests {
         assert_eq!(continue_args("claude", &agent("claude", &[]), "--last"), None);
         let manual = ResolvedAgent { brief: AgentBrief::Manual { auto: false }, ..agent("claude", &[]) };
         assert_eq!(continue_args("claude", &manual, "s-1"), None);
+    }
+
+    fn flagged(program: &str, args: &[&str], flag: &str) -> ResolvedAgent {
+        ResolvedAgent {
+            brief: AgentBrief::Flag { flag: flag.into() },
+            ..agent(program, args)
+        }
+    }
+
+    #[test]
+    fn an_agent_with_a_prompt_option_continues_with_it() {
+        let argv = |id: &str, mut agent: ResolvedAgent, model: Option<&str>| {
+            agent.args = continue_args(id, &agent, "ses_1").unwrap();
+            crate::modules::agent_adapters::launch(agent, model, "next task", &[]).unwrap().argv
+        };
+        let opencode = |args: &[&str]| ResolvedAgent {
+            model_flag: None,
+            ..flagged("/opt/opencode", args, "--prompt")
+        };
+        assert_eq!(
+            argv("opencode", opencode(&[]), None),
+            ["/opt/opencode", "--session", "ses_1", "--prompt", "next task"]
+        );
+        assert_eq!(
+            argv("opencode", opencode(&["--auto", "--log-level", "warn"]), None),
+            ["/opt/opencode", "--auto", "--log-level", "warn", "--session", "ses_1", "--prompt",
+                "next task"]
+        );
+        let agy = |args: &[&str]| flagged("agy", args, "--prompt-interactive");
+        assert_eq!(
+            argv("antigravity", agy(&[]), None),
+            ["agy", "--conversation", "ses_1", "--prompt-interactive", "next task"]
+        );
+        assert_eq!(
+            argv("antigravity", agy(&["--sandbox", "--mode=plan"]), Some("m")),
+            ["agy", "--sandbox", "--mode=plan", "--conversation", "ses_1", "--model", "m",
+                "--prompt-interactive", "next task"]
+        );
+        assert_eq!(
+            argv("pi", agent("pi", &[]), Some("m")),
+            ["pi", "--session", "ses_1", "--model", "m", "next task"]
+        );
+    }
+
+    #[test]
+    fn a_prompt_option_agent_starts_anew_when_resuming_is_not_verified() {
+        let refused = |id: &str, agent: &ResolvedAgent, session: &str| {
+            assert_eq!(continue_args(id, agent, session), None, "{id} {agent:?}");
+        };
+        for args in [
+            &["--continue"][..], &["-c"], &["--session", "ses_2"], &["-s", "ses_2"],
+            &["--session=ses_2"], &["--prompt", "x"], &["--server", "http://x"], &["--standalone"],
+            &["run"], &["/other/folder"], &["--made-up"], &["--log-level"], &[""],
+        ] {
+            refused("opencode", &flagged("opencode", args, "--prompt"), "ses_1");
+        }
+        for args in [
+            &["--continue"][..], &["--conversation", "x"], &["--resume=x"], &["-r", "x"],
+            &["--new-project"], &["--project", "x"], &["--remote-agent"], &["--print"],
+        ] {
+            refused("antigravity", &flagged("agy", args, "--prompt-interactive"), "ses_1");
+        }
+        for bad in ["", "-x", "--continue", "a b", "a;b"] {
+            refused("opencode", &flagged("opencode", &[], "--prompt"), bad);
+        }
+        for (program, flag) in [("npx", "--prompt"), ("my-opencode", "--prompt"), ("opencode", "-p")] {
+            refused("opencode", &flagged(program, &[], flag), "ses_1");
+        }
+        refused("claude", &flagged("claude", &[], "--prompt"), "ses_1");
+    }
+
+    #[test]
+    fn a_custom_agent_is_what_its_program_is() {
+        let resumed = |program: &str| continue_args("custom-1", &agent(program, &[]), "s-1");
+        assert_eq!(resumed("/opt/claude").unwrap(), ["--resume", "s-1"]);
+        assert_eq!(resumed("codex").unwrap(), ["resume", "s-1"]);
+        assert_eq!(hook_name("custom-1", "/opt/claude"), "claude");
+        for (id, program) in [("custom-1", "openclaude"), ("claude", "codex"), ("opencode", "npx")] {
+            assert_eq!(hook_name(id, program), id);
+        }
     }
 
     #[test]

@@ -35,6 +35,10 @@ const CORE: &[&str] = &[
     "source",
     "agent_id",
     "agent_type",
+    "conversationId",
+    "parentConversationId",
+    "rootConversationId",
+    "invocationNum",
 ];
 
 /// Bounds a hook payload so it fits one control frame: unneeded bulk fields
