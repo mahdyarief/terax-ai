@@ -540,6 +540,7 @@ export function App(props: {
       title?: string;
       provider?: string;
       status: string;
+      updatedAt?: number;
     }[];
   }>();
   let sidebarWorkersQuery = "";
@@ -593,6 +594,7 @@ export function App(props: {
                 title: run.title,
                 provider: run.provider,
                 status: run.status,
+                updatedAt: run.updatedAt,
               })),
           });
         })
@@ -2260,6 +2262,7 @@ export function App(props: {
         tabs={space()?.tabs ?? []}
         entities={entities?.value}
         remoteTabs={scopedTabs?.snapshot()?.tabs}
+        activeTab={space()?.activeTabId}
         local={environment()?.kind === "local"}
         workers={sidebarBoard()}
         adopt={

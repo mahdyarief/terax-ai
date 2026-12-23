@@ -12,9 +12,31 @@ import {
   sessionStatus,
   stateText,
 } from "@/features/agents/monitor/activity";
+import { AgentMark } from "@/features/header/AgentMark";
+import { StatusIcon } from "@/features/orchestration/TaskStatus";
+import type { TaskStatus } from "@/features/orchestration/WorkerPanel";
+import { tabLabel } from "@/features/tabs/tabPresentation";
 import { Button } from "@/ui/button";
+import { Icon } from "@/ui/Icon";
+import { MenuItem } from "@/ui/menu-items";
+import { DropdownMenu } from "@/ui/menu-popup";
+import { Popover } from "@/ui/Popover";
 import type { RemoteTab } from "@/web/tabs";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  CancelCircleIcon,
+  CircleIcon,
+  HierarchyIcon,
+  InformationCircleIcon,
+  MoreHorizontalIcon,
+} from "@hugeicons/core-free-icons";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 
 type Row = {
   tabId: number;
@@ -25,6 +47,8 @@ type Row = {
   /** When its last output came, while it is quiet. */
   quietSince?: number;
   updatedAt?: number;
+  /** A worker's last change in the worker list, the same on desktop and /app. */
+  changedAt?: number;
   /** The agent's id while none of its hooks reported: only that it runs is known. */
   silent?: string;
   /** The live coordinator's worker, drawn indented under it. */
@@ -45,6 +69,7 @@ export type WorkersBoard = {
     title?: string;
     provider?: string;
     status?: string;
+    updatedAt?: number;
   }[];
 };
 
@@ -78,12 +103,19 @@ export function arrangeWorkspaceAgents(
     const existing = byTab.get(child.tabId);
     out.push(
       existing
-        ? { ...existing, child: true, role: "worker" }
+        ? {
+            ...existing,
+            title: child.title?.trim() || existing.title,
+            changedAt: child.updatedAt,
+            child: true,
+            role: "worker",
+          }
         : {
             tabId: child.tabId,
             title: child.title?.trim() || child.tabName?.trim() || "worker",
             name: displayAgent(child.provider ?? ""),
             status: child.status ?? "running",
+            changedAt: child.updatedAt,
             child: true,
             role: "worker",
           },
@@ -96,21 +128,74 @@ export function arrangeWorkspaceAgents(
 
 type Hooks = "off" | "on" | "enabling" | "enabled" | { error: string };
 
-export function formatElapsed(
-  updatedAt: number,
-  now: number = Date.now(),
-): string {
-  const seconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+/** The short age at the end of a row. */
+export function formatAge(updatedAt: number, now: number): string {
+  const minutes = Math.floor((now - updatedAt) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
 const clockTime = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** The Tasks panel's icon for a state in words; the others are drawn here. */
+const TASK_ICON: Record<string, TaskStatus> = {
+  Starting: "planned",
+  Running: "in_progress",
+  "In review": "waiting",
+  "Needs you": "needs_you",
+  Reported: "done",
+  Done: "done",
+  Ended: "canceled",
+};
+
+function StateMark(props: { state: string }) {
+  return (
+    <span
+      data-state={props.state}
+      class={[
+        "inline-flex shrink-0 [&_svg]:size-3.5",
+        props.state === "Running" && "animate-spin motion-reduce:animate-none",
+      ]}
+    >
+      <Show
+        when={TASK_ICON[props.state]}
+        fallback={
+          <Icon
+            icon={props.state === "Failed" ? CancelCircleIcon : CircleIcon}
+            size={16}
+            strokeWidth={1.5}
+            class={
+              props.state === "Failed" ? "text-destructive" : "text-koma-dim"
+            }
+          />
+        }
+      >
+        {(status) => <StatusIcon status={status()} />}
+      </Show>
+    </span>
+  );
+}
+
+const rowKey = (row: { tabId: number; leafId?: number }) =>
+  `${row.tabId}:${row.leafId ?? ""}`;
+
+/** What tells rows with the same title apart: the agent, then a number. */
+function lookalikes(rows: readonly Row[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const row of rows) {
+    const same = rows.filter((other) => other.title === row.title);
+    if (same.length < 2) continue;
+    const twins = same.filter((other) => other.name === row.name);
+    out.set(
+      rowKey(row),
+      twins.length > 1 ? `${row.name} ${twins.indexOf(row) + 1}` : row.name,
+    );
+  }
+  return out;
+}
 
 export function workspaceAgents(
   spaceId: string,
@@ -121,7 +206,7 @@ export function workspaceAgents(
   const titles = new Map(
     tabs
       .filter((t) => t.kind === "terminal" && !t.private)
-      .map((t) => [t.id, t.title]),
+      .map((t) => [t.id, tabLabel(t)]),
   );
   const rows: Row[] = [];
   // Shortcut: keyed by tab+active leaf; remote tabs that expose no pane cannot
@@ -194,6 +279,7 @@ export default function WorkspaceAgents(props: {
   tabs: readonly Tab_Serialize[];
   entities?: Record<string, AgentEntity_Serialize>;
   remoteTabs?: readonly RemoteTab[];
+  activeTab?: number | null;
   open(tabId: number, leafId?: number): void;
   /** The space's shells run on the host, whose agent settings hooks change. */
   local?: boolean;
@@ -287,8 +373,10 @@ export default function WorkspaceAgents(props: {
     try {
       await commands.agentEnableHooks(agent);
       setHook(agent, "enabled");
+      return true;
     } catch (error) {
       setHook(agent, { error: String(error) });
+      return false;
     }
   };
   const hookNote = (agent: string, name: string, managed: boolean) => {
@@ -305,21 +393,67 @@ export default function WorkspaceAgents(props: {
       }
       return `Hooks are on, but ${name} has not reported yet.${trust}`;
     }
-    if (typeof state === "object")
-      return `Could not turn on hooks: ${state.error}`;
     return "Terax's hooks are off, so Terax only sees that it runs.";
   };
-  const groups = createMemo(() => groupByTab(rows(), activity()));
+  const items = createMemo(() =>
+    groupByTab(rows(), activity()).flatMap((group) =>
+      group.leaves.map((leaf) => {
+        const row = leaf.row as Row;
+        // Prefer the folded, stale-replay-rejected status when we have one;
+        // fall back to the live row for untracked leaves.
+        const status = leaf.activity?.raw ?? row.status;
+        // Its hooks are on but have not reported yet.
+        const waits =
+          status === "running" && !!row.silent && hooks()[row.silent] === "on";
+        return {
+          row,
+          state: stateText(waits ? "starting" : status),
+          updatedAt: row.child
+            ? row.changedAt
+            : (leaf.activity?.updatedAt ?? row.updatedAt),
+        };
+      }),
+    ),
+  );
+  const twins = createMemo(() => lookalikes(items().map((item) => item.row)));
+  const waiting = () =>
+    items().filter((item) => item.state === "Needs you").length;
+  const [minute, setMinute] = createSignal(0);
+  const timer = setInterval(() => setMinute((n) => n + 1), 60_000);
+  onCleanup(() => clearInterval(timer));
   return (
     <section
       aria-label="Workspace agents"
       class="h-full overflow-y-auto text-xs"
     >
       <h2 class="flex h-9 items-center gap-2 border-b border-koma-border px-2">
-        Agents <span class="truncate text-koma-dim">{props.name}</span>
+        Agents
+        <span class="min-w-0 flex-1 truncate text-koma-dim">{props.name}</span>
+        <Show when={waiting()}>
+          <span
+            role="img"
+            aria-label={`${waiting()} ${waiting() === 1 ? "needs" : "need"} you`}
+            title={`${waiting()} ${waiting() === 1 ? "needs" : "need"} you`}
+            class="inline-flex shrink-0 items-center gap-1 tabular-nums text-amber-600 dark:text-amber-400"
+          >
+            <StateMark state="Needs you" />
+            {waiting()}
+          </span>
+        </Show>
+        <Show when={items().length}>
+          <span
+            role="img"
+            aria-label={`${items().length} in all`}
+            title={`${items().length} in all`}
+            class="shrink-0 tabular-nums text-koma-dim"
+          >
+            {items().length}
+          </span>
+        </Show>
       </h2>
       <For
-        each={groups()}
+        each={items()}
+        keyed={(item) => rowKey(item.row)}
         fallback={
           <div class="flex flex-col items-start gap-2 p-3 text-koma-dim">
             <p>
@@ -338,115 +472,225 @@ export default function WorkspaceAgents(props: {
           </div>
         }
       >
-        {(group) => (
-          <div>
-            <h3 class="truncate border-b border-koma-border bg-koma-hover px-2 py-1 text-[11px] text-koma-dim">
-              {group.title}
-            </h3>
-            <For each={group.leaves}>
-              {({ row: activityRow, activity }) => {
-                const row = activityRow as Row;
-                // Prefer the folded, stale-replay-rejected status when we have
-                // one; fall back to the live row for untracked leaves.
-                const shownStatus = () => {
-                  const status = activity?.raw ?? row.status;
-                  // Its hooks are on but have not reported yet.
-                  const waits =
-                    status === "running" &&
-                    !!row.silent &&
-                    hooks()[row.silent] === "on";
-                  return stateText(waits ? "starting" : status);
-                };
-                return (
-                  <>
-                    <button
-                      type="button"
-                      data-agent-row={row.role ?? "other"}
-                      data-child={row.child ? "true" : undefined}
-                      class={[
-                        "flex w-full flex-col gap-1 border-b border-koma-border p-2 text-left hover:bg-koma-hover",
-                        row.child ? "pl-8" : "pl-4",
-                      ]}
-                      onClick={() => props.open(row.tabId, row.leafId)}
-                    >
-                      <span class="w-full truncate">{row.name}</span>
-                      <span class="flex w-full items-center gap-2 text-[11px]">
-                        <span
-                          class={
-                            /Needs you|Failed/.test(shownStatus())
-                              ? "text-amber-600 dark:text-amber-400"
-                              : shownStatus() === "Quiet"
-                                ? "text-koma-dim"
-                                : "text-koma-accent"
-                          }
-                        >
-                          {shownStatus()}
-                          {shownStatus() === "Quiet" && row.quietSince
-                            ? ` since ${clockTime(row.quietSince)}`
-                            : ""}
-                        </span>
+        {(item, index) => {
+          const row = () => item().row;
+          const state = () => item().state;
+          const since = () =>
+            state() === "Quiet" && row().quietSince
+              ? ` since ${clockTime(row().quietSince as number)}`
+              : "";
+          const twin = () => twins().get(rowKey(row()));
+          const label = () =>
+            [
+              row().title,
+              twin() ?? row().name,
+              row().role === "coordinator" &&
+                row().title !== "coordinator" &&
+                "coordinator",
+              `${state().toLowerCase()}${since()}`,
+            ]
+              .filter(Boolean)
+              .join(", ");
+          const second = () =>
+            [/Needs you|Failed/.test(state()) && state(), twin()].filter(
+              Boolean,
+            );
+          const age = () => {
+            const at =
+              state() === "Quiet"
+                ? (row().quietSince ?? item().updatedAt)
+                : item().updatedAt;
+            minute();
+            return at ? formatAge(at, Date.now()) : "";
+          };
+          const active = () =>
+            props.activeTab != null && row().tabId === props.activeTab;
+          const hook = () => {
+            const agent = row().silent;
+            const status = agent ? hooks()[agent] : undefined;
+            const text =
+              agent && status && hookNote(agent, row().name, !!row().role);
+            return agent && status && text
+              ? { agent, status, text }
+              : undefined;
+          };
+          const failure = () => {
+            const status = hook()?.status;
+            return typeof status === "object" ? status.error : undefined;
+          };
+          return (
+            <div
+              class={
+                !row().role && items()[index() - 1]?.row.role ? "mt-2" : ""
+              }
+            >
+              <div
+                class={[
+                  "group/agent relative flex min-h-7 items-center gap-1 pr-2 pointer-coarse:min-h-11",
+                  active() ? "bg-koma-active" : "hover:bg-koma-hover",
+                ]}
+              >
+                <Show when={row().child}>
+                  <span
+                    aria-hidden="true"
+                    class="ml-4 w-px shrink-0 self-stretch bg-koma-border"
+                  />
+                </Show>
+                {/* Its ::after covers the row, so the whole row opens the tab. */}
+                <button
+                  type="button"
+                  data-agent-row={row().role ?? "other"}
+                  data-child={row().child ? "true" : undefined}
+                  aria-label={label()}
+                  aria-current={active() ? "true" : undefined}
+                  title={label()}
+                  class="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-2 text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                  onClick={() => props.open(row().tabId, row().leafId)}
+                >
+                  <AgentMark agent={row().name} size={14} />
+                  <StateMark state={state()} />
+                  <span class="min-w-0 flex-1">
+                    <span class="flex items-center gap-1">
+                      <span class="truncate">{row().title}</span>
+                      <Show when={row().role === "coordinator"}>
+                        <Icon
+                          icon={HierarchyIcon}
+                          size={12}
+                          strokeWidth={1.75}
+                          class="shrink-0 text-koma-dim"
+                        />
+                      </Show>
+                    </span>
+                    <Show when={second().length}>
+                      <span
+                        class={[
+                          "block truncate text-[11px]",
+                          state() === "Needs you"
+                            ? "text-amber-600 dark:text-amber-400"
+                            : state() === "Failed"
+                              ? "text-destructive"
+                              : "text-koma-dim",
+                        ]}
+                      >
+                        {second().join(" · ")}
                       </span>
-                    </button>
-                    <Show when={canAdopt(row)}>
-                      <div class="border-b border-koma-border px-2 pb-2">
+                    </Show>
+                  </span>
+                </button>
+                <Show when={hook()}>
+                  {(note) => (
+                    <Popover
+                      label={`Status of ${row().name}`}
+                      align="end"
+                      class="w-64 gap-2 p-3 text-xs"
+                      trigger={({ id, open, toggle }) => (
                         <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            if (row.leafId != null)
-                              void adopt(row.tabId, row.leafId);
-                          }}
+                          variant="ghost"
+                          size="icon-xs"
+                          class="hit-dense z-10 text-koma-dim pointer-coarse:w-11"
+                          aria-label={`About the status of ${row().title}`}
+                          title={`About the status of ${row().title}`}
+                          aria-haspopup="dialog"
+                          aria-expanded={open() ? "true" : "false"}
+                          aria-controls={open() ? id : undefined}
+                          onClick={toggle}
                         >
-                          Let it use workers
+                          <Icon
+                            icon={InformationCircleIcon}
+                            size={14}
+                            strokeWidth={1.75}
+                          />
                         </Button>
-                      </div>
-                    </Show>
-                    <Show
-                      when={row.silent && hooks()[row.silent] && row.silent}
-                    >
-                      {(agent) => (
-                        <Show when={hookNote(agent(), row.name, !!row.role)}>
-                          {(note) => (
-                            <div class="flex flex-col items-start gap-1.5 border-b border-koma-border p-2 pl-4 text-[11px] text-koma-dim">
-                              <p
-                                class="break-words"
-                                role={
-                                  typeof hooks()[agent()] === "object"
-                                    ? "alert"
-                                    : "status"
-                                }
-                              >
-                                {note()}
-                              </p>
-                              <Show
-                                when={
-                                  !["on", "enabled"].includes(
-                                    hooks()[agent()] as string,
-                                  )
-                                }
-                              >
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  disabled={hooks()[agent()] === "enabling"}
-                                  onClick={() => void enable(agent())}
-                                >
-                                  {hooks()[agent()] === "enabling"
-                                    ? "Turning on"
-                                    : "Turn on status"}
-                                </Button>
-                              </Show>
-                            </div>
-                          )}
-                        </Show>
                       )}
-                    </Show>
-                  </>
-                );
-              }}
-            </For>
-          </div>
-        )}
+                    >
+                      {(close) => (
+                        <>
+                          <p role="status" class="break-words">
+                            {note().text}
+                          </p>
+                          <Show
+                            when={
+                              note().status !== "on" &&
+                              note().status !== "enabled"
+                            }
+                          >
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              class="self-start"
+                              disabled={note().status === "enabling"}
+                              onClick={() =>
+                                // Closed on failure: it would cover the alert.
+                                void enable(note().agent).then(
+                                  (done) => done || close(),
+                                )
+                              }
+                            >
+                              {note().status === "enabling"
+                                ? "Turning on"
+                                : "Turn on status"}
+                            </Button>
+                          </Show>
+                        </>
+                      )}
+                    </Popover>
+                  )}
+                </Show>
+                <Show when={canAdopt(row())}>
+                  <DropdownMenu
+                    label={`Actions for ${row().title}`}
+                    align="end"
+                    trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
+                      <Button
+                        id={triggerId}
+                        variant="ghost"
+                        size="icon-xs"
+                        class="hit-dense z-10 text-koma-dim opacity-0 group-hover/agent:opacity-100 group-focus-within/agent:opacity-100 aria-expanded:opacity-100 pointer-coarse:w-11 pointer-coarse:opacity-100"
+                        aria-label={`Actions for ${row().title}`}
+                        title={`Actions for ${row().title}`}
+                        aria-haspopup="menu"
+                        aria-expanded={open() ? "true" : "false"}
+                        aria-controls={open() ? id : undefined}
+                        onClick={toggle}
+                        onKeyDown={onKeyDown}
+                      >
+                        <Icon
+                          icon={MoreHorizontalIcon}
+                          size={14}
+                          strokeWidth={1.75}
+                        />
+                      </Button>
+                    )}
+                  >
+                    {() => (
+                      <MenuItem
+                        onSelect={() => {
+                          const { tabId, leafId } = row();
+                          if (leafId != null) void adopt(tabId, leafId);
+                        }}
+                      >
+                        Let it use workers
+                      </MenuItem>
+                    )}
+                  </DropdownMenu>
+                </Show>
+                <Show when={age()}>
+                  <span class="min-w-[3ch] shrink-0 text-right text-[11px] tabular-nums text-koma-dim">
+                    {age()}
+                  </span>
+                </Show>
+              </div>
+              <Show when={failure()}>
+                <p
+                  role="alert"
+                  class="select-text break-words px-2 pb-1.5 text-[11px] text-destructive"
+                >
+                  Could not turn on hooks: {failure()}
+                </p>
+              </Show>
+            </div>
+          );
+        }}
       </For>
       <Show when={adoptError()}>
         <p role="alert" class="select-text break-words p-2 text-destructive">

@@ -24,11 +24,6 @@ const EXCEPTIONS: [file: string, classes: string, reason: string][] = [
     "gap-2.5 rounded-md px-2 py-2",
     "list row with two lines",
   ],
-  [
-    "features/sidebar/WorkspaceAgents.tsx",
-    "border-b border-koma-border p-2",
-    "list row with two lines",
-  ],
   ["ui/toggle.tsx", "h-8 min-w-8", "unused lg size; using it fails here"],
   ["web/terminal/TypingBar.tsx", "h-9", "terminal keys for a finger"],
 ];
