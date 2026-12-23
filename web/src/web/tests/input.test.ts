@@ -71,4 +71,19 @@ describe("encodeKeydown with a real DOM KeyboardEvent", () => {
     expect(bytes).not.toBeNull();
     expect(new TextDecoder().decode(bytes!)).toBe("x");
   });
+
+  it("a soft keyboard's key without a code still encodes", () => {
+    const { model, captured } = fakeModel([13]);
+    const enter = new KeyboardEvent("keydown", { key: "Enter" });
+    expect(Array.from(encodeKeydown(model, enter)!)).toEqual([13]);
+    expect(captured.data!.key).toBe(Key.ENTER);
+    const c = new KeyboardEvent("keydown", { key: "c" });
+    expect(Array.from(encodeKeydown(model, c)!)).toEqual([0x63]);
+    expect(Array.from(encodeKeydown(model, c, { ctrl: true })!)).toEqual([3]);
+    expect(Array.from(encodeKeydown(model, c, { shift: true })!)).toEqual([
+      0x43,
+    ]);
+    const none = new KeyboardEvent("keydown", { key: "Unidentified" });
+    expect(encodeKeydown(model, none)).toBeNull();
+  });
 });

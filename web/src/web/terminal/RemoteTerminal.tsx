@@ -6,7 +6,9 @@ import { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
 import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
   clipboardShortcut,
+  ignoredForIme,
   isSmartCopy,
+  type KeyContext,
 } from "@/features/terminal/ghostty/input/keyRouting";
 import {
   type MousePoint,
@@ -79,6 +81,7 @@ import {
   setRemotePtyFocus,
   setRemotePtyModel,
 } from "./remoteFileDrop";
+import { attachSoftKeyboard, type SoftKeyboard } from "./softKeyboard";
 import { TypingBar } from "./TypingBar";
 import {
   type CursorSpan,
@@ -94,6 +97,16 @@ import {
   viewportCanScroll,
   ZOOM_KEY,
 } from "./view";
+
+/** The key events an input method owns are the same as on the desktop. */
+const IME_CONTEXT: KeyContext = {
+  isMac: false,
+  isWindows: false,
+  optionIsMeta: () => false,
+  composing: () => false,
+  alternateScreen: () => false,
+  kittyFlags: () => 0,
+};
 
 /** A shorter wait shows nothing: a text that only flashes looks like a fault. */
 const SLOW_MS = 500;
@@ -219,6 +232,7 @@ export function RemoteTerminal(props: {
 
   let viewport: HTMLDivElement | undefined;
   let input: HTMLTextAreaElement | undefined;
+  let softKeyboard: SoftKeyboard | undefined;
   // A shown terminal takes the keyboard, as on the desktop. The browser
   // refuses it while the pane is still hidden, so try once more.
   createEffect(
@@ -897,7 +911,7 @@ export function RemoteTerminal(props: {
     return dispose;
   }
 
-  const sendBytes = (bytes: Uint8Array, paste = false) => {
+  const post = (bytes: Uint8Array, paste = false) => {
     if (hidden || !props.typing || props.allowInput?.(bytes, paste) === false) return;
     void sendInput(
       props.ptyId,
@@ -907,14 +921,20 @@ export function RemoteTerminal(props: {
     ).catch(() => undefined);
   };
 
+  /** Anything but the soft keyboard's own text, which mirrors its field. */
+  const sendBytes = (bytes: Uint8Array, paste = false) => {
+    softKeyboard?.reset();
+    post(bytes, paste);
+  };
+
   // The Ctrl+V whose paste event is due: the program gets the key when the
   // clipboard holds no text.
   let pasteKey: KeyboardEvent | null = null;
 
   const handleKeyDown = (event: KeyboardEvent) => {
     pasteKey = null;
-    if (event.isComposing) return;
     const isMac = isMacPlatform();
+    if (ignoredForIme(event, { ...IME_CONTEXT, isMac })) return;
     const clipboard = clipboardShortcut(event, { isMac });
     const smart = isSmartCopy(event, {
       isMac,
@@ -938,10 +958,7 @@ export function RemoteTerminal(props: {
     }
     const model = modelRef;
     if (!props.typing || !model) return;
-    const bytes = encodeKeydown(model, event, {
-      ctrl: mods().ctrl,
-      alt: mods().alt,
-    });
+    const bytes = encodeKeydown(model, event, mods());
     if (!bytes) return;
     event.preventDefault();
     setMods(NO_MODS);
@@ -956,6 +973,40 @@ export function RemoteTerminal(props: {
   const sendChar = (char: string) => {
     sendBytes(applyStickyMods(new TextEncoder().encode(char), mods()));
     setMods(NO_MODS);
+  };
+
+  const isLatched = () => mods().ctrl || mods().alt || mods().shift;
+
+  const attachInput = (el: HTMLTextAreaElement) => {
+    const coarse =
+      typeof matchMedia === "function" &&
+      matchMedia("(pointer: coarse)").matches;
+    softKeyboard = attachSoftKeyboard(el, {
+      keepText: coarse,
+      streamComposition: coarse && !isMacPlatform(),
+      latched: isLatched,
+      onEdit: (backspaces, text) => {
+        const model = modelRef;
+        if (!model) return;
+        const latched = mods();
+        const once = isLatched();
+        const back = encodeRowKey(model, "Backspace", text ? NO_MODS : latched);
+        const bytes = Array.from({ length: backspaces }, () => [...back]).flat();
+        if (text)
+          bytes.push(
+            ...applyStickyMods(new TextEncoder().encode(text), latched),
+          );
+        post(Uint8Array.from(bytes));
+        if (!once) return;
+        // The field holds the letter, the line does not.
+        softKeyboard?.reset();
+        setMods(NO_MODS);
+      },
+      onEnter: () => sendKey("Enter"),
+      onPaste: (text) => {
+        if (modelRef) sendBytes(encodePaste(modelRef, text), true);
+      },
+    });
   };
 
   const handlePaste = (event: ClipboardEvent) => {
@@ -1193,6 +1244,7 @@ export function RemoteTerminal(props: {
               <textarea
                 ref={(el) => {
                   input = el;
+                  attachInput(el);
                   if (props.leafId != null && !props.hidden)
                     setRemotePtyFocus(props.leafId, () => el.focus());
                 }}
