@@ -1010,7 +1010,10 @@ describe("rows, menus and text", () => {
     const { view, send, focus } = await mount({
       initial: listReply,
       props: { onOpenFile },
-      handle: () => listReply,
+      handle: (request) =>
+        request.kind === "resolveArtifact"
+          ? { path: "/space/src/report.md" }
+          : listReply,
     });
     await openMore(view, "More: Fix CSV");
     expect(screen.getByRole("menuitem", { name: "Open tab" })).toBeTruthy();
@@ -1035,7 +1038,18 @@ describe("rows, menus and text", () => {
     flush();
     expect(view.getByRole("button", { name: "Open file" })).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Open file" }));
-    expect(onOpenFile).toHaveBeenCalledWith("src/report.md");
+    await waitFor(() =>
+      expect(onOpenFile).toHaveBeenCalledWith("/space/src/report.md"),
+    );
+    expect(send.mock.calls.map(([r]) => r)).toContainEqual({
+      kind: "resolveArtifact",
+      spaceId: "A",
+      activationEpoch: 1,
+      bootId: boot,
+      runId: "r1",
+      revision: 3,
+      artifact: "src/report.md",
+    });
     expect(view.getByText(/look here/)).toBeTruthy();
     expect(view.getByRole("group", { name: "Inbox for backend" })).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Take over" }));
@@ -1043,6 +1057,59 @@ describe("rows, menus and text", () => {
     await settle();
     fireEvent.click(view.getByText("Return to coordinator").closest("button")!);
     await waitFor(() => expect(kinds(send)).toContain("returnRun"));
+  });
+
+  it("says so when a reported file cannot be opened", async () => {
+    const onOpenFile = vi.fn();
+    const listReply = {
+      ...base,
+      tasks: [task(1, "in_progress", { title: "Fix CSV", runs: ["r1"] })],
+      runs: [
+        {
+          runId: "r1",
+          tabName: "backend",
+          title: "Fix CSV",
+          status: "running",
+          revision: 3,
+          canTakeover: false,
+          artifact: "src/gone.md",
+        },
+      ],
+    };
+    let refusal: unknown;
+    const { view } = await mount({
+      initial: listReply,
+      props: { onOpenFile },
+      handle: (request) => {
+        if (request.kind === "resolveArtifact") throw refusal;
+        return listReply;
+      },
+    });
+    fireEvent.click(view.getByText("Fix CSV").closest("button")!);
+    flush();
+    for (const reason of [
+      "not_found",
+      "permission_denied",
+      "permission denied",
+    ]) {
+      refusal = { code: "forbidden", message: reason };
+      fireEvent.click(view.getByRole("button", { name: "Open file" }));
+      await waitFor(() =>
+        expect(view.getByRole("alert").textContent).toBe(
+          "This file cannot be opened. It was moved or deleted, or it is not in this Space.",
+        ),
+      );
+      await settle();
+      refusal = { code: "forbidden", message: "stale_context" };
+      fireEvent.click(view.getByRole("button", { name: "Open file" }));
+      await waitFor(() =>
+        expect(view.getByRole("alert").textContent).toBe(
+          "This task changed meanwhile. Choose again.",
+        ),
+      );
+      await settle();
+    }
+    expect(onOpenFile).not.toHaveBeenCalled();
   });
 
   it("opens a waiting brief by itself and keeps messages and copy brief in the opened row", async () => {
@@ -1267,7 +1334,9 @@ describe("rows, menus and text", () => {
           ? listReply
           : request.kind === "reserve"
             ? { runs: [], approvalId: "ticket" }
-            : { runs: [] },
+            : request.kind === "resolveArtifact"
+              ? { path: "/space/src/report.md" }
+              : { runs: [] },
       props: { onOpenFile },
     });
     const row = view.getByText("Fix CSV").closest("article")!;
@@ -1281,7 +1350,18 @@ describe("rows, menus and text", () => {
     expect(view.getByText("src/report.md")).toBeTruthy();
     expect(view.getByRole("button", { name: "View result" })).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Open file" }));
-    expect(onOpenFile).toHaveBeenCalledWith("src/report.md");
+    await waitFor(() =>
+      expect(onOpenFile).toHaveBeenCalledWith("/space/src/report.md"),
+    );
+    expect(send.mock.calls.map(([r]) => r)).toContainEqual({
+      kind: "resolveArtifact",
+      spaceId: "A",
+      activationEpoch: 1,
+      bootId: boot,
+      runId: "r1",
+      revision: 0,
+      artifact: "src/report.md",
+    });
     await openMore(view, "More: Fix CSV");
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Continue with a new worker" }),

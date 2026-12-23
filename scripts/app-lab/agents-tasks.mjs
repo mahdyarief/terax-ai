@@ -527,6 +527,20 @@ class Run {
     if (await show.count() && await show.isVisible().catch(() => false)) await show.click();
   }
 
+  /** Opens the reported file of a task from another tab and expects its text. */
+  async openFile(page, id, step) {
+    const row = this.panel(page).locator(`article[data-task-id="${id}"]`);
+    const head = row.locator("button[aria-expanded]").filter({ has: page.locator("[data-task-title]") });
+    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+    const text = page.locator(".cm-content", { hasText: "CSV rows: 3" }).filter({ visible: true });
+    await page.getByRole("tab", { name: "home" }).first().click();
+    await text.waitFor({ state: "hidden", timeout: 5000 });
+    await row.getByRole("button", { name: "Open file", exact: true }).click();
+    await text.waitFor({ timeout: 8000 });
+    check(`${step}: Open file shows the reported file`, true);
+    await head.click();
+  }
+
   async agentCount(page) {
     const text = await page.locator("button[title=Agents][aria-expanded]").first().textContent().catch(() => "");
     const match = /(\d+)\s+waiting\s+decisions?/.exec(text ?? "");
@@ -702,6 +716,7 @@ async function flow(run) {
     return c === "Reported, coordinator checks it" && d === "Reported, coordinator checks it" ? true : null;
   });
   check("step 3: both windows showed Waiting, reported, coordinator checks it", true);
+  await run.openFile(wide, 1, "step 3: running worker");
   run.open("complete");
   await run.waitEvent("step 3: the coordinator completed the task", (e) => e.event === "completed", 20_000);
   for (const [name, page] of [["wide", wide], ["narrow", narrow]]) {
@@ -806,6 +821,8 @@ async function flow(run) {
     const note7 = await run.noteText(page, 4);
     check(`step 7: ${name} says "Terax restarted, result unknown"`, note7 === "Terax restarted, result unknown", note7);
   }
+
+  await run.openFile(wide, 1, "step 7: ended worker after the restart");
 
   // Step 9, for each host's pages before they close: no New task button.
   const noNewTask = async (pages) => {

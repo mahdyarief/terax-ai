@@ -1,6 +1,7 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { createSignal, For, onCleanup, Show } from "solid-js";
+import { errorText } from "./approveGroup";
 import type { Run, WorkerRequest, WorkerResult } from "./WorkerPanel";
 
 type Scope = {
@@ -22,6 +23,79 @@ function nextRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
     n.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+const NOT_OPENED = new Set([
+  "not_found",
+  "permission_denied",
+  "permission denied",
+]);
+
+/** Opens a reported file by the path the host gives back for it. */
+export function OpenFileButton(props: {
+  scope: Scope;
+  runId: string;
+  revision: number;
+  path: string;
+  label?: string;
+  ariaLabel?: string;
+  disabled: boolean;
+  send: Props["send"];
+  onOpen?: (path: string) => void;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let pending = false;
+  let alive = true;
+  onCleanup(() => {
+    alive = false;
+  });
+  async function open() {
+    if (pending || props.disabled) return;
+    pending = true;
+    setBusy(true);
+    setError("");
+    try {
+      const { path } = await props.send({
+        ...props.scope,
+        kind: "resolveArtifact",
+        runId: props.runId,
+        revision: props.revision,
+        artifact: props.path,
+      });
+      if (!alive) return;
+      if (!path) throw new Error("not_found");
+      props.onOpen?.(path);
+    } catch (e) {
+      if (alive)
+        setError(
+          NOT_OPENED.has(errorMessage(e))
+            ? "This file cannot be opened. It was moved or deleted, or it is not in this Space."
+            : errorText(e),
+        );
+    } finally {
+      pending = false;
+      if (alive) setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy() || props.disabled || !props.onOpen}
+        aria-label={props.ariaLabel}
+        onClick={() => void open()}
+      >
+        {props.label ?? "Open file"}
+      </Button>
+      <Show when={error()}>
+        <p role="alert" class="select-text break-words text-destructive">
+          {error()}
+        </p>
+      </Show>
+    </>
+  );
 }
 
 export default function WorkerHandoff(props: Props) {
@@ -71,32 +145,7 @@ export default function WorkerHandoff(props: Props) {
       requestId = "";
     } catch (e) {
       if (!alive || current !== seq) return;
-      setError(errorMessage(e));
-    } finally {
-      pending = false;
-      if (alive) setBusy(false);
-    }
-  }
-
-  async function resolve(artifactPath: string) {
-    if (pending || props.disabled) return;
-    pending = true;
-    const current = ++seq;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await props.send({
-        ...props.scope,
-        kind: "resolveArtifact",
-        runId: props.run.runId,
-        revision: props.run.revision,
-        artifact: artifactPath,
-      });
-      if (!alive || current !== seq || !result.path) return;
-      props.onOpen?.(result.path);
-    } catch (e) {
-      if (!alive || current !== seq) return;
-      setError(errorMessage(e));
+      setError(errorText(e));
     } finally {
       pending = false;
       if (alive) setBusy(false);
@@ -104,15 +153,15 @@ export default function WorkerHandoff(props: Props) {
   }
 
   const openButton = (path: () => string) => (
-    <Button
-      size="sm"
-      variant="outline"
-      disabled={busy() || props.disabled || !props.onOpen}
-      aria-label={`Open artifact ${path()} for ${props.run.tabName}`}
-      onClick={() => void resolve(path())}
-    >
-      Open {path()}
-    </Button>
+    <OpenFileButton
+      {...props}
+      runId={props.run.runId}
+      revision={props.run.revision}
+      path={path()}
+      label={`Open ${path()}`}
+      ariaLabel={`Open artifact ${path()} for ${props.run.tabName}`}
+      disabled={busy() || props.disabled}
+    />
   );
 
   return (

@@ -7,7 +7,7 @@ import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { agentName } from "./AgentSelect";
 import StatusMenu, { MenuOpenWatcher, StatusText } from "./TaskStatus";
-import WorkerHandoff from "./WorkerHandoff";
+import WorkerHandoff, { OpenFileButton } from "./WorkerHandoff";
 import type {
   Allowed,
   CoordinatorState,
@@ -539,14 +539,16 @@ export default function TaskRow(props: {
               <div class="flex min-w-0 flex-wrap items-center gap-2">
                 <code class="min-w-0 break-all text-koma-dim">{path()}</code>
                 <Show when={session.onOpenFile}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    aria-label={`Open artifact ${path()}`}
-                    onClick={() => session.onOpenFile?.(path())}
-                  >
-                    Open file
-                  </Button>
+                  <OpenFileButton
+                    scope={session.scope}
+                    runId={item().id}
+                    revision={0}
+                    path={path()}
+                    ariaLabel={`Open artifact ${path()}`}
+                    disabled={disabled()}
+                    send={session.send}
+                    onOpen={session.onOpenFile}
+                  />
                 </Show>
               </div>
             )}
@@ -1132,12 +1134,15 @@ export function TaskItemRow(props: TaskItemRowProps) {
               <div class="flex min-w-0 flex-wrap items-center gap-2">
                 <code class="min-w-0 break-all text-koma-dim">{path()}</code>
                 <Show when={session.onOpenFile}>
-                  <Button
-                    variant="outline"
-                    onClick={() => session.onOpenFile?.(path())}
-                  >
-                    Open file
-                  </Button>
+                  <OpenFileButton
+                    scope={session.scope}
+                    runId={newest()?.runId ?? lastFinished()?.id ?? ""}
+                    revision={newest()?.revision ?? 0}
+                    path={path()}
+                    disabled={session.busy()}
+                    send={session.send}
+                    onOpen={session.onOpenFile}
+                  />
                 </Show>
               </div>
             )}

@@ -147,7 +147,9 @@ it("opens a reported result file and shows a refusal to someone who cannot send"
   });
   send.mockRejectedValueOnce(new Error("not_found"));
   fireEvent.click(open);
-  expect((await view.findByRole("alert")).textContent).toContain("not_found");
+  expect((await view.findByRole("alert")).textContent).toContain(
+    "This file cannot be opened.",
+  );
   expect(onOpen).not.toHaveBeenCalled();
   send.mockResolvedValueOnce({ runs: [], path: "/root/out/report.md" });
   fireEvent.click(open);

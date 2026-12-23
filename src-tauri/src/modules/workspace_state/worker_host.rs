@@ -577,6 +577,38 @@ impl Workers {
         });
     }
 
+    /// The full path of a file that this run reported or was sent, inside the
+    /// Space's current folder. The finished list is kept per folder.
+    fn reported_file(
+        &self,
+        space: &str,
+        root: &str,
+        run_id: &str,
+        artifact: &str,
+    ) -> Result<String, String> {
+        let base = dunce::canonicalize(root).map_err(|_| "not_found")?;
+        let base = base.to_str().ok_or("not_found")?;
+        let authorized = if let Some(run) = self.live.get(run_id) {
+            run.inbox.list(run_id).is_ok_and(|messages| {
+                let sent = messages.iter().filter_map(|m| m.result.as_ref());
+                artifact_authorized(sent.chain(run.artifact.as_ref()), base, artifact)
+            })
+        } else {
+            self.tasks
+                .finished(space)
+                .iter()
+                .find(|task| task.task_id == run_id)
+                .ok_or("stale_context")?
+                .artifact
+                .as_deref()
+                == Some(artifact)
+        };
+        if !authorized {
+            return Err("permission denied".into());
+        }
+        resolve_in_root(base, artifact)
+    }
+
     fn missing_review(&self, approval_id: &str) -> String {
         if self.registry.approval_expired(approval_id) {
             "This review expired after 10 minutes. Choose Edit draft and review it again.".into()
@@ -2180,29 +2212,15 @@ fn execute_inner(
                     revision,
                     artifact,
                 } => {
-                    let (root, tab, pane, pty) = {
-                        let live = host
-                            .live
-                            .get(run_id)
-                            .filter(|r| stoppable(r, &req.space_id, req.activation_epoch, *revision))
-                            .ok_or("stale_context")?;
-                        (meta.root.as_deref().unwrap_or_default().to_owned(), live.tab, live.pane, live.pty)
-                    };
-                    visible_leaf(app, &s.model, &req.space_id, tab, pane, pty)?;
-                    let base = dunce::canonicalize(&root).map_err(|_| "not_found")?;
-                    let base = base.to_str().ok_or("not_found")?;
-                    let authorized = host
-                        .live
-                        .get(run_id)
-                        .and_then(|r| Some((r.inbox.list(run_id).ok()?, r.artifact.as_ref())))
-                        .is_some_and(|(messages, reported)| {
-                            let sent = messages.iter().filter_map(|m| m.result.as_ref());
-                            artifact_authorized(sent.chain(reported), base, artifact)
-                        });
-                    if !authorized {
-                        return Err("permission denied".into());
+                    // An ended run has no terminal left to compare.
+                    if let Some(run) = host.live.get(run_id) {
+                        if !stoppable(run, &req.space_id, req.activation_epoch, *revision) {
+                            return Err("stale_context".into());
+                        }
+                        visible_leaf(app, &s.model, &req.space_id, run.tab, run.pane, run.pty)?;
                     }
-                    response["path"] = json!(resolve_in_root(base, artifact)?);
+                    response["path"] =
+                        json!(host.reported_file(&req.space_id, root, run_id, artifact)?);
                 }
                 Action::Takeover { run_id, revision } => {
                     host.take_over(&view, run_id, *revision)?;
@@ -5638,6 +5656,45 @@ pub(super) mod tests {
         assert_eq!(item["status"], "needs_you");
         assert_eq!(item["stored"], "in_progress");
         assert!(item["reason"].as_str().is_some());
+    }
+
+    #[test]
+    fn a_reported_file_opens_while_the_run_lives_and_after_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        for file in ["root/out/result.txt", "root/secret.txt", "outside.txt"] {
+            std::fs::write(dir.path().join(file), "ok").unwrap();
+        }
+        let root = root.to_str().unwrap();
+        let mut host = Workers::default();
+        let mut run = live("space");
+        run.set_report("done", Some(result_file(root, "out/result.txt").unwrap()));
+        host.live.insert("run".into(), run);
+        let open = |host: &Workers, space: &str, root: &str, path: &str| {
+            host.reported_file(space, root, "run", path)
+        };
+        let expected = resolve_in_root(root, "out/result.txt").unwrap();
+        for ended in [false, true] {
+            if ended {
+                host.leave("run", None);
+            }
+            assert_eq!(open(&host, "space", root, "out/result.txt"), Ok(expected.clone()));
+            for path in ["secret.txt", "../outside.txt", expected.as_str()] {
+                assert_eq!(open(&host, "space", root, path), Err("permission denied".into()));
+            }
+        }
+        assert_eq!(open(&host, "other", root, "out/result.txt"), Err("stale_context".into()));
+        std::fs::remove_file(&expected).unwrap();
+        assert_eq!(open(&host, "space", root, "out/result.txt"), Err("not_found".into()));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("outside.txt"), &expected).unwrap();
+            assert_eq!(
+                open(&host, "space", root, "out/result.txt"),
+                Err("permission_denied".into())
+            );
+        }
     }
 
     #[test]

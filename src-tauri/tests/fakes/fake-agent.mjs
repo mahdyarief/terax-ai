@@ -679,7 +679,9 @@ async function tasksWorker(session) {
   await session.callTool("task_report", { message: "Using the answer; importing.", state: "progress" });
   event("reported", { role, task: briefHead, via: "mcp", state: "progress" });
   await sleep(900);
-  const done = await session.callTool("task_report", { message: "CSV import fixed.", state: "done" });
+  fs.mkdirSync("out", { recursive: true });
+  fs.writeFileSync("out/result.txt", "CSV rows: 3\n");
+  const done = await session.callTool("task_report", { message: "CSV import fixed.", state: "done", artifact: "out/result.txt" });
   if (!done.ok) {
     event("tool-error", { role, tool: "task_report", reason: safe(done.text).slice(0, 300) });
     session.close();

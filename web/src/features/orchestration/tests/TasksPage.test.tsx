@@ -903,3 +903,41 @@ it("adds the tools line to the review only when the reserve reply says so", asyn
     cleanup();
   }
 });
+
+it("opens the file of a finished worker through the host on an older list", async () => {
+  const onOpenFile = vi.fn();
+  const initial: WorkerResult = {
+    ...base,
+    runs: [],
+    finished: [
+      {
+        taskId: "old",
+        title: "Old task",
+        tabName: "backend",
+        state: "done",
+        artifact: "out/result.txt",
+        startedAt: 1,
+        endedAt: 2,
+      },
+    ],
+  };
+  const { view, send } = await mount({
+    initial,
+    props: { onOpenFile },
+    handle: (request) =>
+      request.kind === "resolveArtifact"
+        ? { path: "/space/out/result.txt" }
+        : initial,
+  });
+  fireEvent.click(view.getByRole("button", { name: "View result" }));
+  flush();
+  fireEvent.click(
+    view.getByRole("button", { name: "Open artifact out/result.txt" }),
+  );
+  await waitFor(() =>
+    expect(onOpenFile).toHaveBeenCalledWith("/space/out/result.txt"),
+  );
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "resolveArtifact")![0],
+  ).toMatchObject({ runId: "old", artifact: "out/result.txt" });
+});
