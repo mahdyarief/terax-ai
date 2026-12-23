@@ -45,6 +45,25 @@ pub(super) fn encode(
     input: NativeInput,
     terminal: &mut terax_vt::Terminal,
 ) -> Result<Vec<u8>, NativeFailure> {
+    encode_with(input, terminal, false)
+}
+
+/// Terax's own paste must never leave out the brackets: when mode 2004 is off
+/// at this moment nothing is written.
+#[cfg(feature = "native-vt")]
+pub(super) fn encode_own(
+    input: NativeInput,
+    terminal: &mut terax_vt::Terminal,
+) -> Result<Vec<u8>, NativeFailure> {
+    encode_with(input, terminal, true)
+}
+
+#[cfg(feature = "native-vt")]
+fn encode_with(
+    input: NativeInput,
+    terminal: &mut terax_vt::Terminal,
+    own: bool,
+) -> Result<Vec<u8>, NativeFailure> {
     let mode = |n| terminal.mode(n, false).map_err(NativeFailure::fault);
     let submit = matches!(&input, NativeInput::Submit { .. });
     match input {
@@ -87,7 +106,12 @@ pub(super) fn encode(
                 return Err(NativeFailure::request("paste exceeds 8 MiB"));
             }
             let text = text.replace("\r\n", "\r").replace('\n', "\r");
-            let mut bytes = if (!submit || text.contains(['\r', '\x1b'])) && mode(2004)? {
+            let brackets = !submit || text.contains(['\r', '\x1b']);
+            let mode_2004 = mode(2004)?;
+            if own && brackets && !mode_2004 {
+                return Err(NativeFailure::request("bracketed paste is off"));
+            }
+            let mut bytes = if brackets && mode_2004 {
                 format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "␛")).into_bytes()
             } else {
                 text.into_bytes()

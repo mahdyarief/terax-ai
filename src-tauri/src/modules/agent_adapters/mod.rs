@@ -68,7 +68,7 @@ pub fn launch(
     let manual = matches!(agent.brief, AgentBrief::Manual { .. });
     validate_brief(brief, manual)?;
     let auto = matches!(agent.brief, AgentBrief::Manual { auto: true })
-        && !never_auto(&agent.program);
+        && !never_auto(&agent.program, &agent.args);
     let mut argv = vec![agent.program];
     argv.extend(agent.args);
     if let (Some(flag), Some(model)) = (agent.model_flag, model) {
@@ -90,15 +90,56 @@ pub fn launch(
 
 /// Freebuff blocks input from other programs, and a shell would run the task
 /// as commands, so neither is ever typed into by Terax.
-fn never_auto(program: &str) -> bool {
-    const NEVER: [&str; 9] = [
-        "freebuff", "sh", "bash", "dash", "zsh", "fish", "pwsh", "powershell", "cmd",
-    ];
-    Path::new(program)
+const SHELLS: [&str; 12] = [
+    "sh", "bash", "dash", "zsh", "fish", "pwsh", "powershell", "cmd", "ksh", "csh", "tcsh",
+    "nu",
+];
+
+fn file_stem(value: &str) -> String {
+    Path::new(value)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(str::to_lowercase)
-        .is_some_and(|stem| NEVER.contains(&stem.as_str()))
+        .unwrap_or_default()
+}
+
+fn is_shell(value: &str) -> bool {
+    let stem = file_stem(value);
+    SHELLS.contains(&stem.as_str())
+}
+
+fn is_env(value: &str) -> bool {
+    file_stem(value) == "env"
+}
+
+/// A name in any path component, or the file stem of its last component, is
+/// Freebuff; a trailing `@version` on the name does not hide it.
+fn names_freebuff(value: &str) -> bool {
+    let named = |part: &str| {
+        let lower = part.to_ascii_lowercase();
+        let stem = file_stem(part);
+        lower
+            .split('@')
+            .next()
+            .is_some_and(|name| name == "freebuff")
+            || stem
+                .split('@')
+                .next()
+                .is_some_and(|name| name == "freebuff")
+    };
+    value
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .any(named)
+}
+
+fn never_auto(program: &str, args: &[String]) -> bool {
+    if is_shell(program) || (is_env(program) && args.iter().any(|arg| is_shell(arg))) {
+        return true;
+    }
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .any(names_freebuff)
 }
 
 pub fn check_model(agent: &ResolvedAgent, model: Option<&str>) -> Result<(), AdapterError> {
@@ -258,6 +299,38 @@ mod tests {
         let mut normal = agent(AgentBrief::Manual { auto: true }, None);
         normal.program = "/opt/agent".into();
         assert!(launch(normal, None, "do it").unwrap().auto);
+    }
+
+    #[test]
+    fn freebuff_and_shells_through_other_commands_are_never_automatic() {
+        let refused = [
+            ("npx", vec!["freebuff"]),
+            ("npx", vec!["freebuff@latest"]),
+            ("env", vec!["freebuff"]),
+            ("node", vec!["/opt/freebuff/index.js"]),
+            ("node", vec!["/opt/FreeBuff@2/lib/index.js"]),
+            ("freebuff@latest", vec![]),
+            ("env", vec!["bash"]),
+            ("env", vec!["/bin/ksh"]),
+            ("ksh", vec![]),
+            ("csh", vec![]),
+            ("tcsh", vec![]),
+            ("nu", vec![]),
+            ("/usr/bin/env", vec!["zsh", "-lc", "x"]),
+        ];
+        for (program, args) in refused {
+            let mut custom = agent(AgentBrief::Manual { auto: true }, None);
+            custom.program = program.into();
+            custom.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let made = launch(custom, None, "do it").unwrap();
+            assert!(made.manual, "{program} {args:?}");
+            assert!(!made.auto, "{program} {args:?}");
+            assert!(!made.argv.iter().any(|arg| arg == "do it"), "{program} {args:?}");
+        }
+        let mut ordinary = agent(AgentBrief::Manual { auto: true }, None);
+        ordinary.program = "npx".into();
+        ordinary.args = vec!["some-agent".into(), "--model".into(), "x".into()];
+        assert!(launch(ordinary, None, "do it").unwrap().auto);
     }
 
     #[test]

@@ -290,6 +290,7 @@ pub(super) fn finished_own(
 ) -> bool {
     live.values().any(|run| {
         own_worker(run, pty, space, epoch, host_session)
+            && run.report_state.as_deref() != Some("question")
             && (run.report.is_some() || run.complete)
     })
 }
@@ -297,7 +298,8 @@ pub(super) fn finished_own(
 pub(super) fn limit_reached(finished_own: bool) -> Value {
     let advice = if finished_own {
         "Three workers are already open, and at least one has finished. \
-         Run `terax agent stop --tab <name>` to end a finished worker, then try again."
+         Run `terax agent stop --tab <name> --request-id <id>` to end a finished worker, \
+         then try again."
     } else {
         "Three workers are already running. Run `terax agent wait` and try again."
     };

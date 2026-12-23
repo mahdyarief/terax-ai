@@ -154,16 +154,15 @@ impl Live {
             .map(str::to_owned);
         self.updated_at = clock();
     }
-    /// Applies the result of typing the brief; `Stopped` leaves it unchanged.
+    /// Applies the result of typing the brief; `Stopped` leaves the text to
+    /// the person and only removes the typing mark.
     fn type_result(&mut self, result: TypeBrief) {
-        if result == TypeBrief::Stopped {
-            return;
-        }
         match result {
             TypeBrief::Sent => {
                 self.paste = None;
                 self.paste_state = None;
             }
+            TypeBrief::Stopped => self.paste_state = None,
             other => self.paste_state = other.paste_state(),
         }
         self.updated_at = clock();
@@ -380,23 +379,37 @@ fn type_brief_in_background(
     still: impl Fn(&AppHandle) -> bool + Send + 'static,
     store: impl FnOnce(&AppHandle, TypeBrief) + Send + 'static,
 ) {
-    let app = app.clone();
+    let thread_app = app.clone();
     let space = space.to_owned();
     let label = label.to_owned();
     log::info!("workers: typing brief target={label} space={space} pty={pty}");
-    let _ = std::thread::Builder::new()
+    let thread_label = label.clone();
+    let thread_space = space.clone();
+    let sync_space = space.clone();
+    let store = Arc::new(Mutex::new(Some(store)));
+    let thread_store = Arc::clone(&store);
+    let spawned = std::thread::Builder::new()
         .name("terax-type-brief".into())
         .spawn(move || {
-            let result = match app.state::<PtyState>().session_handle(pty) {
-                Some(session) => session.type_brief(&text, || still(&app)),
+            let result = match thread_app.state::<PtyState>().session_handle(pty) {
+                Some(session) => session.type_brief(&text, || still(&thread_app)),
                 None => TypeBrief::Stopped,
             };
             log::info!(
-                "workers: typed brief target={label} space={space} pty={pty} result={result:?}"
+                "workers: typed brief target={thread_label} space={thread_space} pty={pty} result={result:?}"
             );
-            store(&app, result);
-            panel_topic::sync(&app, Some(&space));
+            if let Some(store) = thread_store.lock().unwrap().take() {
+                store(&thread_app, result);
+            }
+            panel_topic::sync(&thread_app, Some(&sync_space));
         });
+    if spawned.is_err() {
+        log::warn!("workers: typing thread could not start target={label} space={space} pty={pty}");
+        if let Some(store) = store.lock().unwrap().take() {
+            store(app, TypeBrief::Stopped);
+        }
+        panel_topic::sync(app, Some(&space));
+    }
 }
 
 fn type_worker_brief(app: &AppHandle, space: &str, run_id: &str, pty: u32, text: String) {
@@ -641,6 +654,16 @@ fn ticket_owner(caller: &Caller, override_key: Option<&str>) -> String {
             Caller::Browser(scope) => scope.device_id.clone(),
         },
     }
+}
+
+pub(super) fn browser_manage(
+    devices: &crate::modules::web_remote::devices::DeviceStore,
+    scope: &AccessScope,
+    space_id: &str,
+) -> bool {
+    devices
+        .orchestration_grant(&scope.device_id, scope.grant_epoch, space_id)
+        .is_some_and(|g| g.manage)
 }
 
 pub(super) fn browser_rights(
@@ -1267,11 +1290,9 @@ fn execute_inner(
             let mut response = host.snapshot(&view);
             let manage = match caller {
                 Caller::Desktop(_) => true,
-                Caller::Browser(scope) => app
-                    .state::<WebRemoteState>()
-                    .devices()
-                    .orchestration_grant(&scope.device_id, scope.grant_epoch, &req.space_id)
-                    .is_some_and(|g| g.manage),
+                Caller::Browser(scope) => {
+                    browser_manage(&app.state::<WebRemoteState>().devices(), scope, &req.space_id)
+                }
             };
             // Repeat under the workspace lock for every admission. A space
             // may change location while a human reviews the assignment.
@@ -1879,6 +1900,7 @@ fn execute_inner(
                             }
                         }
                     }
+                    let requested_members = members;
                     let members = &effective;
                     let ticket = host
                         .tickets
@@ -2076,6 +2098,9 @@ fn execute_inner(
                         }
                         host.tasks.touch(&req.space_id);
                         service.changed(s);
+                        if let Some(c) = host.coordinators.get_mut(&req.space_id) {
+                            c.claimed_started(&requested_members[i]);
+                        }
                         if let Some(t) = host.tickets.get_mut(approval_id) {
                             t.commit_member(i + 1 == count);
                         }
@@ -3057,11 +3082,37 @@ pub(super) mod tests {
         assert!(viewer.get("brief").is_none() && viewer.get("pasteState").is_none());
 
         workers.worker_typed("space", "r", 3, TypeBrief::Stopped);
-        assert_eq!(row(&workers, assign)["pasteState"], "pasted", "stopped changes nothing");
+        let stopped = row(&workers, assign);
+        assert_eq!(stopped["status"], "waiting_paste");
+        assert_eq!(stopped["brief"], "do it", "the text is kept for the person");
+        assert!(stopped.get("pasteState").is_none(), "typing ends on Stopped");
         workers.worker_typed("space", "r", 3, TypeBrief::Sent);
         let sent = row(&workers, assign);
         assert_eq!(sent["status"], "running");
         assert!(sent.get("brief").is_none() && sent.get("pasteState").is_none());
+    }
+
+    #[test]
+    fn a_coordinator_that_still_waits_keeps_its_text_without_a_paste_state_on_stopped() {
+        let mut workers = Workers::default();
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.paste = Some("start text".into());
+        c.paste_state = Some("typing");
+        workers.coordinators.insert("space".into(), c);
+        workers.coordinator_typed("space", 2, TypeBrief::Stopped);
+        let c = &workers.coordinators["space"];
+        assert_eq!(c.paste.as_deref(), Some("start text"));
+        assert!(c.paste_state.is_none());
+
+        let mut by_hand = delegation::tests::coordinator(1, true, 2);
+        by_hand.by_hand = true;
+        by_hand.paste = Some("start text".into());
+        by_hand.paste_state = Some("typing");
+        workers.coordinators.insert("space".into(), by_hand);
+        workers.coordinator_typed("space", 2, TypeBrief::Stopped);
+        let c = &workers.coordinators["space"];
+        assert_eq!(c.paste.as_deref(), Some("start text"));
+        assert_eq!(c.paste_state, Some("typing"), "a hand-bound one is untouched");
     }
 
     #[test]
@@ -3088,12 +3139,18 @@ pub(super) mod tests {
         terminal.private = true;
         follow(&mut workers, &model);
         assert!(!workers.still_typing(&a, &space, 10, true));
+        workers.worker_typed(&space, &a, 10, TypeBrief::Stopped);
+        assert_eq!(workers.live[&a].paste_state, Some("typing"), "a private tab is untouched");
 
         // A takeover stops it.
         workers.coordinators.insert(space.clone(), delegation::tests::coordinator(5, true, 2));
         let all = view_with(&scope, Permissions::none().allow(Permission::Takeover));
         workers.take_over(&all, &b, 1).unwrap();
         assert!(workers.live[&b].paste_state.is_none());
+        assert_eq!(workers.live[&b].paste.as_deref(), Some("task"));
+        workers.worker_typed(&space, &b, 11, TypeBrief::Stopped);
+        assert!(workers.live[&b].paste_state.is_none(), "a taken-over run is untouched");
+        assert_eq!(workers.live[&b].paste.as_deref(), Some("task"));
         assert!(!workers.still_typing(&b, &space, 11, true));
 
         // A report stops it.
@@ -3482,7 +3539,7 @@ pub(super) mod tests {
             Grant::ALL,
             [meta.id.clone()].into(),
         );
-        for (grant, manage) in [
+        for (grant, expected) in [
             (
                 OrchestrationGrant {
                     view: true,
@@ -3524,6 +3581,8 @@ pub(super) mod tests {
                 space_ids: [meta.id.clone()].into(),
             };
             let rights = browser_rights(&devices, &scope, &meta).unwrap();
+            let manage = browser_manage(&devices, &scope, &meta.id);
+            assert_eq!(manage, expected, "manage comes from the grant");
             assert!(
                 !allow::may_set_approval(manage, rights),
                 "setApproval needs manage, assign and approve"
@@ -3553,7 +3612,7 @@ pub(super) mod tests {
             space_ids: [meta.id.clone()].into(),
         };
         let rights = browser_rights(&devices, &scope, &meta).unwrap();
-        assert!(allow::may_set_approval(true, rights));
+        assert!(allow::may_set_approval(browser_manage(&devices, &scope, &meta.id), rights));
     }
 
     #[test]

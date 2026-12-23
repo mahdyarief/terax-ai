@@ -328,6 +328,7 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             paste: launch.manual.then(|| text.clone()),
             paste_state: launch.auto.then_some("typing"),
             allow: None,
+            ending_since: None,
         },
     );
     ctx.host
@@ -825,6 +826,7 @@ mod tests {
             paste: None,
             paste_state: None,
             allow: None,
+            ending_since: None,
         }
     }
 

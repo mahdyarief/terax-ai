@@ -230,6 +230,17 @@ impl Ended {
     pub(crate) fn fake(exited: bool) -> Self {
         Self { exited: Arc::new(AtomicBool::new(exited)), pid: i32::MAX as u32 }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_pid(exited: Arc<AtomicBool>, pid: u32) -> Self {
+        Self { exited, pid }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fake_flag() -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        (Self::with_pid(flag.clone(), i32::MAX as u32), flag)
+    }
 }
 
 /// The worker leads its own process group, so this also sees an agent that a
@@ -432,7 +443,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_running_worker_has_no_watcher_and_stop_wakes_the_topic_when_it_ends_late() {
+    fn spawn_with_starts_no_exit_watcher_and_stop_wakes_when_the_process_ends_late() {
         use crate::modules::pty::agent_detect::AgentLink;
         use crate::modules::pty::hub::Hub;
         use crate::modules::pty::session::{spawn_with, Host};

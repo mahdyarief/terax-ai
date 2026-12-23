@@ -38,6 +38,36 @@ fn paste_submit_and_reports_use_live_modes() {
 }
 
 #[test]
+fn terax_paste_refuses_without_mode_2004_while_a_person_paste_stays_plain() {
+    let mut terminal = Terminal::new(40, 4, 0).unwrap();
+    let text = "one\r\ntwo".to_string();
+    terminal.write(b"\x1b[?2004h");
+    assert_eq!(
+        encode_own(NativeInput::Paste { text: text.clone() }, &mut terminal).unwrap(),
+        "\x1b[200~one\rtwo\x1b[201~".as_bytes()
+    );
+    terminal.write(b"\x1b[?2004l");
+    assert!(
+        encode_own(NativeInput::Paste { text: text.clone() }, &mut terminal).is_err(),
+        "Terax's own paste never goes out without brackets"
+    );
+    assert_eq!(
+        encode(NativeInput::Paste { text: text.clone() }, &mut terminal).unwrap(),
+        b"one\rtwo",
+        "a person's paste does not change"
+    );
+    assert_eq!(
+        encode(NativeInput::Submit { text: "ls".into() }, &mut terminal).unwrap(),
+        b"ls\r"
+    );
+    terminal.write(b"\x1b[?2004h");
+    assert_eq!(
+        encode_own(NativeInput::Paste { text }, &mut terminal).unwrap(),
+        "\x1b[200~one\rtwo\x1b[201~".as_bytes()
+    );
+}
+
+#[test]
 fn kitty_press_and_release_follow_the_original_encoder_decision() {
     let mut term = Terminal::new(40, 4, 0).unwrap();
     let key = |key, action, mods, utf8: &str, base| NativeInput::Key {

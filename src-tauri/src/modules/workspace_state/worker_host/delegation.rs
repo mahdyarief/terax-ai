@@ -18,6 +18,8 @@ pub(super) struct Proposal {
     pub(super) revision: u32,
     pub(super) until: u64,
     pub(super) member: Option<Member>,
+    /// The member taken by claim, while the proposal still answers claimed.
+    pub(super) claimed_member: Option<Member>,
 }
 impl Proposal {
     fn current(&self, team: &Team, now: u64) -> bool {
@@ -67,6 +69,9 @@ pub(super) struct Coordinator {
     pub(super) paste_state: Option<&'static str>,
     /// "Allow for this session": in memory only, never from an agent call.
     pub(super) allow: Option<allow::Allowance>,
+    /// When the terminal of a coordinator Terax started was found gone while
+    /// its process group was still there; cleared once it comes back or ends.
+    pub(super) ending_since: Option<u64>,
 }
 impl Coordinator {
     /// Orchestration is still the activation this binding was made under. Saving
@@ -111,10 +116,13 @@ impl Coordinator {
     /// Follow the bound tab and drop what has expired.
     pub(super) fn refresh(&mut self, app: &AppHandle, model: &Workspace, view: &HostView) {
         let space = model.spaces().iter().find(|s| s.meta.id == view.scope.space_id);
+        let present = app.state::<PtyState>().pane_target(self.pane, Some(self.pty)).is_some();
         let live = u64::from(self.epoch) == view.activation_epoch
             && !self.talk.ended()
+            && present
             && space.is_some_and(|s| self.attached(app, model, &s.meta));
         self.set_live(live, &view.scope.space_id, "coordinator_ended");
+        self.observe_terminal(present, view.now_ms);
         if let Some(tab) = space.and_then(|s| s.tabs.iter().find(|t| t.id == self.tab)) {
             self.name.clone_from(&tab.title);
         }
@@ -136,18 +144,41 @@ impl Coordinator {
             false
         }
     }
-    /// Applies the result of typing the start text; `Stopped` leaves it alone.
+    /// Applies the result of typing the start text; `Stopped` leaves the text
+    /// to the person and only removes the typing mark.
     pub(super) fn type_result(&mut self, result: TypeBrief) {
-        if result == TypeBrief::Stopped {
-            return;
-        }
         match result {
             TypeBrief::Sent => {
                 self.paste = None;
                 self.paste_state = None;
             }
+            TypeBrief::Stopped => self.paste_state = None,
             other => self.paste_state = other.paste_state(),
         }
+    }
+
+    /// Records whether the terminal is gone while a coordinator Terax started
+    /// still has a live process group. The panel timer polls only in this state.
+    pub(super) fn observe_terminal(&mut self, present: bool, now: u64) {
+        if !self.by_hand && !self.talk.ended() && !present {
+            self.ending_since.get_or_insert(now);
+        } else {
+            self.ending_since = None;
+        }
+    }
+
+    /// The next poll while the terminal is gone but the process group remains:
+    /// every 5 seconds, at most 10 minutes.
+    pub(super) fn wake_at(&self, now: u64) -> Option<u64> {
+        const STEP_MS: u64 = 5_000;
+        const MAX_MS: u64 = 600_000;
+        let since = self.ending_since?;
+        let elapsed = now.saturating_sub(since);
+        if elapsed >= MAX_MS {
+            return None;
+        }
+        let step = elapsed / STEP_MS + 1;
+        Some(since.saturating_add((step * STEP_MS).min(MAX_MS)))
     }
     pub(super) fn expire(&mut self, now: u64) {
         self.proposals.retain(|_, p| p.until > now);
@@ -242,18 +273,14 @@ impl Coordinator {
                     .get(id)
                     .filter(|p| p.current(team, now))
                     .ok_or("expired")?;
-                Ok((
-                    id.clone(),
-                    proposal.member.clone().ok_or("already claimed")?,
-                    proposal.digest.clone(),
-                ))
+                Ok((id.clone(), proposal.member.clone().ok_or("already claimed")?))
             })
             .collect::<Result<Vec<_>, String>>()?;
         let mut members = Vec::with_capacity(taken.len());
-        for (id, member, digest) in taken {
-            self.remember_started(&id, &digest);
+        for (id, member) in taken {
             if let Some(p) = self.proposals.get_mut(&id) {
                 p.member = None;
+                p.claimed_member = Some(member.clone());
             }
             members.push(member);
         }
@@ -338,6 +365,22 @@ impl Coordinator {
             }
         };
         self.declined.insert(id.to_owned(), format!("\u{1}s\u{1}{seq}\u{1}{digest}"));
+    }
+    /// Remember a request once a worker of its claimed proposal has started.
+    /// A closed, refused, expired or edited review matches nothing.
+    pub(super) fn claimed_started(&mut self, member: &Member) -> bool {
+        let found = self.proposals.iter().find_map(|(id, p)| {
+            let claimed = p.claimed_member.as_ref()?;
+            let same = fingerprint(claimed).ok()? == fingerprint(member).ok()?;
+            same.then(|| (id.clone(), p.digest.clone()))
+        });
+        match found {
+            Some((id, digest)) => {
+                self.remember_started(&id, &digest);
+                true
+            }
+            None => false,
+        }
     }
     /// Whether this request id is already answered by a decision.
     pub(super) fn known_request(&self, request: &Value, team: &Team, now: u64) -> Option<String> {
@@ -442,6 +485,7 @@ impl Coordinator {
                 revision: team.revision,
                 until: now + PROPOSAL_TTL_MS,
                 member: Some(member),
+                claimed_member: None,
             },
         );
         Ok(json!({"proposalId":id,"status":"pending_review"}))
@@ -748,6 +792,7 @@ pub(super) fn bind(
         paste: None,
         paste_state: None,
         allow: None,
+        ending_since: None,
     })
 }
 
@@ -1388,6 +1433,7 @@ pub(super) mod tests {
             paste: None,
             paste_state: None,
             allow: None,
+            ending_since: None,
         }
     }
 
@@ -2247,6 +2293,98 @@ pub(super) mod tests {
             waiting["advice"],
             "Three workers are already running. Run `terax agent wait` and try again."
         );
+        let command = advice.split('`').nth(1).expect("the advised command is quoted");
+        let mut args = serde_json::Map::new();
+        let mut parts = command.split_whitespace();
+        assert_eq!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some("terax"), Some("agent"), Some("stop")),
+            "{command}"
+        );
+        while let Some(flag) = parts.next() {
+            let value = parts.next().expect("a flag has a value");
+            let key = match flag {
+                "--tab" => "name",
+                "--request-id" => "requestId",
+                other => panic!("unexpected flag {other} in {command}"),
+            };
+            assert!(args.insert(key.into(), json!(value)).is_none(), "{command}");
+        }
+        assert!(
+            terax_control_protocol::public::agents::validate("agent_stop", Value::Object(args)).is_ok(),
+            "the CLI must accept the advice: {command}"
+        );
+    }
+
+    #[test]
+    fn a_question_worker_does_not_hold_a_finished_slot() {
+        let mut run = super::super::tests::live("space");
+        run.coordinator = Some(2);
+        run.epoch = 5;
+        run.owner_session = "host-session".into();
+        run.set_report_state("need an answer", None, Some("question"));
+        let mut live = HashMap::new();
+        live.insert("r".into(), run);
+        assert!(!allow::finished_own(&live, 2, "space", 5, "host-session"));
+        assert_eq!(
+            allow::limit_reached(false)["advice"],
+            "Three workers are already running. Run `terax agent wait` and try again."
+        );
+    }
+
+    #[test]
+    fn a_claimed_request_is_remembered_only_when_its_worker_starts() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let args = json!({"name":"a","provider":"claude","brief":"b","requestId":"r"});
+        let id = c.propose(&args, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let member = c.claim(std::slice::from_ref(&id), &team, clock()).unwrap().remove(0);
+        // Saving settings or expiry leaves nothing remembered: ask again.
+        c.cancel_proposals();
+        assert_eq!(c.propose(&args, &team, &settings).unwrap()["status"], "pending_review");
+        // Claim again and let the review expire: still nothing remembered.
+        let id = c.propose(&args, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        c.claim(std::slice::from_ref(&id), &team, clock()).unwrap();
+        c.proposals.get_mut(&id).unwrap().until = 0;
+        assert_eq!(c.propose(&args, &team, &settings).unwrap()["status"], "pending_review");
+
+        // An edited task does not match the claim and remembers nothing either.
+        let id = c.propose(&args, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let claimed = c.claim(&[id], &team, clock()).unwrap().remove(0);
+        let mut edited = claimed.clone();
+        edited.brief = "other".into();
+        assert!(!c.claimed_started(&edited));
+        c.cancel_proposals();
+        assert_eq!(c.propose(&args, &team, &settings).unwrap()["status"], "pending_review");
+
+        // A worker of the claim started: the request answers claimed after both.
+        let id = c.propose(&args, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let claimed = c.claim(std::slice::from_ref(&id), &team, clock()).unwrap().remove(0);
+        assert!(c.claimed_started(&claimed));
+        c.cancel_proposals();
+        assert_eq!(
+            c.propose(&args, &team, &settings).unwrap(),
+            json!({"proposalId": id, "status": "claimed"})
+        );
+        let changed = json!({"name":"a","provider":"claude","brief":"other","requestId":"r"});
+        assert_eq!(
+            c.propose(&changed, &team, &settings).unwrap_err(),
+            "request_conflict"
+        );
+        assert_eq!(member.tab_name, claimed.tab_name);
     }
 
     #[test]

@@ -106,8 +106,14 @@ impl Workers {
 
     /// The expiry to sleep until, unless an earlier or equal one is planned.
     fn plan_wake(&mut self) -> Option<u64> {
+        let now = clock();
         let watched = self.coordinators.iter().filter(|(id, _)| self.panels.contains_key(*id));
-        let next = watched.filter_map(|(_, c)| c.next_expiry()).min()?;
+        let next = watched
+            .filter_map(|(_, c)| match (c.next_expiry(), c.wake_at(now)) {
+                (Some(expiry), Some(end)) => Some(expiry.min(end)),
+                (expiry, end) => expiry.or(end),
+            })
+            .min()?;
         if self.wake.is_some_and(|planned| planned <= next) {
             return None;
         }
@@ -517,6 +523,99 @@ mod tests {
             let value = sync(&mut host, &model, &a).unwrap();
             assert_eq!((&value["waiting"], &value["revision"]), (&json!(waiting), &json!(revision)));
         }
+    }
+
+    #[test]
+    fn an_ended_coordinator_terminal_polls_until_the_process_group_ends() {
+        use crate::modules::pty::worker::Ended;
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        toggle(&mut model, &a, true);
+        let mut host = Workers::default();
+        let (ended, flag) = Ended::fake_flag();
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.live = true;
+        c.talk = continuation::Talk::new("", ended);
+        let now = clock();
+        c.observe_terminal(true, now);
+        host.coordinators.insert(a.clone(), c);
+        let running = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(host.plan_wake(), None, "a running coordinator plans no wake");
+
+        {
+            let c = host.coordinators.get_mut(&a).unwrap();
+            c.live = false;
+            c.observe_terminal(false, now);
+            assert_eq!(c.wake_at(now), Some(now + 5_000));
+            assert_eq!(c.wake_at(now + 5_000), Some(now + 10_000), "every five seconds");
+            assert_eq!(c.wake_at(now + 599_000), Some(now + 600_000), "capped at ten minutes");
+            assert_eq!(c.wake_at(now + 600_000), None, "at most ten minutes");
+        }
+        let gone = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert!(gone["revision"].as_u64().unwrap() > running["revision"].as_u64().unwrap());
+        let planned = host.plan_wake().unwrap();
+        assert!(planned <= now + 5_000, "the topic wakes while the terminal stays gone");
+        assert_eq!(host.plan_wake(), None, "one sleeper per wake");
+
+        // The first wake happens before the group is gone; polling continues.
+        host.wake = None;
+        let c = host.coordinators.get_mut(&a).unwrap();
+        c.observe_terminal(false, now + 5_000);
+        let still = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(still["revision"], gone["revision"]);
+        assert!(host.plan_wake().is_some(), "still waiting after the first poll");
+
+        // When it is gone, the next wake publishes the ended state.
+        flag.store(true, Ordering::Release);
+        host.wake = None;
+        let c = host.coordinators.get_mut(&a).unwrap();
+        c.observe_terminal(false, clock());
+        assert!(c.talk.ended());
+        assert!(c.ending_since.is_none());
+        let ended_state = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert!(
+            ended_state["revision"].as_u64().unwrap() > gone["revision"].as_u64().unwrap(),
+            "the ended state moves the topic revision"
+        );
+        assert_eq!(host.plan_wake(), None, "no timer after it ended");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_coordinator_that_ends_by_itself_with_a_helper_wakes_when_its_group_ends() {
+        use crate::modules::pty::worker::Ended;
+        use std::os::unix::process::CommandExt;
+        use std::sync::atomic::AtomicBool;
+        let mut launcher = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 0.6 >/dev/null 2>&1 & echo $!"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = launcher.id();
+        let mut helper = String::new();
+        std::io::Read::read_to_string(launcher.stdout.as_mut().unwrap(), &mut helper).unwrap();
+        launcher.wait().unwrap();
+        let ended = Ended::with_pid(Arc::new(AtomicBool::new(true)), pid);
+        let started = clock();
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.live = false;
+        c.talk = continuation::Talk::new("", ended);
+        c.observe_terminal(false, started);
+        assert!(!c.talk.ended(), "the helper in the group still runs");
+        assert_eq!(c.wake_at(started), Some(started + 5_000));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !c.talk.ended() {
+            assert!(std::time::Instant::now() < deadline, "helper did not end");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        c.observe_terminal(false, clock());
+        assert!(c.ending_since.is_none());
+        assert_eq!(c.wake_at(clock()), None);
     }
 
     #[test]

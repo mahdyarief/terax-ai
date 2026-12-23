@@ -148,6 +148,16 @@ fn stop(spawned: &Spawned) {
 const ECHO_SCRIPT: &str = "stty raw -echo; printf '\\033[?2004h'; printf READY; cat -v | tee {LOG}";
 const TEXT: &str = "hello task";
 
+fn block_writer(session: &Arc<Session>) {
+    let session = session.clone();
+    std::thread::spawn(move || {
+        let _ = session.queue_native_blocking(NativeInput::Paste {
+            text: "a".repeat(1_000_000),
+        });
+    });
+    thread::sleep(Duration::from_millis(60));
+}
+
 #[test]
 fn paste_and_one_enter_when_the_text_appears() {
     let spawned = spawn_script(ECHO_SCRIPT, 60, 10);
@@ -314,6 +324,56 @@ fn a_key_between_paste_and_enter_stops_the_enter() {
     let log = log_text(&spawned.log);
     assert!(log.contains("^[[200~"), "{log:?}");
     assert!(!log.contains("^M"), "no Enter after the key: {log:?}");
+    stop(&spawned);
+}
+
+#[test]
+fn a_key_after_the_last_check_drops_the_enter_and_answers_pasted() {
+    let n = 6 + TEXT.len() + 6;
+    let script = format!(
+        "stty raw -echo; printf '\\033[?2004h'; printf READY; \
+         dd bs=1 count={n} of=pf 2>/dev/null; sleep 0.3; \
+         printf 'hello task'; sleep 0.8; \
+         cat -v pf | tee {{LOG}}; cat -v | tee -a {{LOG}}"
+    );
+    let spawned = spawn_script(&script, 60, 10);
+    wait_screen(&spawned.session, "READY");
+    let rx = run_brief(spawned.session.clone(), TEXT, || true, timing());
+    let pf = spawned._dir.path().join("pf");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fs::read(&pf).map_or(true, |bytes| bytes.len() < n) {
+        assert!(Instant::now() < deadline, "paste never reached the script");
+        thread::sleep(Duration::from_millis(5));
+    }
+    block_writer(&spawned.session);
+    wait_screen(&spawned.session, TEXT);
+    thread::sleep(Duration::from_millis(120));
+    block_on(spawned.session.write(vec![b'x'])).unwrap();
+    assert_eq!(result(rx), TypeBrief::Pasted);
+    wait_log(&spawned.log, "^[[201~");
+    thread::sleep(Duration::from_millis(100));
+    let log = log_text(&spawned.log);
+    assert!(!log.contains("^M"), "no Enter after the key: {log:?}");
+    assert!(log.contains("^[[200~hello task^[[201~"), "{log:?}");
+    stop(&spawned);
+}
+
+#[test]
+fn the_mode_going_off_after_the_last_check_writes_no_own_paste() {
+    let spawned = spawn_script(
+        "stty raw -echo; printf '\\033[?2004h'; printf READY; sleep 0.8; \
+         printf '\\033[?2004l'; cat -v > {LOG}",
+        60,
+        10,
+    );
+    wait_screen(&spawned.session, "READY");
+    block_writer(&spawned.session);
+    let rx = run_brief(spawned.session.clone(), TEXT, || true, timing());
+    assert_eq!(result(rx), TypeBrief::NotReady);
+    wait_log(&spawned.log, "^[[201~");
+    thread::sleep(Duration::from_millis(100));
+    let log = log_text(&spawned.log);
+    assert!(!log.contains(TEXT), "Terax wrote no byte of its own paste: {log:?}");
     stop(&spawned);
 }
 

@@ -170,9 +170,7 @@ impl Session {
             return TypeBrief::Question;
         }
         if self
-            .queue_native_blocking(super::native_input::NativeInput::Paste {
-                text: text.to_owned(),
-            })
+            .queue_own_paste_blocking(text.to_owned())
             .is_err()
         {
             return if self.typed() {

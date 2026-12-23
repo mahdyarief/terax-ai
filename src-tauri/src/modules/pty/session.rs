@@ -55,6 +55,9 @@ enum InputPayload {
     Bytes(Vec<u8>),
     #[cfg(feature = "native-vt")]
     Native(super::native_input::NativeInput),
+    /// Terax's own paste: the writer refuses it while mode 2004 is off.
+    #[cfg(feature = "native-vt")]
+    OwnPaste(String),
 }
 
 impl InputMessage {
@@ -75,6 +78,17 @@ impl InputMessage {
                     .and_then(|native| {
                         native.run("encode input", |model| {
                             super::native_input::encode(input, &mut model.terminal)
+                        })
+                    }),
+                #[cfg(feature = "native-vt")]
+                InputPayload::OwnPaste(text) => native
+                    .ok_or_else(|| "PTY uses the webview terminal".to_string())
+                    .and_then(|native| {
+                        native.run("encode input", |model| {
+                            super::native_input::encode_own(
+                                super::native_input::NativeInput::Paste { text },
+                                &mut model.terminal,
+                            )
                         })
                     }),
             };
@@ -422,16 +436,33 @@ impl Session {
         &self,
         input: super::native_input::NativeInput,
     ) -> Result<(), String> {
+        self.queue_native_waiting(InputPayload::Native(input))
+    }
+
+    /// Queues Terax's own paste and waits for the write result. The writer
+    /// refuses it when mode 2004 is off at that moment.
+    #[cfg(feature = "native-vt")]
+    pub(super) fn queue_own_paste_blocking(&self, text: String) -> Result<(), String> {
+        self.queue_native_waiting(InputPayload::OwnPaste(text))
+    }
+
+    /// Waits for the actual write result, so a dropped Enter is not "sent".
+    #[cfg(feature = "native-vt")]
+    fn queue_native_waiting(&self, payload: InputPayload) -> Result<(), String> {
         if self.typed() {
             return Err("typed".into());
         }
+        let (done, result) = oneshot::channel();
         self.input
             .blocking_send(InputMessage {
-                payload: InputPayload::Native(input),
+                payload,
                 cancel: Some(self.touched.subscribe()),
-                done: None,
+                done: Some(done),
             })
-            .map_err(|_| "PTY input is closed".into())
+            .map_err(|_| "PTY input is closed".to_string())?;
+        result
+            .blocking_recv()
+            .map_err(|_| "PTY input is closed".to_string())?
     }
 
     pub(super) async fn queue_write(
@@ -481,7 +512,7 @@ fn is_focus_report(payload: &InputPayload) -> bool {
         #[cfg(feature = "native-vt")]
         InputPayload::Native(super::native_input::NativeInput::Focus { .. }) => true,
         #[cfg(feature = "native-vt")]
-        InputPayload::Native(_) => false,
+        InputPayload::Native(_) | InputPayload::OwnPaste(_) => false,
     }
 }
 
