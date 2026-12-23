@@ -511,7 +511,7 @@ it("shows no restart or worker buttons without rights", async () => {
   };
   const { view } = await mount({
     initial,
-    props: { agents: [{ tabId: 1, name: "Claude", status: "idle" }] },
+    props: { agents: [{ tabId: 1, pane: 2, name: "Claude", status: "idle" }] },
   });
   expect(view.getByText(/permission to manage this Space/)).toBeTruthy();
   for (const name of [

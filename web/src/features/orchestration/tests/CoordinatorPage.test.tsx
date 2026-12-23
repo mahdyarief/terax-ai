@@ -255,6 +255,58 @@ it("resumes an ended coordinator", async () => {
   });
 });
 
+it("says on Resume that workers from before stay in Tasks only while some run", async () => {
+  const ended = {
+    state: "ended" as const,
+    name: "lead",
+    provider: "claude",
+    startedAt: Date.now() - 60_000,
+    canResume: true,
+  };
+  const idle = await mount({
+    initial: { runs: [], canManage: true, coordinatorState: ended },
+  });
+  expect(idle.view.queryByText(/not picked up again/)).toBeNull();
+  cleanup();
+  const running = await mount({
+    initial: {
+      runs: [
+        {
+          runId: "r1",
+          tabName: "job",
+          status: "running",
+          revision: 1,
+          canTakeover: false,
+        },
+      ],
+      canManage: true,
+      coordinatorState: ended,
+    },
+  });
+  expect(
+    running.view.getByText(
+      "Workers still running from before are not picked up again and stay in Tasks.",
+    ),
+  ).toBeTruthy();
+  cleanup();
+  const done = await mount({
+    initial: {
+      runs: [
+        {
+          runId: "r2",
+          tabName: "done-job",
+          status: "complete",
+          revision: 1,
+          canTakeover: false,
+        },
+      ],
+      canManage: true,
+      coordinatorState: ended,
+    },
+  });
+  expect(done.view.queryByText(/not picked up again/)).toBeNull();
+});
+
 it("offers a manual paste with a copy button", async () => {
   const initial: WorkerResult = {
     runs: [],

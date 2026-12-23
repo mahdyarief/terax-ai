@@ -101,7 +101,7 @@ export type StartCoordinatorProps = {
   lastProvider?: string;
   busy?: boolean;
   start: (provider: string, command: string) => void | Promise<void>;
-  adopt: (tabId: number) => void | Promise<void>;
+  adopt: (tabId: number, pane: number) => void | Promise<void>;
   approvalMode?: () => JSX.Element;
 };
 
@@ -136,12 +136,12 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
       setStarting(false);
     }
   }
-  async function onAdopt(tabId: number) {
+  async function onAdopt(tabId: number, pane: number) {
     if (frozen()) return;
     setError("");
     setAdopting(tabId);
     try {
-      await props.adopt(tabId);
+      await props.adopt(tabId, pane);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -207,7 +207,7 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
                   variant="outline"
                   class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   disabled={frozen()}
-                  onClick={() => void onAdopt(agent.tabId)}
+                  onClick={() => void onAdopt(agent.tabId, agent.pane)}
                 >
                   Let it use workers
                 </Button>

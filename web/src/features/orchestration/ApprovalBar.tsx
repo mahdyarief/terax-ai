@@ -7,6 +7,7 @@ import StopRequests from "./StopRequests";
 import {
   createSession,
   type Member,
+  sessionKey,
   type WorkerSessionProps,
 } from "./WorkerPanel";
 
@@ -21,6 +22,14 @@ function allowNames(members: Member[]) {
 }
 
 export default function ApprovalBar(props: ApprovalBarProps) {
+  return (
+    <Show keyed when={sessionKey(props)}>
+      {(_key: string) => <Bar {...props} />}
+    </Show>
+  );
+}
+
+function Bar(props: ApprovalBarProps) {
   const session = createSession(props);
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [allow, setAllow] = createSignal(false);

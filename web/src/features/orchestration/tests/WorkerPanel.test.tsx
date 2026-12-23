@@ -183,7 +183,9 @@ it("uses the first available agent and adopts an open agent", async () => {
   const { view } = await mount({
     initial: { runs: [], canStart: true },
     props: {
-      agents: [{ tabId: 7, title: "docs", name: "Claude", status: "idle" }],
+      agents: [
+        { tabId: 7, pane: 3, title: "docs", name: "Claude", status: "idle" },
+      ],
       adopt,
     },
   });
@@ -193,13 +195,39 @@ it("uses the first available agent and adopts an open agent", async () => {
   expect(agent.value).toBe("claude");
   expect(view.getByText(/docs · Claude idle/)).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Let it use workers" }));
-  expect(adopt).toHaveBeenCalledWith(7);
+  expect(adopt).toHaveBeenCalledWith(7, 3);
+});
+
+it("adopts with the agent's pane and pastes into the tab the host answers with", async () => {
+  const insert = vi.fn();
+  const { view, send } = await mount({
+    initial: { runs: [], canStart: true },
+    props: {
+      activePane: 99,
+      insert,
+      agents: [
+        { tabId: 12, pane: 34, title: "lead", name: "Claude", status: "idle" },
+      ],
+    },
+    handle: (request) =>
+      request.kind === "bindCoordinator"
+        ? { runs: [], tabId: 20, startText: "Use terax to split the job." }
+        : undefined,
+  });
+  fireEvent.click(view.getByRole("button", { name: "Let it use workers" }));
+  await waitFor(() => expect(kinds(send)).toContain("bindCoordinator"));
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "bindCoordinator")![0],
+  ).toMatchObject({ kind: "bindCoordinator", pane: 34, enable: true });
+  await waitFor(() =>
+    expect(insert).toHaveBeenCalledWith(20, "Use terax to split the job."),
+  );
 });
 
 it("shows the reason and no start buttons without manage", async () => {
   const { view } = await mount({
     initial: { runs: [], canStart: false, canManage: false },
-    props: { agents: [{ tabId: 7, name: "Claude", status: "idle" }] },
+    props: { agents: [{ tabId: 7, pane: 3, name: "Claude", status: "idle" }] },
   });
   expect(view.getByText(/permission to manage this Space/)).toBeTruthy();
   expect(view.queryByRole("button", { name: "Start" })).toBeNull();

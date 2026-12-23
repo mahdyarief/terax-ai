@@ -1,3 +1,4 @@
+import { errorMessage } from "@/core/errorMessage";
 import type { Member, WorkerRequest, WorkerResult } from "./WorkerPanel";
 
 type Scope = {
@@ -25,10 +26,23 @@ export type ApproveOutcome =
       requestId: string;
       approvalId?: string;
       claimed?: Member[];
+    }
+  | {
+      outcome: "stale_context";
+      requestId: string;
     };
 
 export const ALLOW_AT_ONCE = 3;
 export const ALLOW_TOTAL = 10;
+
+function isStaleContext(error: unknown) {
+  if (errorMessage(error) === "stale_context") return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "stale_context"
+  );
+}
 
 /** getRandomValues also works on HTTP LAN clients without randomUUID. */
 export const newRequestId = () =>
@@ -118,12 +132,20 @@ export async function approveGroup(args: Args): Promise<ApproveOutcome> {
     };
   }
   if (args.allow) {
-    const result = await send({
-      kind: "allowSession",
-      ids: args.ids,
-      atOnce: ALLOW_AT_ONCE,
-      total: ALLOW_TOTAL,
-    });
+    let result: WorkerResult;
+    try {
+      result = await send({
+        kind: "allowSession",
+        ids: args.ids,
+        commands: args.shown.map((member) => member.command ?? ""),
+        atOnce: ALLOW_AT_ONCE,
+        total: ALLOW_TOTAL,
+      });
+    } catch (e) {
+      if (isStaleContext(e))
+        return { outcome: "stale_context", requestId: args.requestId };
+      throw e;
+    }
     args.onAllow?.(result);
   }
   let claimed = args.claimed;

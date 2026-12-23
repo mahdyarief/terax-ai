@@ -73,7 +73,13 @@ type Request =
   | { kind: "stopCoordinator"; tabId: number }
   | { kind: "declineProposals"; ids: string[] }
   | { kind: "clearTasks" }
-  | { kind: "allowSession"; ids: string[]; atOnce: number; total: number }
+  | {
+      kind: "allowSession";
+      ids: string[];
+      commands: string[];
+      atOnce: number;
+      total: number;
+    }
   | { kind: "endAllow" }
   | { kind: "setApproval"; mode: "ask" | "always" };
 export type WorkerRequest = Request & {
@@ -143,6 +149,7 @@ export type Allowed = {
 };
 export type DetectedAgent = {
   tabId: number;
+  pane: number;
   title?: string;
   name: string;
   status?: string;
@@ -193,7 +200,7 @@ export type WorkerSessionProps = {
   insert?: (tabId: number, text: string) => void;
   agents?: DetectedAgent[];
   start?: (provider: string, command: string) => void | Promise<void>;
-  adopt?: (tabId: number) => void | Promise<void>;
+  adopt?: (tabId: number, pane: number) => void | Promise<void>;
   setApprovalMode?: (mode: "ask" | "always") => void | Promise<void>;
 };
 
@@ -295,9 +302,9 @@ function Panel(props: WorkerPanelProps) {
     if (props.start) return props.start(provider, command);
     return session.startCoordinator(provider, command);
   };
-  const adopt = (tabId: number) => {
-    if (props.adopt) return props.adopt(tabId);
-    return session.adopt(tabId);
+  const adopt = (tabId: number, pane: number) => {
+    if (props.adopt) return props.adopt(tabId, pane);
+    return session.adopt(pane);
   };
   const approvalMode = () => session.approvalModeView();
   const lastProvider = () =>
@@ -758,6 +765,13 @@ export function createSession(props: WorkerSessionProps) {
       setError(errorMessage(e));
       // A partial launch may have escaped; read current runs once, never retry the launch.
       if (request.kind === "approve") listNeeded = true;
+      if (request.kind === "declineProposals") {
+        const held = untrack(group);
+        if (!held?.claimed && !held?.approvalId) {
+          setGroup(undefined);
+          listNeeded = true;
+        }
+      }
     } finally {
       pending = undefined;
       setBusy(false);
@@ -848,8 +862,8 @@ export function createSession(props: WorkerSessionProps) {
       resume,
     });
   }
-  function adopt(tabId: number) {
-    return act({ kind: "bindCoordinator", pane: tabId, enable: true });
+  function adopt(pane: number) {
+    return act({ kind: "bindCoordinator", pane, enable: true });
   }
   async function stopCoordinator(tabId: number) {
     await act({ kind: "stopCoordinator", tabId });
@@ -1021,6 +1035,11 @@ export function createSession(props: WorkerSessionProps) {
           }
           return;
         }
+        if (outcome.outcome === "stale_context") {
+          setGroup(undefined);
+          listNeeded = true;
+          return;
+        }
         state = {
           ...state,
           shown: outcome.members,
@@ -1042,6 +1061,10 @@ export function createSession(props: WorkerSessionProps) {
           setTouched(true);
         } else if (state.approvalId) {
           // A partial launch may have escaped; read runs once, never retry it.
+          listNeeded = true;
+        } else {
+          // Nothing was claimed here, so the group may be gone.
+          setGroup(undefined);
           listNeeded = true;
         }
       } finally {

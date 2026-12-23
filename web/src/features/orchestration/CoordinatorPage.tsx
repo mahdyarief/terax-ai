@@ -8,6 +8,15 @@ import { AllowedNotice, createMinuteClock, formatTaskTime } from "./TaskRow";
 import { cloneTeam } from "./TeamSettings";
 import type { WorkerSession } from "./WorkerPanel";
 
+const DONE_RUNS = new Set([
+  "done",
+  "failed",
+  "stopped",
+  "ended",
+  "unknown",
+  "complete",
+]);
+
 export default function CoordinatorPage(props: { session: WorkerSession }) {
   const session = props.session;
   const now = createMinuteClock();
@@ -43,6 +52,8 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
   const canManage = () => session.catalog()?.canManage === true;
   const configTeam = () => session.config() ?? session.catalog()?.team;
   const mcpOn = () => configTeam()?.mcp ?? session.catalog()?.mcp === true;
+  const stillRunning = () =>
+    session.runs().some((run) => !DONE_RUNS.has(run.status));
 
   async function saveCoordinator(
     patch: { provider?: string; model?: string; instructions?: string },
@@ -142,6 +153,18 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
           </Button>
         </Show>
       </div>
+      <Show
+        when={
+          state()?.state === "ended" &&
+          state()?.canResume === true &&
+          stillRunning()
+        }
+      >
+        <p class="break-words text-koma-dim">
+          Workers still running from before are not picked up again and stay in
+          Tasks.
+        </p>
+      </Show>
       <Show when={confirm() === "stop"}>
         <div
           role="group"
