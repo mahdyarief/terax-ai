@@ -1340,6 +1340,108 @@ describe("RemoteTerminal text selection", () => {
     view.unmount();
   });
 
+  function program(modes: number[], alternateScreen = false) {
+    const { model } = modelMock;
+    vi.spyOn(model, "modes").mockReturnValue({
+      mouseTracking: modes.includes(1002),
+      alternateScreen,
+    } as never);
+    vi.spyOn(model, "mode").mockImplementation(((mode: number) =>
+      modes.includes(mode)) as never);
+  }
+  const wheel = (el: HTMLElement, init: WheelEventInit) =>
+    el.dispatchEvent(
+      new WheelEvent("wheel", {
+        clientX: 20,
+        clientY: 40,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    );
+  const swipe = (el: HTMLElement, from: number, to: number) => {
+    touchEvent(el, "touchstart", [{ clientX: 20, clientY: from }]);
+    touchEvent(el, "touchmove", [{ clientX: 20, clientY: to }]);
+    touchEvent(el, "touchend", []);
+  };
+
+  it.each([
+    ["wheel reports", [1002, 1006], true, "\x1b[<64;3;3M", "\x1b[<65;3;3M"],
+    ["legacy wheel reports", [1002], true, "\x1b[M`##", "\x1b[Ma##"],
+    ["cursor keys", [1007], true, "\x1b[A".repeat(3), "\x1b[B".repeat(3)],
+    [
+      "application cursor keys",
+      [1, 1007],
+      true,
+      "\x1bOA".repeat(3),
+      "\x1bOB".repeat(3),
+    ],
+  ] as const)(
+    "sends %s for the wheel and a swipe",
+    async (_name, modes, alternate, up, down) => {
+      setup();
+      program([...modes], alternate);
+      const view = render(() => <RemoteTerminal ptyId={1} typing />);
+      const input = await ready(view);
+      wheel(input, { deltaY: -48 });
+      wheel(input, { deltaY: 48 });
+      swipe(input, -8, 40);
+      swipe(input, 88, 40);
+      expect([0, 1, 2, 3].map(sent)).toEqual([up, down, up, down]);
+      expect(modelMock.model.scrollBy).not.toHaveBeenCalled();
+      view.unmount();
+    },
+  );
+
+  it("limits the reports of one event and leaves page zoom alone", async () => {
+    setup();
+    program([1002, 1006], true);
+    const view = render(() => <RemoteTerminal ptyId={1} typing />);
+    const input = await ready(view);
+    wheel(input, { deltaY: -200, ctrlKey: true });
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    wheel(input, { deltaY: -100_000 });
+    expect(apiMock.sendInput).toHaveBeenCalledOnce();
+    expect(sent(0)).toBe("\x1b[<64;3;3M".repeat(10));
+    view.unmount();
+  });
+
+  it("moves the scrollback for Shift, the normal screen and a page that may not type", async () => {
+    const scrolls = async (
+      typing: boolean,
+      modes: number[],
+      init: WheelEventInit,
+    ) => {
+      setup();
+      modelMock.model.scrollBy.mockClear();
+      program(modes);
+      const view = render(() => <RemoteTerminal ptyId={1} typing={typing} />);
+      wheel(await ready(view), init);
+      expect(modelMock.model.scrollBy).toHaveBeenCalledExactlyOnceWith(-3);
+      expect(apiMock.sendInput).not.toHaveBeenCalled();
+      view.unmount();
+    };
+    await scrolls(true, [1007], { deltaY: -48 });
+    await scrolls(true, [1002], { deltaX: -48, shiftKey: true });
+    await scrolls(false, [1002, 1006], { deltaY: -48 });
+  });
+
+  it("offers a report like a paste, so a refused one stops no typing", async () => {
+    setup();
+    program([1002, 1006], true);
+    const allowInput = vi.fn(() => false);
+    const view = render(() => (
+      <RemoteTerminal ptyId={1} typing allowInput={allowInput} />
+    ));
+    wheel(await ready(view), { deltaY: -48 });
+    expect(allowInput).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Uint8Array),
+      true,
+    );
+    expect(apiMock.sendInput).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
   it("selects a word on a long press, extends on move and clears on tap", async () => {
     setup();
     const view = render(() => <RemoteTerminal ptyId={1} />);

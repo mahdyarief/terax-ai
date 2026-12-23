@@ -726,3 +726,36 @@ fn an_agent_typed_in_bash_starts_and_exits_and_plain_commands_do_not() {
     session.close_output();
     let _ = session.killer.lock().unwrap().kill();
 }
+
+#[test]
+fn only_whole_wheel_reports_do_not_count_as_typed() {
+    for wheel in [
+        "\x1b[<64;1;1M",
+        "\x1b[<65;120;40M\x1b[<65;120;40M",
+        "\x1b[<92;3;4M",
+        "\x1b[M`!!",
+        "\x1b[Ma!!\x1b[<64;1;1M",
+    ] {
+        assert!(only_wheel_reports(wheel.as_bytes()), "{wheel:?}");
+    }
+    for typed in [
+        "",
+        "a",
+        "\x1b[A",
+        "\x1b[<64;1;1m",
+        "\x1b[<0;1;1M",
+        "\x1b[<66;1;1M",
+        "\x1b[<96;1;1M",
+        "\x1b[<64;1;1",
+        "\x1b[<64;1M",
+        "\x1b[<64;;1M",
+        "\x1b[<64;1;1Mq",
+        "q\x1b[<64;1;1M",
+        "\x1b[<64;1;1M\x1b[<0;1;1M",
+        "\x1b[M !!",
+        "\x1b[M`!",
+        "\x1b[M",
+    ] {
+        assert!(!only_wheel_reports(typed.as_bytes()), "{typed:?}");
+    }
+}

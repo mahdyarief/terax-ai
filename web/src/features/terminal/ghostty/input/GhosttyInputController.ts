@@ -27,6 +27,8 @@ import {
   cursorKeySequence,
   DEFAULT_SCROLL_SPEED,
   MAX_WHEEL_REPORTS_PER_EVENT,
+  MODE_ALTERNATE_SCROLL,
+  MODE_CURSOR_KEYS,
   WheelAccumulator,
   wheelLines,
   wheelRoute,
@@ -36,8 +38,6 @@ import {
 const DUPLICATE_INPUT_WINDOW_MS = 75;
 const PASTE_READ_TIMEOUT_MS = 3000;
 const MAX_QUEUED_PASTES = 32;
-const MODE_CURSOR_KEYS = 1;
-const MODE_ALTERNATE_SCROLL = 1007;
 
 type InputSource =
   | "keydown"

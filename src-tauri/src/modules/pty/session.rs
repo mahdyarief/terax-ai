@@ -547,7 +547,7 @@ impl Session {
         payload: InputPayload,
         mut cancel: Option<watch::Receiver<bool>>,
     ) -> Result<(), String> {
-        if cancel.is_none() && !is_focus_report(&payload) {
+        if cancel.is_none() && !is_focus_report(&payload) && !is_wheel_report(&payload) {
             self.touched.send_replace(true);
         }
         let reserve = self.input.reserve();
@@ -583,6 +583,41 @@ fn is_focus_report(payload: &InputPayload) -> bool {
         #[cfg(feature = "native-vt")]
         InputPayload::Native(_) | InputPayload::OwnPaste(_) => false,
     }
+}
+
+/// Only complete wheel reports: a person who scrolls has typed nothing.
+fn is_wheel_report(payload: &InputPayload) -> bool {
+    matches!(payload, InputPayload::Bytes(bytes) if only_wheel_reports(bytes))
+}
+
+fn only_wheel_reports(mut rest: &[u8]) -> bool {
+    // 64 is up and 65 is down; 4, 8 and 16 are Shift, Alt and Ctrl.
+    let wheel = |button: u32| matches!(button & !28, 64 | 65);
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        if let Some(sgr) = rest.strip_prefix(b"\x1b[<") {
+            let Some(end) = sgr.iter().position(|b| !b.is_ascii_digit() && *b != b';') else {
+                return false;
+            };
+            let numbers: Option<Vec<u32>> = std::str::from_utf8(&sgr[..end])
+                .ok()
+                .and_then(|text| text.split(';').map(|n| n.parse().ok()).collect());
+            if sgr[end] != b'M' || !matches!(numbers.as_deref(), Some([b, _, _]) if wheel(*b)) {
+                return false;
+            }
+            rest = &sgr[end + 1..];
+        } else if let Some([button, col, row, tail @ ..]) = rest.strip_prefix(b"\x1b[M") {
+            if *button < 32 || !wheel(u32::from(*button) - 32) || *col < 33 || *row < 33 {
+                return false;
+            }
+            rest = tail;
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 fn queue_reply(input: &mpsc::Sender<InputMessage>, bytes: Vec<u8>) {

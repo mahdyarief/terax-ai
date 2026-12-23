@@ -12,6 +12,17 @@ export type MouseHost = {
   readonly send: (report: Uint8Array) => void;
 };
 
+type MouseGrid = Pick<
+  MouseHost,
+  "pointerTarget" | "cellSize" | "gridShiftY"
+> & { readonly model: Pick<MouseHost["model"], "cols" | "rows" | "mode"> };
+
+/** Where the pointer is and which modifiers are held: a mouse or a finger. */
+export type MousePoint = Pick<
+  MouseEvent,
+  "clientX" | "clientY" | "altKey" | "ctrlKey" | "shiftKey"
+>;
+
 const encoder = new TextEncoder();
 
 /**
@@ -144,69 +155,18 @@ export class TerminalMouse {
 
   /** `times` wheel notches up or down at the pointer. */
   wheel(event: MouseEvent, up: boolean, times: number): void {
-    const position = this.position(event);
-    if (!position || times <= 0) return;
-    if (this.nativeReport(up ? 64 : 65, position, false, event, times)) return;
-    const report = this.report(up ? 64 : 65, position, false, event);
-    const reports = new Uint8Array(report.length * times);
-    for (let index = 0; index < times; index++)
-      reports.set(report, index * report.length);
-    this.host.send(reports);
+    if (this.host.model.nativeInput) {
+      const position = this.position(event);
+      if (position && times > 0)
+        this.nativeReport(up ? 64 : 65, position, false, event, times);
+      return;
+    }
+    const reports = wheelReports(this.host, event, up, times);
+    if (reports) this.host.send(reports);
   }
 
   private position(event: MouseEvent): { col: number; row: number } | null {
-    const { model, pointerTarget, cellSize, gridShiftY } = this.host;
-    const rect = pointerTarget.getBoundingClientRect();
-    const cell = cellSize();
-    if (cell.width <= 0 || cell.height <= 0) return null;
-    return {
-      col: Math.max(
-        1,
-        Math.min(
-          model.cols,
-          Math.floor((event.clientX - rect.left) / cell.width) + 1,
-        ),
-      ),
-      row: Math.max(
-        1,
-        Math.min(
-          model.rows,
-          Math.floor(
-            (event.clientY - rect.top + (gridShiftY?.() ?? 0)) / cell.height,
-          ) + 1,
-        ),
-      ),
-    };
-  }
-
-  private report(
-    button: number,
-    { col, row }: { col: number; row: number },
-    release: boolean,
-    event: MouseEvent,
-  ): Uint8Array {
-    const modifiers = this.host.model.mode(9)
-      ? 0
-      : terminalMouseModifiers(event);
-    const encodedButton = button + modifiers;
-    if (this.host.model.mode(1006))
-      return encoder.encode(
-        `\x1b[<${encodedButton};${col};${row}${release ? "m" : "M"}`,
-      );
-    const legacyButton = release ? 3 + modifiers : encodedButton;
-    const utf8 = this.host.model.mode(1005);
-    const limit = utf8 ? 2047 : 255;
-    const bytes = [
-      27,
-      91,
-      77,
-      legacyButton + 32,
-      Math.min(limit, col + 32),
-      Math.min(limit, row + 32),
-    ];
-    return utf8
-      ? encoder.encode(String.fromCharCode(...bytes))
-      : Uint8Array.from(bytes);
+    return mousePosition(this.host, event);
   }
 
   private nativeReport(
@@ -236,8 +196,82 @@ export class TerminalMouse {
   ): void {
     if (this.nativeReport(button, position, release, event, 1)) return;
     if (release && this.host.model.mode(9)) return;
-    this.host.send(this.report(button, position, release, event));
+    this.host.send(
+      mouseReport(this.host.model, button, position, release, event),
+    );
   }
+}
+
+function mousePosition(
+  { model, pointerTarget, cellSize, gridShiftY }: MouseGrid,
+  event: MousePoint,
+): { col: number; row: number } | null {
+  const rect = pointerTarget.getBoundingClientRect();
+  const cell = cellSize();
+  if (cell.width <= 0 || cell.height <= 0) return null;
+  return {
+    col: Math.max(
+      1,
+      Math.min(
+        model.cols,
+        Math.floor((event.clientX - rect.left) / cell.width) + 1,
+      ),
+    ),
+    row: Math.max(
+      1,
+      Math.min(
+        model.rows,
+        Math.floor(
+          (event.clientY - rect.top + (gridShiftY?.() ?? 0)) / cell.height,
+        ) + 1,
+      ),
+    ),
+  };
+}
+
+function mouseReport(
+  model: MouseGrid["model"],
+  button: number,
+  { col, row }: { col: number; row: number },
+  release: boolean,
+  event: MousePoint,
+): Uint8Array {
+  const modifiers = model.mode(9) ? 0 : terminalMouseModifiers(event);
+  const encodedButton = button + modifiers;
+  if (model.mode(1006))
+    return encoder.encode(
+      `\x1b[<${encodedButton};${col};${row}${release ? "m" : "M"}`,
+    );
+  const legacyButton = release ? 3 + modifiers : encodedButton;
+  const utf8 = model.mode(1005);
+  const limit = utf8 ? 2047 : 255;
+  const bytes = [
+    27,
+    91,
+    77,
+    legacyButton + 32,
+    Math.min(limit, col + 32),
+    Math.min(limit, row + 32),
+  ];
+  return utf8
+    ? encoder.encode(String.fromCharCode(...bytes))
+    : Uint8Array.from(bytes);
+}
+
+/** `times` wheel notches at the pointer, in the encoding the program asked for. */
+export function wheelReports(
+  grid: MouseGrid,
+  event: MousePoint,
+  up: boolean,
+  times: number,
+): Uint8Array | null {
+  const position = mousePosition(grid, event);
+  if (!position || times <= 0) return null;
+  const report = mouseReport(grid.model, up ? 64 : 65, position, false, event);
+  const reports = new Uint8Array(report.length * times);
+  for (let index = 0; index < times; index++)
+    reports.set(report, index * report.length);
+  return reports;
 }
 
 export function terminalMouseModifiers(

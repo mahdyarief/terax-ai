@@ -381,7 +381,7 @@ fn the_mode_going_off_after_the_last_check_writes_no_own_paste() {
 }
 
 #[test]
-fn a_focus_report_does_not_stop_the_paste() {
+fn a_focus_or_wheel_report_does_not_stop_the_paste() {
     let spawned = spawn_script(ECHO_SCRIPT, 60, 10);
     wait_screen(&spawned.session, "READY");
     let rx = run_brief(spawned.session.clone(), TEXT, || true, timing());
@@ -392,6 +392,7 @@ fn a_focus_report_does_not_stop_the_paste() {
             .await
             .unwrap();
         spawned.session.write(b"\x1b[I".to_vec()).await.unwrap();
+        spawned.session.write(b"\x1b[<64;1;1M".to_vec()).await.unwrap();
     });
     assert_eq!(result(rx), TypeBrief::Sent);
     wait_log(&spawned.log, "^M");
