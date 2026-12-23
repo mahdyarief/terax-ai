@@ -132,6 +132,10 @@ struct Live {
     epoch: u64,
     /// The session allowance that started this run without a click.
     allow_id: Option<u64>,
+    /// What the launch decided: it really got the MCP server arguments.
+    reach_tools: bool,
+    /// Contact before this time does not count (launch or takeover).
+    reach_since: u64,
 }
 impl Live {
     /// A report proves the worker has its task, so the paste is over.
@@ -153,6 +157,28 @@ impl Live {
             .filter(|s| matches!(*s, "question" | "failed"))
             .map(str::to_owned);
         self.updated_at = clock();
+    }
+    /// Whether the agent has reached Terax; absent for agents that only use
+    /// the CLI until their first contact.
+    pub(super) fn reach(&self, contacts: &HashMap<u32, u64>, now: u64) -> Option<&'static str> {
+        reach_label(
+            self.reach_tools,
+            self.reach_since,
+            contacts.get(&self.pty).copied(),
+            None,
+            now,
+        )
+    }
+    /// When the first 45 s stop being `waiting`.
+    pub(super) fn reach_wake(&self, contacts: &HashMap<u32, u64>, now: u64) -> Option<u64> {
+        if !self.reach_tools || self.manual || self.hidden {
+            return None;
+        }
+        if contacts.get(&self.pty).is_some_and(|at| *at >= self.reach_since) {
+            return None;
+        }
+        let at = self.reach_since.saturating_add(REACH_WAIT_MS);
+        (at > now).then_some(at)
     }
     /// Applies the result of typing the brief; `Stopped` leaves the text to
     /// the person and only removes the typing mark.
@@ -236,6 +262,65 @@ pub(crate) struct Workers {
     watching: bool,
     allow_seq: u64,
     auto_seq: u64,
+    /// Last contact by pty, copied from the control server.
+    contacts: HashMap<u32, u64>,
+    /// Finished runs that stopped within 10 s without contact.
+    finished_reach: HashMap<String, &'static str>,
+}
+
+/// How long a started agent may be silent before `missing`, and how early an
+/// exit without contact counts as `stopped_early`.
+pub(super) const REACH_WAIT_MS: u64 = 45_000;
+pub(super) const REACH_EARLY_MS: u64 = 10_000;
+
+/// The reach value for one agent. `connected` needs a contact at or after
+/// `since`; `waiting`, `missing` and `stopped_early` only apply when the
+/// launch got the tool arguments.
+pub(crate) fn reach_label(
+    tools: bool,
+    since: u64,
+    contact: Option<u64>,
+    ended_at: Option<u64>,
+    now: u64,
+) -> Option<&'static str> {
+    if contact.is_some_and(|at| at >= since) {
+        return Some("connected");
+    }
+    if !tools {
+        return None;
+    }
+    if let Some(ended) = ended_at {
+        return (ended.saturating_sub(since) <= REACH_EARLY_MS).then_some("stopped_early");
+    }
+    if now.saturating_sub(since) < REACH_WAIT_MS {
+        Some("waiting")
+    } else {
+        Some("missing")
+    }
+}
+
+/// A credential was accepted for `pty`; update the copy the panel reads and
+/// wake the topic when that agent's answer changed (first contact or after a
+/// takeover).
+pub(crate) fn contact_changed(app: &AppHandle, pty: u32) {
+    let contacts = app
+        .try_state::<crate::modules::control::ControlState>()
+        .map(|state| state.contacts());
+    let Some(workers) = app.try_state::<Mutex<Workers>>() else {
+        return;
+    };
+    let needs = {
+        let Ok(mut host) = workers.lock() else {
+            return;
+        };
+        match contacts {
+            Some(contacts) => host.sync_contacts(contacts, pty),
+            None => false,
+        }
+    };
+    if needs {
+        panel_topic::sync(app, None);
+    }
 }
 
 fn run_status(run: &Live) -> &'static str {
@@ -736,11 +821,32 @@ fn clock() -> u64 {
 
 impl Workers {
     fn refresh(&mut self, app: &AppHandle, view: &HostView, model: &Workspace) {
+        if let Some(state) = app.try_state::<crate::modules::control::ControlState>() {
+            self.contacts = state.contacts();
+        }
         self.refresh_runs(&app.state::<PtyState>(), view, model);
         if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
             c.refresh(app, model, view);
         }
         self.forget_exited(&view.scope.space_id, view.activation_epoch);
+    }
+
+    /// Replaces the contact copy; true when that pty's answer for a tracked
+    /// agent changed, so the panel topic has to be woken.
+    pub(super) fn sync_contacts(&mut self, contacts: HashMap<u32, u64>, pty: u32) -> bool {
+        let old = std::mem::replace(&mut self.contacts, contacts);
+        let new_at = self.contacts.get(&pty).copied();
+        let changed = |floor: u64| {
+            old.get(&pty).copied().is_none_or(|at| at < floor)
+                && new_at.is_some_and(|at| at >= floor)
+        };
+        self.coordinators
+            .values()
+            .any(|c| c.pty == pty && changed(c.started_at))
+            || self
+                .live
+                .values()
+                .any(|r| r.pty == pty && changed(r.reach_since))
     }
 
     fn refresh_runs(&mut self, state: &PtyState, view: &HostView, model: &Workspace) {
@@ -817,6 +923,8 @@ impl Workers {
         let changed = self.registry.takeover(view, run_id, revision).map_err(failure)?;
         run.manual = true;
         run.taken_over = true;
+        run.reach_tools = false;
+        run.reach_since = clock();
         run.paste_state = None;
         run.talk.lose();
         run.revision = changed.worker_revision;
@@ -842,6 +950,7 @@ impl Workers {
     }
 
     fn snapshot(&self, view: &HostView) -> Value {
+        let now = clock();
         let mut runs = Vec::new();
         for (id, run) in &self.live {
             if run.hidden || run.space != view.scope.space_id {
@@ -863,6 +972,9 @@ impl Workers {
                 "messages":run.inbox.list(id).map(|m| m.into_iter().map(|e| json!({"sender":e.sender,
                     "text":e.text,"artifact":e.result.and_then(|r|r.path)})).collect::<Vec<_>>())
                     .unwrap_or_default()});
+            if let Some(reach) = run.reach(&self.contacts, now) {
+                row["reach"] = json!(reach);
+            }
             if let Some(model) = &run.model {
                 row["model"] = json!(model);
             }
@@ -885,7 +997,13 @@ impl Workers {
             .tasks
             .finished(&view.scope.space_id)
             .iter()
-            .map(tasks::Task::json)
+            .map(|task| {
+                let mut value = task.json();
+                if let Some(reach) = self.finished_reach.get(&task.task_id) {
+                    value["reach"] = json!(reach);
+                }
+                value
+            })
             .collect();
         json!({"runs":runs,"finished":finished,"canClear":view.permissions.allows(Permission::Assign)})
     }
@@ -953,6 +1071,7 @@ impl AutoResult {
 fn auto_start_with(
     workers: &Mutex<Workers>,
     start: &delegation::PendingStart,
+    cli: Option<&str>,
     reserve: impl FnOnce(&delegation::PendingStart) -> Result<Value, String>,
     approve: impl FnOnce(&delegation::PendingStart, &str) -> Result<Value, String>,
 ) -> AutoResult {
@@ -993,7 +1112,7 @@ fn auto_start_with(
             ),
             Err(_) => false,
         };
-        AutoResult::LimitReached(allow::limit_reached(advice))
+        AutoResult::LimitReached(allow::limit_reached(advice, cli))
     } else if always {
         AutoResult::Failed(START_FAILED.to_owned())
     } else {
@@ -1077,9 +1196,13 @@ fn auto_start_with(
 /// path, outside the control request and the workers lock.
 fn auto_start(app: &AppHandle, start: delegation::PendingStart) -> AutoResult {
     let state = app.state::<Mutex<Workers>>();
+    let cli = app
+        .try_state::<crate::modules::control::ControlState>()
+        .and_then(|state| state.cli_path());
     auto_start_with(
         state.inner(),
         &start,
+        cli.as_deref(),
         |start| {
             let reserve = Request {
                 space_id: start.space_id.clone(),
@@ -1159,7 +1282,7 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
         coordinator,
     };
     let resumes = call.host.resumes(&place, call.members);
-    let Review { members: effective, continues, digest, .. } =
+    let Review { members: effective, continues, tools, digest, .. } =
         review(&scope, &team, call.settings, call.members, &resumes)?;
     if let Some(start) = call.auto_start.filter(|s| s.allow_id.is_some()) {
         let _ = start;
@@ -1191,6 +1314,7 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
                 m,
                 resumes.get(i).and_then(Option::as_deref),
                 effective.get(i).and_then(|e| e.title.as_deref()),
+                tools.get(i).copied().unwrap_or(false),
             )
         })
         .collect();
@@ -1677,7 +1801,8 @@ fn execute_inner(
                                     c,
                                     &team,
                                     &settings,
-                                    clock()
+                                    clock(),
+                                    cli
                                 ));
                             }
                         }
@@ -1905,7 +2030,7 @@ fn execute_inner(
                         coordinator,
                     };
                     let resumes = host.approval_resumes(approval_id, &place, members);
-                    let Review { members: effective, launches, continues, digest } =
+                    let Review { members: effective, launches, continues, tools: reach_tools, digest } =
                         review(&scope, &team, &agent_settings(app), members, &resumes)?;
                     if auto.is_some_and(|s| s.allow_id.is_some()) {
                         let ptys = app.state::<PtyState>();
@@ -2107,6 +2232,8 @@ fn execute_inner(
                                 taken_over: false,
                                 epoch: req.activation_epoch,
                                 allow_id: auto.and_then(|s| s.allow_id),
+                                reach_tools: reach_tools.get(i).copied().unwrap_or(false),
+                                reach_since: started,
                             },
                         );
                         if let Err(error) = s.commit_publish(
@@ -2549,6 +2676,108 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn worker_row_reach_is_waiting_missing_connected_and_absent_for_cli_only() {
+        let mut host = Workers::default();
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let view = host_view(&scope);
+        let now = clock();
+        let started = now.saturating_sub(1_000);
+        let mut run = live("space");
+        run.pty = 21;
+        run.started_at = started;
+        run.reach_since = started;
+        run.reach_tools = true;
+        host.live.insert("w".into(), run);
+        let row = |host: &Workers| host.snapshot(&view)["runs"][0].clone();
+        assert_eq!(row(&host)["reach"], "waiting");
+        host.contacts.insert(21, now);
+        assert_eq!(row(&host)["reach"], "connected");
+        host.contacts.clear();
+        {
+            let run = host.live.get_mut("w").unwrap();
+            run.started_at = now.saturating_sub(REACH_WAIT_MS + 1);
+            run.reach_since = run.started_at;
+        }
+        assert_eq!(row(&host)["reach"], "missing");
+        host.live.get_mut("w").unwrap().reach_tools = false;
+        assert!(row(&host).get("reach").is_none(), "a CLI-only agent may stay silent");
+        host.contacts.insert(21, now);
+        assert_eq!(row(&host)["reach"], "connected");
+    }
+
+    #[test]
+    fn a_contact_from_before_a_takeover_or_another_pty_does_not_count() {
+        let contacts = HashMap::from([(30, 5_000)]);
+        assert_eq!(
+            reach_label(true, 4_000, contacts.get(&30).copied(), None, 6_000),
+            Some("connected")
+        );
+        assert_eq!(
+            reach_label(true, 9_000, contacts.get(&30).copied(), None, 10_000),
+            Some("waiting"),
+            "a contact before the takeover or bind time does not count"
+        );
+        assert_eq!(
+            reach_label(true, 1_000, contacts.get(&31).copied(), None, 2_000),
+            Some("waiting"),
+            "another pty in the same pane never inherits a contact"
+        );
+        assert_eq!(
+            reach_label(true, 1_000, None, Some(5_000), 6_000),
+            Some("stopped_early")
+        );
+        assert_eq!(reach_label(true, 1_000, None, Some(20_000), 21_000), None);
+        assert_eq!(reach_label(false, 1_000, None, Some(2_000), 3_000), None);
+        assert_eq!(
+            reach_label(false, 1_000, Some(1_000), None, 3_000),
+            Some("connected")
+        );
+    }
+
+    #[test]
+    fn a_worker_that_exits_within_10s_without_contact_is_stopped_early() {
+        let mut host = Workers::default();
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let view = host_view(&scope);
+        let now = clock();
+        let mut run = live("space");
+        run.reach_tools = true;
+        run.started_at = now;
+        run.reach_since = now;
+        host.live.insert("short".into(), run);
+        host.leave("short", None);
+        let finished = host.snapshot(&view)["finished"][0].clone();
+        assert_eq!(finished["reach"], "stopped_early");
+
+        let now = clock();
+        let mut late = live("space");
+        late.reach_tools = true;
+        late.started_at = now.saturating_sub(REACH_EARLY_MS + 1_000);
+        late.reach_since = late.started_at;
+        host.live.insert("late".into(), late);
+        host.leave("late", None);
+        let finished = host.snapshot(&view)["finished"][0].clone();
+        assert!(finished.get("reach").is_none());
+    }
+
+    #[test]
+    fn the_topic_is_woken_on_first_contact_and_after_a_takeover_only() {
+        let mut host = Workers::default();
+        let mut run = live("space");
+        run.pty = 21;
+        run.started_at = 1_000;
+        run.reach_since = 1_000;
+        run.reach_tools = true;
+        host.live.insert("w".into(), run);
+        assert!(!host.sync_contacts(HashMap::from([(21, 500)]), 21));
+        assert!(host.sync_contacts(HashMap::from([(21, 1_000)]), 21));
+        assert!(!host.sync_contacts(HashMap::from([(21, 2_000)]), 21));
+        host.live.get_mut("w").unwrap().reach_since = 3_000;
+        assert!(host.sync_contacts(HashMap::from([(21, 3_100)]), 21));
+        assert!(!host.sync_contacts(HashMap::from([(22, 3_200)]), 22));
+    }
+
+    #[test]
     fn failed_first_launch_is_not_a_partial_batch() {
         let mut ticket = ticket();
         assert_eq!(ticket.begin_approval(), Ok(false));
@@ -2597,6 +2826,8 @@ pub(super) mod tests {
             taken_over: false,
             epoch: 5,
             allow_id: None,
+            reach_tools: false,
+            reach_since: 0,
         }
     }
 
@@ -4072,6 +4303,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| panic!("Reserve must refuse a full Space"),
         );
@@ -4109,6 +4341,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| panic!("Reserve must refuse a used tab name"),
         );
@@ -4167,6 +4400,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| panic!("no approval after a failed reserve"),
         );
@@ -4186,6 +4420,7 @@ pub(super) mod tests {
             let result = auto_start_with(
                 &rig.workers,
                 &start,
+                None,
                 |start| rig.reserve_real(start),
                 |start, _| {
                     let mut team = team_store::load(&team_path)?;
@@ -4214,6 +4449,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| {
                 approve.set(true);
@@ -4238,6 +4474,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| {
                 approve.set(true);
@@ -4257,6 +4494,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| {
                 approve.set(true);
@@ -4282,6 +4520,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| {
                 approve.set(true);
@@ -4300,6 +4539,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| panic!("Reserve must refuse a gone coordinator"),
         );
@@ -4321,6 +4561,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |_| Ok(json!({"approvalId":"approval-fake"})),
             |_, _| Ok(json!({})),
         );
@@ -4364,6 +4605,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |start, _| {
                 let team = rig.team();
@@ -4417,6 +4659,7 @@ pub(super) mod tests {
         let result = auto_start_with(
             &rig.workers,
             &start,
+            None,
             |start| rig.reserve_real(start),
             |_, _| {
                 approve.set(true);

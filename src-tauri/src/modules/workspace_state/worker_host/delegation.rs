@@ -62,6 +62,10 @@ pub(super) struct Coordinator {
     pub(super) started_at: u64,
     /// Bound by hand rather than started by Terax.
     pub(super) by_hand: bool,
+    /// What the launch decided: it really got the MCP server arguments.
+    pub(super) reach_tools: bool,
+    /// When the binding was first seen ended.
+    pub(super) ended_at: Option<u64>,
     pub(super) talk: continuation::Talk,
     /// Start text for an agent that takes none, until someone pastes it.
     pub(super) paste: Option<String>,
@@ -123,6 +127,11 @@ impl Coordinator {
             && space.is_some_and(|s| self.attached(app, model, &s.meta));
         self.set_live(live, &view.scope.space_id, "coordinator_ended");
         self.observe_terminal(present, view.now_ms);
+        if self.ended(present) {
+            self.ended_at.get_or_insert(view.now_ms);
+        } else {
+            self.ended_at = None;
+        }
         if let Some(tab) = space.and_then(|s| s.tabs.iter().find(|t| t.id == self.tab)) {
             self.name.clone_from(&tab.title);
         }
@@ -157,6 +166,44 @@ impl Coordinator {
         }
     }
 
+    /// Whether this binding has ended; a hand-bound one ends with its terminal.
+    pub(super) fn ended(&self, present: bool) -> bool {
+        if self.by_hand {
+            !present
+        } else {
+            self.talk.ended()
+        }
+    }
+    /// The panel's reach value for this binding.
+    pub(super) fn reach(
+        &self,
+        contacts: &HashMap<u32, u64>,
+        now: u64,
+        present: bool,
+    ) -> Option<&'static str> {
+        let ended_at = self.ended(present).then_some(self.ended_at.unwrap_or(now));
+        super::reach_label(
+            self.reach_tools,
+            self.started_at,
+            contacts.get(&self.pty).copied(),
+            ended_at,
+            now,
+        )
+    }
+    /// When the first 45 s stop being `waiting`.
+    pub(super) fn reach_wake(&self, contacts: &HashMap<u32, u64>, now: u64) -> Option<u64> {
+        if !self.reach_tools || self.by_hand || self.talk.ended() {
+            return None;
+        }
+        if contacts
+            .get(&self.pty)
+            .is_some_and(|at| *at >= self.started_at)
+        {
+            return None;
+        }
+        let at = self.started_at.saturating_add(super::REACH_WAIT_MS);
+        (at > now).then_some(at)
+    }
     /// Records whether the terminal is gone while a coordinator Terax started
     /// still has a live process group. The panel timer polls only in this state.
     pub(super) fn observe_terminal(&mut self, present: bool, now: u64) {
@@ -508,11 +555,13 @@ pub(super) fn member_view(
     member: &Member,
     resume: Option<&str>,
     title: Option<&str>,
+    tools: bool,
 ) -> Value {
     let command = super::super::worker_request::display_command(settings, &member.provider);
     let continues = member.origin.is_some()
         && super::super::worker_request::continues(settings, &member.provider, resume);
     let mut value = shown(member, command.as_deref());
+    value["tools"] = json!(tools);
     if let Some(title) = title {
         value["title"] = json!(title);
     }
@@ -535,6 +584,7 @@ impl Workers {
         team: &Team,
         settings: &Settings,
         now: u64,
+        cli: Option<&str>,
     ) -> Vec<Value> {
         let mut open: Vec<_> = coordinator
             .proposals
@@ -548,12 +598,20 @@ impl Workers {
         open.iter()
             .enumerate()
             .map(|(i, (id, _, member))| {
+                let tools = team.mcp
+                    && super::super::worker_request::launch_tools(
+                        settings,
+                        &member.provider,
+                        resumes[i].as_deref(),
+                        cli,
+                    );
                 let member = member_view(
                     self,
                     settings,
                     member,
                     resumes[i].as_deref(),
                     member.title.as_deref(),
+                    tools,
                 );
                 json!({"id": id, "member": member})
             })
@@ -791,6 +849,8 @@ pub(super) fn bind(
         model: None,
         started_at: clock(),
         by_hand: true,
+        reach_tools: false,
+        ended_at: None,
         talk,
         paste: None,
         paste_state: None,
@@ -916,6 +976,10 @@ fn dispatch_scoped(
     pending: &mut Option<PendingStart>,
 ) -> Result<Value, String> {
     let model = &s.model;
+    let cli = app
+        .try_state::<crate::modules::control::ControlState>()
+        .and_then(|state| state.cli_path());
+    let cli = cli.as_deref();
     let ctx = resolve_control_context(model, Some(pane))
         .filter(|c| c.source == "caller")
         .ok_or("no_context")?;
@@ -1103,7 +1167,7 @@ fn dispatch_scoped(
                 }
                 let finished = Caller::host_session(meta)
                     .is_ok_and(|host| allow::finished_own(live, pty, &meta.id, epoch, &host));
-                Some(allow::limit_reached(finished))
+                Some(allow::limit_reached(finished, cli))
             };
             let (result, fresh) = c.submit_agent(args, &team, &settings, capacity)?;
             if fresh {
@@ -1166,7 +1230,7 @@ fn dispatch_scoped(
                 }
                 let finished = Caller::host_session(meta)
                     .is_ok_and(|host| allow::finished_own(live, pty, &meta.id, epoch, &host));
-                Some(allow::limit_reached(finished))
+                Some(allow::limit_reached(finished, cli))
             };
             let (mut result, fresh) = c.submit_agent(&request, &team, &settings, capacity)?;
             if result["status"] == "limit_reached" {
@@ -1432,6 +1496,8 @@ pub(super) mod tests {
             model: None,
             started_at: 0,
             by_hand: false,
+            reach_tools: false,
+            ended_at: None,
             talk: Default::default(),
             paste: None,
             paste_state: None,
@@ -1844,10 +1910,10 @@ pub(super) mod tests {
         );
         let fourth = json!({"name":"fourth","provider":"codex","brief":"b","requestId":"fourth"});
         let (limit, fresh) = c
-            .submit_agent(&fourth, &team, &settings, || Some(allow::limit_reached(true)))
+            .submit_agent(&fourth, &team, &settings, || Some(allow::limit_reached(true, None)))
             .unwrap();
         assert_eq!(limit["status"], "limit_reached");
-        assert_eq!(limit["advice"], allow::limit_reached(true)["advice"]);
+        assert_eq!(limit["advice"], allow::limit_reached(true, None)["advice"]);
         assert!(!fresh);
         assert!(!c.proposals.contains_key(&c.proposal_id(&fourth).unwrap()));
     }
@@ -2271,7 +2337,7 @@ pub(super) mod tests {
             live.insert(format!("r{i}"), run);
         }
         assert!(allow::at_capacity(&live, &meta.id, epoch));
-        let limited = allow::limit_reached(false);
+        let limited = allow::limit_reached(false, None);
         assert_eq!(limited["status"], "limit_reached");
         assert!(limited["advice"].as_str().unwrap().contains("terax agent wait"));
         assert!(!limited["advice"].as_str().unwrap().contains("terax agent stop"));
@@ -2286,12 +2352,12 @@ pub(super) mod tests {
 
     #[test]
     fn limit_advice_names_the_stop_command_when_a_finished_worker_holds_a_slot() {
-        let limited = allow::limit_reached(true);
+        let limited = allow::limit_reached(true, None);
         let advice = limited["advice"].as_str().unwrap();
         assert_eq!(limited["status"], "limit_reached");
         assert!(advice.contains("terax agent stop --tab"), "{advice}");
         assert!(advice.contains("try again"), "{advice}");
-        let waiting = allow::limit_reached(false);
+        let waiting = allow::limit_reached(false, None);
         assert_eq!(
             waiting["advice"],
             "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
@@ -2331,7 +2397,7 @@ pub(super) mod tests {
         live.insert("r".into(), run);
         assert!(!allow::finished_own(&live, 2, "space", 5, "host-session"));
         assert_eq!(
-            allow::limit_reached(false)["advice"],
+            allow::limit_reached(false, None)["advice"],
             "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
     }
@@ -2490,7 +2556,7 @@ pub(super) mod tests {
                 session: "doc",
                 epoch,
                 coordinator: Some(pty),
-                cli: None,
+                cli: Some("/opt/terax-cli"),
             };
             let reviewed =
                 review(&scope, &team, &settings, std::slice::from_ref(&member), &resumes).unwrap();
@@ -2500,6 +2566,7 @@ pub(super) mod tests {
                 &member,
                 resumes[0].as_deref(),
                 reviewed.members[0].title.as_deref(),
+                reviewed.tools[0],
             )
         };
         let fields = [
@@ -2513,9 +2580,18 @@ pub(super) mod tests {
             "taskSkills",
             "conversation",
             "previous",
+            "tools",
         ];
         let listed = |host: &Workers| {
-            host.pending_view(&place, &c, &team, &settings, clock())[0]["member"].clone()
+            host.pending_view(
+                &place,
+                &c,
+                &team,
+                &settings,
+                clock(),
+                Some("/opt/terax-cli"),
+            )[0]["member"]
+                .clone()
         };
         let list_continued = listed(&host);
         let reserved_continued = reserve_view(&host);
@@ -2528,6 +2604,7 @@ pub(super) mod tests {
         }
         assert_eq!(list_continued["conversation"], "continues");
         assert_eq!(list_continued["previous"], "alpha");
+        assert_eq!(list_continued["tools"], true, "a continued member also gets the tools");
 
         // The old conversation is no longer available: both recompute to "new",
         // and the earlier list differs from the new reserve reply.

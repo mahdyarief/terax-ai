@@ -295,14 +295,19 @@ pub(super) fn finished_own(
     })
 }
 
-pub(super) fn limit_reached(finished_own: bool) -> Value {
+pub(super) fn limit_reached(finished_own: bool, cli: Option<&str>) -> Value {
+    let program = crate::modules::agent_adapters::reach::program(cli);
     let advice = if finished_own {
-        "Three workers are already open, and at least one has finished. \
-         Use agent_stop, or run `terax agent stop --tab <name> --request-id <id>` on the command \
-         line, to end a finished worker, then try again."
+        format!(
+            "Three workers are already open, and at least one has finished. \
+             Use agent_stop, or run `{program} agent stop --tab <name> --request-id <id>` on the command \
+             line, to end a finished worker, then try again."
+        )
     } else {
-        "Three workers are already running. Use agent_wait, or run `terax agent wait` on the \
-         command line, and try again."
+        format!(
+            "Three workers are already running. Use agent_wait, or run `{program} agent wait` on the \
+             command line, and try again."
+        )
     };
     json!({
         "status": "limit_reached",
@@ -339,6 +344,24 @@ pub(super) fn log_auto_stop(space: &str, provider: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limit_advice_quotes_the_bundled_cli_path_and_uses_bare_terax_only_without_one() {
+        let cli = "/opt/terax bin/terax-cli";
+        let quoted = serde_json::to_string(cli).unwrap();
+        let stop = limit_reached(true, Some(cli));
+        let advice = stop["advice"].as_str().unwrap();
+        assert!(advice.contains(&format!("`{quoted} agent stop --tab")), "{advice}");
+        assert!(!advice.contains("`terax "), "{advice}");
+        let wait = limit_reached(false, Some(cli));
+        let advice = wait["advice"].as_str().unwrap();
+        assert!(advice.contains(&format!("`{quoted} agent wait`")), "{advice}");
+        let bare = limit_reached(false, None);
+        assert_eq!(
+            bare["advice"],
+            "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
+        );
+    }
 
     #[test]
     fn allow_session_commands_must_match_what_the_list_showed() {

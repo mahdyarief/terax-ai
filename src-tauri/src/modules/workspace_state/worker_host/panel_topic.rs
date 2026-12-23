@@ -34,6 +34,7 @@ impl Workers {
         can_start: bool,
         can_set_approval: bool,
     ) -> Result<String, String> {
+        let now = clock();
         let coordinator_pty = self
             .coordinators
             .get(space)
@@ -57,6 +58,7 @@ impl Workers {
                     mail,
                     child,
                     r.paste_state,
+                    r.reach(&self.contacts, now),
                 )
             })
             .collect();
@@ -69,12 +71,21 @@ impl Workers {
             .tasks
             .finished(space)
             .iter()
-            .map(|t| (t.task_id.as_str(), t.state.as_str(), t.ended_at))
+            .map(|t| {
+                (
+                    t.task_id.as_str(),
+                    t.state.as_str(),
+                    t.ended_at,
+                    self.finished_reach.get(&t.task_id).copied(),
+                )
+            })
             .collect();
         fingerprint((
             runs,
             finished,
-            self.coordinators.get(space).map(|c| c.listed()),
+            self.coordinators
+                .get(space)
+                .map(|c| (c.listed(), c.reach(&self.contacts, now, true))),
             last_provider,
             approval,
             can_start,
@@ -114,11 +125,27 @@ impl Workers {
     /// The expiry to sleep until, unless an earlier or equal one is planned.
     fn plan_wake(&mut self) -> Option<u64> {
         let now = clock();
-        let watched = self.coordinators.iter().filter(|(id, _)| self.panels.contains_key(*id));
-        let next = watched
-            .filter_map(|(_, c)| match (c.next_expiry(), c.wake_at(now)) {
-                (Some(expiry), Some(end)) => Some(expiry.min(end)),
-                (expiry, end) => expiry.or(end),
+        let earliest = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let next = self
+            .panels
+            .keys()
+            .filter_map(|space| {
+                let coord = self.coordinators.get(space).and_then(|c| {
+                    earliest(
+                        earliest(c.next_expiry(), c.wake_at(now)),
+                        c.reach_wake(&self.contacts, now),
+                    )
+                });
+                let runs = self
+                    .live
+                    .values()
+                    .filter(|r| r.space == *space && !r.hidden)
+                    .filter_map(|r| r.reach_wake(&self.contacts, now))
+                    .min();
+                earliest(coord, runs)
             })
             .min()?;
         if self.wake.is_some_and(|planned| planned <= next) {
@@ -561,6 +588,46 @@ mod tests {
             let value = sync(&mut host, &model, &a).unwrap();
             assert_eq!((&value["waiting"], &value["revision"]), (&json!(waiting), &json!(revision)));
         }
+    }
+
+    #[test]
+    fn a_started_agent_is_waiting_then_missing_at_45s_with_one_topic_wake() {
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        toggle(&mut model, &a, true);
+        let mut host = Workers::default();
+        let now = clock();
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.reach_tools = true;
+        c.started_at = now.saturating_sub(44_000);
+        let deadline = c.started_at + REACH_WAIT_MS;
+        host.coordinators.insert(a.clone(), c);
+        let reach = |host: &Workers| host.coordinators[&a].reach(&host.contacts, clock(), true);
+        let waiting = sync(&mut host, &model, &a).unwrap();
+        let planned = host.plan_wake().expect("wake at 45 s");
+        assert!(planned <= deadline, "{planned} <= {deadline}");
+        assert_eq!(host.plan_wake(), None, "one sleeper per 45 s");
+        assert_eq!(reach(&host), Some("waiting"));
+
+        let now = clock();
+        host.coordinators.get_mut(&a).unwrap().started_at = now.saturating_sub(REACH_WAIT_MS + 1_000);
+        let missing = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(
+            missing["revision"].as_u64().unwrap(),
+            waiting["revision"].as_u64().unwrap() + 1,
+            "waiting to missing moves the topic"
+        );
+        assert_eq!(host.plan_wake(), None, "no further 45 s wake");
+        assert_eq!(reach(&host), Some("missing"));
+
+        host.contacts.insert(2, clock());
+        let connected = sync(&mut host, &model, &a).unwrap();
+        assert_eq!(
+            connected["revision"].as_u64().unwrap(),
+            missing["revision"].as_u64().unwrap() + 1,
+            "first contact moves the topic"
+        );
+        assert_eq!(reach(&host), Some("connected"));
     }
 
     #[test]

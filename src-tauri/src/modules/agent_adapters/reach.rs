@@ -20,6 +20,8 @@ pub const ALLOWED: &[&str] = &[
     "agent_assign",
     "agent_wait",
     "task_create",
+    "task_update",
+    "task_list",
     "task_send",
     "task_artifact",
     "task_inbox",
@@ -53,10 +55,16 @@ impl<'a> Reach<'a> {
             Self::Tools(cli) => Some(*cli),
             Self::Cli(cli) => *cli,
         };
-        match path {
-            Some(path) => serde_json::to_string(path).unwrap_or_else(|_| "terax".to_owned()),
-            None => "terax".to_owned(),
-        }
+        program(path)
+    }
+}
+
+/// The program a text names: the exact CLI path quoted as a JSON string, or
+/// bare `terax` only when no bundled CLI exists.
+pub fn program(cli: Option<&str>) -> String {
+    match cli {
+        Some(path) => serde_json::to_string(path).unwrap_or_else(|_| "terax".to_owned()),
+        None => "terax".to_owned(),
     }
 }
 
@@ -156,22 +164,65 @@ pub fn report_line(reach: Reach<'_>) -> String {
     }
 }
 
-/// Appends the report line, or replaces the line a follow-up still carries
-/// from an earlier launch (which may name an old CLI path).
+/// Whether a whole line is the report line this module appends, old bare
+/// `terax` form included.
+fn own_report_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(REPORT_START) else {
+        return false;
+    };
+    if rest.starts_with(" use the tool task_report with message ") {
+        return true;
+    }
+    let Some(after) = rest.strip_prefix(" run: ") else {
+        return false;
+    };
+    let Some((program, tail)) = after.split_once(" task report --message ") else {
+        return false;
+    };
+    let known_program = program == "terax"
+        || (program.starts_with('"')
+            && program.ends_with('"')
+            && serde_json::from_str::<String>(program).is_ok());
+    known_program
+        && tail.contains("[--artifact <file>]")
+        && tail.contains("task inbox.")
+}
+
+/// Appends the report line, or replaces lines that really are ours from an
+/// earlier launch (which may name an old CLI path). A person's own words that
+/// happen to contain the fixed beginning are left alone.
 pub fn set_report_line(brief: &mut String, line: &str) {
-    let starts: Vec<usize> = brief.match_indices(REPORT_START).map(|(at, _)| at).collect();
-    if starts.is_empty() {
+    let bytes = brief.as_bytes();
+    let mut own: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    loop {
+        let end = brief[at..].find('\n').map_or(brief.len(), |n| at + n);
+        let content_end = if end > at && bytes[end - 1] == b'\r' { end - 1 } else { end };
+        if own_report_line(&brief[at..content_end]) {
+            own.push((at, content_end));
+        }
+        if end == brief.len() {
+            break;
+        }
+        at = end + 1;
+    }
+    if own.is_empty() {
         brief.push_str("\n\n");
         brief.push_str(line);
         return;
     }
-    for &at in starts.iter().skip(1).rev() {
-        let end = brief[at..].find('\n').map_or(brief.len(), |n| at + n);
-        brief.replace_range(at..end, "");
+    for &(start, end) in own[1..].iter().rev() {
+        let mut del_end = end;
+        if del_end < brief.len() && brief.as_bytes()[del_end] == b'\r' {
+            del_end += 1;
+        }
+        if del_end < brief.len() && brief.as_bytes()[del_end] == b'\n' {
+            del_end += 1;
+        }
+        brief.replace_range(start..del_end, "");
     }
-    let at = starts[0];
-    let end = brief[at..].find('\n').map_or(brief.len(), |n| at + n);
-    brief.replace_range(at..end, line);
+    let (start, end) = own[0];
+    brief.replace_range(start..end, line);
 }
 
 #[cfg(test)]
@@ -350,5 +401,24 @@ mod tests {
         let mut fresh = "do the work".to_owned();
         set_report_line(&mut fresh, &new);
         assert_eq!(fresh, format!("do the work\n\n{new}"));
+    }
+
+    #[test]
+    fn a_persons_own_sentence_mentioning_the_marker_stays_and_only_our_line_is_replaced() {
+        let new = report_line(Reach::Tools("/new/terax-cli"));
+        let old = report_line(Reach::Cli(None));
+        let brief_text = format!(
+            "The brief says \"When you finish, or need an answer,\" in a sentence.\n\
+             When you finish, or need an answer, tell me in your own words.\n\
+             {old}\n\n{old}"
+        );
+        let mut brief = brief_text.clone();
+        set_report_line(&mut brief, &new);
+        assert!(brief.contains("The brief says \"When you finish, or need an answer,\" in a sentence."));
+        assert!(brief.contains("When you finish, or need an answer, tell me in your own words."));
+        assert_eq!(brief.matches(REPORT_START).count(), 3);
+        assert_eq!(brief.matches(&new).count(), 1);
+        assert!(!brief.contains("terax task report"));
+        assert!(brief.contains(&new));
     }
 }

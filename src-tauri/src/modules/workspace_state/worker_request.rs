@@ -196,6 +196,8 @@ pub(super) struct Review {
     /// Which launches continue an old conversation; their `argv` holds the id,
     /// so the digest covers this too.
     pub continues: Vec<bool>,
+    /// Whether each launch really gets the MCP server arguments.
+    pub tools: Vec<bool>,
     pub digest: String,
 }
 
@@ -231,6 +233,27 @@ pub(super) fn continues(settings: &Settings, provider: &str, resume: Option<&str
         .is_some()
 }
 
+/// Whether this member's launch, including a continued conversation, really
+/// gets the MCP server arguments.
+pub(super) fn launch_tools(
+    settings: &Settings,
+    provider: &str,
+    resume: Option<&str>,
+    cli: Option<&str>,
+) -> bool {
+    let Ok(mut agent) = agent_command::resolve(settings, provider, WORKER_SCOPE) else {
+        return false;
+    };
+    let args = resume.and_then(|id| continue_args(provider, &agent, id));
+    if let Some(args) = args {
+        agent.args = args;
+    }
+    if with_program(&mut agent).is_err() {
+        return false;
+    }
+    reach::tools(provider, &agent, cli).is_some()
+}
+
 pub(super) struct ReviewScope<'a> {
     pub root: &'a str,
     pub session: &'a str,
@@ -249,6 +272,7 @@ pub(super) fn review(
     let mut members = super::team_store::compose(team, members)?;
     check_batch(&members)?;
     let mut continues = Vec::new();
+    let mut tools = Vec::with_capacity(members.len());
     let mut launches = Vec::with_capacity(members.len());
     for (i, member) in members.iter_mut().enumerate() {
         let mut agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
@@ -260,23 +284,24 @@ pub(super) fn review(
             agent.args = args;
         }
         with_program(&mut agent)?;
-        let tools = if team.mcp && scope.coordinator.is_some() {
-            let tools = reach::tools(&member.provider, &agent, scope.cli);
-            let line = reach::report_line(Reach::for_launch(tools.is_some(), scope.cli));
+        let member_tools = if team.mcp && scope.coordinator.is_some() {
+            let found = reach::tools(&member.provider, &agent, scope.cli);
+            let line = reach::report_line(Reach::for_launch(found.is_some(), scope.cli));
             reach::set_report_line(&mut member.brief, &line);
             if member.brief.len() > super::worker_roles::MAX_PROMPT_BYTES {
                 return Err("prompt_too_large".into());
             }
-            tools
+            found
         } else {
             None
         };
+        tools.push(member_tools.is_some());
         launches.push(
             launch(
                 agent,
                 member.model.as_deref(),
                 &member.brief,
-                tools.as_deref().unwrap_or_default(),
+                member_tools.as_deref().unwrap_or_default(),
             )
             .map_err(|e| e.to_string())?,
         );
@@ -294,6 +319,7 @@ pub(super) fn review(
         members,
         launches,
         continues,
+        tools,
         digest,
     })
 }
@@ -905,6 +931,70 @@ pub(super) mod tests {
         }
         assert!(!none.launches[0].argv.join("\0").contains("terax_pane"));
         assert!(one.launches[0].argv.join("\0").contains("mcp_servers.terax_pane="));
+        assert_eq!(none.tools, [false]);
+        assert_eq!(one.tools, [true]);
+        assert_eq!(other.tools, [true]);
+    }
+
+    #[test]
+    fn review_tools_is_true_only_for_a_launch_that_really_gets_the_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _, _) = named_settings(dir.path(), "codex", "");
+        let cli = "/opt/terax-cli";
+        let team = Team { mcp: true, ..Team::default() };
+        let member = Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            brief: "do".into(),
+            origin: Some("old".into()),
+            ..Default::default()
+        };
+        let scope = |coordinator, cli| ReviewScope {
+            root: "/root",
+            session: "s",
+            epoch: 1,
+            coordinator,
+            cli,
+        };
+        let fresh =
+            review(&scope(Some(7), Some(cli)), &team, &settings, std::slice::from_ref(&member), &[None])
+                .unwrap();
+        assert_eq!(fresh.tools, [true]);
+        let continued = review(
+            &scope(Some(7), Some(cli)),
+            &team,
+            &settings,
+            std::slice::from_ref(&member),
+            &[Some("s-1".into())],
+        )
+        .unwrap();
+        assert!(continued.continues[0]);
+        assert_eq!(continued.tools, [true]);
+        assert!(continued.launches[0].argv.join("\0").contains("terax_pane"));
+        let unbound =
+            review(&scope(None, Some(cli)), &team, &settings, std::slice::from_ref(&member), &[None])
+                .unwrap();
+        assert_eq!(unbound.tools, [false]);
+        let no_cli =
+            review(&scope(Some(7), None), &team, &settings, std::slice::from_ref(&member), &[None])
+                .unwrap();
+        assert_eq!(no_cli.tools, [false]);
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let npx = copy_program(wrapper_dir.path(), "npx");
+        let mut overrides = serde_json::Map::new();
+        overrides.insert("codex".into(), serde_json::json!({"command": format!("'{npx}' codex")}));
+        let mut wrapper = Settings::default();
+        let patch = serde_json::json!({"cliAgents": {"stored": {"overrides": overrides}}});
+        wrapper.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let wrapped = review(
+            &scope(Some(7), Some(cli)),
+            &team,
+            &wrapper,
+            std::slice::from_ref(&member),
+            &[None],
+        )
+        .unwrap();
+        assert_eq!(wrapped.tools, [false]);
     }
 
     #[test]

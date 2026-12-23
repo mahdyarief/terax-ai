@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
@@ -75,6 +75,8 @@ struct ControlCore {
     pending: Mutex<HashMap<String, PendingRequest>>,
     hooks: HookState,
     panes: Mutex<HashMap<u32, Vec<PaneCredential>>>,
+    /// Last contact through a public operation, by pty instance.
+    contacts: Mutex<HashMap<u32, u64>>,
     starting: Mutex<HashSet<String>>,
     started: Condvar,
     /// By token; see `AskpassGrant`.
@@ -94,6 +96,7 @@ impl Default for ControlState {
             pending: Mutex::new(HashMap::new()),
             hooks: HookState::default(),
             panes: Mutex::new(HashMap::new()),
+            contacts: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
             started: Condvar::new(),
             askpass: Mutex::new(HashMap::new()),
@@ -241,10 +244,24 @@ impl ControlState {
         }
         // Pending spawns have no registered credential yet. Prune closed and
         // superseded generations when another terminal becomes live.
+        let mut dropped = Vec::new();
         panes.retain(|pane, credentials| {
-            credentials.retain(|credential| host.pane(*pane, Some(credential.pty_id)).is_some());
+            credentials.retain(|credential| {
+                let keep = host.pane(*pane, Some(credential.pty_id)).is_some();
+                if !keep {
+                    dropped.push(credential.pty_id);
+                }
+                keep
+            });
             !credentials.is_empty()
         });
+        if !dropped.is_empty() {
+            self.0
+                .contacts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|pty, _| !dropped.contains(pty));
+        }
         if host.pane(env.pane_id, Some(pty_id)).is_some() {
             let credentials = panes.entry(env.pane_id).or_default();
             credentials.retain(|credential| credential.pty_id != pty_id);
@@ -257,6 +274,38 @@ impl ControlState {
         }
     }
 
+    /// Records a pane's contact after its credential was accepted; returns the
+    /// previous time for the panel hook.
+    pub(crate) fn record_contact(&self, pty: u32) -> Option<u64> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        self.0
+            .contacts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pty, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contact_at(&self, pty: u32) -> Option<u64> {
+        self.0
+            .contacts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&pty)
+            .copied()
+    }
+
+    pub(crate) fn contacts(&self) -> HashMap<u32, u64> {
+        self.0
+            .contacts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn hooks(&self) -> &HookState {
         &self.0.hooks
     }
@@ -267,6 +316,11 @@ impl ControlState {
         self.0.hooks.broker.reset_all();
         self.0
             .panes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.0
+            .contacts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -579,9 +633,17 @@ fn authenticate(
         .ok_or_else(unauthorized)?;
     let credential = &mut credentials[index];
     if host.pane(pane, Some(credential.pty_id)).is_none() {
-        credentials.swap_remove(index);
+        let gone = credentials.swap_remove(index).pty_id;
+        drop(panes);
+        state
+            .0
+            .contacts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&gone);
         return Err(unauthorized());
     }
+    let pty_id = credential.pty_id;
     if request.method == METHOD_HOOK {
         if !credential.seen.insert(request.id.clone()) {
             return Err(ControlResponse::failure(
@@ -596,15 +658,27 @@ fn authenticate(
                 credential.seen.remove(&oldest);
             }
         }
+    } else {
+        drop(panes);
+        state.record_contact(pty_id);
     }
-    Ok(Some(credential.pty_id))
+    Ok(Some(pty_id))
+}
+
+/// The pane a hosted pty belongs to; accepting it also records contact.
+#[cfg(unix)]
+fn hosted_pane(ptys: &crate::modules::pty::PtyState, state: &ControlState, pty: u32) -> Option<u32> {
+    let pane_id = ptys.session_handle(pty)?.pane_id?;
+    state.record_contact(pty);
+    Some(pane_id)
 }
 
 #[cfg(unix)]
 pub(crate) fn hosted_public(app:&tauri::AppHandle, pty:u32, id:&str, mut envelope:Value)->ControlResponse {
-    let Some(pane_id)=app.state::<crate::modules::pty::PtyState>().session_handle(pty).and_then(|s|s.pane_id) else {
+    let Some(pane_id)=hosted_pane(&app.state::<crate::modules::pty::PtyState>(), &app.state::<ControlState>(), pty) else {
         return ControlResponse::failure(id,"no_context","Terminal is not attached");
     };
+    crate::modules::workspace_state::worker_host::contact_changed(app, pty);
     let request=ControlRequest {
         protocol:PROTOCOL_VERSION,id:id.into(),token:String::new(),
         method:String::new(),params:envelope["args"].take(),
@@ -631,6 +705,11 @@ fn route_request(
         Ok(credential) => credential,
         Err(response) => return response,
     };
+    if let Some(pty_id) = credential {
+        if request.method != METHOD_HOOK {
+            crate::modules::workspace_state::worker_host::contact_changed(app, pty_id);
+        }
+    }
 
     match request.method.as_str() {
         METHOD_REMOTE_INVENTORY | METHOD_REMOTE_ASSIGN => {
@@ -1394,6 +1473,138 @@ fn remove_launcher_dir(bin_dir: &Path) {
     let _ = std::fs::remove_dir(bin_dir);
     if let Some(run_dir) = bin_dir.parent() {
         let _ = std::fs::remove_dir(run_dir);
+    }
+}
+
+#[cfg(test)]
+mod reach_contact_tests {
+    use super::*;
+    use crate::modules::agent_events::test_host::FakeHost;
+    use crate::modules::pty::worker::spawn_probe;
+    use crate::modules::pty::PtyState;
+    use portable_pty::CommandBuilder;
+
+    fn state_with_runtime() -> ControlState {
+        let state = ControlState::default();
+        state
+            .0
+            .runtime
+            .set(RuntimeInfo {
+                address: "127.0.0.1:0".into(),
+                token: "owner-token".into(),
+                descriptor_path: PathBuf::from("unused-control.json"),
+                cli_path: None,
+                launcher_dir: None,
+            })
+            .ok();
+        state
+    }
+
+    #[test]
+    fn capabilities_over_the_pane_credential_records_contact_for_its_pty() {
+        let state = state_with_runtime();
+        let host = FakeHost::new(true);
+        let env = state.shell_env(3).unwrap();
+        state.activate_shell(&env, 9, host.as_ref());
+        let request = ControlRequest {
+            protocol: PROTOCOL_VERSION,
+            id: "capabilities".into(),
+            token: env.token,
+            method: METHOD_CAPABILITIES.into(),
+            params: json!({}),
+            caller: terax_control_protocol::CallerContext { pane_id: Some(3) },
+        };
+        assert_eq!(
+            authenticate(&request, &state, host.as_ref()).unwrap(),
+            Some(9)
+        );
+        let contact = state.contact_at(9).unwrap();
+        assert_eq!(
+            crate::modules::workspace_state::worker_host::reach_label(
+                true,
+                contact,
+                Some(contact),
+                None,
+                contact,
+            ),
+            Some("connected")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_hosted_route_acceptance_records_contact_for_its_pty() {
+        let ptys = PtyState::default();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "sleep 2"]);
+        let _ended = spawn_probe(&ptys, 9, 3, command);
+        let state = ControlState::default();
+        assert_eq!(hosted_pane(&ptys, &state, 9), Some(3));
+        let contact = state.contact_at(9).unwrap();
+        assert_eq!(
+            crate::modules::workspace_state::worker_host::reach_label(
+                true,
+                contact,
+                Some(contact),
+                None,
+                contact,
+            ),
+            Some("connected")
+        );
+        assert_eq!(hosted_pane(&ptys, &state, 99), None);
+        assert_eq!(state.contact_at(99), None);
+    }
+
+    #[test]
+    fn a_hook_is_not_a_contact() {
+        let state = state_with_runtime();
+        let host = FakeHost::new(true);
+        let env = state.shell_env(3).unwrap();
+        state.activate_shell(&env, 9, host.as_ref());
+        let request = ControlRequest {
+            protocol: PROTOCOL_VERSION,
+            id: "hook-1".into(),
+            token: env.token,
+            method: METHOD_HOOK.into(),
+            params: json!({"agent":"claude","event":"Stop","payload":{}}),
+            caller: terax_control_protocol::CallerContext { pane_id: Some(3) },
+        };
+        assert_eq!(
+            authenticate(&request, &state, host.as_ref()).unwrap(),
+            Some(9)
+        );
+        assert_eq!(state.contact_at(9), None);
+    }
+
+    #[test]
+    fn another_panes_token_does_not_record_contact() {
+        let state = state_with_runtime();
+        let host = FakeHost::new(true);
+        let env = state.shell_env(3).unwrap();
+        state.activate_shell(&env, 9, host.as_ref());
+        let request = ControlRequest {
+            protocol: PROTOCOL_VERSION,
+            id: "wrong-pane".into(),
+            token: env.token,
+            method: METHOD_CAPABILITIES.into(),
+            params: json!({}),
+            caller: terax_control_protocol::CallerContext { pane_id: Some(4) },
+        };
+        assert!(authenticate(&request, &state, host.as_ref()).is_err());
+        assert_eq!(state.contact_at(9), None);
+    }
+
+    #[test]
+    fn contact_is_dropped_with_its_pane() {
+        let state = state_with_runtime();
+        let host = FakeHost::new(true);
+        let env = state.shell_env(3).unwrap();
+        state.activate_shell(&env, 9, host.as_ref());
+        state.record_contact(9);
+        *host.live.lock().unwrap() = None;
+        let next = state.shell_env(3).unwrap();
+        state.activate_shell(&next, 10, host.as_ref());
+        assert_eq!(state.contact_at(9), None);
     }
 }
 

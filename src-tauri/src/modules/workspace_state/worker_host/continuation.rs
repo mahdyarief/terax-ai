@@ -206,6 +206,15 @@ pub(super) fn leave_run(
 
 impl Workers {
     pub(super) fn leave(&mut self, run_id: &str, state: Option<&'static str>) {
+        let now = clock();
+        let early = self.live.get(run_id).is_some_and(|run| {
+            run.reach_tools
+                && !self
+                    .contacts
+                    .get(&run.pty)
+                    .is_some_and(|at| *at >= run.reach_since)
+                && now.saturating_sub(run.reach_since) <= super::REACH_EARLY_MS
+        });
         leave_run(
             &mut self.live,
             &mut self.tasks,
@@ -214,6 +223,10 @@ impl Workers {
             run_id,
             state,
         );
+        if early {
+            self.finished_reach
+                .insert(run_id.to_owned(), "stopped_early");
+        }
     }
 
     /// Keep a bounded record of a worker whose process is gone or stopped.

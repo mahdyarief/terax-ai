@@ -230,10 +230,8 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
         team = team_store::save(ctx.team_path, team)?;
         ctx.host.settings_saved(ctx.space_id, true);
     }
-    let reach = Reach::for_launch(
-        team.mcp && reach::tools(ctx.provider, &agent, ctx.cli).is_some(),
-        ctx.cli,
-    );
+    let reach_tools = team.mcp && reach::tools(ctx.provider, &agent, ctx.cli).is_some();
+    let reach = Reach::for_launch(reach_tools, ctx.cli);
     let text = start_text(&team, ctx.settings, reach)?;
     let title = tab_title(&ctx.state.model, ctx.space_id);
     let mut staged = super::super::worker_tabs::stage(&ctx.state.model, ctx.space_id, &title)?;
@@ -333,6 +331,8 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             model,
             started_at: clock(),
             by_hand: false,
+            reach_tools,
+            ended_at: None,
             talk: continuation::Talk::new(&root_path.to_string_lossy(), ended),
             paste: launch.manual.then(|| text.clone()),
             paste_state: launch.auto.then_some("typing"),
@@ -550,6 +550,10 @@ pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
             permissions: ctx.permissions,
             pane_present: ctx.pane_present,
         });
+        let present = (ctx.pane_present)(coordinator.pane, coordinator.pty);
+        if let Some(reach) = coordinator.reach(&ctx.host.contacts, clock(), present) {
+            value["coordinatorState"]["reach"] = json!(reach);
+        }
         if let Some(allow) = &coordinator.allow {
             value["allowed"] = allow.json();
         }
@@ -846,6 +850,8 @@ mod tests {
             model: None,
             started_at: 0,
             by_hand: false,
+            reach_tools: false,
+            ended_at: None,
             talk: continuation::Talk::new(root, Ended::fake(live)),
             paste: None,
             paste_state: None,
@@ -2154,5 +2160,75 @@ mod tests {
             Some(false)
         );
         assert_eq!(rig.host.snapshot(&view)["runs"][0]["child"], false);
+    }
+
+    #[test]
+    fn coordinator_state_reports_reach_waiting_missing_connected_and_stopped_early() {
+        let mut rig = rig();
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned);
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "claude", &rig.command.clone(), false, deps).unwrap();
+        let team = rig.team();
+        let model = rig.model();
+        let present = |_, _| true;
+        let look = |host: &Workers| {
+            list_extra(&ListCtx {
+                host,
+                space_id: &rig.space,
+                team: &team,
+                settings: &rig.settings,
+                model: &model,
+                meta: &rig.meta,
+                root: rig.root.to_str().unwrap(),
+                manage: true,
+                permissions: full(),
+                pane_present: &present,
+            })["coordinatorState"]
+                .clone()
+        };
+        {
+            let c = rig.host.coordinators.get_mut(&rig.space).unwrap();
+            c.reach_tools = true;
+            c.started_at = clock().saturating_sub(1_000);
+        }
+        assert_eq!(look(&rig.host)["reach"], "waiting");
+        let (pty, started) = {
+            let c = &rig.host.coordinators[&rig.space];
+            (c.pty, c.started_at)
+        };
+        rig.host.contacts.insert(pty, clock());
+        assert_eq!(look(&rig.host)["reach"], "connected");
+        rig.host.contacts.clear();
+        rig.host.coordinators.get_mut(&rig.space).unwrap().started_at =
+            clock().saturating_sub(REACH_WAIT_MS + 1_000);
+        assert_eq!(look(&rig.host)["reach"], "missing");
+
+        {
+            let c = rig.host.coordinators.get_mut(&rig.space).unwrap();
+            c.reach_tools = false;
+        }
+        assert!(look(&rig.host).get("reach").is_none());
+        rig.host.contacts.insert(pty, clock());
+        assert_eq!(look(&rig.host)["reach"], "connected");
+
+        {
+            let c = rig.host.coordinators.get_mut(&rig.space).unwrap();
+            c.reach_tools = true;
+            c.started_at = started;
+            c.ended_at = Some(started + 5_000);
+            c.talk = continuation::Talk::new(
+                "",
+                crate::modules::pty::worker::Ended::fake(true),
+            );
+        }
+        rig.host.contacts.clear();
+        assert_eq!(look(&rig.host)["reach"], "stopped_early");
     }
 }
