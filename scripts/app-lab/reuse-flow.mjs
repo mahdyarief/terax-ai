@@ -90,8 +90,10 @@ export async function reuseFlow(run, check) {
   await closeList();
   for (const [name, page] of pages) {
     await run.openPanel(page);
-    await run.openClosed(page);
-    await run.wait(`${name} keeps both tasks`, 8000, async () => (await run.status(page, 1)) === "Done" && (await run.status(page, 2)) === "Done");
+    await run.wait(`${name} keeps both tasks`, 8000, async () => {
+      await run.openClosed(page);
+      return (await run.status(page, 1)) === "Done" && (await run.status(page, 2)) === "Done";
+    });
     const text = (await run.panel(page).innerText()).replace(/\s+/g, " ");
     check(`${name}: Tasks shows the free worker once and keeps both results`, text.split("Free").length === 2, text.slice(0, 300));
   }
@@ -139,6 +141,14 @@ export async function reuseFlow(run, check) {
   await finish("cc three");
   await rows("the last state", [["oc three", "free"], ["cc two", ""], ["cc three", "free"]]);
   await run.shot("reuse-7-end");
+  const attached = run.events().filter((e) => e.event === "attached");
+  check("a file outside is refused with the way out, and a missing one the same, by CLI and MCP",
+    attached.length === 4 && attached.every((e) => /must exist in the workspace folder/.test(e.answer)) &&
+    attached[0].answer === attached[1].answer && attached[2].answer === attached[3].answer, attached[0]?.answer);
+  for (const [head, name] of [["oc one", "opencode"], ["cc one", "claude"]]) {
+    const { run: seen } = run.events().find((e) => e.event === "completed" && e.label === head);
+    check(`${name}: a file given by its full path is kept as the relative one`, seen.artifact === `out/${name}.md`, seen.artifact);
+  }
   const errors = run.events().filter((e) => ["hook-failed", "error", "tool-error", "cli-failed"].includes(e.event));
   check("no stand-in had an error", errors.length === 0, JSON.stringify(errors.slice(0, 2)));
   const sessions = [...new Set(run.events().filter((e) => e.event === "task").map((e) => e.session))];

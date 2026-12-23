@@ -1271,7 +1271,7 @@ fn dispatch_scoped(
             "task_report" => {
                 let message = args["message"].as_str().ok_or("invalid_params")?;
                 let root = meta.root.as_deref().ok_or("no_context")?;
-                let file = args["artifact"].as_str().map(|f| result_file(root, f)).transpose()?;
+                let file = args["artifact"].as_str().map(|f| result_file(root, f)).transpose().map_err(file_refused)?;
                 let state = args["state"].as_str().unwrap_or("progress");
                 if !matches!(state, "progress" | "question" | "failed" | "done") {
                     return Err("invalid_params".into());
@@ -1454,19 +1454,17 @@ fn dispatch_scoped(
                 .get_mut(key)
                 .filter(|r| current(r) && !r.complete && r.coordinator == Some(pty))
                 .ok_or("not_found")?;
-            let artifact = args["artifact"].as_str();
             let root = meta.root.as_deref().ok_or("no_context")?;
-            if let Some(path) = artifact {
-                confine_to_root(root, path)?;
-            }
+            let file = args["artifact"].as_str().map(|path| confine_to_root(root, path));
+            let file = file.transpose().map_err(file_refused)?;
             run.inbox
                 .send(
                     "coordinator",
                     key,
                     args["requestId"].as_str().ok_or("invalid_params")?,
                     args["message"].as_str().ok_or("invalid_params")?,
-                    artifact.map(|_| root),
-                    artifact,
+                    file.as_ref().map(|(root, _)| root.as_str()),
+                    file.as_ref().map(|(_, path)| path.as_str()),
                 )
                 .map_err(|e| e.code())?;
             if run.answered() {

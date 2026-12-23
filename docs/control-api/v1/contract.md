@@ -106,7 +106,7 @@ before tasks is still accepted. A host without `task_list` answers
 | `id`, `requestId` | 128 bytes |
 | `brief` | 8192 bytes |
 | `message` | 2048 bytes; 256 for `notify` |
-| `artifact` | 1024 bytes, relative to the Space root, no `.` or `..` parts; the file of a `task_report` is at most 10 MiB |
+| `artifact` | 1024 bytes, a file in the Space root: relative to it or absolute, no `.` or `..` parts. An absolute path is kept as the relative one; the file of a `task_report` is at most 10 MiB |
 | Integers | unsigned 32-bit; `line`, `column` and `tabId` start at 1; `percent` is 20 to 80 |
 | `get_selection` | 8192 bytes of text; the person has about 4 seconds to answer |
 | `get_diagnostics` page | 24 KiB; continue with `nextOffset` and `revision` |
@@ -138,7 +138,7 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `path_not_accessible` | The path is not a file inside the Space root. |
 | `not_a_repository`, `repo_unavailable`, `status_unavailable`, `no_changes` | `show_diff` has no repository, cannot read it, or the file has no such change. |
 | `open_failed` | The tab could not be opened. |
-| `not_found`, `ambiguous_name` | No such worker or file; two workers share the name. A worker that has exited is found only by `agent_assign` and `task_create`. |
+| `not_found`, `ambiguous_name` | No such worker or file; for an attached file the message says that it must be in the workspace folder, the same for a missing file and one outside; two workers share the name. A worker that has exited is found only by `agent_assign` and `task_create`. |
 | `too_large` | The result file of a `task_report` is over 10 MiB. |
 | `unknown_role`, `unknown_agent`, `provider_mismatch` | The agent is missing from the call, not configured or turned off; the message of `unknown_agent` lists the agents that are turned on. The other two come only from a follow-up of a worker that an older version started with a role, when that role is gone or names another agent. |
 | `model_not_allowed`, `model_unsupported`, `unsupported_command` | The Space's model list, the agent or its command does not allow this launch. |

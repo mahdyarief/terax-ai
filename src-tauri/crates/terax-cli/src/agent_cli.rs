@@ -271,6 +271,16 @@ mod tests {
                 json!({"message": "ok"}),
             ),
             (
+                &["task", "report", "--message", "ok", "--artifact", r"C:\ws\a b.md"],
+                "task_report",
+                json!({"message": "ok", "artifact": r"C:\ws\a b.md"}),
+            ),
+            (
+                &["task", "report", "--message", "ok", "--artifact", "/ws/a.md"],
+                "task_report",
+                json!({"message": "ok", "artifact": "/ws/a.md"}),
+            ),
+            (
                 &["task", "report", "--message", "ok", "--artifact", "out/a b.md"],
                 "task_report",
                 json!({"message": "ok", "artifact": "out/a b.md"}),

@@ -11,6 +11,9 @@ fn public_code(error: &str) -> &str {
     if error.starts_with("unknown_agent:") {
         return "unknown_agent";
     }
+    if error.starts_with("not_found:") {
+        return "not_found";
+    }
     match error {
         "stale_context" | "unsupported" | "not_found" | "ambiguous_name" | "unknown_role"
         | "queue_full" | "rate_limited" | "request_conflict" | "unknown_agent" | "unsupported_command"
@@ -21,11 +24,13 @@ fn public_code(error: &str) -> &str {
 }
 
 /// A public error carries a detail only after `stale_context` (the current
-/// task) and `unknown_agent` (the agents that are turned on).
+/// task), `unknown_agent` (the agents that are turned on) and `not_found` (what
+/// to do with an attached file).
 fn public_message(error: &str) -> &str {
     error
         .strip_prefix("stale_context:")
         .or_else(|| error.strip_prefix("unknown_agent:"))
+        .or_else(|| error.strip_prefix("not_found:"))
         .filter(|detail| !detail.is_empty())
         .unwrap_or("Public operation rejected")
 }
@@ -211,6 +216,9 @@ mod tests {
         assert_eq!(public_message("stale_context"), "Public operation rejected");
         assert_eq!(public_code("unknown_agent:Agents turned on: claude."), "unknown_agent");
         assert_eq!(public_message("unknown_agent:Agents turned on: claude."), "Agents turned on: claude.");
+        assert_eq!(public_code("not_found:Save it."), "not_found");
+        assert_eq!(public_message("not_found:Save it."), "Save it.");
+        assert_eq!(public_message("not_found"), "Public operation rejected");
         for code in [
             "unknown_agent",
             "unsupported_command",

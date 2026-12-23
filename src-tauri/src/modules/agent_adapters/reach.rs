@@ -164,14 +164,15 @@ pub fn report_line(reach: Reach<'_>) -> String {
     match reach {
         Reach::Tools(_) => format!(
             "{REPORT_START} use the tool task_report with message \"<short result>\" (optional \
-             artifact and state done|question|failed; only done moves the task on), and task_inbox. \
+             artifact, a file in the workspace folder, and state done|question|failed; only done \
+             moves the task on), and task_inbox. \
              If you do not have them, run the program {program} with task report --message \
              \"<short result>\" [--artifact <file>] [--state done|question|failed], and task inbox."
         ),
         Reach::Cli(_) => format!(
             "{REPORT_START} run: {program} task report --message \"<short result>\" [--artifact \
-             <file>] [--state done|question|failed]; only done moves the task on. Read messages \
-             with: {program} task inbox."
+             <file>] [--state done|question|failed]; <file> must be in the workspace folder; only \
+             done moves the task on. Read messages with: {program} task inbox."
         ),
     }
 }
@@ -434,7 +435,7 @@ mod tests {
         assert!(report_cli.contains(&format!("Read messages with: {quoted} task inbox.")));
         assert_eq!(
             report_line(bare),
-            "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]; only done moves the task on. Read messages with: terax task inbox."
+            "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]; <file> must be in the workspace folder; only done moves the task on. Read messages with: terax task inbox."
         );
         for line in [report_line(tools_reach), report_line(cli_reach)] {
             assert!(line.contains("state done|question|failed"), "{line}");
@@ -454,7 +455,9 @@ mod tests {
         let old_cli = "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state question|failed]. Read messages with: terax task inbox.";
         let old_tools = "When you finish, or need an answer, use the tool task_report with message \"<short result>\" (optional artifact and state question|failed), and task_inbox.";
         let new = report_line(Reach::Cli(Some("/opt/terax-cli")));
-        for old in [old_cli, old_tools] {
+        let last_cli = "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]; only done moves the task on. Read messages with: terax task inbox.";
+        let last_tools = "When you finish, or need an answer, use the tool task_report with message \"<short result>\" (optional artifact and state done|question|failed; only done moves the task on), and task_inbox. If you do not have them, run the program terax with task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed], and task inbox.";
+        for old in [old_cli, old_tools, last_cli, last_tools] {
             let mut brief = format!("do the work\n\n{old}");
             set_report_line(&mut brief, &new);
             assert_eq!(brief.matches(REPORT_START).count(), 1, "{brief}");

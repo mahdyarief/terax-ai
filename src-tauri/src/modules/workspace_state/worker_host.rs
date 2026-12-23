@@ -410,20 +410,43 @@ fn stoppable(run: &Live, space: &str, epoch: u64, revision: u64) -> bool {
     run.space == space && run.epoch == epoch && run.revision == revision && !run.manual && !run.hidden
 }
 
-/// Resolve `artifact` under the trusted `root`. Rejects `..`, absolute paths and
-/// symlink escapes, and requires a regular file.
+/// Resolve `artifact` under the trusted `root`; an absolute path is given back
+/// relative to it. Rejects `..` and everything that leads outside, also through
+/// a symlink, and requires a regular file.
 fn confine_to_root(root: &str, artifact: &str) -> Result<(String, String), String> {
     let base = dunce::canonicalize(root).map_err(|_| "not_found")?;
-    let relative = Path::new(artifact);
-    if !relative.components().all(|x| matches!(x, Component::Normal(_))) {
+    let given = Path::new(artifact);
+    let allowed = |part| match part {
+        Component::Normal(_) => true,
+        Component::Prefix(_) | Component::RootDir => given.is_absolute(),
+        Component::CurDir | Component::ParentDir => false,
+    };
+    if !given.components().all(allowed) {
         return Err("permission_denied".into());
     }
-    let target = dunce::canonicalize(base.join(relative)).map_err(|_| "not_found")?;
-    if !target.starts_with(&base) || !target.is_file() {
-        return Err("permission_denied".into());
-    }
+    let target = dunce::canonicalize(base.join(given)).map_err(|_| "not_found")?;
+    let inside = target.strip_prefix(&base).ok().filter(|_| target.is_file());
+    let inside = inside.ok_or("permission_denied")?;
+    let relative = if given.is_absolute() {
+        let parts: Option<Vec<_>> = inside.iter().map(|part| part.to_str()).collect();
+        parts.ok_or("not_found")?.join("/")
+    } else {
+        artifact.to_owned()
+    };
     let base = base.to_str().ok_or("not_found")?.to_owned();
-    Ok((base, artifact.to_owned()))
+    Ok((base, relative))
+}
+
+/// What an agent hears when the file it attached is refused. One answer for a
+/// missing file and for one outside, so it does not tell which files exist.
+fn file_refused(error: String) -> String {
+    match error.as_str() {
+        "not_found" | "permission_denied" => "not_found:The file must exist in the workspace \
+            folder. Save it there and send this again, or leave artifact out and put the path in \
+            the message."
+            .into(),
+        _ => error,
+    }
 }
 
 /// A reported result authorizes opening only when its recorded root still
@@ -4496,6 +4519,57 @@ pub(super) mod tests {
         };
         let rights = browser_rights(&devices, &scope, &meta).unwrap();
         assert!(allow::may_set_approval(browser_manage(&devices, &scope, &meta.id), rights));
+    }
+
+    #[test]
+    fn an_absolute_path_inside_the_root_is_kept_as_the_relative_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("root"), dir.path().join("root-2"));
+        for folder in [&root, &outside] {
+            std::fs::create_dir_all(folder.join("out")).unwrap();
+            std::fs::write(folder.join("out/a.md"), "x").unwrap();
+        }
+        let at = root.to_str().unwrap();
+        let text = |path: std::path::PathBuf| path.to_str().unwrap().to_owned();
+        let stored = |path: &str| result_file(at, path).map(|file| file.path.unwrap());
+        assert_eq!(stored(&text(root.join("out").join("a.md"))), Ok("out/a.md".into()));
+        assert_eq!(stored("out/a.md"), Ok("out/a.md".into()));
+        let refused = |path: &str| file_refused(stored(path).unwrap_err());
+        let one = refused(&text(outside.join("out/a.md")));
+        assert!(one.contains("workspace folder") && one.contains("in the message"), "{one}");
+        // Missing and existing files outside get the same answer.
+        for path in [
+            text(outside.join("out/none.md")),
+            text(root.join("out/../../root-2/out/a.md")),
+            "../root-2/out/a.md".into(),
+            text(root.clone()),
+            "out/none.md".into(),
+            r"C:\Users\x\a.md".into(),
+            r"\\?\C:\x".into(),
+            "C:a.md".into(),
+        ] {
+            assert_eq!(refused(&path), one, "{path}");
+        }
+        assert_eq!(file_refused("too_large".into()), "too_large");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside, root.join("away")).unwrap();
+            symlink(&root, dir.path().join("alias")).unwrap();
+            for path in ["away/out/a.md", "away/out/none.md"] {
+                assert_eq!(refused(path), one);
+                assert_eq!(refused(&text(root.join(path))), one);
+            }
+            let alias = text(dir.path().join("alias/out/a.md"));
+            assert_eq!(stored(&alias), Ok("out/a.md".into()), "resolved before it is compared");
+        }
+        #[cfg(windows)]
+        {
+            let real = std::fs::canonicalize(root.join("out/a.md")).unwrap();
+            assert!(real.to_str().unwrap().starts_with(r"\\?\"));
+            assert_eq!(stored(&text(real)), Ok("out/a.md".into()));
+            assert_eq!(stored(&text(root.join("out/a.md")).to_uppercase()), Ok("out/a.md".into()));
+        }
     }
 
     #[test]

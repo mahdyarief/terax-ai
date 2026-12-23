@@ -198,12 +198,12 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["id", "requestId", "message"]),
         ),
         "task_artifact" => (
-            "Reference a workspace-relative result file in a message to a worker by run ID.",
+            "Send a message to a worker by run ID with a file from the workspace folder.",
             json!({"id":text(128),"requestId":text(128),"message":text(2048),"artifact":text(1024)}),
             json!(["id", "requestId", "message", "artifact"]),
         ),
         "task_report" => (
-            "Report progress, a question, done when you finished, or failed when you cannot go on, optionally with a workspace-relative result file. Use done when the work is complete; the coordinator checks it.",
+            "Report progress, a question, done when you finished, or failed when you cannot go on, optionally with a result file, which must be in the workspace folder. Use done when the work is complete; the coordinator checks it.",
             json!({ "message": text(2048), "artifact": text(1024), "state": report_state() }),
             json!(["message"]),
         ),

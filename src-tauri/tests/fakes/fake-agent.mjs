@@ -856,7 +856,15 @@ async function reuseWorker(report) {
   hook("UserPromptSubmit");
   event("task", { role, head, session, resumed: !!p.resume, pid: process.pid, oldAlive });
   await gate(`report-${head.replaceAll(" ", "-")}`, 240_000);
-  await report(`Result of ${head}`);
+  if (head === "cc one" || head === "oc one") {
+    // A file outside is refused with the way out, one inside by its full path is kept.
+    fs.writeFileSync(path.join(HOME, "../outside.md"), "x");
+    fs.mkdirSync("out", { recursive: true });
+    fs.writeFileSync(`out/${NAME}.md`, "x");
+    for (const file of [path.resolve(HOME, "../outside.md"), path.resolve(HOME, "../missing.md")])
+      event("attached", { role, head, answer: await report("not yet", file) });
+    await report(`Result of ${head}`, path.resolve(`out/${NAME}.md`));
+  } else await report(`Result of ${head}`);
   hook("Stop");
   process.stdout.write(`Reported: ${head}\r\n> `);
   await sleep(600_000);
@@ -934,7 +942,8 @@ async function runMcp() {
   if (scenario() === "stopped") await (role === "coordinator" ? stoppedCoordinator : stoppedWorker)(session);
   if (scenario() === "reuse") {
     await (role === "coordinator" ? reuseCoordinator(session)
-      : reuseWorker((message) => session.callTool("task_report", { message, state: "done" })));
+      : reuseWorker(async (message, artifact) =>
+        (await session.callTool("task_report", { message, state: "done", ...(artifact ? { artifact } : {}) })).text));
   }
   if (scenario() === "tasks") {
     if (role === "coordinator") await tasksCoordinator(session);
@@ -1053,7 +1062,10 @@ async function runCliAgent() {
     process.exit(1);
   }
   if (scenario() === "reuse") {
-    await reuseWorker((message) => runCli(`${program} task report --message ${shq(message)} --state done`, "task report"));
+    await reuseWorker((message, file) => {
+      const sent = shellRun(`${program} task report --message ${shq(message)} --state done${file ? ` --artifact ${shq(file)}` : ""}`);
+      return sent.out + sent.err;
+    });
   }
   const message = `done: ${reportHead()}`.slice(0, 2000);
   runCli(`${program} task report --message ${shq(message)} --state progress`, "task report");
