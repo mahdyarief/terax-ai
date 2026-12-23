@@ -1,11 +1,10 @@
 //! Shared local usage model, incremental log scanning and snapshot assembly.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,7 +26,12 @@ pub(crate) struct Sample {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The part of `cache_write` kept for an hour, when the log tells.
+    pub cache_write_1h: Option<u64>,
     pub cumulative: bool,
+    /// Tokens of the last request alone, when the counts are cumulative:
+    /// input, output, cache read, cache write.
+    pub last: Option<[u64; 4]>,
     pub cost_micros: Option<u64>,
 }
 
@@ -52,18 +56,27 @@ pub(crate) struct Binding {
     pub provider: String,
     pub session: String,
     pub worker: Option<String>,
+    pub worker_name: Option<String>,
     pub host: Option<String>,
     pub pane: Option<String>,
+    /// Also live in another space or under another worker: held, but its
+    /// tokens cannot be attributed.
+    pub shared: bool,
 }
 
-const MAX_SCAN_BYTES_PER_FILE: u64 = 1024 * 1024;
-const MAX_SCAN_BYTES_TOTAL: u64 = 4 * 1024 * 1024;
-const MAX_LINE_BYTES: usize = 256 * 1024;
+/// Read under one hold of the ledger lock; a longer line is skipped.
+const SCAN_PIECE_BYTES: u64 = 4 * 1024 * 1024;
+/// Read by one call. What is left stays marked and is read by the next call.
+const SCAN_CALL_BYTES: u64 = 64 * 1024 * 1024;
+/// How far back to look for the model when a scan starts inside a Codex log.
+const MODEL_LOOKBACK_BYTES: u64 = 16 * 1024 * 1024;
+/// An ended session's log may still get its last lines.
+const SETTLE_MS: u64 = 10_000;
 const MAX_BINDINGS: usize = 128;
 const MAX_QUOTA_PROVIDERS: usize = 8;
 const MAX_QUOTA_WINDOWS: usize = 8;
 const MAX_QUOTA_WORKSPACES: usize = 16;
-const CODEX_META_BYTES: usize = 64 * 1024;
+const CODEX_META_BYTES: u64 = 256 * 1024;
 
 static PATH_LOCKS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 /// Last quotas per provider, keyed by ledger path.
@@ -83,17 +96,8 @@ fn path_lock(path: &Path) -> Arc<Mutex<()>> {
     lock
 }
 
-pub(crate) fn execute(
-    path: &Path,
-    root: &Path,
-    bindings: Vec<Binding>,
-    action: &str,
-    show_quota: bool,
-) -> Result<Value, String> {
-    execute_at(path, root, bindings, action, show_quota, now_ms())
-}
-
-/// `at` is when the leaf changed, not when this task got the ledger lock.
+/// `at` is when the leaf changed or the bindings were collected, not when this
+/// task got the ledger lock.
 pub(crate) fn execute_at(
     path: &Path,
     root: &Path,
@@ -124,13 +128,33 @@ fn owners(bindings: &[Binding]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Open a window for each live leaf that never had one. A known window is left
-/// alone, so a finished session stays finished.
-fn open_missing(ledger: &mut ledger::Ledger, bindings: &[Binding], at: u64) {
-    for (provider, session) in owners(bindings) {
-        if !ledger.window_known(&ledger::owner_key(&provider, &session)) {
-            ledger.open_unknown(&provider, &session, at);
+/// Open a window for each session that is live at `at` without one: it was
+/// never seen, or it came back unnoticed after its window was closed.
+fn open_missing(ledger: &mut ledger::Ledger, bindings: &[Binding], at: u64) -> bool {
+    let mut changed = false;
+    for binding in bindings.iter().filter(|b| !b.shared) {
+        for (provider, session) in owners(std::slice::from_ref(binding)) {
+            let key = ledger::owner_key(&provider, &session);
+            if !ledger.window_known(&key) {
+                ledger.open_unknown(&provider, &session, at);
+            } else if ledger.closed_at(&key).is_some_and(|end| end < at) {
+                ledger.open_window(&provider, &session, at);
+            } else {
+                continue;
+            }
+            ledger.expect_usage(key, owner_of(binding));
+            changed = true;
         }
+    }
+    changed
+}
+
+fn owner_of(binding: &Binding) -> ledger::Owner {
+    ledger::Owner {
+        worker: binding.worker.clone(),
+        worker_name: binding.worker_name.clone(),
+        host: binding.host.clone(),
+        pane: binding.pane.clone(),
     }
 }
 
@@ -171,107 +195,145 @@ fn execute_inner(
     clients_fn: &dyn Fn(bool) -> Vec<Value>,
 ) -> Result<Value, String> {
     let refresh_clients = action == "refresh";
-    let ledger = {
-        let lock = path_lock(path);
+    let background = matches!(action, "bind" | "rebind" | "finish" | "drop" | "release");
+    let lock = path_lock(path);
+    let mut left = SCAN_CALL_BYTES;
+    let mut targets: Option<Vec<Target>> = None;
+    // One piece of the logs per turn, saved and with the lock given up in between.
+    let (ledger, unfinished) = loop {
         let _guard = lock
             .lock()
             .map_err(|_| "Usage store is unavailable".to_string())?;
         let existed = path.exists();
         let mut ledger = ledger::Ledger::load(path)?;
-        // No saved choice means recording is on by default; a saved "off"
-        // (a ledger with no start time) stays off.
-        if !existed && ledger.enabled_since.is_none() {
-            ledger.enabled_since = Some(now);
-        }
-        let mut scan = false;
         let mut save = false;
-        let mut background = false;
-
-        match action {
-            "read" => {}
-            "refresh" => {
-                if ledger.enabled_since.is_some() {
-                    open_missing(&mut ledger, &bindings, now);
-                    scan = true;
-                    save = true;
-                }
+        if targets.is_none() {
+            // No saved choice means recording is on by default; a saved "off"
+            // (a ledger with no start time) stays off.
+            if !existed && ledger.enabled_since.is_none() {
+                ledger.enabled_since = Some(now);
             }
-            "enable" => {
-                // Open the live leaves now, so tokens before the first refresh count.
-                if ledger.enabled_since.is_none() {
-                    ledger.enabled_since = Some(now);
-                    ledger.reset_progress();
-                }
-                open_missing(&mut ledger, &bindings, now);
-                save = true;
-            }
-            "disable" => {
-                ledger.enabled_since = None;
-                ledger.reset_progress();
-                clear_quotas(path);
-                save = true;
-            }
-            "clear" => {
-                let was_enabled = ledger.enabled_since.is_some();
-                ledger = ledger::Ledger::default();
-                ledger.enabled_since = if was_enabled { Some(now) } else { None };
-                if was_enabled {
-                    open_missing(&mut ledger, &bindings, now);
-                }
-                clear_quotas(path);
-                save = true;
-            }
-            // Leaf changes. Each carries its own time, so they may run in any order.
-            // Nothing is written when usage is off for this workspace.
-            "bind" | "rebind" | "finish" | "drop" => {
-                background = true;
-                if ledger.enabled_since.is_some() {
-                    for (provider, session) in owners(&bindings) {
-                        let key = ledger::owner_key(&provider, &session);
-                        match action {
-                            // A repeated report of the same session changes nothing.
-                            "rebind" if ledger.open_at(&key, now) => continue,
-                            "bind" | "rebind" => {
-                                ledger.open_window(&provider, &session, now);
-                                // Its finish ran first and left the reading to us.
-                                scan |= ledger.closed_after(&key, now);
-                            }
-                            "finish" => {
-                                // Not open means its bind is still queued: do not
-                                // move the cursor past samples that bind will own.
-                                scan |= ledger.open_at(&key, now);
-                                // Close before scanning, or the last read takes the
-                                // next owner's samples.
-                                ledger.close_window(&provider, &session, now);
-                            }
-                            _ => ledger.drop_window(&provider, &session, now),
-                        }
-                        save = true;
-                    }
-                }
-            }
-            _ => return Err("Unknown usage action".to_string()),
+            let step = apply(&mut ledger, path, &bindings, action, now)?;
+            save = step.save;
+            targets = Some(match home.filter(|_| step.scan) {
+                Some(home) => scan_targets(&ledger, home, root, &bindings, !background),
+                None => Vec::new(),
+            });
         }
-
-        if scan {
-            if let Some(home) = home {
-                scan_bindings(&mut ledger, path, home, root, &bindings);
-            }
+        let mut unfinished = false;
+        if let (Some(targets), Some(_)) = (&mut targets, ledger.enabled_since) {
+            let piece = scan_piece(&mut ledger, path, root, targets, left.min(SCAN_PIECE_BYTES), now);
+            left = left.saturating_sub(piece.read);
+            save |= piece.changed;
+            unfinished = !targets.is_empty();
         }
         if save {
             ledger.save(path, now)?;
         }
-        if background {
-            // Background completion has no snapshot caller; never probe CLI versions here.
-            return Ok(Value::Null);
+        if !unfinished || left == 0 {
+            break (ledger, unfinished);
         }
-        ledger
     };
+    if background {
+        // Background completion has no snapshot caller; never probe CLI versions here.
+        return Ok(Value::Null);
+    }
+
+    if action == "follow" {
+        return snapshot(&ledger, unfinished, Vec::new(), now);
+    }
 
     // Outside the ledger lock: quota providers may wait on the network or a CLI.
     let mut clients = clients_fn(refresh_clients && show_quota);
     attach_quotas(&mut clients, path, show_quota, refresh_clients, home, now);
-    snapshot(&ledger, clients, now)
+    snapshot(&ledger, unfinished, clients, now)
+}
+
+#[derive(Default)]
+struct Step {
+    scan: bool,
+    save: bool,
+}
+
+/// What the action itself changes in the ledger, before any log is read.
+fn apply(
+    ledger: &mut ledger::Ledger,
+    path: &Path,
+    bindings: &[Binding],
+    action: &str,
+    now: u64,
+) -> Result<Step, String> {
+    let mut step = Step::default();
+    match action {
+        "read" | "follow" | "refresh" => {
+            if ledger.enabled_since.is_some() {
+                step.save = open_missing(ledger, bindings, now) || action == "refresh";
+                step.scan = true;
+            }
+        }
+        "enable" => {
+            // Open the live leaves now, so tokens before the first read count.
+            if ledger.enabled_since.is_none() {
+                ledger.enabled_since = Some(now);
+                ledger.reset_progress();
+            }
+            open_missing(ledger, bindings, now);
+            step.save = true;
+        }
+        "disable" => {
+            ledger.enabled_since = None;
+            ledger.reset_progress();
+            clear_quotas(path);
+            step.save = true;
+        }
+        "clear" => {
+            let was_enabled = ledger.enabled_since.is_some();
+            *ledger = ledger::Ledger::default();
+            if was_enabled {
+                ledger.enabled_since = Some(now);
+                open_missing(ledger, bindings, now);
+            }
+            clear_quotas(path);
+            step.save = true;
+        }
+        // Leaf changes. Each carries its own time, so they may run in any order.
+        // Nothing is written when usage is off for this workspace.
+        "bind" | "rebind" | "finish" | "drop" | "release" => {
+            if ledger.enabled_since.is_none() {
+                return Ok(step);
+            }
+            for binding in bindings {
+                for (provider, session) in owners(std::slice::from_ref(binding)) {
+                    let key = ledger::owner_key(&provider, &session);
+                    let open = ledger.open_at(&key, now);
+                    match action {
+                        // A repeated report of the same session changes nothing.
+                        "rebind" if open => continue,
+                        "bind" | "rebind" => {
+                            ledger.open_window(&provider, &session, now);
+                            ledger.expect_usage(key.clone(), owner_of(binding));
+                            // Its finish ran first and left the reading to us.
+                            step.scan |= ledger.closed_after(&key, now);
+                        }
+                        // Another space took the session over.
+                        "release" if !open => continue,
+                        "finish" | "release" => {
+                            // Not open means its bind is still queued: do not
+                            // move the cursor past samples that bind will own.
+                            step.scan |= open;
+                            // Close before scanning, or the last read takes the
+                            // next owner's samples.
+                            ledger.close_window(&provider, &session, now);
+                        }
+                        _ => ledger.drop_window(&provider, &session, now),
+                    }
+                    step.save = true;
+                }
+            }
+        }
+        _ => return Err("Unknown usage action".to_string()),
+    }
+    Ok(step)
 }
 
 fn attach_quotas(
@@ -333,19 +395,16 @@ fn attach_quotas(
 }
 
 /// Codex rollouts are discovered by session id alone; verify the rollout's own
-/// session metadata cwd against the workspace root before attributing events.
+/// session metadata cwd, the workspace root or a folder in it, before attributing events.
 fn codex_matches_root(path: &Path, root: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
+    let mut buf = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(CODEX_META_BYTES).read_to_end(&mut buf));
+    if read.is_err() {
         return false;
-    };
-    let mut buf = vec![0u8; CODEX_META_BYTES];
-    let Ok(read) = file.read(&mut buf) else {
-        return false;
-    };
-    buf.truncate(read);
+    }
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let expected = canonical(root);
-    let mut declared: Option<PathBuf> = None;
+    let mut declared = false;
     for line in buf.split(|byte| *byte == b'\n') {
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
@@ -359,79 +418,146 @@ fn codex_matches_root(path: &Path, root: &Path) -> bool {
         if cwd.trim().is_empty() {
             return false;
         }
-        let resolved = canonical(Path::new(cwd.trim()));
-        match &declared {
-            Some(first) if *first != resolved => return false,
-            None => declared = Some(resolved),
-            _ => {}
+        if !canonical(Path::new(cwd.trim())).starts_with(&expected) {
+            return false;
         }
+        declared = true;
     }
-    declared.as_deref() == Some(expected.as_path())
+    declared
 }
 
-fn scan_bindings(
-    ledger: &mut ledger::Ledger,
-    ledger_path: &Path,
+/// One session log to read to its end.
+struct Target {
+    provider: String,
+    session: String,
+    hashed: String,
+    owner: ledger::Owner,
+    file: PathBuf,
+    /// Named by the caller; otherwise found again from the ledger alone.
+    given: bool,
+}
+
+/// The given sessions, and those the ledger still has to read to the end. Only
+/// with every live session given can an open window without one be over.
+fn scan_targets(
+    ledger: &ledger::Ledger,
     home: &Path,
     root: &Path,
     bindings: &[Binding],
-) {
-    let mut seen = HashSet::new();
-    let mut budget = MAX_SCAN_BYTES_TOTAL;
+    all_live: bool,
+) -> Vec<Target> {
+    let mut held = HashSet::new();
+    let mut targets = Vec::new();
+    let unread: BTreeMap<_, _> = ledger.unread().collect();
     for binding in bindings.iter().take(MAX_BINDINGS) {
-        let provider = binding.provider.trim().to_ascii_lowercase();
-        let session = binding.session.trim();
-        if provider.is_empty() || session.is_empty() {
-            continue;
-        }
-        let hashed = opaque(session);
-        let cursor_key = ledger::cursor_key(&provider, session);
-        if !seen.insert(cursor_key.clone()) {
-            continue;
-        }
-        if budget == 0 {
-            ledger.partial = true;
-            break;
-        }
-        let Some(file) = adapters::discover(&provider, home, root, session) else {
+        let Some((provider, hashed)) = owners(std::slice::from_ref(binding)).pop() else {
             continue;
         };
-        if provider == "codex" && !codex_matches_root(&file, root) {
-            ledger.partial = true;
+        let key = ledger::owner_key(&provider, &hashed);
+        let owner = match unread.get(&key) {
+            Some(known) if binding.pane.is_none() && binding.worker.is_none() => (*known).clone(),
+            _ => owner_of(binding),
+        };
+        if !held.insert(key) || binding.shared {
             continue;
         }
-        let used = scan_file(
-            ledger,
-            ledger_path,
-            &provider,
-            session,
-            &hashed,
-            &cursor_key,
-            binding,
-            &file,
-            budget,
-        );
-        budget = budget.saturating_sub(used);
+        let session = binding.session.trim().to_string();
+        if let Some(file) = adapters::discover(&provider, home, root, &session) {
+            targets.push(Target { provider, session, hashed, owner, file, given: true });
+        }
     }
+    let mut lost: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for key in unread.keys() {
+        if held.contains(*key) || !(all_live || ledger.closed_at(key).is_some()) {
+            continue;
+        }
+        if let Some((provider, hashed)) = key.split_once('\u{0}') {
+            lost.entry(provider).or_default().insert(hashed);
+        }
+    }
+    for (provider, wanted) in lost {
+        let mut found = adapters::find_sessions(provider, home, root, &wanted);
+        for hashed in wanted {
+            let session = found.remove(hashed).unwrap_or_default();
+            let file = adapters::discover(provider, home, root, &session).unwrap_or_default();
+            let owner = unread
+                .get(&ledger::owner_key(provider, hashed))
+                .map(|owner| (*owner).clone())
+                .unwrap_or_default();
+            targets.push(Target {
+                provider: provider.to_string(),
+                session,
+                hashed: hashed.to_string(),
+                owner,
+                file,
+                given: false,
+            });
+        }
+    }
+    targets
 }
 
-#[allow(clippy::too_many_arguments)]
+struct Piece {
+    read: u64,
+    changed: bool,
+}
+
+/// Read at most `limit` bytes and take the finished logs out of `targets`.
+fn scan_piece(
+    ledger: &mut ledger::Ledger,
+    ledger_path: &Path,
+    root: &Path,
+    targets: &mut Vec<Target>,
+    limit: u64,
+    now: u64,
+) -> Piece {
+    let mut piece = Piece { read: 0, changed: false };
+    while let Some(target) = targets.last() {
+        let key = ledger::owner_key(&target.provider, &target.hashed);
+        let cursor_key = ledger::cursor_key(&target.provider, &target.session);
+        let before = (ledger.cursors.get(&cursor_key).copied(), ledger.partial);
+        let (read, done) = scan_file(ledger, ledger_path, root, target, &key, &cursor_key, limit - piece.read);
+        piece.read += read;
+        piece.changed |= before != (ledger.cursors.get(&cursor_key).copied(), ledger.partial);
+        if !done {
+            break;
+        }
+        if !target.given {
+            match ledger.closed_at(&key) {
+                Some(end) if now < end.saturating_add(SETTLE_MS) => {}
+                Some(_) => {
+                    ledger.all_read(&key);
+                    piece.changed = true;
+                }
+                // Its pane is gone, so what comes later is not this space's.
+                None => {
+                    ledger.close_window(&target.provider, &target.hashed, now);
+                    piece.changed = true;
+                }
+            }
+        }
+        targets.pop();
+    }
+    piece
+}
+
+/// Read one piece. Returns the bytes read and whether the log is done: read to
+/// its end, or to the first sample after the session ended.
 fn scan_file(
     ledger: &mut ledger::Ledger,
     ledger_path: &Path,
-    provider: &str,
-    session: &str,
-    hashed_session: &str,
+    root: &Path,
+    target: &Target,
+    key: &str,
     cursor_key: &str,
-    binding: &Binding,
-    path: &Path,
     limit: u64,
-) -> u64 {
+) -> (u64, bool) {
+    let Target { provider, session, hashed, owner, file: path, .. } = target;
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return (0, true);
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return 0;
+    if !meta.file_type().is_file() {
+        return (0, true);
     }
     let len = meta.len();
     let mut cursor = ledger.cursors.get(cursor_key).copied().unwrap_or(0);
@@ -440,84 +566,109 @@ fn scan_file(
         cursor = 0;
     }
     if cursor == len {
-        ledger.cursors.insert(cursor_key.to_string(), cursor);
-        return 0;
+        return (0, true);
     }
-    let remaining = len.saturating_sub(cursor);
-    let take = remaining.min(limit).min(MAX_SCAN_BYTES_PER_FILE);
-    if take == 0 {
+    if limit == 0 {
+        return (0, false);
+    }
+    let codex = provider == "codex";
+    if codex && !codex_matches_root(path, root) {
         ledger.partial = true;
-        return 0;
+        return (0, true);
     }
-    let Ok(mut file) = File::open(path) else {
-        return 0;
-    };
-    if file.seek(SeekFrom::Start(cursor)).is_err() {
-        return 0;
+    let remaining = len - cursor;
+    let mut buf = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+        file.seek(SeekFrom::Start(cursor))?;
+        file.take(remaining.min(limit)).read_to_end(&mut buf)
+    });
+    if read.is_err() {
+        return (0, true);
     }
-    let mut buf = Vec::with_capacity(take.min(64 * 1024) as usize);
-    if file.by_ref().take(take).read_to_end(&mut buf).is_err() {
-        return 0;
-    }
+    let read = buf.len() as u64;
+    let to_end = read >= remaining;
     let complete = buf
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |index| index + 1);
-    if complete == 0 && !buf.is_empty() {
-        // No newline in a bounded chunk: drop the overlong line fragment so the
-        // cursor still advances instead of re-reading the same bytes forever.
-        ledger.cursors.insert(
-            cursor_key.to_string(),
-            cursor.saturating_add(buf.len() as u64),
-        );
-        ledger.partial = true;
-        return buf.len() as u64;
+    if complete == 0 {
+        // The last line is still being written, or this piece was cut short by
+        // an earlier log: both are read again. A line longer than a whole piece
+        // is skipped, or the cursor would never move.
+        if read >= SCAN_PIECE_BYTES {
+            ledger.cursors.insert(cursor_key.to_string(), cursor + read);
+            ledger.partial = true;
+            return (read, to_end);
+        }
+        return (read, to_end);
+    }
+    let mut model = String::new();
+    if codex {
+        model = match ledger.models.get(key) {
+            Some(model) => model.clone(),
+            None => model_before(path, session, cursor),
+        };
     }
     // Samples after the close stay unread: a bind still queued may own them.
-    let closed_at = ledger.closed_at(&ledger::owner_key(provider, hashed_session));
+    let closed_at = ledger.closed_at(key);
     let mut offset = 0;
+    let mut stop = None;
     for line in buf[..complete].split(|byte| *byte == b'\n') {
         let start = offset;
         offset += line.len() + 1;
         if line.iter().all(|byte| byte.is_ascii_whitespace()) {
             continue;
         }
-        if line.len() > MAX_LINE_BYTES {
-            ledger.partial = true;
-            continue;
-        }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        if codex {
+            if let Some(named) = adapters::codex_context_model(session, &value) {
+                model = named;
+            }
+        }
         let (sample, quotas) = adapters::parse(provider, session, &value);
         if !quotas.is_empty() {
             cache_quotas(ledger_path, provider, quotas);
         }
-        if let Some(sample) = sample {
+        if let Some(mut sample) = sample {
             if closed_at.is_some_and(|end| sample.at > end) {
-                ledger
-                    .cursors
-                    .insert(cursor_key.to_string(), cursor.saturating_add(start as u64));
-                return offset as u64;
+                stop = Some(start);
+                break;
             }
-            ledger.ingest_bound(
-                provider,
-                hashed_session,
-                binding.worker.as_deref(),
-                binding.host.as_deref(),
-                binding.pane.as_deref(),
-                sample,
-            );
+            if sample.model.is_empty() {
+                sample.model.clone_from(&model);
+            }
+            ledger.ingest_bound(provider, hashed, owner, sample);
         }
     }
-    let read = buf.len() as u64;
-    ledger
-        .cursors
-        .insert(cursor_key.to_string(), cursor.saturating_add(complete as u64));
-    if read < remaining {
-        ledger.partial = true;
+    if codex {
+        ledger.models.insert(key.to_string(), model);
     }
-    read
+    let next = cursor + stop.unwrap_or(complete) as u64;
+    ledger.cursors.insert(cursor_key.to_string(), next);
+    (read, stop.is_some() || to_end)
+}
+
+/// The model named last before `end`, for a scan that starts inside the log.
+fn model_before(path: &Path, session: &str, end: u64) -> String {
+    let start = end.saturating_sub(MODEL_LOOKBACK_BYTES);
+    let mut model = String::new();
+    let Ok(mut file) = File::open(path) else {
+        return model;
+    };
+    if end == 0 || file.seek(SeekFrom::Start(start)).is_err() {
+        return model;
+    }
+    for line in BufReader::new(file.take(end - start)).split(b'\n').map_while(Result::ok) {
+        let named = serde_json::from_slice(&line)
+            .ok()
+            .and_then(|value| adapters::codex_context_model(session, &value));
+        if let Some(named) = named {
+            model = named;
+        }
+    }
+    model
 }
 
 fn quota_cache() -> &'static Mutex<QuotaCache> {
@@ -577,6 +728,7 @@ fn cached_quotas(ledger_path: &Path, provider: &str) -> Vec<Quota> {
 
 fn snapshot(
     ledger: &ledger::Ledger,
+    unfinished: bool,
     clients: Vec<Value>,
     now: u64,
 ) -> Result<Value, String> {
@@ -588,18 +740,11 @@ fn snapshot(
     }
     Ok(json!({
         "enabled": ledger.enabled_since.is_some(),
-        "partial": ledger.partial,
+        "partial": ledger.partial || unfinished,
         "updatedAt": now,
         "clients": clients,
         "rows": rows,
     }))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis().min(u64::MAX as u128) as u64)
-        .unwrap_or(0)
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -852,8 +997,10 @@ mod tests {
             provider: provider.to_string(),
             session: session.to_string(),
             worker: worker.map(str::to_string),
+            worker_name: None,
             host: None,
             pane: None,
+            shared: false,
         }
     }
 
@@ -1270,8 +1417,10 @@ mod tests {
             provider: provider.into(),
             session: session.into(),
             worker: worker.map(str::to_string),
+            worker_name: None,
             host: host.map(str::to_string),
             pane: pane.map(str::to_string),
+            shared: false,
         }
     }
 
@@ -1481,7 +1630,7 @@ mod tests {
             ),
         )
         .unwrap();
-        call(&path, &root, &home, bindings.clone(), "refresh", false, SAMPLE_MS + 1700);
+        call(&path, &root, &home, vec![], "refresh", false, SAMPLE_MS + 1700);
         let closed = ledger::Ledger::load(&path).unwrap();
         assert_eq!(closed.rows.len(), 1);
         assert_eq!(closed.rows.iter().map(|r| r.input).sum::<u64>(), 40);
@@ -1661,7 +1810,7 @@ mod tests {
         let root = dir.join("root");
         fs::create_dir_all(&root).unwrap();
         let file = claude_path(&home, &root, SESSION);
-        let long = "x".repeat(MAX_SCAN_BYTES_PER_FILE as usize + 8);
+        let long = "x".repeat(SCAN_PIECE_BYTES as usize + 8);
         fs::write(
             &file,
             format!(
@@ -1673,18 +1822,7 @@ mod tests {
         let ledger_path = dir.join("ledger.json");
         let bindings = vec![binding("claude", SESSION, None)];
         call(&ledger_path, &root, &home, bindings.clone(), "enable", false, ACTIVATION);
-        let first = call(
-            &ledger_path,
-            &root,
-            &home,
-            bindings.clone(),
-            "refresh",
-            false,
-            ACTIVATION + 1,
-        );
-        assert_eq!(first["rows"].as_array().unwrap().len(), 0);
-        assert_eq!(first["partial"], json!(true));
-        let second = call(
+        let snap = call(
             &ledger_path,
             &root,
             &home,
@@ -1693,8 +1831,9 @@ mod tests {
             false,
             ACTIVATION + 2,
         );
-        assert_eq!(second["rows"].as_array().unwrap().len(), 1);
-        assert_eq!(second["rows"][0]["input"], json!(10));
+        assert_eq!(snap["partial"], json!(true));
+        assert_eq!(snap["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["rows"][0]["input"], json!(10));
     }
 
     #[cfg(unix)]
@@ -2177,5 +2316,237 @@ mod tests {
         let snap = call(&ledger_path, &root, &dir, vec![], "refresh", false, SAMPLE_MS + 1);
         assert_eq!(snap["enabled"], json!(true));
         assert!(!fs::read_to_string(&ledger_path).unwrap().contains("recorded"));
+    }
+
+    /// A home, a root and a ledger for one session's log.
+    struct Log {
+        home: PathBuf,
+        root: PathBuf,
+        ledger: PathBuf,
+        provider: &'static str,
+    }
+
+    impl Log {
+        fn new(provider: &'static str) -> Self {
+            let dir = temp_dir(provider);
+            let root = dir.join("root");
+            fs::create_dir_all(root.join("sub")).unwrap();
+            Self { home: dir.join("home"), root, ledger: dir.join("ledger.json"), provider }
+        }
+
+        fn write(&self, lines: &[String]) {
+            let file = match self.provider {
+                "claude" => claude_path(&self.home, &self.root, SESSION),
+                _ => codex_path(&self.home, SESSION),
+            };
+            fs::write(file, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+        }
+
+        /// `live` says whether a pane holds the session; times are after SAMPLE_MS.
+        fn run(&self, live: bool, action: &str, at: u64) -> Value {
+            let bindings = live.then(|| binding(self.provider, SESSION, Some("run-1")));
+            let bindings = bindings.into_iter().collect();
+            call(&self.ledger, &self.root, &self.home, bindings, action, false, SAMPLE_MS + at)
+        }
+    }
+
+    fn at(ms: u64) -> String {
+        format!("2027-01-15T08:{:02}:{:02}.{:03}Z", ms / 60_000, ms / 1000 % 60, ms % 1000)
+    }
+
+    fn inputs(snap: &Value) -> Vec<u64> {
+        snap["rows"].as_array().unwrap().iter().map(|r| r["input"].as_u64().unwrap()).collect()
+    }
+
+    /// Messages with inputs 1..=count, one per second, with long texts between.
+    fn long_transcript(count: u64) -> Vec<String> {
+        let text = json!({ "type": "user", "text": "x".repeat(200_000) }).to_string();
+        (1..=count)
+            .flat_map(|n| [text.clone(), claude_line(SESSION, &format!("m{n}"), &at(n * 1000), n, 1)])
+            .collect()
+    }
+
+    #[test]
+    fn a_long_transcript_is_read_to_its_end_when_the_session_ends() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        let lines = long_transcript(50);
+        log.write(&lines);
+        assert!(lines.iter().map(String::len).sum::<usize>() as u64 > 2 * SCAN_PIECE_BYTES);
+        log.run(true, "finish", 60_000);
+        let saved = ledger::Ledger::load(&log.ledger).unwrap();
+        assert_eq!(saved.rows.iter().map(|r| r.input).collect::<Vec<_>>(), (1..=50).collect::<Vec<_>>());
+        let snap = log.run(false, "read", 90_000);
+        assert_eq!(inputs(&snap).len(), 50);
+        assert_eq!(snap["partial"], json!(false));
+    }
+
+    #[test]
+    fn a_session_an_older_version_left_half_read_is_caught_up() {
+        let log = Log::new("claude");
+        let lines = long_transcript(10);
+        log.write(&lines);
+        let half: usize = lines[..8].iter().map(|line| line.len() + 1).sum();
+        let hashed = opaque(SESSION);
+        let rows: Vec<Value> = (1..=4)
+            .map(|n| json!({
+                "at": SAMPLE_MS + n * 1000, "provider": "claude", "session": hashed, "worker": "run-1",
+                "model": "claude-sonnet-4", "input": n, "output": 1, "cacheRead": 3, "cacheWrite": 4,
+                "costMicros": null
+            }))
+            .collect();
+        let owner = ledger::owner_key("claude", &hashed);
+        let open = SAMPLE_MS.to_string();
+        let close = (SAMPLE_MS + 9500).to_string();
+        let old = json!({
+            "enabledSince": SAMPLE_MS, "partial": false, "rows": rows,
+            "cursors": { ledger::cursor_key("claude", SESSION): half },
+            "owned": { owner: { open: true, close: false } }
+        });
+        fs::write(&log.ledger, old.to_string()).unwrap();
+        let snap = log.run(false, "read", 60_000);
+        // The tenth message came after the session had ended.
+        assert_eq!(inputs(&snap), (1..=9).collect::<Vec<_>>());
+        assert_eq!(snap["rows"][8]["worker"], json!("run-1"));
+        let saved = fs::read_to_string(&log.ledger).unwrap();
+        assert!(!saved.contains(SESSION), "no raw session id");
+        assert_eq!(ledger::Ledger::load(&log.ledger).unwrap().unread().count(), 0);
+        assert_eq!(inputs(&log.run(false, "read", 61_000)).len(), 9);
+    }
+
+    #[test]
+    fn a_pane_lost_without_a_finish_is_read_once_more_and_then_closed() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        log.write(&long_transcript(2));
+        assert_eq!(inputs(&log.run(false, "read", 5000)), [1, 2]);
+        // Used later outside Terax.
+        let mut lines = long_transcript(2);
+        lines.push(claude_line(SESSION, "m3", &at(20_000), 3, 1));
+        log.write(&lines);
+        assert_eq!(inputs(&log.run(false, "read", 30_000)), [1, 2]);
+    }
+
+    #[test]
+    fn an_open_panel_sees_a_running_session_without_a_refresh() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        let line = |n: u64, output| claude_line(SESSION, &format!("m{n}"), &at(n * 1000), n, output);
+        log.write(&[line(1, 1)]);
+        assert_eq!(inputs(&log.run(true, "read", 1500)), [1]);
+        // A line half written is read once it is whole.
+        let half = line(2, 1);
+        let file = claude_path(&log.home, &log.root, SESSION);
+        fs::write(&file, format!("{}\n{}", line(1, 1), &half[..40])).unwrap();
+        let snap = log.run(true, "read", 2500);
+        assert_eq!((inputs(&snap), &snap["partial"]), (vec![1], &json!(false)));
+        // The parts of one message repeat its usage; the last has the full output.
+        log.write(&[line(1, 1), line(2, 1), line(2, 90)]);
+        let before = {
+            let snap = log.run(true, "read", 3000);
+            assert_eq!((inputs(&snap), &snap["rows"][1]["output"]), (vec![1, 2], &json!(90)));
+            fs::metadata(&log.ledger).unwrap().modified().unwrap()
+        };
+        assert_eq!(log.run(true, "follow", 3500)["clients"], json!([]));
+        let after = fs::metadata(&log.ledger).unwrap().modified().unwrap();
+        assert_eq!(before, after, "nothing new, nothing written");
+    }
+
+    #[test]
+    fn a_session_that_came_back_unnoticed_is_recorded_again() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        log.run(true, "finish", 500);
+        log.run(true, "read", 900);
+        log.write(&long_transcript(1));
+        assert_eq!(inputs(&log.run(true, "read", 2000)), [1]);
+    }
+
+    #[test]
+    fn claude_cache_writes_keep_their_duration_and_get_a_cost() {
+        let log = Log::new("claude");
+        log.run(true, "bind", 1);
+        let mut line: Value = serde_json::from_str(&claude_line(SESSION, "m1", &at(1000), 1000, 2000)).unwrap();
+        line["message"]["model"] = json!("claude-opus-5-6");
+        line["message"]["usage"] = json!({
+            "input_tokens": 1000, "output_tokens": 2000, "cache_read_input_tokens": 50_000,
+            "cache_creation_input_tokens": 4000,
+            "cache_creation": { "ephemeral_5m_input_tokens": 3000, "ephemeral_1h_input_tokens": 1000 }
+        });
+        log.write(&[line.to_string()]);
+        let snap = log.run(true, "read", 2000);
+        assert_eq!(snap["rows"][0]["cacheWrite1h"], json!(1000));
+        assert_eq!(snap["rows"][0]["estimatedCostMicros"], json!(77_000));
+    }
+
+    fn codex_model_line(kind: &str, model: &str) -> String {
+        json!({
+            "timestamp": SAMPLE_AT, "type": kind,
+            "payload": { "model": model, "session_id": SESSION, "usage": { "input_tokens": 999_999 } }
+        })
+        .to_string()
+    }
+
+    /// One request, with the totals `before` it: input, cached, written, output.
+    fn codex_request(ms: u64, before: [u64; 4], own: [u64; 4]) -> String {
+        let usage = |[input, cached, written, output]: [u64; 4]| json!({
+            "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": written,
+            "output_tokens": output, "reasoning_output_tokens": 0, "total_tokens": input + output
+        });
+        let total = std::array::from_fn(|i| before[i] + own[i]);
+        json!({
+            "timestamp": at(ms), "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": { "total_token_usage": usage(total), "last_token_usage": usage(own) }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn codex_requests_count_once_with_model_cache_writes_and_cost() {
+        let log = Log::new("codex");
+        log.run(true, "bind", 1);
+        let first = [272_000, 260_000, 10_000, 100];
+        let mut lines = vec![
+            // Started in a folder of the Space.
+            codex_meta(&log.root.join("sub")),
+            codex_model_line("turn_context", "gpt-6.2-sol"),
+            codex_model_line("token_usage_record", "gpt-6.2-sol"),
+            codex_request(1000, [0; 4], first),
+            codex_request(1100, [0; 4], first),
+        ];
+        log.write(&lines);
+        let snap = log.run(true, "read", 2000);
+        let rows = snap["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "the first request, once: {rows:?}");
+        assert_eq!(rows[0]["model"], json!("gpt-6.2-sol"));
+        assert_eq!((&rows[0]["input"], &rows[0]["cacheWrite"]), (&json!(2000), &json!(10_000)));
+        assert_eq!(rows[0]["estimatedCostMicros"], json!(56_000));
+
+        // The next scan starts inside the file, after the model was named.
+        lines.push(codex_request(3000, first, [1000, 0, 0, 10]));
+        log.write(&lines);
+        // As an older version left it: no model saved.
+        let mut saved = ledger::Ledger::load(&log.ledger).unwrap();
+        saved.models.clear();
+        saved.save(&log.ledger, SAMPLE_MS).unwrap();
+        let snap = log.run(true, "read", 4000);
+        assert_eq!(inputs(&snap), [2000, 1000]);
+        assert_eq!(snap["rows"][1]["model"], json!("gpt-6.2-sol"));
+    }
+
+    #[test]
+    fn codex_first_total_of_an_unknown_past_is_not_counted() {
+        let log = Log::new("codex");
+        log.run(true, "enable", 0);
+        let first = [500, 0, 0, 5];
+        log.write(&[
+            codex_meta(&log.root),
+            codex_request(1000, [9000, 0, 0, 90], first),
+            codex_request(2000, [9500, 0, 0, 95], [40, 0, 0, 1]),
+        ]);
+        assert_eq!(inputs(&log.run(true, "read", 3000)), [40]);
     }
 }

@@ -3,6 +3,7 @@
 //! Parsing only reads an already-decoded JSON value; discovery only inspects
 //! directory entries and never opens session files.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -12,6 +13,8 @@ use super::{opaque, timestamp_ms, Quota, Sample};
 
 const MAX_MODEL_CHARS: usize = 120;
 const DISCOVERY_BUDGET: usize = 4096;
+/// Names looked at to find ended sessions again.
+const FIND_BUDGET: usize = 50_000;
 const CODEX_MAX_DEPTH: usize = 4;
 const MS_THRESHOLD: u64 = 100_000_000_000;
 const MAX_COST_MICROS: u64 = 1_000_000_000_000;
@@ -113,7 +116,17 @@ fn parse_claude(session: &str, value: &Value) -> (Option<Sample>, Vec<Quota>) {
     let input = as_count(usage.get("input_tokens")).unwrap_or(0);
     let output = as_count(usage.get("output_tokens")).unwrap_or(0);
     let cache_read = as_count(usage.get("cache_read_input_tokens")).unwrap_or(0);
-    let cache_write = as_count(usage.get("cache_creation_input_tokens")).unwrap_or(0);
+    let written = |kind: &str| as_count(usage.get("cache_creation").and_then(|c| c.get(kind)));
+    let split = match (written("ephemeral_5m_input_tokens"), written("ephemeral_1h_input_tokens")) {
+        (None, None) => None,
+        (short, hour) => Some((short.unwrap_or(0), hour.unwrap_or(0))),
+    };
+    let cache_write = as_count(usage.get("cache_creation_input_tokens"))
+        .unwrap_or_else(|| split.map_or(0, |(short, hour)| short + hour));
+    // A split that does not add up is no split.
+    let cache_write_1h = split
+        .filter(|(short, hour)| short + hour == cache_write)
+        .map(|(_, hour)| hour);
     if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 {
         return (None, Vec::new());
     }
@@ -165,7 +178,9 @@ fn parse_claude(session: &str, value: &Value) -> (Option<Sample>, Vec<Quota>) {
             output,
             cache_read,
             cache_write,
+            cache_write_1h,
             cumulative: false,
+            last: None,
             cost_micros: cost,
         }),
         Vec::new(),
@@ -217,18 +232,15 @@ fn parse_codex(session: &str, value: &Value) -> (Option<Sample>, Vec<Quota>) {
     let sample = payload_info
         .and_then(|i| i.get("total_token_usage"))
         .and_then(|totals| {
-            let raw_input = as_count(totals.get("input_tokens")).unwrap_or(0);
-            let cached = as_count(totals.get("cached_input_tokens")).unwrap_or(0).min(raw_input);
-            // Codex input includes cached tokens; Sample.input is the non-cached remainder as in Claude logs.
-            let input = raw_input.saturating_sub(cached);
-            let output = as_count(totals.get("output_tokens")).unwrap_or(0);
-            let reasoning = as_count(totals.get("reasoning_output_tokens")).unwrap_or(0);
-            let total = as_count(totals.get("total_tokens")).unwrap_or(0);
-            if input == 0 && cached == 0 && output == 0 {
+            let [input, output, cache_read, cache_write] = codex_tokens(totals);
+            if input == 0 && cache_read == 0 && cache_write == 0 && output == 0 {
                 return None;
             }
+            let raw_input = input + cache_read + cache_write;
+            let reasoning = as_count(totals.get("reasoning_output_tokens")).unwrap_or(0);
+            let total = as_count(totals.get("total_tokens")).unwrap_or(0);
             let key = opaque(&format!(
-                "codex:{}:{at}:{raw_input}:{cached}:{output}:{reasoning}:{total}",
+                "codex:{}:{at}:{raw_input}:{cache_read}:{output}:{reasoning}:{total}",
                 session.trim()
             ));
             Some(Sample {
@@ -237,9 +249,11 @@ fn parse_codex(session: &str, value: &Value) -> (Option<Sample>, Vec<Quota>) {
                 model: codex_model(payload),
                 input,
                 output,
-                cache_read: cached,
-                cache_write: 0,
+                cache_read,
+                cache_write,
+                cache_write_1h: None,
                 cumulative: true,
+                last: payload_info.and_then(|i| i.get("last_token_usage")).map(codex_tokens),
                 cost_micros: cost,
             })
         });
@@ -253,6 +267,36 @@ fn parse_codex(session: &str, value: &Value) -> (Option<Sample>, Vec<Quota>) {
         }
     }
     (sample, quotas)
+}
+
+/// Input, output, cache read and cache write. Codex counts both cache kinds
+/// inside its input; here, as in Claude logs, input is what remains.
+fn codex_tokens(usage: &Value) -> [u64; 4] {
+    let count = |key: &str| as_count(usage.get(key)).unwrap_or(0);
+    let raw_input = count("input_tokens");
+    let read = count("cached_input_tokens").min(raw_input);
+    let write = count("cache_write_input_tokens").min(raw_input - read);
+    [raw_input - read - write, count("output_tokens"), read, write]
+}
+
+/// The model a Codex record names for the `token_count` events after it, which
+/// carry none. `token_usage_record` repeats their tokens, so only its model is used.
+pub(super) fn codex_context_model(session: &str, value: &Value) -> Option<String> {
+    let payload = value.get("payload")?;
+    let is = |kind: &str| {
+        [value, payload].iter().any(|v| v.get("type").and_then(Value::as_str) == Some(kind))
+    };
+    if !is("turn_context") && !is("token_usage_record") {
+        return None;
+    }
+    if payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .is_some_and(|declared| !session_matches(declared, session))
+    {
+        return None;
+    }
+    Some(codex_model(Some(payload))).filter(|model| !model.is_empty())
 }
 
 fn codex_model(payload: Option<&Value>) -> String {
@@ -379,16 +423,7 @@ fn discover_claude(home: &Path, root: &Path, session: &str) -> Option<PathBuf> {
         return None;
     }
     let file_name = format!("{session}.jsonl");
-    let mut roots = vec![root.to_path_buf()];
-    if let Ok(canonical_root) = fs::canonicalize(root) {
-        if canonical_root != root {
-            roots.push(canonical_root);
-        }
-    }
-    let encoded_roots: Vec<String> = roots
-        .iter()
-        .map(|path| claude_project_dir_name(path))
-        .collect();
+    let encoded_roots = claude_roots(root);
     for encoded in &encoded_roots {
         if let Some(found) = contained_regular(&base, &base.join(encoded).join(&file_name)) {
             return Some(found);
@@ -406,10 +441,7 @@ fn discover_claude(home: &Path, root: &Path, session: &str) -> Option<PathBuf> {
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let belongs = encoded_roots.iter().any(|encoded| {
-            name == encoded || name.starts_with(&format!("{encoded}-"))
-        });
-        if !belongs || !real_dir(&dir) {
+        if !in_claude_roots(&encoded_roots, name) || !real_dir(&dir) {
             continue;
         }
         if let Some(found) = contained_regular(&base, &dir.join(&file_name)) {
@@ -417,6 +449,96 @@ fn discover_claude(home: &Path, root: &Path, session: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Raw ids of the sessions whose opaque ids are in `wanted`, found by the names
+/// of the log files: the ledger itself keeps no raw id.
+pub(super) fn find_sessions(
+    provider: &str,
+    home: &Path,
+    root: &Path,
+    wanted: &BTreeSet<&str>,
+) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut check = |path: &Path| {
+        let Some(stem) = path.file_stem().and_then(|n| n.to_str()) else {
+            return;
+        };
+        let id = stem
+            .len()
+            .checked_sub(36)
+            .and_then(|start| stem.get(start..))
+            .map(str::to_ascii_lowercase)
+            .filter(|id| is_uuid(id));
+        if let Some(id) = id {
+            let hashed = opaque(&id);
+            if wanted.contains(hashed.as_str()) {
+                found.insert(hashed, id);
+            }
+        }
+    };
+    let mut stack = match provider {
+        "claude" => {
+            let base = home.join(".claude").join("projects");
+            let encoded = claude_roots(root);
+            sorted_entries(&base)
+                .into_iter()
+                .filter(|dir| {
+                    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    in_claude_roots(&encoded, name)
+                })
+                .map(|dir| (dir, CODEX_MAX_DEPTH))
+                .collect()
+        }
+        "codex" => ["archived_sessions", "sessions"]
+            .map(|name| (home.join(".codex").join(name), 0))
+            .to_vec(),
+        _ => Vec::new(),
+    };
+    // Days sort by name, so the newest logs come first.
+    let mut budget = FIND_BUDGET;
+    while let Some((dir, depth)) = stack.pop() {
+        if !real_dir(&dir) {
+            continue;
+        }
+        for path in sorted_entries(&dir) {
+            if budget == 0 {
+                return found;
+            }
+            budget -= 1;
+            if path.extension().is_some_and(|ext| ext == "jsonl") {
+                check(&path);
+            } else if depth < CODEX_MAX_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    found
+}
+
+fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths
+}
+
+fn claude_roots(root: &Path) -> Vec<String> {
+    let mut encoded = vec![claude_project_dir_name(root)];
+    if let Ok(canonical) = fs::canonicalize(root) {
+        if canonical != root {
+            encoded.push(claude_project_dir_name(&canonical));
+        }
+    }
+    encoded
+}
+
+/// A project folder of the root itself or of a folder inside it.
+fn in_claude_roots(encoded: &[String], name: &str) -> bool {
+    encoded
+        .iter()
+        .any(|root| name.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
 }
 
 fn uuid_v7_day(session: &str) -> Option<(i64, u32, u32)> {

@@ -23,6 +23,27 @@ pub(super) struct Ledger {
     /// closed (false). Keyed by time so late background tasks land in order.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     owned: BTreeMap<String, BTreeMap<u64, bool>>,
+    /// Sessions, keyed as `owned`, whose log may hold tokens not read yet, with
+    /// who owned them. Absent in an older ledger: then every session may.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unread: Option<BTreeMap<String, Owner>>,
+    /// The model Codex named last, for the events after the read cursor.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) models: BTreeMap<String, String>,
+}
+
+/// Who a session's tokens belong to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Owner {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) worker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) worker_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pane: Option<String>,
 }
 
 /// Cumulative baselines are keyed by provider + session, matching how the
@@ -44,6 +65,8 @@ pub(super) struct Row {
     pub(super) provider: String,
     pub(super) session: String,
     pub(super) worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) worker_name: Option<String>,
     /// Host endpoint identity of the pane that owned the tokens, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) host: Option<String>,
@@ -55,6 +78,9 @@ pub(super) struct Row {
     pub(super) output: u64,
     pub(super) cache_read: u64,
     pub(super) cache_write: u64,
+    /// The part of `cache_write` kept for an hour, when the log tells.
+    #[serde(default, rename = "cacheWrite1h", skip_serializing_if = "Option::is_none")]
+    pub(super) cache_write_1h: Option<u64>,
     pub(super) cost_micros: Option<u64>,
 }
 
@@ -66,6 +92,9 @@ struct Baseline {
     cache_read: u64,
     cache_write: u64,
     cost_micros: Option<u64>,
+    /// False in an older ledger, where `input` still held the cache writes.
+    #[serde(default)]
+    writes_apart: bool,
 }
 
 fn note_pruned(max: &mut Option<u64>, at: u64) {
@@ -86,7 +115,21 @@ impl Ledger {
         if bytes.len() > MAX_BYTES {
             return Err("Usage ledger is too large".into());
         }
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid usage ledger".into())
+        let mut ledger: Self = serde_json::from_slice(&bytes).map_err(|_| "Invalid usage ledger")?;
+        if ledger.unread.is_none() {
+            let owner = |key: &String| {
+                let row = ledger.rows.iter().rev().find(|r| owner_key(&r.provider, &r.session) == *key);
+                row.map(|r| Owner {
+                    worker: r.worker.clone(),
+                    worker_name: r.worker_name.clone(),
+                    host: r.host.clone(),
+                    pane: r.pane.clone(),
+                })
+            };
+            let all = ledger.owned.keys().map(|key| (key.clone(), owner(key).unwrap_or_default()));
+            ledger.unread = Some(all.collect());
+        }
+        Ok(ledger)
     }
 
     pub(super) fn save(&mut self, path: &Path, now: u64) -> Result<(), String> {
@@ -126,6 +169,11 @@ impl Ledger {
             changes.extend(last);
             !changes.is_empty()
         });
+        let owned = &self.owned;
+        self.models.retain(|key, _| owned.contains_key(key));
+        if let Some(unread) = &mut self.unread {
+            unread.retain(|key, _| owned.contains_key(key));
+        }
 
         if self.encoded_len() > MAX_BYTES {
             self.rows.sort_by_key(|row| row.at);
@@ -190,6 +238,22 @@ impl Ledger {
             changes.retain(|change, _| *change > at);
         }
         self.close_window(provider, session, at);
+        self.all_read(&owner_key(provider, session));
+    }
+
+    /// Remember that the session's log has to be read to its end.
+    pub(super) fn expect_usage(&mut self, key: String, owner: Owner) {
+        self.unread.get_or_insert_default().insert(key, owner);
+    }
+
+    pub(super) fn all_read(&mut self, key: &str) {
+        if let Some(unread) = &mut self.unread {
+            unread.remove(key);
+        }
+    }
+
+    pub(super) fn unread(&self) -> impl Iterator<Item = (&String, &Owner)> {
+        self.unread.iter().flatten()
     }
 
     /// Open a window whose real start is unknown. The close just before it
@@ -239,6 +303,13 @@ impl Ledger {
             .is_some_and(|(close, open)| !*open && at <= *close)
     }
 
+    fn start_unknown(&self, key: &str) -> bool {
+        self.owned
+            .get(key)
+            .and_then(|changes| changes.first_key_value())
+            .is_some_and(|(_, open)| !*open)
+    }
+
     /// Usage turned off, or the ledger was cleared: everything learned about
     /// ownership goes too, so a resume after re-enable is not read as closed.
     pub(super) fn reset_progress(&mut self) {
@@ -246,6 +317,8 @@ impl Ledger {
         self.baselines.clear();
         self.owned.clear();
         self.seen.clear();
+        self.unread = None;
+        self.models.clear();
     }
 
     #[cfg(test)]
@@ -256,18 +329,17 @@ impl Ledger {
         worker: Option<&str>,
         sample: Sample,
     ) {
-        self.ingest_bound(provider, session, worker, None, None, sample);
+        let owner = Owner { worker: worker.map(str::to_string), ..Owner::default() };
+        self.ingest_bound(provider, session, &owner, sample);
     }
 
-    /// Ingest one sample together with the host and pane evidence of the leaf
-    /// that owned it, so each row records where its tokens came from.
+    /// Ingest one sample together with the evidence of the leaf that owned it,
+    /// so each row records where its tokens came from.
     pub(super) fn ingest_bound(
         &mut self,
         provider: &str,
         session: &str,
-        worker: Option<&str>,
-        host: Option<&str>,
-        pane: Option<&str>,
+        by: &Owner,
         sample: Sample,
     ) {
         if let Some(before) = self.pruned_before {
@@ -283,8 +355,11 @@ impl Ledger {
         }
         let active = enabled && owns;
         let has_key = !sample.key.is_empty();
-        if active && has_key && self.seen.contains_key(&sample.key) {
-            return;
+        if active && has_key {
+            if let Some(at) = self.seen.get(&sample.key).copied() {
+                self.complete_row(provider, session, at, &sample);
+                return;
+            }
         }
         let mut input = sample.input;
         let mut output = sample.output;
@@ -299,24 +374,33 @@ impl Ledger {
                     return;
                 }
             }
-            let delta = |cur: u64, before: u64| cur.saturating_sub(before);
-            match prev {
-                None => {
-                    input = 0;
-                    output = 0;
-                    cache_read = 0;
-                    cache_write = 0;
-                    cost = None;
-                }
-                Some(ref base) => {
-                    input = delta(sample.input, base.input);
-                    output = delta(sample.output, base.output);
-                    cache_read = delta(sample.cache_read, base.cache_read);
-                    cache_write = delta(sample.cache_write, base.cache_write);
+            let total = |b: &Baseline| b.input + b.output + b.cache_read + b.cache_write;
+            let now_total = sample.input + sample.output + sample.cache_read + sample.cache_write;
+            match &prev {
+                Some(base) if now_total >= total(base) => {
+                    let before = if base.writes_apart {
+                        input = sample.input.saturating_sub(base.input);
+                        base.cache_write
+                    } else {
+                        // Writes so far are unknown: leave them in this one input.
+                        input = (sample.input + sample.cache_write).saturating_sub(base.input);
+                        sample.cache_write
+                    };
+                    output = sample.output.saturating_sub(base.output);
+                    cache_read = sample.cache_read.saturating_sub(base.cache_read);
+                    cache_write = sample.cache_write.saturating_sub(before);
                     cost = match (sample.cost_micros, base.cost_micros) {
                         (Some(cur), Some(before)) => Some(cur.saturating_sub(before)),
                         _ => None,
                     };
+                }
+                // The first total, or a counter that began again. The request's
+                // own tokens count, unless the window's real start is unknown.
+                _ => {
+                    let known = prev.is_some() || !self.start_unknown(&owner);
+                    [input, output, cache_read, cache_write] =
+                        sample.last.filter(|_| known).unwrap_or_default();
+                    cost = None;
                 }
             }
             let cost_base = match (
@@ -335,6 +419,7 @@ impl Ledger {
                     cache_read: sample.cache_read,
                     cache_write: sample.cache_write,
                     cost_micros: cost_base,
+                    writes_apart: true,
                 },
             );
         }
@@ -355,16 +440,33 @@ impl Ledger {
                 at: sample.at,
                 provider: provider.to_string(),
                 session: session.to_string(),
-                worker: worker.map(str::to_string),
-                host: host.map(str::to_string),
-                pane: pane.map(str::to_string),
+                worker: by.worker.clone(),
+                worker_name: by.worker_name.clone(),
+                host: by.host.clone(),
+                pane: by.pane.clone(),
                 model: sample.model,
                 input,
                 output,
                 cache_read,
                 cache_write,
+                cache_write_1h: sample.cache_write_1h,
                 cost_micros: cost,
             });
+        }
+    }
+
+    /// Claude writes one line per part of a message, each with the usage so
+    /// far: the largest output is the billed one.
+    fn complete_row(&mut self, provider: &str, session: &str, at: u64, sample: &Sample) {
+        let row = self
+            .rows
+            .iter_mut()
+            .rev()
+            .find(|r| r.at == at && r.session == session && r.provider == provider);
+        if let Some(row) = row.filter(|_| !sample.cumulative) {
+            if row.model == sample.model && sample.output > row.output {
+                row.output = sample.output;
+            }
         }
     }
 }
@@ -403,7 +505,9 @@ mod tests {
             output: 0,
             cache_read: 0,
             cache_write: 0,
+            cache_write_1h: None,
             cumulative,
+            last: None,
             cost_micros: None,
         }
     }
