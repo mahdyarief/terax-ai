@@ -331,9 +331,7 @@ export function ChangedFiles(props: Props) {
             onClose={() => setMenuOpen(false)}
             onExit={() => setMenu(undefined)}
           >
-            {() => (
-              <MenuActions actions={actions} />
-            )}
+            {() => <MenuActions actions={actions} />}
           </MenuPopup>
         </div>
       }
