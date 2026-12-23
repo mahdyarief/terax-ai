@@ -22,6 +22,27 @@
  * handful of repaints per second, which is all a spinner or placeholder pulse
  * needs to read as "working". Spinner: 1 turn = 12 ticks. Pulse: each of the
  * two half-cycles = 4 ticks (4 fps). */
+/* Touch: a control looks the same, its area is at least 44 px. The control
+ * needs a position of its own. */
+@utility hit-area {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, var(--hit-width, 44px));
+      height: max(100%, var(--hit-height, 44px));
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
+/* Bars whose buttons touch each other: the areas grow up and down only. */
+@utility hit-dense {
+  --hit-width: 100%;
+}
+
 @theme {
   --animate-spin: spin 1s steps(12, end) infinite;
   --animate-pulse: pulse 2s steps(4, end) infinite;
@@ -619,5 +640,23 @@ html[data-window-inactive] *::after {
   }
   .terax-attention-pulse {
     animation: none;
+  }
+}
+
+/* Touch: the 44 px areas of 28 px neighbours need this much room. */
+@media (pointer: coarse) {
+  .flex:has(> [data-slot="button"] ~ [data-slot="button"]) {
+    row-gap: 16px;
+  }
+  .flex:not(.hit-dense, .hit-dense *):has(
+      > [data-slot="button"][data-size^="icon"]
+    ) {
+    column-gap: 8px;
+  }
+  .flex:not(.hit-dense, .hit-dense *):has(
+      > [data-slot="button"][data-size^="icon"]
+        ~ [data-slot="button"][data-size^="icon"]
+    ) {
+    column-gap: 16px;
   }
 }

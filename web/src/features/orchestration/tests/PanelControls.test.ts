@@ -15,7 +15,8 @@ describe("Agents panel controls", () => {
     expect(css).not.toMatch(
       /(^|\n)\s*(button|select|input|summary|label|article)\s*\{/,
     );
-    expect(css).toContain('.agents-ui button[data-slot="button"]');
+    // Buttons get their size from ui/button.tsx, as everywhere else.
+    expect(css).not.toContain('data-slot="button"');
   });
 
   it("keeps controls 28 px high with panel-sized text on every pointer", () => {
@@ -47,9 +48,14 @@ describe("Agents panel controls", () => {
     expect(css).toMatch(/:focus-visible[\s\S]*inset 0 0 0 2px var\(--ring\)/);
   });
 
+  it("keeps touch fields at 16 px, or iOS zooms in", () => {
+    expect(css.slice(css.indexOf("@media (pointer: coarse)"))).toMatch(
+      /\.agents-ui select,[\s\S]*?font-size:\s*16px/,
+    );
+  });
+
   it("separates coarse rows, keeps task rows 44 px and lets labels wrap", () => {
     expect(css).toMatch(/row-gap:\s*16px/);
-    expect(css).toMatch(/column-gap:\s*(8px|16px)/);
     expect(css).toMatch(/article\s*\{[\s\S]*min-height:\s*44px/);
     expect(css).toMatch(/white-space:\s*normal/);
     expect(css).toMatch(/overflow-wrap:\s*anywhere/);

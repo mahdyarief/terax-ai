@@ -302,8 +302,10 @@ async function measure(page) {
       if (Math.abs(c.visibleHeight - 28) > 0.5) {
         issues.push(`${c.name}: visible height ${round(c.visibleHeight)} px, expected 28`);
       }
-      if (Math.abs(c.fontSize - 12) > 0.1) {
-        issues.push(`${c.name}: font size ${round(c.fontSize)} px, expected 12`);
+      // Below 16 px iOS zooms in when a field gets the focus.
+      const font = c.isField && matchMedia("(pointer: coarse)").matches ? 16 : 12;
+      if (Math.abs(c.fontSize - font) > 0.1) {
+        issues.push(`${c.name}: font size ${round(c.fontSize)} px, expected ${font}`);
       }
       if (c.isField) {
         if (!(c.borderTop >= 8 && c.borderBottom >= 8)) {

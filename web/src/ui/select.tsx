@@ -66,7 +66,7 @@ export function Select<T extends string | number>(props: {
         aria-controls={open() ? id : undefined}
         data-slot="select-trigger"
         class={cn(
-          "flex h-8 w-fit shrink-0 items-center justify-between gap-1.5 rounded-3xl border border-transparent bg-input/50 px-3 py-2 text-sm whitespace-nowrap transition-[color,box-shadow,background-color] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+          "hit-area relative flex h-7 w-fit shrink-0 items-center justify-between gap-1.5 rounded-md border border-transparent bg-input/50 px-2.5 text-xs whitespace-nowrap transition-[color,box-shadow,background-color] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
           props.class,
         )}
         onClick={() => setOpen(!open())}
@@ -87,7 +87,7 @@ export function Select<T extends string | number>(props: {
         </span>
         <Icon
           icon={UnfoldMoreIcon}
-          size={16}
+          size={14}
           strokeWidth={2}
           class="pointer-events-none shrink-0 text-muted-foreground"
         />

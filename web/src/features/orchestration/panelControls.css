@@ -1,4 +1,3 @@
-.agents-ui button[data-slot="button"],
 .agents-ui [role="tab"] {
   box-sizing: border-box;
   display: inline-flex;
@@ -12,13 +11,6 @@
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
-}
-
-.agents-ui button[data-slot="button"][data-size^="icon"],
-.agents-ui button[data-slot="button"]:has(> svg:only-child) {
-  width: 28px;
-  min-width: 28px;
-  padding: 0;
 }
 
 .agents-ui summary {
@@ -120,14 +112,12 @@
     padding-top: 16px;
   }
 
-  .agents-ui button[data-slot="button"],
   .agents-ui [role="tab"],
   .agents-ui summary,
   .agents-ui label:has(> input[type="checkbox"]) {
     position: relative;
   }
 
-  .agents-ui button[data-slot="button"]::after,
   .agents-ui [role="tab"]::after,
   .agents-ui summary::after,
   .agents-ui label:has(> input[type="checkbox"])::after {
@@ -143,24 +133,10 @@
     transform: translate(-50%, -50%);
   }
 
-  .agents-ui button[data-slot="button"][data-size^="icon"]::after,
-  .agents-ui button[data-slot="button"]:has(> svg:only-child)::after {
-    width: calc(100% + 16px);
-  }
-
-  .agents-ui
-    :where(div, header, form, li)[class~="flex"]:has(
-      > button[data-slot="button"][data-size^="icon"]
-    ) {
-    column-gap: 8px;
-  }
-
-  .agents-ui
-    :where(div, header, form, li)[class~="flex"]:has(
-      >
-        button[data-slot="button"][data-size^="icon"]
-        ~ button[data-slot="button"][data-size^="icon"]
-    ) {
-    column-gap: 16px;
+  /* Below 16 px iOS zooms in when a field gets the focus. */
+  .agents-ui select,
+  .agents-ui input:not([type="checkbox"]):not([type="radio"]) {
+    font-size: 16px;
+    line-height: 20px;
   }
 }

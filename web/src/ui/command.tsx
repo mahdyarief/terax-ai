@@ -7,21 +7,21 @@ import { omit } from "solid-js";
 export const commandHeadingClass =
   "px-3 py-2 text-xs font-medium text-muted-foreground";
 export const commandItemClass =
-  "relative flex w-full cursor-default items-center gap-2 rounded-3xl px-3 py-2 text-left text-sm font-medium outline-hidden select-none [&_svg]:size-4 [&_svg]:shrink-0";
+  "relative flex w-full cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs pointer-coarse:py-2.5 font-medium outline-hidden select-none [&_svg]:size-3.5 [&_svg]:shrink-0";
 
 /** The search field on top of a list of commands, branches or hosts. */
 export function CommandInput(props: JSX.IntrinsicElements["input"]) {
   return (
     <div class="p-1 pb-0">
-      <div class="flex h-9 w-full items-center rounded-4xl border border-transparent bg-input/50 pl-3">
+      <div class="flex h-7 w-full items-center rounded-md border border-transparent bg-input/50 pl-2.5">
         <Icon
           icon={SearchIcon}
           strokeWidth={2}
-          class="size-4 shrink-0 opacity-50"
+          class="size-3.5 shrink-0 opacity-50"
         />
         <input
           {...omit(props, "class")}
-          class={cn("w-full min-w-0 bg-transparent text-sm outline-hidden", props.class)}
+          class={cn("w-full min-w-0 bg-transparent pl-1.5 text-xs outline-hidden pointer-coarse:text-base", props.class)}
         />
       </div>
     </div>

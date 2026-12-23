@@ -202,11 +202,10 @@ export function DialogSurface(
             <CloseButton
               data-slot="dialog-close"
               aria-label="Close"
-              class={buttonVariants({
-                variant: "ghost",
-                size: "icon-sm",
-                class: "absolute top-4 right-4 bg-secondary",
-              })}
+              class={cn(
+                buttonVariants({ variant: "ghost", size: "icon-sm" }),
+                "absolute top-4 right-4 bg-secondary",
+              )}
             >
               <Icon icon={Cancel01Icon} strokeWidth={2} />
             </CloseButton>

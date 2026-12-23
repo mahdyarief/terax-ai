@@ -41,14 +41,14 @@ export function SelectSurface(props: {
           data-slot="select-item"
           item={item.item}
           class={cn(
-            "relative flex w-full cursor-default items-center gap-2.5 rounded-2xl py-2 pr-8 pl-3 text-sm font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
+            "relative flex w-full cursor-default items-center gap-2.5 rounded-md py-1.5 pr-8 pl-2.5 text-xs pointer-coarse:py-2.5 font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
             item.item.rawValue.separatorBefore &&
               "mt-3 before:pointer-events-none before:absolute before:inset-x-[-6px] before:-top-1.5 before:h-px before:bg-border",
             props.itemClass,
           )}
         >
           <SelectPrimitive.ItemIndicator class="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
-            <Icon icon={Tick02Icon} size={16} strokeWidth={2} />
+            <Icon icon={Tick02Icon} size={14} strokeWidth={2} />
           </SelectPrimitive.ItemIndicator>
           <SelectPrimitive.ItemLabel>
             {item.item.rawValue.label}
@@ -63,7 +63,7 @@ export function SelectSurface(props: {
             event.preventDefault();
             props.anchor.focus({ preventScroll: true });
           }}
-          class="relative z-50 min-w-36 origin-(--kb-select-content-transform-origin) overflow-hidden rounded-3xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          class="relative z-50 min-w-36 origin-(--kb-select-content-transform-origin) overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/5 duration-100 dark:ring-foreground/10 data-expanded:animate-in data-expanded:fade-in-0 data-expanded:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
         >
           <SelectPrimitive.Listbox
             id={props.id}
