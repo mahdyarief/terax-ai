@@ -472,6 +472,7 @@ impl Coordinator {
         team: &Team,
         settings: &Settings,
     ) -> Result<Value, String> {
+        // Only a follow-up of a run from an older version still names a role.
         let role = match request["role"].as_str() {
             Some(id) => Some(team.roles.iter().find(|r| r.id == id).ok_or("unknown_role")?),
             None => None,
@@ -479,7 +480,12 @@ impl Coordinator {
         let provider = request["provider"]
             .as_str()
             .or(role.map(|r| r.provider.as_str()))
-            .ok_or("invalid_params")?;
+            .ok_or_else(|| {
+                format!(
+                    "unknown_agent:provider is required. Agents turned on: {}.",
+                    coordinator::agents_line(settings)
+                )
+            })?;
         // From here on only the id counts: a later rename changes nothing.
         let provider = settings.agent_id(provider).unwrap_or_else(|| provider.to_owned());
         let id = fingerprint((&request["requestId"], self.pty, self.epoch))?;
@@ -900,7 +906,7 @@ pub(super) fn admit_auto(
 }
 
 pub(super) fn worker_op_supported(op: &str) -> bool {
-    matches!(op, "" | "task_inbox" | "skill_list" | "skill_read" | "task_report")
+    matches!(op, "" | "task_inbox" | "task_report")
 }
 
 /// The worker run a terminal call belongs to, if any.
@@ -1063,14 +1069,6 @@ fn add_output(row: &mut Value, last: Option<u64>, quiet: bool) {
     }
 }
 
-fn read_skill(team: &Team, id: &Value, allowed: &[String]) -> Result<Value, String> {
-    team.skills
-        .iter()
-        .find(|s| s.id == *id && allowed.contains(&s.id))
-        .map(|s| json!(s))
-        .ok_or("permission_denied".into())
-}
-
 pub(crate) fn public_agent(
     app: &AppHandle,
     pane: u32,
@@ -1196,12 +1194,7 @@ fn dispatch_scoped(
             run.called();
         }
         return match op {
-            "" => Ok(json!([
-                "skill_list",
-                "skill_read",
-                "task_report",
-                "task_inbox"
-            ])),
+            "" => Ok(json!(["task_report", "task_inbox"])),
             "task_inbox" => {
                 let messages = run.inbox.list(&run_id).map_err(|e| e.code())?;
                 let mut page = Vec::new();
@@ -1217,12 +1210,6 @@ fn dispatch_scoped(
                 page.reverse();
                 Ok(json!(page))
             }
-            "skill_list" => Ok(json!(run
-                .skills
-                .iter()
-                .filter(|id| team.skills.iter().any(|s| s.id == **id))
-                .collect::<Vec<_>>())),
-            "skill_read" => read_skill(&team, &args["id"], &run.skills),
             "task_report" => {
                 let message = args["message"].as_str().ok_or("invalid_params")?;
                 let root = meta.root.as_deref().ok_or("no_context")?;
@@ -1293,7 +1280,6 @@ fn dispatch_scoped(
         c.paste = None;
     }
     // Work on an allowance is valid only while the bound coordinator is live.
-    let ids = &team.shared;
     let settings = agent_settings(app);
     let mut runs = Vec::new();
     for (id, run) in live
@@ -1326,9 +1312,6 @@ fn dispatch_scoped(
             "task_send",
             "task_artifact",
             "agent_assign",
-            "role_list",
-            "skill_list",
-            "skill_read",
             "task_complete"
         ])),
         "task_create" if args.get("name").is_none() => {
@@ -1406,13 +1389,6 @@ fn dispatch_scoped(
             Some(c),
             clock(),
         )),
-        "role_list" => Ok(json!(team
-            .roles
-            .iter()
-            .map(|r| json!({"id":r.id,"provider":settings.agent_name(&r.provider)}))
-            .collect::<Vec<_>>())),
-        "skill_list" => Ok(json!(ids)),
-        "skill_read" => read_skill(&team, &args["id"], ids),
         "agent_list" => Ok(json!(runs)),
         "task_send" | "task_artifact" => {
             let key = args["id"].as_str().ok_or("invalid_params")?;
@@ -1772,15 +1748,8 @@ pub(super) mod tests {
     #[test]
     fn retries_never_recreate_claimed_drafts() {
         let mut c = coordinator(4, true, 2);
-        let team = Team {
-            roles: vec![Role {
-                id: "review".into(),
-                provider: "codex".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let mut args = json!({"name":"qa","role":"review","brief":"test","requestId":"one"});
+        let team = role_less_team();
+        let mut args = json!({"name":"qa","provider":"codex","brief":"test","requestId":"one"});
         let first = c.propose(&args, &team, &Settings::default()).unwrap();
         assert_eq!(first, c.propose(&args, &team, &Settings::default()).unwrap());
         let key = first["proposalId"].as_str().unwrap().to_owned();
@@ -1789,37 +1758,6 @@ pub(super) mod tests {
         args["brief"] = json!("different");
         assert_eq!(c.propose(&args, &team, &Settings::default()).unwrap_err(), "request_conflict");
     }
-    #[test]
-    fn role_skill_visibility_is_assignment_scoped() {
-        let team = Team {
-            skills: vec![Skill {
-                id: "restricted".into(),
-                text: "content".into(),
-            }],
-            roles: vec![Role {
-                id: "review".into(),
-                provider: "codex".into(),
-                skills: vec!["restricted".into()],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let id = json!("restricted");
-        assert!(read_skill(&team, &id, &skills(&team, &Member::default())).is_err());
-        assert!(read_skill(
-            &team,
-            &id,
-            &skills(
-                &team,
-                &Member {
-                    role: Some("review".into()),
-                    ..Default::default()
-                }
-            )
-        )
-        .is_ok());
-    }
-
     fn saved_team(path: &std::path::Path) -> Team {
         team_store::save(
             path,
@@ -1970,7 +1908,6 @@ pub(super) mod tests {
         let after = proposed(&changed);
         assert_eq!((before.provider.as_str(), after.provider.as_str()), ("codex", "claude"));
         assert_eq!(before.role, after.role);
-        assert_eq!(skills(&team, &before), skills(&changed, &after));
         assert_eq!(
             team_store::compose(&changed, &[before]).err().as_deref(),
             Some("provider_mismatch")
@@ -2031,19 +1968,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_running_worker_cannot_read_a_removed_skill() {
-        let mut team = saved_team(&tempfile::tempdir().unwrap().path().join("team.json"));
-        let member = Member { role: Some("review".into()), ..Default::default() };
-        let granted = skills(&team, &member);
-        let id = json!("lint");
-        assert!(read_skill(&team, &id, &granted).is_ok());
-        team.roles[0].skills.clear();
-        team.skills.clear();
-        assert_eq!(read_skill(&team, &id, &granted).unwrap_err(), "permission_denied");
+    fn a_follow_up_of_an_old_run_with_a_role_keeps_that_role() {
+        let team = saved_team(&tempfile::tempdir().unwrap().path().join("team.json"));
+        let mut c = bound(&model_on());
+        let run = Live { role: Some("review".into()), ..super::super::tests::live("space") };
+        let args = json!({"name":"tab","brief":"next","requestId":"one"});
+        let past = continuation::Past::of("run", &run).unwrap();
+        let request = follow_up(&past, "agent_assign", &args);
+        let id = c.propose(&request, &team, &Settings::default()).unwrap()["proposalId"].clone();
+        let member = c.claim(&[id.as_str().unwrap().into()], &team, clock()).unwrap().remove(0);
+        assert_eq!(member.role.as_deref(), Some("review"));
+        let brief = &team_store::compose(&team, &[member]).unwrap()[0].brief;
+        assert!(brief.contains("review code") && brief.contains("run lint"), "{brief}");
     }
 
     #[test]
-    fn a_role_is_optional_but_must_match_a_named_provider_and_allowed_model() {
+    fn a_provider_is_required_and_an_old_role_must_still_match_it() {
         let mut team = saved_team(&tempfile::tempdir().unwrap().path().join("team.json"));
         team.models = vec![super::super::super::worker_roles::AllowedModel {
             provider: "codex".into(),
@@ -2051,7 +1991,11 @@ pub(super) mod tests {
         }];
         let mut c = bound(&model_on());
         for (extra, expected) in [
-            (json!({}), "invalid_params"),
+            (
+                json!({}),
+                "unknown_agent:provider is required. Agents turned on: claude, codex, antigravity, \
+                 pi, opencode, grok, freebuff (the person pastes its task, no setting changes that).",
+            ),
             (json!({"role":"gone"}), "unknown_role"),
             (json!({"role":"review","provider":"claude"}), "provider_mismatch"),
             (json!({"role":"review","model":"gpt-6"}), "model_not_allowed"),

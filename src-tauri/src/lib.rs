@@ -997,8 +997,6 @@ mod launch_target_tests {
         let words = |values: &[&str]| values.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         assert!(terax_cli::cli_call(&words(&["agent", "list"])));
         assert!(terax_cli::cli_call(&words(&["task", "report"])));
-        assert!(terax_cli::cli_call(&words(&["role", "list"])));
-        assert!(terax_cli::cli_call(&words(&["skill", "list"])));
         assert!(terax_cli::cli_call(&words(&["hook", "codex", "turn"])));
         assert!(terax_cli::cli_call(&words(&["mcp"])));
         assert!(!terax_cli::cli_call(&words(&["mcp", "extra"])));

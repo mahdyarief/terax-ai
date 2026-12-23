@@ -36,7 +36,7 @@ fn a_refused_agent_command_shows_its_code_without_a_flag() {
     let error = CliError::new("stale_context", "Public operation rejected", EXIT_REQUEST);
     let line = |values: &[&str]| failure_line(args(values), &error);
     let json = json!({"ok": false, "error": {"code": "stale_context", "message": "Public operation rejected"}});
-    for command in [["agent", "status"], ["task", "complete"], ["skill", "read"], ["role", "list"]] {
+    for command in [["agent", "status"], ["task", "complete"]] {
         assert_eq!(serde_json::from_str::<Value>(&line(&command)).unwrap(), json);
     }
     assert_eq!(serde_json::from_str::<Value>(&line(&["ping", "--json"])).unwrap(), json);

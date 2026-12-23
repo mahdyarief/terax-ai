@@ -28,14 +28,13 @@
   {"op": "task_report", "args": {"message": "Done.", "artifact": "out/report.md"}, "normalized": {"message": "Done.", "artifact": "out/report.md"}},
   {"op": "task_report", "args": {"message": "Done.", "state": "done"}, "normalized": {"message": "Done.", "state": "done"}},
   {"op": "task_complete", "args": {"name": "backend", "revision": 3}, "normalized": {"name": "backend", "revision": 3}},
-  {"op": "skill_list", "args": {}, "normalized": {}},
-  {"op": "skill_read", "args": {"id": "lint"}, "normalized": {"id": "lint"}},
-  {"op": "role_list", "args": {}, "normalized": {}},
+  {"op": "skill_list", "args": {}, "error": "unsupported"},
+  {"op": "role_list", "args": {}, "error": "unsupported"},
   {"op": "run_command", "args": {}, "error": "unsupported"},
   {"op": "get_context", "args": {"spaceId": "other"}, "error": "invalid_params"},
   {"op": "open_file", "args": {"path": "/work/app/src/main.ts", "line": 0}, "error": "invalid_params"},
   {"op": "get_diagnostics", "args": {"path": "/work/app/src/main.ts", "offset": 5}, "error": "invalid_params"},
   {"op": "manage_layout", "args": {"action": "resize", "percent": 90}, "error": "invalid_params"},
-  {"op": "agent_spawn", "args": {"name": "backend", "brief": "No role or provider.", "requestId": "r"}, "error": "invalid_params"},
+  {"op": "agent_spawn", "args": {"name": "backend", "role": "review", "provider": "claude", "brief": "Roles are gone.", "requestId": "r"}, "error": "invalid_params"},
   {"op": "task_complete", "args": {"name": "backend", "revision": -1}, "error": "invalid_params"}
 ]

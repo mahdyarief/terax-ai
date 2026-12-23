@@ -11,10 +11,10 @@ or token.
 
 Human-only actions are deliberately not tools: toggling orchestration, binding
 a coordinator, launching/approving workers, taking over a worker, deciding
-stop requests, editing team settings, and claiming coordinator proposals exist
+stop requests, changing the coordinator settings, and claiming coordinator proposals exist
 in the desktop and paired web panels. A browser with full access has these controls in its assigned Spaces unless the desktop switched them off; any other browser needs explicit per-device, per-Space grants. See the [permission matrix](permission-matrix.md#people). Stop confirmation requires the session that launched the worker.
 
-The desktop app binary answers `agent`, `task`, `role` and `skill` commands (with
+The desktop app binary answers `agent` and `task` commands (with
 a subcommand), `hook`, and `mcp` itself before it starts its runtime or opens a
 window. A first word that is an existing folder is still opened as a path when
 the second word is not a known subcommand.
@@ -47,7 +47,7 @@ every terminal.
 ## Prerequisites
 
 The nine workspace tools need only point 2 and a Space with a root folder. The
-agent, task, skill and role tools need all of these.
+agent and task tools need all of these.
 
 1. **Orchestration enabled for the Space.** The Space preference
    `orchestration.enabled` must be true and the terminal must belong to the
@@ -56,8 +56,9 @@ agent, task, skill and role tools need all of these.
    terminals, remote-preserved Spaces, and non-local Space environments. The
    terminal pane must still exist as the authenticated PTY generation for the
    same owner window. Otherwise no tool is listed.
-3. **Team MCP enabled.** In `WorkerPanel` → "Models, roles, skills & instructions"
-   (`TeamSettings`), the "Enable MCP" toggle sets `team.mcp`. Disabling it removes orchestration operations. The nine workspace tools remain independent.
+3. **Agent commands on.** Starting a coordinator sets `team.mcp` for the Space.
+   When a stored Space has it off, the Agents panel says "Agent commands are off"
+   with a "Turn on" button. While it is off there are no orchestration operations. The nine workspace tools remain independent.
 4. **Agent CLI wired to the server.** The host injects
    `TERAX_CONTROL_ADDR` (loopback address), `TERAX_CONTROL_TOKEN`, and
    `TERAX_PANE_ID` into each terminal pane's environment. See
@@ -65,10 +66,10 @@ agent, task, skill and role tools need all of these.
    address or a local socket path. The MCP settings in Terax can edit a
    project's `.mcp.json` after a review. An agent without MCP can coordinate with the `terax` command instead,
    see [CLI equivalents](#cli-equivalents).
-5. **Role.** A **coordinator** is a terminal pane explicitly bound by a human
+5. **Coordinator or worker.** A **coordinator** is a terminal pane explicitly bound by a human
    with "Bind current terminal" (`BindCoordinator`). Binding requires `manage`
    permission and `team.mcp`, and the coordinator is invalidated when the pane,
-   PTY generation, Space, or epoch changes. Saving team settings keeps the
+   PTY generation, Space, or epoch changes. Saving the coordinator settings keeps the
    binding. A terminal that is
    already a live worker cannot be bound (`ineligible terminal`). A **worker**
    is a live non-manual, non-hidden run launched by the human from `WorkerPanel`
@@ -97,8 +98,8 @@ on every call.
 | `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. `lastOutputAt` is when its terminal last printed, and `quiet: true` says that a Freebuff worker has printed nothing for long. |
 | `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` or `task_list` differs from `since` or the time ends; `lastOutputAt` and `quiet` do not count as a difference. With `changed` false the answer is `{changed, cursor}` only, except that without `since` it always carries all current agents and tasks and answers at once with `changed` true when a worker already reported, is complete or ended. With `changed` true and `since` it carries only the agents and tasks changed since `since`, the tasks of the returned runs with their current revision, and a run that left the list as `{runId, name, status: "gone"}`. It polls `agent_list` and, when offered, `task_list` once per round every 2 seconds and opens a fresh control connection per poll. While work is left the answer has `next`. A cancelled call or a closed pipe ends it at once without an answer. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
-| `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `title`, `model`, `task` | Proposes one new worker; requires human approval. `task` names the task it works on; without it Terax makes one from the worker title. |
-| `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title`, `task` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
+| `agent_spawn` | Coordinator | `name`, `provider`, `brief`, `requestId`, optional `title`, `model`, `task` | Proposes one new worker; requires human approval. `task` names the task it works on; without it Terax makes one from the worker title. |
+| `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title`, `task` | Proposes a follow-up run for a worker owned by this coordinator, reusing its provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
 | `task_create` | Coordinator | `title`, `requestId`, optional `note`, or the old form `name`, `brief`, `requestId`, optional `title` | The new form creates one task and returns `{task, revision, status}`. With `name` and `brief` it is the same as `agent_assign`; a mix sending `name` or `brief` with `note` is refused. |
 | `task_update` | Coordinator | `task`, `revision`, and at least one of `status`, `note`, `title` | Updates one task at its current revision and returns `{task, revision, status}`. A stale revision answers `stale_context` with the current task as `{task, revision, status}`. `status` is `planned` (not started), `in_progress` (the coordinator is doing it), `waiting` (the coordinator must act), `needs_you` (the person must answer; a `note` is required), `done` (the coordinator checked the result) or `canceled`. |
 | `task_list` | Coordinator | none | Lists the open tasks and the 10 newest closed tasks of this Space, with `id`, `title`, `status`, `stored`, `note`, `setBy`, `revision`, `personRevision`, `runs`, `reason`, `createdAt` and `updatedAt`. |
@@ -108,9 +109,11 @@ on every call.
 | `task_inbox` | Worker | none | Reads the messages for its own run: `requestId`, `message`, `artifact`. The newest 32 are kept. Messages from before a person took the worker over are no longer delivered. |
 | `task_report` | Worker | `message`, optional `artifact`, `state` (`progress`, default; `question`, `done` or `failed`) | Records the worker's progress report, with a result file named relative to the Space root. `question` asks the person something and raises the waiting count; `done` says the work is finished and the coordinator must check it; `failed` says the worker cannot go on. A later progress report clears `question` and `failed`. `agent_list` and `agent_status` give its path as `artifact`, never its content. The next report replaces both. |
 | `task_complete` | Coordinator | `name`, `revision` | Marks a worker complete only after a report and at the matching revision. |
-| `skill_list` | Coordinator, Worker | none | Coordinator: shared skill ids. Worker: its assigned skill ids (shared + role + worker + task skills). |
-| `skill_read` | Coordinator, Worker | `id` | Reads one skill from the same allowed set. |
-| `role_list` | Coordinator | none | Lists configured roles (`id`, `provider`). |
+
+A settings file from an older version can still hold roles, skills and shared
+texts. No tool lists them and no panel edits them. They stay in the file, its
+shared texts are still added to every worker brief, and a follow-up of a worker
+that had a role keeps that role.
 
 ### Agents without hooks
 
@@ -138,15 +141,14 @@ page, and `get_diagnostics` reads only that screen's editor. When the page is
 gone they fail; see [Identity](contract.md#identity).
 
 Tools carry MCP annotations. `get_context`, `list_terminals`, `get_diagnostics`,
-`agent_list`, `agent_status`, `agent_wait`, `task_list`, `skill_list`, `skill_read` and
-`role_list` are read-only; `agent_spawn`, `agent_assign`, `task_create`,
+`agent_list`, `agent_status`, `agent_wait` and `task_list` are read-only; `agent_spawn`, `agent_assign`, `task_create`,
 `task_update` and the other `task_*` tools are not destructive and stay inside
 the workspace;
 `agent_stop` is destructive. An MCP client may use these hints to decide
 whether to ask the person before a call.
 
 String bounds enforced both by MCP schema/CLI validation and the host:
-`name` ≤ 64, `role`/`id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
+`name` ≤ 64, `id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
 (256 for `notify`), `artifact` ≤ 1024 and `path` ≤ 4096 bytes, and all must be
 non-empty. `title` is one line of 1 to 80 characters; when omitted in the old
 `task_create` form it is the first non-empty line of `brief`, cut to 80
@@ -160,22 +162,21 @@ Unknown fields are rejected.
 
 For `agent_spawn`:
 
-- At least one of `role` or `provider` is required, otherwise `invalid_params`.
+- `provider` is always required. Without it the host answers `unknown_agent`, with
+  the names that are turned on in the message.
 - `provider` is an agent's short name: 1 to 64 bytes of `a-z 0-9 -`, starting
   with a letter. A built-in uses its id, for example `claude` or `codex`. A
   custom agent uses a name made from its label: "Command Code" is
   `command-code`. A name that is taken gets `-2`, `-3` and so on. The start text
-  lists the names, and `agent_list`, `agent_status` and `role_list` answer with
+  lists the names, and `agent_list` and `agent_status` answer with
   them. The stored id of a custom agent is accepted too.
 - MCP and the CLI check only this shape. The host finds the agent when the
   proposal is made, so renaming it afterwards does not change what is started.
   An agent that is missing or disabled returns `unknown_agent`, with the names
   that are turned on in the message.
-- With a role, `provider` defaults to the role's provider; a different one
-  returns `provider_mismatch`.
 - `model` is 1 to 64 bytes of `A-Z a-z 0-9 . _ : / [ ] -` and must not start
   with `-`. Without it the worker uses the CLI default.
-- When the team settings list allowed models, a model outside the list returns
+- When the stored settings of the Space list allowed models, a model outside the list returns
   `model_not_allowed`. An empty list allows any valid model, and leaving
   `model` out is always allowed.
 - Naming a model for an agent that has no model flag in Settings returns
@@ -227,7 +228,7 @@ closed tasks.
   returns `request_conflict`, while an identical retry is idempotent
   (`pending_review` or `claimed`). A declined proposal answers `declined` for
   that `requestId`. After 10
-  minutes or a team settings save the host forgets a `requestId`, claimed ones
+  minutes or a save of the coordinator settings the host forgets a `requestId`, claimed ones
   included, so the same call then makes a new proposal, which again needs approval.
 - A human sees the proposal under "Coordinator proposals" in `WorkerPanel`,
   loads one or more into the draft, then reviews and launches them via the
@@ -237,8 +238,7 @@ closed tasks.
   distinct ids. It returns `members` in the requested order and is all or
   nothing: if one id is expired or already claimed, none is taken.
 - A Space runs at most 3 workers.
-- `agent_assign`/`task_create` target an existing worker, with or without a
-  role, and create a follow-up run named `<name>-next` (a long
+- `agent_assign`/`task_create` target an existing worker and create a follow-up run named `<name>-next` (a long
   name is shortened to fit 64 bytes); they require human review before launch.
   Their result also has `delivery` and `conversation`, and
   `conversationReason` when a new conversation is started.
@@ -285,7 +285,7 @@ Terax restarts, or a new worker takes the name.
 
 ### Example: two Opus workers, one backend and one tests
 
-No saved role is needed. The coordinator calls `agent_spawn` once per worker:
+The coordinator calls `agent_spawn` once per worker:
 
 ```json
 { "name": "backend", "provider": "claude", "model": "opus", "brief": "Implement the endpoint.", "requestId": "backend-1" }
@@ -299,8 +299,8 @@ them as one group.
 
 Run inside the target terminal pane so the `TERAX_CONTROL_*` variables are
 present. A bound coordinator that has no MCP client can use these commands for
-the same operations; the same capabilities and human approvals apply. Agent,
-task, skill and role commands print one JSON line, `{"ok":true,"result":{...}}`;
+the same operations; the same capabilities and human approvals apply. Agent
+and task commands print one JSON line, `{"ok":true,"result":{...}}`;
 the others do with `--json`. A refusal is one JSON line on standard error,
 `{"ok":false,"error":{"code":"...","message":"..."}}`, with a non-zero exit status.
 
@@ -316,7 +316,7 @@ terax diff <file> [--staged] [--focus]
 terax diagnostics <file> [--offset <n> --revision <n>]
 terax agent list
 terax agent status --tab <name>
-terax agent spawn --tab <name> [--title "<title>"] [--role <role-id>] [--provider <agent>] [--model <model>] [--task <n>] --brief "<text>" --request-id <id>
+terax agent spawn --tab <name> [--title "<title>"] --provider <agent> [--model <model>] [--task <n>] --brief "<text>" --request-id <id>
 terax agent assign --tab <name> [--title "<title>"] [--task <n>] --brief "<text>" --request-id <id>
 terax task create --title "<title>" [--note "<note>"] --request-id <id>
 terax task create --tab <name> [--title "<title>"] --brief "<text>" --request-id <id>
@@ -329,9 +329,6 @@ terax task inbox
 terax task report --message "<text>" [--artifact <file>] [--state progress|question|done|failed]
 terax task complete --tab <name> --revision <n>
 terax agent wait [--since <cursor>] [--seconds 1..600]
-terax skill list
-terax skill read --id <skill-id>
-terax role list
 ```
 
 Flags map to the same camelCase API fields (`--tab` → `name`,
@@ -353,7 +350,7 @@ is still accepted. A refused `agent_list` ends it with that error.
 The CLI accepts 1 to 600 seconds (default 50); the MCP tool accepts 1 to 50
 (seconds defaults to 50) and ends at once when cancelled or when its pipe closes.
 When `team.mcp` is on and a coordinator is bound, each worker brief ends with
-the fixed line that names `terax task report` and `terax task inbox`. `agent spawn` needs `--role` or
+the fixed line that names `terax task report` and `terax task inbox`. `agent spawn` needs
 `--provider`, with the same errors as MCP. Unknown or duplicate flags are usage
 errors. The CLI offers no approve, launch, takeover, settings, or coordinator
 binding commands.
@@ -393,16 +390,14 @@ binding commands.
   wait for a human; proposals expire after 10 minutes, stop requests after 60
   seconds, and each queue caps at 16 per coordinator. There is no self-approval or bypass.
 - **Capability-filtered surface.** In addition to the workspace tools, a worker sees only
-  `task_report`, `task_inbox`, `skill_list`, and `skill_read` (restricted to its
-  assigned skills); a coordinator sees the other agent, task, skill and role tools.
+  `task_report` and `task_inbox`; a coordinator sees the other agent and task tools.
   Missing tools are `unsupported`, not permission prompts. Duplicate worker
   names return `ambiguous_name`; unknown names `not_found`.
 - **No shell/PTY control.** The MCP surface never offers shell execution,
   keystroke injection, PTY writes, or generic file writes; only the
   workspace and orchestration tools above are exposed.
-- **Team revision coupling.** Saving team settings cancels every proposal,
+- **Settings revision coupling.** Saving the coordinator settings cancels every proposal,
   reservation, and approval made under the older revision. The coordinator stays
-  bound and its running workers stay visible, but a worker can only read skills
-  that still exist. Turning off MCP or orchestration still blocks all
+  bound and its running workers stay visible. Turning off MCP or orchestration still blocks all
   orchestration operations.
 - Keep secrets out of briefs and reports: briefs may appear in process arguments, and reports are visible to authorized panel users.

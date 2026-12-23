@@ -157,7 +157,7 @@ fn connect_control(address: &str, timeouts: &Timeouts) -> Result<ControlConnecti
     }
 }
 
-const CLI_GROUPS: [&str; 4] = ["agent", "task", "role", "skill"];
+const CLI_GROUPS: [&str; 2] = ["agent", "task"];
 
 /// Whether these program arguments are a command-line verb this binary answers
 /// in its own process, before installing the runtime or opening a window.
@@ -325,7 +325,7 @@ fn failure_line(mut args: Vec<OsString>, error: &CliError) -> String {
 }
 
 fn is_agent_command(args: &[OsString]) -> bool {
-    args.len() >= 2 && matches!(args[0].to_str(), Some("agent" | "task" | "role" | "skill"))
+    args.len() >= 2 && matches!(args[0].to_str(), Some("agent" | "task"))
 }
 
 fn extract_json_flag(args: &mut Vec<OsString>) -> bool {
@@ -1179,7 +1179,7 @@ fn print_result(method: &str, result: Value, as_json: bool) {
 fn print_help() {
     println!(
         "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--role ID] [--provider AGENT_ID] [--model MODEL] [--task N] [--brief TEXT] [--request-id ID]\n  terax task create (--title T [--note N] | --tab NAME [--brief TEXT]) --request-id ID\n  terax task update --task N --revision N [--status STATUS] [--note TEXT] [--title T]\n  terax task list | task report|complete [--tab NAME] [--message TEXT] [--artifact FILE] [--revision N]\n  terax skill list|read [--id ID]\n  terax role list\n  terax context [--json]\n  terax terminals | selection | notify TEXT\n  terax layout split TAB | focus TAB | resize PERCENT | restore\n  terax task inbox | send --id RUN --message TEXT --request-id ID | artifact --id RUN --message TEXT --request-id ID --artifact FILE\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax diff <file> [--staged] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
+Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--provider AGENT_ID] [--model MODEL] [--task N] [--brief TEXT] [--request-id ID]\n  terax task create (--title T [--note N] | --tab NAME [--brief TEXT]) --request-id ID\n  terax task update --task N --revision N [--status STATUS] [--note TEXT] [--title T]\n  terax task list | task report|complete [--tab NAME] [--message TEXT] [--artifact FILE] [--revision N]\n  terax context [--json]\n  terax terminals | selection | notify TEXT\n  terax layout split TAB | focus TAB | resize PERCENT | restore\n  terax task inbox | send --id RUN --message TEXT --request-id ID | artifact --id RUN --message TEXT --request-id ID --artifact FILE\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax diff <file> [--staged] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
 The app must be running. Commands launched in a Terax pane target that pane's space."
     );
 }
@@ -1702,8 +1702,6 @@ mod cli_call_tests {
         for verb in [
             vec!["agent", "list"],
             vec!["task", "report"],
-            vec!["role", "list"],
-            vec!["skill", "read"],
             vec!["hook", "codex", "turn"],
             vec!["mcp"],
         ] {
@@ -1713,8 +1711,8 @@ mod cli_call_tests {
             vec!["mcp", "extra"],
             vec!["agent"],
             vec!["task"],
-            vec!["role"],
-            vec!["skill"],
+            vec!["role", "list"],
+            vec!["skill", "read"],
             vec!["."],
             vec!["file"],
             vec!["work", "list"],

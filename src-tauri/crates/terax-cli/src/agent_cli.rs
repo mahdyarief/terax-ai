@@ -5,7 +5,6 @@ const FLAGS: &[(&str, &str)] = &[
     ("--tab", "name"),
     ("--request-id", "requestId"),
     ("--brief", "brief"),
-    ("--role", "role"),
     ("--provider", "provider"),
     ("--model", "model"),
     ("--artifact", "artifact"),
@@ -79,9 +78,6 @@ fn op(group: &str, sub: &str) -> Result<&'static str, String> {
         ("task", "inbox") => Ok("task_inbox"),
         ("task", "report") => Ok("task_report"),
         ("task", "complete") => Ok("task_complete"),
-        ("skill", "list") => Ok("skill_list"),
-        ("skill", "read") => Ok("skill_read"),
-        ("role", "list") => Ok("role_list"),
         _ => Err(format!("unknown command: {group} {sub}")),
     }
 }
@@ -149,15 +145,15 @@ mod tests {
                     "spawn",
                     "--tab",
                     "w",
-                    "--role",
-                    "r",
+                    "--provider",
+                    "claude",
                     "--brief",
                     "b",
                     "--request-id",
                     "q",
                 ],
                 "agent_spawn",
-                json!({"name": "w", "role": "r", "brief": "b", "requestId": "q"}),
+                json!({"name": "w", "provider": "claude", "brief": "b", "requestId": "q"}),
             ),
             (
                 &[
@@ -287,13 +283,6 @@ mod tests {
                 "agent_wait",
                 json!({"since": "abc", "seconds": 5}),
             ),
-            (&["skill", "list"], "skill_list", json!({})),
-            (
-                &["skill", "read", "--id", "s"],
-                "skill_read",
-                json!({"id": "s"}),
-            ),
-            (&["role", "list"], "role_list", json!({})),
         ];
         for (args, op, params) in cases {
             assert_eq!(
@@ -319,16 +308,10 @@ mod tests {
             &["agent", "status", "--tab", "w", "--brief", "b"],
             &["agent", "status"],
             &["agent", "spawn", "--tab", "w", "--brief", "b"],
-            &[
-                "agent",
-                "spawn",
-                "--tab",
-                "w",
-                "--brief",
-                "b",
-                "--request-id",
-                "q",
-            ],
+            &["agent", "spawn", "--tab", "w", "--role", "r", "--brief", "b", "--request-id", "q"],
+            &["role", "list"],
+            &["skill", "list"],
+            &["skill", "read", "--id", "s"],
             &[
                 "agent",
                 "spawn",
@@ -344,14 +327,13 @@ mod tests {
                 "q",
             ],
             &[
-                "agent", "spawn", "--tab", "w", "--role", "r", "--brief", "b",
+                "agent", "spawn", "--tab", "w", "--provider", "claude", "--brief", "b",
             ],
             &["task", "report", "--message", "x", "--message", "y"],
             &["task", "complete", "--tab", "w"],
             &["task", "complete", "--tab", "w", "--revision", "-1"],
             &["task", "complete", "--tab", "w", "--revision", "nope"],
             &["task", "complete", "--tab", "w", "--revision", "4294967296"],
-            &["skill", "read", "--id", "   "],
             &["task", "report", "--message", "bad\rline"],
             &["task", "report", "--message", "x", "--state", "finished"],
             &["task", "create", "--title", "t", "--request-id", "q", "--tab", "w"],

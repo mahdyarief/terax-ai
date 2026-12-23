@@ -15,9 +15,6 @@ pub const AGENT_OPS: &[&str] = &[
     "task_inbox",
     "task_report",
     "task_complete",
-    "skill_list",
-    "skill_read",
-    "role_list",
 ];
 
 fn invalid(message: impl Into<String>) -> String {
@@ -32,12 +29,11 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         .as_object()
         .ok_or_else(|| invalid("args must be an object"))?;
     let fields: &[(&str, usize, bool)] = match op {
-        "agent_list" | "task_list" | "skill_list" | "role_list" => &[],
+        "agent_list" | "task_list" => &[],
         "agent_status" => &[("name", 64, false)],
         "agent_spawn" => &[
             ("name", 64, false),
             ("title", 0, false),
-            ("role", 128, false),
             ("provider", 64, false),
             ("model", 64, false),
             ("brief", 8192, true),
@@ -84,7 +80,6 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("state", 16, false),
         ],
         "task_complete" => &[("name", 64, false), ("revision", 0, false)],
-        "skill_read" => &[("id", 128, false)],
         _ => unreachable!("AGENT_OPS covers every handled operation"),
     };
     if let Some(extra) = obj
@@ -101,7 +96,8 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
     let mut out = Map::new();
     for &(key, max, multiline) in fields {
         let optional = match (op, key) {
-            ("agent_spawn", "title" | "role" | "provider" | "model" | "task")
+            // The host answers a missing provider with the names it can use.
+            ("agent_spawn", "title" | "provider" | "model" | "task")
             | ("agent_assign", "title" | "task")
             | ("task_create", "note")
             | ("task_update", "status" | "note" | "title")
@@ -178,9 +174,6 @@ const TASK_STATUSES: [&str; 6] = [
 
 fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
     let field = |key: &str| args.get(key).and_then(Value::as_str);
-    if field("role").is_none() && field("provider").is_none() {
-        return Err(invalid("role or provider is required"));
-    }
     // Only the shape: the host owns the agent list and answers unknown_agent.
     let id = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     if field("provider")
@@ -266,11 +259,11 @@ mod tests {
                 AGENT_OPS[0],
                 AGENT_OPS[AGENT_OPS.len() - 1]
             ),
-            (16, "agent_list", "role_list")
+            (13, "agent_list", "task_complete")
         );
-        assert!(validate("run_command", json!({}))
-            .unwrap_err()
-            .starts_with("unsupported:"));
+        for op in ["run_command", "role_list", "skill_list", "skill_read"] {
+            assert!(validate(op, json!({})).unwrap_err().starts_with("unsupported:"), "{op}");
+        }
         for op in AGENT_OPS {
             assert_invalid(op, json!(null));
             assert_invalid(op, json!([]));
@@ -375,7 +368,7 @@ mod tests {
 
     #[test]
     fn empty_ops_accept_only_an_empty_object() {
-        for op in ["agent_list", "task_list", "skill_list", "role_list"] {
+        for op in ["agent_list", "task_list"] {
             assert_eq!(validate(op, json!({})).unwrap(), json!({}));
             let extras = [
                 json!({"origin": 1}),
@@ -394,7 +387,7 @@ mod tests {
             ("agent_status", json!({"name": "a"})),
             (
                 "agent_spawn",
-                json!({"name": "a", "role": "r", "brief": "line\n\tend", "requestId": "q"}),
+                json!({"name": "a", "provider": "claude", "brief": "line\n\tend", "requestId": "q"}),
             ),
             (
                 "agent_assign",
@@ -416,14 +409,13 @@ mod tests {
             ("task_report", json!({"message": "ok", "artifact": "out/a.md"})),
             ("task_report", json!({"message": "ok", "state": "done"})),
             ("task_complete", json!({"name": "a", "revision": 3})),
-            ("skill_read", json!({"id": "s"})),
         ];
         for (op, args) in cases {
             assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
         }
     }
     #[test]
-    fn spawn_accepts_a_role_a_provider_or_both() {
+    fn spawn_accepts_a_provider_and_leaves_a_missing_one_to_the_host() {
         let spawn = |extra: Value| {
             let mut args = json!({"name": "a", "brief": "b", "requestId": "q"});
             args.as_object_mut()
@@ -432,11 +424,12 @@ mod tests {
             args
         };
         for extra in [
-            json!({"role": "r"}),
+            json!({}),
+            json!({"model": "opus"}),
             json!({"provider": "claude"}),
             json!({"provider": "codex", "model": "gpt-5"}),
-            json!({"role": "r", "provider": "claude", "model": "claude-opus-5-6[1m]"}),
-            json!({"role": "r", "model": "us.vendor/model_x:1"}),
+            json!({"provider": "claude", "model": "claude-opus-5-6[1m]"}),
+            json!({"provider": "claude", "model": "us.vendor/model_x:1"}),
             json!({"provider": "claude", "model": "m".repeat(64)}),
             json!({"provider": "commandcode"}),
             json!({"provider": "my-agent-2"}),
@@ -446,10 +439,10 @@ mod tests {
             assert_eq!(validate("agent_spawn", args.clone()).unwrap(), args);
         }
         for extra in [
-            json!({}),
-            json!({"model": "opus"}),
-            json!({"role": null, "provider": "claude"}),
-            json!({"role": " ", "provider": "claude"}),
+            json!({"provider": null}),
+            json!({"provider": " "}),
+            json!({"role": "r"}),
+            json!({"role": "r", "provider": "claude"}),
             json!({"provider": "Claude"}),
             json!({"provider": "2agent"}),
             json!({"provider": "-agent"}),
@@ -493,7 +486,7 @@ mod tests {
             ("task_report", json!({"message": "a\rb"})),
             (
                 "agent_spawn",
-                json!({"name": "a", "role": "r", "brief": "b"}),
+                json!({"name": "a", "provider": "claude", "brief": "b"}),
             ),
             ("agent_stop", json!({"name": "a"})),
             ("task_report", json!({"message": 1})),
@@ -501,7 +494,6 @@ mod tests {
             ("task_report", json!({"message": "a", "artifact": "a\nb"})),
             ("task_report", json!({"message": "a", "artifact": "a".repeat(1025)})),
             ("task_report", json!({"artifact": "a.md"})),
-            ("skill_read", json!({"id": "   "})),
             ("task_complete", json!({"name": "a"})),
             ("task_complete", json!({"name": "a", "revision": -1})),
             ("task_complete", json!({"name": "a", "revision": 1.5})),
@@ -526,7 +518,6 @@ mod tests {
         }
         let ok = [
             ("agent_status", json!({"name": "é".repeat(32)})),
-            ("skill_read", json!({"id": "a".repeat(128)})),
             (
                 "agent_assign",
                 json!({"name": "a", "brief": "b".repeat(8192), "requestId": "q"}),

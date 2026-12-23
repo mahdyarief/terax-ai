@@ -27,9 +27,6 @@ pub const ALLOWED: &[&str] = &[
     "task_inbox",
     "task_report",
     "task_complete",
-    "skill_list",
-    "skill_read",
-    "role_list",
     "list_terminals",
 ];
 

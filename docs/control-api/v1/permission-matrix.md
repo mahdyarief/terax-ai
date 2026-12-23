@@ -36,7 +36,7 @@ device gets them back, until the desktop changes it.
 | Grant | Allows |
 |---|---|
 | `view` | See the workers. Every worker action below needs it too. |
-| `manage` | Turn orchestration ON or OFF, edit the team settings, bind the coordinator. |
+| `manage` | Turn orchestration ON or OFF, change the coordinator settings, bind the coordinator. |
 | `assign` | Prepare workers and send them messages. |
 | `approve` | Approve a launch. Loading coordinator proposals needs `assign` and `approve`. |
 | `takeover` | Take control of a worker. |

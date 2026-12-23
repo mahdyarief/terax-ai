@@ -11,7 +11,7 @@ fn provider() -> Value {
         "minLength": 1,
         "maxLength": 64,
         "pattern": "^[a-z][a-z0-9-]*$",
-        "description": "Agent name from the start text or an unknown_agent answer, such as claude or codex. Required without a role. With a role it must match the role's provider.",
+        "description": "Agent name from the start text or an unknown_agent answer, such as claude or codex.",
     })
 }
 
@@ -73,8 +73,7 @@ fn note() -> Value {
 
 fn annotations(op: &str) -> Option<Value> {
     match op {
-        "agent_list" | "agent_status" | "agent_wait" | "task_list" | "skill_list" | "skill_read"
-        | "role_list" => Some(json!({ "readOnlyHint": true })),
+        "agent_list" | "agent_status" | "agent_wait" | "task_list" => Some(json!({ "readOnlyHint": true })),
         "agent_spawn" | "agent_assign" | "task_create" | "task_update" | "task_send"
         | "task_artifact" | "task_inbox" | "task_report" | "task_complete" => {
             Some(json!({ "destructiveHint": false, "openWorldHint": false }))
@@ -125,18 +124,17 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["name"]),
         ),
         "agent_spawn" => (
-            "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts, so call agent_wait next and keep calling it until every worker has reported.",
+            "Propose one named worker with its initial brief, a provider and an optional model. Pass task to say which task it works on. Call once per worker to propose several; a person approves them before anything starts, so call agent_wait next and keep calling it until every worker has reported.",
             json!({
                 "name": text(64),
                 "title": title(),
-                "role": text(128),
                 "provider": provider(),
                 "model": model(),
                 "brief": text(8192),
                 "task": task_number(),
                 "requestId": text(128),
             }),
-            json!(["name", "brief", "requestId"]),
+            json!(["name", "provider", "brief", "requestId"]),
         ),
         "agent_assign" => (
             "Assign a new brief to an existing named worker. Pass task to add the run to that task.",
@@ -206,21 +204,6 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!({ "name": text(64), "revision": revision() }),
             json!(["name", "revision"]),
         ),
-        "skill_list" => (
-            "List the skills available in this workspace.",
-            json!({}),
-            json!([]),
-        ),
-        "skill_read" => (
-            "Read one skill by id.",
-            json!({ "id": text(128) }),
-            json!(["id"]),
-        ),
-        "role_list" => (
-            "List the roles available in this workspace.",
-            json!({}),
-            json!([]),
-        ),
         _ => unreachable!("AGENT_OPS covers every handled operation"),
     };
     let mut tool = json!({
@@ -244,10 +227,10 @@ mod tests {
     use super::*;
     use terax_control_protocol::public::agents::validate;
 
-    const FIELDS: [(&str, &[&str]); 16] = [
+    const FIELDS: [(&str, &[&str]); 13] = [
         ("agent_list", &[]),
         ("agent_status", &["name"]),
-        ("agent_spawn", &["name", "brief", "requestId"]),
+        ("agent_spawn", &["name", "provider", "brief", "requestId"]),
         ("agent_assign", &["name", "brief", "requestId"]),
         ("agent_stop", &["name", "requestId"]),
         ("task_create", &["requestId"]),
@@ -258,15 +241,12 @@ mod tests {
         ("task_artifact", &["id", "requestId", "message", "artifact"]),
         ("task_report", &["message"]),
         ("task_complete", &["name", "revision"]),
-        ("skill_list", &[]),
-        ("skill_read", &["id"]),
-        ("role_list", &[]),
     ];
 
     fn max_len(field: &str) -> Option<usize> {
         match field {
             "name" => Some(64),
-            "role" | "id" | "requestId" => Some(128),
+            "id" | "requestId" => Some(128),
             "artifact" => Some(1024),
             "brief" => Some(8192),
             "message" => Some(2048),
@@ -277,8 +257,7 @@ mod tests {
     fn optional(op: &str) -> Value {
         match op {
             "agent_spawn" => json!({
-                "title": title(), "role": text(128), "provider": provider(),
-                "model": model(), "task": task_number()
+                "title": title(), "model": model(), "task": task_number()
             }),
             "agent_assign" => json!({ "title": title(), "task": task_number() }),
             "task_create" => json!({
@@ -294,10 +273,6 @@ mod tests {
 
     fn sample(op: &str, fields: &[&str]) -> Value {
         let mut object = serde_json::Map::new();
-        // Schemas cannot say "role or provider" without a top-level anyOf, which the Claude API rejects.
-        if op == "agent_spawn" {
-            object.insert("provider".into(), json!("claude"));
-        }
         for field in fields {
             let value = match *field {
                 "revision" => json!(0),
@@ -358,6 +333,8 @@ mod tests {
                     assert_eq!(property, &revision(), "{op}");
                 } else if *field == "task" {
                     assert_eq!(property, &task_number(), "{op}");
+                } else if *field == "provider" {
+                    assert_eq!(property, &provider(), "{op}");
                 } else {
                     let max = max_len(field).unwrap_or_else(|| panic!("{op}: unknown {field}"));
                     assert_eq!(property, &text(max), "{op}: {field}");
@@ -370,9 +347,8 @@ mod tests {
     fn spawn_arguments_match_between_mcp_and_cli() {
         let properties = tool("agent_spawn").unwrap()["inputSchema"]["properties"].clone();
         let cases = [
-            vec![("role", "r")],
             vec![("provider", "claude"), ("model", "opus")],
-            vec![("role", "r"), ("provider", "codex"), ("model", "gpt-5")],
+            vec![("provider", "codex"), ("model", "gpt-5")],
             vec![],
             vec![("provider", "claude"), ("model", "-opus")],
             vec![("provider", "claude"), ("model", "a b")],
@@ -425,7 +401,8 @@ mod tests {
         for (op, fields) in FIELDS {
             let args = sample(op, fields);
             assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
-            for missing in fields {
+            // Without a provider the host answers with the names it can use.
+            for missing in fields.iter().filter(|field| **field != "provider") {
                 let mut object = args.as_object().unwrap().clone();
                 object.remove(*missing);
                 let error = validate(op, Value::Object(object)).unwrap_err();
@@ -460,9 +437,6 @@ mod tests {
             "agent_status",
             "agent_wait",
             "task_list",
-            "skill_list",
-            "skill_read",
-            "role_list",
         ] {
             let annotations = annotations(op).unwrap_or_else(|| panic!("{op}: missing annotations"));
             assert_eq!(annotations, json!({ "readOnlyHint": true }), "{op}");

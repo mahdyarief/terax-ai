@@ -50,14 +50,14 @@ Private terminals, remote Spaces and Spaces without a root get no operations.
 | Group | Operations | Offered to |
 |---|---|---|
 | Workspace | `get_context`, `get_selection`, `notify`, `list_terminals`, `manage_layout`, `show_diff`, `open_file`, `show_preview`, `get_diagnostics` | Any allowed terminal, also with orchestration OFF |
-| Coordinator | `agent_list`, `agent_status`, `agent_spawn`, `agent_assign`, `agent_stop`, `task_create`, `task_update`, `task_list`, `task_send`, `task_artifact`, `task_complete`, `role_list`, `skill_list`, `skill_read` | The terminal a person bound as coordinator |
-| Worker | `task_report`, `task_inbox`, `skill_list`, `skill_read` | A running worker Terax started |
+| Coordinator | `agent_list`, `agent_status`, `agent_spawn`, `agent_assign`, `agent_stop`, `task_create`, `task_update`, `task_list`, `task_send`, `task_artifact`, `task_complete` | The terminal a person bound as coordinator |
+| Worker | `task_report`, `task_inbox` | A running worker Terax started |
 
 Coordinator and worker calls may pass `title` on `agent_spawn`,
 `agent_assign` and `task_create`, `task` on `agent_spawn` and `agent_assign`,
 `note` on the new `task_create` form and `task_update`, and `state` on
-`task_report`. The last two groups need orchestration ON for the Space and MCP
-enabled in the team settings. While a person has taken a worker over, it gets no worker
+`task_report`. The last two groups need orchestration and agent
+commands ON for the Space. While a person has taken a worker over, it gets no worker
 operations; messages sent to it before that are no longer delivered. No operation runs a shell command, types into a terminal, writes
 a file or approves anything.
 
@@ -101,7 +101,7 @@ before tasks is still accepted. A host without `task_list` answers
 | Message in either direction | 65536 bytes with the newline |
 | `path` | 4096 bytes, an existing file inside the Space root (links are resolved first) |
 | `name`, `provider`, `model` | 64 bytes |
-| `id`, `requestId`, `role` | 128 bytes |
+| `id`, `requestId` | 128 bytes |
 | `brief` | 8192 bytes |
 | `message` | 2048 bytes; 256 for `notify` |
 | `artifact` | 1024 bytes, relative to the Space root, no `.` or `..` parts; the file of a `task_report` is at most 10 MiB |
@@ -138,8 +138,8 @@ An error has a `code` for programs and a `message` for people. Match on `code`.
 | `open_failed` | The tab could not be opened. |
 | `not_found`, `ambiguous_name` | No such worker or file; two workers share the name. A worker that has exited is found only by `agent_assign` and `task_create`. |
 | `too_large` | The result file of a `task_report` is over 10 MiB. |
-| `unknown_role`, `unknown_agent`, `provider_mismatch` | The role or agent is not configured, or the two disagree. For `unknown_agent` the message lists the agents that are turned on. |
-| `model_not_allowed`, `model_unsupported`, `unsupported_command` | The team list, the agent or its command does not allow this launch. |
+| `unknown_role`, `unknown_agent`, `provider_mismatch` | The agent is missing from the call, not configured or turned off; the message of `unknown_agent` lists the agents that are turned on. The other two come only from a follow-up of a worker that an older version started with a role, when that role is gone or names another agent. |
+| `model_not_allowed`, `model_unsupported`, `unsupported_command` | The Space's model list, the agent or its command does not allow this launch. |
 | `queue_full`, `rate_limited`, `request_conflict` | 16 requests or 60 open tasks are waiting (close tasks first); 30 task creates or updates in a minute; the `requestId` was used for other content. |
 | `task_closed`, `worker_running` | The task was closed by a person and agents may not reopen it; or a worker is running on it. |
 | `frontend_not_ready`, `frontend_unavailable`, `frontend_error` | The interface is still loading, gone (also a closed `/app` page), or failed. |
@@ -158,8 +158,8 @@ For `task_send` and `task_artifact`, an id reused with other content is
 ## Clients
 
 - **MCP:** [mcp.md](mcp.md).
-- **CLI:** one JSON line, `{"ok":true,"result":...}`, always for agent, task,
-  skill and role commands and with `--json` for the others. The commands are in [mcp.md](mcp.md#cli-equivalents).
+- **CLI:** one JSON line, `{"ok":true,"result":...}`, always for agent and
+  task commands and with `--json` for the others. The commands are in [mcp.md](mcp.md#cli-equivalents).
 - **Rust:** `terax_sdk::Client::connect()` reads the environment,
   `operations()` lists what is offered and `call(op, args)` runs it. See
   `src-tauri/crates/terax-sdk/examples/open_file.rs`.
