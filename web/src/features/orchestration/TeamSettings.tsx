@@ -1,7 +1,7 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
-import AgentSelect, { AGENT_ID_PATTERN } from "./AgentSelect";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import AgentSelect, { AGENT_ID_PATTERN } from "./AgentSelect";
 
 export type Team = {
   revision: number;
@@ -17,6 +17,12 @@ export type Team = {
   mcp: boolean;
   // Settings saved before the list existed have no field; empty means any model.
   models?: { provider: string; model: string }[];
+  coordinator?: {
+    provider?: string;
+    model?: string;
+    instructions?: string;
+  };
+  approval?: "ask" | "always";
 };
 
 export type DiscoveredSkill = {
@@ -41,7 +47,7 @@ export const MODEL_PATTERN = /^(?!-)[A-Za-z0-9._:/[\]-]{1,64}$/;
 const ROLE_ID_MAX = 64;
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-const cloneTeam = (team: Team): Team => ({
+export const cloneTeam = (team: Team): Team => ({
   revision: team.revision,
   instructions: team.instructions,
   skills: team.skills.map((skill) => ({ ...skill })),
@@ -49,6 +55,10 @@ const cloneTeam = (team: Team): Team => ({
   roles: team.roles.map((role) => ({ ...role, skills: [...role.skills] })),
   mcp: team.mcp === true,
   models: (team.models ?? []).map((entry) => ({ ...entry })),
+  ...(team.coordinator && {
+    coordinator: { ...team.coordinator },
+  }),
+  ...(team.approval !== undefined && { approval: team.approval }),
 });
 
 export default function TeamSettings(props: Props) {
@@ -89,9 +99,7 @@ export default function TeamSettings(props: Props) {
     () =>
       models().length <= MAX_MODELS &&
       models().every(
-        (m) =>
-          AGENT_ID_PATTERN.test(m.provider) &&
-          MODEL_PATTERN.test(m.model),
+        (m) => AGENT_ID_PATTERN.test(m.provider) && MODEL_PATTERN.test(m.model),
       ) &&
       new Set(models().map((m) => `${m.provider} ${m.model}`)).size ===
         models().length,
@@ -291,11 +299,7 @@ export default function TeamSettings(props: Props) {
       new Set(roleIds).size !== roleIds.length
     )
       return false;
-    if (
-      team.roles.some(
-        (role) => !AGENT_ID_PATTERN.test(role.provider),
-      )
-    )
+    if (team.roles.some((role) => !AGENT_ID_PATTERN.test(role.provider)))
       return false;
     const known = new Set(skillIds);
     if (team.shared.some((ref) => !known.has(ref))) return false;
@@ -487,33 +491,33 @@ export default function TeamSettings(props: Props) {
                 <For each={discovered()}>
                   {(skill) => (
                     <Show when={matches(skill.id, skill.source)}>
-                    <li class="flex flex-col gap-1 border border-koma-border p-2">
-                      <div class="flex items-center gap-2">
-                        <strong class="min-w-0 flex-1 truncate">
-                          {skill.id}
-                        </strong>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={
-                            busy() ||
-                            discovering() ||
-                            draftSkillIds().has(skill.id) ||
-                            draft().skills.length >= MAX_SKILLS
-                          }
-                          aria-label={`Add ${skill.id} to draft`}
-                          onClick={() => addDiscoveredSkill(skill)}
-                        >
-                          Add to draft
-                        </Button>
-                      </div>
-                      <span class="truncate text-koma-dim">
-                        {skill.source} · {skill.revision}
-                      </span>
-                      <p class="whitespace-pre-wrap break-words">
-                        {skill.text}
-                      </p>
-                    </li>
+                      <li class="flex flex-col gap-1 border border-koma-border p-2">
+                        <div class="flex items-center gap-2">
+                          <strong class="min-w-0 flex-1 truncate">
+                            {skill.id}
+                          </strong>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              busy() ||
+                              discovering() ||
+                              draftSkillIds().has(skill.id) ||
+                              draft().skills.length >= MAX_SKILLS
+                            }
+                            aria-label={`Add ${skill.id} to draft`}
+                            onClick={() => addDiscoveredSkill(skill)}
+                          >
+                            Add to draft
+                          </Button>
+                        </div>
+                        <span class="truncate text-koma-dim">
+                          {skill.source} · {skill.revision}
+                        </span>
+                        <p class="whitespace-pre-wrap break-words">
+                          {skill.text}
+                        </p>
+                      </li>
                     </Show>
                   )}
                 </For>

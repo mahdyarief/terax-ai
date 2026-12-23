@@ -1,0 +1,499 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush, onCleanup } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import ApprovalBar, { type ApprovalBarProps } from "../ApprovalBar";
+import WorkerPanel, {
+  type WorkerRequest,
+  type WorkerResult,
+} from "../WorkerPanel";
+
+const topics = vi.hoisted(() => ({
+  names: [] as string[],
+  value: (() => undefined) as () => unknown,
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => {
+    topics.names.push(name);
+    onCleanup(() => topics.names.splice(topics.names.indexOf(name), 1));
+    return {
+      get value() {
+        return topics.value();
+      },
+    };
+  },
+}));
+vi.mock("@/features/agents", () => ({
+  agentSettings: () => undefined,
+  enabledAgentProfiles: () => [
+    {
+      id: "claude",
+      label: "Claude",
+      command: "claude",
+      enabled: true,
+      workspaceCommands: {},
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      command: "codex",
+      enabled: true,
+      workspaceCommands: {},
+    },
+  ],
+}));
+
+let boot = "";
+let boots = 0;
+beforeEach(() => {
+  boot = `boot-${++boots}`;
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flush();
+};
+
+type Handle = (
+  request: WorkerRequest,
+) => WorkerResult | Promise<WorkerResult> | undefined;
+
+const member = (i: number, patch: Record<string, unknown> = {}) => ({
+  provider: i === 1 ? "claude" : "codex",
+  tabName: i === 1 ? "backend" : "tests",
+  title: i === 1 ? "Fix CSV" : "Add tests",
+  brief: i === 1 ? "Do part 1\nOnly src" : "Do part 2\nOnly tests",
+  model: `opus-${i}`,
+  command: `${i === 1 ? "claude" : "codex"} --go`,
+  ...patch,
+});
+
+const proposals = (n: number) =>
+  Array.from({ length: n }, (_, index) => ({
+    id: `p${index + 1}`,
+    member: member(index + 1),
+  }));
+
+async function mountBar(
+  options: {
+    initial?: WorkerResult;
+    handle?: Handle;
+    props?: Partial<ApprovalBarProps>;
+  } = {},
+) {
+  const initial = options.initial ?? { runs: [] };
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => {
+      const custom = options.handle?.(request);
+      if (custom !== undefined) return await custom;
+      if (request.kind === "list") return initial;
+      return { runs: initial.runs ?? [] };
+    },
+  );
+  const focus = vi.fn();
+  const view = render(() => (
+    <ApprovalBar
+      spaceId="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={focus}
+      {...options.props}
+    />
+  ));
+  flush();
+  await settle();
+  return { view, send, focus, initial };
+}
+
+type Mounted = Awaited<ReturnType<typeof mountBar>>;
+const kinds = (send: Mounted["send"]) =>
+  send.mock.calls.map(([request]) => request.kind);
+
+it("shows a two-line proposal summary with at most three and and N more", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    coordinatorState: { state: "running", name: "coordinator" },
+    proposals: proposals(4),
+    canAllow: true,
+    approval: "ask",
+    canSetApproval: true,
+  };
+  const { view } = await mountBar({ initial });
+  expect(view.getByText("coordinator wants 3 workers")).toBeTruthy();
+  expect(
+    view.getByText("backend (Claude), tests (Codex), tests (Codex) and 1 more"),
+  ).toBeTruthy();
+  expect(view.getByRole("button", { name: "Approve 3" })).toBeTruthy();
+  expect(view.queryByText("Do part 1\nOnly src")).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(view.getByText("Fix CSV")).toBeTruthy();
+  expect(view.getAllByText(/runs:/).length).toBeGreaterThan(0);
+  expect(view.getByText("claude --go")).toBeTruthy();
+  expect(view.getByText(/Do part 1/)).toBeTruthy();
+});
+
+it("claims, reserves and approves a group once on two fast clicks", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    coordinatorState: { state: "running", name: "coordinator" },
+    proposals: proposals(2),
+  };
+  const shown = proposals(2).map((p) => p.member);
+  const reserved = shown.map((m) => ({ ...m }));
+  const { view, send } = await mountBar({
+    initial,
+    handle: (request) =>
+      request.kind === "list"
+        ? initial
+        : request.kind === "claimProposals"
+          ? { runs: [], members: shown }
+          : request.kind === "reserve"
+            ? {
+                runs: [],
+                approvalId: "ticket",
+                briefs: shown.map((m) => m.brief),
+                members: reserved,
+              }
+            : request.kind === "approve"
+              ? {
+                  runs: [
+                    {
+                      runId: "r1",
+                      tabName: "backend",
+                      status: "running",
+                      revision: 1,
+                      canTakeover: false,
+                    },
+                  ],
+                }
+              : { runs: [] },
+  });
+  const approve = view.getByRole("button", { name: "Approve 2" });
+  fireEvent.click(approve);
+  fireEvent.click(approve);
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
+  expect(kinds(send).filter((kind) => kind === "claimProposals")).toHaveLength(
+    1,
+  );
+  expect(kinds(send).filter((kind) => kind === "reserve")).toHaveLength(1);
+  expect(kinds(send).filter((kind) => kind === "approve")).toHaveLength(1);
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "claimProposals")![0],
+  ).toMatchObject({
+    kind: "claimProposals",
+    spaceId: "A",
+    ids: ["p1", "p2"],
+  });
+  const reserve = send.mock.calls.find(([r]) => r.kind === "reserve")![0];
+  expect(reserve).toMatchObject({
+    kind: "reserve",
+    members: shown.map((m) => {
+      const { command: _command, ...rest } = m;
+      return rest;
+    }),
+  });
+  const approved = send.mock.calls.find(([r]) => r.kind === "approve")![0];
+  expect(approved).toMatchObject({
+    kind: "approve",
+    approvalId: "ticket",
+    requestId: (reserve as { requestId: string }).requestId,
+  });
+  expect(
+    (approved as { members: Record<string, unknown>[] }).members[0],
+  ).not.toHaveProperty("command");
+});
+
+it.each([
+  ["command", { command: "claude --yolo" }, "claude --yolo"],
+  ["text", { brief: "New task text" }, "New task text"],
+  [
+    "conversation",
+    { conversation: "new", previous: "old" },
+    "Starts a new conversation. The worker does not remember the earlier task.",
+  ],
+] as const)(
+  "does not approve a changed %s after reserve and shows the new review",
+  async (_name, change, expected) => {
+    const shown = [member(1)];
+    const initial: WorkerResult = {
+      runs: [],
+      canManage: true,
+      proposals: [{ id: "p1", member: shown[0] }],
+    };
+    let approved = 0;
+    const { view, send } = await mountBar({
+      initial,
+      handle: (request) => {
+        if (request.kind === "list") return initial;
+        if (request.kind === "claimProposals")
+          return { runs: [], members: shown };
+        if (request.kind === "reserve")
+          return {
+            runs: [],
+            approvalId: "ticket",
+            members: [{ ...shown[0], ...change }],
+          };
+        if (request.kind === "approve") {
+          approved++;
+          return { runs: [] };
+        }
+        return { runs: [] };
+      },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+    await view.findByText(expected);
+    expect(approved).toBe(0);
+    expect(kinds(send)).not.toContain("approve");
+    expect(view.getByText(/Changed since you saw it/)).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
+    await waitFor(() => expect(approved).toBe(1));
+  },
+);
+
+it("declines the displayed ids", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    proposals: proposals(2),
+  };
+  const { view, send } = await mountBar({
+    initial,
+    handle: (request) =>
+      request.kind === "list"
+        ? initial
+        : request.kind === "declineProposals"
+          ? { runs: [] }
+          : { runs: [] },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Decline" }));
+  await waitFor(() => expect(kinds(send)).toContain("declineProposals"));
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "declineProposals")![0],
+  ).toMatchObject({ kind: "declineProposals", ids: ["p1", "p2"] });
+});
+
+it("keeps allow off by default and sends the shown limits before approving", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    proposals: proposals(2),
+    canAllow: true,
+    approval: "ask",
+    canSetApproval: true,
+  };
+  const shown = proposals(2).map((p) => p.member);
+  const { view, send } = await mountBar({
+    initial,
+    handle: (request) =>
+      request.kind === "list"
+        ? initial
+        : request.kind === "allowSession"
+          ? {
+              runs: [],
+              allowed: {
+                atOnce: 3,
+                total: 10,
+                used: 2,
+                providers: ["claude", "codex"],
+              },
+            }
+          : request.kind === "claimProposals"
+            ? { runs: [], members: shown }
+            : request.kind === "reserve"
+              ? { runs: [], approvalId: "ticket", members: shown }
+              : request.kind === "approve"
+                ? { runs: [] }
+                : { runs: [] },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  const allow = view.getByRole("checkbox", {
+    name: /Allow for this session/,
+  }) as HTMLInputElement;
+  expect(allow.checked).toBe(false);
+  expect(view.getByText(/3 at once, 10 in total, only in A/)).toBeTruthy();
+  expect(view.getByText(/at your cost/)).toBeTruthy();
+  fireEvent.click(allow);
+  flush();
+  expect(allow.checked).toBe(true);
+  fireEvent.click(view.getByRole("button", { name: "Approve 2" }));
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
+  const order = kinds(send);
+  expect(order.indexOf("allowSession")).toBeLessThan(order.indexOf("approve"));
+  expect(order.indexOf("allowSession")).toBeLessThan(
+    order.indexOf("claimProposals"),
+  );
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "allowSession")![0],
+  ).toMatchObject({
+    kind: "allowSession",
+    ids: ["p1", "p2"],
+    atOnce: 3,
+    total: 10,
+  });
+});
+
+it("hides allow in Always allow", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    proposals: proposals(1),
+    canAllow: true,
+    approval: "always",
+    canSetApproval: true,
+  };
+  const { view } = await mountBar({ initial });
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(
+    view.queryByRole("checkbox", { name: /Allow for this session/ }),
+  ).toBeNull();
+});
+
+it("shows one decision at a time: proposals before stops and questions", async () => {
+  const initial: WorkerResult = {
+    runs: [
+      {
+        runId: "q1",
+        tabName: "asker",
+        status: "question",
+        revision: 1,
+        canTakeover: false,
+        report: "keep the CSV?",
+      },
+    ],
+    canManage: true,
+    proposals: proposals(1),
+    stops: [{ id: "s1", runId: "r1", tabName: "qa", provider: "codex" }],
+  };
+  const { view } = await mountBar({ initial });
+  expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
+  expect(view.queryByText(/stop requested/)).toBeNull();
+  expect(view.queryByText("keep the CSV?")).toBeNull();
+  cleanup();
+  const stop = await mountBar({
+    initial: {
+      runs: [],
+      canManage: true,
+      stops: [{ id: "s1", runId: "r1", tabName: "qa", provider: "codex" }],
+    },
+  });
+  expect(stop.view.getByText("qa (codex) · stop requested")).toBeTruthy();
+  cleanup();
+  const question = await mountBar({
+    initial: {
+      runs: [
+        {
+          runId: "q1",
+          tabName: "asker",
+          status: "question",
+          revision: 1,
+          canTakeover: false,
+          report: "keep the CSV?",
+          tabId: 5,
+        },
+      ],
+      canManage: true,
+    },
+  });
+  expect(question.view.getByText("asker asks")).toBeTruthy();
+  expect(question.view.getByText("keep the CSV?")).toBeTruthy();
+  fireEvent.click(question.view.getByRole("button", { name: "Open tab" }));
+  expect(question.focus).toHaveBeenCalledWith(5);
+});
+
+it("shows proposals from an old host without new fields", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    proposals: [
+      {
+        id: "p1",
+        member: { provider: "claude", tabName: "backend", brief: "Do" },
+      },
+    ],
+  };
+  const { view } = await mountBar({ initial });
+  expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
+  expect(view.getByText("backend (Claude)")).toBeTruthy();
+  expect(view.getByRole("button", { name: "Approve 1" })).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(view.getByText("Do")).toBeTruthy();
+});
+
+it("does not take focus and is announced politely", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    proposals: proposals(1),
+  };
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => (request.kind === "list" ? initial : { runs: [] }),
+  );
+  const view = render(() => (
+    <div>
+      <input aria-label="terminal" />
+      <ApprovalBar spaceId="A" activationEpoch={1} bootId={boot} send={send} />
+    </div>
+  ));
+  const terminal = view.getByLabelText("terminal") as HTMLInputElement;
+  terminal.focus();
+  flush();
+  await settle();
+  await view.findByText("coordinator wants 1 worker");
+  expect(document.activeElement).toBe(terminal);
+  expect(
+    view.getByRole("region", { name: "Approval" }).getAttribute("aria-live"),
+  ).toBe("polite");
+});
+
+it("leaves the claimed draft when reserve fails", async () => {
+  const initial: WorkerResult = {
+    runs: [],
+    canManage: true,
+    canStart: true,
+    proposals: [{ id: "p1", member: member(1) }],
+  };
+  const shown = [member(1)];
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => {
+      if (request.kind === "list") return initial;
+      if (request.kind === "claimProposals")
+        return { runs: [], members: shown };
+      if (request.kind === "reserve") throw new Error("worker limit");
+      return { runs: [] };
+    },
+  );
+  const bar = render(() => (
+    <ApprovalBar spaceId="A" activationEpoch={1} bootId={boot} send={send} />
+  ));
+  flush();
+  await settle();
+  fireEvent.click(bar.getByRole("button", { name: "Approve 1" }));
+  expect((await bar.findByRole("alert")).textContent).toContain("worker limit");
+  expect(kinds(send)).not.toContain("approve");
+  bar.unmount();
+  const panel = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={vi.fn()}
+      close={vi.fn()}
+    />
+  ));
+  flush();
+  await settle();
+  expect(
+    (panel.getByLabelText("Worker 1 brief") as HTMLTextAreaElement).value,
+  ).toContain("Do part 1");
+});

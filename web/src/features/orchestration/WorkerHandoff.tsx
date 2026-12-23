@@ -1,11 +1,7 @@
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import type {
-  Run,
-  WorkerRequest,
-  WorkerResult,
-} from "./WorkerPanel";
+import type { Run, WorkerRequest, WorkerResult } from "./WorkerPanel";
 
 type Scope = {
   spaceId: string;
@@ -68,7 +64,7 @@ export default function WorkerHandoff(props: Props) {
         ...(attachment ? { artifact: attachment } : {}),
       });
       if (!alive || current !== seq) return;
-      props.onSnapshot(result.runs);
+      props.onSnapshot(result.runs ?? []);
       setMessage("");
       setArtifact("");
       key = "";
@@ -135,9 +131,7 @@ export default function WorkerHandoff(props: Props) {
                   <span class="text-koma-dim">{entry.sender}: </span>
                   {entry.text}
                 </p>
-                <Show when={entry.artifact}>
-                  {(path) => openButton(path)}
-                </Show>
+                <Show when={entry.artifact}>{(path) => openButton(path)}</Show>
               </div>
             )}
           </For>

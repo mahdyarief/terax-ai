@@ -1,0 +1,548 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from "@solidjs/testing-library";
+import { flush, onCleanup } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import WorkerPanel, {
+  type WorkerPanelProps,
+  type WorkerRequest,
+  type WorkerResult,
+} from "../WorkerPanel";
+
+const topics = vi.hoisted(() => ({
+  names: [] as string[],
+  value: (() => undefined) as () => unknown,
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => {
+    topics.names.push(name);
+    onCleanup(() => topics.names.splice(topics.names.indexOf(name), 1));
+    return {
+      get value() {
+        return topics.value();
+      },
+    };
+  },
+}));
+vi.mock("@/features/agents", () => ({
+  agentSettings: () => undefined,
+  enabledAgentProfiles: () => [
+    {
+      id: "claude",
+      label: "Claude",
+      command: "claude --full",
+      enabled: true,
+      workspaceCommands: {},
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      command: "codex --safe",
+      enabled: true,
+      workspaceCommands: {},
+    },
+  ],
+}));
+
+let boot = "";
+let boots = 0;
+beforeEach(() => {
+  boot = `boot-${++boots}`;
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flush();
+};
+
+type Handle = (
+  request: WorkerRequest,
+) => WorkerResult | Promise<WorkerResult> | undefined;
+
+async function mount(options: {
+  initial: WorkerResult;
+  handle?: Handle;
+  props?: Partial<WorkerPanelProps>;
+}) {
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => {
+      const custom = options.handle?.(request);
+      if (custom !== undefined) return await custom;
+      if (request.kind === "list") return options.initial;
+      return { runs: options.initial.runs ?? [] };
+    },
+  );
+  const focus = vi.fn();
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={focus}
+      close={vi.fn()}
+      {...options.props}
+    />
+  ));
+  flush();
+  await settle();
+  return { view, send, focus };
+}
+
+type Mounted = Awaited<ReturnType<typeof mount>>;
+const kinds = (send: Mounted["send"]) =>
+  send.mock.calls.map(([request]) => request.kind);
+
+const base: WorkerResult = {
+  runs: [],
+  canStart: true,
+  canManage: true,
+  coordinatorState: {
+    state: "running",
+    name: "coordinator",
+    provider: "claude",
+    tabId: 5,
+  },
+};
+
+it("groups each state, hides empty groups, and shows the coordinator line", async () => {
+  const started = Date.now() - 24 * 60_000;
+  const initial: WorkerResult = {
+    ...base,
+    approval: "always",
+    canSetApproval: true,
+    coordinatorState: { ...base.coordinatorState!, startedAt: started },
+    allowed: {
+      atOnce: 3,
+      total: 10,
+      used: 2,
+      providers: ["claude", "codex"],
+    },
+    canAllow: true,
+    canClear: true,
+    runs: [
+      {
+        runId: "rq",
+        tabName: "asker",
+        title: "Question task",
+        status: "question",
+        revision: 1,
+        canTakeover: false,
+        report: "keep CSV?",
+      },
+      {
+        runId: "rr",
+        tabName: "runner",
+        title: "Running task",
+        status: "running",
+        revision: 1,
+        canTakeover: false,
+        tabId: 8,
+        provider: "claude",
+      },
+      {
+        runId: "rf",
+        tabName: "failer",
+        title: "Failed run task",
+        status: "failed",
+        revision: 1,
+        canTakeover: false,
+        report: "crashed",
+      },
+    ],
+    finished: [
+      {
+        taskId: "f1",
+        title: "Done task",
+        tabName: "one",
+        provider: "claude",
+        state: "done",
+        report: "All pass",
+        startedAt: Date.now() - 600_000,
+        endedAt: Date.now() - 300_000,
+      },
+      {
+        taskId: "f2",
+        title: "Stopped task",
+        tabName: "two",
+        provider: "codex",
+        state: "stopped",
+      },
+      {
+        taskId: "f3",
+        title: "Failed task",
+        tabName: "three",
+        provider: "codex",
+        state: "failed",
+        report: "Docs missing",
+      },
+      {
+        taskId: "f4",
+        title: "Ended task",
+        tabName: "four",
+        state: "ended",
+      },
+      {
+        taskId: "f5",
+        title: "Unknown task",
+        tabName: "five",
+        state: "unknown",
+      },
+    ],
+  };
+  const { view, send } = await mount({ initial });
+  expect(view.getByText("coordinator · Claude")).toBeTruthy();
+  expect(view.getByText("Always allow")).toBeTruthy();
+  expect(
+    view.getByText(
+      "Allowed for this session: Claude and Codex, 3 at once, 2 of 10 used.",
+    ),
+  ).toBeTruthy();
+  const needs = view.getByRole("region", { name: "Needs you" });
+  expect(within(needs).getByText("Question task")).toBeTruthy();
+  const running = view.getByRole("region", { name: "Running" });
+  expect(within(running).getByText("Running task")).toBeTruthy();
+  const done = view.getByRole("region", { name: "Done and failed" });
+  for (const title of [
+    "Done task",
+    "Stopped task",
+    "Failed task",
+    "Ended task",
+    "Unknown task",
+    "Failed run task",
+  ]) {
+    expect(within(done).getByText(title)).toBeTruthy();
+  }
+  expect(within(done).getByText("Done.")).toBeTruthy();
+  expect(within(done).getAllByText("Failed.").length).toBeGreaterThan(0);
+  expect(within(done).getByText("Stopped.")).toBeTruthy();
+  expect(
+    within(done).getAllByText("Ended with Terax, result unknown").length,
+  ).toBe(2);
+  fireEvent.click(view.getByRole("button", { name: "End" }));
+  await waitFor(() => expect(kinds(send)).toContain("endAllow"));
+  await settle();
+  fireEvent.click(within(done).getByRole("button", { name: "Clear" }));
+  await waitFor(() => expect(kinds(send)).toContain("clearTasks"));
+  cleanup();
+  const onlyRunning = await mount({
+    initial: {
+      ...base,
+      runs: [
+        {
+          runId: "rr",
+          tabName: "runner",
+          status: "running",
+          revision: 1,
+          canTakeover: false,
+        },
+      ],
+    },
+  });
+  expect(
+    onlyRunning.view.queryByRole("region", { name: "Needs you" }),
+  ).toBeNull();
+  expect(
+    onlyRunning.view.queryByRole("region", { name: "Done and failed" }),
+  ).toBeNull();
+  expect(
+    onlyRunning.view.getByRole("region", { name: "Running" }),
+  ).toBeTruthy();
+});
+
+it("opens a tab, takes over, returns, confirms a stop once, and shows messages in the opened row", async () => {
+  const run = {
+    runId: "r1",
+    tabName: "backend",
+    title: "Run task",
+    status: "running",
+    revision: 3,
+    canTakeover: true,
+    canReturn: true,
+    canStop: true,
+    tabId: 8,
+    canSend: true,
+    provider: "claude",
+    artifact: "src/lib.rs",
+    messages: [{ sender: "coordinator", text: "look here" }],
+  };
+  const onOpenFile = vi.fn();
+  const initial: WorkerResult = { ...base, runs: [run] };
+  const { view, send, focus } = await mount({
+    initial,
+    props: { onOpenFile },
+    handle: (request) =>
+      request.kind === "list"
+        ? initial
+        : request.kind === "resolveArtifact"
+          ? { runs: [], path: "/root/src/lib.rs" }
+          : request.kind === "stopRun"
+            ? { runs: [] }
+            : { runs: [run] },
+  });
+  const running = view.getByRole("region", { name: "Running" });
+  fireEvent.click(within(running).getByRole("button", { name: "Open tab" }));
+  expect(focus).toHaveBeenCalledWith(8);
+  fireEvent.click(view.getByRole("button", { name: "Take over" }));
+  await waitFor(() => expect(kinds(send)).toContain("takeover"));
+  await settle();
+  expect(
+    send.mock.calls.find(([r]) => r.kind === "takeover")![0],
+  ).toMatchObject({
+    kind: "takeover",
+    runId: "r1",
+    revision: 3,
+  });
+  fireEvent.click(view.getByRole("button", { name: /Return to coordinator/ }));
+  await waitFor(() => expect(kinds(send)).toContain("returnRun"));
+  await settle();
+  expect(view.queryByText(/look here/)).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: /Run task/ }));
+  flush();
+  expect(view.getByText(/look here/)).toBeTruthy();
+  fireEvent.click(
+    view.getByRole("button", { name: "Open artifact src/lib.rs for backend" }),
+  );
+  await waitFor(() =>
+    expect(onOpenFile).toHaveBeenCalledWith("/root/src/lib.rs"),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Stop backend" }));
+  flush();
+  const group = view.getByRole("group", { name: "Confirm stop backend" });
+  expect(group.textContent).toContain("unsaved work");
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  flush();
+  expect(
+    view.queryByRole("group", { name: "Confirm stop backend" }),
+  ).toBeNull();
+  expect(kinds(send).filter((kind) => kind === "stopRun")).toHaveLength(0);
+  fireEvent.click(view.getByRole("button", { name: "Stop backend" }));
+  flush();
+  const confirm = view.getByRole("button", { name: "Confirm stop" });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(kinds(send)).toContain("stopRun"));
+  await settle();
+  const stops = send.mock.calls.filter(([r]) => r.kind === "stopRun");
+  expect(stops).toHaveLength(1);
+  expect(stops[0][0]).toMatchObject({
+    kind: "stopRun",
+    runId: "r1",
+    revision: 3,
+  });
+});
+
+it("continues a finished task into the draft form with agent, model, role, title and origin", async () => {
+  const initial: WorkerResult = {
+    ...base,
+    canClear: true,
+    finished: [
+      {
+        taskId: "t1",
+        title: "Fix CSV",
+        tabName: "backend",
+        provider: "claude",
+        model: "opus",
+        role: "reviewer",
+        state: "done",
+        report: "done",
+        artifact: "out/report.md",
+      },
+    ],
+  };
+  const { view, send } = await mount({
+    initial,
+    handle: (request) =>
+      request.kind === "list"
+        ? initial
+        : request.kind === "reserve"
+          ? { runs: [], approvalId: "ticket" }
+          : { runs: [] },
+  });
+  fireEvent.click(view.getByText("Fix CSV"));
+  flush();
+  expect(view.getByText("out/report.md")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Continue" }));
+  flush();
+  expect(
+    (
+      view.getByRole("combobox", {
+        name: "Worker 1 agent",
+      }) as HTMLSelectElement
+    ).value,
+  ).toBe("claude");
+  expect(
+    (view.getByRole("textbox", { name: "Worker 1 model" }) as HTMLInputElement)
+      .value,
+  ).toBe("opus");
+  expect(
+    (view.getByRole("combobox", { name: "Worker 1 role" }) as HTMLSelectElement)
+      .value,
+  ).toBe("reviewer");
+  expect(
+    (view.getByRole("textbox", { name: "Worker 1 title" }) as HTMLInputElement)
+      .value,
+  ).toBe("Fix CSV");
+  expect(view.getByText("Continues Fix CSV")).toBeTruthy();
+  fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+    target: { value: "Do it again" },
+  });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  await waitFor(() => expect(kinds(send)).toContain("reserve"));
+  expect(send.mock.calls.find(([r]) => r.kind === "reserve")![0]).toMatchObject(
+    {
+      kind: "reserve",
+      members: [
+        {
+          provider: "claude",
+          model: "opus",
+          role: "reviewer",
+          title: "Fix CSV",
+          origin: "t1",
+          brief: "Do it again",
+        },
+      ],
+    },
+  );
+});
+
+it("pastes the exact new task text without Enter and opens the draft form", async () => {
+  const insert = vi.fn();
+  const initial: WorkerResult = { ...base };
+  const { view } = await mount({ initial, props: { insert } });
+  fireEvent.click(view.getByRole("button", { name: "New task" }));
+  flush();
+  const text = "Fix the CSV\nplease";
+  fireEvent.input(view.getByLabelText("New task text"), {
+    target: { value: text },
+  });
+  flush();
+  expect(view.getByText("Press Enter there to send it.")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Paste into coordinator" }));
+  expect(insert).toHaveBeenCalledWith(5, text);
+  fireEvent.click(view.getByRole("button", { name: "Start a worker myself" }));
+  flush();
+  expect(view.getByLabelText("Worker 1 brief")).toBeTruthy();
+});
+
+it("updates the elapsed time once a minute and only while open", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+  const started = Date.now();
+  const initial: WorkerResult = {
+    ...base,
+    finished: [
+      {
+        taskId: "t1",
+        title: "Old task",
+        tabName: "one",
+        provider: "claude",
+        state: "done",
+        report: "ok",
+        startedAt: started - 10 * 60_000,
+        endedAt: started - 4 * 60_000,
+      },
+    ],
+  };
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => (request.kind === "list" ? initial : { runs: [] }),
+  );
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={vi.fn()}
+      close={vi.fn()}
+    />
+  ));
+  flush();
+  await Promise.resolve();
+  await Promise.resolve();
+  flush();
+  expect(view.getByText(/4 min ago/)).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(30_000);
+  flush();
+  expect(view.getByText(/4 min ago/)).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(30_000);
+  flush();
+  expect(view.getByText(/5 min ago/)).toBeTruthy();
+  view.unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("shows no restart or worker buttons without rights", async () => {
+  const initial: WorkerResult = {
+    runs: [
+      {
+        runId: "r1",
+        tabName: "one",
+        status: "running",
+        revision: 1,
+        canTakeover: false,
+        canStop: false,
+      },
+    ],
+    finished: [
+      {
+        taskId: "t1",
+        title: "Done",
+        tabName: "two",
+        provider: "claude",
+        state: "done",
+      },
+    ],
+    canStart: false,
+    canManage: false,
+    canClear: false,
+    allowed: { atOnce: 3, total: 10, used: 0, providers: ["claude"] },
+    canAllow: false,
+  };
+  const { view } = await mount({
+    initial,
+    props: { agents: [{ tabId: 1, name: "Claude", status: "idle" }] },
+  });
+  expect(view.getByText(/permission to manage this Space/)).toBeTruthy();
+  for (const name of [
+    "Start",
+    "Let it use workers",
+    "New task",
+    "Continue",
+    "Clear",
+    "End",
+    "Stop one",
+  ]) {
+    expect(view.queryByRole("button", { name })).toBeNull();
+  }
+  cleanup();
+  const oldHost = await mount({
+    initial: {
+      runs: [
+        {
+          runId: "r1",
+          tabName: "one",
+          status: "running",
+          revision: 1,
+          canTakeover: false,
+          provider: "claude",
+        },
+      ],
+      canManage: true,
+      coordinator: 4,
+      coordinatorName: "lead",
+    },
+  });
+  expect(oldHost.view.getByText("Coordinator · lead")).toBeTruthy();
+  expect(oldHost.view.getByText("one")).toBeTruthy();
+});

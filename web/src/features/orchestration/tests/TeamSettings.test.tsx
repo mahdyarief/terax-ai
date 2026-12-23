@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { agentSettings, enabledAgentProfiles } from "@/features/agents";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import TeamSettings, { type Team } from "../TeamSettings";
@@ -258,18 +258,19 @@ it("duplicates a role once per click with a unique id and saves the copy", async
   }) as HTMLInputElement;
   expect(second.value).toBe("impl-copy");
   expect(
-    (view.getByRole("textbox", { name: "Role 2 instructions" }) as
-      HTMLTextAreaElement).value,
+    (
+      view.getByRole("textbox", {
+        name: "Role 2 instructions",
+      }) as HTMLTextAreaElement
+    ).value,
   ).toBe("Build");
   expect(
-    (
-      view.getByRole("combobox", { name: "Role 2 agent" }) as
-        HTMLSelectElement
-    ).value,
+    (view.getByRole("combobox", { name: "Role 2 agent" }) as HTMLSelectElement)
+      .value,
   ).toBe("codex");
   expect(
-    (view.getByRole("checkbox", { name: "Role 2 skill a" }) as
-      HTMLInputElement).checked,
+    (view.getByRole("checkbox", { name: "Role 2 skill a" }) as HTMLInputElement)
+      .checked,
   ).toBe(true);
   expect(save).not.toHaveBeenCalled();
 
@@ -291,7 +292,12 @@ it("duplicates a role once per click with a unique id and saves the copy", async
       instructions: "Build",
       skills: ["a"],
     },
-    { id: "impl-copy", provider: "codex", instructions: "Build", skills: ["a"] },
+    {
+      id: "impl-copy",
+      provider: "codex",
+      instructions: "Build",
+      skills: ["a"],
+    },
   ]);
   expect(save.mock.calls[0][0].shared).toEqual(["a"]);
 });
@@ -346,8 +352,11 @@ it("filters skills in memory and keeps hidden selections intact", async () => {
   flush();
   expect(view.getByText('No skills match "nothing-here".')).toBeTruthy();
   expect(
-    (view.getByRole("checkbox", { name: "Shared skill review" }) as
-      HTMLInputElement).checked,
+    (
+      view.getByRole("checkbox", {
+        name: "Shared skill review",
+      }) as HTMLInputElement
+    ).checked,
   ).toBe(true);
 
   fireEvent.input(filter, { target: { value: "" } });
@@ -378,8 +387,8 @@ it("keeps an edited skill row visible even when it stops matching the filter", (
   fireEvent.input(text, { target: { value: "Use spaces" } });
   flush();
   expect(
-    (view.getByRole("textbox", { name: "Skill 1 text" }) as
-      HTMLTextAreaElement).value,
+    (view.getByRole("textbox", { name: "Skill 1 text" }) as HTMLTextAreaElement)
+      .value,
   ).toBe("Use spaces");
   expect(view.queryByText('No skills match "tabs".')).toBeNull();
 
@@ -412,8 +421,8 @@ it("keeps a filtered skill row mounted when its id field blurs", () => {
   fireEvent.input(text, { target: { value: "Use spaces" } });
   flush();
   expect(
-    (view.getByRole("textbox", { name: "Skill 1 text" }) as
-      HTMLTextAreaElement).value,
+    (view.getByRole("textbox", { name: "Skill 1 text" }) as HTMLTextAreaElement)
+      .value,
   ).toBe("Use spaces");
 });
 
@@ -447,9 +456,7 @@ it("clears an active filter when adding a skill or a discovered skill", async ()
 
   fireEvent.input(filter, { target: { value: "review" } });
   flush();
-  fireEvent.click(
-    view.getByRole("button", { name: "Add review to draft" }),
-  );
+  fireEvent.click(view.getByRole("button", { name: "Add review to draft" }));
   flush();
   expect(filter.value).toBe("");
   expect(
@@ -461,9 +468,7 @@ it("clears an active filter when adding a skill or a discovered skill", async ()
 it("keeps duplicated long role ids within 64 characters and unique", async () => {
   const long = "a".repeat(64);
   const { view, save } = setup({
-    roles: [
-      { id: long, provider: "claude", instructions: "", skills: [] },
-    ],
+    roles: [{ id: long, provider: "claude", instructions: "", skills: [] }],
   });
   fireEvent.click(view.getByRole("button", { name: "Duplicate role 1" }));
   flush();
@@ -497,11 +502,23 @@ it("keeps duplicated long role ids within 64 characters and unique", async () =>
 
 it("filters discovered skills by source without new requests", async () => {
   const discover = vi.fn().mockResolvedValue([
-    { id: "style", text: "Use tabs", source: ".claude/skills/style/SKILL.md", revision: "r1" },
-    { id: "review", text: "Check diffs", source: "skills/review/SKILL.md", revision: "r2" },
+    {
+      id: "style",
+      text: "Use tabs",
+      source: ".claude/skills/style/SKILL.md",
+      revision: "r1",
+    },
+    {
+      id: "review",
+      text: "Check diffs",
+      source: "skills/review/SKILL.md",
+      revision: "r2",
+    },
   ]);
   const { view } = setup({}, discover);
-  fireEvent.click(view.getByRole("button", { name: "Discover workspace skills" }));
+  fireEvent.click(
+    view.getByRole("button", { name: "Discover workspace skills" }),
+  );
   flush();
   await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
   const filter = view.getByRole("textbox", {
@@ -510,7 +527,9 @@ it("filters discovered skills by source without new requests", async () => {
   fireEvent.input(filter, { target: { value: "claude" } });
   flush();
   expect(view.getByRole("button", { name: "Add style to draft" })).toBeTruthy();
-  expect(view.queryByRole("button", { name: "Add review to draft" })).toBeNull();
+  expect(
+    view.queryByRole("button", { name: "Add review to draft" }),
+  ).toBeNull();
   expect(discover).toHaveBeenCalledTimes(1);
 });
 
@@ -753,4 +772,19 @@ it("keeps a role whose agent is no longer offered and lists the shared agents", 
   fireEvent.click(view.getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   expect(save.mock.calls[0][0].roles[0].provider).toBe("commandcode");
+});
+
+it("keeps coordinator and approval when saving shared settings", async () => {
+  const { view, save } = setup({
+    coordinator: { provider: "claude", model: "opus", instructions: "Wait" },
+    approval: "always",
+  });
+  fireEvent.click(view.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0][0].coordinator).toEqual({
+    provider: "claude",
+    model: "opus",
+    instructions: "Wait",
+  });
+  expect(save.mock.calls[0][0].approval).toBe("always");
 });
