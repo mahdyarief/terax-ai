@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use tauri::{AppHandle, Manager as _};
 use terax_state::workspace::close::{ClosePolicy, CloseTarget};
+use terax_state::workspace::pane::PaneAction;
 use terax_state::workspace::{Stamp, WorkspaceCommand, WorkspaceEnv, WorkspaceError};
 
 use super::{now, view_bytes, Session, WorkspaceService};
@@ -71,6 +72,17 @@ fn apply_error(error: WorkspaceError) -> AccessError {
         }
         other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
     }
+}
+
+/// Result of a browser pane action: `leaf` is the new leaf for `Split`.
+#[derive(Debug)]
+pub(crate) struct RemotePaneOutcome {
+    pub space_id: String,
+    pub blocks: bool,
+    pub shell: Option<String>,
+    pub cwd: Option<String>,
+    pub split: bool,
+    pub leaf: Option<u32>,
 }
 
 impl WorkspaceService {
@@ -631,6 +643,193 @@ impl WorkspaceService {
         )
     }
 
+    /// Applies a pane action from `/app/` on a visible terminal tab in a
+    /// granted Space. Splits need the device's tabs grant; `SetCwd` is refused.
+    pub(crate) fn remote_pane<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        scope: &AccessScope,
+        tab_id: u32,
+        action: PaneAction,
+        expected_stamp: &Stamp,
+    ) -> Result<RemotePaneOutcome, AccessError> {
+        if matches!(action, PaneAction::SetCwd { .. }) {
+            return Err(AccessError::invalid_request("cwd cannot be set from a browser"));
+        }
+        let split = matches!(action, PaneAction::Split { .. });
+        if split {
+            let devices = app.state::<WebRemoteState>().devices();
+            let granted = devices
+                .inventory()
+                .into_iter()
+                .find(|device| device.id == scope.device_id && device.grant_epoch == scope.grant_epoch)
+                .is_some_and(|device| device.grant.tabs);
+            if !granted {
+                return Err(AccessError::denied("tabs permission required"));
+            }
+        }
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let space = session
+                .model
+                .spaces()
+                .iter()
+                .filter(|space| scope.space_ids.contains(space.meta.id.as_str()))
+                .find(|space| {
+                    space.tabs.iter().any(|tab| {
+                        tab.id == tab_id && super::remote_visible(&tab.kind)
+                    })
+                })
+                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+            let tab = space
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+            let super::TabKind::Terminal(terminal) = &tab.kind else {
+                return Err(AccessError::invalid_request("tab is not a terminal"));
+            };
+            let outcome = RemotePaneOutcome {
+                space_id: space.meta.id.clone(),
+                blocks: terminal.blocks,
+                shell: terminal.shell.clone(),
+                cwd: terminal.cwd.clone(),
+                split,
+                leaf: None,
+            };
+            let leaf = self
+                .apply_pane(session, &app.state::<StateStream>(), tab_id, action)
+                .map_err(|error| AccessError::new("workspace_unavailable", &error))?;
+            Ok(RemotePaneOutcome { leaf, ..outcome })
+        })
+    }
+
+    /// Applies a `MoveTab` between granted Spaces for `/app/`.
+    pub(crate) fn remote_move_tab<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        scope: &AccessScope,
+        tab_id: u32,
+        target_space_id: &str,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let command = WorkspaceCommand::MoveTab {
+            tab_id,
+            target_space_id: target_space_id.to_string(),
+        };
+        self.remote_transfer_tab(app, scope, command, tab_id, Some(target_space_id), None, expected_stamp)
+    }
+
+    /// Applies a `PlaceTab` within or across granted Spaces for `/app/`.
+    pub(crate) fn remote_place_tab<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        scope: &AccessScope,
+        tab_id: u32,
+        target_tab_id: u32,
+        edge: terax_state::workspace::TabEdge,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let command = WorkspaceCommand::PlaceTab {
+            tab_id,
+            target_tab_id,
+            edge,
+        };
+        self.remote_transfer_tab(app, scope, command, tab_id, None, Some(target_tab_id), expected_stamp)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remote_transfer_tab<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        scope: &AccessScope,
+        command: WorkspaceCommand,
+        tab_id: u32,
+        target_space_id: Option<&str>,
+        target_tab_id: Option<u32>,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let service = self.clone();
+        self.with_session_access(|session: &mut Session| {
+            if &session.stamp != expected_stamp {
+                return Err(AccessError::stale_revision("Workspace changed."));
+            }
+            let source = session
+                .model
+                .spaces()
+                .iter()
+                .filter(|space| scope.space_ids.contains(space.meta.id.as_str()))
+                .find(|space| {
+                    space.tabs.iter().any(|tab| {
+                        tab.id == tab_id && super::remote_visible(&tab.kind)
+                    })
+                })
+                .ok_or_else(|| AccessError::not_found("tab not in granted space"))?;
+            let source_id = source.meta.id.clone();
+            let source_env = source.meta.env.clone();
+            let target = if let Some(target_space_id) = target_space_id {
+                if !scope.space_ids.contains(target_space_id) {
+                    return Err(AccessError::not_found("space not granted"));
+                }
+                session
+                    .model
+                    .spaces()
+                    .iter()
+                    .find(|space| space.meta.id.as_str() == target_space_id)
+                    .ok_or_else(|| AccessError::not_found("No such space."))?
+            } else {
+                let target_tab_id = target_tab_id
+                    .ok_or_else(|| AccessError::invalid_request("missing targetTabId"))?;
+                session
+                    .model
+                    .spaces()
+                    .iter()
+                    .filter(|space| scope.space_ids.contains(space.meta.id.as_str()))
+                    .find(|space| {
+                        space.tabs.iter().any(|tab| {
+                            tab.id == target_tab_id && super::remote_visible(&tab.kind)
+                        })
+                    })
+                    .ok_or_else(|| AccessError::not_found("tab not in granted space"))?
+            };
+            let target_id = target.meta.id.clone();
+            let target_env = target.meta.env.clone();
+            if source_env != target_env {
+                return Err(AccessError::invalid_request(
+                    "tab cannot move between environments",
+                ));
+            }
+            let before = view_bytes(&session.model);
+            session
+                .model
+                .apply(command, now())
+                .map_err(apply_error)?;
+            if source_id != target_id {
+                if let Some(space) = session
+                    .model
+                    .spaces()
+                    .iter()
+                    .find(|space| space.meta.id == target_id)
+                {
+                    super::move_pane_records(app, space, &source_id, Some(tab_id));
+                }
+            }
+            let mut affected = vec![source_id];
+            if affected[0] != target_id {
+                affected.push(target_id);
+            }
+            if session
+                .commit_publish(&app.state::<StateStream>(), &affected, &before)
+                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+            {
+                service.changed(session);
+            }
+            Ok(())
+        })
+    }
+
     /// Applies a per-tab edit from `/app/` (dirty flag, preview URL,
     /// Markdown view, language, pin) to a tab it can see in a granted space.
     pub(crate) fn remote_edit_tab(
@@ -940,5 +1139,355 @@ mod tests {
             assert_eq!(remote_name(bad).unwrap_err().code, "invalid_request");
         }
         assert_eq!(remote_name(&"x".repeat(64)).unwrap().len(), 64);
+    }
+
+    struct PaneFixture {
+        app: tauri::App<tauri::test::MockRuntime>,
+        service: WorkspaceService,
+        scope: AccessScope,
+        space_a: String,
+        space_b: String,
+        tab_a: u32,
+        tab_b: u32,
+        stamp: Stamp,
+        _dir: tempfile::TempDir,
+    }
+
+    fn pane_fixture(grant: crate::modules::web_remote::Grant) -> PaneFixture {
+        use crate::modules::pty::PtyState;
+        use crate::modules::web_remote::WebRemoteState;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ws.json");
+        let mut sess = session(path);
+        let space_a = sess.model.spaces()[0].meta.id.clone();
+        let tab_a = sess.model.spaces()[0].tabs[0].id;
+        sess.model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Other".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                2.0,
+            )
+            .unwrap();
+        let space_b = sess.model.spaces()[1].meta.id.clone();
+        let tab_b = sess.model.spaces()[1].tabs[0].id;
+        let stamp = sess.stamp.clone();
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(sess);
+        let web = WebRemoteState::default();
+        let (device, token) = web.devices().add_with_grant_and_spaces(
+            "browser",
+            grant,
+            [space_a.clone(), space_b.clone()].into(),
+        );
+        let epoch = web.devices().authenticate(&token).unwrap().grant_epoch;
+        let scope = AccessScope {
+            device_id: device.id,
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: epoch,
+            space_ids: [space_a.clone(), space_b.clone()].into(),
+        };
+        let app = mock_builder()
+            .manage(service.clone())
+            .manage(web)
+            .manage(StateStream::default())
+            .manage(PtyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        PaneFixture {
+            app,
+            service,
+            scope,
+            space_a,
+            space_b,
+            tab_a,
+            tab_b,
+            stamp,
+            _dir: dir,
+        }
+    }
+
+    #[test]
+    fn remote_pane_splits_with_tabs_grant_and_refuses_without_it() {
+        use terax_state::workspace::pane::SplitDir;
+        let fixture = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        let leaf = fixture
+            .service
+            .remote_pane(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                PaneAction::Split { direction: SplitDir::Row },
+                &fixture.stamp,
+            )
+            .unwrap();
+        assert!(leaf.split);
+        assert!(leaf.leaf.is_some());
+        let leaves = fixture
+            .service
+            .with_session(|s| {
+                let space = s.model.spaces().iter().find(|s| s.meta.id == fixture.space_a).unwrap();
+                let terax_state::workspace::TabKind::Terminal(terminal) = &space.tabs[0].kind else {
+                    panic!("terminal tab");
+                };
+                Ok(terminal.tree.leaf_ids().len())
+            })
+            .unwrap();
+        assert_eq!(leaves, 2);
+
+        let refused = pane_fixture(crate::modules::web_remote::Grant {
+            input: true,
+            tabs: false,
+            app: true,
+        });
+        let err = refused
+            .service
+            .remote_pane(
+                refused.app.handle(),
+                &refused.scope,
+                refused.tab_a,
+                PaneAction::Split { direction: SplitDir::Row },
+                &refused.stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden");
+        let leaves = refused
+            .service
+            .with_session(|s| {
+                let space = s.model.spaces().iter().find(|s| s.meta.id == refused.space_a).unwrap();
+                let terax_state::workspace::TabKind::Terminal(terminal) = &space.tabs[0].kind else {
+                    panic!("terminal tab");
+                };
+                Ok(terminal.tree.leaf_ids().len())
+            })
+            .unwrap();
+        assert_eq!(leaves, 1);
+    }
+
+    #[test]
+    fn remote_pane_refuses_ungranted_space_stale_stamp_and_set_cwd() {
+        use terax_state::workspace::pane::SplitDir;
+        let fixture = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        let other_only = AccessScope {
+            space_ids: [fixture.space_b.clone()].into_iter().collect(),
+            ..fixture.scope.clone()
+        };
+        let err = fixture
+            .service
+            .remote_pane(
+                fixture.app.handle(),
+                &other_only,
+                fixture.tab_a,
+                PaneAction::Cycle { forward: true },
+                &fixture.stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+        let stale = Stamp { rev: "999".into(), ..fixture.stamp.clone() };
+        let err = fixture
+            .service
+            .remote_pane(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                PaneAction::Cycle { forward: true },
+                &stale,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "stale_revision");
+        let err = fixture
+            .service
+            .remote_pane(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                PaneAction::SetCwd { leaf_id: 1, cwd: "/elsewhere".into() },
+                &fixture.stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        assert!(fixture
+            .service
+            .remote_pane(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                PaneAction::Cycle { forward: true },
+                &fixture.stamp,
+            )
+            .is_ok());
+        let _ = SplitDir::Row;
+    }
+
+    #[test]
+    fn remote_move_and_place_tab_succeed_and_refuse_ungranted_stale_and_env() {
+        use terax_state::workspace::TabEdge;
+        let fixture = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        // moveTab across granted spaces
+        fixture
+            .service
+            .remote_move_tab(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                &fixture.space_b,
+                &fixture.stamp,
+            )
+            .unwrap();
+        let (in_a, in_b, moved_stamp) = fixture
+            .service
+            .with_session(|s| {
+                Ok((
+                    s.model.spaces().iter().find(|s| s.meta.id == fixture.space_a).unwrap()
+                        .tabs.iter().any(|t| t.id == fixture.tab_a),
+                    s.model.spaces().iter().find(|s| s.meta.id == fixture.space_b).unwrap()
+                        .tabs.iter().any(|t| t.id == fixture.tab_a),
+                    s.stamp.clone(),
+                ))
+            })
+            .unwrap();
+        assert!(!in_a);
+        assert!(in_b);
+
+        // placeTab next to tab_b (both in space B now)
+        fixture
+            .service
+            .remote_place_tab(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                fixture.tab_b,
+                TabEdge::Before,
+                &moved_stamp,
+            )
+            .unwrap();
+        let order = fixture
+            .service
+            .with_session(|s| {
+                Ok(s.model.spaces().iter().find(|s| s.meta.id == fixture.space_b).unwrap()
+                    .tabs.iter().map(|t| t.id).collect::<Vec<_>>())
+            })
+            .unwrap();
+        assert_eq!(order, vec![fixture.tab_a, fixture.tab_b]);
+
+        // target space not granted
+        let only_a = AccessScope {
+            space_ids: [fixture.space_a.clone()].into_iter().collect(),
+            ..fixture.scope.clone()
+        };
+        let err = fixture
+            .service
+            .remote_move_tab(
+                fixture.app.handle(),
+                &only_a,
+                fixture.tab_a,
+                &fixture.space_b,
+                &moved_stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+        // source tab/space not granted
+        let only_b = AccessScope {
+            space_ids: [fixture.space_b.clone()].into_iter().collect(),
+            ..fixture.scope.clone()
+        };
+        let err = fixture
+            .service
+            .remote_move_tab(
+                fixture.app.handle(),
+                &only_b,
+                fixture.tab_b,
+                &fixture.space_a,
+                &moved_stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
+        // stale stamp
+        let err = fixture
+            .service
+            .remote_place_tab(
+                fixture.app.handle(),
+                &fixture.scope,
+                fixture.tab_a,
+                fixture.tab_b,
+                TabEdge::After,
+                &fixture.stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "stale_revision");
+
+        // cross-environment move is refused even for a non-terminal tab
+        let cross = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        cross
+            .service
+            .with_session(|s| {
+                s.model.spaces_mut().iter_mut().find(|s| s.meta.id == cross.space_b).unwrap()
+                    .meta.env = WorkspaceEnv::Ssh {
+                        host: terax_state::workspace::SshHost::try_from("host-b".to_string()).unwrap(),
+                    };
+                Ok(())
+            })
+            .unwrap();
+        let err = cross
+            .service
+            .remote_move_tab(
+                cross.app.handle(),
+                &cross.scope,
+                cross.tab_a,
+                &cross.space_b,
+                &cross.stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+        let err = cross
+            .service
+            .remote_place_tab(
+                cross.app.handle(),
+                &cross.scope,
+                cross.tab_a,
+                cross.tab_b,
+                TabEdge::After,
+                &cross.stamp,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_request");
+    }
+
+    #[test]
+    fn protected_hosted_ids_includes_a_private_hosted_shell() {
+        use crate::modules::pty::hosted_client::HOSTED_HOST;
+        use terax_state::workspace::{HostId, PtyInstanceId, SessionId};
+        let mut sess = session(PathBuf::from("unused"));
+        sess.model.ensure_pane_ids().unwrap();
+        {
+            let space = &mut sess.model.spaces_mut()[0];
+            let terax_state::workspace::TabKind::Terminal(terminal) = &mut space.tabs[0].kind else {
+                panic!("terminal tab");
+            };
+            terminal.private = true;
+            let terax_state::workspace::PaneNode::Leaf {
+                host_id,
+                session_id,
+                pty_instance,
+                pty_id,
+                ..
+            } = &mut terminal.tree
+            else {
+                panic!("leaf pane");
+            };
+            *host_id = Some(HostId(HOSTED_HOST.to_owned()));
+            *session_id = Some(SessionId("host-123".into()));
+            *pty_instance = Some(PtyInstanceId("inst".into()));
+            *pty_id = Some(123);
+        }
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(sess);
+        assert!(service.protected_hosted_ids().contains(&123));
     }
 }

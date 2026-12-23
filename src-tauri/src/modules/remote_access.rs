@@ -515,6 +515,95 @@ impl SolidAccess {
         scoped::relay_label(&self.app, scope)
     }
 
+    fn workspace_pane(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let (tab_id, action, expected) = parse_workspace_pane_args(args)?;
+        let outcome = self.workspace_service().remote_pane(
+            &self.app,
+            scope,
+            tab_id,
+            action,
+            &expected,
+        )?;
+        if outcome.split {
+            self.open_vacant_leaves(
+                &self.workspace_service(),
+                &outcome.space_id,
+                tab_id,
+                outcome.blocks,
+                None,
+                (outcome.shell, outcome.cwd),
+            );
+        }
+        Ok(serde_json::json!(outcome.leaf))
+    }
+
+    fn host_detached(&self, scope: &AccessScope) -> Result<serde_json::Value, AccessError> {
+        browser_host_detached(&self.app, scope)
+    }
+
+    fn host_stop_detached(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        browser_host_stop_detached(&self.app, scope, args)
+    }
+
+    fn host_stop_all_detached(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        browser_host_stop_all_detached(&self.app, scope, args)
+    }
+
+    fn host_reattach_detached(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let (space_id, id, started_ms, instance) = browser_reattach_args(&self.app, scope, args)?;
+        let tab_id = self
+            .workspace_service()
+            .reattach_detached_for_scope(
+                &self.app,
+                &self.app.state::<PtyState>(),
+                scope,
+                &space_id,
+                id,
+                started_ms,
+                &instance,
+            )
+            .map_err(|error| {
+                if error.contains("not granted") {
+                    AccessError::denied(&error)
+                } else {
+                    AccessError::new("workspace_unavailable", &error)
+                }
+            })?;
+        Ok(serde_json::json!(tab_id))
+    }
+
+    async fn mcp_config_read(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        browser_mcp_config_read(&self.app, scope, args).await
+    }
+
+    async fn mcp_config_save(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        browser_mcp_config_save(&self.app, scope, args).await
+    }
+
     async fn invoke_scoped(
         &self,
         scope: &AccessScope,
@@ -532,6 +621,13 @@ impl SolidAccess {
             }
             "state_poll" => self.poll(args, scope).await,
             "workspace_command" => self.workspace_command(scope, args),
+            "workspace_pane" => self.workspace_pane(scope, args),
+            "host_detached" => self.host_detached(scope),
+            "host_stop_detached" => self.host_stop_detached(scope, args),
+            "host_stop_all_detached" => self.host_stop_all_detached(scope, args),
+            "host_reattach_detached" => self.host_reattach_detached(scope, args),
+            "mcp_config_read" => self.mcp_config_read(scope, args).await,
+            "mcp_config_save" => self.mcp_config_save(scope, args).await,
             "agent_decision_respond" => {
                 self.scoped_doc_tokens(scope)?;
                 let label = self.relay_label_of(scope)?;
@@ -1383,6 +1479,40 @@ impl SolidAccess {
                     .ok_or_else(|| AccessError::invalid_request("missing gap"))?;
                 self.workspace_service()
                     .remote_reorder_tab(&self.app, scope, tab_id, gap, &stamp)?;
+            }
+            "moveTab" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid moveTab"))?;
+                let terax_state::workspace::WorkspaceCommand::MoveTab {
+                    tab_id,
+                    target_space_id,
+                } = parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid moveTab"));
+                };
+                self.workspace_service().remote_move_tab(
+                    &self.app,
+                    scope,
+                    tab_id,
+                    &target_space_id,
+                    &stamp,
+                )?;
+            }
+            "placeTab" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid placeTab"))?;
+                let terax_state::workspace::WorkspaceCommand::PlaceTab {
+                    tab_id,
+                    target_tab_id,
+                    edge,
+                } = parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid placeTab"));
+                };
+                self.workspace_service()
+                    .remote_place_tab(&self.app, scope, tab_id, target_tab_id, edge, &stamp)?;
             }
             "setEditorDirty" | "setPreviewUrl" | "setMarkdownView" | "setOverrideLanguage"
             | "pinTab" | "renameTab" => {
@@ -2561,6 +2691,198 @@ pub(crate) fn ssh_space_roots_for_scope(
     out
 }
 
+fn browser_full_access<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+) -> Result<(), AccessError> {
+    let devices = app.state::<WebRemoteState>().devices();
+    if devices.is_full(&scope.device_id, scope.grant_epoch) {
+        Ok(())
+    } else {
+        Err(AccessError::denied("full access required"))
+    }
+}
+
+fn parse_workspace_pane_args(
+    args: &serde_json::Value,
+) -> Result<(u32, terax_state::workspace::pane::PaneAction, terax_state::workspace::Stamp), AccessError> {
+    let tab_id = args
+        .get("tabId")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| AccessError::invalid_request("missing tabId"))?;
+    let action = args
+        .get("action")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<terax_state::workspace::pane::PaneAction>(value).ok())
+        .ok_or_else(|| AccessError::invalid_request("invalid action"))?;
+    let (boot, rev) = scoped::parse_base(
+        args.get("base")
+            .ok_or_else(|| AccessError::invalid_request("missing base"))?,
+    )?;
+    let expected = terax_state::workspace::Stamp {
+        boot_id: terax_state::workspace::BootId(boot),
+        rev: rev.to_string(),
+    };
+    Ok((tab_id, action, expected))
+}
+
+fn browser_host_detached<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+) -> Result<serde_json::Value, AccessError> {
+    browser_full_access(app, scope)?;
+    let detached = super::pty::hosted_client::detached(&app.state::<PtyState>());
+    serde_json::to_value(detached).map_err(|_| {
+        AccessError::new("workspace_unavailable", "could not serialize detached terminals")
+    })
+}
+
+fn browser_host_stop_detached<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, AccessError> {
+    browser_full_access(app, scope)?;
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| AccessError::invalid_request("missing id"))?;
+    let started_ms = args
+        .get("startedMs")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| AccessError::invalid_request("missing startedMs"))?;
+    let instance = args
+        .get("instance")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AccessError::invalid_request("missing instance"))?
+        .to_string();
+    let protected = app.state::<WorkspaceService>().protected_hosted_ids();
+    let stopped = super::pty::hosted_client::stop_detached(
+        &app.state::<PtyState>(),
+        &protected,
+        id,
+        started_ms,
+        &instance,
+    )
+    .map_err(|error| AccessError::new("workspace_unavailable", &error))?;
+    Ok(serde_json::json!(stopped))
+}
+
+fn browser_host_stop_all_detached<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, AccessError> {
+    browser_full_access(app, scope)?;
+    let selected = args
+        .get("selected")
+        .cloned()
+        .ok_or_else(|| AccessError::invalid_request("missing selected"))?;
+    let selected: Vec<super::pty::hosted_client::DetachedSelection> =
+        serde_json::from_value(selected)
+            .map_err(|_| AccessError::invalid_request("invalid selected"))?;
+    let stopped = super::pty::hosted_client::stop_all_detached(&app.state::<PtyState>(), selected)
+        .map_err(|error| AccessError::new("workspace_unavailable", &error))?;
+    Ok(serde_json::json!(stopped))
+}
+
+fn browser_reattach_args<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+    args: &serde_json::Value,
+) -> Result<(String, u64, u64, String), AccessError> {
+    browser_full_access(app, scope)?;
+    let space_id = args
+        .get("spaceId")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AccessError::invalid_request("missing spaceId"))?
+        .to_string();
+    if !scope.space_ids.contains(&space_id) {
+        return Err(AccessError::not_found("space not granted"));
+    }
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| AccessError::invalid_request("missing id"))?;
+    let started_ms = args
+        .get("startedMs")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| AccessError::invalid_request("missing startedMs"))?;
+    let instance = args
+        .get("instance")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AccessError::invalid_request("missing instance"))?
+        .to_string();
+    Ok((space_id, id, started_ms, instance))
+}
+
+fn browser_mcp_root_allowed<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+    root: &str,
+) -> bool {
+    let service = app.state::<WorkspaceService>();
+    scope.space_ids.iter().any(|space_id| {
+        service
+            .remote_space_meta(space_id)
+            .ok()
+            .flatten()
+            .is_some_and(|meta| meta.env.is_local() && meta.root.as_deref() == Some(root))
+    })
+}
+
+async fn browser_mcp_config_read<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, AccessError> {
+    browser_full_access(app, scope)?;
+    let root = args
+        .get("root")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AccessError::invalid_request("missing root"))?;
+    if !browser_mcp_root_allowed(app, scope, root) {
+        return Err(AccessError::denied("root is not a granted local space"));
+    }
+    super::mcp_config::read_body(root.to_string())
+        .await
+        .map_err(|error| AccessError::invalid_request(&error))
+}
+
+async fn browser_mcp_config_save<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &AccessScope,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, AccessError> {
+    browser_full_access(app, scope)?;
+    let root = args
+        .get("root")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AccessError::invalid_request("missing root"))?
+        .to_string();
+    if !browser_mcp_root_allowed(app, scope, &root) {
+        return Err(AccessError::denied("root is not a granted local space"));
+    }
+    let revision = args
+        .get("revision")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AccessError::invalid_request("missing revision"))?
+        .to_string();
+    let servers = args
+        .get("servers")
+        .cloned()
+        .ok_or_else(|| AccessError::invalid_request("missing servers"))?;
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| AccessError::new("workspace_unavailable", "app data directory unavailable"))?;
+    let backup = super::mcp_config::backup_path(&data_dir, &root);
+    super::mcp_config::save_body(root, backup, revision, servers)
+        .await
+        .map_err(|error| AccessError::invalid_request(&error))
+}
+
 impl AccessProvider for SolidAccess {
     fn current(&self, scope: &AccessScope) -> bool {
         self.scope_error(scope).is_none()
@@ -2818,6 +3140,19 @@ mod tests {
             assert!(authorize_space_view(&scope, true, own, "sp1", label).is_err());
         }
         assert!(scoped::SCOPED_COMMANDS.contains(&"workspace_set_space_view"));
+        for cmd in [
+            "workspace_command",
+            "workspace_pane",
+            "host_detached",
+            "host_stop_detached",
+            "host_stop_all_detached",
+            "host_reattach_detached",
+            "mcp_config_read",
+            "mcp_config_save",
+            "agent_usage_snapshot",
+        ] {
+            assert!(scoped::SCOPED_COMMANDS.contains(&cmd), "{cmd}");
+        }
     }
 
     #[test]
@@ -3550,5 +3885,293 @@ mod tests {
         let res = verify_local_space_root(&link_in.to_string_lossy(), &canon);
         assert!(res.is_ok());
         assert_eq!(res.unwrap(), crate::modules::fs::to_canon(&inner_canon));
+    }
+
+    struct ScopedHostFixture {
+        app: tauri::App<tauri::test::MockRuntime>,
+        scope: AccessScope,
+        root: String,
+        space_a: String,
+        space_b: String,
+        _dir: tempfile::TempDir,
+    }
+
+    fn scoped_host_fixture(grant: crate::modules::web_remote::Grant) -> ScopedHostFixture {
+        use crate::modules::pty::PtyState;
+        use crate::modules::state_stream::StateStream;
+        use crate::modules::web_remote::WebRemoteState;
+        use crate::modules::workspace_state::{install_test_session, WorkspaceService};
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        use terax_state::workspace::{
+            persistence::{boot_workspace, BootOptions},
+            Workspace, WorkspaceCommand, WorkspaceEnv,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let root_b = dir.path().join("root-b");
+        std::fs::create_dir_all(&root_b).unwrap();
+        let root_b = std::fs::canonicalize(&root_b).unwrap();
+        let mut model = Workspace::new();
+        boot_workspace(
+            &mut model,
+            BootOptions {
+                explicit_launch_dir: Some(root_s.clone()),
+                launch_dir: None,
+                home: None,
+                restored_home: None,
+                default_env: WorkspaceEnv::Local,
+                now: 1.0,
+            },
+        )
+        .unwrap();
+        let space_a = model.spaces()[0].meta.id.clone();
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Other".into(),
+                    root: Some(root_b.to_string_lossy().into_owned()),
+                    env: WorkspaceEnv::Local,
+                },
+                2.0,
+            )
+            .unwrap();
+        let space_b = model.spaces()[1].meta.id.clone();
+        let service = WorkspaceService::default();
+        install_test_session(&service, model, dir.path().join("ws.json"));
+        let web = WebRemoteState::default();
+        let devices = web.devices();
+        let (device, token) = devices.add_with_grant_and_spaces(
+            "browser",
+            grant,
+            [space_a.clone(), space_b.clone()].into(),
+        );
+        let epoch = devices.authenticate(&token).unwrap().grant_epoch;
+        let scope = AccessScope {
+            device_id: device.id,
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: epoch,
+            space_ids: [space_a.clone(), space_b.clone()].into(),
+        };
+        let app = mock_builder()
+            .manage(service)
+            .manage(web)
+            .manage(StateStream::default())
+            .manage(PtyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        ScopedHostFixture {
+            app,
+            scope,
+            root: root_s,
+            space_a,
+            space_b,
+            _dir: dir,
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_mcp_read_save_mask_secrets_and_require_granted_local_root() {
+        use crate::modules::web_remote::Grant;
+        let fixture = scoped_host_fixture(Grant::ALL);
+        let config = serde_json::json!({
+            "mcpServers": {
+                "local": {
+                    "command": "node",
+                    "env": {"API_KEY": "sk-real"}
+                },
+                "remote": {
+                    "url": "https://example.test/mcp",
+                    "headers": {"Authorization": "Bearer real"}
+                }
+            }
+        });
+        let mut text = serde_json::to_string_pretty(&config).unwrap();
+        text.push('\n');
+        std::fs::write(std::path::Path::new(&fixture.root).join(".mcp.json"), &text).unwrap();
+
+        let view = browser_mcp_config_read(
+            fixture.app.handle(),
+            &fixture.scope,
+            &serde_json::json!({"root": fixture.root}),
+        )
+        .await
+        .unwrap();
+        let shown = view.to_string();
+        assert!(!shown.contains("sk-real"), "{shown}");
+        assert!(!shown.contains("Bearer real"), "{shown}");
+        assert_eq!(view["servers"]["local"]["env"]["API_KEY"], "********");
+        assert_eq!(view["servers"]["remote"]["headers"]["Authorization"], "********");
+
+        let saved = browser_mcp_config_save(
+            fixture.app.handle(),
+            &fixture.scope,
+            &serde_json::json!({
+                "root": fixture.root,
+                "revision": view["revision"],
+                "servers": view["servers"],
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["servers"]["local"]["env"]["API_KEY"], "********");
+        assert_eq!(saved["servers"]["remote"]["headers"]["Authorization"], "********");
+        let raw = std::fs::read_to_string(std::path::Path::new(&fixture.root).join(".mcp.json")).unwrap();
+        assert!(raw.contains("sk-real"));
+        assert!(raw.contains("Bearer real"));
+
+        // Wrong root and ungranted Space are refused.
+        let wrong = browser_mcp_config_read(
+            fixture.app.handle(),
+            &fixture.scope,
+            &serde_json::json!({"root": "/not/a/space"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(wrong.code, "forbidden");
+        let narrowed = AccessScope {
+            space_ids: [fixture.space_b.clone()].into(),
+            ..fixture.scope.clone()
+        };
+        let err = browser_mcp_config_read(
+            fixture.app.handle(),
+            &narrowed,
+            &serde_json::json!({"root": fixture.root}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "forbidden");
+
+        // Full access requires all three grants.
+        for grant in [
+            Grant { input: false, ..Grant::ALL },
+            Grant { tabs: false, ..Grant::ALL },
+            Grant { app: false, ..Grant::ALL },
+        ] {
+            let refused = scoped_host_fixture(grant);
+            for cmd in ["read", "save"] {
+                let args = if cmd == "read" {
+                    serde_json::json!({"root": refused.root})
+                } else {
+                    serde_json::json!({
+                        "root": refused.root,
+                        "revision": view["revision"],
+                        "servers": view["servers"],
+                    })
+                };
+                let err = if cmd == "read" {
+                    browser_mcp_config_read(refused.app.handle(), &refused.scope, &args)
+                        .await
+                        .unwrap_err()
+                } else {
+                    browser_mcp_config_save(refused.app.handle(), &refused.scope, &args)
+                        .await
+                        .unwrap_err()
+                };
+                assert_eq!(err.code, "forbidden", "{grant:?} {cmd}");
+            }
+        }
+    }
+
+    #[test]
+    fn browser_host_commands_need_full_access_and_granted_reattach_space() {
+        use crate::modules::pty::hosted_client::lock_host_test;
+        use crate::modules::web_remote::Grant;
+        let _serial = lock_host_test();
+        let fixture = scoped_host_fixture(Grant::ALL);
+        let detached = browser_host_detached(fixture.app.handle(), &fixture.scope).unwrap();
+        assert!(detached.is_array(), "{detached}");
+        let stopped = browser_host_stop_all_detached(
+            fixture.app.handle(),
+            &fixture.scope,
+            &serde_json::json!({"selected": []}),
+        )
+        .unwrap();
+        assert_eq!(stopped, serde_json::json!(0));
+        // Full access reaches the host layer for stop/reattach (no fake host
+        // here, so the host operation itself may fail, never with forbidden).
+        if let Err(stop_err) = browser_host_stop_detached(
+            fixture.app.handle(),
+            &fixture.scope,
+            &serde_json::json!({"id": 1, "startedMs": 1, "instance": "host"}),
+        ) {
+            assert_ne!(stop_err.code, "forbidden");
+        }
+        let args = serde_json::json!({
+            "spaceId": fixture.space_a,
+            "id": 1,
+            "startedMs": 1,
+            "instance": "host",
+        });
+        let parsed = browser_reattach_args(fixture.app.handle(), &fixture.scope, &args).unwrap();
+        assert_eq!(parsed.0, fixture.space_a);
+
+        let narrowed = AccessScope {
+            space_ids: [fixture.space_b.clone()].into(),
+            ..fixture.scope.clone()
+        };
+        let err = browser_reattach_args(fixture.app.handle(), &narrowed, &args).unwrap_err();
+        assert_eq!(err.code, "not_found");
+        let missing = browser_reattach_args(
+            fixture.app.handle(),
+            &fixture.scope,
+            &serde_json::json!({"id": 1, "startedMs": 1, "instance": "host"}),
+        )
+        .unwrap_err();
+        assert_eq!(missing.code, "invalid_request");
+
+        for grant in [
+            Grant { input: false, ..Grant::ALL },
+            Grant { tabs: false, ..Grant::ALL },
+            Grant { app: false, ..Grant::ALL },
+        ] {
+            let refused = scoped_host_fixture(grant);
+            assert_eq!(
+                browser_host_detached(refused.app.handle(), &refused.scope)
+                    .unwrap_err()
+                    .code,
+                "forbidden"
+            );
+            assert_eq!(
+                browser_host_stop_detached(
+                    refused.app.handle(),
+                    &refused.scope,
+                    &serde_json::json!({"id": 1, "startedMs": 1, "instance": "host"}),
+                )
+                .unwrap_err()
+                .code,
+                "forbidden"
+            );
+            assert_eq!(
+                browser_host_stop_all_detached(
+                    refused.app.handle(),
+                    &refused.scope,
+                    &serde_json::json!({"selected": []}),
+                )
+                .unwrap_err()
+                .code,
+                "forbidden"
+            );
+            assert_eq!(
+                browser_reattach_args(
+                    refused.app.handle(),
+                    &refused.scope,
+                    &serde_json::json!({
+                        "spaceId": refused.space_a,
+                        "id": 1,
+                        "startedMs": 1,
+                        "instance": "host",
+                    }),
+                )
+                .unwrap_err()
+                .code,
+                "forbidden"
+            );
+        }
     }
 }

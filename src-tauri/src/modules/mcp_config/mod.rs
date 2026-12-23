@@ -411,11 +411,36 @@ fn create_temp(dir: &Path, name: &str) -> Result<(std::fs::File, PathBuf), Strin
     Ok((file, tmp))
 }
 
+/// Backup file for the config of `root`, under the app's local data dir.
+pub(crate) fn backup_path(data_dir: &Path, root: &str) -> PathBuf {
+    data_dir.join("mcp-backups").join(revision_of(root.as_bytes()))
+}
+
+/// Shared read body for the desktop command and the scoped browser route.
+pub(crate) async fn read_body(root: String) -> Result<Value, String> {
+    super::fs::blocking(move || read(Path::new(&root))).await
+}
+
+/// Shared save body for the desktop command and the scoped browser route.
+pub(crate) async fn save_body(
+    root: String,
+    backup: PathBuf,
+    revision: String,
+    servers: Value,
+) -> Result<Value, String> {
+    super::fs::blocking(move || {
+        static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SAVE.lock().map_err(|_| "Config unavailable")?;
+        save_with_backup(Path::new(&root), &backup, &revision, servers)
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn mcp_config_read(webview: tauri::Webview, root: String) -> Result<Value, String> {
     super::workspace_state::settings_project(&webview, &root)?;
-    super::fs::blocking(move || read(Path::new(&root))).await
+    read_body(root).await
 }
 
 #[tauri::command]
@@ -428,18 +453,12 @@ pub async fn mcp_config_save(
 ) -> Result<Value, String> {
     super::workspace_state::settings_project(&webview, &root)?;
     use tauri::Manager;
-    let backup = webview
+    let data_dir = webview
         .path()
         .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("mcp-backups")
-        .join(revision_of(root.as_bytes()));
-    super::fs::blocking(move || {
-        static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = SAVE.lock().map_err(|_| "Config unavailable")?;
-        save_with_backup(Path::new(&root), &backup, &revision, servers)
-    })
-    .await
+        .map_err(|e| e.to_string())?;
+    let backup = backup_path(&data_dir, &root);
+    save_body(root, backup, revision, servers).await
 }
 
 #[cfg(test)]

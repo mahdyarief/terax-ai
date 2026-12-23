@@ -192,7 +192,6 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "workspace_close_plan",
     "workspace_current_dir",
     "workspace_flush",
-    "workspace_pane",
     "wsl_default_distro",
     "wsl_home",
     "wsl_list_distros",
@@ -1079,16 +1078,10 @@ mod tests {
             "window_presentation_state",
             "fs_save_export",
             "fs_clipboard_paths",
-            "mcp_config_read", "mcp_config_save", // local client configuration only
             "workspace_pick_folder",
             // Desktop windows only: a page answers through control_page_turn.
             "control_frontend_ready",
             "control_respond",
-            // Only the desktop owns the global detached shell inventory.
-            "host_detached",
-            "host_reattach_detached",
-            "host_stop_detached",
-            "host_stop_all_detached",
             "updater_download_and_install",
             "workspace_boot",
             "workspace_close",

@@ -114,8 +114,10 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
 
         // The desktop window may be headless, so a browser with app access is
         // the only place a user can see and stop the terminal host.
-        "host_status" => Some(CommandClass::Read),
-        "host_detached" | "host_reattach_detached" | "host_stop_detached" | "host_stop_all_detached" => Some(CommandClass::Native),
+        "host_status" | "host_detached" => Some(CommandClass::Read),
+        "host_reattach_detached" | "host_stop_detached" | "host_stop_all_detached" => {
+            Some(CommandClass::Control)
+        }
         "host_set_enabled" | "host_stop_all" => Some(CommandClass::Control),
 
         // Host resource usage for the status bar (parity with React).
@@ -262,7 +264,9 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
             Some(CommandClass::Read)
         }
         "workspace_authorize" => Some(CommandClass::Control),
-        "mcp_config_read" | "mcp_config_save" | "workspace_pick_folder" => Some(CommandClass::Native),
+        "mcp_config_read" => Some(CommandClass::Read),
+        "mcp_config_save" => Some(CommandClass::Control),
+        "workspace_pick_folder" => Some(CommandClass::Native),
 
         // Control & agent events
         "control_frontend_ready" => Some(CommandClass::Write),
@@ -678,22 +682,37 @@ mod tests {
 
     #[test]
     fn a_browser_with_app_access_can_control_global_host_settings_only() {
+        // The detached list and its stop/reattach commands are scoped commands
+        // now; policy admits an app-granted browser and invoke_scoped rechecks
+        // Grant::ALL at each call.
         assert_eq!(class("host_status"), Some(CommandClass::Read));
-        assert_eq!(class("host_detached"), Some(CommandClass::Native));
-        assert_eq!(class("host_stop_detached"), Some(CommandClass::Native));
-        assert_eq!(class("host_stop_all_detached"), Some(CommandClass::Native));
-        assert_eq!(class("host_reattach_detached"), Some(CommandClass::Native));
+        assert_eq!(class("host_detached"), Some(CommandClass::Read));
+        assert_eq!(class("host_stop_detached"), Some(CommandClass::Control));
+        assert_eq!(class("host_stop_all_detached"), Some(CommandClass::Control));
+        assert_eq!(class("host_reattach_detached"), Some(CommandClass::Control));
         assert_eq!(class("host_set_enabled"), Some(CommandClass::Control));
         assert_eq!(class("host_stop_all"), Some(CommandClass::Control));
+        assert_eq!(class("mcp_config_read"), Some(CommandClass::Read));
+        assert_eq!(class("mcp_config_save"), Some(CommandClass::Control));
         for cmd in [
             "host_status",
+            "host_detached",
+            "host_stop_detached",
+            "host_stop_all_detached",
+            "host_reattach_detached",
             "host_set_enabled",
             "host_stop_all",
+            "mcp_config_read",
+            "mcp_config_save",
         ] {
             assert!(allowed(cmd, true, Transport::PlainRemote), "{cmd}");
-        }
-        for cmd in ["host_detached", "host_stop_detached", "host_stop_all_detached", "host_reattach_detached"] {
-            assert!(!allowed(cmd, true, Transport::PlainRemote), "{cmd}");
+            for transport in [
+                Transport::Loopback,
+                Transport::Https,
+                Transport::PlainRemote,
+            ] {
+                assert!(!allowed(cmd, false, transport), "{cmd} without app");
+            }
         }
     }
 

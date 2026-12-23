@@ -40,11 +40,12 @@ impl Action {
         }
     }
 
-    fn browser_allowed(self) -> bool {
-        matches!(self, Action::Read | Action::Refresh)
+    fn needs_full_access(self) -> bool {
+        matches!(self, Action::Enable | Action::Disable | Action::Clear)
     }
 }
 
+#[derive(Debug)]
 struct Auth {
     show_quota: bool,
 }
@@ -64,10 +65,10 @@ fn parse_request(input: Value) -> Result<Request, String> {
     Ok(request)
 }
 
-/// Desktop callers must own the space's window; browsers are limited to
-/// row reads and need the per-device `usage_read` grant. Quota visibility
-/// is separate (`usage_quota`) and always on for desktop.
-fn authorize(app: &AppHandle, caller: &Caller, meta: &SpaceMeta, action: Action) -> Result<Auth, String> {
+/// Desktop callers must own the space's window; browsers need the per-device
+/// `usage_read` grant, and ledger writes also need full access. Quota
+/// visibility is separate (`usage_quota`) and always on for desktop.
+fn authorize<R: tauri::Runtime>(app: &AppHandle<R>, caller: &Caller, meta: &SpaceMeta, action: Action) -> Result<Auth, String> {
     match caller {
         Caller::Desktop(label) => {
             if meta.window() != label {
@@ -76,15 +77,14 @@ fn authorize(app: &AppHandle, caller: &Caller, meta: &SpaceMeta, action: Action)
             Ok(Auth { show_quota: true })
         }
         Caller::Browser(scope) => {
-            if !action.browser_allowed() {
-                return Err("permission denied".into());
-            }
             if !scope.space_ids.contains(&meta.id) {
                 return Err("not granted".into());
             }
-            let grant = app
-                .state::<WebRemoteState>()
-                .devices()
+            let devices = app.state::<WebRemoteState>().devices();
+            if action.needs_full_access() && !devices.is_full(&scope.device_id, scope.grant_epoch) {
+                return Err("permission denied".into());
+            }
+            let grant = devices
                 .orchestration_grant(&scope.device_id, scope.grant_epoch, &meta.id)
                 .filter(|g| g.usage_read)
                 .ok_or("usage permission required")?;
@@ -355,7 +355,7 @@ pub(super) fn change_time() -> u64 {
     *last
 }
 
-fn execute_request(app: &AppHandle, caller: &Caller, request: &Request) -> Result<Value, String> {
+fn execute_request<R: tauri::Runtime>(app: &AppHandle<R>, caller: &Caller, request: &Request) -> Result<Value, String> {
     let service = app.state::<WorkspaceService>();
     let plan = service.with_session(|session| {
         let (meta, root) = local_root(&session.model, &request.space_id)?;
@@ -408,8 +408,8 @@ pub(crate) async fn agent_usage_snapshot(
     dispatch(app, caller, request).await
 }
 
-pub(crate) async fn dispatch(
-    app: AppHandle,
+pub(crate) async fn dispatch<R: tauri::Runtime>(
+    app: AppHandle<R>,
     caller: Caller,
     input: Value,
 ) -> Result<Value, String> {
@@ -420,6 +420,7 @@ pub(crate) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::web_remote::access::AccessScope;
     use std::sync::atomic::{AtomicU64, Ordering};
     use terax_state::workspace::pane::SplitDir;
     use terax_state::workspace::{
@@ -455,11 +456,11 @@ mod tests {
     }
 
     #[test]
-    fn browser_actions_are_read_only() {
-        assert!(Action::Read.browser_allowed());
-        assert!(Action::Refresh.browser_allowed());
+    fn browser_writes_need_full_access() {
+        assert!(!Action::Read.needs_full_access());
+        assert!(!Action::Refresh.needs_full_access());
         for action in [Action::Enable, Action::Disable, Action::Clear] {
-            assert!(!action.browser_allowed());
+            assert!(action.needs_full_access());
         }
     }
 
@@ -1098,5 +1099,200 @@ mod tests {
     fn change_times_never_repeat() {
         let times: Vec<u64> = (0..100).map(|_| change_time()).collect();
         assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    fn meta(id: &str) -> SpaceMeta {
+        SpaceMeta {
+            id: id.to_string(),
+            name: "S".into(),
+            root: None,
+            env: WorkspaceEnv::Local,
+            color: None,
+            view: None,
+            host_window_label: None,
+            return_to: None,
+            orchestration: None,
+            created_at: 0.0,
+            updated_at: 0.0,
+        }
+    }
+
+    fn authorize_fixture(
+        grant: crate::modules::web_remote::Grant,
+        usage_read: bool,
+        usage_quota: bool,
+    ) -> (tauri::App<tauri::test::MockRuntime>, AccessScope) {
+        use crate::modules::web_remote::devices::OrchestrationGrant;
+        use crate::modules::web_remote::WebRemoteState;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let web = WebRemoteState::default();
+        let (device, token) = web
+            .devices()
+            .add_with_grant_and_spaces("browser", grant, ["sp-a".to_string()].into());
+        let mut epoch = web.devices().authenticate(&token).unwrap().grant_epoch;
+        if grant.app && usage_read {
+            web.devices()
+                .set_orchestration_grant(
+                    &device.id,
+                    epoch,
+                    "sp-a",
+                    OrchestrationGrant { usage_read, usage_quota, ..Default::default() },
+                )
+                .unwrap();
+            epoch = web.devices().inventory()[0].grant_epoch;
+        }
+        let scope = AccessScope {
+            device_id: device.id,
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: epoch,
+            space_ids: ["sp-a".to_string()].into(),
+        };
+        let app = mock_builder()
+            .manage(web)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        (app, scope)
+    }
+
+    #[test]
+    fn browser_usage_writes_need_full_access_and_usage_read() {
+        use crate::modules::web_remote::Grant;
+        let space = meta("sp-a");
+        let (app, scope) = authorize_fixture(Grant::ALL, true, true);
+        for action in [Action::Read, Action::Refresh, Action::Enable, Action::Disable, Action::Clear] {
+            let auth = authorize(
+                app.handle(),
+                &Caller::Browser(scope.clone()),
+                &space,
+                action,
+            )
+            .unwrap();
+            assert!(auth.show_quota, "{action:?} keeps quota visibility");
+        }
+        // No usage_read grant (full access alone is not enough).
+        let (app, scope) = authorize_fixture(Grant::ALL, false, true);
+        for action in [Action::Read, Action::Enable] {
+            assert!(authorize(app.handle(), &Caller::Browser(scope.clone()), &space, action).is_err());
+        }
+        // Writes need full access; reads may still work with app + usage_read.
+        for grant in [
+            Grant { input: false, ..Grant::ALL },
+            Grant { tabs: false, ..Grant::ALL },
+            Grant { app: false, ..Grant::ALL },
+        ] {
+            let (app, scope) = authorize_fixture(grant, true, false);
+            for action in [Action::Enable, Action::Disable, Action::Clear] {
+                let err = authorize(app.handle(), &Caller::Browser(scope.clone()), &space, action)
+                    .unwrap_err();
+                assert_eq!(err, "permission denied", "{grant:?} {action:?}");
+            }
+            if grant.app {
+                assert!(authorize(
+                    app.handle(),
+                    &Caller::Browser(scope.clone()),
+                    &space,
+                    Action::Read,
+                )
+                .is_ok());
+            }
+        }
+        // Space not granted.
+        let (app, scope) = authorize_fixture(Grant::ALL, true, false);
+        let other = AccessScope {
+            space_ids: ["sp-b".to_string()].into(),
+            ..scope.clone()
+        };
+        let err = authorize(app.handle(), &Caller::Browser(other), &meta("sp-a"), Action::Read)
+            .unwrap_err();
+        assert_eq!(err, "not granted");
+    }
+
+    #[tokio::test]
+    async fn browser_full_access_with_usage_read_can_enable_disable_and_clear() {
+        use crate::modules::pty::PtyState;
+        use crate::modules::state_stream::StateStream;
+        use crate::modules::web_remote::devices::OrchestrationGrant;
+        use crate::modules::web_remote::{Grant, WebRemoteState};
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        use terax_state::workspace::{BootId, Stamp, Workspace, WorkspaceEnv};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path().join("root")).unwrap_or_else(|_| {
+            std::fs::create_dir_all(dir.path().join("root")).unwrap();
+            std::fs::canonicalize(dir.path().join("root")).unwrap()
+        });
+        let root_s = root.to_string_lossy().into_owned();
+        let mut model = Workspace::new();
+        terax_state::workspace::persistence::boot_workspace(
+            &mut model,
+            terax_state::workspace::persistence::BootOptions {
+                explicit_launch_dir: Some(root_s),
+                launch_dir: None,
+                home: None,
+                restored_home: None,
+                default_env: WorkspaceEnv::Local,
+                now: 1.0,
+            },
+        )
+        .unwrap();
+        let space_id = model.spaces()[0].meta.id.clone();
+        let session = super::super::Session {
+            model,
+            path: dir.path().join("ws.json"),
+            pending_plans: Default::default(),
+            generation: 1,
+            saved: 0,
+            deadline: std::time::Instant::now(),
+            scheduled: false,
+            stamp: Stamp::new(BootId("test-boot".into())),
+            pty_base: None,
+        };
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(session);
+        let web = WebRemoteState::default();
+        let (device, token) = web.devices().add_with_grant_and_spaces(
+            "browser",
+            Grant::ALL,
+            [space_id.clone()].into(),
+        );
+        let epoch = web.devices().authenticate(&token).unwrap().grant_epoch;
+        web.devices()
+            .set_orchestration_grant(
+                &device.id,
+                epoch,
+                &space_id,
+                OrchestrationGrant { usage_read: true, ..Default::default() },
+            )
+            .unwrap();
+        let epoch = web.devices().inventory()[0].grant_epoch;
+        let scope = AccessScope {
+            device_id: device.id,
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: epoch,
+            space_ids: [space_id.clone()].into(),
+        };
+        let app = mock_builder()
+            .manage(service)
+            .manage(web)
+            .manage(StateStream::default())
+            .manage(PtyState::default())
+            .manage(std::sync::Mutex::new(Workers::default()))
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        for action in ["enable", "disable", "clear"] {
+            let value = dispatch(
+                app.handle().clone(),
+                Caller::Browser(scope.clone()),
+                serde_json::json!({"spaceId": space_id, "action": action}),
+            )
+            .await
+            .unwrap();
+            assert!(value.is_object(), "{action}: {value}");
+        }
     }
 }

@@ -1088,6 +1088,17 @@ impl DeviceStore {
             .any(|device| device.id == id && device.grant.app)
     }
 
+    /// Whether a paired device at `epoch` holds full access (input, tabs, app).
+    pub fn is_full(&self, id: &str, epoch: u64) -> bool {
+        self.devices
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|device| {
+                device.id == id && device.grant_epoch == epoch && device.grant == Grant::ALL
+            })
+    }
+
     /// The spaces a device may use now, if its grant is still `epoch`.
     pub fn granted_spaces(&self, id: &str, epoch: u64) -> Option<std::collections::BTreeSet<String>> {
         let devices = self.devices.lock().unwrap();

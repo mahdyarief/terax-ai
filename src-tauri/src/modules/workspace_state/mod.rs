@@ -1994,6 +1994,16 @@ fn clear_target_into(node: &mut terax_state::workspace::PaneNode, target: &Targe
     }
 }
 
+/// Who is reattaching a detached shell: a desktop window or a granted browser.
+#[derive(Clone, Copy)]
+pub(crate) enum ReattachOrigin<'a> {
+    Window(&'a str),
+    Browser {
+        space_id: &'a str,
+        space_ids: &'a std::collections::BTreeSet<String>,
+    },
+}
+
 impl WorkspaceService {
     /// Claims a host terminal and binds it to an existing original pane when
     /// one remains, otherwise creates a normal workspace tab targeting that
@@ -2004,6 +2014,54 @@ impl WorkspaceService {
         app: &AppHandle,
         ptys: &PtyState,
         caller: &str,
+        wire_id: u64,
+        started_ms: u64,
+        instance: &str,
+    ) -> Result<u32, String> {
+        self.reattach_detached_inner(
+            app,
+            ptys,
+            ReattachOrigin::Window(caller),
+            wire_id,
+            started_ms,
+            instance,
+        )
+    }
+
+    /// Browser reattach: the page's space and any saved pane space must be
+    /// granted to the device, and the shell opens in the page's space.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reattach_detached_for_scope(
+        &self,
+        app: &AppHandle,
+        ptys: &PtyState,
+        scope: &AccessScope,
+        space_id: &str,
+        wire_id: u64,
+        started_ms: u64,
+        instance: &str,
+    ) -> Result<u32, String> {
+        if !scope.space_ids.contains(space_id) {
+            return Err("space not granted".into());
+        }
+        self.reattach_detached_inner(
+            app,
+            ptys,
+            ReattachOrigin::Browser {
+                space_id,
+                space_ids: &scope.space_ids,
+            },
+            wire_id,
+            started_ms,
+            instance,
+        )
+    }
+
+    fn reattach_detached_inner(
+        &self,
+        app: &AppHandle,
+        ptys: &PtyState,
+        origin: ReattachOrigin<'_>,
         wire_id: u64,
         started_ms: u64,
         instance: &str,
@@ -2026,17 +2084,26 @@ impl WorkspaceService {
                 if leaf.target.pty_instance.as_str() != instance {
                     return Err("saved pane belongs to a different terminal host instance".into());
                 }
+                let space_id = leaf.target.pane.space_id.0.clone();
                 let space_window = session.model.spaces().iter()
-                    .find(|space| space.meta.id == leaf.target.pane.space_id.0)
+                    .find(|space| space.meta.id == space_id)
                     .map(|space| space.meta.terminal_window().to_owned())
                     .ok_or("saved terminal space no longer exists")?;
-                if app.get_webview_window(&space_window).is_none() {
-                    return Err("the original terminal window is unavailable".into());
+                match origin {
+                    ReattachOrigin::Window(caller) => {
+                        if app.get_webview_window(&space_window).is_none() {
+                            return Err("the original terminal window is unavailable".into());
+                        }
+                        if caller != "settings" && caller != space_window {
+                            return Err("the original terminal belongs to a different workspace window".into());
+                        }
+                    }
+                    ReattachOrigin::Browser { space_ids, .. } => {
+                        if !space_ids.contains(&space_id) {
+                            return Err("terminal belongs to a space not granted to this device".into());
+                        }
+                    }
                 }
-                if caller != "settings" && caller != space_window {
-                    return Err("the original terminal belongs to a different workspace window".into());
-                }
-                let space_id = leaf.target.pane.space_id.0.clone();
                 session.model.apply_in_window(&space_window,
                     WorkspaceCommand::SwitchSpace { space_id }, now())
                     .map_err(|error| format!("{error:?}"))?;
@@ -2045,22 +2112,36 @@ impl WorkspaceService {
                     .map_err(|error| format!("{error:?}"))?;
                 (leaf.tab_id, leaf.leaf_id, leaf.blocks, leaf.target)
             } else {
-                let space = if let Some(space_id) = crate::space_id_from_label(caller) {
-                    session.model.spaces().iter().find(|space| space.meta.id == space_id)
-                } else if caller == "main" {
-                    session.model.active_id()
-                        .and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id && space.meta.terminal_window() == "main"))
-                        .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main"))
-                } else {
-                    session.model.active_id().and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id))
-                }.filter(|space| app.get_webview_window(space.meta.terminal_window()).is_some())
-                    .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main" && app.get_webview_window("main").is_some()))
-                    .ok_or("no local workspace space is available to reattach this terminal")?;
+                let space = match origin {
+                    ReattachOrigin::Window(caller) => {
+                        if let Some(space_id) = crate::space_id_from_label(caller) {
+                            session.model.spaces().iter().find(|space| space.meta.id == space_id)
+                        } else if caller == "main" {
+                            session.model.active_id()
+                                .and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id && space.meta.terminal_window() == "main"))
+                                .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main"))
+                        } else {
+                            session.model.active_id().and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id))
+                        }.filter(|space| app.get_webview_window(space.meta.terminal_window()).is_some())
+                            .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main" && app.get_webview_window("main").is_some()))
+                            .ok_or("no local workspace space is available to reattach this terminal")?
+                    }
+                    ReattachOrigin::Browser { space_id, space_ids } => {
+                        if !space_ids.contains(space_id) {
+                            return Err("space not granted".into());
+                        }
+                        session.model.spaces().iter()
+                            .find(|space| space.meta.id == space_id)
+                            .ok_or("no local workspace space is available to reattach this terminal")?
+                    }
+                };
                 let space_id = space.meta.id.clone();
                 let root = space.meta.root.clone();
                 let space_window = space.meta.terminal_window().to_owned();
-                if caller != "settings" && caller != space_window {
-                    return Err("the selected workspace belongs to a different window".into());
+                if let ReattachOrigin::Window(caller) = origin {
+                    if caller != "settings" && caller != space_window {
+                        return Err("the selected workspace belongs to a different window".into());
+                    }
                 }
                 let tab_id = session.model.apply_in_window(&space_window, WorkspaceCommand::OpenTab {
                     space_id: space_id.clone(),
@@ -2171,7 +2252,12 @@ impl WorkspaceService {
     }
 }
 
-fn move_pane_records(app: &AppHandle, space: &terax_state::workspace::Space, from: &str, tab_id: Option<u32>) {
+fn move_pane_records<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    space: &terax_state::workspace::Space,
+    from: &str,
+    tab_id: Option<u32>,
+) {
     let ptys = app.state::<PtyState>();
     let mut panes = Vec::new();
     for tab in &space.tabs {
@@ -2325,6 +2411,22 @@ fn write_target_into(node: &mut terax_state::workspace::PaneNode, target: &Targe
         }
     }
 }
+#[cfg(test)]
+pub(crate) fn install_test_session(service: &WorkspaceService, model: Workspace, path: PathBuf) {
+    let mut slot = service.0.session.lock().unwrap();
+    *slot = Some(Session {
+        model,
+        path,
+        pending_plans: std::collections::HashMap::new(),
+        generation: 1,
+        saved: 0,
+        deadline: Instant::now(),
+        scheduled: false,
+        stamp: Stamp::new(BootId("test-boot".into())),
+        pty_base: None,
+    });
+}
+
 #[cfg(test)]
 #[path = "tests/service.rs"]
 mod tests;
