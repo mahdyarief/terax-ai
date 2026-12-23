@@ -374,9 +374,8 @@ pub(crate) async fn handle_session(deps: &Deps, request: Request<ReqBody>) -> Re
             document_id: String::new(), grant_epoch: caller.grant_epoch,
             space_ids: caller.space_ids.clone(),
         };
-        if !deps.access.assigned(&probe) {
-            return super::super::server::access_error_response(
-                crate::modules::web_remote::access::AccessError::unassigned(), 0);
+        if let Some(error) = deps.access.refusal(&probe) {
+            return super::super::server::access_error_response(error, 0);
         }
     }
     let doc_hdr = request
@@ -924,7 +923,6 @@ async fn read_limited(body: ReqBody, limit: usize) -> Result<Vec<u8>, Box<Respon
 struct AllowAllAccess;
 impl crate::modules::web_remote::access::AccessProvider for AllowAllAccess {
     fn current(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
-    fn assigned(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
     fn snapshot(&self, _s: &crate::modules::web_remote::access::AccessScope) -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> { Ok(crate::modules::web_remote::tabs::TabSnapshot{version:1,tabs:vec![]}) }
     fn authorize_pty(&self, _s: &crate::modules::web_remote::access::AccessScope, _p: u32) -> Result<(), crate::modules::web_remote::access::AccessError> { Ok(()) }
 }
@@ -1131,7 +1129,6 @@ mod tests {
     struct RootedAccess(std::vec::Vec<std::path::PathBuf>, std::vec::Vec<(String, String)>);
     impl crate::modules::web_remote::access::AccessProvider for RootedAccess {
         fn current(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
-        fn assigned(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { true }
         fn snapshot(&self, _s: &crate::modules::web_remote::access::AccessScope) -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> { Ok(crate::modules::web_remote::tabs::TabSnapshot{version:1,tabs:vec![]}) }
         fn authorize_pty(&self, _s: &crate::modules::web_remote::access::AccessScope, _p: u32) -> Result<(), crate::modules::web_remote::access::AccessError> { Ok(()) }
         fn granted_space_roots(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> std::vec::Vec<std::path::PathBuf> { self.0.clone() }
@@ -1750,6 +1747,44 @@ mod tests {
             "host must not be called: {:?}",
             host.calls.lock().unwrap()
         );
+    }
+
+    /// Answers with one refusal, as the host does before and after its boot.
+    struct RefusingAccess(&'static str);
+    impl crate::modules::web_remote::access::AccessProvider for RefusingAccess {
+        fn current(&self, _s: &crate::modules::web_remote::access::AccessScope) -> bool { false }
+        fn refusal(&self, _s: &crate::modules::web_remote::access::AccessScope) -> Option<crate::modules::web_remote::access::AccessError> {
+            Some(crate::modules::web_remote::access::AccessError::new(self.0, "refused"))
+        }
+        fn snapshot(&self, _s: &crate::modules::web_remote::access::AccessScope) -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> { unreachable!() }
+        fn authorize_pty(&self, _s: &crate::modules::web_remote::access::AccessScope, _p: u32) -> Result<(), crate::modules::web_remote::access::AccessError> { unreachable!() }
+    }
+
+    #[tokio::test]
+    async fn a_host_still_loading_its_spaces_does_not_say_unassigned() {
+        use crate::modules::web_remote::devices::Grant;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (code, status, assigned) in [("workspace_unavailable", 503, true), ("unassigned", 403, false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut deps = crate::modules::web_remote::server::tests::deps(port);
+            deps.relay = Some(Arc::new(SessionManager::new(Arc::new(MockHost::new()))));
+            deps.access = Arc::new(RefusingAccess(code));
+            let (_, token) = deps.devices.add_with_grant("browser", Grant::ALL);
+            let (_stop, stopped) = tokio::sync::watch::channel(false);
+            tokio::spawn(crate::modules::web_remote::server::accept_loop(listener, deps, stopped));
+
+            let (got, body) = reqwest_free_post(port, &token)("/api/app/session", &[], b"{}").await;
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!((got, body["code"].as_str()), (status, Some(code)));
+
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let head = format!("GET /api/me HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nConnection: close\r\n\r\n");
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut me = String::new();
+            stream.read_to_string(&mut me).await.unwrap();
+            assert!(me.contains(&format!("\"assigned\":{assigned}")), "{code}: {me}");
+        }
     }
 
     #[tokio::test]

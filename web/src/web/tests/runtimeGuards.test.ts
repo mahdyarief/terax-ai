@@ -9,6 +9,7 @@ import { isSessionLost } from "../runtime/sessionRecovery";
 import {
   createTauriInternals,
   decodeRelayPayload,
+  fetchWhenStarted,
 } from "../runtime/internals";
 import { vi } from "vitest";
 
@@ -35,6 +36,37 @@ describe("session recovery boundaries", () => {
   it("only 404 session-lost bodies count as lost", () => {
     expect(isSessionLost(404, "Session not found")).toBe(true);
     expect(isSessionLost(500, "boom")).toBe(false);
+  });
+});
+
+describe("session bootstrap while the host starts", () => {
+  const answer = (status: number, code: string) =>
+    new Response(JSON.stringify({ code, message: code }), { status });
+  it("waits while the workspace loads, then returns the first real answer", async () => {
+    const answers = [
+      answer(503, "workspace_unavailable"),
+      answer(503, "workspace_unavailable"),
+      new Response("{}", { status: 200 }),
+    ];
+    const fetchFn = vi.fn(async () => answers.shift()!);
+    const waiting = vi.fn();
+    const sleep = vi.fn(async () => {});
+    const got = await fetchWhenStarted(fetchFn, "/api/app/session", {}, waiting, sleep);
+    expect(got.status).toBe(200);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(waiting).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    [403, "unassigned"],
+    [503, "other"],
+    [401, "unauthenticated"],
+  ])("returns %i %s at once", async (status, code) => {
+    const fetchFn = vi.fn(async () => answer(status, code));
+    const waiting = vi.fn();
+    const got = await fetchWhenStarted(fetchFn, "/api/app/session", {}, waiting);
+    expect(await got.json()).toMatchObject({ code });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(waiting).not.toHaveBeenCalled();
   });
 });
 

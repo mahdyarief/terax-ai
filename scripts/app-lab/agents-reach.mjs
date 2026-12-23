@@ -3,7 +3,7 @@
 // and /app in Chrome. Section 8 of the plan is the contract.
 //
 //   node scripts/app-lab/agents-reach.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--case main|agy|exit|refused|all] [--a] [--b] [--c] [--keep]
+//        [--case main|agy|exit|refused|slowstart|all] [--a] [--b] [--c] [--keep]
 //   (the binary and web directory may also be given as the first two positional
 //    arguments)
 //
@@ -21,6 +21,7 @@
 // fakebin. A token value is never printed or written to a log.
 
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -83,7 +84,7 @@ function parseArgs(argv) {
     } else if (arg === "--keep") options.keep = true;
     else if (arg === "--port" || arg.startsWith("--port=")) options.port = Number(value("--port"));
     else if (arg === "--help" || arg === "-h") {
-      console.log("usage: agents-reach.mjs --binary PATH [--web DIR] [--case main|agy|exit|refused|all] [--a] [--b] [--c]");
+      console.log("usage: agents-reach.mjs --binary PATH [--web DIR] [--case main|agy|exit|refused|slowstart|all] [--a] [--b] [--c]");
       process.exit(0);
     } else if (arg.startsWith("-")) fail(`unknown option ${arg}`);
     else if (!options.binary) options.binary = arg;
@@ -103,7 +104,7 @@ function parseArgs(argv) {
   }
   if (options.cli) options.cli = path.resolve(options.cli);
   if (!options.cli || !fs.existsSync(options.cli)) fail("terax-cli not found next to the binary; pass --cli PATH");
-  if (options.cases.includes("all")) options.cases = ["main", "agy", "exit", "refused"];
+  if (options.cases.includes("all")) options.cases = ["main", "agy", "exit", "refused", "slowstart"];
   return options;
 }
 
@@ -318,7 +319,30 @@ class Case {
     note(`foreign-daemon on ${addr} (another token and pane)`);
   }
 
-  async startVite() {
+  /** The host's own window loads its page from 1420 and only then loads the
+   * Spaces. Held here, the host stays up without Spaces until release(). */
+  async startHeldFront() {
+    let release;
+    const released = new Promise((resolve) => (release = resolve));
+    this.release = release;
+    this.front = http.createServer(async (request, response) => {
+      // This script's own fetch (Node) serves the browser page and is not held.
+      if (request.headers["user-agent"] !== "node") await released;
+      const upstream = http.request({
+        host: "127.0.0.1", port: this.vitePort, path: request.url, method: request.method,
+        headers: { ...request.headers, host: `127.0.0.1:${this.vitePort}` },
+      }, (answer) => {
+        response.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(response);
+      });
+      upstream.on("error", () => response.destroy());
+      request.pipe(upstream);
+    });
+    await new Promise((resolve) => this.front.listen(1420, "127.0.0.1", resolve));
+  }
+
+  async startVite(port = 1420) {
+    this.vitePort = port;
     const web = this.options.web;
     if (!web || !fs.existsSync(web)) return;
     let root = null;
@@ -339,7 +363,7 @@ class Case {
       }
       return;
     }
-    await waitPortFree(1420);
+    await waitPortFree(port);
     const candidates = [
       path.join(root, "node_modules/vite/bin/vite.js"),
       path.join(root, "..", "node_modules/vite/bin/vite.js"),
@@ -347,7 +371,7 @@ class Case {
     ];
     const viteBin = candidates.find((candidate) => fs.existsSync(candidate));
     if (!viteBin) fail(`no vite found for ${root}`);
-    this.vite = spawn(process.execPath, [viteBin, "--config", config, "--port", "1420", "--strictPort"], {
+    this.vite = spawn(process.execPath, [viteBin, "--config", config, "--port", String(port), "--strictPort"], {
       cwd: root,
       env: { ...this.env, PATH: `${path.join(root, "node_modules/.bin")}:/usr/bin:/bin` },
       stdio: ["ignore", "pipe", "pipe"],
@@ -359,14 +383,14 @@ class Case {
     const end = Date.now() + 60_000;
     for (;;) {
       try {
-        const response = await fetch("http://127.0.0.1:1420/index.html", { signal: AbortSignal.timeout(1000) });
+        const response = await fetch(`http://127.0.0.1:${port}/index.html`, { signal: AbortSignal.timeout(1000) });
         if (response.ok) break;
       } catch {}
       if (Date.now() > end) fail(`vite did not start: ${viteLog.slice(-300)}`);
       await sleep(300);
     }
     this.viteRoot = root;
-    note(`vite serving ${root} on 127.0.0.1:1420`);
+    note(`vite serving ${root} on 127.0.0.1:${port}`);
   }
 
   async startApp() {
@@ -445,7 +469,7 @@ class Case {
     });
   }
 
-  async openBrowser() {
+  async openBrowser(waitForSpace = true) {
     this.browser = await chromium.launch({
       executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
       args: ["--no-sandbox", "--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets"],
@@ -468,6 +492,7 @@ class Case {
     if (!(status >= 200 && status < 300)) fail(`pairing answered ${status}`);
     await sleep(2500);
     await this.page.goto(`${this.base}/app/`);
+    if (!waitForSpace) return;
     const end = Date.now() + 60_000;
     for (;;) {
       const text = await this.page.locator("body").innerText().catch(() => "");
@@ -508,6 +533,8 @@ class Case {
 
   async stop() {
     try { await this.browser?.close(); } catch {}
+    this.front?.close();
+    this.front?.closeAllConnections();
     for (const child of [this.vite, this.foreign, this.app]) {
       if (!child?.pid) continue;
       try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
@@ -651,6 +678,31 @@ async function refusedFlow(newHost, run) {
   check("refused: the panel shows the not-connected sentence", !!sentence && sentence.includes("Answer any question in its terminal"), sentence ?? "");
 }
 
+/** A page that opens before the host loaded its Spaces waits, and then opens
+ * by itself. "No Spaces assigned" there is wrong and stays until a click. */
+async function slowstartFlow(run) {
+  run.prepare("two");
+  await run.startVite(1421);
+  if (!run.viteRoot) return note("slowstart: skipped, needs the web sources (--web)");
+  await run.startHeldFront();
+  await run.startApp();
+  await run.openBrowser(false);
+  const text = () => run.page.locator("body").innerText().catch(() => "");
+  const me = () => run.page.evaluate(async () => (await (await fetch("/api/me")).json()).assigned);
+  await sleep(4000);
+  const early = await text();
+  check("slowstart: the page does not say No Spaces assigned while they load", !early.includes("No Spaces assigned"), early.replace(/\s+/g, " ").slice(0, 120));
+  check("slowstart: /api/me does not say unassigned while they load", (await me()) !== false);
+  run.release();
+  const end = Date.now() + 40_000;
+  while (!(await run.page.locator("button[title=Agents][aria-expanded]").first().isVisible().catch(() => false))) {
+    if (Date.now() > end) fail(`slowstart: the page did not open by itself: ${(await text()).slice(0, 160)}`);
+    await sleep(200);
+  }
+  check("slowstart: the page opened by itself once the Spaces were loaded", true);
+  check("slowstart: no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
+}
+
 async function runCase(name, options, newHost) {
   const run = new Case(options, newHost, name);
   console.log(`== case ${name} (binary ${options.binary}, switches A=${options.a} B=${options.b} C=${options.c}, newHost=${newHost})`);
@@ -659,6 +711,7 @@ async function runCase(name, options, newHost) {
     else if (name === "agy") await agyFlow(options, newHost, run);
     else if (name === "exit") await exitFlow(newHost, run);
     else if (name === "refused") await refusedFlow(newHost, run);
+    else if (name === "slowstart") await slowstartFlow(run);
     else fail(`unknown case ${name}`);
     if (name === "main" || name === "agy") await run.showCoordinatorTab();
     console.log(`PASS case ${name}`);

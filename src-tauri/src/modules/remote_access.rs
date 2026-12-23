@@ -2936,8 +2936,11 @@ impl AccessProvider for SolidAccess {
         self.scope_error(scope).is_none()
     }
 
-    fn assigned(&self, scope: &AccessScope) -> bool {
-        self.scope_error(scope).is_none()
+    fn refusal(&self, scope: &AccessScope) -> Option<AccessError> {
+        self.scope_error(scope).map(|error| match error.code.as_str() {
+            "workspace_unavailable" => error,
+            _ => AccessError::unassigned(),
+        })
     }
 
     fn snapshot(&self, scope: &AccessScope) -> Result<TabSnapshot, AccessError> {

@@ -1,7 +1,7 @@
 import {
   createTauriInternals,
   decodeRelayPayload,
-  fetchRetryingRateLimit,
+  fetchWhenStarted,
   type RemoteSessionState,
 } from "./internals";
 import { newDocumentNonce } from "../api";
@@ -210,7 +210,7 @@ async function bootstrap(): Promise<void> {
   // Hold the id from now on, so a duplicate made while this page boots
   // asks and gets its own.
   if (tab) answerClaims(tabs, tab);
-  const res = await fetchRetryingRateLimit(
+  const res = await fetchWhenStarted(
     globalThis.fetch.bind(globalThis),
     "/api/app/session",
     {
@@ -222,7 +222,9 @@ async function bootstrap(): Promise<void> {
       },
       body: JSON.stringify(tab ? { tab } : {}),
     },
+    () => setReconnectBanner(true),
   );
+  setReconnectBanner(false);
   if (!res.ok) {
     const reason = (await res.text().catch(() => "")).trim();
     let code = "";

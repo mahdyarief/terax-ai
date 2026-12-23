@@ -289,7 +289,11 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
         return match caller(deps, request.headers()) {
             Some(caller) => {
                 let scope = scope_from(deps, &caller, request.headers());
-                let assigned = deps.access.assigned(&scope);
+                // Spaces still loading is no answer to "is it assigned".
+                let assigned = deps
+                    .access
+                    .refusal(&scope)
+                    .is_none_or(|error| error.code == "workspace_unavailable");
                 secure(json(
                     StatusCode::OK,
                     &device_json_assigned(&caller, assigned),
@@ -1596,7 +1600,7 @@ pub(super) mod tests {
         }
     }
 
-    fn deps(port: u16) -> Deps {
+    pub(crate) fn deps(port: u16) -> Deps {
         Deps {
             assets: Arc::new(Files),
             tabs: Arc::new(TabRegistry::new()),

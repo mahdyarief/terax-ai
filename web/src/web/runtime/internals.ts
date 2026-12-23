@@ -118,6 +118,31 @@ export async function fetchRetryingRateLimit(
   return response;
 }
 
+/**
+ * Fetches, waiting while the host has not loaded its Spaces yet: it answers
+ * before its own window has booted the workspace.
+ */
+export async function fetchWhenStarted(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  onWaiting: () => void,
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms)),
+): Promise<Response> {
+  for (;;) {
+    const response = await fetchRetryingRateLimit(fetchFn, url, init, sleep);
+    if (response.status !== 503) return response;
+    const body: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (errorCodeOf(body) !== "workspace_unavailable") return response;
+    onWaiting();
+    await sleep(500);
+  }
+}
+
 function errorCodeOf(body: unknown): string | null {
   return body && typeof body === "object" && "code" in body
     ? String((body as { code?: unknown }).code ?? "")

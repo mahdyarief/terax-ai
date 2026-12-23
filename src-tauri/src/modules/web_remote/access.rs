@@ -85,9 +85,10 @@ impl AccessError {
 /// Provider I implements in `remote_access.rs` on an app-managed service.
 pub trait AccessProvider: Send + Sync {
     fn current(&self, scope: &AccessScope) -> bool;
-    /// True iff at least one granted space is live for this scope.
-    fn assigned(&self, scope: &AccessScope) -> bool {
-        self.current(scope)
+    /// Why this scope gets no session: `workspace_unavailable` while the host
+    /// has not loaded its Spaces yet, `unassigned` when none of them is granted.
+    fn refusal(&self, scope: &AccessScope) -> Option<AccessError> {
+        (!self.current(scope)).then(AccessError::unassigned)
     }
     fn snapshot(&self, scope: &AccessScope) -> Result<TabSnapshot, AccessError>;
     fn authorize_pty(&self, scope: &AccessScope, pty_id: u32) -> Result<(), AccessError>;
