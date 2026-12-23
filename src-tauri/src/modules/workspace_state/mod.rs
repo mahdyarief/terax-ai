@@ -2004,6 +2004,169 @@ pub(crate) enum ReattachOrigin<'a> {
     },
 }
 
+#[derive(Debug)]
+struct ReattachModelStep {
+    tab_id: u32,
+    space_id: String,
+    leaf_id: u32,
+    blocks: bool,
+    target: Target,
+}
+
+/// Opens or focuses the tab for a reattached shell and returns it with its Space.
+#[allow(clippy::too_many_arguments)]
+fn reattach_model_step(
+    model: &mut Workspace,
+    origin: ReattachOrigin<'_>,
+    saved: Option<&HostedLeaf>,
+    app_id: u32,
+    instance: &str,
+    window_exists: impl Fn(&str) -> bool,
+    now: f64,
+) -> Result<ReattachModelStep, String> {
+    if let Some(leaf) = saved {
+        let space_id = leaf.target.pane.space_id.0.clone();
+        let space = model
+            .spaces()
+            .iter()
+            .find(|space| space.meta.id == space_id)
+            .ok_or("saved terminal space no longer exists")?;
+        let space_window = space.meta.terminal_window().to_owned();
+        match origin {
+            ReattachOrigin::Window(caller) => {
+                if !window_exists(&space_window) {
+                    return Err("the original terminal window is unavailable".into());
+                }
+                if caller != "settings" && caller != space_window {
+                    return Err("the original terminal belongs to a different workspace window".into());
+                }
+            }
+            ReattachOrigin::Browser { space_ids, .. } => {
+                if !space_ids.contains(&space_id) {
+                    return Err("terminal belongs to a space not granted to this device".into());
+                }
+                if !space.meta.env.is_local() {
+                    return Err("a terminal of this computer opens only in a local space".into());
+                }
+            }
+        }
+        match origin {
+            ReattachOrigin::Window(_) => {
+                model
+                    .apply_in_window(
+                        &space_window,
+                        WorkspaceCommand::SwitchSpace { space_id: space_id.clone() },
+                        now,
+                    )
+                    .map_err(|error| format!("{error:?}"))?;
+                model
+                    .apply_in_window(
+                        &space_window,
+                        WorkspaceCommand::FocusTab { tab_id: leaf.tab_id },
+                        now,
+                    )
+                    .map_err(|error| format!("{error:?}"))?;
+            }
+            ReattachOrigin::Browser { .. } => {
+                model
+                    .apply_for_browser(WorkspaceCommand::FocusTab { tab_id: leaf.tab_id }, now)
+                    .map_err(|error| format!("{error:?}"))?;
+            }
+        }
+        return Ok(ReattachModelStep {
+            tab_id: leaf.tab_id,
+            space_id,
+            leaf_id: leaf.leaf_id,
+            blocks: leaf.blocks,
+            target: leaf.target.clone(),
+        });
+    }
+
+    let space = match origin {
+        ReattachOrigin::Window(caller) => {
+            if let Some(space_id) = crate::space_id_from_label(caller) {
+                model.spaces().iter().find(|space| space.meta.id == space_id)
+            } else if caller == "main" {
+                model
+                    .active_id()
+                    .and_then(|id| model.spaces().iter().find(|space| space.meta.id == id && space.meta.terminal_window() == "main"))
+                    .or_else(|| model.spaces().iter().find(|space| space.meta.terminal_window() == "main"))
+            } else {
+                model.active_id().and_then(|id| model.spaces().iter().find(|space| space.meta.id == id))
+            }
+            .filter(|space| window_exists(space.meta.terminal_window()))
+            .or_else(|| {
+                model
+                    .spaces()
+                    .iter()
+                    .find(|space| space.meta.terminal_window() == "main" && window_exists("main"))
+            })
+            .ok_or("no local workspace space is available to reattach this terminal")?
+        }
+        ReattachOrigin::Browser { space_id, space_ids } => {
+            if !space_ids.contains(space_id) {
+                return Err("space not granted".into());
+            }
+            model
+                .spaces()
+                .iter()
+                .find(|space| space.meta.id == space_id)
+                .ok_or("no local workspace space is available to reattach this terminal")?
+        }
+    };
+    let space_id = space.meta.id.clone();
+    let root = space.meta.root.clone();
+    let space_window = space.meta.terminal_window().to_owned();
+    let local = space.meta.env.is_local();
+    if let ReattachOrigin::Browser { .. } = origin {
+        if !local {
+            return Err("a terminal of this computer opens only in a local space".into());
+        }
+    }
+    if let ReattachOrigin::Window(caller) = origin {
+        if caller != "settings" && caller != space_window {
+            return Err("the selected workspace belongs to a different window".into());
+        }
+    }
+    let open = WorkspaceCommand::OpenTab {
+        space_id: space_id.clone(),
+        activate: true,
+        tab: OpenTab::Terminal { cwd: root, blocks: false, private: false, shell: None },
+    };
+    let opened = match origin {
+        ReattachOrigin::Window(_) => model.apply_in_window(&space_window, open, now),
+        ReattachOrigin::Browser { .. } => model.apply_for_browser(open, now),
+    };
+    let tab_id = opened
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("workspace did not create a terminal tab")?;
+    let mut panes = Vec::new();
+    for tab in model.spaces().iter().flat_map(|space| &space.tabs).filter(|tab| tab.id == tab_id) {
+        if let TabKind::Terminal(terminal) = &tab.kind {
+            collect_pane_projections(&space_id, tab_id, &terminal.tree, &mut panes);
+        }
+    }
+    let pane = panes.into_iter().next().ok_or("new terminal tab has no pane")?;
+    let target = Target {
+        pane: pane.pane,
+        host_id: HostId(HOSTED_HOST.to_owned()),
+        session_id: SessionId(format!("host-{app_id}")),
+        pty_instance: terax_state::workspace::PtyInstanceId(instance.to_owned()),
+        pty_id: app_id,
+    };
+    match write_target(model, &target) {
+        TargetWrite::Changed | TargetWrite::Unchanged => {}
+        _ => return Err("new terminal pane could not claim the detached session".into()),
+    }
+    Ok(ReattachModelStep {
+        tab_id,
+        space_id,
+        leaf_id: pane.leaf_id,
+        blocks: false,
+        target,
+    })
+}
+
 impl WorkspaceService {
     /// Claims a host terminal and binds it to an existing original pane when
     /// one remains, otherwise creates a normal workspace tab targeting that
@@ -2026,6 +2189,7 @@ impl WorkspaceService {
             started_ms,
             instance,
         )
+        .map(|(tab_id, _)| tab_id)
     }
 
     /// Browser reattach: the page's space and any saved pane space must be
@@ -2040,7 +2204,7 @@ impl WorkspaceService {
         wire_id: u64,
         started_ms: u64,
         instance: &str,
-    ) -> Result<u32, String> {
+    ) -> Result<(u32, String), String> {
         if !scope.space_ids.contains(space_id) {
             return Err("space not granted".into());
         }
@@ -2065,7 +2229,7 @@ impl WorkspaceService {
         wire_id: u64,
         started_ms: u64,
         instance: &str,
-    ) -> Result<u32, String> {
+    ) -> Result<(u32, String), String> {
         let app_id = crate::modules::pty::hosted_ids::app_id(wire_id)?;
         let service = self.clone();
         self.with_session(|session| {
@@ -2077,98 +2241,30 @@ impl WorkspaceService {
             if existing.len() > 1 {
                 return Err("terminal ownership is ambiguous across workspace panes".into());
             }
-            let (tab_id, leaf_id, blocks, target) = if let Some(leaf) = existing.into_iter().next() {
+            let saved = existing.into_iter().next();
+            if let Some(leaf) = &saved {
                 if leaf.private {
                     return Err("private terminal sessions cannot be listed or reattached here".into());
                 }
                 if leaf.target.pty_instance.as_str() != instance {
                     return Err("saved pane belongs to a different terminal host instance".into());
                 }
-                let space_id = leaf.target.pane.space_id.0.clone();
-                let space_window = session.model.spaces().iter()
-                    .find(|space| space.meta.id == space_id)
-                    .map(|space| space.meta.terminal_window().to_owned())
-                    .ok_or("saved terminal space no longer exists")?;
-                match origin {
-                    ReattachOrigin::Window(caller) => {
-                        if app.get_webview_window(&space_window).is_none() {
-                            return Err("the original terminal window is unavailable".into());
-                        }
-                        if caller != "settings" && caller != space_window {
-                            return Err("the original terminal belongs to a different workspace window".into());
-                        }
-                    }
-                    ReattachOrigin::Browser { space_ids, .. } => {
-                        if !space_ids.contains(&space_id) {
-                            return Err("terminal belongs to a space not granted to this device".into());
-                        }
-                    }
-                }
-                session.model.apply_in_window(&space_window,
-                    WorkspaceCommand::SwitchSpace { space_id }, now())
-                    .map_err(|error| format!("{error:?}"))?;
-                session.model.apply_in_window(&space_window,
-                    WorkspaceCommand::FocusTab { tab_id: leaf.tab_id }, now())
-                    .map_err(|error| format!("{error:?}"))?;
-                (leaf.tab_id, leaf.leaf_id, leaf.blocks, leaf.target)
-            } else {
-                let space = match origin {
-                    ReattachOrigin::Window(caller) => {
-                        if let Some(space_id) = crate::space_id_from_label(caller) {
-                            session.model.spaces().iter().find(|space| space.meta.id == space_id)
-                        } else if caller == "main" {
-                            session.model.active_id()
-                                .and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id && space.meta.terminal_window() == "main"))
-                                .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main"))
-                        } else {
-                            session.model.active_id().and_then(|id| session.model.spaces().iter().find(|space| space.meta.id == id))
-                        }.filter(|space| app.get_webview_window(space.meta.terminal_window()).is_some())
-                            .or_else(|| session.model.spaces().iter().find(|space| space.meta.terminal_window() == "main" && app.get_webview_window("main").is_some()))
-                            .ok_or("no local workspace space is available to reattach this terminal")?
-                    }
-                    ReattachOrigin::Browser { space_id, space_ids } => {
-                        if !space_ids.contains(space_id) {
-                            return Err("space not granted".into());
-                        }
-                        session.model.spaces().iter()
-                            .find(|space| space.meta.id == space_id)
-                            .ok_or("no local workspace space is available to reattach this terminal")?
-                    }
-                };
-                let space_id = space.meta.id.clone();
-                let root = space.meta.root.clone();
-                let space_window = space.meta.terminal_window().to_owned();
-                if let ReattachOrigin::Window(caller) = origin {
-                    if caller != "settings" && caller != space_window {
-                        return Err("the selected workspace belongs to a different window".into());
-                    }
-                }
-                let tab_id = session.model.apply_in_window(&space_window, WorkspaceCommand::OpenTab {
-                    space_id: space_id.clone(),
-                    activate: true,
-                    tab: OpenTab::Terminal { cwd: root, blocks: false, private: false, shell: None },
-                }, now()).map_err(|error| format!("{error:?}"))?
-                    .ok_or("workspace did not create a terminal tab")?;
-                let mut panes = Vec::new();
-                for tab in session.model.spaces().iter().flat_map(|space| &space.tabs).filter(|tab| tab.id == tab_id) {
-                    if let TabKind::Terminal(terminal) = &tab.kind {
-                        collect_pane_projections(&space_id, tab_id, &terminal.tree, &mut panes);
-                    }
-                }
-                let pane = panes.into_iter().next().ok_or("new terminal tab has no pane")?;
-                let target = Target {
-                    pane: pane.pane,
-                    host_id: HostId(HOSTED_HOST.to_owned()),
-                    session_id: SessionId(format!("host-{app_id}")),
-                    pty_instance: terax_state::workspace::PtyInstanceId(instance.to_owned()),
-                    pty_id: app_id,
-                };
-                match write_target(&mut session.model, &target) {
-                    TargetWrite::Changed | TargetWrite::Unchanged => {}
-                    _ => return Err("new terminal pane could not claim the detached session".into()),
-                }
-                (tab_id, pane.leaf_id, false, target)
-            };
+            }
+            let ReattachModelStep {
+                tab_id,
+                space_id: holding_space,
+                leaf_id,
+                blocks,
+                target,
+            } = reattach_model_step(
+                &mut session.model,
+                origin,
+                saved.as_ref(),
+                app_id,
+                instance,
+                |label| app.get_webview_window(label).is_some(),
+                now(),
+            )?;
 
             if let Err(error) = crate::modules::pty::hosted_client::attach_detached(
                 ptys, app, "main", app_id, (Some(leaf_id), Some(tab_id)), blocks,
@@ -2193,7 +2289,7 @@ impl WorkspaceService {
                 return Err(error);
             }
             service.changed(session);
-            Ok(tab_id)
+            Ok((tab_id, holding_space))
         })
     }
 
@@ -2492,3 +2588,149 @@ mod worker_request;
 pub(crate) mod worker_host;
 pub(crate) mod usage;
 pub(crate) mod cli_decision;
+
+#[cfg(test)]
+mod reattach_model_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn add_space(model: &mut Workspace, name: &str, env: WorkspaceEnv) -> String {
+        model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: name.into(),
+                    root: Some("/launch".into()),
+                    env,
+                },
+                1.0,
+            )
+            .unwrap();
+        model.active_id().unwrap().to_owned()
+    }
+
+    fn first_tab(model: &Workspace, space_id: &str) -> u32 {
+        model
+            .spaces()
+            .iter()
+            .find(|space| space.meta.id == space_id)
+            .unwrap()
+            .tabs[0]
+            .id
+    }
+
+    fn hosted_leaf_at(model: &Workspace, space_id: &str, tab_id: u32) -> HostedLeaf {
+        let mut panes = Vec::new();
+        for tab in model.spaces().iter().flat_map(|space| &space.tabs).filter(|tab| tab.id == tab_id) {
+            if let TabKind::Terminal(terminal) = &tab.kind {
+                collect_pane_projections(space_id, tab_id, &terminal.tree, &mut panes);
+            }
+        }
+        let pane = panes.into_iter().next().unwrap();
+        HostedLeaf {
+            target: Target {
+                pane: pane.pane,
+                host_id: HostId(HOSTED_HOST.to_owned()),
+                session_id: SessionId("host-7".into()),
+                pty_instance: terax_state::workspace::PtyInstanceId("inst".into()),
+                pty_id: 7,
+            },
+            tab_id,
+            leaf_id: pane.leaf_id,
+            blocks: false,
+            private: false,
+        }
+    }
+
+    #[test]
+    fn browser_reattach_focuses_saved_pane_in_space_shown_by_page() {
+        let mut model = Workspace::new();
+        let a = add_space(&mut model, "A", WorkspaceEnv::Local);
+        let tab = first_tab(&model, &a);
+        let leaf = hosted_leaf_at(&model, &a, tab);
+        let label = "remote-dev-tab";
+        assert_eq!(model.host_main_spaces(label, |_| true).len(), 1);
+        let before_active = model.active_id().map(str::to_owned);
+        let ids = BTreeSet::from([a.clone()]);
+        let step = reattach_model_step(
+            &mut model,
+            ReattachOrigin::Browser { space_id: &a, space_ids: &ids },
+            Some(&leaf),
+            7,
+            "inst",
+            |_| false,
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(step.tab_id, tab);
+        assert_eq!(step.space_id, a);
+        assert_eq!(model.active_id().map(str::to_owned), before_active);
+    }
+
+    #[test]
+    fn browser_reattach_in_main_space_keeps_active_space() {
+        let mut model = Workspace::new();
+        let a = add_space(&mut model, "A", WorkspaceEnv::Local);
+        let b = add_space(&mut model, "B", WorkspaceEnv::Local);
+        let ids = BTreeSet::from([a.clone(), b.clone()]);
+        let step = reattach_model_step(
+            &mut model,
+            ReattachOrigin::Browser { space_id: &a, space_ids: &ids },
+            None,
+            7,
+            "inst",
+            |_| false,
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(step.space_id, a);
+        assert_eq!(model.space_for_tab(step.tab_id).unwrap().meta.id, a);
+        assert_eq!(model.active_id(), Some(b.as_str()));
+    }
+
+    #[test]
+    fn browser_reattach_refuses_ssh_space_without_changes() {
+        let mut model = Workspace::new();
+        let ssh = add_space(
+            &mut model,
+            "Remote",
+            WorkspaceEnv::Ssh { host: terax_state::workspace::SshHost::try_from("box").unwrap() },
+        );
+        let ids = BTreeSet::from([ssh.clone()]);
+        let before = view_bytes(&model);
+        let err = reattach_model_step(
+            &mut model,
+            ReattachOrigin::Browser { space_id: &ssh, space_ids: &ids },
+            None,
+            7,
+            "inst",
+            |_| false,
+            2.0,
+        )
+        .unwrap_err();
+        assert_eq!(err, "a terminal of this computer opens only in a local space");
+        assert_eq!(view_bytes(&model), before);
+    }
+
+    #[test]
+    fn desktop_reattach_switches_to_saved_pane_space() {
+        let mut model = Workspace::new();
+        let a = add_space(&mut model, "A", WorkspaceEnv::Local);
+        let tab = first_tab(&model, &a);
+        let leaf = hosted_leaf_at(&model, &a, tab);
+        let b = add_space(&mut model, "B", WorkspaceEnv::Local);
+        assert_eq!(model.active_id(), Some(b.as_str()));
+        let step = reattach_model_step(
+            &mut model,
+            ReattachOrigin::Window("main"),
+            Some(&leaf),
+            7,
+            "inst",
+            |_| true,
+            3.0,
+        )
+        .unwrap();
+        assert_eq!(step.tab_id, tab);
+        assert_eq!(step.space_id, a);
+        assert_eq!(model.active_id(), Some(a.as_str()));
+    }
+}

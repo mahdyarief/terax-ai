@@ -804,7 +804,7 @@ impl WorkspaceService {
             let before = view_bytes(&session.model);
             session
                 .model
-                .apply(command, now())
+                .apply_for_browser(command, now())
                 .map_err(apply_error)?;
             if source_id != target_id {
                 if let Some(space) = session
@@ -1489,5 +1489,63 @@ mod tests {
         let service = WorkspaceService::default();
         *service.0.session.lock().unwrap() = Some(sess);
         assert!(service.protected_hosted_ids().contains(&123));
+    }
+
+    #[test]
+    fn moving_only_tab_of_active_space_from_browser_keeps_active_id() {
+        use crate::modules::pty::PtyState;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ws.json");
+        let mut sess = session(path);
+        let a = sess.model.spaces()[0].meta.id.clone();
+        sess.model
+            .apply(
+                WorkspaceCommand::CreateSpace {
+                    name: "Other".into(),
+                    root: None,
+                    env: WorkspaceEnv::Local,
+                },
+                2.0,
+            )
+            .unwrap();
+        let b = sess.model.spaces()[1].meta.id.clone();
+        sess.model
+            .apply(WorkspaceCommand::SwitchSpace { space_id: a.clone() }, 3.0)
+            .unwrap();
+        let tab = sess.model.spaces()[0].tabs[0].id;
+        let stamp = sess.stamp.clone();
+
+        let service = WorkspaceService::default();
+        *service.0.session.lock().unwrap() = Some(sess);
+        let app = mock_builder()
+            .manage(service.clone())
+            .manage(StateStream::default())
+            .manage(PtyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let scope = AccessScope {
+            device_id: "d1".into(),
+            tab: String::new(),
+            session_id: String::new(),
+            document_id: String::new(),
+            grant_epoch: 0,
+            space_ids: [a.clone(), b.clone()].into(),
+        };
+
+        service
+            .remote_move_tab(app.handle(), &scope, tab, &b, &stamp)
+            .unwrap();
+        let (active, holding) = service
+            .with_session(|session| {
+                Ok((
+                    session.model.active_id().map(str::to_owned),
+                    session.model.space_for_tab(tab).map(|space| space.meta.id.clone()),
+                ))
+            })
+            .unwrap();
+        assert_eq!(active, Some(a));
+        assert_eq!(holding, Some(b));
     }
 }

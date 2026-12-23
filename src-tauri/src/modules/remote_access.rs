@@ -47,6 +47,32 @@ fn bump_docs_for_topic(docs: &mut std::collections::HashMap<String, scoped::Remo
     touched
 }
 
+/// Selects the Space and tab in the documents bound to `scope`, as `openTab` does.
+fn select_docs_for_scope(
+    docs: &mut HashMap<String, scoped::RemoteDocument>,
+    scope: &AccessScope,
+    space_id: &str,
+    tab_id: u32,
+) -> Result<(), AccessError> {
+    let tokens: Vec<String> = docs
+        .iter()
+        .filter(|(_, doc)| doc.matches_scope(scope))
+        .map(|(token, _)| token.clone())
+        .collect();
+    if tokens.is_empty() {
+        return Err(scoped::stream_expired("scoped document expired"));
+    }
+    for token in &tokens {
+        if let Some(doc) = docs.get_mut(token) {
+            doc.selected_space = Some(space_id.to_string());
+            doc.focused_tab = Some(tab_id);
+            doc.needs_snapshot = true;
+            doc.bump();
+        }
+    }
+    Ok(())
+}
+
 impl super::state_stream::RemoteDocuments for SolidAccess {
     fn owns(&self, label: &str, token: &str) -> bool {
         let docs = self.documents.lock().unwrap();
@@ -386,6 +412,12 @@ impl SolidAccess {
         token
     }
 
+    fn select_for_scope(&self, scope: &AccessScope, space_id: &str, tab_id: u32) -> Result<(), AccessError> {
+        select_docs_for_scope(&mut self.documents.lock().unwrap(), scope, space_id, tab_id)?;
+        self.touch();
+        Ok(())
+    }
+
     fn scoped_topic_frame(
         &self,
         scope: &AccessScope,
@@ -567,7 +599,7 @@ impl SolidAccess {
         args: &serde_json::Value,
     ) -> Result<serde_json::Value, AccessError> {
         let (space_id, id, started_ms, instance) = browser_reattach_args(&self.app, scope, args)?;
-        let tab_id = self
+        let (tab_id, holding_space) = self
             .workspace_service()
             .reattach_detached_for_scope(
                 &self.app,
@@ -585,6 +617,7 @@ impl SolidAccess {
                     AccessError::new("workspace_unavailable", &error)
                 }
             })?;
+        self.select_for_scope(scope, &holding_space, tab_id)?;
         Ok(serde_json::json!(tab_id))
     }
 
@@ -1439,16 +1472,7 @@ impl SolidAccess {
                     }
                 }
                 if let (true, Some(tab_id)) = (activate, id) {
-                    let tokens = self.scoped_doc_tokens(scope)?;
-                    let mut docs = self.documents.lock().unwrap();
-                    for token in &tokens {
-                        if let Some(doc) = docs.get_mut(token) {
-                            doc.selected_space = Some(space_id.to_string());
-                            doc.focused_tab = Some(tab_id);
-                            doc.needs_snapshot = true;
-                            doc.bump();
-                        }
-                    }
+                    self.select_for_scope(scope, space_id, tab_id)?;
                 }
                 self.touch();
                 return Ok(serde_json::json!(id));
@@ -4174,5 +4198,42 @@ mod tests {
             .code,
             "forbidden"
         );
+    }
+
+    #[test]
+    fn reattach_selects_space_and_tab_only_for_calling_page_documents() {
+        let scope = AccessScope {
+            session_id: "s1".into(),
+            device_id: "d1".into(),
+            document_id: "doc1".into(),
+            grant_epoch: 1,
+            tab: "tab1".into(),
+            space_ids: ["sp-1".to_string()].into_iter().collect(),
+        };
+        let other_scope = AccessScope { document_id: "doc2".into(), ..scope.clone() };
+        let mut docs = std::collections::HashMap::new();
+        let mut owner = scoped::RemoteDocument::new(&scope);
+        owner.rev = 40;
+        owner.needs_snapshot = false;
+        owner.selected_space = Some("sp-old".into());
+        let mut other = scoped::RemoteDocument::new(&other_scope);
+        other.rev = 10;
+        other.needs_snapshot = false;
+        other.selected_space = Some("sp-other".into());
+        docs.insert("owner".to_string(), owner);
+        docs.insert("other".to_string(), other);
+
+        select_docs_for_scope(&mut docs, &scope, "sp-2", 77).unwrap();
+        assert_eq!(docs["owner"].selected_space.as_deref(), Some("sp-2"));
+        assert_eq!(docs["owner"].focused_tab, Some(77));
+        assert!(docs["owner"].needs_snapshot);
+        assert_eq!(docs["owner"].rev, 41);
+        assert_eq!(docs["other"].selected_space.as_deref(), Some("sp-other"));
+        assert_eq!(docs["other"].focused_tab, None);
+        assert!(!docs["other"].needs_snapshot);
+        assert_eq!(docs["other"].rev, 10);
+
+        let missing = AccessScope { document_id: "doc3".into(), ..scope };
+        assert!(select_docs_for_scope(&mut docs, &missing, "sp-2", 1).is_err());
     }
 }
