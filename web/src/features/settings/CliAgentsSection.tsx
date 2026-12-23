@@ -43,12 +43,11 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  type Element,
   For,
   onSettled,
   Show,
 } from "solid-js";
-import { SectionHeader } from "./form";
+import { FieldLabel, SectionHeader } from "./form";
 
 const NO_INTEGRATION = "none";
 const FREEBUFF_ID = "freebuff";
@@ -358,14 +357,6 @@ function AgentRow(props: {
         aria-label={`Show ${props.agent.label} in the launcher`}
       />
     </li>
-  );
-}
-
-function FieldLabel(props: { children: Element }) {
-  return (
-    <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-      {props.children}
-    </span>
   );
 }
 

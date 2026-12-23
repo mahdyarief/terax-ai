@@ -1,3 +1,4 @@
+import { Button } from "@/ui/button";
 import { createSignal, For, onSettled, untrack } from "solid-js";
 import type { SidebarView } from "./Sidebar";
 
@@ -74,16 +75,17 @@ export default function RailSettings(props: {
         }}
       </For>
       <div class="mt-4 flex items-center gap-3">
-        <button
+        <Button
           type="button"
+          variant="ghost"
           class="mr-auto text-koma-dim"
           onClick={() => setOrder(all)}
         >
           Reset
-        </button>
-        <button type="button" onClick={props.onClose}>
+        </Button>
+        <Button type="button" variant="ghost" onClick={props.onClose}>
           Cancel
-        </button>
+        </Button>
         <button
           type="button"
           class="h-7 rounded-md bg-koma-accent px-2.5 text-koma-bg"

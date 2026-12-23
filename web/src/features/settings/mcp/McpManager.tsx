@@ -1,6 +1,10 @@
 import { errorMessage } from "@/core/errorMessage";
+import { Button } from "@/ui/button";
+import { Input } from "@/ui/input";
+import { Textarea } from "@/ui/textarea";
 import { invoke } from "@tauri-apps/api/core";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, type Element, For, Show } from "solid-js";
+import { FieldLabel } from "../form";
 
 type ServerEntry = Record<string, unknown>;
 type Servers = Record<string, ServerEntry>;
@@ -126,6 +130,16 @@ function parseEnv(text: string): Record<string, string> {
   return env;
 }
 
+function Field(props: { label: string; class?: string; children: Element }) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: The control is passed in as a child.
+    <label class={["flex flex-col gap-1", props.class]}>
+      <FieldLabel>{props.label}</FieldLabel>
+      {props.children}
+    </label>
+  );
+}
+
 export function McpManager(props: { root: string }) {
   const [servers, setServers] = createSignal<Servers>({});
   const [baseline, setBaseline] = createSignal<Servers>({});
@@ -138,6 +152,8 @@ export function McpManager(props: { root: string }) {
   const [saving, setSaving] = createSignal(false);
   const [stale, setStale] = createSignal(false);
   const [newName, setNewName] = createSignal("");
+  // Few people need this part: it opens by itself only with something to show.
+  const [open, setOpen] = createSignal(false);
   let generation = 0;
 
   async function load(root: string) {
@@ -160,9 +176,11 @@ export function McpManager(props: { root: string }) {
       setServers(config.servers);
       setBaseline(config.servers);
       setJson(pretty(config.servers));
+      if (Object.keys(config.servers).length) setOpen(true);
     } catch (e) {
       if (current !== generation) return;
       setError(errorMessage(e));
+      setOpen(true);
     } finally {
       if (current === generation) setLoading(false);
     }
@@ -267,184 +285,223 @@ export function McpManager(props: { root: string }) {
   const changes = () => diffServers(baseline(), servers());
 
   return (
-    <section aria-label="MCP manager">
-      <header>
-        <h2>MCP servers</h2>
-        <p>
-          Project root: <code>{props.root}</code>
-        </p>
-        <p>
-          Connect an MCP client to Terax with <code>terax mcp</code> (stdio).
-          This editor only manages the Claude Code project{" "}
-          <code>.mcp.json</code>. Timeout and allowlist fields are not supported
-          for that file and are not written here. Other clients may not read{" "}
-          <code>.mcp.json</code>, and saving never starts a server.
-        </p>
-      </header>
+    <section
+      aria-label="MCP manager"
+      class="rounded-lg border border-border/60 bg-card/60 text-xs select-text"
+    >
+      <details open={open()} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary class="cursor-pointer px-3 py-2.5 select-none">
+          <h2 class="inline text-[12.5px] font-medium">
+            MCP servers for this project
+          </h2>
+          <p class="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+            For Claude Code. Terax's own agents are connected without this.
+          </p>
+        </summary>
+        <div class="flex min-w-0 flex-col gap-3 px-3 pb-3">
+          <p class="text-[10.5px] leading-relaxed text-muted-foreground">
+            Edits <code class="font-mono">.mcp.json</code> in{" "}
+            <code class="font-mono break-all">{props.root}</code>. Saving starts
+            no server.
+          </p>
 
-      <Show when={loading()}>
-        <p>Loading configuration...</p>
-      </Show>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
-      </Show>
-      <Show when={stale()}>
-        <p role="status">
-          The configuration changed on disk. Reload before applying.
-        </p>
-        <button type="button" onClick={() => void load(props.root)}>
-          Reload
-        </button>
-      </Show>
+          <Show when={loading()}>
+            <p class="text-muted-foreground">Loading configuration...</p>
+          </Show>
+          <Show when={error()}>
+            <p
+              role="alert"
+              class="text-[11px] break-words whitespace-pre-line text-destructive"
+            >
+              {error()}
+            </p>
+          </Show>
+          <Show when={stale()}>
+            <div class="flex flex-wrap items-center gap-2">
+              <p role="status">
+                The configuration changed on disk. Reload before applying.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void load(props.root)}
+              >
+                Reload
+              </Button>
+            </div>
+          </Show>
 
-      <Show when={!loading()}>
-        <div>
-          <label>
-            New server name
-            <input
-              value={newName()}
-              onInput={(event) => setNewName(event.currentTarget.value)}
-            />
-          </label>
-          <button
-            type="button"
-            onClick={addServer}
-            disabled={!newName().trim()}
-          >
-            Add server
-          </button>
-        </div>
+          <Show when={!loading()}>
+            <div class="flex items-end gap-2">
+              <Field label="New server name" class="min-w-0 flex-1">
+                <Input
+                  value={newName()}
+                  onInput={(event) => setNewName(event.currentTarget.value)}
+                />
+              </Field>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={addServer}
+                disabled={!newName().trim()}
+              >
+                Add server
+              </Button>
+            </div>
 
-        <For each={serverNames()}>
-          {(name) => {
-            const entry = () => servers()[name] ?? {};
-            return (
-              <fieldset>
-                <legend>{name}</legend>
-                <label>
-                  Command
-                  <input
-                    value={
-                      typeof entry().command === "string"
-                        ? (entry().command as string)
-                        : ""
-                    }
-                    onChange={(event) =>
-                      editServer(
-                        name,
-                        { command: event.currentTarget.value },
-                        event.currentTarget.value ? [] : ["command"],
-                      )
-                    }
-                  />
-                </label>
-                <label>
-                  URL
-                  <input
-                    value={
-                      typeof entry().url === "string"
-                        ? (entry().url as string)
-                        : ""
-                    }
-                    onChange={(event) =>
-                      editServer(
-                        name,
-                        { url: event.currentTarget.value },
-                        event.currentTarget.value ? [] : ["url"],
-                      )
-                    }
-                  />
-                </label>
-                <label>
-                  Arguments (one per line)
-                  <textarea
-                    value={argsText(entry())}
-                    onChange={(event) => {
-                      const lines = event.currentTarget.value
-                        .split("\n")
-                        .map((line) => line.trim())
-                        .filter(Boolean);
-                      editServer(
-                        name,
-                        { args: lines.length ? lines : undefined },
-                        lines.length ? [] : ["args"],
-                      );
-                    }}
-                  />
-                </label>
-                <label>
-                  Environment (KEY=VALUE per line)
-                  <textarea
-                    value={envText(entry())}
-                    onChange={(event) => {
-                      const env = parseEnv(event.currentTarget.value);
-                      editServer(
-                        name,
-                        { env: Object.keys(env).length ? env : undefined },
-                        Object.keys(env).length ? [] : ["env"],
-                      );
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  aria-label={`Remove ${name}`}
-                  onClick={() => removeServer(name)}
-                >
-                  Remove
-                </button>
-              </fieldset>
-            );
-          }}
-        </For>
+            <For each={serverNames()}>
+              {(name) => {
+                const entry = () => servers()[name] ?? {};
+                return (
+                  <fieldset class="flex min-w-0 flex-col gap-2 rounded-md border border-border/60 px-3 pt-1 pb-3">
+                    <legend class="max-w-full px-1 font-medium break-all">
+                      {name}
+                    </legend>
+                    <Field label="Command">
+                      <Input
+                        class="font-mono"
+                        value={
+                          typeof entry().command === "string"
+                            ? (entry().command as string)
+                            : ""
+                        }
+                        onChange={(event) =>
+                          editServer(
+                            name,
+                            { command: event.currentTarget.value },
+                            event.currentTarget.value ? [] : ["command"],
+                          )
+                        }
+                      />
+                    </Field>
+                    <Field label="URL">
+                      <Input
+                        class="font-mono"
+                        value={
+                          typeof entry().url === "string"
+                            ? (entry().url as string)
+                            : ""
+                        }
+                        onChange={(event) =>
+                          editServer(
+                            name,
+                            { url: event.currentTarget.value },
+                            event.currentTarget.value ? [] : ["url"],
+                          )
+                        }
+                      />
+                    </Field>
+                    <Field label="Arguments (one per line)">
+                      <Textarea
+                        class="font-mono"
+                        value={argsText(entry())}
+                        onChange={(event) => {
+                          const lines = event.currentTarget.value
+                            .split("\n")
+                            .map((line) => line.trim())
+                            .filter(Boolean);
+                          editServer(
+                            name,
+                            { args: lines.length ? lines : undefined },
+                            lines.length ? [] : ["args"],
+                          );
+                        }}
+                      />
+                    </Field>
+                    <Field label="Environment (KEY=VALUE per line)">
+                      <Textarea
+                        class="font-mono"
+                        value={envText(entry())}
+                        onChange={(event) => {
+                          const env = parseEnv(event.currentTarget.value);
+                          editServer(
+                            name,
+                            { env: Object.keys(env).length ? env : undefined },
+                            Object.keys(env).length ? [] : ["env"],
+                          );
+                        }}
+                      />
+                    </Field>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="self-end text-muted-foreground hover:text-destructive"
+                      aria-label={`Remove ${name}`}
+                      onClick={() => removeServer(name)}
+                    >
+                      Remove
+                    </Button>
+                  </fieldset>
+                );
+              }}
+            </For>
 
-        <label>
-          JSON
-          <textarea
-            aria-label="Servers JSON"
-            value={json()}
-            onInput={(event) => onJsonInput(event.currentTarget.value)}
-          />
-        </label>
-        <Show when={jsonError()}>
-          <p role="alert">{jsonError()}</p>
-        </Show>
-
-        <button type="button" onClick={review} disabled={!canReview()}>
-          Review changes
-        </button>
-        <Show when={reviewed()}>
-          <fieldset aria-label="Change review">
-            <h3>Review changes</h3>
-            <Show when={changes().length} fallback={<p>No changes.</p>}>
-              <ul>
-                <For each={changes()}>
-                  {(change) => (
-                    <li>
-                      <strong>
-                        {change.kind === "added"
-                          ? "Add"
-                          : change.kind === "removed"
-                            ? "Remove"
-                            : "Change"}{" "}
-                        {change.name}
-                      </strong>
-                      <pre>{change.detail}</pre>
-                    </li>
-                  )}
-                </For>
-              </ul>
+            <Field label="JSON">
+              <Textarea
+                class="max-h-80 font-mono"
+                aria-label="Servers JSON"
+                value={json()}
+                onInput={(event) => onJsonInput(event.currentTarget.value)}
+              />
+            </Field>
+            <Show when={jsonError()}>
+              <p
+                role="alert"
+                class="text-[11px] break-words whitespace-pre-line text-destructive"
+              >
+                {jsonError()}
+              </p>
             </Show>
-          </fieldset>
-        </Show>
-        <button
-          type="button"
-          onClick={() => void apply()}
-          disabled={!canApply()}
-        >
-          {saving() ? "Applying..." : "Apply changes"}
-        </button>
-      </Show>
+
+            <div class="flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={review}
+                disabled={!canReview()}
+              >
+                Review changes
+              </Button>
+              <Show when={reviewed()}>
+                <fieldset
+                  aria-label="Change review"
+                  class="min-w-0 basis-full rounded-md border border-border/60 bg-muted/30 p-3"
+                >
+                  <h3 class="mb-2 font-medium">Review changes</h3>
+                  <Show when={changes().length} fallback={<p>No changes.</p>}>
+                    <ul class="flex flex-col gap-3">
+                      <For each={changes()}>
+                        {(change) => (
+                          <li class="flex flex-col gap-1">
+                            <strong class="font-medium break-all">
+                              {change.kind === "added"
+                                ? "Add"
+                                : change.kind === "removed"
+                                  ? "Remove"
+                                  : "Change"}{" "}
+                              {change.name}
+                            </strong>
+                            <pre class="font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-muted-foreground">
+                              {change.detail}
+                            </pre>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
+                </fieldset>
+              </Show>
+              <Button
+                type="button"
+                onClick={() => void apply()}
+                disabled={!canApply()}
+              >
+                {saving() ? "Applying..." : "Apply changes"}
+              </Button>
+            </div>
+          </Show>
+        </div>
+      </details>
     </section>
   );
 }

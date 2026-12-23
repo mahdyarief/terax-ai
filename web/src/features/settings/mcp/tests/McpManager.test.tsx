@@ -40,7 +40,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it("loads project config, documents terax mcp and does not run servers", async () => {
+it("loads project config, names the file it edits and does not run servers", async () => {
   bridge.invoke.mockResolvedValue({ revision: "r1", servers: masked });
   const view = render(() => <McpManager root="/work/repo" />);
   await view.findByText("alpha");
@@ -48,11 +48,43 @@ it("loads project config, documents terax mcp and does not run servers", async (
   expect(bridge.invoke).toHaveBeenCalledWith("mcp_config_read", {
     root: "/work/repo",
   });
-  expect(view.getByText(/terax mcp/)).toBeTruthy();
-  expect(
-    view.getByText(/Timeout and allowlist fields are not supported/),
-  ).toBeTruthy();
-  expect(view.getByText(/never starts a server/)).toBeTruthy();
+  expect(view.getByText(".mcp.json")).toBeTruthy();
+  expect(view.getByText("/work/repo")).toBeTruthy();
+  expect(view.getByText(/Saving starts\s+no server/)).toBeTruthy();
+  expect(view.getByText(/connected without this/)).toBeTruthy();
+});
+
+const isOpen = (view: { container: Element }) =>
+  view.container.querySelector("details")?.open;
+
+it("stays folded for a project without servers and opens on a click", async () => {
+  bridge.invoke.mockResolvedValue({ revision: "r1", servers: {} });
+  const view = render(() => <McpManager root="/work/repo" />);
+  await view.findByLabelText("Servers JSON");
+  expect(isOpen(view)).toBe(false);
+  fireEvent.click(view.getByText("MCP servers for this project"));
+  await vi.waitFor(() => expect(isOpen(view)).toBe(true));
+  // Emptying the form again must not fold it.
+  fireEvent.input(view.getByLabelText("New server name"), {
+    target: { value: "beta" },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Add server" }));
+  fireEvent.click(view.getByRole("button", { name: "Remove beta" }));
+  expect(isOpen(view)).toBe(true);
+});
+
+it("opens by itself when the project has servers", async () => {
+  bridge.invoke.mockResolvedValue({ revision: "r1", servers: masked });
+  const view = render(() => <McpManager root="/work/repo" />);
+  await view.findByText("alpha");
+  expect(isOpen(view)).toBe(true);
+});
+
+it("opens by itself when the file cannot be read", async () => {
+  bridge.invoke.mockRejectedValue({ code: "invalid", message: "bad file" });
+  const view = render(() => <McpManager root="/work/repo" />);
+  expect((await view.findByRole("alert")).textContent).toContain("bad file");
+  expect(isOpen(view)).toBe(true);
 });
 
 it("syncs form and JSON, adds and removes servers, and requires review before apply", async () => {

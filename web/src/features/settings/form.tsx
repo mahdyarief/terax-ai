@@ -149,3 +149,11 @@ export function SettingRow(props: {
     </div>
   );
 }
+
+export function FieldLabel(props: { children: Element }) {
+  return (
+    <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
+      {props.children}
+    </span>
+  );
+}
