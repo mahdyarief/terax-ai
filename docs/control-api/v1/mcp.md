@@ -240,7 +240,8 @@ closed tasks.
 - `agent_assign`/`task_create` target an existing worker, with or without a
   role, and create a follow-up run named `<name>-next` (a long
   name is shortened to fit 64 bytes); they require human review before launch.
-  Their result also has `delivery` and `conversation`.
+  Their result also has `delivery` and `conversation`, and
+  `conversationReason` when a new conversation is started.
 - `agent_stop` returns `{ "status": "pending_confirmation", "id": "<id>" }`;
   a human allows or denies it in `StopRequests` (`DecideStop`). Confirmed stops
   affect only the exact PTY generation; the request expires after 60 seconds.
@@ -255,11 +256,16 @@ agent conversation when that is possible, and starts a new one otherwise. The
 caller cannot choose. `conversation` in the result is `continues` or `new` as it
 stands now; the review decides, and shows the person which one it is. If it
 changes after the review, the approval is refused with `stale_context`.
+With `new`, `conversationReason` says why in words: the agent or its command
+cannot continue, its session is not known, the old worker is still busy, it ran
+in another folder, or the session is open in another tab. The `next` hint
+repeats it, because the brief must then carry everything the worker needs.
 
 It continues only when all of this holds:
 
-- The agent is `claude` or `codex`, and its command in Settings is that program
-  with options Terax knows are safe to combine with resuming.
+- The agent is `claude`, `codex`, `opencode`, `antigravity` or `pi`, or a custom
+  agent whose command starts one of their programs directly, with options Terax
+  knows are safe to combine with resuming. Any other agent starts anew.
 - The agent's hooks reported one session in the worker's own terminal, and it
   never changed. Without hooks a follow-up is always a new conversation.
 - The worker has reported or is complete, or its process has exited.

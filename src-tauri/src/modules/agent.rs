@@ -13,6 +13,7 @@ enum Style {
     Claude,
     Codex,
     Gemini,
+    Antigravity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +129,13 @@ const AGENTS: &[AgentSpec] = &[
             event("AfterAgent"),
             event("SessionEnd"),
         ],
+    },
+    AgentSpec {
+        agent: "antigravity",
+        dir: ".gemini/config",
+        file: "hooks.json",
+        style: Style::Antigravity,
+        events: &[event("SessionStart"), event("PreInvocation"), event("Stop")],
     },
 ];
 
@@ -250,6 +258,16 @@ fn pi_extension() -> String {
     out
 }
 
+const OPENCODE_PLUGIN_DIR: &str = ".config/opencode/plugins/terax-notifications";
+const OPENCODE_TUI_FILE: &str = "tui.js";
+const OPENCODE_FAMILY: &str = "terax-opencode-notifications-v";
+const OPENCODE_TUI: &str = include_str!("agent_opencode_tui.js");
+/// opencode calls a local plugin without a server part broken, so this one has
+/// an empty part beside `tui.js`.
+const OPENCODE_SERVER_FILE: &str = "index.js";
+const OPENCODE_SERVER: &str = "// terax-opencode-notifications-v1\n\
+    export default { id: \"terax.notifications\", setup() {} };\n";
+
 /// Hook commands that older Terax versions wrote (OSC markers, a CONOUT$
 /// helper); recognised so an install migrates them.
 const LEGACY_MARKERS: [&str; 3] = ["notify;Terax;", "terax;notify", "__terax_notify"];
@@ -265,7 +283,7 @@ fn shell_for(style: Style, windows: bool) -> Dialect {
     match (style, windows) {
         (_, false) => Dialect::Posix,
         (Style::Claude, true) => Dialect::PowerShell,
-        (Style::Codex | Style::Gemini, true) => Dialect::Cmd,
+        (Style::Codex | Style::Gemini | Style::Antigravity, true) => Dialect::Cmd,
     }
 }
 
@@ -320,6 +338,8 @@ fn hook_group(spec: &AgentSpec, event: &EventSpec, windows: bool) -> Value {
                 hook["timeout"] = json!(u64::from(timeout) * 1000);
             }
         }
+        // Its lifecycle events list the commands without a matcher group.
+        Style::Antigravity => return hook,
     }
     let mut group = json!({ "hooks": [hook] });
     if spec.style == Style::Gemini {
@@ -336,6 +356,9 @@ fn command_is_ours(command: &str) -> bool {
 /// A matcher group is ours when it exists only to run Terax commands, so a
 /// group the user added their own commands to is never taken apart.
 fn group_is_ours(group: &Value) -> bool {
+    if let Some(command) = group.get("command").and_then(Value::as_str) {
+        return command_is_ours(command);
+    }
     let Some(hooks) = group.get("hooks").and_then(Value::as_array) else {
         return false;
     };
@@ -391,6 +414,8 @@ fn json_after(
         })?;
     }
     let mut text = existing.filter(|_| !blank(existing)).map(str::to_string);
+    // Antigravity names each set of hooks at the top level.
+    let root = if spec.style == Style::Antigravity { "terax" } else { "hooks" };
     match action {
         Action::Install => {
             let created = text.is_none();
@@ -398,9 +423,9 @@ fn json_after(
             for event in spec.events {
                 let edited = if event.wanted {
                     let group = hook_group(spec, event, windows);
-                    agent_json::upsert(&current, &["hooks", event.event], &group, &group_is_ours)
+                    agent_json::upsert(&current, &[root, event.event], &group, &group_is_ours)
                 } else {
-                    agent_json::remove_matching(&current, &["hooks", event.event], &group_is_ours)
+                    agent_json::remove_matching(&current, &[root, event.event], &group_is_ours)
                 };
                 current = edited.map_err(|error| format!("{}: {error}", path.display()))?;
             }
@@ -415,7 +440,7 @@ fn json_after(
             };
             for event in spec.events {
                 current =
-                    agent_json::remove_matching(&current, &["hooks", event.event], &group_is_ours)
+                    agent_json::remove_matching(&current, &[root, event.event], &group_is_ours)
                         .map_err(|error| format!("{}: {error}", path.display()))?;
             }
             Ok(Some(current))
@@ -423,18 +448,47 @@ fn json_after(
     }
 }
 
-fn pi_after(existing: Option<&str>, action: Action, path: &Path) -> Result<Option<String>, String> {
-    let foreign =
-        existing.is_some_and(|text| !text.trim().is_empty() && !text.contains(PI_EXTENSION_FAMILY));
+/// A file that is Terax's as a whole: `family` marks every version of it.
+fn owned_after(
+    existing: Option<&str>,
+    action: Action,
+    path: &Path,
+    family: &str,
+    contents: String,
+) -> Result<Option<String>, String> {
+    let foreign = existing.is_some_and(|text| !text.trim().is_empty() && !text.contains(family));
     match action {
         Action::Install if foreign => Err(format!(
             "{} is not managed by Terax; refusing to overwrite",
             path.display()
         )),
-        Action::Install => Ok(Some(pi_extension())),
+        Action::Install => Ok(Some(contents)),
         Action::Uninstall if foreign => Ok(existing.map(str::to_string)),
         Action::Uninstall => Ok(None),
     }
+}
+
+fn pi_after(existing: Option<&str>, action: Action, path: &Path) -> Result<Option<String>, String> {
+    owned_after(existing, action, path, PI_EXTENSION_FAMILY, pi_extension())
+}
+
+/// Brings the server part of the opencode plugin in line with `action`;
+/// returns whether that was, or would be, a change.
+fn opencode_server(tui: &Path, action: Action, write: bool) -> Result<bool, String> {
+    let path = tui.with_file_name(OPENCODE_SERVER_FILE);
+    let existing = read_existing(&path)?;
+    let after = owned_after(
+        existing.as_deref(),
+        action,
+        &path,
+        OPENCODE_FAMILY,
+        OPENCODE_SERVER.to_string(),
+    )?;
+    let changed = after != existing;
+    if write && changed {
+        write_or_remove(&path, after.as_deref())?;
+    }
+    Ok(changed)
 }
 
 #[derive(Serialize, Debug, PartialEq, specta::Type)]
@@ -461,6 +515,9 @@ fn config_path(agent: &str) -> Result<PathBuf, String> {
     if agent == "pi" {
         return home_path(PI_EXTENSION_DIR, PI_EXTENSION_FILE);
     }
+    if agent == "opencode" {
+        return home_path(OPENCODE_PLUGIN_DIR, OPENCODE_TUI_FILE);
+    }
     let spec = find(agent)?;
     home_path(spec.dir, spec.file)
 }
@@ -482,10 +539,14 @@ fn plan_at(
 ) -> Result<HooksPlan, String> {
     let after = if agent == "pi" {
         pi_after(existing.as_deref(), action, path)?
+    } else if agent == "opencode" {
+        owned_after(existing.as_deref(), action, path, OPENCODE_FAMILY, OPENCODE_TUI.to_string())?
     } else {
         json_after(find(agent)?, existing.as_deref(), action, windows, path)?
     };
-    let changed = after != existing;
+    // Asked first: a foreign server part refuses the plan before any write.
+    let server_changed = agent == "opencode" && opencode_server(path, action, false)?;
+    let changed = server_changed || after != existing;
     Ok(HooksPlan {
         agent: agent.to_string(),
         action: action.as_str().to_string(),
@@ -574,10 +635,20 @@ fn apply_plan(plan: &HooksPlan) -> Result<(), String> {
     if !plan.changed {
         return Ok(());
     }
-    match &plan.after {
-        Some(contents) => write_atomic(&path, contents),
+    if plan.agent == "opencode" {
+        opencode_server(&path, Action::parse(&plan.action)?, true)?;
+    }
+    if plan.after == plan.before {
+        return Ok(());
+    }
+    write_or_remove(&path, plan.after.as_deref())
+}
+
+fn write_or_remove(path: &Path, contents: Option<&str>) -> Result<(), String> {
+    match contents {
+        Some(contents) => write_atomic(path, contents),
         None => {
-            let target = write_target(&path)?;
+            let target = write_target(path)?;
             std::fs::remove_file(&target).map_err(|e| format!("remove {}: {e}", target.display()))
         }
     }

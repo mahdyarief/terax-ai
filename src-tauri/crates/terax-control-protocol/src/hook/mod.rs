@@ -36,6 +36,7 @@ pub enum AgentName {
     Pi,
     OpenCode,
     Grok,
+    Antigravity,
 }
 
 impl AgentName {
@@ -47,6 +48,7 @@ impl AgentName {
             "pi" => Self::Pi,
             "opencode" => Self::OpenCode,
             "grok" => Self::Grok,
+            "antigravity" => Self::Antigravity,
             _ => return None,
         })
     }
@@ -59,6 +61,7 @@ impl AgentName {
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
             Self::Grok => "grok",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -242,6 +245,7 @@ mod tests {
             AgentName::Pi,
             AgentName::OpenCode,
             AgentName::Grok,
+            AgentName::Antigravity,
         ] {
             assert_eq!(AgentName::parse(agent.as_str()), Some(agent));
             assert_eq!(serde_json::to_value(agent).unwrap(), json!(agent.as_str()));

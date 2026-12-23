@@ -2556,7 +2556,8 @@ fn execute_inner(
                                 role: members[i].role.clone(),
                                 task_revision: 1,
                                 complete: false,
-                                talk: continuation::Talk::new(&staged.root.to_string_lossy(), ended),
+                                talk: continuation::Talk::new(&staged.root.to_string_lossy(), ended)
+                                    .run_by(&members[i].provider, &launches[i]),
                                 continued: continues[i],
                                 skills: delegation::skills(&team, &members[i]),
                                 space: req.space_id.clone(),
