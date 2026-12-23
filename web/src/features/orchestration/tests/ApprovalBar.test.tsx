@@ -440,7 +440,7 @@ it("shows one decision at a time: proposals before stops and questions", async (
       stops: [{ id: "s1", runId: "r1", tabName: "qa", provider: "codex" }],
     },
   });
-  expect(stop.view.getByText("qa (codex) · stop requested")).toBeTruthy();
+  expect(stop.view.getByText("qa (Codex) · stop requested")).toBeTruthy();
   cleanup();
   const question = await mountBar({
     initial: {

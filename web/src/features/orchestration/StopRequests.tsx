@@ -1,5 +1,6 @@
 import { Button } from "@/ui/button";
 import { For, Show } from "solid-js";
+import { agentName } from "./AgentSelect";
 
 export type StopRequest = {
   id: string;
@@ -22,7 +23,7 @@ export default function StopRequests(props: Props) {
           {(request) => (
             <div class="flex items-center justify-between gap-3 rounded border p-2">
               <span>
-                {request().tabName} ({request().provider}) · stop requested
+                {request().tabName} ({agentName(request().provider)}) · stop requested
               </span>
               <div class="flex gap-1">
                 <Button

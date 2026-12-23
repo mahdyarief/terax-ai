@@ -1,7 +1,28 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import AgentSelect from "../AgentSelect";
 import StopRequests, { type StopRequest } from "../StopRequests";
+
+vi.mock("@/features/agents", async () => {
+  const { DEFAULT_AGENT_SETTINGS, enabledAgentProfiles } = await import(
+    "@/features/agents/lib/profiles"
+  );
+  const custom = {
+    id: "custom-5a3i2f3v2v0p",
+    label: "Command Code",
+    command: "cmd",
+    enabled: false,
+    integration: null,
+    icon: "agent",
+    brief: { kind: "manual" },
+    modelFlag: null,
+  };
+  return {
+    enabledAgentProfiles,
+    agentSettings: () => ({ ...DEFAULT_AGENT_SETTINGS, custom: [custom] }),
+  };
+});
 
 afterEach(cleanup);
 
@@ -34,6 +55,24 @@ it("lists pending stop requests with name and provider", () => {
   ]);
   expect(view.getByText("implement (claude) · stop requested")).toBeTruthy();
   expect(view.getByText("review (codex) · stop requested")).toBeTruthy();
+});
+
+it("shows a custom agent's label, also when it is off, and never its id", () => {
+  const { view } = setup([
+    request({ provider: "custom-5a3i2f3v2v0p" }),
+    request({ id: "req-2", tabName: "old", provider: "custom-removed" }),
+  ]);
+  expect(view.getByText("implement (Command Code) · stop requested")).toBeTruthy();
+  expect(view.getByText("old (Agent) · stop requested")).toBeTruthy();
+  const select = render(() => (
+    <AgentSelect
+      label="Agent"
+      value="custom-5a3i2f3v2v0p"
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  ));
+  expect(select.getByRole("combobox").textContent).toBe("Command Code");
 });
 
 it("decides confirm and deny per request", () => {
