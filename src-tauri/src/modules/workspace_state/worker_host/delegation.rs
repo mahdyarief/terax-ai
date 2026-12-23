@@ -997,23 +997,6 @@ pub(super) fn bind(
     })
 }
 
-pub(super) fn skills(team: &Team, m: &Member) -> Vec<String> {
-    let mut ids = Vec::new();
-    let role = team.roles.iter().find(|r| Some(&r.id) == m.role.as_ref());
-    for id in team
-        .shared
-        .iter()
-        .chain(role.into_iter().flat_map(|r| &r.skills))
-        .chain(&m.skills)
-        .chain(&m.task_skills)
-    {
-        if !ids.contains(id) {
-            ids.push(id.clone())
-        }
-    }
-    ids
-}
-
 /// The next task reuses what the owner approved for this run, role or not.
 fn follow_up(run: &continuation::Past, op: &str, args: &Value) -> Value {
     let mut request = args.clone();

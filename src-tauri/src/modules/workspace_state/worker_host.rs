@@ -101,7 +101,6 @@ struct Live {
     title: String,
     started_at: u64,
     updated_at: u64,
-    skills: Vec<String>,
     owner_session: String,
     coordinator: Option<u32>,
     role: Option<String>,
@@ -2147,12 +2146,6 @@ fn execute_inner(
                                 ));
                             }
                         }
-                        response["roles"] = json!(team
-                            .roles
-                            .iter()
-                            .map(|r| json!({"id":r.id,"provider":r.provider}))
-                            .collect::<Vec<_>>());
-                        response["skills"] = json!(team.skills.iter().map(|s| &s.id).collect::<Vec<_>>());
                     }
                 }
                 Action::DiscoverSkills => {
@@ -2585,7 +2578,6 @@ fn execute_inner(
                                 talk: continuation::Talk::new(&staged.root.to_string_lossy(), ended)
                                     .run_by(&members[i].provider, &launches[i]),
                                 continued: continues[i],
-                                skills: delegation::skills(&team, &members[i]),
                                 space: req.space_id.clone(),
                                 tab: staged.tab,
                                 pane: staged.leaf,
@@ -3215,7 +3207,6 @@ pub(super) mod tests {
             title: "tab".into(),
             started_at: 0,
             updated_at: 0,
-            skills: Vec::new(),
             owner_session: "sess".into(),
             coordinator: None,
             role: Some("worker".into()),
