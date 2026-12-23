@@ -150,6 +150,46 @@ mod tests {
         assert!(load(&path).is_ok());
     }
 
+    /// Written by a version that still had roles, skills and shared texts.
+    #[test]
+    fn a_file_with_roles_and_skills_loads_and_survives_every_kind_of_save() {
+        use super::super::worker_roles::Approval;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let old = serde_json::json!({
+            "revision": 4,
+            "instructions": "team text",
+            "skills": [{"id": "lint", "text": "run lint"}],
+            "shared": ["lint"],
+            "roles": [{"id": "review", "provider": "codex", "instructions": "review code", "skills": ["lint"]}],
+            "mcp": false,
+            "models": [{"provider": "codex", "model": "gpt-5"}],
+            "coordinator": {"provider": "claude", "instructions": "start text"},
+        });
+        std::fs::write(&path, old.to_string()).unwrap();
+        let mut team = load(&path).unwrap();
+        assert_eq!(serde_json::to_value(&team).unwrap(), old);
+
+        team.mcp = true;
+        team.coordinator.as_mut().unwrap().model = Some("opus".into());
+        // The coordinator's model must be on the list too.
+        assert_eq!(save(&path, team.clone()).unwrap_err(), "model_not_allowed");
+        team.coordinator.as_mut().unwrap().provider = Some("codex".into());
+        team.coordinator.as_mut().unwrap().model = Some("gpt-5".into());
+        save_settings(&path, team).unwrap();
+        set_approval(&path, Approval::Always).unwrap();
+
+        let mut expected = old;
+        expected["revision"] = 5.into();
+        expected["mcp"] = true.into();
+        expected["coordinator"]["provider"] = "codex".into();
+        expected["coordinator"]["model"] = "gpt-5".into();
+        expected["approval"] = "always".into();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored, expected);
+    }
+
     #[test]
     fn revision_and_space_boundary() {
         let dir = tempfile::tempdir().unwrap();
