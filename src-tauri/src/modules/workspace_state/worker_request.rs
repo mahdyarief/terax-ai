@@ -99,6 +99,7 @@ pub(crate) enum Action {
     ClearTasks,
     AllowSession {
         ids: Vec<String>,
+        commands: Vec<String>,
         at_once: u32,
         total: u32,
     },
@@ -530,11 +531,12 @@ pub(super) mod tests {
                 "spaceId":"s","activationEpoch":1,"bootId":"b","action":action
             }))
         };
-        assert!(parse(serde_json::json!({"kind":"allowSession","ids":["p1"],"atOnce":3,"total":10})).is_ok());
+        assert!(parse(serde_json::json!({"kind":"allowSession","ids":["p1"],"commands":["codex"],"atOnce":3,"total":10})).is_ok());
         assert!(parse(serde_json::json!({"kind":"endAllow"})).is_ok());
         assert!(parse(serde_json::json!({"kind":"setApproval","mode":"always"})).is_ok());
         for bad in [
-            serde_json::json!({"kind":"allowSession","ids":["p1"],"atOnce":3}),
+            serde_json::json!({"kind":"allowSession","ids":["p1"],"atOnce":3,"total":10}),
+            serde_json::json!({"kind":"allowSession","ids":["p1"],"commands":["x"],"atOnce":3}),
             serde_json::json!({"kind":"setApproval","mode":"always","widen":true}),
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad}");

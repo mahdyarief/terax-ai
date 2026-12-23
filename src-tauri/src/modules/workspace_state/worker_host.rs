@@ -1045,7 +1045,7 @@ fn execute_inner(
                     host.clear_tasks(&req.space_id, permissions)?;
                     response = host.snapshot(&view);
                 }
-                Action::AllowSession { ids, at_once, total } => {
+                Action::AllowSession { ids, commands, at_once, total } => {
                     if !allow::may_allow(permissions) {
                         return Err("permission denied".into());
                     }
@@ -1065,28 +1065,29 @@ fn execute_inner(
                     {
                         return Err("invalid_params".into());
                     }
-                    let (mut providers, replaced) = {
+                    if ids.len() != commands.len() {
+                        return Err("stale_context".into());
+                    }
+                    let (providers, replaced) = {
                         let c = host
                             .coordinators
                             .get_mut(&req.space_id)
                             .filter(|c| c.valid(app, &s.model, meta, &team))
                             .ok_or("stale_context")?;
-                        let mut providers: Vec<(String, String)> = Vec::new();
-                        for id in ids {
-                            let member = c
-                                .proposals
-                                .get(id)
-                                .filter(|p| p.until > clock() && p.revision == team.revision)
-                                .and_then(|p| p.member.as_ref())
-                                .ok_or("expired")?;
-                            let key = allow::provider_key(&settings, &member.provider)?;
-                            if !providers.iter().any(|(p, _)| p == &member.provider) {
-                                providers.push((member.provider.clone(), key));
-                            }
-                        }
+                        let members = ids
+                            .iter()
+                            .map(|id| {
+                                c.proposals
+                                    .get(id)
+                                    .filter(|p| p.until > clock() && p.revision == team.revision)
+                                    .and_then(|p| p.member.as_ref())
+                                    .ok_or("expired")
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let providers =
+                            allow::allow_providers(ids, commands, &members, &settings)?;
                         (providers, c.allow.take())
                     };
-                    providers.dedup();
                     if let Some(old) = replaced {
                         allow::log_allow_end(&req.space_id, old.id, "replaced");
                     }

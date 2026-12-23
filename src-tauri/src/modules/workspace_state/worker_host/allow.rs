@@ -2,7 +2,7 @@
 //!
 //! The allowance lives only in the bound coordinator of one Space. It comes
 //! from allowSession over open proposals and never from an agent operation.
-use super::super::worker_request::{fingerprint, WORKER_SCOPE};
+use super::super::worker_request::{fingerprint, Member, WORKER_SCOPE};
 use super::super::worker_roles::{Approval, Team};
 use super::*;
 use crate::modules::agent_command;
@@ -160,6 +160,31 @@ impl Allowance {
     }
 }
 
+/// Checks the commands the person saw against the resolved ones now. Any
+/// difference or unequal lengths allows nothing and answers stale_context.
+pub(super) fn allow_providers(
+    ids: &[String],
+    commands: &[String],
+    members: &[&Member],
+    settings: &Settings,
+) -> Result<Vec<(String, String)>, String> {
+    if ids.len() != commands.len() || ids.len() != members.len() {
+        return Err("stale_context".into());
+    }
+    let mut providers: Vec<(String, String)> = Vec::new();
+    for (command, member) in commands.iter().zip(members) {
+        let resolved = super::super::worker_request::display_command(settings, &member.provider);
+        if resolved.as_deref() != Some(command.as_str()) {
+            return Err("stale_context".into());
+        }
+        let key = provider_key(settings, &member.provider)?;
+        if !providers.iter().any(|(p, _)| p == &member.provider) {
+            providers.push((member.provider.clone(), key));
+        }
+    }
+    Ok(providers)
+}
+
 pub(super) fn may_allow(permissions: Permissions) -> bool {
     permissions.allows(Permission::Assign) && permissions.allows(Permission::Approve)
 }
@@ -246,4 +271,36 @@ pub(super) fn log_auto_start(space: &str, provider: &str, allow_id: Option<u64>)
 
 pub(super) fn log_auto_stop(space: &str, provider: &str) {
     log::info!("workers: stopped without a click space={space} provider={provider}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allow_session_commands_must_match_what_the_list_showed() {
+        let settings = super::super::super::worker_request::tests::settings("--search");
+        let changed = super::super::super::worker_request::tests::settings("--yolo");
+        let member = Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            ..Default::default()
+        };
+        let shown = super::super::worker_request::display_command(&settings, "codex").unwrap();
+        let ids = vec!["p1".to_owned()];
+        let commands = vec![shown.clone()];
+        let providers = allow_providers(&ids, &commands, &[&member], &settings).unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].0, "codex");
+        // The command changed after the list: stale_context and nothing allowed.
+        let stale = allow_providers(&ids, &commands, &[&member], &changed).unwrap_err();
+        assert_eq!(stale, "stale_context");
+        let wrong = allow_providers(&ids, &["other".into()], &[&member], &settings).unwrap_err();
+        assert_eq!(wrong, "stale_context");
+        let short = allow_providers(&ids, &[], &[&member], &settings).unwrap_err();
+        assert_eq!(short, "stale_context");
+        let long =
+            allow_providers(&ids, &[shown.clone(), shown], &[&member], &settings).unwrap_err();
+        assert_eq!(long, "stale_context");
+    }
 }
