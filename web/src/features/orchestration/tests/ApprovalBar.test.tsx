@@ -2,11 +2,13 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ApprovalBar, { type ApprovalBarProps } from "../ApprovalBar";
+import { SENT_KEYS } from "../approveGroup";
 import { TOOLS_NOTICE } from "../TaskRow";
 import WorkerPanel, {
   type WorkerRequest,
   type WorkerResult,
 } from "../WorkerPanel";
+import { DISPLAY_FIELDS, HOST_KEYS, refuseUnknown } from "./hostMember";
 
 const topics = vi.hoisted(() => ({
   names: [] as string[],
@@ -78,6 +80,11 @@ const member = (i: number, patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
+const withDisplayFields = <T extends object>(member: T) => ({
+  ...member,
+  ...DISPLAY_FIELDS,
+});
+
 const proposals = (n: number) =>
   Array.from({ length: n }, (_, index) => ({
     id: `p${index + 1}`,
@@ -94,6 +101,7 @@ async function mountBar(
   const initial = options.initial ?? { runs: [] };
   const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
     async (request) => {
+      refuseUnknown(request);
       const custom = options.handle?.(request);
       if (custom !== undefined) return await custom;
       if (request.kind === "list") return initial;
@@ -150,9 +158,12 @@ it("claims, reserves and approves a group once on two fast clicks", async () => 
     runs: [],
     canManage: true,
     coordinatorState: { state: "running", name: "coordinator" },
-    proposals: proposals(2),
+    proposals: proposals(2).map((p) => ({
+      ...p,
+      member: withDisplayFields(p.member),
+    })),
   };
-  const shown = proposals(2).map((p) => p.member);
+  const shown = proposals(2).map((p) => withDisplayFields(p.member));
   const reserved = shown.map((m) => ({ ...m }));
   const { view, send } = await mountBar({
     initial,
@@ -199,30 +210,40 @@ it("claims, reserves and approves a group once on two fast clicks", async () => 
     ids: ["p1", "p2"],
   });
   const reserve = send.mock.calls.find(([r]) => r.kind === "reserve")![0];
-  expect(reserve).toMatchObject({
-    kind: "reserve",
-    members: shown.map((m) => {
-      const { command: _command, ...rest } = m;
-      return rest;
-    }),
-  });
+  expect(reserve).toMatchObject({ kind: "reserve" });
   const approved = send.mock.calls.find(([r]) => r.kind === "approve")![0];
   expect(approved).toMatchObject({
     kind: "approve",
     approvalId: "ticket",
     requestId: (reserve as { requestId: string }).requestId,
   });
-  expect(
-    (approved as { members: Record<string, unknown>[] }).members[0],
-  ).not.toHaveProperty("command");
+  // Reserve and approve send only the keys the host's Member knows.
+  const keys = shown.map((m) => HOST_KEYS.filter((key) => key in m).sort());
+  for (const request of [reserve, approved])
+    expect(
+      (request as { members: object[] }).members.map((m) =>
+        Object.keys(m).sort(),
+      ),
+    ).toEqual(keys);
+});
+
+it("sends exactly the fields of the host's Member", () => {
+  expect(HOST_KEYS).toContain("tabName");
+  expect([...SENT_KEYS].sort()).toEqual([...HOST_KEYS].sort());
 });
 
 it.each([
   ["command", { command: "claude --yolo" }, "claude --yolo"],
   ["text", { brief: "New task text" }, "New task text"],
+  ["tools", { tools: true }, TOOLS_NOTICE],
   [
     "conversation",
-    { conversation: "new", previous: "old" },
+    {
+      conversation: "new",
+      previous: "old",
+      command: "claude --yolo",
+      tools: true,
+    },
     "Starts a new conversation. The worker does not remember the earlier task.",
   ],
 ] as const)(
@@ -922,9 +943,7 @@ it.each(["discard", "review"] as const)(
       tabName: "deaf-next",
       title: "Second task",
       brief: "Second task",
-      conversation: "continues",
-      previous: "deaf",
-      command: "claude",
+      ...DISPLAY_FIELDS,
     });
     const next = member(2, {
       tabName: "fresh",
@@ -945,6 +964,7 @@ it.each(["discard", "review"] as const)(
     let failed = false;
     const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
       async (request) => {
+        refuseUnknown(request);
         if (request.kind === "list") {
           if (failed)
             return { ...initial, proposals: [{ id: "p2", member: next }] };

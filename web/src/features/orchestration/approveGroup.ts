@@ -116,26 +116,36 @@ export const newRequestId = () =>
     n.toString(16).padStart(2, "0"),
   ).join("");
 
-/** Host to panel only fields are never sent back. */
-export const withoutShown = ({
-  command: _command,
-  conversation: _conversation,
-  previous: _previous,
-  ...member
-}: Member): Member => member;
-
-const REVIEW_FIELDS = [
+/** The keys of the host's Member, and nothing else, are sent back. */
+export const SENT_KEYS = [
   "provider",
-  "model",
-  "command",
   "title",
+  "model",
+  "tabName",
   "brief",
   "role",
   "skills",
   "taskSkills",
+  "origin",
+  "task",
+] as const;
+
+/** Host to panel only fields (command, conversation, previous, tools) are never sent back. */
+export const withoutShown = (member: Member): Member => {
+  const sent: Record<string, unknown> = {};
+  for (const key of SENT_KEYS) {
+    const value = member[key];
+    if (value !== undefined) sent[key] = value;
+  }
+  return sent as Member;
+};
+
+const REVIEW_FIELDS = [
+  ...SENT_KEYS,
+  "command",
+  "tools",
   "conversation",
   "previous",
-  "task",
 ] as const;
 
 function fieldValue(member: Member, field: (typeof REVIEW_FIELDS)[number]) {

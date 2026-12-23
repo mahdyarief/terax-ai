@@ -15,6 +15,7 @@ import WorkerPanel, {
   type WorkerRequest,
   type WorkerResult,
 } from "../WorkerPanel";
+import { DISPLAY_FIELDS, HOST_KEYS, refuseUnknown } from "./hostMember";
 
 const topics = vi.hoisted(() => ({
   names: [] as string[],
@@ -83,6 +84,7 @@ async function mount(options: {
 }) {
   const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
     async (request) => {
+      refuseUnknown(request);
       const custom = options.handle?.(request);
       if (custom !== undefined) return await custom;
       if (request.kind === "list") return options.initial;
@@ -1096,6 +1098,7 @@ describe("rows, menus and text", () => {
             provider: "claude",
             model: "opus",
             role: "reviewer",
+            ...DISPLAY_FIELDS,
           },
         ],
       },
@@ -1116,11 +1119,19 @@ describe("rows, menus and text", () => {
                   provider: "claude",
                   model: "opus",
                   role: "reviewer",
+                  ...DISPLAY_FIELDS,
                 },
               ],
             }
           : request.kind === "reserve"
-            ? { runs: [], approvalId: "ticket" }
+            ? {
+                runs: [],
+                approvalId: "ticket",
+                members: request.members.map((m) => ({
+                  ...m,
+                  ...DISPLAY_FIELDS,
+                })),
+              }
             : { runs: [] },
     });
     fireEvent.click(view.getByRole("button", { name: "Show" }));
@@ -1162,6 +1173,17 @@ describe("rows, menus and text", () => {
         },
       ],
     });
+    fireEvent.click(
+      await view.findByRole("button", { name: "Approve 1 worker" }),
+    );
+    await waitFor(() => expect(kinds(send)).toContain("approve"));
+    for (const kind of ["reserve", "approve"]) {
+      const request = send.mock.calls.find(([r]) => r.kind === kind)![0];
+      for (const member of (request as { members: object[] }).members)
+        expect(
+          Object.keys(member).filter((key) => !HOST_KEYS.includes(key)),
+        ).toEqual([]);
+    }
   });
 
   it("clears closed tasks and finished runs from the Closed header", async () => {
@@ -1384,6 +1406,7 @@ async function mountFake(options: {
 }) {
   const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
     async (request) => {
+      refuseUnknown(request);
       const custom = options.handle?.(request);
       if (custom !== undefined) return await custom;
       if (request.kind === "list") return options.initial;

@@ -6,6 +6,7 @@ import WorkerPanel, {
   type WorkerRequest,
   type WorkerResult,
 } from "../WorkerPanel";
+import { DISPLAY_FIELDS, HOST_KEYS, refuseUnknown } from "./hostMember";
 
 const topics = vi.hoisted(() => ({
   names: [] as string[],
@@ -81,6 +82,7 @@ async function mount(
   const close = vi.fn();
   const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
     async (request) => {
+      refuseUnknown(request);
       const custom = options.handle?.(request);
       if (custom !== undefined) return await custom;
       if (request.kind === "list") return initial;
@@ -546,4 +548,35 @@ it("shows runs and legacy coordinator fields from an old host", async () => {
   });
   expect(view.getByText("Coordinator · lead")).toBeTruthy();
   expect(view.getByText("job")).toBeTruthy();
+});
+
+it("reviews and approves a draft without the host's display fields", async () => {
+  const { view, send } = await mount({
+    handle: (request) =>
+      request.kind === "reserve"
+        ? {
+            runs: [],
+            approvalId: "ticket",
+            members: request.members.map((m) => ({ ...m, ...DISPLAY_FIELDS })),
+          }
+        : undefined,
+  });
+  openDraft(view);
+  for (const n of [1, 2])
+    fireEvent.input(view.getByLabelText(`Worker ${n} brief`), {
+      target: { value: `Part ${n}` },
+    });
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+  fireEvent.click(
+    await view.findByRole("button", { name: "Approve 2 workers" }),
+  );
+  await waitFor(() => expect(kinds(send)).toContain("approve"));
+  for (const kind of ["reserve", "approve"]) {
+    const request = send.mock.calls.find(([r]) => r.kind === kind)![0];
+    for (const member of (request as { members: object[] }).members)
+      expect(
+        Object.keys(member).filter((key) => !HOST_KEYS.includes(key)),
+      ).toEqual([]);
+  }
 });

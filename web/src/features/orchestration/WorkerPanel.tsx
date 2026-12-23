@@ -979,7 +979,7 @@ export function createSession(props: WorkerSessionProps) {
     void act({
       kind: "reserve",
       requestId: manualRequestId,
-      members: draft(),
+      members: draft().map(withoutShown),
     });
   }
   function approveDraft() {
@@ -987,7 +987,7 @@ export function createSession(props: WorkerSessionProps) {
     if (!id || pending) return;
     return act({
       kind: "approve",
-      members: draft(),
+      members: draft().map(withoutShown),
       requestId: manualRequestId,
       approvalId: id,
     });
