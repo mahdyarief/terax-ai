@@ -46,13 +46,13 @@ const ERROR_TEXT: Record<string, string> = {
   not_found: "That task or worker is no longer there. Check the list again.",
   ambiguous_name: "Two workers share that name. Rename one first.",
   too_large: "The result is too large to show here.",
-  unknown_role: "That role is not set up. Check Team settings.",
+  unknown_role: "This task uses a role from an older version that is gone. Start a new task instead.",
   unknown_agent: "That agent is not set up. Check the agent settings.",
   provider_mismatch: "That agent does not match the role.",
   model_not_allowed: "That model is not allowed for this agent.",
   model_unsupported: "This agent does not accept that model.",
-  unsupported_command: "That command is not allowed. Check Team settings.",
-  provider_command: "That agent has no usable command. Check Team settings.",
+  unsupported_command: "Terax cannot start that command. Change it in Settings > CLI Agents.",
+  provider_command: "That agent has no usable command. Check Settings > CLI Agents.",
   queue_full: "Too many open tasks or requests. Close some tasks first.",
   rate_limited: "Too many changes in a minute. Wait a moment and try again.",
   request_conflict:
@@ -126,7 +126,7 @@ const ERROR_TEXT: Record<string, string> = {
   "missing program":
     "This agent has no program to start. Check Settings > CLI Agents.",
   "MCP disabled":
-    "The connection between agents and Terax is off in Team settings. Turn it on first.",
+    "Agent commands are off in this Space. Choose Turn on in the Agents panel.",
   "ineligible terminal":
     "That terminal cannot be the coordinator. Choose another one.",
   "not a terminal": "That tab is not a terminal.",
@@ -181,7 +181,7 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_role_id: "That role name is not allowed.",
   invalid_skill_id: "That skill name is not allowed.",
   duplicate_id: "Two roles or skills have the same name. Rename one.",
-  unknown_skill: "That skill is no longer there. Check Team settings.",
+  unknown_skill: "This task uses a skill from an older version that is gone. Start a new task instead.",
   "No proposals returned":
     "Those workers no longer wait for an answer. Check the list again.",
   "No approval returned": "The review did not start. Try again.",
