@@ -1,4 +1,9 @@
 import { type ClosePlan, type CloseTarget, commands } from "@/core/commands";
+import { errorMessage, isTabGone } from "@/core/errorMessage";
+import {
+  errorText,
+  GENERAL_ERROR,
+} from "@/features/orchestration/approveGroup";
 import { toast } from "@/ui/toast";
 import { createSignal } from "solid-js";
 
@@ -15,15 +20,35 @@ export function canOptOutOfClosePrompt(plan: ClosePlan) {
   );
 }
 
-export function reportError(error: unknown) {
-  toast.error("Could not complete the action", {
-    description:
-      error === "DirtyEditors"
-        ? "Save or close unsaved editor tabs before switching workspace."
-        : typeof error === "object" && !(error instanceof Error)
-          ? JSON.stringify(error)
-          : String(error),
+/** The reason in one sentence, without a code or JSON. */
+function reason(error: unknown): string {
+  if (error === "DirtyEditors")
+    return "Save or close unsaved editor tabs before switching workspace.";
+  const code = (error as { code?: unknown } | null)?.code;
+  const said = errorMessage(error).trim();
+  const message = said === "[object Object]" ? "" : said;
+  // The desktop's name for the browser's stale_revision.
+  if (message.startsWith("RevisionConflict"))
+    return errorText({ code: "stale_revision", message: "" });
+  // errorText words this code for tasks and workers.
+  const text = errorText({
+    message,
+    code: code === "not_found" ? undefined : code,
   });
+  if (text !== GENERAL_ERROR) return text;
+  if (/^(Failed to fetch|Load failed|NetworkError)/.test(message))
+    return errorText("Failed to fetch");
+  // A plain reason such as "path is outside this space".
+  if (/\s/.test(message) && !/[{}_`]|::|^\w+Error\b/.test(message))
+    return `${message[0].toUpperCase()}${message.slice(1).replace(/[.!?]+$/, "")}.`;
+  return code === "not_found"
+    ? "That is no longer there, or this device may not use it."
+    : text;
+}
+
+export function reportError(error: unknown) {
+  if (isTabGone(error)) return;
+  toast.error("Could not complete the action", { description: reason(error) });
 }
 
 async function flushBeforeClose() {

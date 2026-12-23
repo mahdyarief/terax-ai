@@ -1,4 +1,5 @@
-import { reportError } from "@/app/close";
+import { errorMessage } from "@/core/errorMessage";
+import { toast } from "@/ui/toast";
 import { Icon } from "@/ui/Icon";
 import {
   Cancel01Icon,
@@ -10,6 +11,12 @@ import { USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { cn } from "@/core/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffect, createSignal, type Element, Show } from "solid-js";
+
+/** Not `reportError` of close.ts: Settings loads this file, and its texts are large. */
+const reportError = (error: unknown) =>
+  toast.error("Could not complete the action", {
+    description: errorMessage(error),
+  });
 
 export function WindowControls(props: { closeOnly?: boolean }) {
   if (!USE_CUSTOM_WINDOW_CONTROLS) return null;

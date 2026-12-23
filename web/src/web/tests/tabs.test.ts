@@ -817,3 +817,86 @@ describe("inputPending until the target tab renders", () => {
     view.dispose();
   });
 });
+
+describe("a tab that is gone", () => {
+  const gone = { code: "tab_gone", message: "That tab is already closed." };
+  const stale = { code: "stale_revision", message: "base rev is stale" };
+  const make = (active: () => number | undefined = () => 1) => {
+    const reportError = vi.fn();
+    const tabs = {
+      snapshot: () => ({ version: 1, tabs: [] }),
+      status: () => "live",
+      nonce: () => "n1",
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    } as never;
+    const actions = createRemoteTabActions(
+      tabs,
+      { session: { id: "s1" }, documentNonce: "n1" } as never,
+      () => "space1",
+      () => [1],
+      reportError,
+      () => 1,
+      () => coreMock.stamp as never,
+      undefined,
+      active,
+    );
+    return { actions, reportError };
+  };
+
+  it("focusTab after another page closed it: refused as stale, then gone, and input opens again", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    coreMock.workspaceCommand.mockImplementation(
+      async (command: unknown, base: unknown) => {
+        coreMock.calls.push({ command, base });
+        if (coreMock.calls.length > 1) throw gone;
+        coreMock.stamp = { bootId: "b1", rev: "2" };
+        throw stale;
+      },
+    );
+    const { actions, reportError } = make();
+    actions.focusTab(7);
+    expect(actions.inputPending()).toBe(true);
+    // The app's reporter stays silent for this code (reportError.test.ts).
+    await vi.waitFor(() => expect(reportError).toHaveBeenCalledWith(gone));
+    expect(coreMock.calls).toHaveLength(2);
+    await vi.waitFor(() => expect(actions.inputPending()).toBe(false));
+  });
+
+  it("focusTab is not sent again to a restarted host, where the id may be another tab", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    coreMock.calls = [];
+    coreMock.workspaceCommand.mockImplementation(
+      async (command: unknown, base: unknown) => {
+        coreMock.calls.push({ command, base });
+        coreMock.stamp = { bootId: "b2", rev: "1" };
+        throw stale;
+      },
+    );
+    const { actions, reportError } = make();
+    actions.focusTab(7);
+    await vi.waitFor(() => expect(actions.inputPending()).toBe(false));
+    expect(coreMock.calls).toHaveLength(1);
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("closing names the host it saw the tab on, and rejects with the code", async () => {
+    coreMock.stamp = { bootId: "b1", rev: "1" };
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json(gone, { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const { actions } = make();
+    const closing = actions.closeTab(7);
+    // A restart while the close still waits must not change what it names.
+    coreMock.stamp = { bootId: "b2", rev: "1" };
+    await expect(closing).rejects.toMatchObject({ code: "tab_gone" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toMatchObject({
+      tabId: 7,
+      bootId: "b1",
+    });
+    vi.unstubAllGlobals();
+  });
+});

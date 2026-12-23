@@ -260,11 +260,11 @@ it("remote /app/ canReplace blocks when the host cannot answer and says the chec
     toastEntries().some(
       (entry) =>
         entry.notification.type === "error" &&
-        String(entry.notification.description ?? "").includes("host down"),
+        String(entry.notification.description ?? "").includes("Host down."),
     ),
   ).toBe(true);
   const failure = toastEntries().find((entry) =>
-    String(entry.notification.description ?? "").includes("host down"),
+    String(entry.notification.description ?? "").includes("Host down."),
   );
   expect(failure?.notification.title).toBe("Could not complete the action");
 });

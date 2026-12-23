@@ -193,6 +193,8 @@ export type TabAction =
       spaceId?: string;
       tabId: number;
       confirmed?: boolean;
+      /** The host the tab was seen on; another one refuses the close. */
+      bootId?: string;
     };
 
 export type TabActionReply = { ok: boolean; tabId: number };

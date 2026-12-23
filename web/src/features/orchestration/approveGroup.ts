@@ -35,6 +35,7 @@ export type ApproveOutcome =
 export const ALLOW_AT_ONCE = 3;
 export const ALLOW_TOTAL = 10;
 
+export const GENERAL_ERROR = "That did not work. Try again.";
 const ERROR_TEXT: Record<string, string> = {
   no_context: "This terminal is not connected right now. Try again.",
   unsupported:
@@ -84,6 +85,16 @@ const ERROR_TEXT: Record<string, string> = {
   spawn_not_recorded:
     "The start was not recorded. Check the worker list and try again.",
   forbidden: "You do not have permission to do that here.",
+  stale_revision: "Something else changed first. Try again.",
+  confirmation_required: "Confirm this first, then try again.",
+  unassigned:
+    "This device has no Spaces. Allow one in Settings on the computer running Terax.",
+  unauthenticated: "This device is not paired. Pair it again.",
+  grant_changed: "What this device may do has changed. Reload the page.",
+  session_superseded: "Another page took over this one. Reload the page.",
+  stream_expired: "The connection was lost. Try again in a moment.",
+  poll_replaced: "The connection was lost. Try again in a moment.",
+  invalid_topic: "That request was not understood. Try again.",
   "permission denied": "You do not have permission to do that here.",
   "not granted": "This device may not use this Space.",
   "manage permission required":
@@ -217,7 +228,7 @@ export function errorText(error: unknown): string {
     (typeof code === "string" && code !== "forbidden"
       ? known(code)
       : undefined) ??
-    "That did not work. Try again."
+    GENERAL_ERROR
   );
 }
 

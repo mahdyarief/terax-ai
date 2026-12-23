@@ -15,6 +15,7 @@ import {
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/bindings";
+import { errorMessage, TAB_GONE } from "@/core/errorMessage";
 import { useTopic } from "@/core/state";
 import { createMemo, untrack, type Accessor } from "solid-js";
 import type { WorkspaceView_Serialize } from "@/core/bindings";
@@ -53,14 +54,27 @@ function requireStamp(): Stamp {
   return stamp;
 }
 
+/** A restarted host knows neither this page nor its tab ids; the page reloads. */
+function forTab<T>(send: (base: Stamp) => Promise<T>) {
+  return async (base: Stamp) => {
+    try {
+      return await send(base);
+    } catch (error) {
+      throw errorMessage(error) === "Session not found." ? TAB_GONE : error;
+    }
+  };
+}
+
 async function stamped<T>(
   base: Stamp | undefined,
   send: (base: Stamp) => Promise<T>,
+  onTab: boolean,
 ): Promise<T> {
+  if (onTab) send = forTab(send);
   if (base) return send(base);
   // Loaded on first use: the settings window never sends these.
   const { sendStamped } = await import("@/core/sendStamped");
-  return sendStamped(requireStamp, send);
+  return sendStamped(requireStamp, send, onTab);
 }
 
 export const commands = {
@@ -70,8 +84,10 @@ export const commands = {
     base?: Stamp,
     options?: Parameters<typeof generated.workspaceCommand>[2],
   ) {
-    return stamped(base, (base) =>
-      generated.workspaceCommand(command, base, options),
+    return stamped(
+      base,
+      (base) => generated.workspaceCommand(command, base, options),
+      "tabId" in command,
     );
   },
   workspacePane(
@@ -80,8 +96,10 @@ export const commands = {
     base?: Stamp,
     options?: Parameters<typeof generated.workspacePane>[3],
   ) {
-    return stamped(base, (base) =>
-      generated.workspacePane(tabId, action, base, options),
+    return stamped(
+      base,
+      (base) => generated.workspacePane(tabId, action, base, options),
+      true,
     );
   },
   workspaceSwitchEnvironment(

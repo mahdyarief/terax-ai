@@ -1,4 +1,5 @@
 import type { Stamp } from "@/core/bindings";
+import { TAB_GONE } from "@/core/errorMessage";
 
 const MAX_RETRIES = 3;
 const WAIT_MS = 3000;
@@ -25,22 +26,27 @@ let last: Promise<unknown> = Promise.resolve();
 /**
  * Sends a workspace action under the revision the page shows, again once a
  * newer one arrives if the host refused it as stale. One at a time, so an
- * action sent again never lands after a newer one.
+ * action sent again never lands after a newer one. Tab ids start again with the
+ * host, so an action on a tab (`onTab`) is never sent to another one.
  */
 export function sendStamped<T>(
   read: () => Stamp,
   send: (base: Stamp) => Promise<T>,
+  onTab: boolean,
 ): Promise<T> {
+  const { bootId } = read();
   const sent = last.then(async () => {
-    let base = read();
+    // Copied: the rendered stamp is a live store that changes in place.
+    let base = { ...read() };
     for (let attempt = 0; ; attempt += 1) {
+      if (onTab && base.bootId !== bootId) throw TAB_GONE;
       try {
         return await send(base);
       } catch (error) {
         if (attempt >= MAX_RETRIES || !isStaleRevision(error)) throw error;
         const fresh = await newerStamp(read, base);
         if (!fresh) throw error;
-        base = fresh;
+        base = { ...fresh };
       }
     }
   });

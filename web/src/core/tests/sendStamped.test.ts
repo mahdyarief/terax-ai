@@ -68,3 +68,53 @@ it("sends a newer action only after the refused one was sent again", async () =>
   ]);
   expect(landed).toEqual(["tab1", "tab2"]);
 });
+
+it("never sends a tab action again to a host that restarted", async () => {
+  send.mockImplementation(async () => {
+    setTimeout(
+      () => setRenderedWorkspaceStamp({ bootId: "next", rev: "1" } as Stamp),
+      10,
+    );
+    throw { code: "stale_revision", message: "base boot changed" };
+  });
+  await expect(commands.workspaceCommand(focus)).rejects.toMatchObject({
+    code: "tab_gone",
+  });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("sends a Space action again after a restart, as Space ids stay", async () => {
+  send.mockImplementation(async (_command: unknown, base: Stamp) => {
+    if (base.bootId === "next") return null;
+    setTimeout(
+      () => setRenderedWorkspaceStamp({ bootId: "next", rev: "1" } as Stamp),
+      10,
+    );
+    throw { code: "stale_revision" };
+  });
+  await commands.workspaceCommand({ kind: "switchSpace", spaceId: "a" });
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("retries when the live stamp changes in place", async () => {
+  const live = { bootId: "boot", rev: "1" };
+  setRenderedWorkspaceStamp(live as Stamp);
+  send.mockImplementationOnce(async () => {
+    live.rev = "2";
+    throw { code: "stale_revision" };
+  });
+  await commands.workspaceCommand(focus);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("treats the tab as gone when a restarted host does not know this page", async () => {
+  const lost = { code: "not_found", message: "Session not found." };
+  send.mockRejectedValue(lost);
+  for (const base of [undefined, at("1")])
+    await expect(commands.workspaceCommand(focus, base)).rejects.toMatchObject({
+      code: "tab_gone",
+    });
+  await expect(
+    commands.workspaceCommand({ kind: "switchSpace", spaceId: "a" }),
+  ).rejects.toEqual(lost);
+});

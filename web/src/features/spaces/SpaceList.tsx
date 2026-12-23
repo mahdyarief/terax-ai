@@ -4,6 +4,7 @@ import type {
   Tab_Serialize,
   TabEdge,
 } from "@/core/commands";
+import { reportError } from "@/app/close";
 import { commands } from "@/core/commands";
 import { pathBasename } from "@/core/pathParent";
 import { errorMessage } from "@/core/errorMessage";
@@ -270,7 +271,7 @@ export default function SpaceList(props: {
       void commands
         .workspaceCommand({ kind: "switchSpace", spaceId })
         .then(() => commands.workspaceCommand({ kind: "focusTab", tabId }))
-        .catch((error) => toast.error(errorMessage(error)));
+        .catch(reportError);
     else void workspaceAction({ kind: "focusTab", tabId });
     close();
   }

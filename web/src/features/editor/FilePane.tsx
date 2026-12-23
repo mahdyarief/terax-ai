@@ -1,5 +1,6 @@
 import { commands } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
+import { isTabGone } from "@/core/errorMessage";
 import { watchPreviewFile } from "@/core/watchPreviewFile";
 import { CsvHeadPreview } from "@/features/editor/CsvHeadPreview";
 import { DocxPreview } from "@/features/editor/DocxPreview";
@@ -97,6 +98,7 @@ export function FilePane(props: FilePaneProps) {
     return jump;
   }
   const reportError = (error: unknown) => {
+    if (isTabGone(error)) return;
     toast.error("Save failed", { description: saveFailure(error) });
   };
 
